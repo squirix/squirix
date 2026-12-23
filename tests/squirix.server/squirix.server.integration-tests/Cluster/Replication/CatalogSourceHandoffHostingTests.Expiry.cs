@@ -7,9 +7,9 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -88,8 +88,7 @@ public sealed partial class CatalogSourceHandoffHostingTests
             await VerifyWriteAsync(client, liveKey, token);
             var deadline = await HandoffExpiry.SeedAsync(fast.App, client, token);
             var leader = metadataFirst ? first : second;
-            await CatalogHandoffElectionHostingTests.AbortExpiryAsync(leader.App, leader.Uri, metadata, owner, destination, liveKey,
-                client, compare => HandoffExpiry.ProbeFrozenAsync(fast.App, client, compare, token), token);
+            await CatalogHandoffElectionHostingTests.AbortExpiryAsync((leader.App, leader.Uri, metadata), owner, destination, liveKey, client, compare => HandoffExpiry.ProbeFrozenAsync(fast.App, client, compare, token), token);
             var index = await HandoffExpiry.ExposeMissAsync((fast.App, slow.App), source, client, deadline, token);
             var revision = await MoveAsync((leader.App, leader.Uri, metadata), (source, target), fast.App, owner, destination, token);
             using var moved = CreateBinaryChannel(slow.Uri);
@@ -189,8 +188,7 @@ public sealed partial class CatalogSourceHandoffHostingTests
             using var directory = new TempDirectory("expiry-replay");
             var catalog = node.Services.Require<CatalogHostState>();
             var cluster = catalog.Current!.ClusterId;
-            await using var log = new FollowerLog(directory, source.GroupId, GroupComposition.Create(source.GroupId),
-                NullLogger<FollowerLog>.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }, cluster);
+            await using var log = new FollowerLog(directory, source.GroupId, GroupComposition.Create(source.GroupId), NullLogger<FollowerLog>.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }, cluster);
             await log.OpenSeededAsync(token);
             var history = await live.ReadEntriesAsync(1, int.CreateChecked(committed), token);
             _ = await Assert.That(history.Retained).IsTrue();
@@ -205,10 +203,15 @@ public sealed partial class CatalogSourceHandoffHostingTests
                 ReplicaGroup = source.Applier.ReplicaGroup,
                 Owners = source.Applier.Owners,
                 RangeCluster = cluster,
-                RangeParticipant = new RangeParticipant(cluster, source.Applier.ReplicaGroup, () => catalog.Current,
-                    new RangeTransferPayload(node.Services.Require<NodeCache<SlotValue>>().Inventory,
-                        node.Services.Require<ICacheRawReader<StoredValue>>(), (IReplicaCacheMutations<StoredValue>)local),
-                    static (_, _) => Task.CompletedTask),
+                RangeParticipant = new RangeParticipant(
+                cluster,
+                source.Applier.ReplicaGroup,
+                () => catalog.Current,
+                new RangeTransferPayload(
+                    node.Services.Require<NodeCache<SlotValue>>().RangeKeys(),
+                    node.Services.Require<ICacheRawReader<StoredValue>>(),
+                    local as IReplicaCacheMutations<StoredValue> ?? ThrowHelper.Throw<IReplicaCacheMutations<StoredValue>>(new InvalidCastException())),
+                static (_, _) => Task.CompletedTask),
             };
             var before = await local.GetEntryAsync(new CacheKey(Cache, HandoffExpiry.Key), token);
             _ = await Assert.That(before?.ReplicaOrigin.Group == destination).IsTrue();

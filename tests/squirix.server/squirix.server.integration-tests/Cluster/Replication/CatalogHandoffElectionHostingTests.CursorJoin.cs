@@ -11,7 +11,6 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
@@ -61,18 +60,15 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var seeds = await RecycledRange.MetadataPairAsync(hosts, token);
                 await EnrollHostAsync(seeds, applicant.NodeId, token);
                 var extra = await VerifyExpansionAsync(seeds, catalog.Current!.Ranges!.Revision, token);
-                await (catalog, extra).WaitUntilAsync(static state => state.catalog.Current!.Groups!.HasProof(state.extra),
-                    TimeSpan.FromSeconds(35), TimeProvider.System, token);
-                var groups = catalog.Current!.Groups!;
-                _ = await Assert.That(groups.Placements.Length).IsEqualTo(4);
-                foreach (var placement in groups.Placements)
-                {
-                    _ = await Assert.That(placement.EffectiveVoters.Length).IsEqualTo(3);
-                    _ = await Assert.That(placement.EffectiveVoters.AsSpan().Contains(applicant.NodeId)).IsEqualTo(placement.Plan.GroupId == extra);
-                }
+                await (catalog, extra).WaitUntilAsync(
+                    static state => state.catalog.Current!.Groups!.HasProof(state.extra),
+                    TimeSpan.FromSeconds(35),
+                    TimeProvider.System,
+                    token);
+                await VerifyJoinedGroupAsync(catalog.Current, applicant.NodeId, extra);
 
                 // Both participants must remain on the original three voters after admission.
-                var target = catalog.Current.Ranges!.Routes[2].Owner;
+                var target = catalog.Current.Ranges.Routes[2].Owner;
                 await RunAsync(hosts, (network, control), schedule, token, target);
             }
             finally
@@ -84,6 +80,17 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 }
 
                 CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters, applicant);
+            }
+        }
+
+        private static async Task VerifyJoinedGroupAsync(CatalogCheckpoint state, string applicant, Guid extra)
+        {
+            var groups = state.Groups!;
+            _ = await Assert.That(groups.Placements.Length).IsEqualTo(4);
+            foreach (var placement in groups.Placements)
+            {
+                _ = await Assert.That(placement.EffectiveVoters.Length).IsEqualTo(3);
+                _ = await Assert.That(placement.EffectiveVoters.AsSpan().Contains(applicant)).IsEqualTo(placement.Plan.GroupId == extra);
             }
         }
     }

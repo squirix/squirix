@@ -1,40 +1,20 @@
 using System;
-using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Networking.Scurry;
-using Squirix.Server.Storage.Replication;
-using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
-    /// <summary>Restarts every voter after target activation but before the catalog publishes the new owner.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Timeout(155_000)]
-    public Task RestartBeforeActivationPublication(CancellationToken token) =>
-        RunHandoffAsync(default, token, replicas: 5, restart: RestartPoint.Activated);
-
-    /// <summary>Recovers an acknowledged target write when every voter restarts before source retirement.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Timeout(155_000)]
-    public Task RestartWithPublishedCleanup(CancellationToken token) =>
-        RunHandoffAsync(default, token, replicas: 5, restart: RestartPoint.Published);
-
     private static partial class FullRestart
     {
         internal static partial class RangeRestart
@@ -62,20 +42,23 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 foreach (var phase in new[] { "activated-unpublished", "future-hint" })
                 {
                     var key = KeyInRange(id.Parent, phase);
-                    await CreateRace.VerifyAsync((source, target), (phase, epoch, phase == "future-hint" ? epoch + 1 : epoch),
-                        (null, null), key, null, token);
+                    await CreateRace.VerifyAsync(
+                        (source, target),
+                        (phase, epoch, string.Equals(phase, "future-hint", StringComparison.Ordinal) ? epoch + 1 : epoch),
+                        (null, null),
+                        key,
+                        null,
+                        token);
                 }
 
                 foreach (var endpoint in new[] { source, target })
-                {
                     foreach (var key in new[] { Primary, KeyInRange(id.Parent, "absent") })
                     {
                         var hint = CursorWire.DirectHint(endpoint, Cache, key, epoch);
                         await DynamicMinorityNativeProbe.VerifyAsync(endpoint.Address, hint, Cache, [key], token);
                     }
-                }
 
-                var expected = string.Create(CultureInfo.InvariantCulture, $"{position.Index},{position.Term}");
+                var expected = $"{position.Index},{position.Term}";
                 if (restart == RestartPoint.Published)
                 {
                     await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Confirmed, token);

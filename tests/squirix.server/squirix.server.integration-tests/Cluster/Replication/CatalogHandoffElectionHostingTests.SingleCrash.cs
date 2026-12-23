@@ -10,12 +10,11 @@ using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
-using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -53,13 +52,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
     {
         internal static partial class RangeRestart
         {
-            // Leave the first catalog voter online. The victim must prefer a group other than the source.
-            private static int SelectVoter(int replicas)
-            {
-                var last = RangeInitialPlacement.Route(Guid.Empty, Guid.Empty, replicas - 1, replicas);
-                return RangePartitioner.Hash(Primary) >= last.Start ? replicas - 2 : replicas - 1;
-            }
-
             internal static async Task RunSingleAsync(int replicas, bool applying, string scenario, CancellationToken token)
             {
                 if (Environment.GetEnvironmentVariable(ChildRoot) is { Length: > 0 } root)
@@ -69,16 +61,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 }
 
                 using var directory = new TempDirectory("single-sealer");
-                var nodes = new ClusterNode[replicas];
-                for (var i = 0; i < replicas; i++)
-                    nodes[i] = new ClusterNode($"n{i + 1}", GetNextHttpUri());
+                var nodes = Handoff.CreateNodes(replicas);
 
                 ClusterIdentity? identity = null;
                 var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
                 using var owned = identity!;
-                var voters = new CatalogNodeIdentity[replicas];
-                for (var i = 0; i < replicas; i++)
-                    voters[i] = Voter(peers[i], i + 1);
+                var voters = Handoff.CreateVoters(peers, replicas);
 
                 var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, 3)], replicas, [.. voters.AsSpan(3)]);
                 var path = Path.Join(directory, "genesis.json");
@@ -94,34 +82,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 DelayWorkers(control, resume.Task, null);
                 try
                 {
-                    for (var i = 0; i < replicas; i++)
-                    {
-                        if (i != victimIndex)
-                            await control.OpenNodeAsync(i, token);
-                    }
-
-                    var live = Array.FindAll(hosts, host => host.App != null);
-                    _ = await Assert.That(live.Length).IsEqualTo(replicas - 1);
-                    if (replicas == GenesisManifest.MetadataVoters)
-                        _ = await FindLeaderAsync(live, CatalogLogCommand.GroupId, null, token);
+                    var live = await StartSurvivorsAsync(hosts, control, victimIndex, token);
                     owned.ReleaseHeldInternalPort(victim.NodeId);
                     ListenPortPool.IntegrationTests.ReleasePort(victim.Uri.Port);
                     var target = RangeGroupAllocation.InitialGroupId(manifest.ClusterId, victimIndex);
-                    var observed = await KillAfterAckAsync(directory, scenario, token, async () =>
-                    {
-                        var metadata = await FindLeaderAsync(live, CatalogLogCommand.GroupId, null, token);
-                        var catalog = metadata.App.Services.Require<CatalogHostState>();
-                        await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, token);
-                        var before = catalog.Current!;
-                        var parent = Resolve(before, Primary).Parent;
-                        _ = await Assert.That(parent.Owner).IsNotEqualTo(target);
-                        var source = await FindLeaderAsync(live, parent.Owner.ToString("N"), null, token);
-                        await WaitForCatalogAsync(source, before.Revision, token);
-                        await PutAsync(source, Primary, "catalog-ready", token);
-                        await PutAsync(source, KeyInRange(parent, "second"), "second-confirmed", token);
-                        var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
-                        await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Decided, token);
-                    }, applying ? resume.SetResult : null);
+                    var observed = await KillAfterAckAsync(
+                        directory,
+                        scenario,
+                        token,
+                        () => DecideSingleAsync(live, target, token),
+                        applying ? resume.SetResult : null);
                     _ = await Assert.That(observed.Loss!.Voter).IsEqualTo(victim.NodeId);
                     _ = await Assert.That(Decision(observed.View).Change.Successors[0].Owner).IsEqualTo(target);
                     if (!applying)
@@ -131,27 +101,73 @@ public sealed partial class CatalogHandoffElectionHostingTests
                         resume.SetResult();
                     }
 
-                    await VerifyRecoveryAsync(live, observed, token, catalogStayedOnline: true);
+                    await VerifyRecoveryAsync(live, observed, token, true);
                     if (applying)
                     {
                         File.Delete(path);
-                        await control.OpenNodeAsync(victimIndex, token, recovering: true);
-                        var claim = RangeHandoffProof.Identity(manifest.ClusterId, Decision(observed.View).Change);
-                        var app = hosts[victimIndex].App;
-                        var catalog = app.Services.Require<CatalogHostState>();
-                        var registry = app.Services.Require<ReplicaGroupRegistry>();
-                        await (catalog, registry, claim).WaitUntilAsync(
-                            static state => state.catalog.Current is { } view &&
-                                RangeHandoffProof.Find(view, state.claim) is { Released: > 0, Aborted: false } &&
-                                state.registry.TryGetLog(state.claim.Target.ToString("N"), out _),
-                            TimeSpan.FromSeconds(15), TimeProvider.System, token);
-                        await VerifyRestartedAsync(app, claim, observed.Loss.Interrupted!.Value, token, Primary);
+                        await control.OpenNodeAsync(victimIndex, token, true);
+                        await VerifyReopenedAsync(hosts[victimIndex].App, manifest.ClusterId, observed, token);
                     }
                 }
                 finally
                 {
                     await CloseAsync(hosts);
                 }
+            }
+
+            private static async Task<(ServerApplication App, Uri Address)[]> StartSurvivorsAsync(
+                (ServerApplication App, Uri Address)[] hosts, CursorHosts control, int victimIndex, CancellationToken token)
+            {
+                var replicas = hosts.Length;
+                for (var i = 0; i < replicas; i++)
+                {
+                    if (i != victimIndex)
+                        await control.OpenNodeAsync(i, token);
+                }
+
+                var live = Array.FindAll(hosts, static host => host.App != null);
+                _ = await Assert.That(live.Length).IsEqualTo(replicas - 1);
+                if (replicas == GenesisManifest.MetadataVoters)
+                    _ = await FindLeaderAsync(live, CatalogLogCommand.GroupId, null, token);
+                return live;
+            }
+
+            private static async Task DecideSingleAsync((ServerApplication App, Uri Address)[] live, Guid target, CancellationToken token)
+            {
+                var metadata = await FindLeaderAsync(live, CatalogLogCommand.GroupId, null, token);
+                var catalog = metadata.App.Services.Require<CatalogHostState>();
+                await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, token);
+                var before = catalog.Current!;
+                var parent = Resolve(before, Primary).Parent;
+                _ = await Assert.That(parent.Owner).IsNotEqualTo(target);
+                var source = await FindLeaderAsync(live, parent.Owner.ToString("N"), null, token);
+                await WaitForCatalogAsync(source, before.Revision, token);
+                await PutAsync(source, Primary, "catalog-ready", token);
+                await PutAsync(source, KeyInRange(in parent, "second"), "second-confirmed", token);
+                var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
+                await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Decided, token);
+            }
+
+            private static async Task VerifyReopenedAsync(ServerApplication app, Guid cluster, Observation observed, CancellationToken token)
+            {
+                var claim = RangeHandoffProof.Identity(cluster, Decision(observed.View).Change);
+                var catalog = app.Services.Require<CatalogHostState>();
+                var registry = app.Services.Require<ReplicaGroupRegistry>();
+                await (catalog, registry, claim).WaitUntilAsync(
+                    static state => state.catalog.Current is { } view &&
+                        RangeHandoffProof.Find(view, state.claim) is { Released: > 0, Aborted: false } &&
+                        state.registry.TryGetLog(state.claim.Target.ToString("N"), out _),
+                    TimeSpan.FromSeconds(15),
+                    TimeProvider.System,
+                    token);
+                await VerifyRestartedAsync(app, claim, observed.Loss!.Interrupted!.Value, token, Primary);
+            }
+
+            private static int SelectVoter(int replicas)
+            {
+                // Leave the first catalog voter online. The victim must prefer a group other than the source.
+                var last = RangeInitialPlacement.Route(Guid.Empty, Guid.Empty, replicas - 1, replicas);
+                return RangePartitioner.Hash(Primary) >= last.Start ? replicas - 2 : replicas - 1;
             }
 
             private static async Task RunSealerAsync(string root, int replicas, bool applying, CancellationToken token)
@@ -174,8 +190,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     CertPfxPath = Path.Join(root, "voter.pfx"),
                 };
                 using var identity = new ClusterIdentity();
-                await using var app = await VoterHost.StartBoundVoterAsync(identity, (node, peers, replicas, null), path,
-                    Path.Join(root, node.NodeId), token, configuration: (null, null, null, ManualWorker.Suppress<CatalogHandoffWorker>, null), childTls: tls);
+                await using var app = await VoterHost.StartBoundVoterAsync(
+                    identity,
+                    (node, peers, replicas, null),
+                    (path, Path.Join(root, node.NodeId)),
+                    token,
+                    configuration: (null, null, null, ManualWorker.Suppress<CatalogHandoffWorker>, null),
+                    childTls: tls);
                 var group = RangeGroupAllocation.InitialGroupId(manifest.ClusterId, victimIndex);
                 var leader = await FindLeaderAsync([(app, node.Uri)], group.ToString("N"), null, token, TimeSpan.FromSeconds(25));
                 await using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
@@ -193,7 +214,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 if (applying)
                 {
                     var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    var participant = (RangeParticipant)leader.Committer.Applier.RangeParticipant!;
+                    if (leader.Committer.Applier.RangeParticipant is not RangeParticipant participant)
+                        throw new InvalidOperationException("The replica must have an active range participant.");
                     participant.ItemApplied = async stopping =>
                     {
                         entered.SetResult();

@@ -7,9 +7,9 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
-using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -17,22 +17,22 @@ public sealed partial class CatalogHandoffElectionHostingTests
 {
     private sealed class FreshReads : IAsyncDisposable
     {
-        private readonly string Hit;
         private const string Original = "before-handoff";
         private const string Updated = "after-handoff";
-        private readonly string Deleted;
+        private readonly string _hit;
+        private readonly string _deleted;
 
         private readonly ClusterDirectHint _hitHint;
         private readonly ClusterDirectHint _deletedHint;
         private readonly PublicBinaryChannel _native;
         private readonly RespSocketProbe _resp;
 
-        private FreshReads(Authority leader, ulong epoch, RangeRoute range, RespSocketProbe resp)
+        private FreshReads(Authority leader, ulong epoch, in RangeRoute range, RespSocketProbe resp)
         {
-            Hit = KeyInRange(range, "fresh-hit");
-            Deleted = KeyInRange(range, "fresh-deleted");
-            _deletedHint = CursorWire.DirectHint(leader, CursorWire.Cache, Deleted, epoch);
-            _hitHint = CursorWire.DirectHint(leader, CursorWire.Cache, Hit, epoch);
+            _hit = KeyInRange(in range, "fresh-hit");
+            _deleted = KeyInRange(in range, "fresh-deleted");
+            _deletedHint = CursorWire.DirectHint(leader, CursorWire.Cache, _deleted, epoch);
+            _hitHint = CursorWire.DirectHint(leader, CursorWire.Cache, _hit, epoch);
             _native = CreateBinaryChannel(leader.Address);
             _resp = resp;
         }
@@ -44,18 +44,18 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         internal static async Task<FreshReads> OpenAsync(Authority leader, ulong epoch, RangeRoute range, CancellationToken token) =>
-            new(leader, epoch, range, await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(leader.App), token));
+            new(leader, epoch, in range, await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(leader.App), token));
 
-        internal static Task SeedAsync(Authority source, ulong epoch, RangeRoute range, CancellationToken token) =>
+        internal static Task SeedAsync(Authority source, ulong epoch, in RangeRoute range, CancellationToken token) =>
             Task.WhenAll(
-                CursorWire.WriteNativeAsync(source, epoch, KeyInRange(range, "fresh-hit"), Original, token),
-                CursorWire.WriteNativeAsync(source, epoch, KeyInRange(range, "fresh-deleted"), Original, token));
+                CursorWire.WriteNativeAsync(source, epoch, KeyInRange(in range, "fresh-hit"), Original, token),
+                CursorWire.WriteNativeAsync(source, epoch, KeyInRange(in range, "fresh-deleted"), Original, token));
 
         internal static async Task ChangeAsync(Authority target, ulong epoch, RangeRoute range, CancellationToken token)
         {
-            await CursorWire.WriteNativeAsync(target, epoch, KeyInRange(range, "fresh-hit"), Updated, token);
+            await CursorWire.WriteNativeAsync(target, epoch, KeyInRange(in range, "fresh-hit"), Updated, token);
             using var writer = CreateBinaryChannel(target.Address);
-            var deletion = new RemoveAsyncRequest { OperationId = RpcOperationIdentity.New(), CacheName = CursorWire.Cache, Key = KeyInRange(range, "fresh-deleted") };
+            var deletion = new RemoveAsyncRequest { OperationId = RpcOperationIdentity.New(), CacheName = CursorWire.Cache, Key = KeyInRange(in range, "fresh-deleted") };
             var result = await new CacheWireClient(writer).RemoveAsync(deletion, cancellationToken: token);
             _ = await Assert.That(result.Removed).IsTrue();
         }
@@ -81,32 +81,19 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await Console.Out.WriteLineAsync(trace.AsMemory(), token);
         }
 
-        private async Task VerifyFormerAsync(CancellationToken token)
-        {
-            // Explicit native stamps must fail. RESP uses the former leader as an ingress
-            // and must forward both positive and negative reads to the published owner.
-            var pipe = ReadPipelineAsync(token);
-            await Task.WhenAll(RejectAsync(Hit, token), RejectAsync(Deleted, token));
-            var replies = await pipe;
-            _ = await Assert.That((replies[0], replies[1], replies[2], replies[3], replies[4]))
-                .IsEqualTo((Updated, "$-1", ":1", ":0", Updated));
-        }
-
         internal async Task VerifyRefusalAsync(CancellationToken token)
         {
             var pipe = ReadPipelineAsync(token);
-            await Task.WhenAll(RejectAsync(Hit, token), RejectAsync(Deleted, token));
+            await Task.WhenAll(RejectAsync(_hit, token), RejectAsync(_deleted, token));
             foreach (var reply in await pipe)
-            {
                 _ = await Assert.That(reply?.StartsWith("-TRYAGAIN ", StringComparison.Ordinal) == true).IsTrue().Because(reply ?? "<null>");
-            }
         }
 
         internal async Task VerifyValuesAsync(bool changed, CancellationToken token)
         {
             // Native GetMany fans out individual GETs. Repeat a key to check positions even when responses race.
             var pipe = ReadPipelineAsync(token);
-            var values = await Task.WhenAll(ReadAsync(Hit, token), ReadAsync(Deleted, token), ReadAsync(Hit, token));
+            var values = await Task.WhenAll(ReadAsync(_hit, token), ReadAsync(_deleted, token), ReadAsync(_hit, token));
             var expected = changed ? Updated : Original;
             _ = await Assert.That(values[1].Found).IsEqualTo(!changed);
             if (!changed)
@@ -122,13 +109,24 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That((replies[0], replies[1], replies[2], replies[3], replies[4])).IsEqualTo((expected, changed ? "$-1" : Original, ":1", changed ? ":0" : ":1", expected));
         }
 
+        private async Task VerifyFormerAsync(CancellationToken token)
+        {
+            // Explicit native stamps must fail. RESP uses the former leader as an ingress
+            // and must forward both positive and negative reads to the published owner.
+            var pipe = ReadPipelineAsync(token);
+            await Task.WhenAll(RejectAsync(_hit, token), RejectAsync(_deleted, token));
+            var replies = await pipe;
+            _ = await Assert.That((replies[0], replies[1], replies[2], replies[3], replies[4]))
+                .IsEqualTo((Updated, "$-1", ":1", ":0", Updated));
+        }
+
         private Task<string?[]> ReadPipelineAsync(CancellationToken token) =>
-            _resp.SendPipelineAsync([["GET", Hit], ["GET", Deleted], ["EXISTS", Hit], ["EXISTS", Deleted], ["GET", Hit]], token);
+            _resp.SendPipelineAsync([["GET", _hit], ["GET", _deleted], ["EXISTS", _hit], ["EXISTS", _deleted], ["GET", _hit]], token);
 
         private Task<GetValueAsyncResponse> ReadAsync(string key, CancellationToken token)
         {
             var read = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = key };
-            var call = new ClusterDirectCall { Operation = BinaryOperation.GetValue, Hint = key == Hit ? _hitHint : _deletedHint, PayloadMessage = read };
+            var call = new ClusterDirectCall { Operation = BinaryOperation.GetValue, Hint = string.Equals(key, _hit, StringComparison.Ordinal) ? _hitHint : _deletedHint, PayloadMessage = read };
             return _native.ExchangeAsync(BinaryOperation.ClusterCall, call, GetValueAsyncResponse.Parser, null, token);
         }
 

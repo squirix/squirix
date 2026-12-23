@@ -7,10 +7,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
-using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
@@ -64,37 +61,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 throw new InvalidOperationException("The client probe requires published range ownership.");
 
             var group = endpoint.Committer.GroupId;
-            if (owner.Placement.StorageId == group && owner.Parent.Epoch == epoch)
-                return owner.Hint(state.ClusterId, endpoint.Term);
-
-            // Probe the actual pending target or retired source, not a malformed stamp.
-            var id = Guid.ParseExact(group, "N");
-            var decisions = state.Ranges!.Metadata.Decisions;
-            for (int i = decisions.Length - 1; i >= 0; i--)
-            {
-                var change = decisions[i].Change;
-                if (!change.IsTransfer || decisions[i].Aborted)
-                    continue;
-                var parent = change.Parents[0];
-                if (parent.Epoch != epoch || owner.Hash < parent.Start || owner.Hash >= parent.End)
-                    continue;
-                var target = change.Successors[0].Owner == id;
-                if (!target && parent.Owner != id)
-                    continue;
-                return new ClusterDirectHint(group, epoch, endpoint.Term, target)
-                {
-                    Range = new NativeRangeStamp(state.ClusterId, parent.Id,
-                        target ? change.TargetConfiguration : change.SourceConfiguration,
-                        target ? change.Attempt : Guid.Empty, owner.Hash),
-                };
-            }
-
-            // A competing create can run before reservation. Only the assigned group may serve it.
-            return new ClusterDirectHint(group, epoch, endpoint.Term)
-            {
-                Range = new NativeRangeStamp(state.ClusterId, owner.Parent.Id,
-                    RangeDecisionLedger.Configuration(state, id), Guid.Empty, owner.Hash),
-            };
+            return string.Equals(owner.Placement.StorageId, group, StringComparison.Ordinal) && owner.Parent.Epoch == epoch
+                ? owner.Hint(state.ClusterId, endpoint.Term)
+                : ParticipantHint(state, endpoint, in owner, epoch);
         }
 
         internal static Task VerifyFencedAsync((Authority Source, Authority Target) pair, ulong epoch, string[] keys, ClientHistory? history, CancellationToken token) =>
@@ -138,19 +107,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
             where T : WireMessage =>
             channel.ExchangeAsync(BinaryOperation.ClusterCall, new ClusterDirectCall { Operation = operation, Hint = hint, PayloadMessage = request }, parser, null, token);
 
-        private static async Task VerifyNativeValueAsync(Authority endpoint, ulong epoch, string key, string expected, bool asking, ClientHistory? history, CancellationToken token)
-        {
-            using var channel = CreateBinaryChannel(endpoint.Address);
-            var hint = DirectHint(endpoint, Cache, key, epoch);
-            _ = await Assert.That(hint.Asking).IsEqualTo(asking);
-            var get = new GetValueAsyncRequest { CacheName = Cache, Key = key };
-            var call = history?.Begin(endpoint, epoch, "Native", "GET", key);
-            var answer = await ExchangeAsync(channel, in hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, token);
-            var actual = answer.Found ? Encoding.UTF8.GetString(answer.Value!.BinaryValue.Span) : null;
-            call?.Complete(answer.Found ? "value" : "miss", actual);
-            _ = await Assert.That(actual).IsEqualTo(expected);
-        }
-
         internal static async Task VerifyNativeRefusalAsync<T>(
             PublicBinaryChannel channel, ClusterDirectHint hint, BinaryOperation operation, WireMessage request, WireParser<T> parser, ClientHistory.Call? call, CancellationToken token)
             where T : WireMessage
@@ -166,6 +122,60 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
 
             throw new InvalidOperationException($"The frozen Native route served {operation}.");
+        }
+
+        private static ClusterDirectHint ParticipantHint(CatalogCheckpoint state, Authority endpoint, in NativeRangeAuthority owner, ulong epoch)
+        {
+            var group = endpoint.Committer.GroupId;
+
+            // Probe the actual pending target or retired source, not a malformed stamp.
+            var id = Guid.ParseExact(group, "N");
+            var decisions = state.Ranges!.Metadata.Decisions;
+            for (var i = decisions.Length - 1; i >= 0; i--)
+            {
+                var change = decisions[i].Change;
+                if (!change.IsTransfer || decisions[i].Aborted)
+                    continue;
+                var parent = change.Parents[0];
+                if (parent.Epoch != epoch || owner.Hash < parent.Start || owner.Hash >= parent.End)
+                    continue;
+                var target = change.Successors[0].Owner == id;
+                if (!target && parent.Owner != id)
+                    continue;
+                return new ClusterDirectHint(group, epoch, endpoint.Term, target)
+                {
+                    Range = new NativeRangeStamp(
+                        state.ClusterId,
+                        parent.Id,
+                        target ? change.TargetConfiguration : change.SourceConfiguration,
+                        target ? change.Attempt : Guid.Empty,
+                        owner.Hash),
+                };
+            }
+
+            // A competing create can run before reservation. Only the assigned group may serve it.
+            return new ClusterDirectHint(group, epoch, endpoint.Term)
+            {
+                Range = new NativeRangeStamp(
+                    state.ClusterId,
+                    owner.Parent.Id,
+                    RangeDecisionLedger.Configuration(state, id),
+                    Guid.Empty,
+                    owner.Hash),
+            };
+        }
+
+        private static async Task VerifyNativeValueAsync(Authority endpoint, ulong epoch, string key, string expected, bool asking, ClientHistory? history, CancellationToken token)
+        {
+            using var channel = CreateBinaryChannel(endpoint.Address);
+            var hint = DirectHint(endpoint, Cache, key, epoch);
+            _ = await Assert.That(hint.Asking).IsEqualTo(asking);
+            var get = new GetValueAsyncRequest { CacheName = Cache, Key = key };
+            var call = history?.Begin(endpoint, epoch, "Native", "GET", key);
+            var answer = await ExchangeAsync(channel, in hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, token);
+            var actual = answer.Found ? Encoding.UTF8.GetString(answer.Value!.BinaryValue.Span) : null;
+            call?.Complete(answer.Found ? "value" : "miss", actual);
+            _ = await Assert.That(actual).IsEqualTo(expected);
         }
 
         private static async Task VerifyRespRefusalAsync(ClientHistory.Call? call, Task<string?> attempt)

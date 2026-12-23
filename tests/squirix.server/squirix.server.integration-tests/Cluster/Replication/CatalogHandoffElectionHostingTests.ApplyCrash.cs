@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -9,9 +8,8 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
-using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -25,7 +23,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
-    public Task CrashDuringTargetApply(CancellationToken token) => FullRestart.RangeRestart.RunAsync(token, nameof(CrashDuringTargetApply));
+    public Task CrashDuringTargetApply(CancellationToken token) => FullRestart.RangeRestart.RunAsync(nameof(CrashDuringTargetApply), token);
 
     private static partial class FullRestart
     {
@@ -38,7 +36,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var claim = Decision(catalog.Current!);
                 var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var participant = (RangeParticipant)target.Committer.Applier.RangeParticipant!;
+                if (target.Committer.Applier.RangeParticipant is not RangeParticipant participant)
+                    throw new InvalidOperationException("The replica must have an active range participant.");
                 participant.ItemApplied = async stopping =>
                 {
                     stopping.ThrowIfCancellationRequested();
@@ -46,7 +45,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     await release.Task.WaitAsync(token);
                 };
 
-                var activation = Task.Run(() => CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Confirmed, token), token);
+                var activation = ActivateAsync(metadata, id, token);
                 try
                 {
                     var first = await Task.WhenAny(entered.Task, activation).WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
@@ -65,6 +64,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     _ = release.TrySetResult();
                     await activation;
                 }
+            }
+
+            private static async Task ActivateAsync(Authority metadata, RangeTransferIdentity id, CancellationToken token)
+            {
+                // The interrupted apply must not block the test that releases it.
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                token.ThrowIfCancellationRequested();
+                await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Confirmed, token);
             }
 
             private static async Task<string> VerifyStoppedPrefixAsync(Authority target, RangeTransferIdentity id, CancellationToken token)
@@ -98,7 +105,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(target.Committer.Applier.AppliedIndex).IsLessThan(origin.Index);
                 var view = catalog.Current!;
                 _ = await Assert.That(Decision(view)).IsEqualTo(claim);
-                return string.Create(CultureInfo.InvariantCulture, $"{origin.Index},{record.Position.Term}");
+                return $"{origin.Index},{record.Position.Term}";
             }
 
             private static async Task<(ReplicaEntryOrigin Origin, string Pending)> VerifyPrefixAsync(

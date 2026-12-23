@@ -8,7 +8,6 @@ using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
@@ -31,28 +30,36 @@ public sealed partial class CatalogHandoffElectionHostingTests
     {
         internal enum CursorCut
         {
-            Frozen,
-            Sealed,
-            Decided,
-            Activated,
-            Confirmed,
-            Released,
+            Frozen = 0,
+            Sealed = 1,
+            Decided = 2,
+            Activated = 3,
+            Confirmed = 4,
+            Released = 5,
         }
-
-        private static CatalogCheckpoint State(Authority leader) =>
-            leader.App.Services.Require<CatalogHostState>().Current!;
-
-        private static RangeDecision Proof(CatalogCheckpoint state, RangeTransferIdentity id) =>
-            RangeHandoffProof.Find(state, id) ?? throw new InvalidDataException("The exact range attempt is absent.");
 
         internal static async Task<RangeTransferIdentity> ReserveRangeAsync(
             Authority metadata, RangeRoute parent, Guid target, Guid plan, HandoffBoundary? after, HandoffBoundary? through, CancellationToken token)
         {
             var state = State(metadata);
             var successor = parent with { Id = Guid.NewGuid(), Epoch = parent.Epoch + 1, Owner = target };
-            var change = new RangeChange(plan, Guid.NewGuid(), RangeDecisionLedger.Configuration(state, parent.Owner),
-                RangeDecisionLedger.Configuration(state, target), [parent], [successor]) { After = after, Through = through };
-            var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.Range, null, null, null,
+            var change = new RangeChange(
+                plan,
+                Guid.NewGuid(),
+                RangeDecisionLedger.Configuration(state, parent.Owner),
+                RangeDecisionLedger.Configuration(state, target),
+                [parent],
+                [successor])
+            { After = after, Through = through };
+            var command = new CatalogLogCommand(
+                CatalogLogCommand.RangeVersion,
+                state.ClusterId,
+                0,
+                0,
+                CatalogOperation.Range,
+                null,
+                null,
+                null,
                 Range: new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change));
             var reserved = await metadata.Committer.CommitCatalogAsync(command, token);
             var id = RangeHandoffProof.Identity(state.ClusterId, change);
@@ -60,13 +67,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
             return id;
         }
 
-        internal static async Task AdvanceToAsync(Authority metadata, RangeTransferIdentity id, CursorCut stop, CancellationToken token, bool expectAbort = false)
+        internal static Task AdvanceToAsync(Authority metadata, RangeTransferIdentity id, CursorCut stop, CancellationToken token, bool expectAbort = false)
         {
             var services = metadata.App.Services;
             var catalog = services.Require<CatalogHostState>();
             var peers = ConnectParticipants(services).RangePeers(catalog, services.Require<ReplicaGroupCommitters>(), null);
             var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), catalog.LocalNodeId, peers);
-            await catalog.WaitUntilValueAsync(
+            return catalog.WaitUntilValueAsync(
                 async (host, stopping) =>
                 {
                     var state = host.Current!;
@@ -80,21 +87,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
                     try
                     {
-                        if (stop == CursorCut.Activated && proof.Decision != 0 && proof.Published == 0 &&
-                            (await peers.ReadAsync(id.Target, id, stopping))?.Step == RangeTransferStep.Activate)
+                        if (await ReachedParticipantAsync(peers, id, proof, stop, stopping))
                             return true;
-
-                        if (stop == CursorCut.Confirmed && proof.Published != 0 &&
-                            (await peers.ReadAsync(id.Target, id, stopping))?.Step == RangeTransferStep.Publish)
-                            return true;
-
-                        if (stop is CursorCut.Frozen or CursorCut.Sealed)
-                        {
-                            var group = stop == CursorCut.Frozen ? id.Parent.Owner : id.Target;
-                            var step = stop == CursorCut.Frozen ? RangeTransferStep.Freeze : RangeTransferStep.Seal;
-                            if ((await peers.ReadAsync(group, id, stopping))?.Step == step)
-                                return true;
-                        }
 
                         _ = await driver.AdvanceAsync(state, RangeHandoffWorker.Pending(state), stopping);
                     }
@@ -108,6 +102,34 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 TimeSpan.FromSeconds(30),
                 token);
         }
+
+        private static async Task<bool> ReachedParticipantAsync(
+            RangeHandoffDriver.Peers peers, RangeTransferIdentity id, RangeDecision proof, CursorCut stop, CancellationToken stopping)
+        {
+            if (stop == CursorCut.Activated && proof.Decision != 0 && proof.Published == 0 &&
+                (await peers.ReadAsync(id.Target, id, stopping))?.Step == RangeTransferStep.Activate)
+                return true;
+
+            if (stop == CursorCut.Confirmed && proof.Published != 0 &&
+                (await peers.ReadAsync(id.Target, id, stopping))?.Step == RangeTransferStep.Publish)
+                return true;
+
+            if (stop is CursorCut.Frozen or CursorCut.Sealed)
+            {
+                var group = stop == CursorCut.Frozen ? id.Parent.Owner : id.Target;
+                var step = stop == CursorCut.Frozen ? RangeTransferStep.Freeze : RangeTransferStep.Seal;
+                if ((await peers.ReadAsync(group, id, stopping))?.Step == step)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static CatalogCheckpoint State(Authority leader) =>
+            leader.App.Services.Require<CatalogHostState>().Current!;
+
+        private static RangeDecision Proof(CatalogCheckpoint state, RangeTransferIdentity id) =>
+            RangeHandoffProof.Find(state, id) ?? Utils.ThrowHelper.Throw<RangeDecision>(new InvalidDataException("The exact range attempt is absent."));
 
         private static async Task DecideTailAsync(
             Authority metadata, (Authority Source, Authority Target) pair, CursorState state, CancellationToken token)
@@ -148,19 +170,41 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await RejectStaleActivationAsync(prior.Revision + 1, metadata.Term);
             }
 
-            async Task RejectStaleActivationAsync(ulong revision, ulong term)
+            Task RejectStaleActivationAsync(ulong revision, ulong term)
             {
-                var record = new RangeTransferRecord(state.Prefix, default, RangeTransferStep.Activate,
-                    prefix.Barrier!.Value, 1, prefix.Digest!, Seal: prefix.Ready, Decision: new(revision, term));
-                var frame = new RangePeerFrame
-                {
-                    Action = RangePeerAction.Append, Group = state.Prefix.Target, Identity = state.Prefix, Record = record, Term = pair.Target.Term,
-                };
-                _ = await Assert.That(frame.IsRequest()).IsTrue();
-                var handler = pair.Target.App.Services.Require<IRangeHandoffHandler>();
-                var sender = metadata.App.Services.Require<CatalogHostState>().LocalNodeId;
-                _ = await Assert.That(await handler.ExecuteRangeAsync(sender, frame, token)).IsNull();
+                return RejectActivationAsync(metadata, pair.Target, state.Prefix, prefix, (revision, term), token);
             }
+        }
+
+        private static async Task RejectActivationAsync(
+            Authority metadata,
+            Authority target,
+            RangeTransferIdentity identity,
+            RangeDecision prefix,
+            (ulong Revision, ulong Term) decision,
+            CancellationToken token)
+        {
+            var record = new RangeTransferRecord(
+                identity,
+                default,
+                RangeTransferStep.Activate,
+                prefix.Barrier!.Value,
+                1,
+                prefix.Digest!,
+                Seal: prefix.Ready,
+                Decision: new(decision.Revision, decision.Term));
+            var frame = new RangePeerFrame
+            {
+                Action = RangePeerAction.Append,
+                Group = identity.Target,
+                Identity = identity,
+                Record = record,
+                Term = target.Term,
+            };
+            _ = await Assert.That(frame.IsRequest()).IsTrue();
+            var handler = target.App.Services.Require<IRangeHandoffHandler>();
+            var sender = metadata.App.Services.Require<CatalogHostState>().LocalNodeId;
+            _ = await Assert.That(await handler.ExecuteRangeAsync(sender, frame, token)).IsNull();
         }
 
         private static async Task VerifyCursorAsync(CatalogCheckpoint before, CatalogCheckpoint current, CursorState state)

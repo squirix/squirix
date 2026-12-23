@@ -1,16 +1,17 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.ProtocolModel;
-using System.IO;
-using Squirix.Transport.Wire;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -28,6 +29,8 @@ public sealed class GroupedSealConformanceTests
     private static readonly RangeTransferRecord Prior = Seal(5, 7) with { Position = new(1, 1), Seal = new(1, 1) };
 
     /// <summary>A committed prefix may survive even when a new term reuses the same indices.</summary>
+    /// <param name="committedCount">The number of committed records.</param>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Arguments(0)]
     [Arguments(1)]
@@ -36,7 +39,7 @@ public sealed class GroupedSealConformanceTests
     {
         using var directory = new TempDirectory("range-seals");
         RangeControlRun run;
-        var committed = 1UL + (ulong)committedCount;
+        var committed = 1UL + ulong.CreateChecked(committedCount);
         await using (var original = Open(directory))
         {
             await original.OpenSeededAsync(token);
@@ -53,8 +56,8 @@ public sealed class GroupedSealConformanceTests
             if (committed > 1)
                 await CommitAsync(original, committed, token);
             var prefix = await ReplayAsync(original, token);
-            await VerifyAsync(prefix, 1);
-            await VerifyAsync(prefix, 2);
+            await VerifyAsync(run, committedCount, prefix, 1);
+            await VerifyAsync(run, committedCount, prefix, 2);
         }
 
         await using var recovered = Open(directory);
@@ -70,7 +73,7 @@ public sealed class GroupedSealConformanceTests
         }
 
         var replay = await ReplayAsync(recovered, token);
-        await VerifyAsync(replay, 3);
+        await VerifyAsync(run, committedCount, replay, 3);
         var retry = new RangeControlRun(2, replay.Fork(), new(4, 2));
         _ = await Assert.That(retry.Prepare(0, new(First, 2), Allow)).IsNull();
         _ = await Assert.That(retry.Prepare(1, new(Second, 2), Allow)).IsNull();
@@ -79,18 +82,6 @@ public sealed class GroupedSealConformanceTests
         _ = await Assert.That(Position(receipts[0])).IsEqualTo(EmptyIntervalTrace.SealReceipt((2, 1), committedCount > 0 ? (2UL, 1UL) : null, 3));
         var selected = committedCount > 1 ? (3UL, 1UL) : (3UL, 2UL);
         _ = await Assert.That(Position(receipts[1])).IsEqualTo(EmptyIntervalTrace.SealReceipt(selected, selected, 3));
-
-        async Task VerifyAsync(RangeTransferReplay history, ulong applied)
-        {
-            var actual = run.Results(history, applied);
-            var a = EmptyIntervalTrace.SealReceipt((2, 1), committedCount > 0 ? (2UL, 1UL) : null, applied);
-            var b = EmptyIntervalTrace.SealReceipt((3, 1), committedCount > 1 ? (3UL, 1UL) : null, applied);
-            _ = await Assert.That(Position(actual[0])).IsEqualTo(a);
-            _ = await Assert.That(actual[1]).IsNull();
-            _ = await Assert.That(Position(actual[2])).IsEqualTo(b);
-            _ = await Assert.That(Position(actual[3])).IsEqualTo(a);
-            _ = await Assert.That(actual[4]).IsNull();
-        }
     }
 
     /// <summary>The first request leads immediately, and queued requests respect item and byte limits.</summary>
@@ -119,6 +110,7 @@ public sealed class GroupedSealConformanceTests
     }
 
     /// <summary>Prior seals, retry receipts and conflicting decisions remain independent in one append.</summary>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ActivationRunKeepsSeparateDecisions(CancellationToken token)
     {
@@ -153,14 +145,14 @@ public sealed class GroupedSealConformanceTests
     }
 
     /// <summary>Local bytes are reusable only with the exact generation, role, digest and complete payload.</summary>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task LocalReadChecksGenerationAndDigest(CancellationToken token)
     {
         byte[] bytes = [4, 5, 6];
         var hash = ReplicaTargetStageDigest.Hash(bytes);
-        var expected = new RangeTransferManifest(First.Identity, First.Freeze, 3, 1,
-            ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, hash));
-        using var stream = new MemoryStream(bytes);
+        var expected = new RangeTransferManifest(First.Identity, First.Freeze, 3, 1, ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, hash));
+        await using var stream = new MemoryStream(bytes);
         _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(expected, expected, stream, token)).IsTrue();
         foreach (var mixed in new[]
         {
@@ -178,6 +170,8 @@ public sealed class GroupedSealConformanceTests
     }
 
     /// <summary>Only a committed target chunk may survive a restart without the original local bytes.</summary>
+    /// <param name="committed">Whether the operation committed before recovery.</param>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -186,8 +180,7 @@ public sealed class GroupedSealConformanceTests
         using var directory = new TempDirectory("range-local-wal");
         byte[] bytes = [40, 41, 42];
         var chunk = First with { Step = RangeTransferStep.Chunk, Position = new(1, 1), Digest = ReplicaTargetStageDigest.Hash(bytes), Chunk = bytes };
-        var seal = First with { Position = new(2, 2), Seal = new(2, 2), Sequence = 1,
-            Digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest) };
+        var seal = First with { Position = new(2, 2), Seal = new(2, 2), Sequence = 1, Digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest) };
         await using (var target = Open(directory))
         {
             await target.OpenSeededAsync(token);
@@ -204,8 +197,9 @@ public sealed class GroupedSealConformanceTests
         if (!committed)
         {
             _ = await Assert.That(replay.Latest(chunk.Identity.Attempt)).IsNull();
-            _ = await Assert.That(() => replay.Append(seal.Encode(), seal.Position)).Throws<InvalidDataException>();
-            _ = await Assert.That(async () => await RangeParticipantStage.OpenAsync(recovered, activation, token)).Throws<InvalidDataException>();
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((replay, seal), static state => state.replay.Append(state.seal.Encode(), state.seal.Position));
+            var open = RangeParticipantStage.OpenAsync(recovered, activation, token);
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(open, TimeSpan.FromSeconds(5), TimeProvider.System, token);
             return;
         }
 
@@ -214,12 +208,13 @@ public sealed class GroupedSealConformanceTests
         await CommitAsync(recovered, 2, token);
         _ = await Assert.That((await ReplayAsync(recovered, token)).Latest(chunk.Identity.Attempt)).IsEqualTo(seal);
         await using var local = await RangeParticipantStage.OpenAsync(recovered, activation, token);
-        var value = new byte[3];
+        var value = GC.AllocateArray<byte>(3);
         await local.ReadExactlyAsync(value, token);
         _ = await Assert.That(value.AsSpan().SequenceEqual(new byte[] { 40, 41, 42 })).IsTrue();
     }
 
     /// <summary>Delayed messages for a retired generation cannot invalidate the returned image.</summary>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task OldControlsKeepReturnedGeneration(CancellationToken token)
     {
@@ -230,8 +225,7 @@ public sealed class GroupedSealConformanceTests
         var returned = First.Identity with { Plan = Guid.NewGuid(), Attempt = Guid.NewGuid(), Parent = First.Identity.Parent with { Id = Guid.NewGuid(), Epoch = 2 } };
         byte[] fresh = [42];
         var chunk = new RangeTransferRecord(returned, new(3, 2), RangeTransferStep.Chunk, new(14, 2), 0, ReplicaTargetStageDigest.Hash(fresh), fresh);
-        var seal = new RangeTransferRecord(returned, new(4, 2), RangeTransferStep.Seal, chunk.Freeze, 1,
-            ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest), Seal: new(4, 2));
+        var seal = new RangeTransferRecord(returned, new(4, 2), RangeTransferStep.Seal, chunk.Freeze, 1, ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest), Seal: new(4, 2));
         await using (var target = Open(directory))
         {
             await target.OpenSeededAsync(token);
@@ -250,7 +244,7 @@ public sealed class GroupedSealConformanceTests
             retire with { Position = new(5, 3) },
             First with { Step = RangeTransferStep.Activate, Position = new(5, 3), Decision = new(9, 2), Seal = new(1, 1) },
         })
-            _ = await Assert.That(() => replay.Append(stale.Encode(), stale.Position)).Throws<InvalidDataException>();
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((replay, stale), static state => state.replay.Append(state.stale.Encode(), state.stale.Position));
 
         _ = await Assert.That(replay.Latest(returned.Attempt)).IsEqualTo(seal);
         _ = await Assert.That(replay.Latest(origin.Attempt)).IsEqualTo(retire);
@@ -260,7 +254,19 @@ public sealed class GroupedSealConformanceTests
         _ = await Assert.That(local.ReadByte()).IsEqualTo(-1);
     }
 
-    private static async Task<RangeTransferReplay> ReplayAsync(IFollowerLog log, CancellationToken token)
+    private static async Task VerifyAsync(RangeControlRun run, int committedCount, RangeTransferReplay history, ulong applied)
+    {
+        var actual = run.Results(history, applied);
+        var a = EmptyIntervalTrace.SealReceipt((2, 1), committedCount > 0 ? (2UL, 1UL) : null, applied);
+        var b = EmptyIntervalTrace.SealReceipt((3, 1), committedCount > 1 ? (3UL, 1UL) : null, applied);
+        _ = await Assert.That(Position(actual[0])).IsEqualTo(a);
+        _ = await Assert.That(actual[1]).IsNull();
+        _ = await Assert.That(Position(actual[2])).IsEqualTo(b);
+        _ = await Assert.That(Position(actual[3])).IsEqualTo(a);
+        _ = await Assert.That(actual[4]).IsNull();
+    }
+
+    private static async Task<RangeTransferReplay> ReplayAsync(FollowerLog log, CancellationToken token)
     {
         var replay = new RangeTransferReplay(Cluster, Target, 1);
         var status = await log.GetStatusAsync(token);
@@ -269,6 +275,7 @@ public sealed class GroupedSealConformanceTests
             var item = (await log.ReadEntriesAsync(i, 1, token)).Entries[0];
             replay.Append(item.PayloadSpan, new(item.LogIndex, item.Term));
         }
+
         return replay;
     }
 
@@ -292,9 +299,8 @@ public sealed class GroupedSealConformanceTests
 
     private static RangeTransferRecord Seal(int start, int attempt)
     {
-        var parent = new RangeRoute(new Guid(start + 100, 0, 0, new byte[8]), (ulong)start, (ulong)start + 1, Source, 1);
-        var id = new RangeTransferIdentity(Cluster, new Guid(start + 200, 0, 0, new byte[8]), new Guid(attempt, 0, 0, new byte[8]),
-            parent, parent.Start, parent.End, Target, 1, 1, null, null);
+        var parent = new RangeRoute(new Guid(start + 100, 0, 0, new byte[8]), ulong.CreateChecked(start), ulong.CreateChecked(start) + 1, Source, 1);
+        var id = new RangeTransferIdentity(Cluster, new Guid(start + 200, 0, 0, new byte[8]), new Guid(attempt, 0, 0, new byte[8]), parent, parent.Start, parent.End, Target, 1, 1, null, null);
         return new(id, default, RangeTransferStep.Seal, new(1, 1), 0, ReplicaTargetStageDigest.Empty);
     }
 
@@ -303,7 +309,6 @@ public sealed class GroupedSealConformanceTests
     private static FollowerLog Open(string directory)
     {
         var group = Target.ToString("N");
-        return new FollowerLog(directory, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance,
-            new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }, Cluster);
+        return new FollowerLog(directory, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }, Cluster);
     }
 }

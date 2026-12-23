@@ -2,37 +2,24 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
-    /// <summary>Retains the first batch and both acknowledged tails across separate source and target elections.</summary>
-    /// <param name="replicas">The number of voting replicas in each data group.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(3)]
-    [Arguments(5)]
-    [Timeout(200_000)]
-    public Task CursorSurvivesBothLeaderExits(int replicas, CancellationToken token) =>
-        RunHandoffAsync(default, token, replicas: replicas, cursor: CursorSchedule.AfterPublication);
-
     private static partial class CursorHandoff
     {
         private const string PrefixValue = "durable-prefix";
@@ -40,32 +27,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private const string RespBefore = "resp-before-freeze";
         private const string NativeAfter = "native-after-move";
         private const string RespAfter = "resp-after-move";
-
-        private sealed record CursorKeys(string Prefix, string NativeTail, string RespTail, string Missing)
-        {
-            internal static CursorKeys For(RangeRoute range)
-            {
-                var selected = new System.Collections.Generic.SortedDictionary<ulong, string>();
-                for (int i = 0; i < 65536 && selected.Count < 4; i++)
-                {
-                    var key = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"cursor-{i}");
-                    var hash = RangePartitioner.Hash(key);
-                    if (hash >= range.Start && hash < range.End)
-                        selected[hash] = key;
-                }
-
-                if (selected.Count != 4)
-                    throw new InvalidOperationException("Four distinct hashes are required in the source range.");
-                var keys = new string[4];
-                selected.Values.CopyTo(keys, 0);
-                return new CursorKeys(keys[0], keys[1], keys[2], keys[3]);
-            }
-        }
-
-        private sealed record CursorState(CursorKeys Keys, RangeTransferIdentity Prefix, RangeTransferIdentity Tail, RangeTransferRecord Freeze)
-        {
-            internal (string Source, string Target) Groups => (Tail.Parent.Owner.ToString("N"), Tail.Target.ToString("N"));
-        }
 
         internal static async Task RunAsync(
             (ServerApplication App, Uri Address)[] hosts,
@@ -78,7 +39,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await initial.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(35), TimeProvider.System, token);
             var view = initial.Current!;
             var parent = view.Ranges!.Routes[1];
-            var keys = CursorKeys.For(parent);
+            var keys = CursorKeys.For(in parent);
             var target = selectedTarget ?? Other(view.Groups!, parent.Owner);
             var groups = (Source: parent.Owner.ToString("N"), Target: target.ToString("N"));
             var pair = cursor == CursorSchedule.AfterPublication
@@ -120,14 +81,28 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 return;
             }
 
+            await ReplaceAfterPublicationAsync(hosts, control, metadata, pair.Source, state, token);
+        }
+
+        private static async Task ReplaceAfterPublicationAsync(
+            (ServerApplication App, Uri Address)[] hosts,
+            (ReplicaNetworkFaults Faults, CursorHosts Nodes) control,
+            Authority metadata,
+            Authority priorSource,
+            CursorState state,
+            CancellationToken token)
+        {
+            var groups = state.Groups;
+            var keys = state.Keys;
+            var tail = state.Tail;
             var before = State(metadata);
-            await pair.Source.App.DisposeAsync();
-            var electedSource = await FindLeaderAsync(hosts, groups.Source, pair.Source.App, token);
-            _ = await Assert.That(electedSource.Term).IsGreaterThan(pair.Source.Term);
-            var newMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, pair.Source.App, token);
+            await priorSource.App.DisposeAsync();
+            var electedSource = await FindLeaderAsync(hosts, groups.Source, priorSource.App, token);
+            _ = await Assert.That(electedSource.Term).IsGreaterThan(priorSource.Term);
+            var newMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, priorSource.App, token);
             await WaitForCatalogAsync(newMetadata, before.Revision, token);
             await VerifyCursorAsync(before, State(newMetadata), state);
-            await control.Nodes.RestartAsync(pair.Source.Address, token);
+            await control.Nodes.RestartAsync(priorSource.Address, token);
             var separated = await SeparateAsync(hosts, groups, control.Faults, token);
             await CreateRace.WaitForViewsAsync(separated, before.Revision, token);
             await DecideTailAsync(newMetadata, separated, state, token);
@@ -158,6 +133,32 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var target = await FindLeaderAsync(hosts, groups.Target, pair.Source.App, token);
             cut.Heal();
             return (pair.Source, target);
+        }
+
+        private sealed record CursorKeys(string Prefix, string NativeTail, string RespTail, string Missing)
+        {
+            internal static CursorKeys For(in RangeRoute range)
+            {
+                var selected = new System.Collections.Generic.SortedDictionary<ulong, string>();
+                for (var i = 0; i < 65536 && selected.Count < 4; i++)
+                {
+                    var key = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"cursor-{i}");
+                    var hash = RangePartitioner.Hash(key);
+                    if (hash >= range.Start && hash < range.End)
+                        selected[hash] = key;
+                }
+
+                if (selected.Count != 4)
+                    throw new InvalidOperationException("Four distinct hashes are required in the source range.");
+                var keys = new string[4];
+                selected.Values.CopyTo(keys, 0);
+                return new CursorKeys(keys[0], keys[1], keys[2], keys[3]);
+            }
+        }
+
+        private sealed record CursorState(CursorKeys Keys, RangeTransferIdentity Prefix, RangeTransferIdentity Tail, RangeTransferRecord Freeze)
+        {
+            internal (string Source, string Target) Groups => (Tail.Parent.Owner.ToString("N"), Tail.Target.ToString("N"));
         }
     }
 

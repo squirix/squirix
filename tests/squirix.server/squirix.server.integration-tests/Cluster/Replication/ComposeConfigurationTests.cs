@@ -49,7 +49,7 @@ public sealed class ComposeConfigurationTests
     /// <summary>The mounted manifest admits the three demo groups. Expansion uses only the join path.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task RangeManifestMatchesBootstrapAndExpansion(CancellationToken cancellationToken)
+    public async Task RangeManifestMatchesExpansion(CancellationToken cancellationToken)
     {
         var docker = Path.Join(RepositoryRootFinder.Find(), "docker");
         var manifest = await CatalogGenesisStore.ReadExplicitManifestAsync(Path.Join(docker, "dynamic-genesis.json"), cancellationToken);
@@ -60,7 +60,12 @@ public sealed class ComposeConfigurationTests
         _ = await Assert.That(plans.Length).IsEqualTo(3);
         foreach (var voter in manifest.Voters)
         {
-            var path = Path.Join(docker, "node-" + voter.NodeId.ToLowerInvariant(), "appsettings.json");
+            var folder = string.Create(voter.NodeId.Length, voter.NodeId, static (chars, id) =>
+            {
+                for (var i = 0; i < id.Length; i++)
+                    chars[i] = char.ToLowerInvariant(id[i]);
+            });
+            var path = Path.Join(docker, "node-" + folder, "appsettings.json");
             var node = await Configurator.LoadAsync(path, cancellationToken);
             _ = await Assert.That(Guid.Parse(node.ClusterId)).IsEqualTo(manifest.ClusterId);
             _ = await Assert.That(node.NodeId).IsEqualTo(voter.NodeId);

@@ -40,8 +40,7 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var owned = identity!;
         using var volumes = new TempDirectory("catalog-preferred-late");
-        var genesis = RangeHostingManifest.Create(Guid.NewGuid(),
-            [CatalogElectionHostingTests.Voter(peers[0], 1), CatalogElectionHostingTests.Voter(peers[1], 2), CatalogElectionHostingTests.Voter(peers[2], 3)]);
+        var genesis = RangeHostingManifest.Create(Guid.NewGuid(), [CatalogElectionHostingTests.Voter(peers[0], 1), CatalogElectionHostingTests.Voter(peers[1], 2), CatalogElectionHostingTests.Voter(peers[2], 3)]);
         var applicant = CatalogElectionHostingTests.Voter(peers[3], 4);
         var path = Path.Join(volumes, "genesis.json");
         var disk = Path.Join(volumes, "preferred");
@@ -100,7 +99,7 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         var (_, _, certificate) = await ClusterIdentity.ResolveForNodeAsync(identity, new TopologyOptions(peers) { NodeId = node.NodeId, Uri = node.Uri }, token);
         using var material = certificate!;
         using var volume = await RangeVolume.OpenAsync(joining.Disk, joining.Cluster, token);
-        var store = new CatalogJoinStore(volume.DataDirectory, rangeFormat: true);
+        var store = new CatalogJoinStore(volume.DataDirectory, true);
         var request = await store.PrepareAsync(joining.Cluster, joining.Node with { Incarnation = Guid.Empty }, token, 3);
         var client = new CatalogSeedClient(material, TimeProvider.System);
         var reply = await client.JoinForAdmissionAsync([(peers[0].NodeId, peers[0].InterNodeUri!), (peers[1].NodeId, peers[1].InterNodeUri!)], request, token);

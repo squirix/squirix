@@ -19,39 +19,12 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
-    /// <summary>Stops one target leader around receipt import, both key writes and applied-prefix publication.</summary>
-    /// <param name="prefix">Interruption point in the activation sequence.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(1)]
-    [Arguments(2)]
-    [Arguments(3)]
-    [Arguments(4)]
-    [Arguments(5)]
-    [Timeout(60_000)]
-    public Task TargetVoterStopsDuringApply(int prefix, CancellationToken token) =>
-        FullRestart.RunInterruptedApplyAsync(3, prefix, token);
-
-    /// <summary>Stops one target leader around receipt import, both key writes and applied-prefix publication.</summary>
-    /// <param name="prefix">Interruption point in the activation sequence.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(1)]
-    [Arguments(2)]
-    [Arguments(3)]
-    [Arguments(4)]
-    [Arguments(5)]
-    [Timeout(60_000)]
-    public Task FiveVoterTargetStopsDuringApply(int prefix, CancellationToken token) =>
-        FullRestart.RunInterruptedApplyAsync(5, prefix, token);
-
     private static partial class FullRestart
     {
         private const string DeclinedValue = "must-never-appear";
@@ -61,7 +34,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var ballots = new ConcurrentQueue<string>();
             try
             {
-                await RunHandoffAsync(default, token, replicas: replicas, apply: (prefix, ballots));
+                await Handoff.RunHandoffAsync(default, token, replicas: replicas, interruption: (RestartPoint.None, (prefix, ballots)));
             }
             catch (Exception)
             {
@@ -88,7 +61,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var stationary = await SeedControlAsync(hosts, claim, token);
             var receipts = await ReadReceiptsAsync(target, claim, declined.OperationId, token);
             var gate = new ItemGate(prefix);
-            var participant = (RangeParticipant)target.Committer.Applier.RangeParticipant!;
+            if (target.Committer.Applier.RangeParticipant is not RangeParticipant participant)
+                throw new InvalidOperationException("The replica must have an active range participant.");
+
             // Receipts are imported as one immutable image. Exercise both sides of that change,
             // each of the two physical writes and the final cut before publishing the applied prefix.
             participant.BeforeImport = gate.ObserveAsync;
@@ -156,6 +131,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var second = CreateWrite(KeyInRange(in parent, "second"));
                 second.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "second-confirmed" } };
                 _ = await client.SetEntryAsync(second, cancellationToken: token);
+
                 // A preflight check can reject a duplicate without producing a committed receipt.
                 source = await FindLeaderAsync(hosts, parent.Owner.ToString("N"), null, token);
                 var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(DeclinedValue), Version = 1 };
@@ -201,7 +177,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That((moved.Owner, moved.Epoch, moved.Start, moved.End))
                 .IsEqualTo((claim.Target, claim.Parent.Epoch + 1, claim.Parent.Start, claim.Parent.End));
             _ = await Assert.That(map.Length).IsEqualTo(control.Map.Length);
-            for (int index = 0; index < map.Length; index++)
+            for (var index = 0; index < map.Length; index++)
                 _ = await Assert.That(map[index]).IsEqualTo(control.Map[index] == claim.Parent ? moved : control.Map[index]);
 
             if (!NativeRangeAuthority.TryResolve(state, "default", control.Key, out var route))
@@ -214,7 +190,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         {
             var evidence = await ReadSealedAsync(target, claim, token);
             _ = await Assert.That((evidence.Keys, evidence.Receipts.Length)).IsEqualTo((2, 3));
-            _ = await Assert.That(Array.Exists(evidence.Receipts, record => record.OperationId == declined)).IsTrue();
+            _ = await Assert.That(Array.Exists(evidence.Receipts, record => string.Equals(record.OperationId, declined, StringComparison.Ordinal))).IsTrue();
             return evidence.Receipts;
         }
 
@@ -253,24 +229,29 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     _ = await Assert.That(snapshot.Snapshot.LastIncludedIndex).IsLessThan(position.Index);
                 await read;
                 _ = await Assert.That(await log.CompactThroughAsync(position.Index, token)).IsEqualTo(GroupCompactionOutcome.NotReady);
-                using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
-                var quorumRead = target.Committer.ConfirmReadAsync(lifetime.Token);
-                var transfer = CaptureAsync(target, lifetime.Token);
-                _ = await Assert.That(quorumRead.IsCompleted).IsFalse();
-                _ = await Assert.That(transfer.IsCompleted).IsFalse();
-                var stopping = target.App.DisposeAsync();
-                await lifetime.CancelAsync();
-                _ = gate.Stop.TrySetResult();
-                await stopping;
-                await Task.WhenAll(quorumRead, transfer).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                _ = await Assert.That(quorumRead.IsCanceled).IsTrue();
-                _ = await Assert.That(transfer.IsCanceled).IsTrue();
+                await VerifyCancelledReadsAsync(target, gate, token);
                 return position;
             }
             finally
             {
                 _ = gate.Stop.TrySetResult();
             }
+        }
+
+        private static async Task VerifyCancelledReadsAsync(Authority target, ItemGate gate, CancellationToken token)
+        {
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var quorumRead = target.Committer.ConfirmReadAsync(lifetime.Token);
+            var transfer = CaptureAsync(target, lifetime.Token);
+            _ = await Assert.That(quorumRead.IsCompleted).IsFalse();
+            _ = await Assert.That(transfer.IsCompleted).IsFalse();
+            var stopping = target.App.DisposeAsync();
+            await lifetime.CancelAsync();
+            _ = gate.Stop.TrySetResult();
+            await stopping;
+            await Task.WhenAll(quorumRead, transfer).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            _ = await Assert.That(quorumRead.IsCanceled).IsTrue();
+            _ = await Assert.That(transfer.IsCanceled).IsTrue();
         }
 
         private static async Task CaptureAsync(Authority target, CancellationToken token)
@@ -303,11 +284,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var image = target.Committer.Applier.ServingRangePrefix!.Image;
             foreach (var expected in receipts)
             {
-                int matches = 0;
+                var matches = 0;
                 foreach (var import in image.Imports)
                 {
                     var found = image.Receipts[import.Receipt];
-                    if (expected.OperationId != found.OperationId || expected.OperationScope != found.OperationScope)
+                    if (!string.Equals(expected.OperationId, found.OperationId, StringComparison.Ordinal) || !string.Equals(expected.OperationScope, found.OperationScope, StringComparison.Ordinal))
                         continue;
 
                     _ = await Assert.That((import.Activation, import.Attempt, import.Source)).IsEqualTo((position, claim.Attempt, claim.Parent.Owner));

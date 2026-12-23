@@ -8,12 +8,13 @@ using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Testing;
-using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -80,26 +81,46 @@ public sealed partial class RangeHandoffElectionTests
 
         var fence = await group.FreezePrecopyAsync(id, token);
         var status = await group.LeaderLog.GetStatusAsync(token);
-        var receipt = new GroupIdempotencyRecord("cache", "00000000000a70008000000000000000", "identity"u8.ToArray(),
-            ReplicaOutcomeCodec.Applied, GroupRecordKind.UserMutation, DateTime.UnixEpoch, DateTime.UnixEpoch, 2, group.Term)
+        var receipt = new GroupIdempotencyRecord(
+            "cache",
+            "00000000000a70008000000000000000",
+            System.Text.Encoding.UTF8.GetBytes("identity"),
+            ReplicaOutcomeCodec.Applied,
+            GroupRecordKind.UserMutation,
+            DateTime.UnixEpoch,
+            DateTime.UnixEpoch,
+            2,
+            group.Term)
         {
-            RoutingKey = "abc"u8.ToArray(),
+            RoutingKey = System.Text.Encoding.UTF8.GetBytes("abc"),
         };
-        var image = new RangeGroupImage(Cluster, A, 1, fence.Position, [Left], [new(0, Left.End, -1)],
-            evidence == SourceEvidence.RemoveReceipt ? [receipt] : [], [fence.Encode()]);
+        var image = new RangeGroupImage(
+            Cluster,
+            A,
+            1,
+            fence.Position,
+            [Left],
+            [new(0, Left.End, -1)],
+            evidence == SourceEvidence.RemoveReceipt ? [receipt] : [],
+            [fence.Encode()]);
         var applied = evidence != SourceEvidence.Unapplied;
         var exact = evidence != SourceEvidence.WrongTerm;
-        var pin = new RangeBatchPin(image, applied ? status : status with { LastAppliedIndex = group.Index - 1 },
-            fence.Position, evidence != SourceEvidence.NotRebuilt, evidence == SourceEvidence.Pending);
+        var pin = new RangeBatchPin(
+            image,
+            applied ? status : status with { LastAppliedIndex = group.Index - 1 },
+            fence.Position,
+            evidence != SourceEvidence.NotRebuilt,
+            evidence == SourceEvidence.Pending);
         var wrong = fence.Position with { Term = group.Term + 1 };
         var request = exact ? fence : fence with { Position = wrong, Freeze = wrong };
-        var proposed = await RangeBatchFrontier.CanSealEmptyAsync(keys.Inventory, request, () => pin, token);
-        var expected = EmptyIntervalTrace.CanCertify(exact, applied, evidence is SourceEvidence.Write or SourceEvidence.ElapsedDeadline
-            or SourceEvidence.RemoveReceipt or SourceEvidence.Pending or SourceEvidence.NotRebuilt);
+        var proposed = await RangeBatchFrontier.CanSealEmptyAsync(keys.RangeKeys(), request, () => pin, token);
+        var blocked = evidence is SourceEvidence.Write or SourceEvidence.ElapsedDeadline or SourceEvidence.RemoveReceipt or SourceEvidence.Pending or SourceEvidence.NotRebuilt;
+        var expected = EmptyIntervalTrace.CanCertify(exact, applied, blocked);
         _ = await Assert.That(proposed).IsEqualTo(expected);
     }
 
     /// <summary>Check key and byte limits independently with a suffix after a tuple boundary.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task PlannerAppliesKeyAndByteLimits(CancellationToken token)
     {
@@ -109,10 +130,10 @@ public sealed partial class RangeHandoffElectionTests
             keys.Set(new SlotKey(scope, "abc"), new SlotEntry<int>(entryBytes), token);
 
         var id = RangeHandoffProof.Identity(Cluster, First) with { After = HandoffBoundary.FromKey("a", "abc"u8) };
-        var healthy = await RangeBatchFrontier.PlanAsync(keys.Inventory, id, [], static _ => entryBytes, token);
-        var byCount = await RangeBatchFrontier.PlanAsync(keys.Inventory, id, [], static _ => entryBytes, token, 1);
-        var bySize = await RangeBatchFrontier.PlanAsync(keys.Inventory, id, [], static _ => entryBytes, token, byteBudget: HandoffFields.ImageChunkBytes);
-        var tail = await RangeBatchFrontier.PlanAsync(keys.Inventory, id with { After = bySize.Through }, [], static _ => entryBytes, token);
+        var healthy = await RangeBatchFrontier.PlanAsync(keys.RangeKeys(), id, [], static _ => entryBytes, token);
+        var byCount = await RangeBatchFrontier.PlanAsync(keys.RangeKeys(), id, [], static _ => entryBytes, token, 1);
+        var bySize = await RangeBatchFrontier.PlanAsync(keys.RangeKeys(), id, [], static _ => entryBytes, token, byteBudget: HandoffFields.ImageChunkBytes);
+        var tail = await RangeBatchFrontier.PlanAsync(keys.RangeKeys(), id with { After = bySize.Through }, [], static _ => entryBytes, token);
         _ = await Assert.That(healthy.Through).IsEqualTo(HandoffBoundary.FromKey("c", "abc"u8));
         _ = await Assert.That(byCount.Through).IsEqualTo(HandoffBoundary.FromKey("b", "abc"u8));
         _ = await Assert.That(bySize.Through).IsEqualTo(byCount.Through);
@@ -120,6 +141,8 @@ public sealed partial class RangeHandoffElectionTests
     }
 
     /// <summary>Both elected groups must recover the exact fence and seal before applying an empty image.</summary>
+    /// <param name="token">Test cancellation.</param>
+    /// <exception cref="InvalidDataException">The recovered decision disagrees with the empty interval model.</exception>
     [Test]
     public async Task RecoveredSealsAndActivationMatchModel(CancellationToken token)
     {
@@ -129,7 +152,7 @@ public sealed partial class RangeHandoffElectionTests
         await source.StartAsync(token);
         await target.StartAsync(token);
         var id = RangeHandoffProof.Identity(Cluster, First);
-        var catalog = Create();
+        var catalog = Fixture.Create();
         catalog = RangeDecisionLedger.Apply(catalog, new(RangeCatalogAction.Reserve, catalog.Revision, First), catalog.Revision + 1, 1);
         var fence = await source.FreezePrecopyAsync(id, token);
         var point = new HandoffLogPosition(target.Index + 1, target.Term);
@@ -145,7 +168,7 @@ public sealed partial class RangeHandoffElectionTests
         };
         var pin = new RangeBatchPin(image, await source.LeaderLog.GetStatusAsync(token), image.Applied, true, false);
         var physical = new RecoveryCache(-1);
-        using var stream = new MemoryStream();
+        await using var stream = new MemoryStream();
         _ = await Assert.That(await physical.Payload.ExportAsync(fence, () => pin, stream, token)).IsEqualTo(0L);
         var manifest = await RangeTransferChunks.SendAsync(fence, stream, 0, static (_, _, _, _) => throw new InvalidDataException(), token);
         Verify(null, null, false, false);
@@ -155,13 +178,39 @@ public sealed partial class RangeHandoffElectionTests
         var command = RangeHandoffProgress.CatalogStep(catalog, id, fence, seal, manifest);
         catalog = RangeDecisionLedger.Apply(catalog, command, catalog.Revision + 1, 1);
         var activation = RangeHandoffProgress.ParticipantStep(catalog, id, fence, seal) with { Position = new(target.Index + 1, target.Term) };
-        var preview = new RangeTransferReplay(Cluster, B, 1);
-        preview.Append(seal.Encode(), point);
-        var stale = activation with { Seal = point with { Term = target.Term } };
-        _ = await Assert.That(() => preview.Append(stale.Encode(), stale.Position)).Throws<InvalidDataException>();
+        RejectStaleSeal(seal, point, activation, target.Term);
         await target.AppendAsync(activation, token);
         _ = await Assert.That(target.Read(id)).IsEqualTo(activation);
         _ = await Assert.That(activation.Sequence).IsEqualTo(0);
+        await VerifyActivationAsync(target, manifest, activation, stream, id, token);
+        var prefix = new RangeServingPrefix(image);
+        var (sourceServes, _) = EmptyIntervalTrace.Serving(true, false, true, true);
+        _ = await Assert.That(prefix.Covers(Cluster, source.Index, 1, source.Term, "cache", "abc")).IsEqualTo(sourceServes);
+
+        void Verify(RangeTransferRecord? ready, RangeTransferManifest? proof, bool certified, bool matches)
+        {
+            var step = RangeHandoffProgress.Next(catalog, id, fence, ready, proof);
+            if ((step == RangeHandoffProgress.Action.Commit) != EmptyIntervalTrace.CanDecide(certified, matches))
+                throw new InvalidDataException("Empty range decision diverged from the protocol model.");
+        }
+    }
+
+    private static void RejectStaleSeal(RangeTransferRecord seal, HandoffLogPosition point, RangeTransferRecord activation, ulong term)
+    {
+        var preview = new RangeTransferReplay(Cluster, B, 1);
+        preview.Append(seal.Encode(), point);
+        var stale = activation with { Seal = point with { Term = term } };
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((preview, stale), static pair => pair.preview.Append(pair.stale.Encode(), pair.stale.Position));
+    }
+
+    private static async Task VerifyActivationAsync(
+        Group target,
+        RangeTransferManifest manifest,
+        RangeTransferRecord activation,
+        Stream stream,
+        RangeTransferIdentity id,
+        CancellationToken token)
+    {
         var targetCache = new RecoveryCache(-1);
         var selected = new CacheKey("cache", "abc");
         var neighbor = new CacheKey("cache", "a");
@@ -172,15 +221,5 @@ public sealed partial class RangeHandoffElectionTests
         _ = await targetCache.Payload.ActivateAsync(manifest, activation, stream, current => current == target.Read(id), token);
         _ = await Assert.That(targetCache.Values.ContainsKey(selected)).IsFalse();
         _ = await Assert.That(targetCache.Values[neighbor].Value.Integer).IsEqualTo(42L);
-        var prefix = new RangeServingPrefix(image);
-        var serving = EmptyIntervalTrace.Serving(true, false, true, true);
-        _ = await Assert.That(prefix.Covers(Cluster, source.Index, 1, source.Term, "cache", "abc")).IsEqualTo(serving.Source);
-
-        void Verify(RangeTransferRecord? ready, RangeTransferManifest? proof, bool certified, bool matches)
-        {
-            var step = RangeHandoffProgress.Next(catalog, id, fence, ready, proof);
-            if ((step == RangeHandoffProgress.Action.Commit) != EmptyIntervalTrace.CanDecide(certified, matches))
-                throw new InvalidDataException("Empty range decision diverged from the protocol model.");
-        }
     }
 }

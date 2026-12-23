@@ -7,7 +7,7 @@ using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
-using Squirix.Server.Storage.Replication;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -60,7 +60,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var groups = (Source: intent.Parent.Owner.ToString("N"), Target: intent.Target.ToString("N"));
                 await _refused.Task.WaitAsync(TimeSpan.FromSeconds(15), metadata.Committer.Clock, token);
                 await (catalog, intent).WaitUntilAsync(
-                    static state => RangeHandoffProof.Find(state.catalog.Current!, state.intent) is { Decision: > 0, Aborted: false },
+                    static state => RangeHandoffProof.Find(state.catalog.Current, state.intent) is { Decision: > 0, Aborted: false },
                     TimeSpan.FromSeconds(10),
                     TimeProvider.System,
                     token);
@@ -95,7 +95,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
                 var intent = pending.Intent;
                 await (catalog, intent).WaitUntilAsync(
-                    static state => RangeHandoffProof.Find(state.catalog.Current!, state.intent) is { Published: > 0, Released: > 0, Aborted: false },
+                    static state => RangeHandoffProof.Find(state.catalog.Current, state.intent) is { Published: > 0, Released: > 0, Aborted: false },
                     TimeSpan.FromSeconds(15),
                     TimeProvider.System,
                     token);
@@ -110,26 +110,22 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var factory = registration.ImplementationFactory!;
                 services[index] = registration with
                 {
-                    ImplementationFactory = provider =>
-                    {
-                        if (factory(provider) is not IRangeHandoffHandler inner)
-                            throw new InvalidOperationException("Missing handoff participant.");
-
-                        return new Barrier(this, inner);
-                    },
+                    ImplementationFactory = provider => factory(provider) is IRangeHandoffHandler inner
+                        ? new Barrier(this, inner)
+                        : throw new InvalidOperationException("Missing handoff participant."),
                 };
             }
 
             private sealed record Barrier(WorkerRecovery Gate, IRangeHandoffHandler Inner) : IRangeHandoffHandler
             {
-                public async Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken cancellationToken)
+                public async Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken token)
                 {
                     var handler = Inner;
                     if (request.Action != RangePeerAction.Append || request.Record?.Step != RangeTransferStep.Activate)
-                        return await handler.ExecuteRangeAsync(peer, request, cancellationToken);
+                        return await handler.ExecuteRangeAsync(peer, request, token);
 
                     if (request.Identity.Attempt != Gate._held)
-                        return Volatile.Read(ref Gate._allowSibling) ? await handler.ExecuteRangeAsync(peer, request, cancellationToken) : null;
+                        return Volatile.Read(ref Gate._allowSibling) ? await handler.ExecuteRangeAsync(peer, request, token) : null;
 
                     var former = Volatile.Read(ref Gate._former);
                     if (former == null)
@@ -143,10 +139,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     else
                     {
                         _ = Gate._waiting.TrySetResult();
-                        await Gate._release.Task.WaitAsync(cancellationToken);
+                        await Gate._release.Task.WaitAsync(token);
                     }
 
-                    return Gate._release.Task.IsCompleted ? await handler.ExecuteRangeAsync(peer, request, cancellationToken) : null;
+                    return Gate._release.Task.IsCompleted ? await handler.ExecuteRangeAsync(peer, request, token) : null;
                 }
             }
         }

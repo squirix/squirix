@@ -9,8 +9,8 @@ using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Serialization.Wire;
-using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
@@ -53,7 +53,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var final = Resolve(returned, key);
             _ = await Assert.That((final.Owner, final.Epoch)).IsEqualTo((owner.Owner, owner.Epoch + 2));
             _ = await Assert.That(RangeHandoffWorker.Pending(returned)).IsEmpty();
-            _ = await Assert.That(await CompactCommittedPrefixAsync(metadata, token)).IsGreaterThanOrEqualTo(returned.Revision);
+            _ = await Assert.That(await Handoff.CompactCommittedPrefixAsync(metadata, token)).IsGreaterThanOrEqualTo(returned.Revision);
             return captured;
         }
 
@@ -98,8 +98,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
         {
             var state = metadata.App.Services.Require<CatalogHostState>().Current!;
             var successor = parent with { Id = Guid.NewGuid(), Owner = target, Epoch = parent.Epoch + 1 };
-            var change = new RangeChange(Guid.NewGuid(), Guid.NewGuid(),
-                RangeDecisionLedger.Configuration(state, parent.Owner), RangeDecisionLedger.Configuration(state, target), [parent], [successor]);
+            var change = new RangeChange(
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                RangeDecisionLedger.Configuration(state, parent.Owner),
+                RangeDecisionLedger.Configuration(state, target),
+                [parent],
+                [successor]);
             var reserve = new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change);
             var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: reserve);
             var pending = await metadata.Committer.CommitCatalogAsync(command, token);
@@ -113,7 +118,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
         {
             var request = new RangePeerFrame
             {
-                Action = RangePeerAction.Append, Group = identity.Parent.Owner, Identity = identity, Term = source.Term,
+                Action = RangePeerAction.Append,
+                Group = identity.Parent.Owner,
+                Identity = identity,
+                Term = source.Term,
                 Record = RangeHandoffProgress.ParticipantStep(state, identity, null, null),
             };
             var bytes = request.ToByteArray();
@@ -143,7 +151,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var services = metadata.App.Services;
             var catalog = services.Require<CatalogHostState>();
             var peers = ConnectParticipants(services).RangePeers(catalog, services.Require<ReplicaGroupCommitters>(), null);
-            var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System, 1), catalog.LocalNodeId, peers);
+            var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), catalog.LocalNodeId, peers);
             Exception? lastFailure = null;
             var advances = 0;
             var idle = 0;
@@ -197,7 +205,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var handler = current.App.Services.Require<IRangeHandoffHandler>();
             var retargeted = new RangePeerFrame
             {
-                Action = request.Action, Group = request.Group, Identity = request.Identity, Term = current.Term, Record = request.Record,
+                Action = request.Action,
+                Group = request.Group,
+                Identity = request.Identity,
+                Term = current.Term,
+                Record = request.Record,
             };
             _ = await Assert.That(await handler.ExecuteRangeAsync("n1", retargeted, token)).IsNull();
             var owner = RangeHandoffWorker.Pending(receiver.Current!)[0].Identity.Parent;

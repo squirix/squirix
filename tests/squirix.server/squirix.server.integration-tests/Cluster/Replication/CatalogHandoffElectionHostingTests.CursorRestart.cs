@@ -7,22 +7,11 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
-    /// <summary>Recovers a published prefix and a fenced tail after every voter restarts without genesis.</summary>
-    /// <param name="decided">Whether the tail decision is durable before shutdown.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    [Timeout(155_000)]
-    public Task RestartWithPartialCursor(bool decided, CancellationToken token) =>
-        RunHandoffAsync(default, token, replicas: 5, cursor: decided ? CursorSchedule.RestartDecided : CursorSchedule.RestartFrozen);
-
     private static partial class CursorHandoff
     {
         private static async Task RestartCursorAsync(

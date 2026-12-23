@@ -21,6 +21,7 @@ using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -34,13 +35,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(150_000)]
-    public Task CrashDuringPublishedCleanup(CancellationToken token) => FullRestart.RangeRestart.RunAsync(token, nameof(CrashDuringPublishedCleanup));
+    public Task CrashDuringPublishedCleanup(CancellationToken token) => FullRestart.RangeRestart.RunAsync(nameof(CrashDuringPublishedCleanup), token);
 
     /// <summary>Restarts the surviving voters after a crash between the durable decision and activation.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(150_000)]
-    public Task CrashWithoutSealingVolume(CancellationToken token) => FullRestart.RangeRestart.RunAsync(token, nameof(CrashWithoutSealingVolume));
+    public Task CrashWithoutSealingVolume(CancellationToken token) => FullRestart.RangeRestart.RunAsync(nameof(CrashWithoutSealingVolume), token);
 
     private static partial class FullRestart
     {
@@ -52,7 +53,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             private const string Primary = "range-crash-primary";
             private const string Cache = "default";
 
-            internal static async Task RunAsync(CancellationToken token, string scenario)
+            internal static async Task RunAsync(string scenario, CancellationToken token)
             {
                 if (Environment.GetEnvironmentVariable(ChildRoot) is { Length: > 0 } root)
                 {
@@ -62,7 +63,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
                 using var directory = new TempDirectory("published-cleanup-crash");
                 var observed = await KillAfterAckAsync(directory, scenario, token);
-                _ = await Assert.That(Decision(observed.View).Published == 0).IsEqualTo(scenario != nameof(CrashDuringPublishedCleanup));
+                _ = await Assert.That(Decision(observed.View).Published == 0).IsEqualTo(!string.Equals(scenario, nameof(CrashDuringPublishedCleanup), StringComparison.Ordinal));
                 await RecoverAsync(directory, observed, token);
             }
 
@@ -79,8 +80,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 for (var index = 0; index < voters.Length; index++)
                     voters[index] = Voter(peers[index], index + 1);
 
-                var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
-                    Width, [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
+                var manifest = RangeHostingManifest.Create(
+                    Guid.NewGuid(),
+                    [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
+                    Width,
+                    [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
                 var path = Path.Join(root, "genesis.json");
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
                 var hosts = new (ServerApplication App, Uri Address)[Width];
@@ -89,9 +93,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     var control = new CursorHosts((owned, nodes, peers), (path, root), (hosts, voters, null, false));
                     await control.StartAllAsync(token);
                     File.Delete(path);
-                    if (scenario == nameof(CrashWithoutSealingVolume))
+                    if (string.Equals(scenario, nameof(CrashWithoutSealingVolume), StringComparison.Ordinal))
                         await SealAsync(hosts, token);
-                    else if (scenario == nameof(CrashDuringTargetApply))
+                    else if (string.Equals(scenario, nameof(CrashDuringTargetApply), StringComparison.Ordinal))
                         await InterruptAsync(hosts, token);
                     else
                         await AcknowledgeAsync(hosts, token);
@@ -105,11 +109,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
             private static RangeDecision Decision(CatalogCheckpoint view) =>
                 view.Ranges?.Metadata.Decisions is { Length: 1 } decisions && !decisions[0].Aborted && decisions[0].Decision > 0
-                    ? decisions[0] : throw new InvalidDataException("Expected exactly one durable range decision.");
+                    ? decisions[0]
+                    : throw new InvalidDataException("Expected exactly one durable range decision.");
 
             private static NativeRangeAuthority Resolve(CatalogCheckpoint view, string key) =>
                 NativeRangeAuthority.TryResolve(view, Cache, key, out var route) && route.Attempt == Guid.Empty
-                    ? route : throw new InvalidDataException("Missing authoritative range.");
+                    ? route
+                    : throw new InvalidDataException("Missing authoritative range.");
 
             private static async Task<(Authority Metadata, Authority Target, RangeTransferIdentity Id)> DecideAsync(
                 (ServerApplication App, Uri Address)[] hosts, bool second, CancellationToken token)
@@ -155,6 +161,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(claim.Applied).IsNull();
                 var sealedImage = await ReadSealedAsync(target, id, token, Primary);
                 var voter = target.App.Services.Require<CatalogHostState>().LocalNodeId;
+
                 // The parent uses these bytes only as an oracle. No image is supplied to recovery.
                 await SignalAsync(metadata.Term, voter + "," + Convert.ToBase64String(sealedImage.Bytes.Span), view, token);
             }
@@ -183,7 +190,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             private static async Task SignalAsync(ulong term, string value, CatalogCheckpoint view, CancellationToken token)
             {
                 var packed = Convert.ToBase64String(CatalogCheckpointStore.Pack(view));
-                var marker = string.Create(CultureInfo.InvariantCulture, $"{Marker}{term}|{value}|{packed}");
+                var marker = $"{Marker}{term}|{value}|{packed}";
                 await using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
                 await output.WriteLineAsync(marker.AsMemory(), token);
             }
@@ -227,7 +234,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     var fields = line[Marker.Length..].Split('|');
                     var before = CatalogCheckpointStore.DecodeRange(Convert.FromBase64String(fields[2]));
                     var term = ulong.Parse(fields[0], CultureInfo.InvariantCulture);
-                    if (onReady == null && scenario != nameof(CrashWithoutSealingVolume))
+                    if (onReady == null && !string.Equals(scenario, nameof(CrashWithoutSealingVolume), StringComparison.Ordinal))
                         return new Observation(before, term, fields[1]);
 
                     var seal = fields[1].Split(',');
@@ -277,7 +284,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
                 if (observed.Loss is { } lost)
                 {
-                    var victim = Array.Find(peers, peer => peer.NodeId == lost.Voter) ?? throw new InvalidDataException("Unknown sealing voter.");
+                    var victim = Array.Find(peers, peer => string.Equals(peer.NodeId, lost.Voter, StringComparison.Ordinal)) ??
+                        Utils.ThrowHelper.Throw<ServerPeer>(new InvalidDataException("Unknown sealing voter."));
                     var volume = RangeVolume.Preflight(Path.Join(directory, victim.NodeId), view.ClusterId);
                     DamageParkedJournal(volume, claim.Change.Successors[0].Owner.ToString("N"));
                 }
@@ -285,19 +293,18 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 using var identity = new ClusterIdentity();
                 try
                 {
-                    int started = 0;
+                    var started = 0;
                     for (var index = 0; index < peers.Length; index++)
                     {
                         var peer = peers[index];
-                        if (peer.NodeId == observed.Loss?.Voter)
+                        if (string.Equals(peer.NodeId, observed.Loss?.Voter, StringComparison.Ordinal))
                             continue;
 
                         var node = new ClusterNode(peer.NodeId, peer.Uri);
                         var app = await VoterHost.StartBoundVoterAsync(
                             identity,
                             (node, peers, Width, peer.InterNodeUri!.Port),
-                            null,
-                            Path.Join(directory, node.NodeId),
+                            (null, Path.Join(directory, node.NodeId)),
                             token);
                         hosts[started++] = (app, node.Uri);
                     }
@@ -324,7 +331,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
                 await (catalog, id).WaitUntilAsync(
                     static state => RangeHandoffProof.Find(state.catalog.Current, state.id) is { Released: > 0, Aborted: false },
-                    TimeSpan.FromSeconds(35), TimeProvider.System, token);
+                    TimeSpan.FromSeconds(35),
+                    TimeProvider.System,
+                    token);
                 var settled = catalog.Current!;
                 var proof = Decision(settled);
                 _ = await Assert.That(proof.Change.SameAs(prior.Change)).IsTrue();
@@ -336,6 +345,20 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await VerifyClusterAsync(hosts, before, settled, id, token);
                 var pair = await CreateRace.FindAsync(hosts, (id.Parent.Owner.ToString("N"), id.Target.ToString("N")), null, token);
                 await CreateRace.WaitForViewsAsync(pair, settled.Revision, token);
+                await VerifyPublicationAsync(hosts, observed, (metadata, pair.Source, pair.Target), (prior, proof), id, settled.Revision, token);
+                await VerifyCreationAsync(pair, id, settled, token);
+            }
+
+            private static async Task VerifyPublicationAsync(
+                (ServerApplication App, Uri Address)[] hosts,
+                Observation observed,
+                (Authority Metadata, Authority Source, Authority Target) pair,
+                (RangeDecision Prior, RangeDecision Proof) decisions,
+                RangeTransferIdentity id,
+                ulong revision,
+                CancellationToken token)
+            {
+                var (prior, proof) = decisions;
                 var published = await RangeHandoffDriver.ReadLocalAsync(pair.Target.Committer, id.Target, id, token);
                 _ = await Assert.That(published?.Step).IsEqualTo(RangeTransferStep.Publish);
                 _ = await Assert.That(published!.Seal).IsEqualTo(prior.Ready);
@@ -357,21 +380,28 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 else
                 {
                     _ = await Assert.That(pair.Target.Term).IsGreaterThan(prior.Ready!.Value.Term);
-                    var survivors = Array.ConvertAll(hosts, host => host.App.Services.Require<CatalogHostState>().LocalNodeId);
-                    foreach (var leader in new[] { metadata, pair.Source, pair.Target })
-                        await VerifySurvivorsAsync(leader, survivors, settled.Revision, token);
+                    var survivors = Array.ConvertAll(hosts, static host => host.App.Services.Require<CatalogHostState>().LocalNodeId);
+                    foreach (var leader in new[] { pair.Metadata, pair.Source, pair.Target })
+                        await VerifySurvivorsAsync(leader, survivors, revision, token);
                     if (observed.Loss.Interrupted is { } position)
                         _ = await Assert.That(proof.Applied).IsEqualTo(position);
                     var bytes = observed.Loss.Image;
-                    _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(bytes, out _, out int offset, out int size)).IsTrue();
+                    _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(bytes, out _, out var offset, out var size)).IsTrue();
                     _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(bytes.AsSpan(offset, size), out _, out var receipts)).IsTrue();
                     foreach (var expectedKey in new[] { Primary, KeyInRange(id.Parent, "second") })
-                        _ = await Assert.That(Array.Exists(receipts, receipt => Encoding.UTF8.GetString(receipt.RoutingKey.Span) == expectedKey)).IsTrue();
+                        _ = await Assert.That(ContainsReceipt(receipts, expectedKey)).IsTrue();
                     await VerifyReceiptsAsync(pair.Target, id, receipts, proof.Applied!.Value, token);
                     await VerifyValueAsync(pair.Target.Address, Primary, "catalog-ready", token);
                     await VerifyValueAsync(pair.Target.Address, KeyInRange(id.Parent, "second"), "second-confirmed", token);
                 }
+            }
 
+            private static bool ContainsReceipt(GroupIdempotencyRecord[] receipts, string expectedKey) =>
+                Array.Exists(receipts, receipt => string.Equals(Encoding.UTF8.GetString(receipt.RoutingKey.Span), expectedKey, StringComparison.Ordinal));
+
+            private static async Task VerifyCreationAsync(
+                (Authority Source, Authority Target) pair, RangeTransferIdentity id, CatalogCheckpoint settled, CancellationToken token)
+            {
                 var key = KeyInRange(id.Parent, "activated-unpublished");
                 var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var source = new ClusterDirectHint(pair.Source.Committer.GroupId, id.Parent.Epoch, pair.Source.Term)
@@ -383,7 +413,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 gate.SetResult();
                 var outcomes = await Task.WhenAll(old, current);
                 _ = await Assert.That(outcomes[0]).IsNull();
-                _ = await Assert.That(outcomes[1]).IsEqualTo(true);
+                _ = await Assert.That(outcomes[1]).IsTrue();
                 await VerifyValueAsync(pair.Target.Address, key, "target", token);
 
                 async Task<bool?> TryCreateAsync(Authority leader, ClusterDirectHint hint, string value)
@@ -391,7 +421,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     using var channel = CreateBinaryChannel(leader.Address);
                     var create = new TryAddEntryAsyncRequest
                     {
-                        CacheName = Cache, Key = key, OperationId = RpcOperationIdentity.New(),
+                        CacheName = Cache,
+                        Key = key,
+                        OperationId = RpcOperationIdentity.New(),
                         Entry = new CacheEntryWire { Value = new CacheValue { StringValue = value } },
                     };
                     await gate.Task.WaitAsync(token);

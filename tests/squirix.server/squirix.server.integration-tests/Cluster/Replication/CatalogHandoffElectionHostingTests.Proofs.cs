@@ -7,6 +7,7 @@ using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -75,8 +76,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
             private static async Task<RangeTransferRecord> SealAsync(Authority metadata, ParallelBatch pending, CancellationToken token)
             {
-                var freeze = await FreezeAsync(metadata, pending, token);
-                var target = await AdvanceAsync(metadata, pending, CursorHandoff.CursorCut.Sealed, token);
+                var freeze = await Batch.FreezeAsync(metadata, pending, token);
+                var target = await Batch.AdvanceAsync(metadata, pending, CursorHandoff.CursorCut.Sealed, token);
                 _ = await Assert.That(target!.Sequence).IsEqualTo(1);
                 _ = await Assert.That(target.Freeze).IsEqualTo(freeze.Position);
                 _ = await Assert.That(target.Identity).IsEqualTo(pending.Intent);
@@ -84,8 +85,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var services = metadata.App.Services;
                 var peers = ConnectParticipants(services).RangePeers(services.Require<CatalogHostState>(), services.Require<ReplicaGroupCommitters>(), null);
                 await using var stream = await peers.ExportAsync(freeze, token);
-                var source = await RangeTransferChunks.SendAsync(freeze, stream, stream.Length,
-                    static (_, _, _, _) => ValueTask.CompletedTask, token);
+                var source = await RangeTransferChunks.SendAsync(
+                    freeze,
+                    stream,
+                    stream.Length,
+                    static (_, _, _, _) => ValueTask.CompletedTask,
+                    token);
                 _ = await Assert.That((target.Sequence, target.Digest)).IsEqualTo((source.Count, source.Digest));
                 return target;
             }
@@ -110,18 +115,29 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 ];
                 foreach (var proof in mixed)
                 {
-                    var record = new RangeTransferRecord(pending.Intent, default, RangeTransferStep.Activate,
-                        proof.Freeze, 1, proof.Digest, Seal: proof.Position, Decision: new(batch.Decision, batch.DecisionTerm));
+                    var record = new RangeTransferRecord(
+                        pending.Intent,
+                        default,
+                        RangeTransferStep.Activate,
+                        proof.Freeze,
+                        1,
+                        proof.Digest,
+                        Seal: proof.Position,
+                        Decision: new(batch.Decision, batch.DecisionTerm));
                     var request = new RangePeerFrame
                     {
-                        Action = RangePeerAction.Append, Identity = pending.Intent, Group = pending.Intent.Target, Record = record, Term = pair.Target.Term,
+                        Action = RangePeerAction.Append,
+                        Identity = pending.Intent,
+                        Group = pending.Intent.Target,
+                        Record = record,
+                        Term = pair.Target.Term,
                     };
                     _ = await Assert.That(request.IsRequest()).IsTrue();
                     _ = await Assert.That(await handler.ExecuteRangeAsync(catalog.LocalNodeId, request, token)).IsNull();
                     await CursorWire.VerifyFencedAsync(pair, pending.Intent.Parent.Epoch, ProbeKeys(key), key.History, token);
                 }
 
-                _ = await Assert.That(RangeHandoffProof.Find(catalog.Current!, pending.Intent)).IsEqualTo(batch);
+                _ = await Assert.That(RangeHandoffProof.Find(catalog.Current, pending.Intent)).IsEqualTo(batch);
             }
         }
     }

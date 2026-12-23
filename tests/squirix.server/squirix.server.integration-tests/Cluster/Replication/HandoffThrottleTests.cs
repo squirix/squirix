@@ -5,10 +5,9 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
-using Squirix.Transport.Wire;
 using Squirix.Testing;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -79,8 +78,10 @@ public sealed class HandoffThrottleTests
         _ = await Assert.That((Priority(cursor, aborted), Priority(cursor, pending), Priority(cursor, null), Priority(change, null)))
             .IsEqualTo((0, 1, 2, 3));
 
-        static int Priority(RangeChange work, RangeDecision? reservation) =>
-            (int)RangeBatchScheduler.Classify(reservation?.Decision, work.After != null);
+        static int Priority(RangeChange work, RangeDecision? reservation)
+        {
+            return Convert.ToInt32(RangeBatchScheduler.Classify(reservation?.Decision, work.After != null), System.Globalization.CultureInfo.InvariantCulture);
+        }
     }
 
     /// <summary>The planning request carries distinct key and byte limits without changing the named transfer.</summary>
@@ -88,8 +89,7 @@ public sealed class HandoffThrottleTests
     public async Task WireCarriesIndependentPlanningLimits()
     {
         var parent = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
-        var intent = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-            parent, 0, parent.End, Guid.NewGuid(), 1, 1, null, null);
+        var intent = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), parent, 0, parent.End, Guid.NewGuid(), 1, 1, null, null);
         var request = Plan(32, HandoffFields.ImageChunkBytes);
         var decoded = RangePeerFrame.Parser.ParseFrom(request.ToByteArray());
         _ = await Assert.That(decoded.IsRequest()).IsTrue();
@@ -98,12 +98,21 @@ public sealed class HandoffThrottleTests
         Reject(Plan(32, HandoffFields.ImageChunkBytes - 1));
         Reject(Plan(HandoffFields.MaximumPlannedKeys + 1, HandoffFields.ImageChunkBytes));
 
-        RangePeerFrame Plan(int keys, int bytes) => new()
+        RangePeerFrame Plan(int keys, int bytes)
         {
-            Action = RangePeerAction.Plan, Group = parent.Owner, Identity = intent, MaximumKeys = keys, ByteBudget = bytes,
-        };
+            return new RangePeerFrame
+            {
+                Action = RangePeerAction.Plan,
+                Group = parent.Owner,
+                Identity = intent,
+                MaximumKeys = keys,
+                ByteBudget = bytes,
+            };
+        }
 
-        static void Reject(RangePeerFrame invalid) =>
+        static void Reject(RangePeerFrame invalid)
+        {
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static frame => _ = RangePeerFrame.Parser.ParseFrom(frame.ToByteArray()));
+        }
     }
 }

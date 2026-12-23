@@ -6,9 +6,9 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
-using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -28,7 +28,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
             ServerApplication? stopped,
             string phase,
             RangeRoute range,
-            CancellationToken token, string? prior = null)
+            CancellationToken token,
+            string? prior = null)
         {
             var source = pair.Source.App;
             var target = pair.Target.App;
@@ -51,20 +52,24 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 return string.Empty;
             }
 
-            var key = KeyInRange(range, phase);
+            var key = KeyInRange(in range, phase);
             await Task.WhenAll(ReadyAsync(left), ReadyAsync(right));
             var replies = await RaceAsync(left, right, key, token);
             _ = await Assert.That(replies is ("+OK", "$-1") or ("$-1", "+OK")).IsTrue().Because($"{phase}: {replies}");
-            var winner = replies.Source == "+OK" ? "source" : "target";
+            var winner = string.Equals(replies.Source, "+OK", StringComparison.Ordinal) ? "source" : "target";
             _ = await Assert.That(await left.SendAsync(token, "GET", key)).IsEqualTo(winner);
             _ = await Assert.That(await right.SendAsync(token, "GET", key)).IsEqualTo(winner);
-            if (phase == Active)
+            if (string.Equals(phase, Active, StringComparison.Ordinal))
                 await VerifyTransferredAsync(right, range, prior!, token);
             return winner;
 
-            async Task ReadyAsync(RespSocketProbe client) =>
-                await client.WaitUntilValueAsync(async (connection, stopping) =>
-                    await connection.SendAsync(stopping, "GET", key) == "$-1", token);
+            async Task ReadyAsync(RespSocketProbe client)
+            {
+                await client.WaitUntilValueAsync(
+                    async (connection, stopping) =>
+                    string.Equals(await connection.SendAsync(stopping, "GET", key), "$-1", StringComparison.Ordinal),
+                    token);
+            }
         }
 
         internal static Task<RespSocketProbe> ConnectSurvivorAsync(
@@ -74,12 +79,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
             return RespSocketProbe.ConnectAsync(Endpoint(second ? Alternative(hosts, stopped, first) : first), token);
         }
 
-        internal static Task VerifyElectionAsync(RespSocketProbe source, RespSocketProbe target, RangeRoute range, CancellationToken token) =>
+        internal static Task VerifyElectionAsync(RespSocketProbe source, RespSocketProbe target, in RangeRoute range, CancellationToken token) =>
             VerifyFencedAsync(source, target, Electing, range, token);
 
         private static async Task VerifyFencedAsync(RespSocketProbe source, RespSocketProbe target, string phase, RangeRoute range, CancellationToken token)
         {
-            var key = KeyInRange(range, phase);
+            var key = KeyInRange(in range, phase);
             var (left, right) = await RaceAsync(source, target, key, token);
             _ = await Assert.That(left).StartsWith("-TRYAGAIN ", StringComparison.Ordinal);
             _ = await Assert.That(right).StartsWith("-TRYAGAIN ", StringComparison.Ordinal);
@@ -105,7 +110,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private static async Task VerifyTransferredAsync(RespSocketProbe owner, RangeRoute range, string prior, CancellationToken token)
         {
             var values = await owner.SendPipelineAsync(
-                [["GET", KeyInRange(range, Before)], ["GET", KeyInRange(range, FrozenBefore)], ["GET", KeyInRange(range, Electing)], ["GET", KeyInRange(range, FrozenAfter)]],
+                [["GET", KeyInRange(in range, Before)], ["GET", KeyInRange(in range, FrozenBefore)], ["GET", KeyInRange(in range, Electing)], ["GET", KeyInRange(in range, FrozenAfter)]],
                 token);
             _ = await Assert.That((values[0], values[1], values[2], values[3])).IsEqualTo((prior, "$-1", "$-1", "$-1"));
         }

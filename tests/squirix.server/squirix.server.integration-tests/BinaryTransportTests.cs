@@ -424,12 +424,8 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         var key = owner.FindKeyOwnedBy(CacheName, "node-a");
         using var channel = CreateBinaryChannel(owner.Uri);
         var client = new CacheWireClient(channel);
-        var cap = TimeProvider.System.GetUtcNow().AddMinutes(2).ToUnixTimeMilliseconds();
-        var policy = new DistributedCachePolicy(cap, TimeSpan.FromMinutes(5).Ticks);
         byte[] payload = [255, 0, 128];
-        var seed = Request(key, policy.Encode(payload));
-        seed.Entry = seed.Entry!.Value with { ExpiresUtc = DateTimeOffset.FromUnixTimeMilliseconds(cap).AddMinutes(-1).UtcDateTime };
-        _ = await client.SetEntryAsync(seed, cancellationToken: cancellationToken);
+        var cap = await SeedAccessAsync(client, key, payload, cancellationToken);
 
         var operationId = Guid.NewGuid().ToString("N");
         loss.Lose(key, static () => Task.CompletedTask);
@@ -748,6 +744,16 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
 
         _ = await Assert.That((await client.AddEntryIfAbsentAsync(add, cancellationToken: cancellationToken)).Added).IsTrue();
         _ = await Assert.That((await client.AddEntryIfAbsentAsync(add, cancellationToken: cancellationToken)).Added).IsFalse();
+    }
+
+    private static async Task<long> SeedAccessAsync(CacheWireClient client, string key, byte[] payload, CancellationToken cancellationToken)
+    {
+        var cap = TimeProvider.System.GetUtcNow().AddMinutes(2).ToUnixTimeMilliseconds();
+        var policy = new DistributedCachePolicy(cap, TimeSpan.FromMinutes(5).Ticks);
+        var seed = Request(key, policy.Encode(payload));
+        seed.Entry = seed.Entry!.Value with { ExpiresUtc = DateTimeOffset.FromUnixTimeMilliseconds(cap).AddMinutes(-1).UtcDateTime };
+        _ = await client.SetEntryAsync(seed, cancellationToken: cancellationToken);
+        return cap;
     }
 
     private static async Task AssertRenewalSnapshotAsync(ITestNodeHost node, string key, DateTime cutoff, DateTime deadline, CancellationToken cancellationToken)

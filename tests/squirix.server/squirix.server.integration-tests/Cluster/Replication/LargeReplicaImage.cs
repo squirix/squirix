@@ -14,6 +14,7 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 
@@ -69,20 +70,20 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
         return new LargeReplicaImage(tag, expiry, remembered, outcomeStarted, outcomeAcknowledged) { Range = range };
     }
 
-    internal LargeReplicaImage Transferred(RangeRoute successor, ulong publication)
+    internal LargeReplicaImage Transferred(in RangeRoute successor, ulong publication)
     {
-        if (Range is not { } parent || successor.Start != parent.Start || successor.End != parent.End ||
-            successor.Owner == parent.Owner || successor.Epoch != parent.Epoch + 1 || Original == null || publication == 0)
-            throw new InvalidOperationException("A transferred image needs an exact successor and the original creation receipt.");
-
         // A published target has its own WAL positions. The imported receipt retains the original position.
-        return this with { Range = successor, Through = publication };
+        return Range is not { } parent || successor.Start != parent.Start || successor.End != parent.End ||
+            successor.Owner == parent.Owner || successor.Epoch != parent.Epoch + 1 || Original == null || publication == 0
+                ? throw new InvalidOperationException("A transferred image needs an exact successor and the original creation receipt.")
+                : this with { Range = successor, Through = publication };
     }
 
     internal async Task<LargeReplicaImage> CaptureOutcomeAsync(ReplicaGroupApplier applier, ulong through, CancellationToken token)
     {
         var image = await AppliedImageAsync(applier, through, token);
-        var original = Receipt(image) ?? throw new InvalidOperationException("The leader lost the acknowledged conditional create.");
+        var original = Receipt(image) ?? ThrowHelper.Throw<GroupIdempotencyRecord>(new InvalidOperationException("The leader lost the acknowledged conditional create."));
+
         // An unrelated entry may have been applied after the leader captured the snapshot.
         // The snapshot must include the acknowledged operation and the original compaction boundary.
         return this with { Original = original, Through = Math.Max(through, original.LogIndex) };
@@ -149,12 +150,14 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
         // Completing a state install precedes ResetTo and publication of the recovered prefix.
         // Retain the immutable image observed by the predicate instead of reading the applier again.
         RangeGroupImage? applied = null;
-        await applier.WaitUntilAsync(current =>
+        await applier.WaitUntilAsync(
+            current =>
         {
             applied = current.RangePrefix?.Image;
             return applied != null && applied.Applied.Index >= through && Range is { } range &&
                 applied.Group == range.Owner && applied.Owned.AsSpan().Contains(range);
-        }, token);
+        },
+            token);
         return applied!;
     }
 
@@ -195,8 +198,8 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
     private async Task<bool> HasCommittedCollectionAsync(
         IFollowerLog log, RangeGroupImage image, GroupIdempotencyRecord original, CancellationToken token)
     {
-        long issued = RangeRejectionFloor.IssuedAt(original.OperationId);
-        ulong hash = RangePartitioner.HashUtf8(original.RoutingKey.Span);
+        var issued = RangeRejectionFloor.IssuedAt(original.OperationId);
+        var hash = RangePartitioner.HashUtf8(original.RoutingKey.Span);
         if (issued < 0 || original.ResolvedUtc is not { } resolved || Range is not { } range ||
             image.Group != range.Owner || !image.Owned.AsSpan().Contains(range) ||
             !Array.Exists(image.Floors, floor => floor.Start >= range.Start && floor.End <= range.End &&
@@ -204,9 +207,9 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
             return false;
 
         // Only a replicated cutoff can authorize collection. Elapsed test time proves nothing on replay.
-        long minimum = Math.Max(Math.Max(original.CreatedUtc.Ticks, resolved.Ticks), DateTimeOffset.FromUnixTimeMilliseconds(issued).UtcTicks);
+        var minimum = Math.Max(Math.Max(original.CreatedUtc.Ticks, resolved.Ticks), DateTimeOffset.FromUnixTimeMilliseconds(issued).UtcTicks);
         var status = await log.GetStatusAsync(token);
-        for (ulong index = Through + 1; index <= image.Applied.Index && index <= status.CommitIndex; index++)
+        for (var index = Through + 1; index <= image.Applied.Index && index <= status.CommitIndex; index++)
         {
             var read = await log.ReadEntriesAsync(index, 1, token);
             if (read.Entries.Count == 0 || !RangeRetryRecord.HasMarker(read.Entries[0].PayloadSpan))

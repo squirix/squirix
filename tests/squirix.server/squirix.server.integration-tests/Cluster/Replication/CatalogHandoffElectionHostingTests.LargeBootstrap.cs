@@ -10,6 +10,7 @@ using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
@@ -18,19 +19,12 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
-    /// <summary>A fresh learner restores the compacted destination after its original source leader has lost its disk.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Timeout(300_000)]
-    public Task LearnerRestoresLargeMovedSlot(CancellationToken token) => LargeBootstrap.VerifyAsync(token);
-
     private static class LargeBootstrap
     {
         internal static async Task VerifyAsync(CancellationToken token)
@@ -57,7 +51,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var target = await FindLeaderAsync(hosts, moved.Group, moved.Source.App, token, TimeSpan.FromSeconds(30));
                 await WaitForCatalogAsync(target, moved.Revision, token);
                 var replay = await DeleteAndRecreateAsync(target, moved.Route, token);
-                var through = await CompactCommittedPrefixAsync(target, token);
+                var through = await Handoff.CompactCommittedPrefixAsync(target, token);
                 var survivors = Array.FindAll(hosts, host => host.App != moved.Source.App);
                 var originals = (survivors[0].App, survivors[1].App);
                 var victim = Array.FindIndex(nodes, node => node.Uri == moved.Source.Address);
@@ -121,9 +115,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var publication = await RangeHandoffDriver.ReadLocalAsync(serving.Committer, target, intent, token);
             _ = await Assert.That(publication!.Step).IsEqualTo(RangeTransferStep.Publish);
             _ = await Assert.That(publication.Sequence).IsGreaterThan(1);
-            image = image.Transferred(successor, publication.Position.Index);
+            image = image.Transferred(in successor, publication.Position.Index);
             await image.VerifyAsync(serving.App, group, token);
-            await WaitForSurvivingPrefixesAsync(hosts, source, (source.Committer.GroupId, group), token);
+            await Handoff.WaitForSurvivingPrefixesAsync(hosts, source, (source.Committer.GroupId, group), token);
             return new Move(source, group, image, settled.Revision, successor, intent);
         }
 

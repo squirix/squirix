@@ -16,8 +16,10 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Server.Utils;
 using Squirix.Testing;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -27,7 +29,7 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Compares real handoff inventory with an independent model of applied records.</summary>
 public sealed class RangeInventoryConformanceTests
 {
-    // Independent XXH3 vectors include composed and decomposed Unicode keys.
+    /// <summary>Independent XXH3 vectors include composed and decomposed Unicode keys.</summary>
     private const ulong FirstHash = 0xDC0BA6F9447885A8UL;
     private const ulong SecondHash = 0xF7940A006CF10CB3UL;
     private const ulong OtherHash = 0x78AF5F94892F3950UL;
@@ -142,48 +144,6 @@ public sealed class RangeInventoryConformanceTests
         await VerifyRangesAsync(restored.Inventory, restarted, [tagged, literal], token);
     }
 
-    private static async Task VerifyRangesAsync(
-        NodeCache<SlotValue>.InventoryTraversal inventory, ICacheOwner<StoredValue> cache, RangeInventoryTraceEntry[] expected, CancellationToken token)
-    {
-        var physical = new HashSet<CacheKey>();
-        await foreach (var key in cache.EnumerateLiveKeysAsync(token, includeExpired: true))
-            _ = await Assert.That(physical.Add(key)).IsTrue();
-
-        // Independent System.IO.Hashing vectors. Do not derive expected order or cuts from the server partitioner.
-        const ulong Abc = 0x78AF5F94892F3950UL;
-        const ulong Tagged = 0xA40F7D1E8B07CD66UL;
-        const ulong Literal = 0xE6C632B61E964E1FUL;
-        UInt128 end = (UInt128)1 << 64;
-        ulong[] cuts = [0, Abc, Abc + 1, Tagged, Literal];
-        var observed = new List<SlotKey>();
-        for (int i = 0; i < cuts.Length; i++)
-        {
-            UInt128 upper = i + 1 == cuts.Length ? end : cuts[i + 1];
-            await foreach (var key in inventory.EnumerateRangeKeysAsync(cuts[i], upper, true, token))
-            {
-                ulong hash = key.Key switch { "abc" => Abc, "{a}" => Tagged, "a" => Literal, _ => throw new InvalidOperationException() };
-                _ = await Assert.That(hash >= cuts[i] && hash < upper).IsTrue();
-                observed.Add(key);
-            }
-        }
-
-        _ = await Assert.That(observed.Count).IsEqualTo(expected.Length);
-        int index = 0;
-        await foreach (var key in inventory.EnumerateRangeKeysAsync(0, end, true, token))
-        {
-            var row = expected[index];
-            _ = await Assert.That(key).IsEqualTo(observed[index++]);
-            _ = await Assert.That(key).IsEqualTo(new SlotKey(row.Namespace, row.Key));
-            var lookup = new CacheKey(key.Namespace, key.Key);
-            _ = await Assert.That(physical.Remove(lookup)).IsTrue();
-            var entry = cache.RawReader.GetEntryRaw(lookup, token) ?? throw new InvalidOperationException("Indexed key has no physical entry.");
-            _ = await Assert.That((entry.Value.Integer, entry.Version, entry.ExpiresUtc?.Ticks ?? 0)).IsEqualTo((row.Value, row.Version, row.Deadline));
-        }
-
-        _ = await Assert.That(index).IsEqualTo(expected.Length);
-        _ = await Assert.That(physical).IsEmpty();
-    }
-
     /// <summary>Snapshot replacement preserves namespace, route and applied-index filtering even for absent keys.</summary>
     [Test]
     public async Task RangeTraceKeepsReceiptsForAbsentKeys()
@@ -209,14 +169,59 @@ public sealed class RangeInventoryConformanceTests
         List<GroupIdempotencyRecord> Select(ulong through, ulong start, UInt128 end)
         {
             var route = new RangeRoute(Guid.NewGuid(), start, end, Guid.NewGuid(), 1);
-            var bounds = new RangeBatchFrontier.Bounds(new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-                route, start, end, Guid.NewGuid(), 1, 1, null, null));
+            var bounds = new RangeBatchFrontier.Bounds(new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, start, end, Guid.NewGuid(), 1, 1, null, null));
+
             var selected = new List<GroupIdempotencyRecord>();
             foreach (var receipt in state.ExportResolved(out _, through))
-                if (bounds.Contains(RangeBatchFrontier.ReceiptPosition(receipt)))
+            {
+                if (bounds.Contains(RangeBatchFrontier.ReceiptPosition(in receipt)))
                     selected.Add(receipt);
+            }
+
             return selected;
         }
+    }
+
+    private static async Task VerifyRangesAsync(
+        NodeCache<SlotValue>.InventoryTraversal inventory, ICacheOwner<StoredValue> cache, RangeInventoryTraceEntry[] expected, CancellationToken token)
+    {
+        var physical = new HashSet<CacheKey>();
+        await foreach (var key in cache.EnumerateLiveKeysAsync(token, true))
+            _ = await Assert.That(physical.Add(key)).IsTrue();
+
+        // Independent System.IO.Hashing vectors. Do not derive expected order or cuts from the server partitioner.
+        const ulong Abc = 0x78AF5F94892F3950UL;
+        const ulong Tagged = 0xA40F7D1E8B07CD66UL;
+        const ulong Literal = 0xE6C632B61E964E1FUL;
+        UInt128 end = (UInt128)1 << 64;
+        ulong[] cuts = [0, Abc, Abc + 1, Tagged, Literal];
+        var observed = new List<SlotKey>();
+        for (var i = 0; i < cuts.Length; i++)
+        {
+            UInt128 upper = i + 1 == cuts.Length ? end : cuts[i + 1];
+            await foreach (var key in inventory.EnumerateRangeKeysAsync(cuts[i], upper, true, token))
+            {
+                var hash = key.Key switch { "abc" => Abc, "{a}" => Tagged, "a" => Literal, _ => throw new InvalidOperationException() };
+                _ = await Assert.That(hash >= cuts[i] && hash < upper).IsTrue();
+                observed.Add(key);
+            }
+        }
+
+        _ = await Assert.That(observed.Count).IsEqualTo(expected.Length);
+        var index = 0;
+        await foreach (var key in inventory.EnumerateRangeKeysAsync(0, end, true, token))
+        {
+            var row = expected[index];
+            _ = await Assert.That(key).IsEqualTo(observed[index++]);
+            _ = await Assert.That(key).IsEqualTo(new SlotKey(row.Namespace, row.Key));
+            var lookup = new CacheKey(key.Namespace, key.Key);
+            _ = await Assert.That(physical.Remove(lookup)).IsTrue();
+            var entry = ThrowHelper.Required(cache.RawReader.GetEntryRaw(lookup, token), "Indexed key has no physical entry.");
+            _ = await Assert.That((entry.Value.Integer, entry.Version, entry.ExpiresUtc?.Ticks ?? 0)).IsEqualTo((row.Value, row.Version, row.Deadline));
+        }
+
+        _ = await Assert.That(index).IsEqualTo(expected.Length);
+        _ = await Assert.That(physical).IsEmpty();
     }
 
     private static (ICacheOwner<StoredValue> Cache, NodeCache<SlotValue>.InventoryTraversal? Inventory) NewCache(
@@ -244,7 +249,7 @@ public sealed class RangeInventoryConformanceTests
         }
         else
         {
-            await foreach (var key in cache.EnumerateLiveKeysAsync(token, includeExpired: true))
+            await foreach (var key in cache.EnumerateLiveKeysAsync(token, true))
             {
                 var hash = RangePartitioner.Hash(key.Key);
                 if (hash >= FirstHash && hash < End)
@@ -256,9 +261,8 @@ public sealed class RangeInventoryConformanceTests
 
         void Add(CacheKey key)
         {
-            var entry = cache.RawReader.GetEntryRaw(key, token) ?? throw new InvalidOperationException("Missing physical entry.");
-            rows.Add(new RangeInventoryTraceEntry(RangePartitioner.Hash(key.Key), key.Namespace, key.Key,
-                entry.Value.Integer, entry.Version, entry.ExpiresUtc?.Ticks ?? 0));
+            var entry = ThrowHelper.Required(cache.RawReader.GetEntryRaw(key, token), "Missing physical entry.");
+            rows.Add(new RangeInventoryTraceEntry(RangePartitioner.Hash(key.Key), key.Namespace, key.Key, entry.Value.Integer, entry.Version, entry.ExpiresUtc?.Ticks ?? 0));
         }
     }
 

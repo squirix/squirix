@@ -11,12 +11,12 @@ using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -81,8 +81,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, token);
             var view = catalog.Current!;
             var parent = view.Ranges!.Routes[1];
-            var key = KeyInRange(parent, "confirmed");
-            var add = KeyInRange(parent, "add");
+            var key = KeyInRange(in parent, "confirmed");
+            var add = KeyInRange(in parent, "add");
             var target = Other(view.Groups!, parent.Owner);
             var source = await FindLeaderAsync(hosts, parent.Owner.ToString("N"), null, token);
             using (var channel = CreateBinaryChannel(source.Address))
@@ -106,7 +106,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             {
                 Range = new NativeRangeStamp(id.Cluster, parent.Id, id.TargetConfiguration, id.Attempt, RangePartitioner.Hash(add)),
             };
-            await RaceAsync(pending, null);
+            await RaceAsync(source, receiver, add, stale, pending, null, token);
             if (receiver.App.Services.Require<IRangeHandoffHandler>() is not Buffer handler)
                 throw new InvalidOperationException("Missing activation buffer.");
             await DeliverTogetherAsync(receiver, handler.Inner, old, next, token);
@@ -116,38 +116,41 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(NativeRangeAuthority.TryResolve(final, "default", add, out var moved)).IsTrue();
             _ = await Assert.That((moved.Parent.Owner, moved.Parent.Epoch)).IsEqualTo((target, parent.Epoch + 1));
             await (hosts, final.Revision).WaitUntilAsync(static state => HasAppliedCatalog(state.hosts, state.Revision), token);
-            await RaceAsync(moved.Hint(id.Cluster, receiver.Term), true);
+            await RaceAsync(source, receiver, add, stale, moved.Hint(id.Cluster, receiver.Term), true, token);
             await VerifyValueAsync(receiver.Address, add, "target", token);
             await VerifyReplayAsync(receiver, handler, old, key, token);
+        }
 
-            async Task RaceAsync(ClusterDirectHint destination, bool? expected)
+        private static async Task RaceAsync(
+            Authority source, Authority receiver, string add, ClusterDirectHint stale, ClusterDirectHint destination, bool? expected, CancellationToken token)
+        {
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var left = TryAddAsync(source, stale, "source");
+            var right = TryAddAsync(receiver, destination, "target");
+            gate.SetResult();
+            var outcomes = await Task.WhenAll(left, right);
+            _ = await Assert.That(outcomes[0]).IsNull();
+            _ = await Assert.That(outcomes[1]).IsEqualTo(expected);
+
+            async Task<bool?> TryAddAsync(Authority node, ClusterDirectHint hint, string value)
             {
-                var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var left = TryAddAsync(source, stale, "source");
-                var right = TryAddAsync(receiver, destination, "target");
-                gate.SetResult();
-                var outcomes = await Task.WhenAll(left, right);
-                _ = await Assert.That(outcomes[0]).IsNull();
-                _ = await Assert.That(outcomes[1]).IsEqualTo(expected);
-
-                async Task<bool?> TryAddAsync(Authority node, ClusterDirectHint hint, string value)
+                using var channel = CreateBinaryChannel(node.Address);
+                var request = new TryAddEntryAsyncRequest
                 {
-                    using var channel = CreateBinaryChannel(node.Address);
-                    var request = new TryAddEntryAsyncRequest
-                    {
-                        CacheName = "default", Key = add, OperationId = RpcOperationIdentity.New(),
-                        Entry = new CacheEntryWire { Value = new CacheValue { StringValue = value } },
-                    };
-                    await gate.Task.WaitAsync(token);
-                    try
-                    {
-                        return (await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.TryAddEntry, request, TryAddAsyncResponse.Parser, token)).Added;
-                    }
-                    catch (ServerCallException error) when (error.Message != ServerOpContract.CommitOutcomeUnknownDetail &&
-                        error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
-                    {
-                        return null;
-                    }
+                    CacheName = "default",
+                    Key = add,
+                    OperationId = RpcOperationIdentity.New(),
+                    Entry = new CacheEntryWire { Value = new CacheValue { StringValue = value } },
+                };
+                await gate.Task.WaitAsync(token);
+                try
+                {
+                    return (await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.TryAddEntry, request, TryAddAsyncResponse.Parser, token)).Added;
+                }
+                catch (ServerCallException error) when (!string.Equals(error.Message, ServerOpContract.CommitOutcomeUnknownDetail, StringComparison.Ordinal) &&
+                    error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
+                {
+                    return null;
                 }
             }
         }
@@ -185,7 +188,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await receiver.Committer.CommitRangeTransferAsync(changed, token, receiver.Term);
                 throw new InvalidOperationException("A different activation reused the applied receipt.");
             }
-            catch (ServerCallException error) when (error.Message == ServerOpContract.SlotTransferInProgressDetail)
+            catch (ServerCallException error) when (string.Equals(error.Message, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal))
             {
                 _ = await Assert.That(receiver.Committer.Applier.RangePrefix!.ForkReplay().Latest(original.Identity.Attempt)?.Position)
                     .IsEqualTo(replies[0]?.Record?.Position);
@@ -212,7 +215,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         private sealed record Buffer(WorkerElection Race, IRangeHandoffHandler Inner) : IRangeHandoffHandler
         {
-            public async Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken cancellationToken)
+            public async Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken token)
             {
                 // Keep the worker from publishing until both direct deliveries have returned.
                 if (request.Action == RangePeerAction.Read && Race._next.Task.IsCompletedSuccessfully &&
@@ -221,7 +224,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     return null;
 
                 if (request.Action != RangePeerAction.Append || request.Record?.Step != RangeTransferStep.Activate || Volatile.Read(ref Race._released))
-                    return await Inner.ExecuteRangeAsync(peer, request, cancellationToken);
+                    return await Inner.ExecuteRangeAsync(peer, request, token);
 
                 var delivery = new Delivery(peer, request);
                 if (!Race._first.TrySetResult(delivery) && !string.Equals((await Race._first.Task).Peer, peer, StringComparison.Ordinal))

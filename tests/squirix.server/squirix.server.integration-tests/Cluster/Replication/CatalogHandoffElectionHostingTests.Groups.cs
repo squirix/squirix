@@ -3,7 +3,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.ProtocolModel;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -60,10 +59,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
                 var forward = await OpenAsync(metadata, moves[0], keys, model, token);
                 var independent = moves.Length == 3 ? await OpenAsync(metadata, moves[2], keys, model, token) : null;
-                var freeze = FreezeAsync(metadata, forward, token);
+                var freeze = Batch.FreezeAsync(metadata, forward, token);
                 if (independent != null)
                 {
-                    var receipts = await Task.WhenAll(freeze, FreezeAsync(metadata, independent, token));
+                    var receipts = await Task.WhenAll(freeze, Batch.FreezeAsync(metadata, independent, token));
                     _ = await Assert.That(receipts[0].Position.IsValid()).IsTrue();
                     _ = await Assert.That(receipts[1].Position.IsValid()).IsTrue();
                     _ = await Assert.That(model.Freeze(independent.Slot, independent.AttemptIndex)).IsTrue();
@@ -83,7 +82,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await CheckFrozenAsync(hosts, moves[0], forward.View.Revision, token);
                 await _scenario.EvidenceAsync(metadata, "reverse-refused-after-election", keys, model, token);
                 var reverse = await OpenAsync(metadata, moves[1], keys, model, token);
-                var receipt = await FreezeAsync(metadata, reverse, token);
+                var receipt = await Batch.FreezeAsync(metadata, reverse, token);
                 _ = await Assert.That(receipt.Position.IsValid()).IsTrue();
                 _ = await Assert.That(model.Freeze(reverse.Slot, reverse.AttemptIndex)).IsTrue();
                 await CheckFrozenAsync(hosts, moves[1], reverse.View.Revision, token);
@@ -104,7 +103,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
 
             private static Task<ParallelBatch> OpenAsync(Authority metadata, Move move, Keys[] keys, SlotRangeTrace model, CancellationToken token) =>
-                BeginAsync(metadata, move.Key, move.Target, model, keys, token);
+                Batch.BeginAsync(metadata, move.Key, move.Target, model, keys, token);
 
             private static async Task CheckFrozenAsync((ServerApplication App, Uri Address)[] hosts, Move move, ulong revision, CancellationToken token)
             {
@@ -119,20 +118,22 @@ public sealed partial class CatalogHandoffElectionHostingTests
             {
                 var view = metadata.App.Services.Require<CatalogHostState>().Current!;
                 var owner = reverse.Owner;
+
                 // Disjoint parents may move in opposite directions in v2. A stale plan must still lose its CAS.
-                var change = Proposal(view, owner, reverse.Target);
-                var current = Reserve(view, change);
+                var change = Batch.Proposal(view, in owner, reverse.Target);
+                var current = Batch.Reserve(view, change);
                 var allowed = RangeDecisionLedger.Apply(view, current.Range!, view.Revision + 1, metadata.Term);
                 var id = RangeHandoffProof.Identity(view.ClusterId, change);
                 _ = await Assert.That(RangeHandoffProof.Find(allowed, id)).IsNotNull();
-                var refused = await metadata.Committer.CommitCatalogAsync(Reserve(initial, change), token);
+                var refused = await metadata.Committer.CommitCatalogAsync(Batch.Reserve(initial, change), token);
                 _ = await Assert.That(RangeHandoffProof.Find(refused, id)).IsNull();
+
                 // A fresh proposal covering the already-reserved parent must fail independently of revision.
-                var duplicate = Proposal(refused, keys[0].Route, owner.Owner);
-                refused = await metadata.Committer.CommitCatalogAsync(Reserve(refused, duplicate), token);
+                var duplicate = Batch.Proposal(refused, keys[0].Route, owner.Owner);
+                refused = await metadata.Committer.CommitCatalogAsync(Batch.Reserve(refused, duplicate), token);
                 _ = await Assert.That(RangeHandoffProof.Find(refused, RangeHandoffProof.Identity(view.ClusterId, duplicate))).IsNull();
                 _ = await Assert.That(model.ReserveRange(keys[0].Slot, keys[0].Slot + 1, keys[0].Route.Owner, owner.Owner, keys[0].Route.Epoch, refused.Revision)).IsFalse();
-                _ = await Assert.That(model.Accepts(Project(refused, keys))).IsTrue();
+                _ = await Assert.That(model.Accepts(Batch.Project(refused, keys))).IsTrue();
                 var pair = await CreateRace.FindAsync(hosts, reverse.Groups, null, token);
                 await CreateRace.WaitForViewsAsync(pair, refused.Revision, token);
                 await CursorWire.ReadAsync(pair.Source, owner.Epoch, Values(reverse.Key, "before"), reverse.Key.History, token);
@@ -149,8 +150,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
 
             private async Task ReverseAsync(
-                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, Authority metadata, Move[] moves,
-                (ParallelBatch Reverse, ParallelBatch? Independent) pending, Keys[] keys, SlotRangeTrace model, CancellationToken token)
+                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster,
+                Authority metadata,
+                Move[] moves,
+                (ParallelBatch Reverse, ParallelBatch? Independent) pending,
+                Keys[] keys,
+                SlotRangeTrace model,
+                CancellationToken token)
             {
                 var (hosts, control) = cluster;
                 var (reverse, independent) = pending;

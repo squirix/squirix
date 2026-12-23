@@ -3,12 +3,11 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
@@ -22,10 +21,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private static ClusterDirectHint Route(Authority leader, string key)
         {
             var state = State(leader);
-            if (!NativeRangeAuthority.TryResolve(state, CursorWire.Cache, key, out var route) ||
-                route.Placement.StorageId != leader.Committer.GroupId)
-                throw new InvalidOperationException("The probe is not addressed to the published owner.");
-            return route.Hint(state.ClusterId, leader.Term);
+            var invalid = !NativeRangeAuthority.TryResolve(state, CursorWire.Cache, key, out var route) ||
+                !string.Equals(route.Placement.StorageId, leader.Committer.GroupId, StringComparison.Ordinal);
+            return invalid
+                ? throw new InvalidOperationException("The probe is not addressed to the published owner.")
+                : route.Hint(state.ClusterId, leader.Term);
         }
 
         private static SetEntryAsyncRequest Write(string key, string value)
@@ -97,30 +97,37 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         private static Task VerifyFencedAsync((Authority Source, Authority Target) pair, CursorState state, CancellationToken token) =>
-            Task.WhenAll(RefuseNativeAsync(pair.Source, state, false, token), RefuseNativeAsync(pair.Target, state, true, token),
-                RefuseRespAsync(pair.Source, state.Keys, token), RefuseRespAsync(pair.Target, state.Keys, token));
+            Task.WhenAll(
+                RefuseNativeAsync(pair.Source, state, false, token),
+                RefuseNativeAsync(pair.Target, state, true, token),
+                RefuseRespAsync(pair.Source, state.Keys, token),
+                RefuseRespAsync(pair.Target, state.Keys, token));
 
         private static async Task RefuseNativeAsync(Authority endpoint, CursorState state, bool target, CancellationToken token)
         {
             using var channel = CreateBinaryChannel(endpoint.Address);
             var keys = state.Keys;
             var id = state.Tail;
-            var probes = Proof(State(endpoint), id).Released == 0
-                ? new[] { keys.NativeTail, keys.RespTail, keys.Missing }
-                : new[] { keys.Prefix, keys.NativeTail, keys.RespTail, keys.Missing };
+            string[] probes = Proof(State(endpoint), id).Released == 0
+                ? [keys.NativeTail, keys.RespTail, keys.Missing]
+                : [keys.Prefix, keys.NativeTail, keys.RespTail, keys.Missing];
             foreach (var key in probes)
             {
                 var hint = new ClusterDirectHint(endpoint.Committer.GroupId, id.Parent.Epoch, endpoint.Term, target)
                 {
-                    Range = new NativeRangeStamp(id.Cluster, id.Parent.Id, target ? id.TargetConfiguration : id.SourceConfiguration,
-                        target ? id.Attempt : Guid.Empty, RangePartitioner.Hash(key)),
+                    Range = new NativeRangeStamp(
+                        id.Cluster,
+                        id.Parent.Id,
+                        target ? id.TargetConfiguration : id.SourceConfiguration,
+                        target ? id.Attempt : Guid.Empty,
+                        RangePartitioner.Hash(key)),
                 };
                 var get = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = key };
-                await RefusedAsync(CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, token));
-                await RefusedAsync(CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.SetEntry, Write(key, "forbidden"), SetAsyncResponse.Parser, token));
+                await VerifyRefusalAsync(CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, token));
+                await VerifyRefusalAsync(CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.SetEntry, Write(key, "forbidden"), SetAsyncResponse.Parser, token));
             }
 
-            async Task RefusedAsync(Task operation)
+            async Task VerifyRefusalAsync(Task operation)
             {
                 var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(operation, TimeSpan.FromSeconds(10), TimeProvider.System, token);
                 _ = await Assert.That(error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition).IsTrue().Because(error.Message);
@@ -130,10 +137,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private static async Task RefuseRespAsync(Authority endpoint, CursorKeys keys, CancellationToken token)
         {
             await using var redis = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(endpoint.App), token);
+            string[] get = ["GET", string.Empty];
+            string[] set = ["SET", string.Empty, "forbidden"];
             foreach (var key in new[] { keys.NativeTail, keys.RespTail, keys.Missing })
             {
-                var read = await redis.SendAsync(token, "GET", key);
-                var write = await redis.SendAsync(token, "SET", key, "forbidden");
+                get[1] = key;
+                set[1] = key;
+                var read = await redis.SendAsync(token, get);
+                var write = await redis.SendAsync(token, set);
                 _ = await Assert.That(read?.StartsWith("-TRYAGAIN ", StringComparison.Ordinal) == true).IsTrue().Because(read ?? "<miss>");
                 _ = await Assert.That(write?.StartsWith("-TRYAGAIN ", StringComparison.Ordinal) == true).IsTrue().Because(write ?? "<miss>");
             }

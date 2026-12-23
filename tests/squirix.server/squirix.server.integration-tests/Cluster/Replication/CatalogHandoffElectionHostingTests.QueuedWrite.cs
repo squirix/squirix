@@ -19,9 +19,9 @@ using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
@@ -34,24 +34,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
         Apply = 1,
         Promote = 2,
     }
-
-    /// <summary>Replaces an uncommitted source index in a new term, then moves the range without acknowledging the displaced operation.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Timeout(170_000)]
-    public Task QueuedWriteCannotAcknowledgeReusedIndex(CancellationToken token) => QueuedWrite.VerifyAsync(Scenario.Displace, token);
-
-    /// <summary>Exports a committed mutation only after the source has applied it and frozen the interval.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Timeout(170_000)]
-    public Task FreezeWaitsForCommittedWriteApply(CancellationToken token) => QueuedWrite.VerifyAsync(Scenario.Apply, token);
-
-    /// <summary>Refuses capture until the elected source applies the acknowledged write and its committed fence.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Timeout(170_000)]
-    public Task ElectedSourceWaitsForAppliedFreeze(CancellationToken token) => QueuedWrite.VerifyAsync(Scenario.Promote, token);
 
     private static class QueuedWrite
     {
@@ -114,6 +96,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await VerifyValueAsync(pair.Target.Address, Displaced, "committed-before-freeze", token);
         }
 
+        private static Task HoldSnapshotAsync(ServerApplication candidate, TaskCompletionSource entered, TaskCompletionSource release, CancellationToken token) =>
+            candidate.Services.Require<IJournalCoordinator>().ExecuteUnderSnapshotBarrierAsync(
+                (Entered: entered, Release: release),
+                static (gate, _, stopping) =>
+                {
+                    gate.Entered.SetResult();
+                    return new ValueTask(gate.Release.Task.WaitAsync(stopping));
+                },
+                token).AsTask();
+
         private static async Task VerifyLaggingPromotionAsync(
             (ServerApplication App, Uri Address)[] hosts,
             ReplicaNetworkFaults network,
@@ -130,14 +122,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(replicas[1].App.Services.Require<ReplicaGroupRegistry>().TryGetLog(group, out var second)).IsTrue();
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var barrier = candidate.Services.Require<IJournalCoordinator>().ExecuteUnderSnapshotBarrierAsync(
-                (Entered: entered, Release: release),
-                static (gate, _, stopping) =>
-                {
-                    gate.Entered.SetResult();
-                    return new ValueTask(gate.Release.Task.WaitAsync(stopping));
-                },
-                token).AsTask();
+            var barrier = HoldSnapshotAsync(candidate, entered, release, token);
             var id = catalog.LocalNodeId;
             var handler = candidate.Services.Require<IRangeHandoffHandler>();
             try
@@ -158,8 +143,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That((await first.GetStatusAsync(token)).LastAppliedIndex).IsLessThan(entries[0].LogIndex);
                 var capture = new RangePeerFrame
                 {
-                    Action = RangePeerAction.Export, Group = move.Intent.Parent.Owner, Identity = move.Intent, Record = freeze,
-                    Term = (await first.GetStatusAsync(token)).CurrentTerm, Session = Guid.NewGuid(),
+                    Action = RangePeerAction.Export,
+                    Group = move.Intent.Parent.Owner,
+                    Identity = move.Intent,
+                    Record = freeze,
+                    Term = (await first.GetStatusAsync(token)).CurrentTerm,
+                    Session = Guid.NewGuid(),
                 };
                 _ = await Assert.That(capture.IsRequest()).IsTrue();
                 _ = await Assert.That(await handler.ExecuteRangeAsync(id, capture, token)).IsNull();
@@ -199,7 +188,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var catalog = services.Require<CatalogHostState>();
             var request = new RangePeerFrame
             {
-                Action = RangePeerAction.Append, Group = intent.Parent.Owner, Identity = intent, Term = source.Term,
+                Action = RangePeerAction.Append,
+                Group = intent.Parent.Owner,
+                Identity = intent,
+                Term = source.Term,
                 Record = RangeHandoffProgress.ParticipantStep(catalog.Current!, intent, null, null),
             };
             var handler = services.Require<IRangeHandoffHandler>();
@@ -251,7 +243,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(committed.Count).IsEqualTo(1);
                 var entry = committed[0];
                 index = entry.LogIndex;
-                _ = await Assert.That(RangeMutationCodec.ReadData(entry)?.OperationId).IsEqualTo(operation);
+                _ = await Assert.That(RangeMutationCodec.ReadData(in entry)?.OperationId).IsEqualTo(operation);
+
                 // ApplyRangeAsync withdraws the serving prefix before waiting on the journal barrier.
                 await applier.WaitUntilAsync(static current => current.RangePrefix == null, token);
                 _ = await Assert.That(applier.AppliedIndex).IsLessThan(index);
@@ -307,15 +300,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var elected = await FindLeaderAsync(hosts, sourceGroup, source.App, token);
                 await VerifyReplacementAsync(elected, abandoned, operation, token);
 
-                var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-                await WaitForCatalogAsync(metadata, view.Revision, token);
-                var intent = await CursorHandoff.ReserveRangeAsync(metadata, owner, target, Guid.NewGuid(), null, null, token);
-                await CursorHandoff.AdvanceToAsync(metadata, intent, CursorHandoff.CursorCut.Frozen, token);
+                var (metadata, intent) = await FreezeReplacementAsync(hosts, view.Revision, owner, target, token);
                 var groups = (sourceGroup, target.ToString("N"));
                 var pending = await CreateRace.FindAsync(hosts, groups, null, token);
                 await CreateRace.WaitForViewsAsync(pending, metadata.App.Services.Require<CatalogHostState>().Current!.Revision, token);
                 await VerifyFrozenRaceAsync(pending, intent, token);
-
 
                 // An uncommitted position cannot be replaced behind a committed freeze in the same Raft log.
                 // Change terms again with the fence committed while the displaced append is still in flight.
@@ -331,6 +320,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 Task pending = request;
                 await pending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
+        }
+
+        private static async Task<(Authority Metadata, RangeTransferIdentity Intent)> FreezeReplacementAsync(
+            (ServerApplication App, Uri Address)[] hosts, ulong revision, RangeRoute owner, Guid target, CancellationToken token)
+        {
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            await WaitForCatalogAsync(metadata, revision, token);
+            var intent = await CursorHandoff.ReserveRangeAsync(metadata, owner, target, Guid.NewGuid(), null, null, token);
+            await CursorHandoff.AdvanceToAsync(metadata, intent, CursorHandoff.CursorCut.Frozen, token);
+            return (metadata, intent);
         }
 
         private static async Task DeliverReplacementAsync(
@@ -387,7 +386,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var applied = 0;
             foreach (var entry in entries)
             {
-                if (RangeMutationCodec.ReadData(entry) is not { } record)
+                if (RangeMutationCodec.ReadData(in entry) is not { } record)
                     continue;
 
                 _ = await Assert.That(record.OperationId).IsNotEqualTo(abandoned);
@@ -420,7 +419,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(committed.Count).IsEqualTo(1);
             var recovered = committed[0];
             _ = await Assert.That((recovered.LogIndex, recovered.Term)).IsEqualTo((abandoned.LogIndex, elected.Term));
-            var canonical = RangeMutationCodec.ReadData(recovered);
+            var canonical = RangeMutationCodec.ReadData(in recovered);
             _ = await Assert.That(canonical?.OperationId).IsNotEqualTo(operation);
             _ = await Assert.That(canonical?.MutationKind).IsEqualTo(ReplicaMutationKinds.LeaderNoop);
             await Console.Out.WriteLineAsync($"Source {elected.Committer.GroupId} replaced index {abandoned.LogIndex} from term {abandoned.Term} with term {recovered.Term}.".AsMemory(), token);
@@ -451,25 +450,29 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         private static NativeRangeAuthority Resolve(CatalogCheckpoint state) =>
             NativeRangeAuthority.TryResolve(state, Cache, Displaced, out var owner) && owner.Attempt == Guid.Empty
-                ? owner : throw new InvalidOperationException("No stable range owner for the queued write.");
+                ? owner
+                : throw new InvalidOperationException("No stable range owner for the queued write.");
 
         private static ClusterDirectHint Hint(Authority leader)
         {
             var state = leader.App.Services.Require<CatalogHostState>().Current!;
             var route = Resolve(state);
-            if (route.Placement.StorageId != leader.Committer.GroupId)
-                throw new InvalidOperationException("The queued write must address the current group.");
-            return route.Hint(state.ClusterId, leader.Term);
+            return !string.Equals(route.Placement.StorageId, leader.Committer.GroupId, StringComparison.Ordinal)
+                ? throw new InvalidOperationException("The queued write must address the current group.")
+                : route.Hint(state.ClusterId, leader.Term);
         }
 
         private static async Task VerifyFrozenRaceAsync((Authority Source, Authority Target) pair, RangeTransferIdentity intent, CancellationToken token)
         {
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var source = AttemptAsync(pair.Source, Hint(pair.Source), "source");
-            var target = AttemptAsync(pair.Target, new ClusterDirectHint(pair.Target.Committer.GroupId, intent.Parent.Epoch, pair.Target.Term, true)
-            {
-                Range = new NativeRangeStamp(intent.Cluster, intent.Parent.Id, intent.TargetConfiguration, intent.Attempt, RangePartitioner.Hash(Displaced)),
-            }, "target");
+            var target = AttemptAsync(
+                pair.Target,
+                new ClusterDirectHint(pair.Target.Committer.GroupId, intent.Parent.Epoch, pair.Target.Term, true)
+                {
+                    Range = new NativeRangeStamp(intent.Cluster, intent.Parent.Id, intent.TargetConfiguration, intent.Attempt, RangePartitioner.Hash(Displaced)),
+                },
+                "target");
             gate.SetResult();
             await Task.WhenAll(source, target);
 

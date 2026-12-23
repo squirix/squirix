@@ -7,7 +7,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
@@ -17,10 +16,9 @@ using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
@@ -34,16 +32,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
         SealingLeader = 2,
         Published = 3,
     }
-
-    /// <summary>Activates from surviving target WALs after the sealing volume disappears and the source loses quorum.</summary>
-    /// <param name="replicas">Data group size.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(3)]
-    [Arguments(5)]
-    [Timeout(120_000)]
-    public Task DecidedTargetSurvivesSealingVolumeLoss(int replicas, CancellationToken token) =>
-        RunHandoffAsync(default, token, new ReplicaNetworkFaults(), replicas, restart: RestartPoint.SealingLeader);
 
     private static partial class FullRestart
     {
@@ -180,16 +168,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(chunk.Position).IsEqualTo(new HandoffLogPosition(index, entries[0].Term));
             var bytes = chunk.Chunk.ToArray();
             var manifest = new RangeTransferManifest(claim, stage.Freeze, bytes.Length, stage.Sequence, stage.Digest);
-            using var empty = new MemoryStream();
+            await using var empty = new MemoryStream();
             _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest, empty, token)).IsFalse();
-            using var pinned = new MemoryStream(bytes, false);
+            await using var pinned = new MemoryStream(bytes, false);
             _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest, pinned, token)).IsTrue();
-            _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(bytes, out _, out int offset, out int size)).IsTrue();
+            _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(bytes, out _, out var offset, out var size)).IsTrue();
             _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(bytes.AsSpan(offset, size), out _, out var receipts)).IsTrue();
-            int keys = CountEntries(bytes, offset + size);
+            var keys = CountEntries(bytes, offset + size);
             foreach (var receipt in receipts)
             {
-                if (Encoding.UTF8.GetString(receipt.RoutingKey.Span) == key)
+                if (string.Equals(Encoding.UTF8.GetString(receipt.RoutingKey.Span), key, StringComparison.Ordinal))
                     return new SealedEvidence(stage, bytes, receipt, receipts, keys);
             }
 
@@ -198,7 +186,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         private static int CountEntries(byte[] bytes, int offset)
         {
-            int keys = 0;
+            var keys = 0;
             while (offset < bytes.Length)
             {
                 var length = ReplicaHandoffImageCodec.CheckedLength(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset)));
@@ -245,7 +233,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await WaitForCatalogAsync(target, published.Revision, token);
             await (target, claim).WaitUntilAsync(
                 static state => state.target.Committer.Applier.RangePrefix?.ForkReplay().Latest(state.claim.Attempt)?.Step == RangeTransferStep.Publish,
-                TimeSpan.FromSeconds(15), TimeProvider.System, token);
+                TimeSpan.FromSeconds(15),
+                TimeProvider.System,
+                token);
             _ = await Assert.That(target.Committer.Registry.TryGetLog(target.Committer.GroupId, out var log)).IsTrue();
             var status = await log!.GetStatusAsync(token);
             _ = await Assert.That(status.LastAppliedIndex).IsGreaterThanOrEqualTo(applied.Index);
@@ -256,7 +246,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         private static async Task VerifyReceiptAsync(Authority target, SealedEvidence evidence, HandoffLogPosition applied, CancellationToken token)
         {
-            _ = await Assert.That(target.Committer.Registry.TryGetLog(target.Committer.GroupId, out var log)).IsTrue();
+            _ = await Assert.That(target.Committer.Registry.TryGetLog(target.Committer.GroupId, out _)).IsTrue();
             var claim = evidence.Stage.Identity;
             await VerifyReceiptsAsync(target, claim, [evidence.Receipt], applied, token);
             var current = target.App.Services.Require<CatalogHostState>().Current!;
@@ -271,10 +261,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private static ClusterDirectHint TargetHint(Authority target, RangeTransferIdentity claim)
         {
             var state = target.App.Services.Require<CatalogHostState>().Current!;
-            if (!NativeRangeAuthority.TryResolve(state, "default", Key, out var route) ||
-                route.Parent.Owner != claim.Target || route.Attempt != Guid.Empty)
-                throw new InvalidDataException("The range is not published on the target.");
-            return route.Hint(state.ClusterId, target.Term);
+            var invalid = !NativeRangeAuthority.TryResolve(state, "default", Key, out var route) ||
+                route.Parent.Owner != claim.Target || route.Attempt != Guid.Empty;
+            return invalid
+                ? throw new InvalidDataException("The range is not published on the target.")
+                : route.Hint(state.ClusterId, target.Term);
         }
 
         private sealed record PublishedOwner(HandoffLogPosition Applied, SetEntryAsyncRequest Write, ulong Revision)
@@ -339,7 +330,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await Task.WhenAll(WaitForCatalogAsync(target, settled.Revision, token), WaitForCatalogAsync(source, settled.Revision, token));
                 await DynamicMinorityNativeProbe.VerifyAsync(source.Address, stale, "default", [Key], token);
                 await VerifyValueAsync(target.Address, Key, Updated, token);
-                _ = await Assert.That(await CompactCommittedPrefixAsync(target, token)).IsGreaterThan(Applied.Index);
+                _ = await Assert.That(await Handoff.CompactCommittedPrefixAsync(target, token)).IsGreaterThan(Applied.Index);
                 await VerifyReceiptAsync(target, evidence, Applied, token);
                 using var channel = CreateBinaryChannel(target.Address);
                 var client = new CacheWireClient(channel);

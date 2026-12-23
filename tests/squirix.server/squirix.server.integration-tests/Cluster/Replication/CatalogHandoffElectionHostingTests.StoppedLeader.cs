@@ -5,10 +5,9 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
-using Squirix.Server.Storage.Replication;
+using Squirix.Server.Runtime.Contracts;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
@@ -22,26 +21,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
         SourceExit = 2,
         TargetExit = 3,
     }
-
-    /// <summary>Delivers a competing decision to a new catalog leader after the old host stops with a sealed target.</summary>
-    /// <param name="abortFirst">Whether the first decision on the successor aborts the attempt.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    [Timeout(120_000)]
-    public Task CompetingDecisionsSurviveCatalogExit(bool abortFirst, CancellationToken token) =>
-        CompetingDecision.VerifyAsync(abortFirst, DecisionFault.CatalogExit, token);
-
-    /// <summary>Stops a data leader after sealing but before deciding and restores the winner after a seedless restart.</summary>
-    /// <param name="source">Whether to stop the source instead of the target.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    [Timeout(120_000)]
-    public Task SealedAttemptSurvivesDataLeaderExit(bool source, CancellationToken token) =>
-        CompetingDecision.VerifyAsync(false, source ? DecisionFault.SourceExit : DecisionFault.TargetExit, token);
 
     private static class StoppedLeader
     {
@@ -83,8 +62,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var staged = await RangeHandoffDriver.ReadLocalAsync(pair.Target.Committer, id.Target, id, token);
             _ = await Assert.That(staged).IsEqualTo(proof);
             await CompetingDecision.VerifyDefaultFenceAsync(pair, id, token);
-            await CreateRace.VerifyAsync(pair, ("stopped-while-sealed", id.Parent.Epoch, id.Parent.Epoch),
-                (null, null), KeyInRange(id.Parent, "stopped-while-sealed"), null, token);
+            await CreateRace.VerifyAsync(
+                pair,
+                ("stopped-while-sealed", id.Parent.Epoch, id.Parent.Epoch),
+                (null, null),
+                KeyInRange(id.Parent, "stopped-while-sealed"),
+                null,
+                token);
             await Console.Out.WriteLineAsync($"sealed {fault} group={group} victim={victim.Address} oldTerm={victim.Term} successor={next.Term} attempt={id.Attempt}".AsMemory(), token);
             return metadata;
         }

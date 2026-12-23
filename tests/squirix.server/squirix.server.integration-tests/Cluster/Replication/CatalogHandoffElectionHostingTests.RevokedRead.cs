@@ -13,22 +13,11 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
-    /// <summary>Quorum-confirmed hit and miss lookups cannot outlive the source's serving generation.</summary>
-    /// <param name="replicas">Data voters per group.</param>
-    /// <param name="token">Test cancellation token.</param>
-    [Test]
-    [Arguments(3)]
-    [Arguments(5)]
-    [Timeout(40_000)]
-    public Task LookupCannotCrossSourceRevocation(int replicas, CancellationToken token) =>
-        ParallelSlots.VerifyAsync(replicas, false, true, ParallelSchedule.RevokedRead, token);
-
     private sealed partial class ParallelSlots
     {
         private static class RevokedRead
@@ -55,7 +44,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
                 await scenario.EvidenceAsync(metadata, "quorum-confirmed", keys, model, token);
 
-                var pending = await BeginAsync(metadata, key, target, model, keys, token);
+                var pending = await Batch.BeginAsync(metadata, key, target, model, keys, token);
                 await scenario.FinishAsync(metadata, pending, model, keys, token);
                 await VerifyActiveAsync(pair, key, owner.Epoch, "before", token);
                 var after = (key.Native, "overwritten", key.Missing, "created");

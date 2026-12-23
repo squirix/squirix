@@ -24,7 +24,6 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -37,358 +36,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 [NotInParallel]
 public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
 {
-    /// <summary>Finishes a pending handoff after election and verifies recovery from a compacted target.</summary>
-    /// <param name="loseSource">Whether the old source stops before the decision or the old target stops after it.</param>
-    /// <param name="loseBoth">Whether one stopped host holds both participant leaderships after the decision.</param>
-    /// <param name="large">Whether to rebuild more active data than the closed snapshot limit.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(true, false, false)]
-    [Arguments(false, false, false)]
-    [Arguments(false, true, false)]
-    [Arguments(false, false, true)]
-    [Timeout(170_000)]
-    public Task HandoffContinuesAfterLeaderLoss(bool loseSource, bool loseBoth, bool large, CancellationToken token) =>
-        RunHandoffAsync((loseSource, loseBoth, large, false), token);
-
-    /// <summary>Resumes a multi-chunk handoff after losing the target leader and access to its volume.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Timeout(300_000)]
-    public Task LargeStagingSurvivesTargetDiskLoss(CancellationToken token) =>
-        RunHandoffAsync((false, false, false, true), token);
-
-    /// <summary>Data elects through a metadata outage while a previously frozen interval stays fenced.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Timeout(130_000)]
-    public Task FrozenRangeSurvivesMetadataOutage(CancellationToken token) => MetadataOutage.VerifyAsync(token);
-
-    /// <summary>Restarts the whole cluster with a frozen handoff before or after its catalog decision.</summary>
-    /// <param name="decided">Whether the decision is durable before stopping the hosts.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    [Timeout(130_000)]
-    public Task HandoffResumesAfterSeedlessRestart(bool decided, CancellationToken token) => FullRestart.VerifyAsync(decided, token);
-
-    /// <summary>Delivers two previously successful replication replies after both participant groups elect new leaders.</summary>
-    /// <param name="replicas">Data group size.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(3)]
-    [Arguments(5)]
-    [Timeout(130_000)]
-    public Task LatePeerRepliesCannotRestoreAuthority(int replicas, CancellationToken token) =>
-        RunHandoffAsync((false, true, false, false), token, new ReplicaNetworkFaults(), replicas);
-
-    /// <summary>Replays the original activation and chunk against the recovered target after a later acknowledged overwrite.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Timeout(155_000)]
-    public Task ActivationReplayAfterSnapshot(CancellationToken token) => FullRestart.VerifyAsync(true, token, true);
-
-    /// <summary>Races directed creates across the source fence and a five-voter election.</summary>
-    /// <param name="both">Whether the stopped node leads both groups after the decision.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    [Timeout(180_000)]
-    public Task FiveVotersFenceCompetingCreates(bool both, CancellationToken token) =>
-        RunHandoffAsync((!both, both, false, false), token, replicas: 5);
-
-    private static async Task RunHandoffAsync(
-        (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario, CancellationToken token, ReplicaNetworkFaults? network = null, int replicas = 3, CursorSchedule cursor = CursorSchedule.None, RestartPoint restart = RestartPoint.None, (int Prefix, ConcurrentQueue<string> Ballots)? apply = null,
-        Func<(ServerApplication App, Uri Address)[], CursorHosts, CancellationToken, Task>? probe = null)
-    {
-        var nodes = new ClusterNode[replicas];
-        for (var i = 0; i < nodes.Length; i++)
-            nodes[i] = new ClusterNode($"n{i + 1}", GetNextHttpUri());
-        ClusterIdentity? identity = null;
-        var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
-        using var owned = identity!;
-        using var directory = new TempDirectory("catalog-handoff-election");
-        var voters = new CatalogNodeIdentity[replicas];
-        for (var i = 0; i < voters.Length; i++)
-            voters[i] = Voter(peers[i], i + 1);
-        var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)], replicas,
-            [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
-        var hosts = new (ServerApplication App, Uri Address)[replicas];
-        var path = Path.Join(directory, "genesis.json");
-        try
-        {
-            await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            var cursorHandoff = cursor != CursorSchedule.None;
-            var setup = network ?? (scenario.LoseBoth || cursorHandoff ? new ReplicaNetworkFaults() : null);
-            var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, probe != null || cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader));
-            var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (restart == RestartPoint.SealingLeader || apply != null)
-                FullRestart.DelayWorkers(control, handoff.Task, apply?.Ballots);
-            await control.StartAllAsync(token);
-            if (probe != null)
-            {
-                await probe(hosts, control, token);
-                return;
-            }
-
-            if (restart != RestartPoint.None || cursorHandoff || apply != null)
-            {
-                await (restart switch
-                {
-                    RestartPoint.SealingLeader => FullRestart.LoseSealingLeaderAsync(hosts, setup!, (directory, nodes, handoff), token),
-                    RestartPoint.Activated or RestartPoint.Published => FullRestart.RangeRestart.ActivatedAsync(hosts, control, restart, token),
-                    RestartPoint.None when apply is { } interruption => FullRestart.InterruptVoterAsync(hosts, control, handoff, interruption.Prefix, token),
-                    RestartPoint.None => CursorHandoff.RunAsync(hosts, (setup!, control), cursor, token),
-                    _ => throw new ArgumentOutOfRangeException(nameof(restart)),
-                });
-                return;
-            }
-
-            var rebuild = await ExerciseAsync(
-                hosts,
-                (scenario.LoseSource, scenario.LoseBoth, scenario.LargeAfter, scenario.LoseVolume ? address => LargeStage.ParkVolume(directory, nodes, address) : null),
-                (LateReplies: network, Setup: setup),
-                token);
-            if (rebuild is { } target)
-            {
-                var former = Array.Find(nodes, node => node.Uri == target.FormerTarget);
-                await using var blank = await VoterHost.StartDataVoterAsync(owned, (former, peers, replicas), path, Path.Join(directory, "fresh-target"), token);
-                await VerifyRebuiltTargetAsync(blank, target, token);
-            }
-        }
-        finally
-        {
-            await DisposeHostsAsync(hosts, nodes, manifest);
-        }
-    }
-
-    private static async Task DisposeHostsAsync((ServerApplication App, Uri Address)[] hosts, ClusterNode[] nodes, GenesisManifest manifest)
-    {
-        foreach (var (app, _) in hosts)
-        {
-            if (app != null)
-                await app.DisposeAsync();
-        }
-
-        CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Members);
-    }
-
-    private static async Task<RecoveryTarget?> ExerciseAsync(
-        (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, bool LoseBoth, bool LargeAfter, Action<Uri>? ParkVolume) loss, (ReplicaNetworkFaults? LateReplies, ReplicaNetworkFaults? Setup) network, CancellationToken token)
-    {
-        const string key = "survives-handoff-election";
-        var initial = hosts[0].App.Services.Require<CatalogHostState>();
-        await initial.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
-        var view = initial.Current!;
-        _ = await Assert.That(NativeRangeAuthority.TryResolve(view, "default", key, out var route)).IsTrue();
-        var original = route.Parent;
-        var target = Other(view.Groups!, original.Owner);
-        var groups = (Source: original.Owner.ToString("N"), Target: target.ToString("N"));
-        var staged = loss.ParkVolume != null ? await LargeStage.WriteAsync(hosts, groups.Source, original, view.Revision, token) : null;
-        var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-        using (var channel = CreateBinaryChannel(metadata.Address))
-            await VerifyWriteAsync(new CacheWireClient(channel), key, token);
-
-        var before = await CreateRace.FindAsync(hosts, groups, null, token);
-        var race = loss.LoseBoth && network.LateReplies == null ? RespRace.VerifyAsync(hosts, before, null, RespRace.Before, original, token) : Task.FromResult(string.Empty);
-        await Task.WhenAll(
-            CreateRace.VerifyAsync(before, ("before", original.Epoch, original.Epoch), (true, null), original, token),
-            race,
-            network.LateReplies != null ? FreshReads.SeedAsync(before.Source, original.Epoch, original, token) : Task.CompletedTask);
-
-        var beforeDecision = loss.LoseSource || loss.ParkVolume != null;
-        var boundary = beforeDecision ? await CompactCommittedPrefixAsync(before.Source, token) : 0;
-        var id = await CursorHandoff.ReserveRangeAsync(metadata, original, target, Guid.NewGuid(), null, null, token);
-        await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Frozen, token);
-        if (beforeDecision)
-        {
-            var source = before.Source.Committer;
-            var freeze = await RangeHandoffDriver.ReadLocalAsync(source, original.Owner, id, token);
-            _ = await Assert.That(freeze!.Position.Index).IsGreaterThan(boundary);
-            _ = await Assert.That(source.Applier.RangePrefix!.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
-            _ = await source.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(1, 1, 1),
-                before.Source.App.Services.Require<IJournalCoordinator>(), token);
-            _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
-            _ = await Assert.That((await log!.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(boundary);
-        }
-
-        var pendingPrefix = staged != null ? await LargeStage.CommitFirstChunkAsync(metadata, id, token) : null;
-        if (!beforeDecision)
-            await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Decided, token);
-        var transfer = metadata.App.Services.Require<CatalogHostState>().Current!;
-
-        var outage = (Revision: transfer.Revision, original.Epoch, Range: original);
-        if (network.LateReplies != null)
-        {
-            await LateReplies.VerifyAsync(hosts, network.LateReplies, metadata, (id, original.Epoch, key, original), transfer, token);
-            return null;
-        }
-
-        var stopped = await ObserveElectionAsync(hosts, groups, (loss.LoseSource, loss.LoseBoth, network.Setup), outage, token);
-        loss.ParkVolume?.Invoke(stopped.Address);
-        var survivingMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped.App, token);
-        await WaitForCatalogAsync(survivingMetadata, transfer.Revision, token);
-
-        if (pendingPrefix != null)
-            await LargeStage.VerifyPrefixAsync(survivingMetadata, pendingPrefix, token);
-        await CursorHandoff.AdvanceToAsync(survivingMetadata, id, CursorHandoff.CursorCut.Released, token);
-        var finished = survivingMetadata.App.Services.Require<CatalogHostState>().Current!;
-        _ = await Assert.That(NativeRangeAuthority.TryResolve(finished, "default", key, out var result)).IsTrue();
-        var active = result.Parent;
-        _ = await Assert.That(active.Owner).IsEqualTo(target);
-        _ = await Assert.That(active.Epoch).IsGreaterThan(original.Epoch);
-        var activePair = await CreateRace.FindAsync(hosts, groups, stopped.App, token);
-        await CreateRace.VerifyActivatedAsync(activePair, (original.Epoch, active.Epoch, finished.Revision), (key, original), token);
-        if (loss.LoseBoth)
-            await RespRace.VerifyAsync(hosts, activePair, stopped.App, RespRace.Active, original, token, await race);
-
-        if (staged != null)
-        {
-            var publication = await RangeHandoffDriver.ReadLocalAsync(activePair.Target.Committer, target, id, token);
-            _ = await Assert.That(publication!.Step).IsEqualTo(RangeTransferStep.Publish);
-            _ = await Assert.That(publication.Sequence).IsGreaterThan(1);
-            staged = staged.Transferred(active, publication.Position.Index);
-        }
-
-        return loss.LoseSource || loss.LoseBoth
-            ? null
-            : await LargeStage.PrepareRecoveryAsync(hosts, activePair.Target, (stopped, key, active), loss.LargeAfter, staged, token);
-    }
-
-    private static async Task<Authority> ObserveElectionAsync(
-        (ServerApplication App, Uri Address)[] hosts,
-        (string Source, string Target) groups,
-        (bool LoseSource, bool LoseBoth, ReplicaNetworkFaults? Setup) loss,
-        (ulong Revision, ulong Epoch, RangeRoute Range) outage,
-        CancellationToken token)
-    {
-        var preparing = loss.LoseBoth
-            ? await AlignLeadersAsync(hosts, groups, loss.Setup!, token)
-            : await CreateRace.FindAsync(hosts, groups, null, token);
-        await CreateRace.WaitForViewsAsync(preparing, outage.Revision, token);
-        await CreateRace.VerifyAsync(preparing, ("frozen-before", outage.Epoch, outage.Epoch), (null, null), outage.Range, token);
-        var stopped = loss.LoseSource ? preparing.Source : preparing.Target;
-        if (loss.LoseBoth)
-        {
-            await RespRace.VerifyAsync(hosts, preparing, null, RespRace.FrozenBefore, outage.Range, token);
-            await WaitForSurvivingPrefixesAsync(hosts, stopped, groups, token);
-        }
-
-        await CreateRace.VerifyDuringExitAsync(preparing, (stopped, hosts, loss.LoseBoth), (outage.Epoch, outage.Range), token);
-        var elected = await CreateRace.FindAsync(hosts, groups, stopped.App, token);
-        var changed = loss.LoseSource ? elected.Source : elected.Target;
-        _ = await Assert.That(changed.Term).IsGreaterThan(stopped.Term);
-        if (loss.LoseBoth)
-            _ = await Assert.That(elected.Source.Term).IsGreaterThan(preparing.Source.Term);
-
-        await CreateRace.WaitForViewsAsync(elected, outage.Revision, token);
-        await CreateRace.VerifyAsync(elected, ("frozen-after", outage.Epoch, outage.Epoch), (null, null), outage.Range, token);
-        if (loss.LoseBoth)
-            await RespRace.VerifyAsync(hosts, elected, stopped.App, RespRace.FrozenAfter, outage.Range, token);
-
-        return stopped;
-    }
-
-    private static async Task<(Authority Source, Authority Target)> AlignLeadersAsync(
-        (ServerApplication App, Uri Address)[] hosts, (string Source, string Target) groups, ReplicaNetworkFaults network, CancellationToken token)
-    {
-        var pair = await CreateRace.FindAsync(hosts, groups, null, token);
-        if (pair.Source.App == pair.Target.App)
-            return pair;
-
-        var chosen = pair.Source.App.Services.Require<CatalogHostState>().LocalNodeId;
-        network.AdmitOnlyCandidate(groups.Target, chosen);
-        try
-        {
-            pair.Target.Committer.Election!.Voting.YieldLeadership(pair.Target.Term);
-            var shared = pair.Source.App.Services.Require<ReplicaGroupCommitters>();
-            await (Committers: shared, groups.Source, groups.Target).WaitUntilAsync(
-                static state => state.Committers.FindAuthorized(state.Source) != null && state.Committers.FindAuthorized(state.Target) != null,
-                TimeSpan.FromSeconds(25),
-                TimeProvider.System,
-                token);
-            var current = await CreateRace.FindAsync(hosts, groups, null, token);
-            _ = await Assert.That(current.Source.Address).IsEqualTo(current.Target.Address);
-            _ = await Assert.That(current.Target.Term).IsGreaterThan(pair.Target.Term);
-            await Console.Out.WriteLineAsync($"Prepared common authority at {current.Target.Address} in target term {current.Target.Term}.".AsMemory(), token);
-            return current;
-        }
-        finally
-        {
-            network.RestoreCandidates();
-        }
-    }
-
-    private static async Task WaitForSurvivingPrefixesAsync(
-        (ServerApplication App, Uri Address)[] hosts, Authority stopped, (string Source, string Target) groups, CancellationToken token)
-    {
-        foreach (var (app, _) in hosts)
-        {
-            if (app == stopped.App)
-                continue;
-
-            await Task.WhenAll(
-                CatalogRespDiscoveryHostingTests.WaitForSharedPrefixAsync(stopped.App.Services, app.Services, groups.Source, token),
-                CatalogRespDiscoveryHostingTests.WaitForSharedPrefixAsync(stopped.App.Services, app.Services, groups.Target, token));
-        }
-
-        await Console.Out.WriteLineAsync($"Stopping the verified common hosted authority at {stopped.Address}.".AsMemory(), token);
-    }
-
-    private static async Task<ulong> CompactCommittedPrefixAsync(Authority authority, CancellationToken token)
-    {
-        var journal = authority.App.Services.Require<IJournalCoordinator>();
-        var group = authority.Committer.GroupId;
-        _ = await Assert.That(authority.Committer.Registry.TryGetLog(group, out var log)).IsTrue();
-        var commit = (await log!.GetStatusAsync(token)).CommitIndex;
-        _ = await Assert.That(commit).IsGreaterThan(1UL);
-        await (authority.Committer, Journal: journal, Log: log, Through: commit).WaitUntilValueAsync(
-            static async (state, stopping) =>
-            {
-                _ = await state.Committer.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(1, 1, 1), state.Journal, stopping);
-                return (await state.Log.GetRetentionAsync(stopping)).SnapshotIndex >= state.Through;
-            },
-            TimeSpan.FromSeconds(30),
-            token);
-        return (await log.GetRetentionAsync(token)).SnapshotIndex;
-    }
-
-    private static async Task VerifyRebuiltTargetAsync(ServerApplication blank, RecoveryTarget target, CancellationToken token)
-    {
-        var registry = blank.Services.Require<ReplicaGroupRegistry>();
-        var local = blank.Services.Require<OwnerCache>().Value;
-        try
-        {
-            await (Registry: registry, Target: target, Local: local).WaitUntilValueAsync(
-                static async (state, stopping) =>
-                {
-                    return state.Registry.TryGetLog(state.Target.Group, out var log) &&
-                           (await log.GetRetentionAsync(stopping)).SnapshotIndex >= state.Target.Through &&
-                           (await log.GetStatusAsync(stopping)).MemberState == GroupMemberState.Complete &&
-                           string.Equals(StoredValueProbe.Text((await state.Local.GetEntryAsync(new CacheKey("default", state.Target.Key), stopping))?.Value), "catalog-ready", StringComparison.Ordinal);
-                },
-                TimeSpan.FromSeconds(90),
-                token);
-        }
-        catch (TimeoutException error)
-        {
-            if (!registry.TryGetLog(target.Group, out var log))
-                throw new InvalidOperationException($"Blank target did not open replica group {target.Group}.", error);
-
-            var status = await log.GetStatusAsync(token);
-            var retention = await log.GetRetentionAsync(token);
-            var key = await local.GetEntryAsync(new CacheKey("default", target.Key), token);
-            throw new InvalidOperationException(
-                $"Blank target group {target.Group} did not restore the selected key. Expected snapshot index >= {target.Through}; observed {retention.SnapshotIndex}. Member {status.MemberState}, committed {status.CommitIndex}, applied {status.LastAppliedIndex}, key present {key != null}.",
-                error);
-        }
-
-        if (target.Large != null)
-            await target.Large.VerifyAsync(blank, target.Group, token);
-    }
-
     private static async Task<Authority> FindLeaderAsync(
         (ServerApplication App, Uri Address)[] hosts, string group, ServerApplication? removed, CancellationToken token, TimeSpan? timeout = null)
     {
@@ -480,6 +127,366 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             token);
     }
 
+    private static class Handoff
+    {
+        internal static async Task RunHandoffAsync(
+            (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario,
+            CancellationToken token,
+            ReplicaNetworkFaults? network = null,
+            int replicas = 3,
+            CursorSchedule cursor = CursorSchedule.None,
+            (RestartPoint Point, (int Prefix, ConcurrentQueue<string> Ballots)? Apply) interruption = default,
+            Func<(ServerApplication App, Uri Address)[], CursorHosts, CancellationToken, Task>? probe = null)
+        {
+            var (restart, apply) = interruption;
+            var nodes = CreateNodes(replicas);
+            ClusterIdentity? identity = null;
+            var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
+            using var owned = identity!;
+            using var directory = new TempDirectory("catalog-handoff-election");
+            var voters = CreateVoters(peers, replicas);
+            var manifest = RangeHostingManifest.Create(
+                Guid.NewGuid(),
+                [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
+                replicas,
+                [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
+            var hosts = new (ServerApplication App, Uri Address)[replicas];
+            var path = Path.Join(directory, "genesis.json");
+            try
+            {
+                await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+                var cursorHandoff = cursor != CursorSchedule.None;
+                var setup = network ?? (scenario.LoseBoth || cursorHandoff ? new ReplicaNetworkFaults() : null);
+                var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, probe != null || cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader));
+                var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (restart == RestartPoint.SealingLeader || apply != null)
+                    FullRestart.DelayWorkers(control, handoff.Task, apply?.Ballots);
+                await control.StartAllAsync(token);
+                if (probe != null)
+                {
+                    await probe(hosts, control, token);
+                    return;
+                }
+
+                if (restart != RestartPoint.None || cursorHandoff || apply != null)
+                {
+                    await (restart switch
+                    {
+                        RestartPoint.SealingLeader => FullRestart.LoseSealingLeaderAsync(hosts, setup!, (directory, nodes, handoff), token),
+                        RestartPoint.Activated or RestartPoint.Published => FullRestart.RangeRestart.ActivatedAsync(hosts, control, restart, token),
+                        RestartPoint.None when apply is { } stage => FullRestart.InterruptVoterAsync(hosts, control, handoff, stage.Prefix, token),
+                        RestartPoint.None => CursorHandoff.RunAsync(hosts, (setup!, control), cursor, token),
+                        _ => throw new ArgumentOutOfRangeException(nameof(interruption)),
+                    });
+                    return;
+                }
+
+                var rebuild = await ExerciseAsync(
+                    hosts,
+                    (scenario.LoseSource, scenario.LoseBoth, scenario.LargeAfter, scenario.LoseVolume ? address => LargeStage.ParkVolume(directory, nodes, address) : null),
+                    (LateReplies: network, Setup: setup),
+                    token);
+                if (rebuild is { } target)
+                {
+                    var former = Array.Find(nodes, node => node.Uri == target.FormerTarget);
+                    await using var blank = await VoterHost.StartDataVoterAsync(owned, (former, peers, replicas), path, Path.Join(directory, "fresh-target"), token);
+                    await VerifyRebuiltTargetAsync(blank, target, token);
+                }
+            }
+            finally
+            {
+                await DisposeHostsAsync(hosts, nodes, manifest);
+            }
+        }
+
+        internal static ClusterNode[] CreateNodes(int replicas)
+        {
+            var nodes = new ClusterNode[replicas];
+            for (var i = 0; i < nodes.Length; i++)
+                nodes[i] = new ClusterNode($"n{i + 1}", GetNextHttpUri());
+            return nodes;
+        }
+
+        internal static CatalogNodeIdentity[] CreateVoters(ServerPeer[] peers, int replicas)
+        {
+            var voters = new CatalogNodeIdentity[replicas];
+            for (var i = 0; i < voters.Length; i++)
+                voters[i] = Voter(peers[i], i + 1);
+            return voters;
+        }
+
+        internal static async Task<(Authority Source, Authority Target)> AlignLeadersAsync(
+            (ServerApplication App, Uri Address)[] hosts, (string Source, string Target) groups, ReplicaNetworkFaults network, CancellationToken token)
+        {
+            var pair = await CreateRace.FindAsync(hosts, groups, null, token);
+            if (pair.Source.App == pair.Target.App)
+                return pair;
+
+            var chosen = pair.Source.App.Services.Require<CatalogHostState>().LocalNodeId;
+            network.AdmitOnlyCandidate(groups.Target, chosen);
+            try
+            {
+                pair.Target.Committer.Election!.Voting.YieldLeadership(pair.Target.Term);
+                var shared = pair.Source.App.Services.Require<ReplicaGroupCommitters>();
+                await (Committers: shared, groups.Source, groups.Target).WaitUntilAsync(
+                    static state => state.Committers.FindAuthorized(state.Source) != null && state.Committers.FindAuthorized(state.Target) != null,
+                    TimeSpan.FromSeconds(25),
+                    TimeProvider.System,
+                    token);
+                var current = await CreateRace.FindAsync(hosts, groups, null, token);
+                _ = await Assert.That(current.Source.Address).IsEqualTo(current.Target.Address);
+                _ = await Assert.That(current.Target.Term).IsGreaterThan(pair.Target.Term);
+                await Console.Out.WriteLineAsync($"Prepared common authority at {current.Target.Address} in target term {current.Target.Term}.".AsMemory(), token);
+                return current;
+            }
+            finally
+            {
+                network.RestoreCandidates();
+            }
+        }
+
+        internal static async Task WaitForSurvivingPrefixesAsync(
+            (ServerApplication App, Uri Address)[] hosts, Authority stopped, (string Source, string Target) groups, CancellationToken token)
+        {
+            foreach (var (app, _) in hosts)
+            {
+                if (app == stopped.App)
+                    continue;
+
+                await Task.WhenAll(
+                    CatalogRespDiscoveryHostingTests.WaitForSharedPrefixAsync(stopped.App.Services, app.Services, groups.Source, token),
+                    CatalogRespDiscoveryHostingTests.WaitForSharedPrefixAsync(stopped.App.Services, app.Services, groups.Target, token));
+            }
+
+            await Console.Out.WriteLineAsync($"Stopping the verified common hosted authority at {stopped.Address}.".AsMemory(), token);
+        }
+
+        internal static async Task<ulong> CompactCommittedPrefixAsync(Authority authority, CancellationToken token)
+        {
+            var journal = authority.App.Services.Require<IJournalCoordinator>();
+            var group = authority.Committer.GroupId;
+            _ = await Assert.That(authority.Committer.Registry.TryGetLog(group, out var log)).IsTrue();
+            var commit = (await log!.GetStatusAsync(token)).CommitIndex;
+            _ = await Assert.That(commit).IsGreaterThan(1UL);
+            await (authority.Committer, Journal: journal, Log: log, Through: commit).WaitUntilValueAsync(
+                static async (state, stopping) =>
+                {
+                    _ = await state.Committer.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(1, 1, 1), state.Journal, stopping);
+                    return (await state.Log.GetRetentionAsync(stopping)).SnapshotIndex >= state.Through;
+                },
+                TimeSpan.FromSeconds(30),
+                token);
+            return (await log.GetRetentionAsync(token)).SnapshotIndex;
+        }
+
+        internal static async Task<Authority> ResumeRangeAsync(
+            (ServerApplication App, Uri Address)[] hosts,
+            ServerApplication? stopped,
+            RangeTransferIdentity id,
+            ulong revision,
+            string key,
+            CancellationToken token)
+        {
+            var restored = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped, token);
+            await WaitForCatalogAsync(restored, revision, token);
+            await CursorHandoff.AdvanceToAsync(restored, id, CursorHandoff.CursorCut.Released, token);
+            var completed = restored.App.Services.Require<CatalogHostState>().Current!;
+            _ = await Assert.That(NativeRangeAuthority.TryResolve(completed, "default", key, out var route)).IsTrue();
+            _ = await Assert.That((route.Parent.Owner, route.Parent.Epoch)).IsEqualTo((id.Target, id.Parent.Epoch + 1));
+            var receiver = await FindLeaderAsync(hosts, id.Target.ToString("N"), stopped, token);
+            await WaitForCatalogAsync(receiver, completed.Revision, token);
+            return receiver;
+        }
+
+        private static async Task DisposeHostsAsync((ServerApplication App, Uri Address)[] hosts, ClusterNode[] nodes, GenesisManifest manifest)
+        {
+            foreach (var (app, _) in hosts)
+            {
+                if (app != null)
+                    await app.DisposeAsync();
+            }
+
+            CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Members);
+        }
+
+        private static async Task<RecoveryTarget?> ExerciseAsync(
+            (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, bool LoseBoth, bool LargeAfter, Action<Uri>? ParkVolume) loss, (ReplicaNetworkFaults? LateReplies, ReplicaNetworkFaults? Setup) network, CancellationToken token)
+        {
+            const string key = "survives-handoff-election";
+            var initial = hosts[0].App.Services.Require<CatalogHostState>();
+            await initial.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
+            var view = initial.Current!;
+            _ = await Assert.That(NativeRangeAuthority.TryResolve(view, "default", key, out var route)).IsTrue();
+            var original = route.Parent;
+            var target = Other(view.Groups!, original.Owner);
+            var groups = (Source: original.Owner.ToString("N"), Target: target.ToString("N"));
+            var staged = loss.ParkVolume != null ? await LargeStage.WriteAsync(hosts, groups.Source, original, view.Revision, token) : null;
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            using (var channel = CreateBinaryChannel(metadata.Address))
+                await VerifyWriteAsync(new CacheWireClient(channel), key, token);
+
+            var before = await CreateRace.FindAsync(hosts, groups, null, token);
+            var race = loss.LoseBoth && network.LateReplies == null ? RespRace.VerifyAsync(hosts, before, null, RespRace.Before, original, token) : Task.FromResult(string.Empty);
+            await Task.WhenAll(
+                CreateRace.VerifyAsync(before, ("before", original.Epoch, original.Epoch), (true, null), original, token),
+                race,
+                network.LateReplies != null ? FreshReads.SeedAsync(before.Source, original.Epoch, in original, token) : Task.CompletedTask);
+
+            var beforeDecision = loss.LoseSource || loss.ParkVolume != null;
+            var (id, pendingPrefix) = await FreezeForElectionAsync(metadata, before.Source, original, target, beforeDecision, staged != null, token);
+            var transfer = metadata.App.Services.Require<CatalogHostState>().Current!;
+
+            var outage = (Revision: transfer.Revision, original.Epoch, Range: original);
+            if (network.LateReplies != null)
+            {
+                await LateReplies.VerifyAsync(hosts, network.LateReplies, metadata, (id, original.Epoch, key, original), transfer, token);
+                return null;
+            }
+
+            var stopped = await ObserveElectionAsync(hosts, groups, (loss.LoseSource, loss.LoseBoth, network.Setup), outage, token);
+            loss.ParkVolume?.Invoke(stopped.Address);
+            var survivingMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped.App, token);
+            await WaitForCatalogAsync(survivingMetadata, transfer.Revision, token);
+
+            if (pendingPrefix != null)
+                await LargeStage.VerifyPrefixAsync(survivingMetadata, pendingPrefix, token);
+            await CursorHandoff.AdvanceToAsync(survivingMetadata, id, CursorHandoff.CursorCut.Released, token);
+            var finished = survivingMetadata.App.Services.Require<CatalogHostState>().Current!;
+            var active = await VerifyActiveRouteAsync(finished, key, target, original.Epoch);
+            var activePair = await CreateRace.FindAsync(hosts, groups, stopped.App, token);
+            await CreateRace.VerifyActivatedAsync(activePair, (original.Epoch, active.Epoch, finished.Revision), (key, original), token);
+            if (loss.LoseBoth)
+                _ = await RespRace.VerifyAsync(hosts, activePair, stopped.App, RespRace.Active, original, token, await race);
+
+            if (staged != null)
+            {
+                var index = await PublicationIndexAsync(activePair.Target, target, id, token);
+                staged = staged.Transferred(in active, index);
+            }
+
+            return loss.LoseSource || loss.LoseBoth
+                ? null
+                : await LargeStage.PrepareRecoveryAsync(hosts, activePair.Target, (stopped, key, active), loss.LargeAfter, staged, token);
+        }
+
+        private static async Task<RangeRoute> VerifyActiveRouteAsync(CatalogCheckpoint finished, string key, Guid target, ulong epoch)
+        {
+            _ = await Assert.That(NativeRangeAuthority.TryResolve(finished, "default", key, out var result)).IsTrue();
+            var active = result.Parent;
+            _ = await Assert.That(active.Owner).IsEqualTo(target);
+            _ = await Assert.That(active.Epoch).IsGreaterThan(epoch);
+            return active;
+        }
+
+        private static async Task<ulong> PublicationIndexAsync(Authority leader, Guid target, RangeTransferIdentity id, CancellationToken token)
+        {
+            var publication = await RangeHandoffDriver.ReadLocalAsync(leader.Committer, target, id, token);
+            _ = await Assert.That(publication!.Step).IsEqualTo(RangeTransferStep.Publish);
+            _ = await Assert.That(publication.Sequence).IsGreaterThan(1);
+            return publication.Position.Index;
+        }
+
+        private static async Task<(RangeTransferIdentity Id, RangeTransferRecord? Prefix)> FreezeForElectionAsync(
+            Authority metadata,
+            Authority leader,
+            RangeRoute original,
+            Guid target,
+            bool beforeDecision,
+            bool staged,
+            CancellationToken token)
+        {
+            var boundary = beforeDecision ? await CompactCommittedPrefixAsync(leader, token) : 0;
+            var id = await CursorHandoff.ReserveRangeAsync(metadata, original, target, Guid.NewGuid(), null, null, token);
+            await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Frozen, token);
+            if (beforeDecision)
+            {
+                var source = leader.Committer;
+                var freeze = await RangeHandoffDriver.ReadLocalAsync(source, original.Owner, id, token);
+                _ = await Assert.That(freeze!.Position.Index).IsGreaterThan(boundary);
+                _ = await Assert.That(source.Applier.RangePrefix!.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
+                _ = await source.CompactOwnedLogAsync(
+                    new ReplicaLogCompactionPolicy(1, 1, 1),
+                    leader.App.Services.Require<IJournalCoordinator>(),
+                    token);
+                _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
+                _ = await Assert.That((await log!.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(boundary);
+            }
+
+            var pendingPrefix = staged ? await LargeStage.CommitFirstChunkAsync(metadata, id, token) : null;
+            if (!beforeDecision)
+                await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Decided, token);
+            return (id, pendingPrefix);
+        }
+
+        private static async Task<Authority> ObserveElectionAsync(
+            (ServerApplication App, Uri Address)[] hosts,
+            (string Source, string Target) groups,
+            (bool LoseSource, bool LoseBoth, ReplicaNetworkFaults? Setup) loss,
+            (ulong Revision, ulong Epoch, RangeRoute Range) outage,
+            CancellationToken token)
+        {
+            var preparing = loss.LoseBoth
+                ? await AlignLeadersAsync(hosts, groups, loss.Setup!, token)
+                : await CreateRace.FindAsync(hosts, groups, null, token);
+            await CreateRace.WaitForViewsAsync(preparing, outage.Revision, token);
+            await CreateRace.VerifyAsync(preparing, ("frozen-before", outage.Epoch, outage.Epoch), (null, null), outage.Range, token);
+            var stopped = loss.LoseSource ? preparing.Source : preparing.Target;
+            if (loss.LoseBoth)
+            {
+                _ = await RespRace.VerifyAsync(hosts, preparing, null, RespRace.FrozenBefore, outage.Range, token);
+                await WaitForSurvivingPrefixesAsync(hosts, stopped, groups, token);
+            }
+
+            await CreateRace.VerifyDuringExitAsync(preparing, (stopped, hosts, loss.LoseBoth), (outage.Epoch, outage.Range), token);
+            var elected = await CreateRace.FindAsync(hosts, groups, stopped.App, token);
+            var changed = loss.LoseSource ? elected.Source : elected.Target;
+            _ = await Assert.That(changed.Term).IsGreaterThan(stopped.Term);
+            if (loss.LoseBoth)
+                _ = await Assert.That(elected.Source.Term).IsGreaterThan(preparing.Source.Term);
+
+            await CreateRace.WaitForViewsAsync(elected, outage.Revision, token);
+            await CreateRace.VerifyAsync(elected, ("frozen-after", outage.Epoch, outage.Epoch), (null, null), outage.Range, token);
+            if (loss.LoseBoth)
+                _ = await RespRace.VerifyAsync(hosts, elected, stopped.App, RespRace.FrozenAfter, outage.Range, token);
+
+            return stopped;
+        }
+
+        private static async Task VerifyRebuiltTargetAsync(ServerApplication blank, RecoveryTarget target, CancellationToken token)
+        {
+            var registry = blank.Services.Require<ReplicaGroupRegistry>();
+            var local = blank.Services.Require<OwnerCache>().Value;
+            try
+            {
+                await (Registry: registry, Target: target, Local: local).WaitUntilValueAsync(
+                    static async (state, stopping) =>
+                    {
+                        return state.Registry.TryGetLog(state.Target.Group, out var log) &&
+                               (await log.GetRetentionAsync(stopping)).SnapshotIndex >= state.Target.Through &&
+                               (await log.GetStatusAsync(stopping)).MemberState == GroupMemberState.Complete &&
+                               string.Equals(StoredValueProbe.Text((await state.Local.GetEntryAsync(new CacheKey("default", state.Target.Key), stopping))?.Value), "catalog-ready", StringComparison.Ordinal);
+                    },
+                    TimeSpan.FromSeconds(90),
+                    token);
+            }
+            catch (TimeoutException error)
+            {
+                if (!registry.TryGetLog(target.Group, out var log))
+                    throw new InvalidOperationException($"Blank target did not open replica group {target.Group}.", error);
+
+                var status = await log.GetStatusAsync(token);
+                var retention = await log.GetRetentionAsync(token);
+                var key = await local.GetEntryAsync(new CacheKey("default", target.Key), token);
+                throw new InvalidOperationException(
+                    $"Blank target group {target.Group} did not restore the selected key. Expected snapshot index >= {target.Through}; observed {retention.SnapshotIndex}. Member {status.MemberState}, committed {status.CommitIndex}, applied {status.LastAppliedIndex}, key present {key != null}.",
+                    error);
+            }
+
+            if (target.Large != null)
+                await target.Large.VerifyAsync(blank, target.Group, token);
+        }
+    }
+
     private sealed record RecoveryTarget(Uri FormerTarget, string Group, string Key, ulong Through, LargeReplicaImage? Large);
 
     private static class LateReplies
@@ -494,13 +501,14 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         {
             var claim = state.Id;
             var groups = (Source: claim.Parent.Owner.ToString("N"), Target: claim.Target.ToString("N"));
-            var before = await AlignLeadersAsync(hosts, groups, network, token);
+            var before = await Handoff.AlignLeadersAsync(hosts, groups, network, token);
             _ = await Assert.That(before.Source.Address).IsEqualTo(before.Target.Address);
             await CreateRace.WaitForViewsAsync(before, transfer.Revision, token);
             await using var stale = await FreshReads.OpenAsync(before.Source, state.Epoch, state.Range, token);
             await stale.VerifyRefusalAsync(token);
-            var probes = new[] { state.Key, KeyInRange(state.Range, "absent") }
-                .Select(key => (Key: key, Hint: CursorWire.DirectHint(before.Source, "default", key, state.Epoch))).ToArray();
+            var probes = Array.ConvertAll(
+                [state.Key, KeyInRange(in state.Range, "absent")],
+                key => (Key: key, Hint: CursorWire.DirectHint(before.Source, "default", key, state.Epoch)));
             var nodeId = before.Source.App.Services.Require<CatalogHostState>().LocalNodeId;
             using var held = network.Arm(
                 nodeId,
@@ -531,15 +539,16 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             await FreshReads.ChangeAsync(replaced.Target, owner.Epoch, state.Range, token);
             var acknowledged = Stopwatch.GetTimestamp();
             var reads = FreshReads.AfterAckAsync(stale, current, acknowledged, token);
-            var fresh = Task.WhenAll(probes.Select(probe => DynamicMinorityNativeProbe.VerifyAsync(
-                before.Source.Address, probe.Hint, "default", [probe.Key], token)));
+            var fresh = Task.WhenAll(Array.ConvertAll(
+                probes,
+                probe => DynamicMinorityNativeProbe.VerifyAsync(before.Source.Address, probe.Hint, "default", [probe.Key], token)));
             var confirmation = before.Source.Committer.ConfirmReadAsync(token);
             held.Release();
             await held.WaitForDeliveryAsync(token);
             await Task.WhenAll(fresh, reads);
             await FreshReads.VerifyRetiredAsync(held.Confirmations, confirmation, token);
             await CreateRace.VerifyAsync(before, ("after-peer-delay", state.Epoch, owner.Epoch), (null, null), state.Range, token);
-            await VerifyValueAsync(replaced.Target.Address, KeyInRange(state.Range, "active"), "target", token);
+            await VerifyValueAsync(replaced.Target.Address, KeyInRange(in state.Range, "active"), "target", token);
             await VerifyValueAsync(replaced.Target.Address, state.Key, "after-takeover", token);
         }
 
@@ -608,17 +617,20 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             using (var channel = CreateBinaryChannel(pair.Source.Address))
                 await VerifyWriteAsync(new CacheWireClient(channel), Key, token);
 
-            var boundary = await CompactCommittedPrefixAsync(pair.Source, token);
+            var boundary = await Handoff.CompactCommittedPrefixAsync(pair.Source, token);
             var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
             await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Frozen, token);
             var freeze = await RangeHandoffDriver.ReadLocalAsync(pair.Source.Committer, parent.Owner, id, token);
             _ = await Assert.That(freeze?.Step).IsEqualTo(RangeTransferStep.Freeze);
+
             // v2 restores the frozen suffix above the last snapshot. It must not compact through the fence.
             var source = pair.Source.Committer;
             _ = await Assert.That(freeze!.Position.Index).IsGreaterThan(boundary);
             _ = await Assert.That(source.Applier.RangePrefix!.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
-            _ = await source.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(1, 1, 1),
-                pair.Source.App.Services.Require<IJournalCoordinator>(), token);
+            _ = await source.CompactOwnedLogAsync(
+                new ReplicaLogCompactionPolicy(1, 1, 1),
+                pair.Source.App.Services.Require<IJournalCoordinator>(),
+                token);
             _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
             _ = await Assert.That((await log!.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(boundary);
             RangeTransferRecord? chunk = null;
@@ -672,11 +684,16 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var pair = await CreateRace.FindAsync(hosts, (id.Parent.Owner.ToString("N"), id.Target.ToString("N")), null, token);
             await CreateRace.WaitForViewsAsync(pair, paused.Revision, token);
             _ = await Assert.That(await RangeHandoffDriver.ReadLocalAsync(pair.Target.Committer, id.Target, id, token)).IsEqualTo(paused.Seal);
-            await CreateRace.VerifyAsync(pair, ("seedless-before-activation", id.Parent.Epoch, id.Parent.Epoch), (null, null),
-                KeyInRange(id.Parent, "seedless-before-activation"), null, token);
-            var active = await ResumeRangeAsync(hosts, null, id, paused.Revision, Key, token);
+            await CreateRace.VerifyAsync(
+                pair,
+                ("seedless-before-activation", id.Parent.Epoch, id.Parent.Epoch),
+                (null, null),
+                KeyInRange(id.Parent, "seedless-before-activation"),
+                null,
+                token);
+            var active = await Handoff.ResumeRangeAsync(hosts, null, id, paused.Revision, Key, token);
             await VerifyValueAsync(active.Address, Key, "catalog-ready", token);
-            var through = await CompactCommittedPrefixAsync(pair.Source, token);
+            var through = await Handoff.CompactCommittedPrefixAsync(pair.Source, token);
             _ = await Assert.That(through).IsGreaterThan(paused.Seal.Freeze.Index);
         }
 
@@ -684,7 +701,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         {
             var id = paused.Id;
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            var target = await ResumeRangeAsync(hosts, null, id, paused.Revision, Key, token);
+            var target = await Handoff.ResumeRangeAsync(hosts, null, id, paused.Revision, Key, token);
             var settled = metadata.App.Services.Require<CatalogHostState>().Current!;
             var proof = RangeHandoffProof.Find(settled, id)!;
             _ = await Assert.That(proof.Ready).IsEqualTo(paused.Seal.Position);
@@ -694,7 +711,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             write.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "newer-than-activation" } };
             _ = await new CacheWireClient(channel).SetEntryAsync(write, cancellationToken: token);
             await VerifyValueAsync(target.Address, Key, "newer-than-activation", token);
-            var through = await CompactCommittedPrefixAsync(target, token);
+            var through = await Handoff.CompactCommittedPrefixAsync(target, token);
             _ = await Assert.That(through).IsGreaterThan(paused.Seal.Position.Index);
             return paused with { Revision = settled.Revision, Replay = new(target.Address, through) };
         }
@@ -721,13 +738,23 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var catalog = current.App.Services.Require<CatalogHostState>().Current!;
             _ = await Assert.That(NativeRangeAuthority.TryResolve(catalog, "default", Key, out var route)).IsTrue();
             _ = await Assert.That(route.Parent.Owner).IsEqualTo(id.Target);
-            var activation = new RangeTransferRecord(id, default, RangeTransferStep.Activate, paused.Seal.Freeze,
-                paused.Seal.Sequence, paused.Seal.Digest, Seal: paused.Seal.Position, Decision: installed.Decision);
+            var activation = new RangeTransferRecord(
+                id,
+                default,
+                RangeTransferStep.Activate,
+                paused.Seal.Freeze,
+                paused.Seal.Sequence,
+                paused.Seal.Digest,
+                Seal: paused.Seal.Position,
+                Decision: installed.Decision);
             foreach (var stale in new[] { activation, paused.Chunk })
             {
-                var refusal = await Assert.That(async () => await current.Committer.CommitRangeTransferAsync(stale, token, current.Term))
-                    .Throws<ServerCallException>();
-                _ = await Assert.That(refusal!.Message).IsEqualTo(ServerOpContract.SlotTransferInProgressDetail);
+                var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+                current.Committer.CommitRangeTransferAsync(stale, token, current.Term),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                token);
+                _ = await Assert.That(refusal.Message).IsEqualTo(ServerOpContract.SlotTransferInProgressDetail);
             }
 
             await VerifyValueAsync(current.Address, Key, "newer-than-activation", token);
@@ -737,24 +764,14 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
 
         private sealed record ReplayState(Uri Endpoint, ulong Through);
 
-        private sealed record Paused(RangeTransferIdentity Id, RangeDecision Proof, RangeTransferRecord Seal,
-            RangeTransferRecord Chunk, ulong Revision, ulong Term, ReplayState? Replay = null);
-    }
-
-    private static async Task<Authority> ResumeRangeAsync(
-        (ServerApplication App, Uri Address)[] hosts,
-        ServerApplication? stopped,
-        RangeTransferIdentity id, ulong revision, string key, CancellationToken token)
-    {
-        var restored = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped, token);
-        await WaitForCatalogAsync(restored, revision, token);
-        await CursorHandoff.AdvanceToAsync(restored, id, CursorHandoff.CursorCut.Released, token);
-        var completed = restored.App.Services.Require<CatalogHostState>().Current!;
-        _ = await Assert.That(NativeRangeAuthority.TryResolve(completed, "default", key, out var route)).IsTrue();
-        _ = await Assert.That((route.Parent.Owner, route.Parent.Epoch)).IsEqualTo((id.Target, id.Parent.Epoch + 1));
-        var receiver = await FindLeaderAsync(hosts, id.Target.ToString("N"), stopped, token);
-        await WaitForCatalogAsync(receiver, completed.Revision, token);
-        return receiver;
+        private sealed record Paused(
+            RangeTransferIdentity Id,
+            RangeDecision Proof,
+            RangeTransferRecord Seal,
+            RangeTransferRecord Chunk,
+            ulong Revision,
+            ulong Term,
+            ReplayState? Replay = null);
     }
 
     private static class MetadataOutage
@@ -816,12 +833,12 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             await VerifyStationaryAsync(elected.Address, stationaryKey, token);
             var frozenPair = await CreateRace.FindAsync(hosts, movers, original.App, token);
             await CreateRace.WaitForViewsAsync(frozenPair, frozen.Revision, token);
-            await CreateRace.VerifyAsync(frozenPair, ("metadata-outage", owner.Epoch, owner.Epoch), (null, null), KeyInRange(owner, "metadata-outage"), null, token);
+            await CreateRace.VerifyAsync(frozenPair, ("metadata-outage", owner.Epoch, owner.Epoch), (null, null), KeyInRange(in owner, "metadata-outage"), null, token);
             var stalled = elected.App.Services.Require<CatalogHostState>().Current!;
             _ = await Assert.That(RangeHandoffProof.Find(stalled, id)?.Decision).IsEqualTo(0UL);
 
             network.Heal();
-            var receiver = await ResumeRangeAsync(hosts, original.App, id, frozen.Revision, key, token);
+            var receiver = await Handoff.ResumeRangeAsync(hosts, original.App, id, frozen.Revision, key, token);
             await VerifyValueAsync(receiver.Address, key, "catalog-ready", token);
             await VerifyValueAsync(elected.Address, stationaryKey, "without-metadata", token);
         }
@@ -879,7 +896,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                 var current = await FindLeaderAsync(hosts, group, null, stopping);
                 await WaitForCatalogAsync(current, revision, stopping);
                 var state = current.App.Services.Require<CatalogHostState>().Current!;
-                _ = await Assert.That(NativeRangeAuthority.TryResolve(state, "large-snapshot", KeyInRange(range, "large"), out var route)).IsTrue();
+                _ = await Assert.That(NativeRangeAuthority.TryResolve(state, "large-snapshot", KeyInRange(in range, "large"), out var route)).IsTrue();
                 _ = await Assert.That(route.Parent).IsEqualTo(range);
                 _ = await Assert.That(route.Placement.StorageId).IsEqualTo(group);
                 return current;
@@ -913,11 +930,11 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             _ = await Assert.That(frozen?.Step).IsEqualTo(RangeTransferStep.Freeze);
             await using var stream = await peers.ExportAsync(frozen!, token);
             var bytes = new byte[HandoffFields.ImageChunkBytes];
-            _ = await Assert.That(stream.Length).IsGreaterThan((long)bytes.Length);
+            _ = await Assert.That(stream.Length).IsGreaterThan(long.CreateChecked(bytes.Length));
             await stream.ReadExactlyAsync(bytes, token);
             var digest = ReplicaTargetStageDigest.Hash(bytes);
             var proposed = new RangeTransferRecord(id, default, RangeTransferStep.Chunk, frozen!.Position, 0, digest, bytes);
-            await peers.AppendAsync(proposed, false, token);
+            _ = await peers.AppendAsync(proposed, false, token);
             var staged = await peers.ReadAsync(id.Target, id, token);
             _ = await Assert.That(staged?.Step).IsEqualTo(RangeTransferStep.Chunk);
             _ = await Assert.That(staged!.Sequence).IsEqualTo(1);
@@ -940,11 +957,13 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var peers = CompetingDecision.Peers(metadata);
             var id = expected.Identity;
             RangeTransferRecord? prefix = null;
-            await peers.WaitUntilValueAsync(async (client, stopping) =>
+            await peers.WaitUntilValueAsync(
+                async (client, stopping) =>
             {
                 prefix = await client.ReadAsync(id.Target, id, stopping);
                 return prefix != null;
-            }, token);
+            },
+                token);
             _ = await Assert.That((prefix!.Step, prefix.Sequence, prefix.Digest, prefix.Freeze, prefix.Position, prefix.Seal))
                 .IsEqualTo((expected.Step, expected.Sequence, expected.Digest, expected.Freeze, expected.Position, expected.Seal));
         }
@@ -965,7 +984,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                 await staged.VerifyAsync(serving.App, group, token);
             }
 
-            var through = await CompactCommittedPrefixAsync(serving, token);
+            var through = await Handoff.CompactCommittedPrefixAsync(serving, token);
             return new RecoveryTarget(fixture.Former.Address, group, fixture.Key, through, staged);
         }
     }
@@ -987,7 +1006,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
 
         internal static Task VerifyAsync(
             (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, RangeRoute range, CancellationToken token) =>
-            VerifyAsync(pair, route, expected, KeyInRange(range, route.Phase), null, token);
+            VerifyAsync(pair, route, expected, KeyInRange(in range, route.Phase), null, token);
 
         internal static async Task VerifyAsync(
             (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, string key, ClientHistory? history, CancellationToken token)
@@ -1015,7 +1034,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             {
                 await Task.WhenAll(
                     VerifyAsync((source, target), ("electing", route.Epoch, route.Epoch), (null, null), route.Range, token),
-                    exit.Both ? RespRace.VerifyElectionAsync(left!, right!, route.Range, token) : Task.CompletedTask);
+                    exit.Both ? RespRace.VerifyElectionAsync(left!, right!, in route.Range, token) : Task.CompletedTask);
             }
             finally
             {
@@ -1082,7 +1101,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         {
             foreach (var (phase, value) in new (string Phase, string? Value)[] { ("before", "source"), ("frozen-before", null), ("electing", null), ("frozen-after", null), ("active", "target") })
             {
-                var read = await client.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = KeyInRange(range, phase) }, cancellationToken: token);
+                var read = await client.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = KeyInRange(in range, phase) }, cancellationToken: token);
                 _ = await Assert.That((read.Found, read.Value?.StringValue)).IsEqualTo((value != null, value)).Because(phase);
             }
         }

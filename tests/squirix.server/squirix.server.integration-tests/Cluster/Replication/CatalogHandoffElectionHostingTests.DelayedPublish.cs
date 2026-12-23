@@ -14,26 +14,12 @@ using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
-    /// <summary>A staged activation must not replace newer neighboring data or receipts on the same target.</summary>
-    /// <param name="replicas">Number of voters in each data group.</param>
-    /// <param name="reverse">Delay the second slot instead of the first.</param>
-    /// <param name="token">Test cancellation token.</param>
-    [Test]
-    [Arguments(3, false)]
-    [Arguments(3, true)]
-    [Arguments(5, false)]
-    [Arguments(5, true)]
-    [Timeout(150_000)]
-    public Task DelayedPublishKeepsNeighborWrites(int replicas, bool reverse, CancellationToken token) =>
-        ParallelSlots.VerifyAsync(replicas, reverse, true, ParallelSchedule.DelayedPublish, token);
-
     private sealed partial class ParallelSlots
     {
         private static class DelayedPublish

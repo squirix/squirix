@@ -83,6 +83,7 @@ public sealed class DistributedRenewalQuorumTests : NodeIntegrationTestBase
     }
 
     /// <summary>A duplicate in the lost response window and a later retry after election share one renewal.</summary>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task DuplicateGetRenewsOnceAcrossElection(CancellationToken token)
     {
@@ -91,7 +92,7 @@ public sealed class DistributedRenewalQuorumTests : NodeIntegrationTestBase
         var options = WipedCluster.Options("renewal-duplicate", true, services: services =>
         {
             loss.Register(services);
-            services.RemoveAll<TimeProvider>().AddSingleton<TimeProvider>(clock);
+            _ = services.RemoveAll<TimeProvider>().AddSingleton<TimeProvider>(clock);
         });
         await using var cluster = await StartClusterAsync(OwnerId, "node-b", "node-c", options, token);
         await WipedCluster.AwaitOwnerLeadsAsync(cluster, token);
@@ -107,24 +108,18 @@ public sealed class DistributedRenewalQuorumTests : NodeIntegrationTestBase
         var initial = cache.GetValueWithDeadline(cacheKey, token).ExpiresUtc;
         var log = WipedCluster.Log(owner, OwnerId);
         var before = (await log.GetStatusAsync(token)).CommitIndex;
-        var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        loss.Lose(key, () =>
-        {
-            _ = committed.TrySetResult();
-            return release.Task.WaitAsync(token);
-        });
+        var (committed, release) = DelayResponse(loss, key, token);
         var request = new GetDistributedAsyncRequest { CacheName = CacheName, Key = key, OperationId = Guid.NewGuid().ToString("N") };
         clock.Advance(TimeSpan.FromSeconds(1));
         var pending = entry.GetDistributedAsync(request, cancellationToken: token);
         DateTime? renewed;
         try
         {
-            await committed.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+            await committed.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
             renewed = cache.GetValueWithDeadline(cacheKey, token).ExpiresUtc;
             _ = await Assert.That(renewed > initial).IsTrue();
             clock.Advance(TimeSpan.FromSeconds(1));
-            await DuplicateAsync(client);
+            await DuplicateAsync(client, request, token);
             _ = await Assert.That(cache.GetValueWithDeadline(cacheKey, token).ExpiresUtc).IsEqualTo(renewed);
             _ = await Assert.That((await log.GetStatusAsync(token)).CommitIndex).IsEqualTo(before + 1);
         }
@@ -135,24 +130,7 @@ public sealed class DistributedRenewalQuorumTests : NodeIntegrationTestBase
 
         var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-        var ledger = new GroupAuthorityLedger<IntegrationStartOptions>(cluster, OwnerId, WipedCluster.Bound);
-        await cluster.StopNodeAsync(OwnerId);
-        var (next, _) = await ledger.LeaderAsync(["node-b", "node-c"], 0UL, "retry renewal on new leader", token);
-        var elected = cluster[next];
-        using var electedChannel = CreateBinaryChannel(elected.Uri);
-        var electedLog = WipedCluster.Log(elected, OwnerId);
-        var atElection = (await electedLog.GetStatusAsync(token)).CommitIndex;
-        clock.Advance(TimeSpan.FromSeconds(1));
-        await DuplicateAsync(new CacheWireClient(electedChannel));
-        _ = await Assert.That((await electedLog.GetStatusAsync(token)).CommitIndex).IsEqualTo(atElection);
-        _ = await Assert.That(elected.GetRequiredService<ICacheOwner<StoredValue>>().GetValueWithDeadline(cacheKey, token).ExpiresUtc).IsEqualTo(renewed);
-
-        async Task DuplicateAsync(CacheWireClient destination)
-        {
-            var duplicate = destination.GetDistributedAsync(request, cancellationToken: token);
-            var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(duplicate, TimeSpan.FromSeconds(5), TimeProvider.System, token);
-            _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
-        }
+        await VerifyAfterElectionAsync(cluster, clock, request, cacheKey, renewed, token);
     }
 
     /// <summary>The minority refuses a sliding Get or Refresh without changing the deadline or appending a renewal.</summary>
@@ -257,6 +235,47 @@ public sealed class DistributedRenewalQuorumTests : NodeIntegrationTestBase
             _ = parked.TrySetResult();
             return release.Task.WaitAsync(token);
         }
+    }
+
+    private static async Task VerifyAfterElectionAsync(
+        TestCluster<IntegrationStartOptions> cluster,
+        ShiftableClock clock,
+        GetDistributedAsyncRequest request,
+        CacheKey cacheKey,
+        DateTime? renewed,
+        CancellationToken token)
+    {
+        var ledger = new GroupAuthorityLedger<IntegrationStartOptions>(cluster, OwnerId, WipedCluster.Bound);
+        await cluster.StopNodeAsync(OwnerId);
+        var (next, _) = await ledger.LeaderAsync(["node-b", "node-c"], 0UL, "retry renewal on new leader", token);
+        var elected = cluster[next];
+        using var electedChannel = CreateBinaryChannel(elected.Uri);
+        var electedLog = WipedCluster.Log(elected, OwnerId);
+        var atElection = (await electedLog.GetStatusAsync(token)).CommitIndex;
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await DuplicateAsync(new CacheWireClient(electedChannel), request, token);
+        _ = await Assert.That((await electedLog.GetStatusAsync(token)).CommitIndex).IsEqualTo(atElection);
+        _ = await Assert.That(elected.GetRequiredService<ICacheOwner<StoredValue>>().GetValueWithDeadline(cacheKey, token).ExpiresUtc).IsEqualTo(renewed);
+    }
+
+    private static async Task DuplicateAsync(CacheWireClient destination, GetDistributedAsyncRequest request, CancellationToken token)
+    {
+        var duplicate = destination.GetDistributedAsync(request, cancellationToken: token);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(duplicate, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
+    }
+
+    private static (TaskCompletionSource Committed, TaskCompletionSource Release) DelayResponse(
+        LostForwardResponseProbe loss, string key, CancellationToken token)
+    {
+        var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        loss.Lose(key, () =>
+        {
+            _ = committed.TrySetResult();
+            return release.Task.WaitAsync(token);
+        });
+        return (committed, release);
     }
 
     private static Task AccessAsync(CacheWireClient client, string key, bool refresh, CancellationToken cancellationToken)

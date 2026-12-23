@@ -28,12 +28,14 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
 
     /// <summary>A connection lost before a response cannot establish minority safety.</summary>
     /// <param name="token">Test cancellation.</param>
+    /// <exception cref="InvalidCastException">The TCP listener did not expose an IP endpoint.</exception>
     [Test]
     public async Task DisconnectedClientCannotProveRefusal(CancellationToken token)
     {
         using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         listener.Start();
-        var endpoint = (System.Net.IPEndPoint)listener.LocalEndpoint;
+        if (listener.LocalEndpoint is not System.Net.IPEndPoint endpoint)
+            throw new InvalidCastException();
         using var channel = new PublicBinaryChannel(new UriBuilder(Uri.UriSchemeHttps, "127.0.0.1", endpoint.Port).Uri);
         var attempt = new CacheWireClient(channel).GetValueAsync(ReadRequest(Present), cancellationToken: token);
         using (var connection = await listener.AcceptTcpClientAsync(token))
@@ -183,8 +185,10 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
         while (true)
         {
             var (endpoint, term) = await DynamicTopologyProbe.FindLeaderAsync(route.Seed, Present, route.Epoch, previous, deadline.Token);
-            var i = Array.FindIndex(endpoints.Nodes, node => node.Uri == endpoint);
-            if (i < 0)
+            var i = 0;
+            while (i < endpoints.Nodes.Length && endpoints.Nodes[i].Uri != endpoint)
+                i++;
+            if (i == endpoints.Nodes.Length)
                 throw new InvalidOperationException("The serving endpoint is not in the partition fabric.");
 
             using var channel = CreateBinaryChannel(endpoint);
@@ -200,10 +204,9 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
                 continue;
             }
 
-            if (hitRange.RangeId != missRange.RangeId || hitRange.Hash == missRange.Hash)
-                throw new InvalidOperationException("Both probes must identify distinct keys in the same serving range and term.");
-
-            return new LeaderEndpoints(endpoints.Nodes[i].NodeId, endpoint, endpoints.Resp[i], hit, endpoints.Absent, miss);
+            return hitRange.RangeId != missRange.RangeId || hitRange.Hash == missRange.Hash
+                ? throw new InvalidOperationException("Both probes must identify distinct keys in the same serving range and term.")
+                : new LeaderEndpoints(endpoints.Nodes[i].NodeId, endpoint, endpoints.Resp[i], hit, endpoints.Absent, miss);
         }
     }
 
@@ -249,6 +252,7 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
         await using var redis = await RespSocketProbe.ConnectAsync(resp, token);
         var get = new[] { "GET", Present };
         var set = new[] { "SET", Present, "refused" };
+
         // Reuse exactly the stamps that served a hit and a miss before the partition.
         foreach (var (key, hint) in new[] { (Present, verified.Hint), (verified.Absent, verified.AbsentHint) })
         {

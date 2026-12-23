@@ -7,7 +7,6 @@ using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -29,13 +28,24 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var duplicate = await ReadActivationAsync(metadata, moved.Published, moving.Intent, token);
                 var replay = await metadata.Committer.CommitCatalogAsync(duplicate, token);
                 await VerifyMapAsync(replay, moving, held, current.Ranges!.Revision);
-                var obsolete = new CatalogLogCommand(CatalogLogCommand.RangeVersion, current.ClusterId, 0, 0,
-                    CatalogOperation.Range, null, null, null, Range: new RangeCatalogCommand(RangeCatalogAction.Initial, replay.Revision,
-                        Owners: [intent.Parent.Owner, intent.Target], Ids: [Guid.NewGuid(), Guid.NewGuid()]));
+                var obsolete = new CatalogLogCommand(
+                    CatalogLogCommand.RangeVersion,
+                    current.ClusterId,
+                    0,
+                    0,
+                    CatalogOperation.Range,
+                    null,
+                    null,
+                    null,
+                    Range: new RangeCatalogCommand(
+                        RangeCatalogAction.Initial,
+                        replay.Revision,
+                        Owners: [intent.Parent.Owner, intent.Target],
+                        Ids: [Guid.NewGuid(), Guid.NewGuid()]));
                 var after = await metadata.Committer.CommitCatalogAsync(obsolete, token);
                 await VerifyMapAsync(after, moving, held, current.Ranges.Revision);
-                var later = Proposal(after, intent.Parent, intent.Target) with { Plan = intent.Plan };
-                var refused = await metadata.Committer.CommitCatalogAsync(Reserve(after, later), token);
+                var later = Batch.Proposal(after, intent.Parent, intent.Target) with { Plan = intent.Plan };
+                var refused = await metadata.Committer.CommitCatalogAsync(Batch.Reserve(after, later), token);
                 await VerifyMapAsync(refused, moving, held, current.Ranges.Revision);
 
                 var pair = await CreateRace.FindAsync(hosts, (intent.Parent.Owner.ToString("N"), intent.Target.ToString("N")), null, token);

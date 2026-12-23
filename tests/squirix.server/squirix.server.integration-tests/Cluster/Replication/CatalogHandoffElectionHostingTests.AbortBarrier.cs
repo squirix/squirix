@@ -1,19 +1,20 @@
 using System;
 using System.Globalization;
-using System.Text;
-using Squirix.Networking.Scurry;
-using Squirix.Server.Errors;
-using Squirix.Server.Storage.Replication;
-using Squirix.Transport.Wire;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
+using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
@@ -39,7 +40,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var handler = recipient.App.Services.Require<IRangeHandoffHandler>();
             var frame = new RangePeerFrame
             {
-                Action = RangePeerAction.Append, Term = recipient.Term, Group = proposal.Group, Identity = proposal.Identity, Record = proposal,
+                Action = RangePeerAction.Append,
+                Term = recipient.Term,
+                Group = proposal.Group,
+                Identity = proposal.Identity,
+                Record = proposal,
             };
             _ = await Assert.That(frame.IsRequest()).IsTrue();
             var applier = recipient.Committer.Applier;
@@ -49,21 +54,62 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(await handler.ExecuteRangeAsync(sender, frame, token)).IsNull();
             }
             catch (ServerCallException error) when (proposal.Step == RangeTransferStep.Activate &&
-                error.Message == ServerOpContract.SlotTransferInProgressDetail)
+                string.Equals(error.Message, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal))
             {
                 // The catalog checks the decision. The participant also validates its own applied seal.
                 _ = await Assert.That(before?.Step).IsEqualTo(RangeTransferStep.Seal);
             }
 
-            _ = await Assert.That(applier.RangePrefix!.ForkReplay().Latest(proposal.Identity.Attempt)).IsEqualTo(before);
+            _ = await Assert.That(applier.RangePrefix.ForkReplay().Latest(proposal.Identity.Attempt)).IsEqualTo(before);
         }
 
-        private static async Task VerifyAbortAsync(Authority metadata, (ServerApplication App, Uri Address)[] hosts,
-            (Authority Source, Authority Target) pair, ReplicaNetworkFaults network, DecisionState expected, CancellationToken token)
+        private static async Task VerifyAbortAsync(
+            Authority metadata,
+            (ServerApplication App, Uri Address)[] hosts,
+            (Authority Source, Authority Target) pair,
+            ReplicaNetworkFaults network,
+            DecisionState expected,
+            CancellationToken token)
         {
             var previous = expected.Seal;
             var id = previous.Identity;
             var peers = Peers(metadata);
+            await ReleaseAbortedAsync(metadata, pair, previous, peers, token);
+
+            // A cursor strictly inside the old parent leaves the neighboring key on the source.
+            var boundary = HandoffBoundary.FromKey("default", "data{catalog-decision-race}"u8);
+            var abandoned = await ReserveAgainAsync();
+            await CursorHandoff.AdvanceToAsync(metadata, abandoned, CursorHandoff.CursorCut.Frozen, token);
+            var held = await peers.ReadAsync(id.Parent.Owner, abandoned, token);
+            await using var stream = await peers.ExportAsync(held!, token);
+            await VerifyBadSealAsync(metadata, pair.Target, peers, (id, abandoned), (held!, stream), token);
+            var fresh = await ReserveAgainAsync();
+            await VerifyReplacementAsync(metadata, pair, previous, fresh, token);
+            await VerifyStaleAbortAsync(metadata, hosts, pair, network, abandoned, fresh, token);
+
+            async Task<RangeTransferIdentity> ReserveAgainAsync()
+            {
+                var next = await CursorHandoff.ReserveRangeAsync(metadata, id.Parent, id.Target, Guid.NewGuid(), null, boundary, token);
+                var accepted = View(metadata);
+                var attempt = Proof(accepted, next);
+                _ = await Assert.That(attempt.Reservation).IsGreaterThan(Proof(expected.Checkpoint, id).Decision);
+                _ = await Assert.That(attempt.Change.Through).IsEqualTo(boundary);
+                var stale = await metadata.Committer.CommitCatalogAsync(expected.Losing, token);
+                await SameDecisionAsync(attempt, stale, next);
+                _ = await Assert.That(attempt.Decision).IsEqualTo(0UL);
+                await CreateRace.WaitForViewsAsync(pair, stale.Revision, token);
+                return next;
+            }
+        }
+
+        private static async Task ReleaseAbortedAsync(
+            Authority metadata,
+            (Authority Source, Authority Target) pair,
+            RangeTransferRecord previous,
+            RangeHandoffDriver.Peers peers,
+            CancellationToken token)
+        {
+            var id = previous.Identity;
             var view = View(metadata);
             var freeze = await peers.ReadAsync(id.Parent.Owner, id, token);
             var seal = await peers.ReadAsync(id.Target, id, token);
@@ -77,44 +123,74 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(release.Step).IsEqualTo(RangeTransferStep.ReleaseFence);
             var released = await peers.AppendAsync(release, false, token);
             _ = await Assert.That(released.Position.Follows(previous.Freeze)).IsTrue();
-            await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Released, token, expectAbort: true);
+            await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Released, token, true);
             await CreateRace.WaitForViewsAsync(pair, View(metadata).Revision, token);
             await RejectAsync(metadata, pair.Source, freeze! with { Position = default, Freeze = default }, token);
             _ = await Assert.That(pair.Source.Committer.Applier.RangePrefix!.ForkReplay().Latest(id.Attempt)).IsEqualTo(released);
             await VerifyValueAsync(pair.Source.Address, KeyInRange(id.Parent, "before"), "source", token);
+        }
 
-            // A cursor strictly inside the old parent leaves the neighboring key on the source.
-            var boundary = HandoffBoundary.FromKey("default", Encoding.UTF8.GetBytes(Key));
-            var abandoned = await ReserveAgainAsync();
-            await CursorHandoff.AdvanceToAsync(metadata, abandoned, CursorHandoff.CursorCut.Frozen, token);
-            var held = await peers.ReadAsync(id.Parent.Owner, abandoned, token);
-            await using var stream = await peers.ExportAsync(held!, token);
-            var manifest = await RangeTransferChunks.SendAsync(held!, stream, stream.Length, async (sequence, bytes, _, stopping) =>
+        private static async Task VerifyBadSealAsync(
+            Authority metadata,
+            Authority target,
+            RangeHandoffDriver.Peers peers,
+            (RangeTransferIdentity Original, RangeTransferIdentity Abandoned) attempts,
+            (RangeTransferRecord Held, System.IO.Stream Stream) export,
+            CancellationToken token)
+        {
+            var (id, abandoned) = attempts;
+            var (held, stream) = export;
+            var manifest = await RangeTransferChunks.SendAsync(
+                held,
+                stream,
+                stream.Length,
+                async (sequence, bytes, __, stopping) =>
             {
                 var wrong = bytes.ToArray();
                 wrong[^1] ^= 1;
-                var chunk = new RangeTransferRecord(abandoned, default, RangeTransferStep.Chunk, held!.Position,
-                    sequence, ReplicaTargetStageDigest.Hash(wrong), wrong);
-                await peers.AppendAsync(chunk, false, stopping);
-            }, token);
+                var chunk = new RangeTransferRecord(
+                    abandoned,
+                    default,
+                    RangeTransferStep.Chunk,
+                    held.Position,
+                    sequence,
+                    ReplicaTargetStageDigest.Hash(wrong),
+                    wrong);
+                _ = await peers.AppendAsync(chunk, false, stopping);
+            },
+                token);
             _ = await Assert.That(manifest.Count).IsEqualTo(1);
             var staged = await peers.ReadAsync(id.Target, abandoned, token);
             _ = await Assert.That(staged?.Step).IsEqualTo(RangeTransferStep.Chunk);
             _ = await Assert.That(staged!.Digest).IsNotEqualTo(manifest.Digest);
-            var badSeal = new RangeTransferRecord(abandoned, default, RangeTransferStep.Seal, held!.Position, manifest.Count, manifest.Digest);
-            var refusal = await Assert.That(async () => await pair.Target.Committer.CommitRangeTransferAsync(badSeal, token, pair.Target.Term))
-                .Throws<ServerCallException>();
-            _ = await Assert.That(refusal!.Message).IsEqualTo(ServerOpContract.SlotTransferInProgressDetail);
+            var badSeal = new RangeTransferRecord(abandoned, default, RangeTransferStep.Seal, held.Position, manifest.Count, manifest.Digest);
+            var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+                target.Committer.CommitRangeTransferAsync(badSeal, token, target.Term),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                token);
+            _ = await Assert.That(refusal.Message).IsEqualTo(ServerOpContract.SlotTransferInProgressDetail);
             _ = await Assert.That(await peers.ReadAsync(id.Target, abandoned, token)).IsEqualTo(staged);
             var pending = View(metadata);
             _ = await Assert.That(Proof(pending, abandoned).Decision).IsEqualTo(0UL);
-            var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System),
-                metadata.App.Services.Require<CatalogHostState>().LocalNodeId, peers);
+            var driver = new RangeHandoffDriver(
+                new RangeBatchScheduler(TimeProvider.System),
+                metadata.App.Services.Require<CatalogHostState>().LocalNodeId,
+                peers);
             _ = await Assert.That(await driver.AdvanceAsync(pending, RangeHandoffWorker.Pending(pending), token)).IsTrue();
             var cancelled = Proof(View(metadata), abandoned);
             _ = await Assert.That(cancelled.Aborted && cancelled.Ready == null && cancelled.Published == 0).IsTrue();
-            await CursorHandoff.AdvanceToAsync(metadata, abandoned, CursorHandoff.CursorCut.Released, token, expectAbort: true);
-            var fresh = await ReserveAgainAsync();
+            await CursorHandoff.AdvanceToAsync(metadata, abandoned, CursorHandoff.CursorCut.Released, token, true);
+        }
+
+        private static async Task VerifyReplacementAsync(
+            Authority metadata,
+            (Authority Source, Authority Target) pair,
+            RangeTransferRecord previous,
+            RangeTransferIdentity fresh,
+            CancellationToken token)
+        {
+            var id = previous.Identity;
             var epoch = id.Parent.Epoch;
             await CreateRace.VerifyAsync(pair, ("resized-attempt", epoch, epoch), (true, null), KeyInRange(id.Parent, "resized"), null, token);
             await VerifyValueAsync(pair.Source.Address, Key, "catalog-ready", token);
@@ -125,10 +201,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var decided = View(metadata);
             var proof = Proof(decided, fresh);
             await CreateRace.WaitForViewsAsync(pair, decided.Revision, token);
-            var future = new RangeTransferRecord(fresh, new(pair.Target.Committer.Applier.AppliedIndex + 1, pair.Target.Term),
-                RangeTransferStep.Activate, current.Freeze, current.Sequence, current.Digest,
-                Seal: current.Position with { Term = pair.Target.Term + 1 }, Decision: new(proof.Decision, proof.DecisionTerm));
-            _ = await Assert.That(() => future.Encode()).Throws<System.IO.InvalidDataException>();
+            var future = new RangeTransferRecord(
+                fresh,
+                new(pair.Target.Committer.Applier.AppliedIndex + 1, pair.Target.Term),
+                RangeTransferStep.Activate,
+                current.Freeze,
+                current.Sequence,
+                current.Digest,
+                Seal: current.Position with { Term = pair.Target.Term + 1 },
+                Decision: new(proof.Decision, proof.DecisionTerm));
+            VerifyInvalidActivation(future);
 
             foreach (var mixed in new[]
             {
@@ -139,33 +221,62 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 previous,
             })
             {
-                await RejectAsync(metadata, pair.Target, new RangeTransferRecord(fresh, default, RangeTransferStep.Activate,
-                    mixed.Freeze, current.Sequence, mixed.Digest, Seal: mixed.Position, Decision: new(proof.Decision, proof.DecisionTerm)), token);
+                await RejectAsync(
+                    metadata,
+                    pair.Target,
+                    new RangeTransferRecord(
+                    fresh,
+                    default,
+                    RangeTransferStep.Activate,
+                    mixed.Freeze,
+                    current.Sequence,
+                    mixed.Digest,
+                    Seal: mixed.Position,
+                    Decision: new(proof.Decision, proof.DecisionTerm)),
+                    token);
             }
 
             await VerifyDefaultFenceAsync(pair, fresh, token);
             var rejected = await metadata.Committer.CommitCatalogAsync(Command(decided, new(RangeCatalogAction.Abort, decided.Revision, proof.Change)), token);
             await SameDecisionAsync(proof, rejected, fresh);
             await CursorHandoff.AdvanceToAsync(metadata, fresh, CursorHandoff.CursorCut.Released, token);
-            await VerifyStaleAbortAsync(metadata, hosts, pair, network, abandoned, fresh, token);
-
-            async Task<RangeTransferIdentity> ReserveAgainAsync()
-            {
-                var next = await CursorHandoff.ReserveRangeAsync(metadata, id.Parent, id.Target, Guid.NewGuid(), null, boundary, token);
-                var accepted = View(metadata);
-                var attempt = Proof(accepted, next);
-                _ = await Assert.That(attempt.Reservation).IsGreaterThan(Proof(expected.View, id).Decision);
-                _ = await Assert.That(attempt.Change.Through).IsEqualTo(boundary);
-                var stale = await metadata.Committer.CommitCatalogAsync(expected.Losing, token);
-                await SameDecisionAsync(attempt, stale, next);
-                _ = await Assert.That(attempt.Decision).IsEqualTo(0UL);
-                await CreateRace.WaitForViewsAsync(pair, stale.Revision, token);
-                return next;
-            }
         }
 
-        private static async Task VerifyStaleAbortAsync(Authority metadata, (ServerApplication App, Uri Address)[] hosts,
-            (Authority Source, Authority Target) pair, ReplicaNetworkFaults network, RangeTransferIdentity old, RangeTransferIdentity fresh, CancellationToken token)
+        private static void VerifyInvalidActivation(RangeTransferRecord future)
+        {
+            try
+            {
+                _ = future.Encode();
+            }
+            catch (System.IO.InvalidDataException)
+            {
+                return;
+            }
+
+            throw new InvalidOperationException("A future seal term must be rejected during encoding.");
+        }
+
+        private static string Neighbor(RangeTransferIdentity fresh, CancellationToken token)
+        {
+            string neighbor;
+            var suffix = 0;
+            do
+            {
+                token.ThrowIfCancellationRequested();
+                neighbor = KeyInRange(fresh.Parent, string.Create(CultureInfo.InvariantCulture, $"neighbor-{suffix++}"));
+            }
+            while (RangePartitioner.Hash(neighbor) <= RangePartitioner.Hash(Key));
+            return neighbor;
+        }
+
+        private static async Task VerifyStaleAbortAsync(
+            Authority metadata,
+            (ServerApplication App, Uri Address)[] hosts,
+            (Authority Source, Authority Target) pair,
+            ReplicaNetworkFaults network,
+            RangeTransferIdentity old,
+            RangeTransferIdentity fresh,
+            CancellationToken token)
         {
             var approved = View(metadata);
             var prefix = Proof(approved, fresh);
@@ -182,14 +293,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             set.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = value } };
             _ = await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.SetEntry, set, SetAsyncResponse.Parser, token);
 
-            string neighbor;
-            int suffix = 0;
-            do
-            {
-                token.ThrowIfCancellationRequested();
-                neighbor = KeyInRange(fresh.Parent, string.Create(CultureInfo.InvariantCulture, $"neighbor-{suffix++}"));
-            }
-            while (RangePartitioner.Hash(neighbor) <= RangePartitioner.Hash(Key));
+            var neighbor = Neighbor(fresh, token);
             _ = await Assert.That(NativeRangeAuthority.TryResolve(approved, "default", neighbor, out var retained)).IsTrue();
             _ = await Assert.That(retained.Parent.Owner).IsEqualTo(fresh.Parent.Owner);
             var removal = await RecreateBoundaryAsync(pair.Source, neighbor, token);
@@ -199,7 +303,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var elected = await FindLeaderAsync(hosts, pair.Source.Committer.GroupId, pair.Source.App, token);
             _ = await Assert.That(elected.Term).IsGreaterThan(pair.Source.Term);
             await WaitForCatalogAsync(elected, approved.Revision, token);
-            _ = await CompactCommittedPrefixAsync(elected, token);
+            _ = await Handoff.CompactCommittedPrefixAsync(elected, token);
             await VerifyRecreationAsync(elected, removal, token);
             foreach (var participant in new[] { elected, pair.Target })
             {

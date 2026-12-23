@@ -14,24 +14,14 @@ using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
-    /// <summary>Neither observed nor lost replies allow a deleted conditional create to be replayed as a fresh mutation.</summary>
-    /// <param name="replicas">Number of data voters.</param>
-    /// <param name="token">Test cancellation token.</param>
-    [Test]
-    [Arguments(3)]
-    [Arguments(5)]
-    [Timeout(120_000)]
-    public Task DeletedCreateSurvivesReceiptCollection(int replicas, CancellationToken token) =>
-        ParallelSlots.VerifyAsync(replicas, false, true, ParallelSchedule.Collection, token);
-
     private sealed partial class ParallelSlots
     {
         private static class Collection
@@ -40,7 +30,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
             internal static async Task SeedPriorAsync(Authority leader, Keys moving, CancellationToken token)
             {
-                var clock = (RollbackClock)leader.Committer.Clock;
+                var clock = GetClock(leader);
                 var old = Create(moving.Generate("prior"));
                 old.OperationId = Guid.CreateVersion7(clock.GetUtcNow()).ToString("N");
                 using var channel = CreateBinaryChannel(leader.Address);
@@ -76,7 +66,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     _ = await Assert.That((await ReadAsync(client, request, token)).Found).IsFalse();
                 }
 
-                _ = await Assert.That(Floor(leader, requests[0].Key)).IsEqualTo(((RollbackClock)leader.Committer.Clock).Prior);
+                _ = await Assert.That(Floor(leader, requests[0].Key)).IsEqualTo(GetClock(leader).Prior);
                 return requests;
             }
 
@@ -120,10 +110,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await VerifyDeletedAsync(recovered, retry.Requests, clock, token);
             }
 
+            private static RollbackClock GetClock(Authority node) =>
+                node.Committer.Clock is RollbackClock clock
+                    ? clock
+                    : throw new InvalidOperationException("The collection test requires a rollback clock.");
+
             private static long Floor(Authority node, string key)
             {
                 var hash = RangePartitioner.Hash(key);
-                var prefix = node.Committer.Applier.RangePrefix ?? throw new InvalidOperationException("Missing applied range prefix.");
+                var prefix = node.Committer.Applier.RangePrefix ??
+                    Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidOperationException("Missing applied range prefix."));
                 foreach (var interval in prefix.Image.Floors)
                 {
                     if (hash >= interval.Start && hash < interval.End)
@@ -133,12 +129,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 throw new InvalidOperationException("No rejection interval covers the replayed key.");
             }
 
-            private static async Task CollectAsync(Authority node, CacheWireClient client, Keys moving, long minimum, CancellationToken token)
+            private static Task CollectAsync(Authority node, CacheWireClient client, Keys moving, long minimum, CancellationToken token)
             {
                 // Collection runs under the real group commit gate and requires a clock quorum.
                 var trigger = moving.Generate("collect");
                 long next = 0;
-                await node.WaitUntilValueAsync(async (authority, stopping) =>
+                return node.WaitUntilValueAsync(
+                    async (authority, stopping) =>
                 {
                     if (authority.Committer.Applier.ServingRangePrefix == null)
                         return false;
@@ -154,7 +151,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     }
 
                     return false;
-                }, TimeSpan.FromSeconds(20), token);
+                },
+                    TimeSpan.FromSeconds(20),
+                    token);
             }
 
             private static TryAddEntryAsyncRequest Create(string key) => new()
@@ -211,7 +210,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var client = new CacheWireClient(channel);
                 _ = await Assert.That(target.Committer.Registry.TryGetLog(target.Committer.GroupId, out var log)).IsTrue();
                 if (clock == null)
-                    _ = await Assert.That(Floor(target, requests[0].Key)).IsEqualTo(((RollbackClock)target.Committer.Clock).Prior);
+                    _ = await Assert.That(Floor(target, requests[0].Key)).IsEqualTo(GetClock(target).Prior);
 
                 foreach (var request in requests)
                 {

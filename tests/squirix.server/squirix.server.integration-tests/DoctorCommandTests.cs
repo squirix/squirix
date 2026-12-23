@@ -22,10 +22,12 @@ namespace Squirix.Server.IntegrationTests;
 /// <summary>Verifies the standalone server host doctor command reports replica diagnostics.</summary>
 public sealed class DoctorCommandTests : NodeIntegrationTestBase
 {
-    private const string ClusterId = "15a492b1-65d2-48ce-91fd-52aaf37639a1";
     private const string MismatchError =
         "[Squirix.Server] Error: Durable replica state in the data directory does not match the configured topology; " +
         "see the MISMATCH, UNREADABLE, or MISSING lines above.";
+
+    private static readonly Guid Cluster = new(0x15a492b1, 0x65d2, 0x48ce, 0x91, 0xfd, 0x52, 0xaa, 0xf3, 0x76, 0x39, 0xa1);
+    private static readonly string ClusterId = Cluster.ToString("D");
 
     /// <summary>Checks the effective port and durations loaded by the standalone host.</summary>
     /// <param name="flags">Explicit command-line overrides.</param>
@@ -43,7 +45,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         var path = Path.Join(dir, "settings.json");
         const string settings = """{"Squirix":{"Resp":{"Port":6381},"Cluster":{"ExpirationSweepIntervalMilliseconds":350,"Journal":{"GroupCommitMaxWait":"00:00:00.008"}}}}""";
         await File.WriteAllTextAsync(path, settings, cancellationToken);
-        var (exit, output) = await RunHostAsync($"exec \"{await FindHostDllAsync()}\" doctor --settings \"{path}\" {flags}", cancellationToken);
+        var (exit, output) = await Host.RunHostAsync($"exec \"{await Host.FindHostDllAsync()}\" doctor --settings \"{path}\" {flags}", cancellationToken);
         _ = await Assert.That(exit).IsEqualTo(0);
         _ = await Assert.That(output).Contains(string.Create(CultureInfo.InvariantCulture, $"RESP port: {port}{Environment.NewLine}"), StringComparison.Ordinal);
         _ = await Assert.That(output).Contains(string.Create(CultureInfo.InvariantCulture, $"Expiration sweep interval (ms): {interval}{Environment.NewLine}"), StringComparison.Ordinal);
@@ -62,7 +64,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     [Arguments("--resp-port", "requires a value")]
     public async Task DoctorRejectsInvalidRuntimeOptions(string flags, string error, CancellationToken cancellationToken)
     {
-        var (exit, output) = await RunHostAsync($"exec \"{await FindHostDllAsync()}\" doctor {flags}", cancellationToken);
+        var (exit, output) = await Host.RunHostAsync($"exec \"{await Host.FindHostDllAsync()}\" doctor {flags}", cancellationToken);
         _ = await Assert.That(exit).IsEqualTo(1);
         _ = await Assert.That(output).Contains(error, StringComparison.Ordinal);
     }
@@ -85,11 +87,11 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         var path = Path.Join(dir, "custom.json");
         var section = fileEnabled ? ""","MemoryPressure":{"memoryAccountingEnabled":true}""" : string.Empty;
         await File.WriteAllTextAsync(path, """{"Cluster":{}""" + section + "}", cancellationToken);
-        var hostDll = await FindHostDllAsync();
+        var hostDll = await Host.FindHostDllAsync();
         var arguments = $"exec \"{hostDll}\" doctor --settings \"{path}\" --cache-eviction memory";
         if (flag)
             arguments += " --memory-accounting";
-        var (exit, output) = await RunHostAsync(arguments, cancellationToken, accountingOverride: environment);
+        var (exit, output) = await Host.RunHostAsync(arguments, cancellationToken, accountingOverride: environment);
         _ = await Assert.That(exit).IsEqualTo(success ? 0 : 1);
         if (success)
         {
@@ -110,10 +112,10 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         using var dir = new TempDirectory("squirix-doctor-cmd-optin");
         var settingsPath = await WriteSettingsAsync(dir, 3, cancellationToken, false);
 
-        var (refused, reason) = await RunDoctorAsync(settingsPath, null, true, cancellationToken);
+        var (refused, reason) = await Host.RunDoctorAsync(settingsPath, null, true, cancellationToken);
         _ = await Assert.That(refused).IsEqualTo(1);
         _ = await Assert.That(reason).Contains("Dynamic clustering requires replication", StringComparison.Ordinal);
-        var (exitCode, output) = await RunDoctorAsync(settingsPath, null, true, cancellationToken, true);
+        var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, null, true, cancellationToken, true);
         _ = await Assert.That(exitCode).IsEqualTo(0);
         _ = await Assert.That(output).Contains("[Squirix.Server] Doctor", StringComparison.Ordinal);
     }
@@ -130,7 +132,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         _ = Directory.CreateDirectory(dataDir);
         _ = await WriteCatalogAsync(dataDir, true, cancellationToken);
 
-        var (exitCode, output) = await RunDoctorAsync(settingsPath, null, true, cancellationToken, testRoot: testRoot);
+        var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, null, true, cancellationToken, testRoot: testRoot);
 
         _ = await Assert.That(exitCode).IsEqualTo(1);
         _ = await Assert.That(output).Contains($"  Persistence: enabled (data dir: {dataDir}, default)", StringComparison.Ordinal);
@@ -147,7 +149,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         var settingsPath = await WriteSettingsAsync(dir, 3, cancellationToken);
         _ = Directory.CreateDirectory(Path.Join(dir, "data"));
 
-        var (exitCode, output) = await RunDoctorAsync(settingsPath, null, true, cancellationToken);
+        var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, null, true, cancellationToken);
 
         _ = await Assert.That(exitCode).IsEqualTo(0);
         _ = await Assert.That(output).Contains("  Replication: not activated", StringComparison.Ordinal);
@@ -164,7 +166,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         var testRoot = Path.Join(dir, "root");
         var dataDir = Path.GetFullPath(Path.Join(testRoot, ClusterId, "n1"));
 
-        var (exitCode, output) = await RunDoctorAsync(settingsPath, null, true, cancellationToken, testRoot: testRoot);
+        var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, null, true, cancellationToken, testRoot: testRoot);
 
         _ = await Assert.That(exitCode).IsEqualTo(0);
         _ = await Assert.That(output).Contains($"  Persistence: enabled (data dir: {dataDir}, default)", StringComparison.Ordinal);
@@ -175,6 +177,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     }
 
     /// <summary>The offline command must not create or overwrite a probe before refusing unknown data.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task DoctorPreservesUnrecognizedVolume(CancellationToken cancellationToken)
     {
@@ -184,7 +187,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         var probe = Path.Join(data.FullName, ".squirix-doctor-probe");
         await File.WriteAllTextAsync(probe, "preserve", cancellationToken);
 
-        var (exit, output) = await RunDoctorAsync(settings, null, true, cancellationToken);
+        var (exit, output) = await Host.RunDoctorAsync(settings, null, true, cancellationToken);
         _ = await Assert.That(exit).IsEqualTo(1);
         _ = await Assert.That(output).Contains("Missing range cluster descriptor", StringComparison.Ordinal);
         _ = await Assert.That(await File.ReadAllTextAsync(probe, cancellationToken)).IsEqualTo("preserve");
@@ -203,7 +206,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         var expectedHex = await WriteCatalogAsync(dataDir, true, cancellationToken);
         var wrong = new string('0', 64);
 
-        var (exitCode, output) = await RunDoctorAsync(settingsPath, null, true, cancellationToken);
+        var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, null, true, cancellationToken);
 
         _ = await Assert.That(exitCode).IsEqualTo(1);
         _ = await Assert.That(output).Contains("fingerprint MISMATCH", StringComparison.Ordinal);
@@ -225,7 +228,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         _ = Directory.CreateDirectory(dataDir);
         var expected = await WriteCatalogAsync(dataDir, false, cancellationToken);
 
-        var (exitCode, output) = await RunDoctorAsync(settingsPath, null, true, cancellationToken);
+        var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, null, true, cancellationToken);
 
         _ = await Assert.That(exitCode).IsEqualTo(0);
         _ = await Assert.That(output).Contains("group 'cluster-catalog': term 9 commit 10 applied 7 apply-lag 3 fingerprint match generation match member complete", StringComparison.Ordinal);
@@ -241,7 +244,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         using var dir = new TempDirectory("squirix-doctor-cmd-inactive");
         var settingsPath = await WriteSettingsAsync(dir, 1, cancellationToken);
 
-        var (exitCode, output) = await RunDoctorAsync(settingsPath, null, false, cancellationToken);
+        var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, null, false, cancellationToken);
 
         _ = await Assert.That(exitCode).IsEqualTo(0);
         _ = await Assert.That(output).Contains("[Squirix.Server] Doctor", StringComparison.Ordinal);
@@ -259,7 +262,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         _ = Directory.CreateDirectory(dataDir);
         await File.WriteAllBytesAsync(Path.Join(dataDir, $"{FilePrefixes.Journal}000001{FileExtensions.Journal}"), [1], cancellationToken);
 
-        var (exitCode, output) = await RunDoctorAsync(settingsPath, null, true, cancellationToken);
+        var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, null, true, cancellationToken);
 
         _ = await Assert.That(exitCode).IsEqualTo(1);
         _ = await Assert.That(output).Contains(
@@ -281,7 +284,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
             new ActivatedTopologyStamp { Generation = 5, Fingerprint = new ReadOnlyMemory<byte>(new byte[32]), ReplicaCount = 2 },
             cancellationToken);
 
-        var (exitCode, output) = await RunDoctorAsync(settingsPath, dataDir, true, cancellationToken);
+        var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, dataDir, true, cancellationToken);
 
         _ = await Assert.That(exitCode).IsEqualTo(1);
         _ = await Assert.That(output).Contains(
@@ -297,7 +300,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     {
         using var dir = new TempDirectory("squirix-doctor-cmd-failover");
         var settingsPath = await WriteSettingsAsync(dir, 3, cancellationToken, failover: false);
-        var (exitCode, output) = await RunDoctorAsync(settingsPath, null, true, cancellationToken);
+        var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, null, true, cancellationToken);
         _ = await Assert.That(exitCode).IsEqualTo(1);
         _ = await Assert.That(output).Contains("Dynamic clustering requires replication, automatic failover and quorum reads.", StringComparison.Ordinal);
     }
@@ -307,7 +310,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     [Test]
     public async Task HelpListsReplicationOptInSwitch(CancellationToken cancellationToken)
     {
-        var (exitCode, output) = await RunHostAsync($"exec \"{await FindHostDllAsync()}\" help", cancellationToken);
+        var (exitCode, output) = await Host.RunHostAsync($"exec \"{await Host.FindHostDllAsync()}\" help", cancellationToken);
         _ = await Assert.That(exitCode).IsEqualTo(0);
         _ = await Assert.That(output).Contains("--enable-replication", StringComparison.Ordinal);
     }
@@ -325,7 +328,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
             "\"GenesisManifestPath\":\"genesis.json\"}}}";
         await File.WriteAllTextAsync(settingsPath, json, cancellationToken);
 
-        var (exitCode, output) = await RunHostAsync($"exec \"{await FindHostDllAsync()}\" run --settings \"{settingsPath}\"", cancellationToken);
+        var (exitCode, output) = await Host.RunHostAsync($"exec \"{await Host.FindHostDllAsync()}\" run --settings \"{settingsPath}\"", cancellationToken);
         _ = await Assert.That(exitCode).IsEqualTo(1);
         _ = await Assert.That(output).Contains("Dynamic clustering requires replication", StringComparison.Ordinal);
     }
@@ -343,112 +346,10 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
             "\"ReplicationEnabled\":true,\"QuorumReadsEnabled\":false}}}";
         await File.WriteAllTextAsync(settingsPath, json, cancellationToken);
 
-        var (exitCode, output) = await RunHostAsync($"exec \"{await FindHostDllAsync()}\" validate-config --settings \"{settingsPath}\"", cancellationToken);
+        var (exitCode, output) = await Host.RunHostAsync($"exec \"{await Host.FindHostDllAsync()}\" validate-config --settings \"{settingsPath}\"", cancellationToken);
 
         _ = await Assert.That(exitCode).IsEqualTo(1);
         _ = await Assert.That(output).Contains(TopologyValidator.AutomaticFailoverRequiresQuorumReads, StringComparison.Ordinal);
-    }
-
-    private static async Task<string> FindHostDllAsync()
-    {
-        var directory = AppContext.BaseDirectory;
-        while (directory != null)
-        {
-            if (File.Exists(Path.Join(directory, "squirix.slnx")))
-                break;
-
-            directory = Directory.GetParent(directory)?.FullName;
-        }
-
-        if (directory == null)
-            throw new InvalidOperationException("Repository root was not found.");
-
-        var config = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ? "Release" : "Debug";
-        var hostDll = Path.Join(directory, "src", "squirix.server.host", "bin", config, PathKit.GetTargetFrameworkDirectory(), "Squirix.Server.Host.dll");
-        _ = await Assert.That(File.Exists(hostDll)).IsTrue().Because($"Server host binary was not found at '{hostDll}'.");
-        return hostDll;
-    }
-
-    private static async Task<(int ExitCode, string Output)> RunDoctorAsync(
-        string settingsPath,
-        string? dataDir,
-        bool persist,
-        CancellationToken cancellationToken,
-        bool enableReplication = false,
-        string? testRoot = null)
-    {
-        var hostDll = await FindHostDllAsync();
-        var arguments = $"exec \"{hostDll}\" doctor --settings \"{settingsPath}\"";
-        if (dataDir != null)
-            arguments += $" --data-dir \"{dataDir}\"";
-        if (persist)
-            arguments += " --persist";
-        if (enableReplication)
-            arguments += " --enable-replication";
-        return await RunHostAsync(arguments, cancellationToken, testRoot);
-    }
-
-    private static string? ResolveDotnetPath()
-    {
-        var dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
-        if (!string.IsNullOrWhiteSpace(dotnetRoot))
-        {
-            var dotnetRootCandidate = Path.Join(dotnetRoot, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
-            if (File.Exists(dotnetRootCandidate))
-                return Path.GetFullPath(dotnetRootCandidate);
-        }
-
-        var processPath = Environment.ProcessPath;
-        if (!string.IsNullOrWhiteSpace(processPath))
-        {
-            var processFileName = Path.GetFileName(processPath);
-            if (string.Equals(processFileName, "dotnet", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(processFileName, "dotnet.exe", StringComparison.OrdinalIgnoreCase))
-                return Path.GetFullPath(processPath);
-        }
-
-        var pathValue = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrWhiteSpace(pathValue))
-            return null;
-
-        var executableName = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
-        foreach (var segment in pathValue.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            var pathCandidate = Path.Join(segment, executableName);
-            if (File.Exists(pathCandidate))
-                return Path.GetFullPath(pathCandidate);
-        }
-
-        return null;
-    }
-
-    private static async Task<(int ExitCode, string Output)> RunHostAsync(string arguments, CancellationToken cancellationToken, string? testRoot = null, string? accountingOverride = null)
-    {
-        var dotnetPath = ResolveDotnetPath() ?? "dotnet";
-        var info = new ProcessStartInfo(dotnetPath, arguments)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-
-        // The child inherits this process's SQUIRIX_TEST_ROOT; a test that inspects the default data directory pins its own.
-        if (testRoot != null)
-            info.Environment["SQUIRIX_TEST_ROOT"] = testRoot;
-
-        if (accountingOverride == null)
-            _ = info.Environment.Remove("SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED");
-        else
-            info.Environment["SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED"] = accountingOverride;
-
-        var started = Process.Start(info);
-        using var process = await Assert.That(started).IsNotNull();
-        var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var errorsTask = process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken);
-        var output = await outputTask;
-        var errors = await errorsTask;
-        return (process.ExitCode, output + errors);
     }
 
     private static async Task<string> WriteCatalogAsync(string dir, bool mismatch, CancellationToken token)
@@ -458,12 +359,13 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
             return new CatalogNodeIdentity(id, Guid.NewGuid(), new Uri($"https://{id}:5001"), new Uri($"https://{id}:6001"), new Uri($"rediss://{id}:7001"));
         }
 
-        static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
-            new(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32,
-                new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+        static RangePlacementBudgetHost Host(CatalogNodeIdentity node)
+        {
+            return new RangePlacementBudgetHost(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32, new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+        }
 
         var voters = new[] { Voter("n1"), Voter("n2"), Voter("n3") };
-        var manifest = new GenesisManifest(GenesisManifest.RangeVersion, Guid.Parse(ClusterId), [.. voters])
+        var manifest = new GenesisManifest(GenesisManifest.RangeVersion, Cluster, [.. voters])
         {
             InitialGroups = 1,
             PlacementBudget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host(voters[0]), Host(voters[1]), Host(voters[2])]),
@@ -508,5 +410,110 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         var path = Path.Join(dir, "appsettings.json");
         await File.WriteAllTextAsync(path, json, cancellationToken);
         return path;
+    }
+
+    private static class Host
+    {
+        internal static async Task<string> FindHostDllAsync()
+        {
+            var directory = AppContext.BaseDirectory;
+            while (directory != null)
+            {
+                if (File.Exists(Path.Join(directory, "squirix.slnx")))
+                    break;
+
+                directory = Directory.GetParent(directory)?.FullName;
+            }
+
+            if (directory == null)
+                throw new InvalidOperationException("Repository root was not found.");
+
+            var config = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ? "Release" : "Debug";
+            var hostDll = Path.Join(directory, "src", "squirix.server.host", "bin", config, PathKit.GetTargetFrameworkDirectory(), "Squirix.Server.Host.dll");
+            _ = await Assert.That(File.Exists(hostDll)).IsTrue().Because($"Server host binary was not found at '{hostDll}'.");
+            return hostDll;
+        }
+
+        internal static async Task<(int ExitCode, string Output)> RunDoctorAsync(
+            string settingsPath,
+            string? dataDir,
+            bool persist,
+            CancellationToken cancellationToken,
+            bool enableReplication = false,
+            string? testRoot = null)
+        {
+            var hostDll = await FindHostDllAsync();
+            var arguments = $"exec \"{hostDll}\" doctor --settings \"{settingsPath}\"";
+            if (dataDir != null)
+                arguments += $" --data-dir \"{dataDir}\"";
+            if (persist)
+                arguments += " --persist";
+            if (enableReplication)
+                arguments += " --enable-replication";
+            return await RunHostAsync(arguments, cancellationToken, testRoot);
+        }
+
+        internal static async Task<(int ExitCode, string Output)> RunHostAsync(string arguments, CancellationToken cancellationToken, string? testRoot = null, string? accountingOverride = null)
+        {
+            var dotnetPath = ResolveDotnetPath() ?? "dotnet";
+            var info = new ProcessStartInfo(dotnetPath, arguments)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+
+            // The child inherits this process's SQUIRIX_TEST_ROOT; a test that inspects the default data directory pins its own.
+            if (testRoot != null)
+                info.Environment["SQUIRIX_TEST_ROOT"] = testRoot;
+
+            if (accountingOverride == null)
+                _ = info.Environment.Remove("SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED");
+            else
+                info.Environment["SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED"] = accountingOverride;
+
+            var started = Process.Start(info);
+            using var process = await Assert.That(started).IsNotNull();
+            var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+            var errorsTask = process.StandardError.ReadToEndAsync(cancellationToken);
+            await process.WaitForExitAsync(cancellationToken);
+            var output = await outputTask;
+            var errors = await errorsTask;
+            return (process.ExitCode, output + errors);
+        }
+
+        private static string? ResolveDotnetPath()
+        {
+            var dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+            if (!string.IsNullOrWhiteSpace(dotnetRoot))
+            {
+                var dotnetRootCandidate = Path.Join(dotnetRoot, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+                if (File.Exists(dotnetRootCandidate))
+                    return Path.GetFullPath(dotnetRootCandidate);
+            }
+
+            var processPath = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(processPath))
+            {
+                var processFileName = Path.GetFileName(processPath);
+                if (string.Equals(processFileName, "dotnet", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(processFileName, "dotnet.exe", StringComparison.OrdinalIgnoreCase))
+                    return Path.GetFullPath(processPath);
+            }
+
+            var pathValue = Environment.GetEnvironmentVariable("PATH");
+            if (string.IsNullOrWhiteSpace(pathValue))
+                return null;
+
+            var executableName = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+            foreach (var segment in pathValue.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var pathCandidate = Path.Join(segment, executableName);
+                if (File.Exists(pathCandidate))
+                    return Path.GetFullPath(pathCandidate);
+            }
+
+            return null;
+        }
     }
 }

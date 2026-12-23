@@ -1,40 +1,59 @@
 using System;
-using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
-using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
-using Squirix.Server.Core;
-using Squirix.Server.Errors;
-using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
-    /// <summary>Check both protocols on a published prefix, frozen middle and writable suffix, then reverse the move.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    [Timeout(120_000)]
-    public Task FrozenIntervalRefusesLiveTraffic(CancellationToken token) =>
-        RunHandoffAsync(default, token, probe: CursorHandoff.IntervalsAsync);
+    internal static async Task AbortExpiryAsync(
+        (ServerApplication App, Uri Address, ReplicaGroupCommitter Committer) owner,
+        RangeRoute parent,
+        Guid target,
+        string liveKey,
+        CacheWireClient client,
+        Func<UpdateAsyncRequest, Task> probe,
+        CancellationToken token)
+    {
+        var (app, address, committer) = owner;
+        var metadata = new Authority(app, address, committer, committer.Tenure!.Term);
+        var compare = await CursorHandoff.ReadCompareRequestAsync(client, liveKey, token);
+        var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
+        await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Frozen, token);
+        await probe(compare);
+        var pending = app.Services.Require<CatalogHostState>().Current!;
+        var change = RangeHandoffProof.Find(pending, id)!.Change;
+        var abort = new RangeCatalogCommand(RangeCatalogAction.Abort, pending.Revision, change);
+        var decided = await committer.CommitCatalogAsync(
+            new CatalogLogCommand(
+            CatalogLogCommand.RangeVersion,
+            pending.ClusterId,
+            0,
+            0,
+            CatalogOperation.Range,
+            null,
+            null,
+            null,
+            Range: abort),
+            token);
+        _ = await Assert.That(RangeHandoffProof.Find(decided, id)!.Aborted).IsTrue();
+        await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Released, token, true);
+    }
 
     private static partial class CursorHandoff
     {
@@ -44,19 +63,87 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var catalog = metadata.App.Services.Require<CatalogHostState>();
             await catalog.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
             var view = catalog.Current!;
-            var parent = view.Ranges!.Routes.First();
-            var keys = CursorKeys.For(parent);
+            var parent = view.Ranges!.Routes[0];
+            var keys = CursorKeys.For(in parent);
             var target = Other(view.Groups!, parent.Owner);
             var groups = (Source: parent.Owner.ToString("N"), Target: target.ToString("N"));
             var pair = await CreateRace.FindAsync(nodes, groups, null, token);
             await CreateRace.WaitForViewsAsync(pair, view.Revision, token);
-            var follower = nodes.First(node => node.App != pair.Source.App);
-            var compare = await VerifyDirectAsync(((pair.Source.App, pair.Source.Address), follower),
-                (keys.NativeTail, parent, CursorWire.DirectHint(pair.Source, "default", keys.NativeTail, parent.Epoch)), token);
+            var (compare, plan, upper, large, first, middle) = await SealIntervalsAsync(nodes, metadata, catalog, pair, (parent, target), keys, token);
+            using var source = CreateBinaryChannel(pair.Source.Address);
+            await CatalogSourceHandoffHostingTests.VerifyRefusedAsync(new CacheWireClient(source), compare.Key, token, compare);
+            await CursorWire.VerifyFencedAsync(pair, parent.Epoch, [keys.NativeTail], null, token);
+            await using var left = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(pair.Source.App), token);
+            await using var right = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(pair.Target.App), token);
+            await VerifyIntervalWritesAsync(left, right, keys, token);
+            await ReadNativeAsync(pair.Target, keys.Prefix, "published", first.Attempt, token);
+            await ReadNativeAsync(pair.Source, keys.RespTail, "available", Guid.Empty, token);
+            await PutNativeAsync(pair.Target, keys.Prefix, "prefix-native", token);
+            await PutNativeAsync(pair.Source, keys.RespTail, "suffix-native", token);
+            await AdvanceToAsync(metadata, middle, CursorCut.Released, token);
+            var tail = await ReserveRangeAsync(metadata, parent, target, plan, upper, null, token);
+            var receiver = await Handoff.ResumeRangeAsync(nodes, null, tail, catalog.Current!.Revision, keys.RespTail, token);
+            await VerifyIntervalValuesAsync(receiver, keys, compare, large, token);
+            _ = await Assert.That(NativeRangeAuthority.TryResolve(catalog.Current, CursorWire.Cache, keys.Prefix, out var active)).IsTrue();
+            var back = await ReserveRangeAsync(metadata, active.Parent, parent.Owner, Guid.NewGuid(), null, null, token);
+            var home = await Handoff.ResumeRangeAsync(nodes, null, back, catalog.Current.Revision, keys.Prefix, token);
+            await VerifyIntervalValuesAsync(home, keys, compare, large, token);
+            var revision = catalog.Current.Revision;
+            await control.RestartWithoutGenesisAsync(token);
+            var restored = await FindLeaderAsync(nodes, groups.Source, null, token);
+            await WaitForCatalogAsync(restored, revision, token);
+            await VerifyIntervalValuesAsync(restored, keys, compare, large, token);
+            var current = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
+            await CompetingDecision.RejectAsync(
+                current,
+                restored,
+                new RangeTransferRecord(
+                middle,
+                default,
+                RangeTransferStep.Freeze,
+                default,
+                0,
+                ReplicaTargetStageDigest.Empty),
+                token);
+        }
+
+        internal static async Task<UpdateAsyncRequest> ReadCompareRequestAsync(CacheWireClient client, string key, CancellationToken token)
+        {
+            const string cache = "default";
+            var read = await client.GetEntryAsync(new GetEntryAsyncRequest { CacheName = cache, Key = key }, cancellationToken: token);
+            _ = await Assert.That(read.EntryVersion).IsNotNull();
+            return new UpdateAsyncRequest
+            {
+                CacheName = cache,
+                Key = key,
+                OperationId = RpcOperationIdentity.New(),
+                Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "unexpected-version-write" } },
+                ExpectedVersion = read.EntryVersion,
+            };
+        }
+
+        private static async Task<(UpdateAsyncRequest Compare, Guid Plan, HandoffBoundary Upper, string Large, RangeTransferIdentity First, RangeTransferIdentity Middle)> SealIntervalsAsync(
+            (ServerApplication App, Uri Address)[] nodes,
+            Authority metadata,
+            CatalogHostState catalog,
+            (Authority Source, Authority Target) pair,
+            (RangeRoute Parent, Guid Target) range,
+            CursorKeys keys,
+            CancellationToken token)
+        {
+            var (parent, target) = range;
+            var followerIndex = Array.FindIndex(nodes, node => node.App != pair.Source.App);
+            if (followerIndex < 0)
+                throw new InvalidOperationException("The handoff requires a follower.");
+            var follower = nodes[followerIndex];
+            var compare = await VerifyDirectAsync(
+                ((pair.Source.App, pair.Source.Address), follower),
+                (keys.NativeTail, parent, CursorWire.DirectHint(pair.Source, "default", keys.NativeTail, parent.Epoch)),
+                token);
             var plan = Guid.NewGuid();
             var lower = HandoffBoundary.FromKey(CursorWire.Cache, Encoding.UTF8.GetBytes(keys.Prefix));
             var upper = HandoffBoundary.FromKey(CursorWire.Cache, Encoding.UTF8.GetBytes(keys.NativeTail));
-            var large = new string('v', HandoffFields.ImageChunkBytes * 2 + 17);
+            var large = new string('v', (HandoffFields.ImageChunkBytes * 2) + 17);
             await PutNativeAsync(pair.Source, keys.Prefix, "before", token);
             await PutNativeAsync(pair.Source, keys.NativeTail, large, token);
             await PutNativeAsync(pair.Source, keys.RespTail, "untouched", token);
@@ -64,58 +151,50 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await AdvanceToAsync(metadata, first, CursorCut.Released, token);
             var middle = await ReserveRangeAsync(metadata, parent, target, plan, lower, upper, token);
             await CreateRace.WaitForViewsAsync(pair, catalog.Current!.Revision, token);
-            await CompetingDecision.RejectAsync(metadata, pair.Source, new RangeTransferRecord(middle with { Through = null },
-                default, RangeTransferStep.Freeze, default, 0, ReplicaTargetStageDigest.Empty), token);
+            await CompetingDecision.RejectAsync(
+                metadata,
+                pair.Source,
+                new RangeTransferRecord(
+                middle with { Through = null },
+                default,
+                RangeTransferStep.Freeze,
+                default,
+                0,
+                ReplicaTargetStageDigest.Empty),
+                token);
             await AdvanceToAsync(metadata, middle, CursorCut.Sealed, token);
             var seal = await RangeHandoffDriver.ReadLocalAsync(pair.Target.Committer, target, middle, token);
             _ = await Assert.That(seal!.Sequence).IsEqualTo(3);
             _ = await Assert.That(seal.Step).IsEqualTo(RangeTransferStep.Seal);
-            using var source = CreateBinaryChannel(pair.Source.Address);
-            await CatalogSourceHandoffHostingTests.VerifyRefusedAsync(new CacheWireClient(source), compare.Key, token, compare);
-            await CursorWire.VerifyFencedAsync(pair, parent.Epoch, [keys.NativeTail], null, token);
-            await using var left = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(pair.Source.App), token);
-            await using var right = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(pair.Target.App), token);
+            return (compare, plan, upper, large, first, middle);
+        }
+
+        private static async Task VerifyIntervalValuesAsync(Authority leader, CursorKeys keys, UpdateAsyncRequest compare, string large, CancellationToken token)
+        {
+            await ReadNativeAsync(leader, keys.Prefix, "prefix-native", Guid.Empty, token);
+            await ReadNativeAsync(leader, keys.RespTail, "suffix-native", Guid.Empty, token);
+            await VerifyValueAsync(leader.Address, compare.Key, "catalog-ready", token);
+            await using var connection = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(leader.App), token);
+            _ = await Assert.That(await connection.SendAsync(token, "GET", keys.Prefix)).IsEqualTo("prefix-native");
+            _ = await Assert.That(await connection.SendAsync(token, "GET", keys.RespTail)).IsEqualTo("suffix-native");
+            _ = await Assert.That((await connection.SendAsync(token, "GET", keys.NativeTail)).AsSpan().SequenceEqual(large)).IsTrue();
+            _ = await Assert.That(await connection.SendAsync(token, "GET", keys.Missing)).IsEqualTo("$-1");
+        }
+
+        private static async Task VerifyIntervalWritesAsync(RespSocketProbe left, RespSocketProbe right, CursorKeys keys, CancellationToken token)
+        {
+            string[] delete = ["DEL", keys.Prefix, keys.RespTail];
+            string[] readPrefix = ["GET", keys.Prefix];
+            string[] readTail = ["GET", keys.RespTail];
             foreach (var connection in new[] { left, right })
             {
-                _ = await Assert.That(await connection.SendAsync(token, "DEL", keys.Prefix, keys.RespTail)).StartsWith("-TRYAGAIN ", StringComparison.Ordinal);
-                _ = await Assert.That(await connection.SendAsync(token, "GET", keys.Prefix)).IsEqualTo("before");
-                _ = await Assert.That(await connection.SendAsync(token, "GET", keys.RespTail)).IsEqualTo("untouched");
+                _ = await Assert.That(await connection.SendAsync(token, delete)).StartsWith("-TRYAGAIN ", StringComparison.Ordinal);
+                _ = await Assert.That(await connection.SendAsync(token, readPrefix)).IsEqualTo("before");
+                _ = await Assert.That(await connection.SendAsync(token, readTail)).IsEqualTo("untouched");
             }
 
             _ = await Assert.That(await left.SendAsync(token, "SET", keys.Prefix, "published")).IsEqualTo("+OK");
             _ = await Assert.That(await right.SendAsync(token, "SET", keys.RespTail, "available")).IsEqualTo("+OK");
-            await ReadNativeAsync(pair.Target, keys.Prefix, "published", first.Attempt, token);
-            await ReadNativeAsync(pair.Source, keys.RespTail, "available", Guid.Empty, token);
-            await PutNativeAsync(pair.Target, keys.Prefix, "prefix-native", token);
-            await PutNativeAsync(pair.Source, keys.RespTail, "suffix-native", token);
-            await AdvanceToAsync(metadata, middle, CursorCut.Released, token);
-            var tail = await ReserveRangeAsync(metadata, parent, target, plan, upper, null, token);
-            var receiver = await ResumeRangeAsync(nodes, null, tail, catalog.Current!.Revision, keys.RespTail, token);
-            await VerifyValuesAsync(receiver);
-            _ = await Assert.That(NativeRangeAuthority.TryResolve(catalog.Current!, CursorWire.Cache, keys.Prefix, out var active)).IsTrue();
-            var back = await ReserveRangeAsync(metadata, active.Parent, parent.Owner, Guid.NewGuid(), null, null, token);
-            var home = await ResumeRangeAsync(nodes, null, back, catalog.Current!.Revision, keys.Prefix, token);
-            await VerifyValuesAsync(home);
-            var revision = catalog.Current!.Revision;
-            await control.RestartWithoutGenesisAsync(token);
-            var restored = await FindLeaderAsync(nodes, groups.Source, null, token);
-            await WaitForCatalogAsync(restored, revision, token);
-            await VerifyValuesAsync(restored);
-            var current = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
-            await CompetingDecision.RejectAsync(current, restored, new RangeTransferRecord(middle,
-                default, RangeTransferStep.Freeze, default, 0, ReplicaTargetStageDigest.Empty), token);
-
-            async Task VerifyValuesAsync(Authority leader)
-            {
-                await ReadNativeAsync(leader, keys.Prefix, "prefix-native", Guid.Empty, token);
-                await ReadNativeAsync(leader, keys.RespTail, "suffix-native", Guid.Empty, token);
-                await VerifyValueAsync(leader.Address, compare.Key, "catalog-ready", token);
-                await using var connection = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(leader.App), token);
-                _ = await Assert.That(await connection.SendAsync(token, "GET", keys.Prefix)).IsEqualTo("prefix-native");
-                _ = await Assert.That(await connection.SendAsync(token, "GET", keys.RespTail)).IsEqualTo("suffix-native");
-                _ = await Assert.That((await connection.SendAsync(token, "GET", keys.NativeTail)).AsSpan().SequenceEqual(large)).IsTrue();
-                _ = await Assert.That(await connection.SendAsync(token, "GET", keys.Missing)).IsEqualTo("$-1");
-            }
         }
 
         private static async Task<UpdateAsyncRequest> VerifyDirectAsync(
@@ -157,21 +236,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
             return await ReadCompareRequestAsync(client, route.Key, token);
         }
 
-        internal static async Task<UpdateAsyncRequest> ReadCompareRequestAsync(CacheWireClient client, string key, CancellationToken token)
-        {
-            const string cache = "default";
-            var read = await client.GetEntryAsync(new GetEntryAsyncRequest { CacheName = cache, Key = key }, cancellationToken: token);
-            _ = await Assert.That(read.EntryVersion).IsNotNull();
-            return new UpdateAsyncRequest
-            {
-                CacheName = cache,
-                Key = key,
-                OperationId = RpcOperationIdentity.New(),
-                Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "unexpected-version-write" } },
-                ExpectedVersion = read.EntryVersion,
-            };
-        }
-
         private static async Task RejectUnobservedTermAsync(PublicBinaryChannel follower, ClusterDirectCall known, CancellationToken token)
         {
             var ahead = new ClusterDirectCall
@@ -184,22 +248,5 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(sent, TimeSpan.FromSeconds(10), TimeProvider.System, token);
             _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable));
         }
-    }
-
-    internal static async Task AbortExpiryAsync(ServerApplication app, Uri address, ReplicaGroupCommitter committer,
-        RangeRoute parent, Guid target, string liveKey, CacheWireClient client, Func<UpdateAsyncRequest, Task> probe, CancellationToken token)
-    {
-        var metadata = new Authority(app, address, committer, committer.Tenure!.Term);
-        var compare = await CursorHandoff.ReadCompareRequestAsync(client, liveKey, token);
-        var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
-        await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Frozen, token);
-        await probe(compare);
-        var pending = app.Services.Require<CatalogHostState>().Current!;
-        var change = RangeHandoffProof.Find(pending, id)!.Change;
-        var abort = new RangeCatalogCommand(RangeCatalogAction.Abort, pending.Revision, change);
-        var decided = await committer.CommitCatalogAsync(new CatalogLogCommand(CatalogLogCommand.RangeVersion,
-            pending.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: abort), token);
-        _ = await Assert.That(RangeHandoffProof.Find(decided, id)!.Aborted).IsTrue();
-        await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Released, token, expectAbort: true);
     }
 }

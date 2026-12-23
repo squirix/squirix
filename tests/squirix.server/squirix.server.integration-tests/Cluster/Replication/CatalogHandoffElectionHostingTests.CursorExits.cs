@@ -6,11 +6,10 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
-using Squirix.Server.Storage.Replication;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -24,24 +23,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
         TargetFirst = 3,
         RestartFrozen = 4,
         RestartDecided = 5,
-    }
-
-    /// <summary>Both data leaders exit while the same range has a published prefix and a decided, unpublished tail.</summary>
-    /// <param name="replicas">Voting replicas in each group.</param>
-    /// <param name="targetFirst">Whether to stop the target leader first.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(3, false)]
-    [Arguments(3, true)]
-    [Arguments(5, false)]
-    [Arguments(5, true)]
-    [Timeout(120_000)]
-    public Task CursorSurvivesBothExitsBeforePublication(int replicas, bool targetFirst, CancellationToken token)
-    {
-        var schedule = targetFirst ? CursorSchedule.TargetFirst : CursorSchedule.SourceFirst;
-        return replicas == 3
-            ? CursorHandoff.RunExpandedAsync(schedule, token)
-            : RunHandoffAsync(default, token, replicas: replicas, cursor: schedule);
     }
 
     private static partial class CursorHandoff

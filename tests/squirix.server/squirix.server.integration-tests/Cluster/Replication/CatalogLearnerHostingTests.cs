@@ -142,11 +142,14 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
         CancellationToken token)
     {
         var absent = CatalogElectionHostingTests.KeyInRange(in data.Range, "interrupted-absent");
-        var leader = await DynamicTopologyProbe.FindLeaderAsync(data.Endpoints.First, data.SnapshotKey, data.Range.Epoch, null, token);
-        _ = await Assert.That(leader.Term).IsEqualTo(partition.Term);
+        var (endpoint, term) = await DynamicTopologyProbe.FindLeaderAsync(data.Endpoints.First, data.SnapshotKey, data.Range.Epoch, null, token);
+        _ = await Assert.That(term).IsEqualTo(partition.Term);
         var verified = await DynamicMinorityNativeProbe.VerifiedRoute.CaptureAsync(
-            leader.Endpoint, (partition.Group, data.Range.Epoch, leader.Term), "default",
-            [(data.SnapshotKey, "catalog-ready"), (absent, null)], token);
+            endpoint,
+            (partition.Group, data.Range.Epoch, term),
+            "default",
+            [(data.SnapshotKey, "catalog-ready"), (absent, null)],
+            token);
         partition.Network.CutDataVoters(partition.Group, "n1", "n2");
         try
         {

@@ -47,8 +47,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         var voters = new CatalogNodeIdentity[replicas];
         for (var index = 0; index < replicas; index++)
             voters[index] = Voter(peers[index], index + 1);
-        var genesis = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
-            dataMembers: [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
+        var genesis = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)], dataMembers: [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
         var applicant = Voter(peers[^1], nodes.Length);
         var path = Path.Join(root, "genesis.json");
         var hosts = new (ServerApplication App, Uri Address)[replicas - 1];

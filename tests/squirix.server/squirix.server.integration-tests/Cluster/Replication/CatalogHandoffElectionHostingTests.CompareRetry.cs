@@ -12,23 +12,12 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
-    /// <summary>Lose a successful compare reply and retry after a target election while a neighboring slot stays fenced.</summary>
-    /// <param name="replicas">Voting replicas per data group.</param>
-    /// <param name="token">Test cancellation token.</param>
-    [Test]
-    [Arguments(3)]
-    [Arguments(5)]
-    [Timeout(120_000)]
-    public Task CompareRetrySurvivesTargetElection(int replicas, CancellationToken token) =>
-        ParallelSlots.VerifyAsync(replicas, false, true, ParallelSchedule.CompareRetry, token);
-
     private sealed partial class ParallelSlots
     {
         private static class CompareRetry

@@ -8,6 +8,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -40,12 +41,12 @@ public sealed partial class RangeServingResponseTests
         _ = await Assert.That(quorum.TryRecord(1, Ack(other), old)).IsFalse();
         _ = await Assert.That(quorum.TryRecord(2, Ack(other) with { Term = 1 }, old)).IsFalse();
         _ = await Assert.That(quorum.FindCommitIndex(3, 4)).IsEqualTo(3UL);
-        _ = await Assert.That(trace.Apply(original, Voters[0], [new(original, Voters[0], 1, true), new(replacement, Voters[1], 2, true)])).IsFalse();
-        _ = await Assert.That(trace.Establish(Source, 2, 1, Voters[1], Voters)).IsTrue();
+        _ = await Assert.That(trace.Apply(original, in Voters[0], [new(original, Voters[0], 1, true), new(replacement, Voters[1], 2, true)])).IsFalse();
+        _ = await Assert.That(trace.Establish(Source, 2, 1, in Voters[1], Voters)).IsTrue();
         await ApplyAsync(trace, replacement, 1);
         _ = await Assert.That(trace.Acknowledge(original)).IsFalse();
         _ = await Assert.That(trace.Acknowledge(replacement with { Operation = original.Operation })).IsFalse();
-        _ = await Assert.That(trace.Establish(Source, 3, 1, Voters[2], Voters)).IsTrue();
+        _ = await Assert.That(trace.Establish(Source, 3, 1, in Voters[2], Voters)).IsTrue();
         _ = await Assert.That(trace.Acknowledge(original)).IsFalse();
         _ = await Assert.That(trace.Acknowledge(replacement)).IsTrue();
     }
@@ -61,7 +62,7 @@ public sealed partial class RangeServingResponseTests
         var trace = await StartAsync();
         var hash = RangePartitioner.Hash(Key);
         var route = Parent with { Start = hash, End = (UInt128)hash + 1 };
-        var stationary = "stationary";
+        const string stationary = "stationary";
         var otherHash = RangePartitioner.Hash(stationary);
         var other = new RangeRoute(Guid.NewGuid(), otherHash, (UInt128)otherHash + 1, Source, 1);
         RangeRoute[] owned = hash < otherHash ? [route, other] : [other, route];
@@ -76,7 +77,7 @@ public sealed partial class RangeServingResponseTests
         var rounds = new ReplicaReadIndexRound(1, 3, 0);
         var held = rounds.ConfirmAsync(3UL, static i => i, static _ => { }, token);
         var reply = new FollowerLogAppendResult(true, string.Empty, 1, 3);
-        rounds.Observe(rounds.Ticket(), 1, reply);
+        rounds.Observe(rounds.Ticket(), 1, in reply);
         var heldIndex = await held;
         _ = await Assert.That(heldIndex).IsEqualTo(3UL);
         var id = new RangeTransferIdentity(Cluster, Guid.NewGuid(), Guid.NewGuid(), route, hash, route.End, Target, 1, 1, null, null);
@@ -95,30 +96,12 @@ public sealed partial class RangeServingResponseTests
         var successor = route with { Id = Guid.NewGuid(), Owner = Target, Epoch = 2 };
         var published = Recover(target with { Owned = [successor], Applied = publish.Position, History = [.. target.History, publish.Encode()] });
         _ = await Assert.That(Covers(published, Key)).IsTrue();
-        _ = await Assert.That(trace.Establish(Target, 1, 1, Voters[0], Voters)).IsTrue();
+        _ = await Assert.That(trace.Establish(Target, 1, 1, in Voters[0], Voters)).IsTrue();
         _ = await Assert.That(trace.Serve(Cache, Key, Target, 2)).IsTrue();
         await ApplyAsync(trace, Write(Target, 1, 2, 4, 5, "overwrite", "new"), 0);
 
-        var retire = publish with { Position = new(5, 1), Step = RangeTransferStep.Retire };
-        var retired = Recover(before with { Owned = [other], Applied = new(6, 2), History = [freeze.Encode(), retire.Encode()] });
-        _ = await Assert.That(trace.Establish(Source, 2, 1, Voters[1], Voters)).IsTrue();
-        _ = await Assert.That(retired.Covers(Cluster, heldIndex, 1, 1, Cache, Key)).IsFalse();
-        _ = await Assert.That(Covers(retired, Key)).IsFalse();
-        _ = await Assert.That(Covers(retired, stationary)).IsTrue();
-        var compacted = Recover(retired.Image with { History = [] });
-        _ = await Assert.That(Covers(compacted, Key)).IsFalse();
-        _ = await Assert.That(Covers(compacted, stationary)).IsTrue();
-        var old = Write(Source, 1, 1, 3, heldIndex, "held", null);
-        _ = await Assert.That(trace.Read(old, Voters[0], Votes(old), heldIndex, hit ? "old" : null)).IsFalse();
-        var denied = Write(Source, 2, 1, 5, 7, "batch-0", "forbidden");
-        _ = await Assert.That(trace.Apply(denied, Voters[1], Votes(denied))).IsFalse();
-        var independent = denied with { Key = stationary, Operation = "batch-1", Ordinal = 1, Value = "allowed" };
-        await ApplyAsync(trace, independent, 1);
-        _ = await Assert.That(trace.Acknowledge(denied)).IsFalse();
-        _ = await Assert.That(trace.Acknowledge(independent with { Ordinal = 0 })).IsFalse();
-        _ = await Assert.That(trace.InvokeRead(Cache, Key, "fresh", 6)).IsTrue();
-        var fresh = Write(Target, 1, 2, 7, 5, "fresh", null);
-        _ = await Assert.That(trace.Read(fresh, Voters[0], Votes(fresh), 5, "new")).IsTrue();
+        await VerifyRetiredAsync(trace, before, other, freeze, publish, heldIndex, stationary);
+        await VerifyOldResponseAsync(trace, heldIndex, hit, stationary);
     }
 
     /// <summary>X21. The second read arrives after the write but before the preceding round has finished.</summary>
@@ -136,27 +119,62 @@ public sealed partial class RangeServingResponseTests
         _ = await Assert.That(trace.InvokeRead(Cache, Key, "read", 3)).IsTrue();
         var second = rounds.ConfirmAsync(4UL, static i => i, _ => started.SetResult(rounds.Ticket()), token);
         var old = new FollowerLogAppendResult(true, string.Empty, 1, 3);
-        rounds.Observe(ticket, 1, old);
+        rounds.Observe(ticket, 1, in old);
         _ = await Assert.That(await first).IsEqualTo(3UL);
         var current = await started.Task.WaitAsync(token);
         _ = await Assert.That(current > ticket).IsTrue();
-        rounds.Observe(ticket, 2, old);
+        rounds.Observe(ticket, 2, in old);
         _ = await Assert.That(second.IsCompleted).IsFalse();
         var borrowed = Write(Source, 1, 1, 1, 3, "read", null);
-        _ = await Assert.That(trace.Read(borrowed, Voters[0], Votes(borrowed), 4, "latest")).IsFalse();
+        _ = await Assert.That(trace.Read(borrowed, in Voters[0], Votes(borrowed), 4, "latest")).IsFalse();
         var reply = new FollowerLogAppendResult(true, string.Empty, 1, 4);
-        rounds.Observe(current, 1, reply);
+        rounds.Observe(current, 1, in reply);
         var index = await second;
         _ = await Assert.That(index).IsEqualTo(4UL);
         var fresh = borrowed with { Sequence = 4, Index = index };
-        _ = await Assert.That(trace.Read(fresh, Voters[0], Votes(fresh), index, null)).IsFalse();
-        _ = await Assert.That(trace.Read(fresh, Voters[0], Votes(fresh), index, "latest")).IsTrue();
+        _ = await Assert.That(trace.Read(fresh, in Voters[0], Votes(fresh), index, null)).IsFalse();
+        _ = await Assert.That(trace.Read(fresh, in Voters[0], Votes(fresh), index, "latest")).IsTrue();
+    }
+
+    private static async Task VerifyRetiredAsync(
+        RangeResponseTrace trace,
+        RangeGroupImage before,
+        RangeRoute other,
+        RangeTransferRecord freeze,
+        RangeTransferRecord publish,
+        ulong heldIndex,
+        string stationary)
+    {
+        var retire = publish with { Position = new(5, 1), Step = RangeTransferStep.Retire };
+        var retired = Recover(before with { Owned = [other], Applied = new(6, 2), History = [freeze.Encode(), retire.Encode()] });
+        _ = await Assert.That(trace.Establish(Source, 2, 1, in Voters[1], Voters)).IsTrue();
+        _ = await Assert.That(retired.Covers(Cluster, heldIndex, 1, 1, Cache, Key)).IsFalse();
+        _ = await Assert.That(Covers(retired, Key)).IsFalse();
+        _ = await Assert.That(Covers(retired, stationary)).IsTrue();
+        var compacted = Recover(retired.Image with { History = [] });
+        _ = await Assert.That(Covers(compacted, Key)).IsFalse();
+        _ = await Assert.That(Covers(compacted, stationary)).IsTrue();
+    }
+
+    private static async Task VerifyOldResponseAsync(RangeResponseTrace trace, ulong heldIndex, bool hit, string stationary)
+    {
+        var old = Write(Source, 1, 1, 3, heldIndex, "held", null);
+        _ = await Assert.That(trace.Read(old, in Voters[0], Votes(old), heldIndex, hit ? "old" : null)).IsFalse();
+        var denied = Write(Source, 2, 1, 5, 7, "batch-0", "forbidden");
+        _ = await Assert.That(trace.Apply(denied, in Voters[1], Votes(denied))).IsFalse();
+        var independent = denied with { Key = stationary, Operation = "batch-1", Ordinal = 1, Value = "allowed" };
+        await ApplyAsync(trace, independent, 1);
+        _ = await Assert.That(trace.Acknowledge(denied)).IsFalse();
+        _ = await Assert.That(trace.Acknowledge(independent with { Ordinal = 0 })).IsFalse();
+        _ = await Assert.That(trace.InvokeRead(Cache, Key, "fresh", 6)).IsTrue();
+        var fresh = Write(Target, 1, 2, 7, 5, "fresh", null);
+        _ = await Assert.That(trace.Read(fresh, in Voters[0], Votes(fresh), 5, "new")).IsTrue();
     }
 
     private static async Task<RangeResponseTrace> StartAsync()
     {
         var trace = new RangeResponseTrace();
-        _ = await Assert.That(trace.Establish(Source, 1, 1, Voters[0], Voters)).IsTrue();
+        _ = await Assert.That(trace.Establish(Source, 1, 1, in Voters[0], Voters)).IsTrue();
         _ = await Assert.That(trace.Serve(Cache, Key, Source, 1)).IsTrue();
         return trace;
     }
@@ -165,8 +183,11 @@ public sealed partial class RangeServingResponseTests
         new(group, term, 1, sequence, index, 0, epoch, Cache, Key, operation, value);
 
     private static PreparedReplicaMutation Prepare(RangeResponseRound round) =>
-        new(new ReplicaOperationIdentity(round.Group.ToString("N"), round.Cache, round.Operation, Encoding.UTF8.GetBytes(round.Operation)),
-            round.Term, round.Index, new ReplicaMutationPayload(Encoding.UTF8.GetBytes(round.Value!), "ok"u8.ToArray(), 1));
+        new(
+            new ReplicaOperationIdentity(round.Group.ToString("N"), round.Cache, round.Operation, Encoding.UTF8.GetBytes(round.Operation)),
+            round.Term,
+            round.Index,
+            new ReplicaMutationPayload(Encoding.UTF8.GetBytes(round.Value!), Encoding.UTF8.GetBytes("ok"), 1));
 
     private static ReplicaDurableAcknowledgement Ack(PreparedReplicaMutation mutation) =>
         new(mutation.GroupId, mutation.Term, mutation.LogIndex, mutation.OperationFingerprint, mutation.PayloadChecksum, true, true);
@@ -187,7 +208,7 @@ public sealed partial class RangeServingResponseTests
         }
 
         _ = await Assert.That(quorum.FindCommitIndex(mutation.LogIndex - 1, mutation.LogIndex)).IsEqualTo(round.Index);
-        _ = await Assert.That(trace.Apply(round, Voters[leader], votes)).IsTrue();
+        _ = await Assert.That(trace.Apply(round, in Voters[leader], votes)).IsTrue();
         _ = await Assert.That(trace.Acknowledge(round)).IsTrue();
     }
 

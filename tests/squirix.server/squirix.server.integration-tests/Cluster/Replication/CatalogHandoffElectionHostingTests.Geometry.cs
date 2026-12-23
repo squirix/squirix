@@ -8,7 +8,6 @@ using Squirix.E2ETests.Fixtures;
 using Squirix.Networking.Scurry;
 using Squirix.RegisterTestKit;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -18,85 +17,134 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
-    /// <summary>Checks register continuity and fencing across both geometry transitions on live voters.</summary>
-    /// <param name="replicas">Number of voting replicas.</param>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    [Arguments(3)]
-    [Arguments(5)]
-    [Timeout(60_000)]
-    public Task SplitAndMergeFenceRegisters(int replicas, CancellationToken token) =>
-        RunHandoffAsync(default, token, replicas: replicas, probe: VerifyGeometryAsync);
-
-    private static async Task VerifyGeometryAsync((ServerApplication App, Uri Address)[] nodes, CursorHosts control, CancellationToken token)
+    private sealed record GeometryRound(
+        Authority Metadata,
+        Authority Source,
+        CatalogHostState Catalog,
+        RangeHandoffDriver.Peers Peers,
+        RespSocketProbe Writer,
+        RespSocketProbe Reader,
+        string[] Keys,
+        int Replicas,
+        string Prefix,
+        Guid Owner,
+        ulong Boundary)
     {
-        var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
-        var services = metadata.App.Services;
-        var catalog = services.Require<CatalogHostState>();
-        await catalog.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
-        var parent = catalog.Current!.Ranges!.Routes.First();
-        var source = await FindLeaderAsync(nodes, parent.Owner.ToString("N"), null, token);
-        await WaitForCatalogAsync(source, catalog.Current.Revision, token);
-        var boundary = (ulong)((parent.End + parent.Start) / 2);
-        var left = parent with { Id = Guid.NewGuid(), End = boundary, Epoch = parent.Epoch + 1 };
-        var right = parent with { Id = Guid.NewGuid(), Start = boundary, Epoch = parent.Epoch + 1 };
-        var merged = parent with { Id = Guid.NewGuid(), Epoch = parent.Epoch + 2 };
-        string[] keys = [KeyInRange(left, "geometry-left"), KeyInRange(right, "geometry-right")];
-        var peers = ConnectParticipants(services).RangePeers(catalog, services.Require<ReplicaGroupCommitters>(), null);
-        await using var writer = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(source.App), token);
-        await using var reader = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(source.App), token);
-        var output = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? control.StorageDirectory;
-        _ = Directory.CreateDirectory(output);
-        var prefix = Path.Join(output, $"geometry-rf{nodes.Length}");
-        var history = await GeometryRegisters.RunAsync(source.Address, keys, prefix + ".history.json", async registers =>
+        internal static async Task VerifyGeometryAsync((ServerApplication App, Uri Address)[] nodes, CursorHosts control, CancellationToken token)
         {
-            await RoundAsync([parent], [left, right], "before-split", registers);
-            await RoundAsync([left, right], [merged], "before-merge", registers);
-        }, token);
-        foreach (var key in keys)
-        {
-            _ = await Assert.That(await writer.SendAsync(token, "SET", key, "after-merge")).IsEqualTo("+OK");
-            _ = await Assert.That(await reader.SendAsync(token, "GET", key)).IsEqualTo("after-merge");
+            var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
+            var services = metadata.App.Services;
+            var catalog = services.Require<CatalogHostState>();
+            await catalog.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
+            var parent = catalog.Current!.Ranges!.Routes[0];
+            var source = await FindLeaderAsync(nodes, parent.Owner.ToString("N"), null, token);
+            await WaitForCatalogAsync(source, catalog.Current.Revision, token);
+            var boundary = (ulong)((parent.End + parent.Start) / 2);
+            var left = parent with { Id = Guid.NewGuid(), End = boundary, Epoch = parent.Epoch + 1 };
+            var right = parent with { Id = Guid.NewGuid(), Start = boundary, Epoch = parent.Epoch + 1 };
+            var merged = parent with { Id = Guid.NewGuid(), Epoch = parent.Epoch + 2 };
+            string[] keys = [KeyInRange(in left, "geometry-left"), KeyInRange(in right, "geometry-right")];
+            var peers = ConnectParticipants(services).RangePeers(catalog, services.Require<ReplicaGroupCommitters>(), null);
+            await using var writer = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(source.App), token);
+            await using var reader = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(source.App), token);
+            var output = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? control.StorageDirectory;
+            _ = Directory.CreateDirectory(output);
+            var prefix = Path.Join(output, $"geometry-rf{nodes.Length}");
+            var round = new GeometryRound(metadata, source, catalog, peers, writer, reader, keys, nodes.Length, prefix, parent.Owner, boundary);
+            var history = await GeometryRegisters.RunAsync(
+                source.Address,
+                keys,
+                prefix + ".history.json",
+                async registers =>
+                {
+                    await round.RunAsync([parent], [left, right], "before-split", registers, token);
+                    await round.RunAsync([left, right], [merged], "before-merge", registers, token);
+                },
+                token);
+            string[] set = ["SET", string.Empty, "after-merge"];
+            string[] get = ["GET", string.Empty];
+            foreach (var key in keys)
+            {
+                set[1] = key;
+                get[1] = key;
+                _ = await Assert.That(await writer.SendAsync(token, set)).IsEqualTo("+OK");
+                _ = await Assert.That(await reader.SendAsync(token, get)).IsEqualTo("after-merge");
+            }
+
+            var volumes = await control.StopVotersAsync();
+            await RegisterEffects.VerifyAsync(prefix + ".effects.json", volumes, history, token);
         }
 
-        var volumes = await control.StopVotersAsync();
-        await RegisterEffects.VerifyAsync(prefix + ".effects.json", volumes, history, token);
-
-        async Task RoundAsync(RangeRoute[] parents, RangeRoute[] successors, string value, GeometryRegisters registers)
+        internal async Task RunAsync(RangeRoute[] parents, RangeRoute[] successors, string value, GeometryRegisters registers, CancellationToken token)
         {
-            foreach (var key in keys)
-                _ = await Assert.That(await writer.SendAsync(token, "SET", key, value + key)).IsEqualTo("+OK");
-            var oldHints = keys.Select(key => CursorWire.DirectHint(source, CursorWire.Cache, key, parents[0].Epoch)).ToArray();
-            var state = catalog.Current!;
-            var configuration = RangeDecisionLedger.Configuration(state, parent.Owner);
+            string[] set = ["SET", string.Empty, string.Empty];
+            foreach (var key in Keys)
+            {
+                set[1] = key;
+                set[2] = value + key;
+                _ = await Assert.That(await Writer.SendAsync(token, set)).IsEqualTo("+OK");
+            }
+
+            var oldHints = Array.ConvertAll(Keys, key => CursorWire.DirectHint(Source, CursorWire.Cache, key, parents[0].Epoch));
+            var state = Catalog.Current!;
+            var configuration = RangeDecisionLedger.Configuration(state, Owner);
             var change = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), configuration, configuration, [.. parents], [.. successors]);
-            var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.Range, null, null, null,
+            var command = new CatalogLogCommand(
+                CatalogLogCommand.RangeVersion,
+                state.ClusterId,
+                0,
+                0,
+                CatalogOperation.Range,
+                null,
+                null,
+                null,
                 Range: new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change));
-            _ = await metadata.Committer.CommitCatalogAsync(command, token);
-            await AdvanceAsync(false);
-            await WaitForCatalogAsync(source, catalog.Current!.Revision, token);
-            await CursorWire.VerifyRefusedAsync(source, parents[0].Epoch, keys, false, null, token);
-            await CursorWire.VerifyRespRefusedAsync(source.App, keys, (null, source, parents[0].Epoch), token);
+            _ = await Metadata.Committer.CommitCatalogAsync(command, token);
+            await AdvanceAsync(change, false, token);
+            await WaitForCatalogAsync(Source, Catalog.Current!.Revision, token);
+            await CursorWire.VerifyRefusedAsync(Source, parents[0].Epoch, Keys, false, null, token);
+            await CursorWire.VerifyRespRefusedAsync(Source.App, Keys, (null, Source, parents[0].Epoch), token);
             var active = registers.Position;
             long releasing = 0;
             await registers.ExerciseFenceAsync(
                 () =>
                 {
                     releasing = registers.Position;
-                    return AdvanceAsync(true);
+                    return AdvanceAsync(change, true, token);
                 },
                 token);
             var released = registers.Position;
-            var published = catalog.Current!;
-            await WaitForCatalogAsync(source, published.Revision, token);
-            foreach (var route in successors)
+            var published = Catalog.Current;
+            await WaitForCatalogAsync(Source, published.Revision, token);
+            await VerifyAsync(published, change, oldHints, value, registers, (active, releasing, released), token);
+        }
+
+        private static Guid[] RouteIds(ReadOnlySpan<RangeRoute> routes)
+        {
+            var result = new Guid[routes.Length];
+            for (var i = 0; i < routes.Length; i++)
+                result[i] = routes[i].Id;
+            return result;
+        }
+
+        private async Task VerifyAsync(
+            CatalogCheckpoint published,
+            RangeChange change,
+            ClusterDirectHint[] oldHints,
+            string value,
+            GeometryRegisters registers,
+            (long Active, long Releasing, long Released) times,
+            CancellationToken token)
+        {
+            var (active, releasing, released) = times;
+            var parents = change.Parents;
+            foreach (var route in change.Successors)
                 _ = await Assert.That(published.Ranges!.Routes.Contains(route)).IsTrue();
             foreach (var route in parents)
                 _ = await Assert.That(published.Ranges!.Routes.Contains(route)).IsFalse();
@@ -106,32 +154,33 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 fence.Index < applied.Index && applied.Index < cleanup.Index))
                 throw new InvalidDataException("Missing or unordered catalog and owner geometry evidence.");
 
-            using var channel = CreateBinaryChannel(source.Address);
-            for (var i = 0; i < keys.Length; i++)
+            using var channel = CreateBinaryChannel(Source.Address);
+            string[] read = ["GET", string.Empty];
+            for (var i = 0; i < Keys.Length; i++)
             {
-                var key = keys[i];
+                var key = Keys[i];
                 var get = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = key };
                 await CursorWire.VerifyNativeRefusalAsync(channel, oldHints[i], BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, null, token);
                 var set = CreateWrite(key);
                 set.CacheName = CursorWire.Cache;
                 await CursorWire.VerifyNativeRefusalAsync(channel, oldHints[i], BinaryOperation.SetEntry, set, SetAsyncResponse.Parser, null, token);
-                _ = await Assert.That(await reader.SendAsync(token, "GET", key)).IsEqualTo(value + key);
+                read[1] = key;
+                _ = await Assert.That(await Reader.SendAsync(token, read)).IsEqualTo(value + key);
             }
 
             await registers.VerifyAsync(token);
-            var witness = new
-            {
+            var witness = new GeometryEvidence(
                 active,
                 releasing,
-                completed = released,
-                verified = registers.Position,
-                operation = parents.Length == 1 ? "split" : "merge",
-                replicas = nodes.Length,
+                released,
+                registers.Position,
+                parents.Length == 1 ? "split" : "merge",
+                Replicas,
                 change.Attempt,
-                parent.Owner,
-                boundary,
-                parents = parents.Select(route => route.Id),
-                successors = successors.Select(route => route.Id),
+                Owner,
+                Boundary,
+                RouteIds(change.Parents.AsSpan()),
+                RouteIds(change.Successors.AsSpan()),
                 result.Reservation,
                 result.Decision,
                 result.Published,
@@ -139,37 +188,37 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 fence,
                 applied,
                 cleanup,
-                keys,
-                values = keys.Select(key => value + key),
-            };
-            await File.WriteAllTextAsync(prefix + "." + witness.operation + ".json", JsonSerializer.Serialize(witness), token);
-            await Console.Out.WriteLineAsync(("geometry-history " + JsonSerializer.Serialize(witness)).AsMemory(), token);
+                Keys,
+                Array.ConvertAll(Keys, key => value + key));
+            var json = JsonSerializer.Serialize(witness, EvidenceJsonContext.Default.GeometryEvidence);
+            await File.WriteAllTextAsync(Prefix + "." + witness.Operation + ".json", json, token);
+            await Console.Out.WriteLineAsync(("geometry-history " + json).AsMemory(), token);
+        }
 
-            async Task AdvanceAsync(bool release)
-            {
-                await catalog.WaitUntilValueAsync(
-                    async (host, stopping) =>
+        private Task AdvanceAsync(RangeChange change, bool release, CancellationToken token)
+        {
+            return Catalog.WaitUntilValueAsync(
+                async (host, stopping) =>
+                {
+                    var current = host.Current!;
+                    var proof = current.Ranges!.Metadata.Decisions.Single(item => item.Change.SameAs(change));
+                    if (proof.Aborted || (!release && proof.Published != 0))
+                        throw new InvalidDataException("Geometry transition missed its committed fence.");
+                    if (release ? proof.Released != 0 : proof.Decision != 0)
+                        return true;
+                    try
                     {
-                        var current = host.Current!;
-                        var proof = current.Ranges!.Metadata.Decisions.Single(item => item.Change.SameAs(change));
-                        if (proof.Aborted || (!release && proof.Published != 0))
-                            throw new InvalidDataException("Geometry transition missed its committed fence.");
-                        if (release ? proof.Released != 0 : proof.Decision != 0)
-                            return true;
-                        try
-                        {
-                            _ = await RangeGeometryDriver.AdvanceAsync(current, proof, peers, stopping);
-                        }
-                        catch (Exception error) when (CatalogHandoffWorker.Retryable(error))
-                        {
-                            // Re-read the catalog before retrying an ambiguous owner response.
-                        }
+                        _ = await RangeGeometryDriver.AdvanceAsync(current, proof, Peers, stopping);
+                    }
+                    catch (Exception error) when (CatalogHandoffWorker.Retryable(error))
+                    {
+                        // Re-read the catalog before retrying an ambiguous owner response.
+                    }
 
-                        return false;
-                    },
-                    TimeSpan.FromSeconds(10),
-                    token);
-            }
+                    return false;
+                },
+                TimeSpan.FromSeconds(10),
+                token);
         }
     }
 }
