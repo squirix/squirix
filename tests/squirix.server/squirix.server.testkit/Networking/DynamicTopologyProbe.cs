@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.TestKit.Networking;
 
@@ -45,7 +46,7 @@ internal static class DynamicTopologyProbe
         while (true)
         {
             var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
-            if (view != null && AllGroupsServe(view, count))
+            if (view != null && Coverage.AllGroupsServe(view, count))
             {
                 var keys = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
@@ -146,7 +147,7 @@ internal static class DynamicTopologyProbe
         {
             deadline.Token.ThrowIfCancellationRequested();
             var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
-            if (view != null && AllGroupsServe(view, expectedGroups))
+            if (view != null && Coverage.AllGroupsServe(view, expectedGroups))
                 return;
 
             await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
@@ -175,64 +176,24 @@ internal static class DynamicTopologyProbe
         }
     }
 
-    internal sealed record InitialMap(string Cluster, ulong Revision, Interval[] Ownership)
-    {
-        // Every founder keeps floor(2^64 / (N + 1)) hashes, plus at most one.
-        // Select a key in the last right child so all previous transfers have settled.
-        internal string ExpansionKey()
-        {
-            var parent = Ownership[^1];
-            var lower = parent.Start + (UInt128.One << 64) / (uint)(Ownership.Length + 1) + 1;
-            for (int i = 0; i < 65536; i++)
-            {
-                var candidate = string.Create(CultureInfo.InvariantCulture, $"expansion-{i}");
-                var hash = RangePartitioner.Hash(candidate);
-                if (hash >= lower && hash < parent.End)
-                    return candidate;
-            }
-
-            throw new InvalidOperationException("No key in the transferred child of the final founder.");
-        }
-
-        internal string Companion(string key)
-        {
-            var hash = RangePartitioner.Hash(key);
-            foreach (var range in Ownership)
-            {
-                if (hash < range.Start || hash >= range.End)
-                    continue;
-
-                for (int i = 0; i < 65536; i++)
-                {
-                    var candidate = string.Create(CultureInfo.InvariantCulture, $"{key}-companion-{i}");
-                    var other = RangePartitioner.Hash(candidate);
-                    if (other >= range.Start && other < range.End && other != hash)
-                        return candidate;
-                }
-            }
-
-            throw new InvalidOperationException("No distinct companion hash was found in the initial range.");
-        }
-    }
-
-    internal readonly record struct Interval(UInt128 Start, UInt128 End, string Group, string Id, ulong Epoch);
-
     internal static async Task<InitialMap> ReadInitialMapAsync(Uri endpoint, int replicas, CancellationToken token, string? credential = null)
     {
         await WaitForServingGroupsAsync(endpoint, replicas, token, credential).ConfigureAwait(false);
         using var channel = new PublicBinaryChannel(endpoint, credential);
         var view = await new CacheWireClient(channel).ReadTopologyAsync(2, token).ConfigureAwait(false);
-        var ownership = ReadCoverage(view);
-        _ = CountHashes(view);
+        var ownership = Coverage.ReadCoverage(view);
+        _ = Coverage.CountHashes(view);
         if (view.Groups.Count != replicas || ownership.Length != replicas || view.Overlays.Count != 0 ||
-            view.Nodes.Count != replicas || !AllGroupsServe(view, replicas))
+            view.Nodes.Count != replicas || !Coverage.AllGroupsServe(view, replicas))
             throw new InvalidOperationException("The initial map is not a settled founder deployment.");
 
-        _ = VerifyVoters(view, replicas);
+        _ = Coverage.VerifyVoters(view, replicas);
         var founders = new HashSet<string>(StringComparer.Ordinal);
         foreach (var range in ownership)
+        {
             if (range.Epoch != 1 || !founders.Add(range.Group))
                 throw new InvalidOperationException("Expected one founding range per group.");
+        }
 
         return new InitialMap(view.ClusterId, view.Revision, ownership);
     }
@@ -242,9 +203,9 @@ internal static class DynamicTopologyProbe
     {
         var replicas = initial.Ownership.Length;
         var view = await Balance.WaitAsync((endpoint, replicas, initial.Revision + 1), bound, TimeProvider.System, Balance.ReadSettledAsync, token, initial).ConfigureAwait(false);
-        var totals = CountHashes(view);
+        var (smallest, _, _) = Coverage.CountHashes(view);
         var moved = MovedHashes(initial, view, true);
-        return (view.Revision, checked((ulong)totals.Smallest), checked((ulong)moved), view.Ranges.Count, VerifyVoters(view, replicas));
+        return (view.Revision, ulong.CreateChecked(smallest), checked((ulong)moved), view.Ranges.Count, Coverage.VerifyVoters(view, replicas));
     }
 
     internal static async Task<JsonObject> ReadBalancedAuthorityAsync(Uri endpoint, InitialMap initial, ulong minimumRevision, CancellationToken token)
@@ -255,49 +216,16 @@ internal static class DynamicTopologyProbe
             throw new InvalidOperationException("Unexpected number of members after expansion.");
         var moved = MovedHashes(initial, view, true);
 
-        var voters = VerifyVoters(view, replicas);
+        var voters = Coverage.VerifyVoters(view, replicas);
         var ownership = new JsonArray();
-        var groups = new JsonObject();
-        var configurations = new JsonObject();
-        var servingVoters = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
-        {
-            var leaderIsVoter = false;
-            foreach (var voter in CollectionsMarshal.AsSpan(group.Voters))
-            {
-                leaderIsVoter |= string.Equals(voter.NodeId, group.LeaderNodeId, StringComparison.Ordinal);
-                _ = servingVoters.Add(voter.NodeId);
-            }
-
-            if (!leaderIsVoter)
-                throw new InvalidOperationException($"Group {group.GroupId} advertises a leader outside its voters.");
-
-            UInt128 count = 0;
-            foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
-            {
-                if (string.Equals(range.GroupId, group.GroupId, StringComparison.Ordinal))
-                    count += Upper(view, range) - Boundary(range.Start);
-            }
-
-            configurations.Add(group.GroupId, JsonValue.Create(group.Configuration));
-            groups.Add(group.GroupId, new JsonObject
-            {
-                ["hashes"] = count.ToString(CultureInfo.InvariantCulture),
-                ["configuration"] = group.Configuration,
-                ["leader"] = group.LeaderNodeId,
-                ["term"] = group.LeaderTerm,
-            });
-        }
-
-        if (servingVoters.Count != replicas + 1)
-            throw new InvalidOperationException("The admitted process does not participate in the serving replica groups.");
+        var (groups, configurations) = Coverage.GroupDetails(view, replicas);
 
         foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
         {
             JsonNode entry = new JsonObject
             {
-                ["first"] = Boundary(range.Start).ToString(CultureInfo.InvariantCulture),
-                ["end"] = Upper(view, range).ToString(CultureInfo.InvariantCulture),
+                ["first"] = Coverage.Boundary(range.Start).ToString(CultureInfo.InvariantCulture),
+                ["end"] = Coverage.Upper(view, range).ToString(CultureInfo.InvariantCulture),
                 ["id"] = range.RangeId,
                 ["group"] = range.GroupId,
                 ["epoch"] = range.Epoch,
@@ -318,68 +246,9 @@ internal static class DynamicTopologyProbe
         };
     }
 
-
-    private static JsonObject VerifyVoters(ClusterTopologyResponse view, int replicas)
-    {
-        var membership = new JsonObject();
-        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
-        {
-            var distinct = new HashSet<string>(StringComparer.Ordinal);
-            var names = new JsonArray();
-            foreach (var voter in CollectionsMarshal.AsSpan(group.Voters))
-            {
-                if (string.IsNullOrEmpty(voter.NodeId) || FindNode(view, voter.NodeId) == null || !distinct.Add(voter.NodeId))
-                    throw new InvalidOperationException($"Group {group.GroupId} has an unknown or duplicate voter.");
-
-                JsonNode? name = JsonValue.Create(voter.NodeId);
-                names.Add(name);
-            }
-
-            if (distinct.Count != replicas)
-                throw new InvalidOperationException($"Group {group.GroupId} has {distinct.Count} voters after expansion, expected {replicas}.");
-
-            membership.Add(group.GroupId, names);
-        }
-
-        return membership;
-    }
-
-    private static UInt128 Boundary(ReadOnlyMemory<byte> bytes, bool final = false) =>
-        RangeBoundaryCodec.TryRead(bytes.Span, final, out var value) ? value : throw new InvalidOperationException("Malformed range boundary.");
-
-    private static UInt128 Upper(ClusterTopologyResponse view, ClusterTopologyRange range) =>
-        Boundary(range.End, ReferenceEquals(range, view.Ranges[^1]));
-
-    private static Interval[] ReadCoverage(ClusterTopologyResponse view)
-    {
-        if (view.Version != 2 || view.Revision == 0 || view.MapRevision == 0 || view.MapRevision > view.Revision ||
-            !Guid.TryParseExact(view.ClusterId, "N", out var cluster) || cluster == Guid.Empty)
-            throw new InvalidOperationException("Missing v2 cluster identity or revision.");
-
-        var ids = new HashSet<Guid>();
-        var ownership = new Interval[view.Ranges.Count];
-        UInt128 covered = 0;
-        for (var index = 0; index < ownership.Length; index++)
-        {
-            var range = view.Ranges[index];
-            var end = Upper(view, range);
-            if (range.FirstSlot != 0 || range.EndSlot != 0 || Boundary(range.Start) != covered || end <= covered || range.Epoch == 0 ||
-                !Guid.TryParseExact(range.RangeId, "N", out var id) || id == Guid.Empty || !ids.Add(id))
-                throw new InvalidOperationException("Invalid range identity, epoch, gap or overlap in the published map.");
-
-            ownership[index] = new(covered, end, range.GroupId, range.RangeId, range.Epoch);
-            covered = end;
-        }
-
-        if (covered != RangeBoundaryCodec.EndOfSpace)
-            throw new InvalidOperationException("Expected full coverage of the hash space.");
-
-        return ownership;
-    }
-
     internal static UInt128 MovedHashes(InitialMap initial, ClusterTopologyResponse view, bool final)
     {
-        if (initial.Cluster != view.ClusterId)
+        if (!string.Equals(initial.Cluster, view.ClusterId, StringComparison.Ordinal))
             throw new InvalidOperationException("Expansion changed the cluster identity.");
 
         var founders = new HashSet<string>(StringComparer.Ordinal);
@@ -387,8 +256,7 @@ internal static class DynamicTopologyProbe
             _ = founders.Add(range.Group);
 
         UInt128 moved = 0;
-        foreach (var current in ReadCoverage(view))
-        {
+        foreach (var current in Coverage.ReadCoverage(view))
             foreach (var old in initial.Ownership)
             {
                 var start = UInt128.Max(current.Start, old.Start);
@@ -396,61 +264,15 @@ internal static class DynamicTopologyProbe
                 if (start >= end)
                     continue;
 
-                var changed = old.Group != current.Group;
+                var changed = !string.Equals(old.Group, current.Group, StringComparison.Ordinal);
                 if (changed)
                     moved += end - start;
 
-                // One split per founder, followed by a single transfer of one child to the new group.
-                if (final && (current.Start < old.Start || current.End > old.End || old.Id == current.Id ||
-                    current.Epoch != old.Epoch + (changed ? 2UL : 1UL) || changed == founders.Contains(current.Group)))
-                    throw new InvalidOperationException("Unexpected range lineage, epoch or destination during first expansion.");
+                if (final)
+                    Coverage.ValidateLineage(in current, in old, changed, founders);
             }
-        }
 
         return moved;
-    }
-
-    private static (UInt128 Smallest, UInt128 Largest, bool Planned) CountHashes(ClusterTopologyResponse view)
-    {
-        var totals = new SortedDictionary<string, UInt128>(StringComparer.Ordinal);
-        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
-        {
-            if (!Guid.TryParseExact(group.GroupId, "N", out var id) || id == Guid.Empty || group.Configuration == 0)
-                throw new InvalidOperationException("Invalid group identity or voting configuration.");
-
-            totals.Add(group.GroupId, 0);
-        }
-
-        foreach (var range in ReadCoverage(view))
-            totals[range.Group] += range.End - range.Start;
-
-        var smallest = UInt128.MaxValue;
-        UInt128 largest = 0;
-        var planned = true;
-        var share = RangeBoundaryCodec.EndOfSpace / (uint)totals.Count;
-        var remainder = (int)(RangeBoundaryCodec.EndOfSpace % (uint)totals.Count);
-        foreach (var hashes in totals.Values)
-        {
-            smallest = UInt128.Min(smallest, hashes);
-            largest = UInt128.Max(largest, hashes);
-            planned &= hashes == share + (remainder-- > 0 ? 1U : 0U);
-        }
-
-        return (smallest, largest, planned);
-    }
-
-    private static bool AllGroupsServe(ClusterTopologyResponse view, int expectedGroups)
-    {
-        if (view.Groups.Count != expectedGroups)
-            return false;
-
-        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
-        {
-            if (group.LeaderTerm < 2 || FindNode(view, group.LeaderNodeId) == null)
-                return false;
-        }
-
-        return true;
     }
 
     internal static async Task<ClusterDirectHint?> ReadLeaderHintAsync(
@@ -462,19 +284,38 @@ internal static class DynamicTopologyProbe
             return null;
 
         var hash = RangePartitioner.Hash(key);
-        foreach (var range in ReadCoverage(view))
+        foreach (var range in Coverage.ReadCoverage(view))
         {
-            if (hash < range.Start || hash >= range.End || range.Group != placement.Group || range.Epoch != placement.Epoch)
+            if (hash < range.Start || hash >= range.End || !string.Equals(range.Group, placement.Group, StringComparison.Ordinal) || range.Epoch != placement.Epoch)
                 continue;
-            foreach (var group in view.Groups)
+            foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
             {
-                if (group.GroupId == range.Group && group.Configuration > 0)
+                if (string.Equals(group.GroupId, range.Group, StringComparison.Ordinal) && group.Configuration > 0)
+                {
                     return new ClusterDirectHint(range.Group, range.Epoch, leader.Term)
                     {
-                        Range = new NativeRangeStamp(Guid.ParseExact(view.ClusterId, "N"), Guid.ParseExact(range.Id, "N"),
-                            group.Configuration, Guid.Empty, hash),
+                        Range = new NativeRangeStamp(
+                            Guid.ParseExact(view.ClusterId, "N"),
+                            Guid.ParseExact(range.Id, "N"),
+                            group.Configuration,
+                            Guid.Empty,
+                            hash),
                     };
+                }
             }
+        }
+
+        return null;
+    }
+
+    internal static string? FindRangeKey(string prefix, UInt128 start, UInt128 end)
+    {
+        for (var index = 0; index < 16_384; index++)
+        {
+            var key = string.Create(CultureInfo.InvariantCulture, $"{prefix}{index}");
+            var hash = RangePartitioner.Hash(key);
+            if (hash >= start && hash < end)
+                return key;
         }
 
         return null;
@@ -495,7 +336,7 @@ internal static class DynamicTopologyProbe
     {
         foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
         {
-            if (hash < Boundary(range.Start) || hash >= Upper(view, range) || range.Epoch < minimumEpoch)
+            if (hash < Coverage.Boundary(range.Start) || hash >= Coverage.Upper(view, range) || range.Epoch < minimumEpoch)
                 continue;
 
             foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
@@ -565,24 +406,52 @@ internal static class DynamicTopologyProbe
             if (!string.Equals(range.GroupId, groupId, StringComparison.Ordinal))
                 continue;
 
-            if (FindRangeKey(prefix, Boundary(range.Start), Upper(view, range)) is { } key)
+            if (FindRangeKey(prefix, Coverage.Boundary(range.Start), Coverage.Upper(view, range)) is { } key)
                 return key;
         }
 
         return null;
     }
 
-    internal static string? FindRangeKey(string prefix, UInt128 start, UInt128 end)
+    internal readonly record struct Interval(UInt128 Start, UInt128 End, string Group, string Id, ulong Epoch);
+
+    internal sealed record InitialMap(string Cluster, ulong Revision, Interval[] Ownership)
     {
-        for (var index = 0; index < 16_384; index++)
+        internal string ExpansionKey()
         {
-            var key = string.Create(CultureInfo.InvariantCulture, $"{prefix}{index}");
-            var hash = RangePartitioner.Hash(key);
-            if (hash >= start && hash < end)
-                return key;
+            // Select a key in the last right child so all previous transfers have settled.
+            var parent = Ownership[^1];
+            var lower = parent.Start + ((UInt128.One << 64) / uint.CreateChecked(Ownership.Length + 1)) + 1;
+            for (var i = 0; i < 65536; i++)
+            {
+                var candidate = string.Create(CultureInfo.InvariantCulture, $"expansion-{i}");
+                var hash = RangePartitioner.Hash(candidate);
+                if (hash >= lower && hash < parent.End)
+                    return candidate;
+            }
+
+            throw new InvalidOperationException("No key in the transferred child of the final founder.");
         }
 
-        return null;
+        internal string Companion(string key)
+        {
+            var hash = RangePartitioner.Hash(key);
+            foreach (var range in Ownership)
+            {
+                if (hash < range.Start || hash >= range.End)
+                    continue;
+
+                for (var i = 0; i < 65536; i++)
+                {
+                    var candidate = string.Create(CultureInfo.InvariantCulture, $"{key}-companion-{i}");
+                    var other = RangePartitioner.Hash(candidate);
+                    if (other >= range.Start && other < range.End && other != hash)
+                        return candidate;
+                }
+            }
+
+            throw new InvalidOperationException("No distinct companion hash was found in the initial range.");
+        }
     }
 
     internal static class Diagnostics
@@ -632,7 +501,8 @@ internal static class DynamicTopologyProbe
             TimeSpan bound,
             TimeProvider clock,
             Func<Uri, DateTime, CancellationToken, Task<ClusterTopologyResponse?>> read,
-            CancellationToken token, InitialMap? initial = null)
+            CancellationToken token,
+            InitialMap? initial = null)
         {
             using var deadline = new TimedCancellation(bound, clock, token);
             var lastReport = clock.GetTimestamp();
@@ -718,8 +588,8 @@ internal static class DynamicTopologyProbe
             if (view == null || groups == 0 || view.Groups.Count != groups || view.Overlays.Count != 0)
                 return false;
 
-            var totals = CountHashes(view);
-            return totals.Planned && AllGroupsServe(view, groups);
+            var (_, _, planned) = Coverage.CountHashes(view);
+            return planned && Coverage.AllGroupsServe(view, groups);
         }
 
         private static string Describe((Uri Endpoint, int Replicas, ulong MinimumRevision) target, int attempts, ClusterTopologyResponse? view, ServerCallException? failure)
@@ -732,7 +602,7 @@ internal static class DynamicTopologyProbe
 
             if (view.Groups.Count == target.Replicas + 1)
             {
-                var (smallest, largest, _) = CountHashes(view);
+                var (smallest, largest, _) = Coverage.CountHashes(view);
                 _ = report.Append(CultureInfo.InvariantCulture, $"Range balance progress: revision {view.Revision}, smallest {smallest}, largest {largest}. ");
                 foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
                 {
@@ -742,6 +612,154 @@ internal static class DynamicTopologyProbe
             }
 
             return report.Append(CultureInfo.InvariantCulture, $"RF{target.Replicas} endpoint {target.Endpoint}, attempts {attempts}, groups {view.Groups.Count}, minimum revision {target.MinimumRevision}.").ToString();
+        }
+    }
+
+    private static class Coverage
+    {
+        internal static (JsonObject Groups, JsonObject Configurations) GroupDetails(ClusterTopologyResponse view, int replicas)
+        {
+            var groups = new JsonObject();
+            var configurations = new JsonObject();
+            var servingVoters = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+            {
+                var leaderIsVoter = false;
+                foreach (var voter in CollectionsMarshal.AsSpan(group.Voters))
+                {
+                    leaderIsVoter |= string.Equals(voter.NodeId, group.LeaderNodeId, StringComparison.Ordinal);
+                    _ = servingVoters.Add(voter.NodeId);
+                }
+
+                if (!leaderIsVoter)
+                    throw new InvalidOperationException($"Group {group.GroupId} advertises a leader outside its voters.");
+
+                UInt128 count = 0;
+                foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
+                {
+                    if (string.Equals(range.GroupId, group.GroupId, StringComparison.Ordinal))
+                        count += Upper(view, range) - Boundary(range.Start);
+                }
+
+                configurations.Add(group.GroupId, JsonValue.Create(group.Configuration));
+                groups.Add(group.GroupId, new JsonObject
+                {
+                    ["hashes"] = count.ToString(CultureInfo.InvariantCulture),
+                    ["configuration"] = group.Configuration,
+                    ["leader"] = group.LeaderNodeId,
+                    ["term"] = group.LeaderTerm,
+                });
+            }
+
+            return servingVoters.Count != replicas + 1
+                ? throw new InvalidOperationException("The admitted process does not participate in the serving replica groups.")
+                : (groups, configurations);
+        }
+
+        internal static JsonObject VerifyVoters(ClusterTopologyResponse view, int replicas)
+        {
+            var membership = new JsonObject();
+            foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+            {
+                var distinct = new HashSet<string>(StringComparer.Ordinal);
+                var names = new JsonArray();
+                foreach (var voter in CollectionsMarshal.AsSpan(group.Voters))
+                {
+                    if (string.IsNullOrEmpty(voter.NodeId) || FindNode(view, voter.NodeId) == null || !distinct.Add(voter.NodeId))
+                        throw new InvalidOperationException($"Group {group.GroupId} has an unknown or duplicate voter.");
+
+                    JsonNode? name = JsonValue.Create(voter.NodeId);
+                    names.Add(name);
+                }
+
+                if (distinct.Count != replicas)
+                    throw new InvalidOperationException($"Group {group.GroupId} has {distinct.Count} voters after expansion, expected {replicas}.");
+
+                membership.Add(group.GroupId, names);
+            }
+
+            return membership;
+        }
+
+        internal static UInt128 Boundary(ReadOnlyMemory<byte> bytes, bool final = false) =>
+            RangeBoundaryCodec.TryRead(bytes.Span, final, out var value) ? value : throw new InvalidOperationException("Malformed range boundary.");
+
+        internal static UInt128 Upper(ClusterTopologyResponse view, ClusterTopologyRange range) =>
+            Boundary(range.End, ReferenceEquals(range, view.Ranges[^1]));
+
+        internal static Interval[] ReadCoverage(ClusterTopologyResponse view)
+        {
+            if (view.Version != 2 || view.Revision == 0 || view.MapRevision == 0 || view.MapRevision > view.Revision ||
+                !Guid.TryParseExact(view.ClusterId, "N", out var cluster) || cluster == Guid.Empty)
+                throw new InvalidOperationException("Missing v2 cluster identity or revision.");
+
+            var ids = new HashSet<Guid>();
+            var ownership = new Interval[view.Ranges.Count];
+            UInt128 covered = 0;
+            for (var index = 0; index < ownership.Length; index++)
+            {
+                var range = view.Ranges[index];
+                var end = Upper(view, range);
+                if (range.FirstSlot != 0 || range.EndSlot != 0 || Boundary(range.Start) != covered || end <= covered || range.Epoch == 0 ||
+                    !Guid.TryParseExact(range.RangeId, "N", out var id) || id == Guid.Empty || !ids.Add(id))
+                    throw new InvalidOperationException("Invalid range identity, epoch, gap or overlap in the published map.");
+
+                ownership[index] = new(covered, end, range.GroupId, range.RangeId, range.Epoch);
+                covered = end;
+            }
+
+            return covered != RangeBoundaryCodec.EndOfSpace ? throw new InvalidOperationException("Expected full coverage of the hash space.") : ownership;
+        }
+
+        internal static (UInt128 Smallest, UInt128 Largest, bool Planned) CountHashes(ClusterTopologyResponse view)
+        {
+            var totals = new SortedDictionary<string, UInt128>(StringComparer.Ordinal);
+            foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+            {
+                if (!Guid.TryParseExact(group.GroupId, "N", out var id) || id == Guid.Empty || group.Configuration == 0)
+                    throw new InvalidOperationException("Invalid group identity or voting configuration.");
+
+                totals.Add(group.GroupId, 0);
+            }
+
+            foreach (var range in ReadCoverage(view))
+                totals[range.Group] += range.End - range.Start;
+
+            var smallest = UInt128.MaxValue;
+            UInt128 largest = 0;
+            var planned = true;
+            var share = RangeBoundaryCodec.EndOfSpace / uint.CreateChecked(totals.Count);
+            var remainder = int.CreateChecked(RangeBoundaryCodec.EndOfSpace % uint.CreateChecked(totals.Count));
+            foreach (var hashes in totals.Values)
+            {
+                smallest = UInt128.Min(smallest, hashes);
+                largest = UInt128.Max(largest, hashes);
+                planned &= hashes == share + (remainder-- > 0 ? 1U : 0U);
+            }
+
+            return (smallest, largest, planned);
+        }
+
+        internal static bool AllGroupsServe(ClusterTopologyResponse view, int expectedGroups)
+        {
+            if (view.Groups.Count != expectedGroups)
+                return false;
+
+            foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+            {
+                if (group.LeaderTerm < 2 || FindNode(view, group.LeaderNodeId) == null)
+                    return false;
+            }
+
+            return true;
+        }
+
+        internal static void ValidateLineage(in Interval current, in Interval old, bool changed, HashSet<string> founders)
+        {
+            // One split per founder, followed by a single transfer of one child to the new group.
+            if (current.Start < old.Start || current.End > old.End || string.Equals(old.Id, current.Id, StringComparison.Ordinal) ||
+                current.Epoch != old.Epoch + (changed ? 2UL : 1UL) || changed == founders.Contains(current.Group))
+                throw new InvalidOperationException("Unexpected range lineage, epoch or destination during first expansion.");
         }
     }
 }

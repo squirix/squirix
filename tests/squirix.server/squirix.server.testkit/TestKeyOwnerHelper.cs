@@ -1,6 +1,5 @@
 using System;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster;
 
 namespace Squirix.Server.TestKit;
 

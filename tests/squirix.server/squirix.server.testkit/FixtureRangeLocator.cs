@@ -2,7 +2,7 @@ using System;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.TestKit;
 
@@ -21,7 +21,7 @@ internal sealed class FixtureRangeLocator : INodeLocator
 
         Array.Sort(_owners, StringComparer.Ordinal);
         _ends = new UInt128[_owners.Length];
-        for (int i = 0; i < _ends.Length; i++)
+        for (var i = 0; i < _ends.Length; i++)
             _ends[i] = RangeInitialPlacement.Route(Guid.Empty, Guid.Empty, i, _ends.Length).End;
     }
 
@@ -29,11 +29,11 @@ internal sealed class FixtureRangeLocator : INodeLocator
     public string GetOwner(string cacheName, string key)
     {
         var hash = RangePartitioner.Hash(key);
-        int low = 0;
-        int high = _ends.Length - 1;
+        var low = 0;
+        var high = _ends.Length - 1;
         while (low < high)
         {
-            int middle = low + ((high - low) / 2);
+            var middle = low + ((high - low) / 2);
             if (hash < _ends[middle])
                 high = middle;
             else

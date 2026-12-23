@@ -2,15 +2,19 @@ using System;
 using System.Collections.Immutable;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.TestKit;
 
 /// <summary>Independent host envelopes for deterministic RF3 and RF5 integration fixtures.</summary>
 internal static class RangeHostingManifest
 {
-    internal static GenesisManifest Create(Guid cluster, ImmutableArray<CatalogNodeIdentity> voters, int initialGroups = 3,
-        ImmutableArray<CatalogNodeIdentity> dataMembers = default, int? capacity = null)
+    internal static GenesisManifest Create(
+        Guid cluster,
+        ImmutableArray<CatalogNodeIdentity> voters,
+        int initialGroups = 3,
+        ImmutableArray<CatalogNodeIdentity> dataMembers = default,
+        int? capacity = null)
     {
         var manifest = new GenesisManifest(GenesisManifest.RangeVersion, cluster, voters)
         {
@@ -18,13 +22,21 @@ internal static class RangeHostingManifest
             InitialGroups = initialGroups,
             NamespaceCapacity = capacity,
         };
-        int rf = manifest.DataReplicaCount;
+        var rf = manifest.DataReplicaCount;
         var hosts = ImmutableArray.CreateBuilder<RangePlacementBudgetHost>(rf);
         foreach (var member in manifest.Members)
         {
-            hosts.Add(new RangePlacementBudgetHost(member.NodeId, member.Incarnation, member.NodeId, member.NodeId,
-                true, 64, 32, new(8L << 30, 64L << 30, 8 * TimeSpan.TicksPerSecond, 1L << 30, 100000),
-                default, new(64L << 20, 512L << 20, 1000000, 8L << 20, 1000)));
+            hosts.Add(new RangePlacementBudgetHost(
+                member.NodeId,
+                member.Incarnation,
+                member.NodeId,
+                member.NodeId,
+                true,
+                64,
+                32,
+                new(8L << 30, 64L << 30, 8 * TimeSpan.TicksPerSecond, 1L << 30, 100000),
+                default,
+                new(64L << 20, 512L << 20, 1000000, 8L << 20, 1000)));
         }
 
         return manifest with { PlacementBudget = new RangePlacementBudget(1, rf, 256, rf, (rf / 2) + 1, hosts.MoveToImmutable()) };
@@ -32,9 +44,9 @@ internal static class RangeHostingManifest
 
     internal static HandoffBoundary Boundary(UInt128 end, string cache = "cache")
     {
-        for (int i = 33; i < 127; i++)
+        for (var i = 33; i < 127; i++)
         {
-            byte[] key = [(byte)i];
+            byte[] key = [byte.CreateChecked(i)];
             if (RangePartitioner.HashUtf8(key) < end)
                 return HandoffBoundary.FromKey(cache, key);
         }

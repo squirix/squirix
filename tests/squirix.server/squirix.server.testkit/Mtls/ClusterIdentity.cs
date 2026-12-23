@@ -157,6 +157,12 @@ public sealed class ClusterIdentity : IDisposable
         return result;
     }
 
+    internal void ReleaseHeldInternalPort(string nodeId)
+    {
+        if (_internalPorts.TryGetValue(nodeId, out var held))
+            held.Dispose();
+    }
+
     private static HashSet<int> CollectExcludedPrimaryPorts(ReadOnlySpan<ClusterNode> topology)
     {
         var ports = new HashSet<int>();
@@ -295,12 +301,6 @@ public sealed class ClusterIdentity : IDisposable
 
     private X509Certificate2 GetOrCreateUntrustedCertificateAuthority() =>
         _untrustedCertificateAuthority ??= TrackCertificate(TestCertificates.CreateStandaloneCertificateAuthority());
-
-    internal void ReleaseHeldInternalPort(string nodeId)
-    {
-        if (_internalPorts.TryGetValue(nodeId, out var held))
-            held.Dispose();
-    }
 
     /// <summary>Resolves cluster mTLS startup overrides and outbound socket wiring for a test node profile.</summary>
     /// <param name="cluster">Cluster topology for the node.</param>

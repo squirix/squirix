@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Node.Replication;
@@ -21,8 +20,7 @@ internal static class GenesisPublicationProbe
         var placement = checkpoint?.Groups?.FindPlacement(group);
         var learner = placement?.Learner;
         var metadata = checkpoint?.Ranges?.Metadata;
-        return string.Create(CultureInfo.InvariantCulture,
-            $"catalog={checkpoint?.Revision} expansion={metadata?.Expansion?.Completed} enabled={metadata?.Policy.Execution.Replica} pending={metadata?.Placement.Pending?.Id} learner={learner?.Revision} caughtUp={learner?.ProofRevision} promoted={learner?.PromotionRevision}");
+        return $"catalog={checkpoint?.Revision} expansion={metadata?.Expansion?.Completed} enabled={metadata?.Policy.Execution.Replica} pending={metadata?.Placement.Pending?.Id} learner={learner?.Revision} caughtUp={learner?.ProofRevision} promoted={learner?.PromotionRevision}";
     }
 
     internal static async Task<(Guid Cluster, ulong Revision, bool Membership, bool Published)> InspectAsync(string directory, CancellationToken token)
