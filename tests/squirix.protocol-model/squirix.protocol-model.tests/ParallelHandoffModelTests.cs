@@ -27,10 +27,8 @@ public sealed partial class ParallelHandoffModelTests
     /// <param name="replicas">The number of voters.</param>
     [Test]
     [MethodDataSource(nameof(Schedules))]
-    public async Task ParallelTransferPreservesSafety(int row, int replicas)
-    {
+    public async Task ParallelTransferPreservesSafety(int row, int replicas) =>
         _ = await Assert.That(Replay(row, replicas, ParallelHandoff.BaseRanges())).IsTrue();
-    }
 
     /// <summary>A continuation must name the exact predecessor, including the namespace and key at a shared hash.</summary>
     /// <param name="replicas">The number of voters.</param>
@@ -47,7 +45,8 @@ public sealed partial class ParallelHandoffModelTests
         var skipped = m.Plan(1, 1);
         _ = await Assert.That(m.Placement.Claim(skipped)).IsFalse();
         var first = m.Plan(0, 1);
-        var cursor = first.Batch.Through ?? throw new InvalidOperationException();
+        Require(first.Batch.Through != null);
+        var cursor = first.Batch.Through.GetValueOrDefault();
         var variants = new[]
         {
             first.Batch with { Parent = old.Batch.Parent },
@@ -61,7 +60,8 @@ public sealed partial class ParallelHandoffModelTests
         }
 
         Require(m.Placement.Claim(first) && m.Transfers.Freeze(first) && m.Transfers.Seal(first));
-        var seal = first.Seal ?? throw new InvalidOperationException();
+        Require(first.Seal != null);
+        var seal = first.Seal;
         m.Catalog.Failover();
         foreach (var batch in variants)
             _ = await Assert.That(m.Transfers.Decide(first, seal with { Batch = batch })).IsFalse();

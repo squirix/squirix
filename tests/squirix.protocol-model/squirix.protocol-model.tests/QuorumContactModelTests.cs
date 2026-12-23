@@ -23,7 +23,7 @@ public sealed class QuorumContactModelTests
     }
 
     [Test]
-    public async Task FourVoterAuthorityRequiresThreeDistinctVoters()
+    public async Task FourVotersRequireThreeDistinctVotes()
     {
         var half = QuorumContactState.Start(4).Advance()
             .Receive(new QuorumProbeReply(1, 2, 2, QuorumProbeVerdict.Accepted))
@@ -44,7 +44,7 @@ public sealed class QuorumContactModelTests
         foreach (var verdict in new[] { QuorumProbeVerdict.Accepted, QuorumProbeVerdict.LogMismatch })
         {
             var leader = QuorumContactState.Start(rf).Advance();
-            for (int slot = 1; slot < rf; slot++)
+            for (var slot = 1; slot < rf; slot++)
                 leader = leader.Receive(new QuorumProbeReply(slot, 2, 1, verdict));
             _ = await Assert.That(leader.HasWriteQuorum).IsFalse();
             _ = await Assert.That(leader.HasRecentContact(1)).IsFalse();

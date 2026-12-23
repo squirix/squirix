@@ -22,13 +22,14 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Exercises a wall-clock step on the process that owns an activated range.</summary>
 public sealed class DynamicClockProcessTests
 {
-    private static readonly string Key = RangeProcessKeys.Moving("clock-expiry");
-    private static readonly string ControlKey = RangeProcessKeys.Moving("clock-control");
-    private static readonly string ClockKey = RangeProcessKeys.Moving("clock-reference");
     private const int StepSeconds = 240;
 
     /// <summary>Margin against the host clock while only the candidate uses libfaketime.</summary>
     private const int ReferenceMarginSeconds = 1;
+
+    private static readonly string Key = RangeProcessKeys.Moving("clock-expiry");
+    private static readonly string ControlKey = RangeProcessKeys.Moving("clock-control");
+    private static readonly string ClockKey = RangeProcessKeys.Moving("clock-reference");
 
     /// <summary>A fast leader must refuse uncertain expiry. Its successor preserves the acknowledged value until explicit deletion.</summary>
     /// <param name="replicas">The number of data voters per group.</param>

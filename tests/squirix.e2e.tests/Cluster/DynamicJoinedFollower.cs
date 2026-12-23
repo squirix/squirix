@@ -35,7 +35,7 @@ internal static class DynamicJoinedFollower
         _ = await Assert.That(Array.IndexOf(voters, cluster.Candidate.NodeId)).IsGreaterThanOrEqualTo(0);
         _ = await Assert.That(epoch).IsEqualTo(2UL);
         _ = await Assert.That(Array.IndexOf(voters, cluster.Nodes[^1].NodeId)).IsEqualTo(-1);
-        for (int i = 0; i < cluster.Nodes.Length - 1; i++)
+        for (var i = 0; i < cluster.Nodes.Length - 1; i++)
             _ = await Assert.That(Array.IndexOf(voters, cluster.Nodes[i].NodeId)).IsGreaterThanOrEqualTo(0);
         var incumbent = await DynamicTopologyProbe.FindLeaderAsync(cluster.Joined.Uri, Key, epoch, null, token);
         var previous = Array.Find(cluster.Originals, node => node.Uri == incumbent.Endpoint);
@@ -46,9 +46,9 @@ internal static class DynamicJoinedFollower
         foreach (var index in stale)
         {
             await WaitForCurrentCopyAsync((previous!, group, cluster.Nodes[index].NodeId), token);
-            var observed = await DynamicTopologyProbe.ReadOwnershipAsync(cluster.Nodes[index].Uri, Key, epoch, token);
-            _ = await Assert.That((observed.GroupId, observed.Epoch)).IsEqualTo((group, epoch));
-            _ = await Assert.That(observed.Voters.AsSpan().SequenceEqual(voters)).IsTrue();
+            var (observedGroup, observedEpoch, observedVoters) = await DynamicTopologyProbe.ReadOwnershipAsync(cluster.Nodes[index].Uri, Key, epoch, token);
+            _ = await Assert.That((observedGroup, observedEpoch)).IsEqualTo((group, epoch));
+            _ = await Assert.That(observedVoters.AsSpan().SequenceEqual(voters)).IsTrue();
         }
 
         await StopAsync(cluster.Originals, stale, token);
@@ -70,22 +70,7 @@ internal static class DynamicJoinedFollower
             var elected = await DynamicTopologyProbe.FindLeaderAsync(cluster.Joined.Uri, Key, epoch, incumbent.Endpoint, token);
             _ = await Assert.That(elected.Endpoint).IsEqualTo(cluster.Joined.Uri);
             _ = await Assert.That(elected.Term).IsGreaterThan(incumbent.Term);
-            var record = await Eventually.SucceedsAsync(
-                register.Cache,
-                static (cache, stopping) => cache.GetValueAsync(Key, stopping),
-                TimeSpan.FromSeconds(30),
-                [],
-                token);
-            _ = await Assert.That(record.Value).IsEqualTo(Confirmed);
-            await register.Cache.SetAsync(Key, ByJoiner, cancellationToken: token);
-            var written = await Eventually.SucceedsAsync(
-                register.Cache,
-                static (cache, stopping) => cache.GetValueAsync(Key, stopping),
-                TimeSpan.FromSeconds(20),
-                [],
-                token);
-            _ = await Assert.That((written.Found, written.Value)).IsEqualTo((true, ByJoiner));
-            await DynamicRouteMetrics.VerifyDirectReadAsync([cluster.Joined, .. survivors], null, (register.Cache, Key, ByJoiner), token);
+            await VerifyPromotedAsync(register.Cache, cluster.Joined, survivors, token);
             var incumbentNode = cluster.Nodes[Array.IndexOf(cluster.Originals, previous)];
             await using var rejoined = await incumbentNode.StartAsync(deployment.Directory, deployment.ClusterId, null, voters.Length, token);
             var replacement = await VerifyAfterJoinerLossAsync(
@@ -96,6 +81,26 @@ internal static class DynamicJoinedFollower
         {
             await DynamicProcessNode.DisposeStartedAsync(restored);
         }
+    }
+
+    internal static async Task VerifyPromotedAsync(ICache<string> cache, ServerProcess joined, ServerProcess[] survivors, CancellationToken token)
+    {
+        var record = await Eventually.SucceedsAsync(
+            cache,
+            static (cache, stopping) => cache.GetValueAsync(Key, stopping),
+            TimeSpan.FromSeconds(30),
+            [],
+            token);
+        _ = await Assert.That(record.Value).IsEqualTo(Confirmed);
+        await cache.SetAsync(Key, ByJoiner, cancellationToken: token);
+        var written = await Eventually.SucceedsAsync(
+            cache,
+            static (cache, stopping) => cache.GetValueAsync(Key, stopping),
+            TimeSpan.FromSeconds(20),
+            [],
+            token);
+        _ = await Assert.That((written.Found, written.Value)).IsEqualTo((true, ByJoiner));
+        await DynamicRouteMetrics.VerifyDirectReadAsync([joined, .. survivors], null, (cache, Key, ByJoiner), token);
     }
 
     internal static async Task<(string GroupId, ulong Epoch, string[] Voters)> WaitForCutoverAsync(

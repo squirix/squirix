@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -7,9 +6,9 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Options;
 using Squirix.Client;
-using Squirix.Extensions.Caching;
 using Squirix.E2ETests.Fixtures;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Extensions.Caching;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
@@ -48,13 +47,7 @@ public sealed class DynamicDocumentationTests
         var binary = await sdk.GetCacheAsync<byte[]>("resp", token);
         await using var redis = await DynamicRespHandoff.ConnectAsync([nodes[0]], false, token);
         var resp = redis.GetDatabase();
-        var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, NativeKey, 1, token);
-        var (respGroup, respEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, RespKey, 1, token);
-        _ = await Assert.That((respGroup, respEpoch)).IsEqualTo((sourceGroup, sourceEpoch));
-        _ = await Assert.That((await native.GetValueAsync(NativeKey, token)).Found).IsFalse();
-        _ = await Assert.That((await resp.StringGetAsync(RespKey).WaitAsync(token)).IsNull).IsTrue();
-        await WriteAndReadAsync((native, binary, resp), ("native-pre-join", "resp-pre-join"), token);
-        await VerifyScanPagesAsync(native, token);
+        var (sourceGroup, sourceEpoch) = await CheckInitialAsync(nodes[0], (native, binary, resp), token);
         await NativeOperationProbe.VerifyAsync(await sdk.GetCacheAsync<string>("operation-probe", token), true, token);
 
         await using var distributed = OpenAdapter(nodes[0]);
@@ -72,19 +65,12 @@ public sealed class DynamicDocumentationTests
         await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[0], nodes.Length, token);
         await DynamicWholeBalanceTests.RequestExpansionAsync(directory, clusterId, nodes, candidate, token);
         var (targetGroup, targetEpoch, targetVoters) = await WaitForTransferAsync(processes, sourceEpoch + 2, token);
-        _ = await Assert.That(targetEpoch).IsEqualTo(sourceEpoch + 2);
-        _ = await Assert.That(targetGroup).IsNotEqualTo(sourceGroup);
-        _ = await Assert.That(Array.IndexOf(targetVoters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
-        var (respTarget, respTargetEpoch, respVoters) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, RespKey, targetEpoch, token);
-        _ = await Assert.That((respTarget, respTargetEpoch)).IsEqualTo((targetGroup, targetEpoch));
-        _ = await Assert.That(respVoters.AsSpan().SequenceEqual(targetVoters)).IsTrue();
-        _ = await Assert.That(Array.IndexOf(targetVoters, nodes[0].NodeId)).IsEqualTo(-1);
+        await VerifyPlacementAsync(nodes[0], candidate, (sourceGroup, sourceEpoch), (targetGroup, targetEpoch, targetVoters), token);
         await ReadAsync((native, binary, resp), ("native-pre-join", "resp-pre-join"), token);
         await WriteAndReadAsync((native, binary, resp), ("native-before-stop", "resp-before-stop"), token);
 
         await distributed.RefreshAsync(NativeKey, token);
-        using (var observer = OpenAdapter(candidate))
-            await VerifyTransferredAdapterAsync(observer, policy, token);
+        await VerifyTransferredAdapterAsync(candidate, policy, token);
 
         var (primary, term) = await DynamicTopologyProbe.FindLeaderAsync(nodes[0].Uri, NativeKey, targetEpoch, null, token);
         DynamicProcessNode[] members = [.. nodes, candidate];
@@ -99,6 +85,50 @@ public sealed class DynamicDocumentationTests
         await VerifyLeaderReadAsync(replacement, targetVoters, token);
         await ReadAsync((native, binary, resp), ("native-before-stop", "resp-before-stop"), token);
         await WriteAndReadAsync((native, binary, resp), ("native-after-failover", "resp-after-failover"), token);
+        await VerifyAdapterRecoveryAsync(replacement, distributed, policy, token);
+        await VerifyMixedSeedsAsync(replacement.Uri, native, token);
+    }
+
+    private static async Task<(string Group, ulong Epoch)> CheckInitialAsync(
+        DynamicProcessNode seed,
+        (ICache<string> Native, ICache<byte[]> Binary, IDatabase Resp) clients,
+        CancellationToken token)
+    {
+        var (native, binary, resp) = clients;
+        var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed.Uri, NativeKey, 1, token);
+        var (respGroup, respEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed.Uri, RespKey, 1, token);
+        _ = await Assert.That((respGroup, respEpoch)).IsEqualTo((sourceGroup, sourceEpoch));
+        _ = await Assert.That((await native.GetValueAsync(NativeKey, token)).Found).IsFalse();
+        _ = await Assert.That((await resp.StringGetAsync(RespKey).WaitAsync(token)).IsNull).IsTrue();
+        await WriteAndReadAsync((native, binary, resp), ("native-pre-join", "resp-pre-join"), token);
+        await VerifyScanPagesAsync(native, token);
+        return (sourceGroup, sourceEpoch);
+    }
+
+    private static async Task VerifyPlacementAsync(
+        DynamicProcessNode seed,
+        DynamicProcessNode candidate,
+        (string SourceGroup, ulong SourceEpoch) initial,
+        (string TargetGroup, ulong TargetEpoch, string[] TargetVoters) placement,
+        CancellationToken token)
+    {
+        var (sourceGroup, sourceEpoch) = initial;
+        var (targetGroup, targetEpoch, targetVoters) = placement;
+        _ = await Assert.That(targetEpoch).IsEqualTo(sourceEpoch + 2);
+        _ = await Assert.That(targetGroup).IsNotEqualTo(sourceGroup);
+        _ = await Assert.That(Array.IndexOf(targetVoters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        var (respTarget, respTargetEpoch, respVoters) = await DynamicTopologyProbe.ReadOwnershipAsync(seed.Uri, RespKey, targetEpoch, token);
+        _ = await Assert.That((respTarget, respTargetEpoch)).IsEqualTo((targetGroup, targetEpoch));
+        _ = await Assert.That(respVoters.AsSpan().SequenceEqual(targetVoters)).IsTrue();
+        _ = await Assert.That(Array.IndexOf(targetVoters, seed.NodeId)).IsEqualTo(-1);
+    }
+
+    private static async Task VerifyAdapterRecoveryAsync(
+        DynamicProcessNode replacement,
+        SquirixDistributedCache distributed,
+        DistributedCacheEntryOptions policy,
+        CancellationToken token)
+    {
         await using var witness = OpenAdapter(replacement);
         var recovered = await witness.GetAsync(NativeKey, token);
         _ = await Assert.That(recovered.AsSpan().SequenceEqual(new byte[] { 3, 2, 1 })).IsTrue();
@@ -108,18 +138,21 @@ public sealed class DynamicDocumentationTests
         await witness.SetAsync(NativeKey, [42], policy, token);
         await VerifyRecreatedAdapterAsync(distributed);
         _ = await Assert.That(await witness.GetAsync(NativeKey, token)).IsNull();
-        await VerifyMixedSeedsAsync(replacement.Uri, native, token);
     }
 
     private static async Task VerifyMixedSeedsAsync(Uri dynamicSeed, ICache<string> native, CancellationToken token)
     {
-        await using var standalone = await ServerProcess.StartAsync(false, token, static async (start, stopping) =>
-        {
-            var certificate = Path.Join(start.WorkingDirectory, "localhost.pfx");
-            await DynamicProcessTls.WriteCertificateAsync(certificate, stopping);
-            start.Environment["SQUIRIX_TLS_CERTIFICATE_PATH"] = certificate;
-            _ = start.Environment.Remove("SQUIRIX_TLS_CERTIFICATE_PASSWORD");
-        }, tls: DynamicProcessTls.CreateClientOptions());
+        await using var standalone = await ServerProcess.StartAsync(
+            false,
+            token,
+            static async (start, stopping) =>
+            {
+                var certificate = Path.Join(start.WorkingDirectory, "localhost.pfx");
+                await DynamicProcessTls.WriteCertificateAsync(certificate, stopping);
+                start.Environment["SQUIRIX_TLS_CERTIFICATE_PATH"] = certificate;
+                _ = start.Environment.Remove("SQUIRIX_TLS_CERTIFICATE_PASSWORD");
+            },
+            tls: DynamicProcessTls.CreateClientOptions());
         var localOptions = new SquirixClientOptions { Endpoints = { standalone.Uri } };
         await using var local = await SquirixClient.ConnectAsync(localOptions, DynamicProcessTls.CreateClientOptions(), token);
         var isolated = await local.GetCacheAsync<string>("docs", token);
@@ -150,7 +183,10 @@ public sealed class DynamicDocumentationTests
         _ = await Assert.That((await isolated.GetValueAsync(NativeKey, token)).Value).IsEqualTo("local-only");
 
         // Capture synchronous validation failures as well as faulted tasks.
-        async Task WriteAfterDisposalAsync() => await route.SetAsync(NativeKey, "disposed", cancellationToken: token);
+        async Task WriteAfterDisposalAsync()
+        {
+            await route.SetAsync(NativeKey, "disposed", cancellationToken: token);
+        }
     }
 
     private static SquirixDistributedCache OpenAdapter(DynamicProcessNode seed)
@@ -161,23 +197,29 @@ public sealed class DynamicDocumentationTests
         return new SquirixDistributedCache(Options.Create(options), DynamicProcessTls.CreateClientOptions());
     }
 
-    [SuppressMessage("Usage", "MA0045", Justification = "Exercise the public synchronous adapter after a range moves.")]
-    private static async Task VerifyTransferredAdapterAsync(IDistributedCache observer, DistributedCacheEntryOptions policy, CancellationToken token)
+    private static async Task VerifyTransferredAdapterAsync(DynamicProcessNode candidate, DistributedCacheEntryOptions policy, CancellationToken token)
     {
-        observer.Refresh(NativeKey);
-        var transferred = observer.Get(NativeKey);
+        await using var observer = OpenAdapter(candidate);
+
+        // Bind the synchronous adapter contract explicitly, then confirm the write through the asynchronous API.
+        Action<string> refresh = observer.Refresh;
+        Func<string, byte[]?> get = observer.Get;
+        Action<string, byte[], DistributedCacheEntryOptions> set = observer.Set;
+        refresh(NativeKey);
+        var transferred = get(NativeKey);
         _ = await Assert.That(transferred.AsSpan().SequenceEqual(new byte[] { 0, 255, 128 })).IsTrue();
-        observer.Set(NativeKey, [3, 2, 1], policy);
+        set(NativeKey, [3, 2, 1], policy);
         var updated = await observer.GetAsync(NativeKey, token);
         _ = await Assert.That(updated.AsSpan().SequenceEqual(new byte[] { 3, 2, 1 })).IsTrue();
     }
 
-    [SuppressMessage("Usage", "MA0045", Justification = "Exercise synchronous removal after a leader change.")]
-    private static async Task VerifyRecreatedAdapterAsync(IDistributedCache original)
+    private static async Task VerifyRecreatedAdapterAsync(SquirixDistributedCache original)
     {
-        var recreated = original.Get(NativeKey);
+        Func<string, byte[]?> get = original.Get;
+        Action<string> remove = original.Remove;
+        var recreated = get(NativeKey);
         _ = await Assert.That(recreated.AsSpan().SequenceEqual(new byte[] { 42 })).IsTrue();
-        original.Remove(NativeKey);
+        remove(NativeKey);
     }
 
     private static async Task<(string GroupId, ulong Epoch, string[] Voters)> WaitForTransferAsync(
@@ -191,14 +233,20 @@ public sealed class DynamicDocumentationTests
         }
         catch (OperationCanceledException error) when (!token.IsCancellationRequested)
         {
-            using var diagnostics = new CancellationTokenSource(TimeSpan.FromSeconds(5), TimeProvider.System);
-            var view = await DynamicTopologyProbe.Diagnostics.ReadObservationAsync(processes[0].Uri, NativeKey, diagnostics.Token);
-            foreach (var process in processes)
-                await process.StopAsync(diagnostics.Token);
-            foreach (var process in processes)
-                await Console.Out.WriteLineAsync((await process.ReadOutputTailAsync()).AsMemory(), diagnostics.Token);
+            var view = await InspectTimeoutAsync(processes);
             throw new TimeoutException($"Documented expansion did not reach epoch {minimumEpoch}. {view}", error);
         }
+    }
+
+    private static async Task<string> InspectTimeoutAsync(ServerProcess[] processes)
+    {
+        using var diagnostics = new CancellationTokenSource(TimeSpan.FromSeconds(5), TimeProvider.System);
+        var view = await DynamicTopologyProbe.Diagnostics.ReadObservationAsync(processes[0].Uri, NativeKey, diagnostics.Token);
+        foreach (var process in processes)
+            await process.StopAsync(diagnostics.Token);
+        foreach (var process in processes)
+            await Console.Out.WriteLineAsync((await process.ReadOutputTailAsync()).AsMemory(), diagnostics.Token);
+        return $"{view}";
     }
 
     private static async Task VerifyScanPagesAsync(ICache<string> cache, CancellationToken token)

@@ -122,12 +122,13 @@ internal static class DynamicHandoffProgress
 
         internal long Bytes { get; private set; }
 
-        // Preserve partial observations for diagnosis. A post-publication fault can prevent retirement or release.
-        internal double? StallMs => _aborted == 0 && _begun > 0 && _begun <= _frozen && _frozen <= _sealed &&
+        /// <summary>Gets the measured stall when the observed phases are ordered, even if retirement or release failed.</summary>
+        internal double? StallMs =>
+            _aborted == 0 && _begun > 0 && _begun <= _frozen && _frozen <= _sealed &&
             _sealed <= _targetReady && _targetReady <= _decision && _decision <= _targetApplied &&
             _targetApplied <= Activated && Activated > _frozen
-            ? Stopwatch.GetElapsedTime(_frozen, Activated).TotalMilliseconds
-            : null;
+                ? Stopwatch.GetElapsedTime(_frozen, Activated).TotalMilliseconds
+                : null;
 
         internal void Record(string phase, long timestamp, int keys, long bytes)
         {

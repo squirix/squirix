@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
@@ -32,7 +33,7 @@ public sealed class ProcessChaosTests
         var control = Required("SQUIRIX_CHAOS_CONTROL");
         var endpoints = Required("SQUIRIX_CHAOS_ENDPOINTS").Split(';');
         var ranges = await ReadRangesAsync(control, endpoints, cancellationToken);
-        var keys = ProcessRegisterKeys.DiskKeys(ranges[0]);
+        var keys = ProcessRegisterKeys.DiskKeys(in ranges[0]);
         var confirmed = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 0; i < 4; i++)
             confirmed.Add(keys[i], DiskPayload(i + 1));
@@ -44,13 +45,13 @@ public sealed class ProcessChaosTests
                 await cache.SetAsync(key, value, cancellationToken: cancellationToken);
             await AssertConfirmedAsync(cache, confirmed, cancellationToken);
             await File.WriteAllTextAsync(Path.Join(control, "disk-ready"), "ready", cancellationToken);
-            await WaitForFileAsync(Path.Join(control, "disk-full"), cancellationToken);
+            await Progress.WaitForFileAsync(Path.Join(control, "disk-full"), cancellationToken);
 
             var refusal = await RequireDiskRefusalAsync(cache, keys[4], cancellationToken);
             await File.WriteAllTextAsync(Path.Join(control, "write-refused"), refusal, cancellationToken);
         }
 
-        await WaitForFileAsync(Path.Join(control, "owner-restarted"), cancellationToken);
+        await Progress.WaitForFileAsync(Path.Join(control, "owner-restarted"), cancellationToken);
         await using (var client = await ConnectAsync(endpoints, cancellationToken))
         {
             var cache = await client.GetCacheAsync<string>("disk-recovery", cancellationToken);
@@ -62,7 +63,7 @@ public sealed class ProcessChaosTests
         }
 
         await File.WriteAllTextAsync(Path.Join(control, "recovery-verified"), "verified", cancellationToken);
-        await WaitForFileAsync(Path.Join(control, "cluster-restarted"), cancellationToken);
+        await Progress.WaitForFileAsync(Path.Join(control, "cluster-restarted"), cancellationToken);
         foreach (var endpoint in endpoints)
         {
             await using var client = await ConnectAsync([endpoint], cancellationToken);
@@ -96,40 +97,8 @@ public sealed class ProcessChaosTests
             var prefix = Path.Join(control, step.ToString(CultureInfo.InvariantCulture));
             var keys = ProcessRegisterKeys.KeysForStep(ranges, step);
             var workload = RegisterWorkload.Capture(writeCache, readCache, keys, competingCache);
-            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            long recoveredAt;
-            var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            try
-            {
-                var running = workload.RunUntilAsync(done.Task, 10, stop.Token);
-                histories.Add((workload.History, keys, prefix + ".history.json"));
-                Exception? failure = null;
-                try
-                {
-                    await WaitForProgressAsync(workload.History, running, control, cancellationToken);
-                    await File.WriteAllTextAsync(prefix + ".ready", "ready", cancellationToken);
-                    var probeKey = step == probeStep ? ProcessRegisterKeys.KeysForStep(ranges, steps + 1)[0] : null;
-                    var isolated = await WaitForFaultRecoveryAsync(prefix, workload.History, writeCache, probeKey, endpoints, cancellationToken);
-                    partitionKey = isolated?.Key ?? partitionKey;
-                    recoveredAt = Stopwatch.GetTimestamp();
-                    await WaitForRecoveredWritesAsync(workload.History, keys, recoveredAt, running, control, cancellationToken);
-                }
-                catch (Exception error)
-                {
-                    failure = error;
-                    await stop.CancelAsync();
-                    throw;
-                }
-                finally
-                {
-                    _ = done.TrySetResult();
-                    await RegisterHistoryFile.SaveAfterAsync(running, failure, (prefix + ".history.json", workload.History), complete: false);
-                }
-            }
-            finally
-            {
-                stop.Dispose();
-            }
+            var (isolated, recoveredAt) = await RunStepAsync(workload, (control, prefix, step == probeStep, ranges, steps), histories, writeCache, endpoints, cancellationToken);
+            partitionKey = isolated ?? partitionKey;
 
             foreach (var key in keys)
                 _ = await Assert.That(workload.History.HasAcknowledgedWriteSince(key, recoveredAt)).IsTrue().Because($"{prefix}: key {key} must accept a write after recovery");
@@ -150,6 +119,7 @@ public sealed class ProcessChaosTests
 
     /// <summary>Read the stopped voters mounted read-only during the all-down interval.</summary>
     /// <param name="cancellationToken">Test cancellation.</param>
+    /// <exception cref="InvalidDataException">The number of stopped voters is unsupported.</exception>
     [Test]
     [Explicit]
     [Timeout(60_000)]
@@ -166,7 +136,45 @@ public sealed class ProcessChaosTests
         var effects = RegisterEffectAudit.Read(volumes, "process-chaos", cancellationToken);
         _ = await Assert.That(effects.Count).IsGreaterThan(0);
         var path = Path.Join(Required("SQUIRIX_CHAOS_CONTROL"), "register-effects.json");
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(effects), cancellationToken);
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(effects, HistoryJsonContext.Default.Effects), cancellationToken);
+    }
+
+    private static async Task<(string? Isolated, long RecoveredAt)> RunStepAsync(
+        RegisterWorkload workload,
+        (string Control, string Prefix, bool Probe, DynamicTopologyProbe.Interval[] Ranges, int Steps) paths,
+        List<(RegisterHistory History, string[] Keys, string Path)> histories,
+        ICache<long> writeCache,
+        string[] endpoints,
+        CancellationToken cancellationToken)
+    {
+        var (control, prefix, probe, ranges, steps) = paths;
+        var keys = workload.History.Keys;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var running = workload.RunUntilAsync(done.Task, 10, stop.Token);
+        histories.Add((workload.History, keys, prefix + ".history.json"));
+        Exception? failure = null;
+        try
+        {
+            await Progress.WaitForProgressAsync(workload.History, running, control, cancellationToken);
+            await File.WriteAllTextAsync(prefix + ".ready", "ready", cancellationToken);
+            var probeKey = probe ? ProcessRegisterKeys.KeysForStep(ranges, steps + 1)[0] : null;
+            var isolated = await WaitForFaultRecoveryAsync(prefix, workload.History, writeCache, probeKey, endpoints, cancellationToken);
+            var recoveredAt = Stopwatch.GetTimestamp();
+            await Progress.WaitForRecoveredWritesAsync(workload.History, keys, recoveredAt, running, control, cancellationToken);
+            return (isolated?.Key, recoveredAt);
+        }
+        catch (Exception error)
+        {
+            failure = error;
+            await stop.CancelAsync();
+            throw;
+        }
+        finally
+        {
+            _ = done.TrySetResult();
+            await RegisterHistoryFile.SaveAfterAsync(running, failure, (prefix + ".history.json", workload.History), false);
+        }
     }
 
     private static async Task AssertConfirmedAsync(ICache<string> cache, Dictionary<string, string> confirmed, CancellationToken cancellationToken)
@@ -177,12 +185,6 @@ public sealed class ProcessChaosTests
             _ = await Assert.That(actual.Found).IsTrue().Because($"confirmed key {key} must survive recovery");
             _ = await Assert.That(actual.Value).IsEqualTo(expected).Because($"confirmed value of {key} must survive recovery intact");
         }
-    }
-
-    private static void CheckAbort(string control)
-    {
-        if (File.Exists(Path.Join(control, "abort")))
-            throw new InvalidOperationException("The process fault controller aborted the run.");
     }
 
     private static ValueTask<ISquirixClient> ConnectAsync(string[] endpoints, CancellationToken cancellationToken) => SquirixClient.ConnectAsync(
@@ -281,8 +283,8 @@ public sealed class ProcessChaosTests
         CancellationToken cancellationToken)
     {
         var groups = new Dictionary<string, string>(StringComparer.Ordinal);
-        var writes = new List<RegisterWrite>();
-        foreach (var entry in histories)
+        var writes = new List<RegisterWrite>(histories.Count);
+        foreach (var entry in CollectionsMarshal.AsSpan(histories))
         {
             for (var i = 0; i < entry.Keys.Length; i++)
                 groups.Add(entry.Keys[i], ranges[i].Group);
@@ -291,15 +293,16 @@ public sealed class ProcessChaosTests
         }
 
         var probe = ProcessRegisterKeys.KeysForStep(ranges, histories.Count + 1)[0];
-        var manifest = new { groups, probe };
-        await File.WriteAllTextAsync(Path.Join(control, "register-groups.json"), JsonSerializer.Serialize(manifest), cancellationToken);
+        var manifest = new HistoryJsonContext.Manifest(groups, probe);
+        await File.WriteAllTextAsync(Path.Join(control, "register-groups.json"), JsonSerializer.Serialize(manifest, HistoryJsonContext.Default.ManifestInfo), cancellationToken);
         await File.WriteAllTextAsync(Path.Join(control, "register-writers-stopped"), "stopped", cancellationToken);
-        await WaitForFileAsync(Path.Join(control, "cluster-restarted"), cancellationToken);
+        await Progress.WaitForFileAsync(Path.Join(control, "cluster-restarted"), cancellationToken);
         var raw = await File.ReadAllBytesAsync(Path.Join(control, "register-effects.json"), cancellationToken);
-        var effects = JsonSerializer.Deserialize<List<RegisterEffectAudit.Effect>>(raw) ?? throw new InvalidDataException("Missing effects.");
+        var effects = JsonSerializer.Deserialize(raw, HistoryJsonContext.Default.Effects) ?? MissingEffects();
+
         // The DNS progress probe uses its own key outside every recorded register.
-        if (Required("SQUIRIX_CHAOS_PROBE_STEP") != "-1")
-            effects.RemoveAll(item => item.Key == probe);
+        if (!string.Equals(Required("SQUIRIX_CHAOS_PROBE_STEP"), "-1", StringComparison.Ordinal))
+            _ = effects.RemoveAll(item => string.Equals(item.Key, probe, StringComparison.Ordinal));
 
         foreach (var effect in effects)
             _ = await Assert.That(effect.Group).IsEqualTo(groups[effect.Key]);
@@ -324,7 +327,7 @@ public sealed class ProcessChaosTests
 
         if (partitionKey != null)
         {
-            var report = JsonSerializer.Serialize(new { partitionKey, readback });
+            var report = JsonSerializer.Serialize(new HistoryJsonContext.Recovery(partitionKey, readback), HistoryJsonContext.Default.RecoveryInfo);
             await File.WriteAllTextAsync(Path.Join(control, "partition-recovery.json"), report, cancellationToken);
         }
 
@@ -334,13 +337,13 @@ public sealed class ProcessChaosTests
             await restartedCache.SetAsync(key, 1L, cancellationToken: cancellationToken);
     }
 
-    private static async Task<PartitionEvidence?> WaitForFaultRecoveryAsync(string prefix, RegisterHistory history, ICache<long> cache, string? probeKey, string[] endpoints, CancellationToken cancellationToken)
+    private static async Task<HistoryJsonContext.PartitionEvidence?> WaitForFaultRecoveryAsync(string prefix, RegisterHistory history, ICache<long> cache, string? probeKey, string[] endpoints, CancellationToken cancellationToken)
     {
-        await WaitForFileAsync(prefix + ".active", cancellationToken);
+        await Progress.WaitForFileAsync(prefix + ".active", cancellationToken);
         var active = history.EventCount;
         if (probeKey != null)
         {
-            await WaitForFileAsync(prefix + ".probe-start", cancellationToken);
+            await Progress.WaitForFileAsync(prefix + ".probe-start", cancellationToken);
             const long expected = 1L;
             var (read, _) = await FailoverSteps.RecoverAsync(cache, probeKey, expected, Stopwatch.GetTimestamp(), [], cancellationToken);
             _ = await Assert.That(read.Found).IsTrue().Because("the client must read its write while the killed leader is still down");
@@ -353,19 +356,19 @@ public sealed class ProcessChaosTests
             : null;
 
         // The controller keeps the fault active until it sees the complete observation.
-        await WaitForFileAsync(prefix + ".closing", cancellationToken);
+        await Progress.WaitForFileAsync(prefix + ".closing", cancellationToken);
         var closing = history.EventCount;
-        await File.WriteAllTextAsync(prefix + ".pending", JsonSerializer.Serialize(new { active, closing, partition }), cancellationToken);
+        await File.WriteAllTextAsync(prefix + ".pending", JsonSerializer.Serialize(new HistoryJsonContext.Overlap(active, closing, partition), HistoryJsonContext.Default.OverlapInfo), cancellationToken);
         File.Move(prefix + ".pending", prefix + ".overlap");
-        await WaitForFileAsync(prefix + ".done", cancellationToken);
+        await Progress.WaitForFileAsync(prefix + ".done", cancellationToken);
         await File.WriteAllTextAsync(prefix + ".recovered", history.EventCount.ToString(CultureInfo.InvariantCulture), cancellationToken);
         return partition;
     }
 
-    private static async Task<PartitionEvidence> ProbePartitionAsync(
+    private static async Task<HistoryJsonContext.PartitionEvidence> ProbePartitionAsync(
         string prefix, string[] endpoints, string key, CancellationToken token)
     {
-        var order = JsonSerializer.Deserialize<int[]>(await File.ReadAllTextAsync(prefix + ".partition", token));
+        var order = JsonSerializer.Deserialize(await File.ReadAllTextAsync(prefix + ".partition", token), HistoryJsonContext.Default.Int32Array);
         if (order == null || order.Length != endpoints.Length || new HashSet<int>(order).Count != order.Length)
             throw new InvalidDataException("Incomplete partition assignment.");
 
@@ -388,52 +391,61 @@ public sealed class ProcessChaosTests
         var refusals = await Task.WhenAll(probes);
         var retained = await cache.GetValueAsync(key, token);
         _ = await Assert.That((retained.Found, retained.Value)).IsEqualTo((true, 1L));
-        return new PartitionEvidence(key, majority, minority, refusals, read.Value, retained.Value);
+        return new HistoryJsonContext.PartitionEvidence(key, majority, minority, refusals, read.Value, retained.Value);
     }
 
-    private sealed record PartitionEvidence(string Key, int Majority, int[] Minority, string[][] Refusals, long Written, long Retained);
+    private static List<RegisterEffectAudit.Effect> MissingEffects() => throw new InvalidDataException("Missing effects.");
 
-    private static async Task WaitForFileAsync(string path, CancellationToken cancellationToken)
+    private static class Progress
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(3));
-        while (!File.Exists(path))
+        internal static async Task WaitForFileAsync(string path, CancellationToken cancellationToken)
         {
-            CheckAbort(Path.GetDirectoryName(path)!);
-            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, timeout.Token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMinutes(3));
+            while (!File.Exists(path))
+            {
+                CheckAbort(Path.GetDirectoryName(path)!);
+                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, timeout.Token);
+            }
         }
-    }
 
-    private static async Task WaitForProgressAsync(RegisterHistory history, Task running, string control, CancellationToken cancellationToken)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(1));
-        while (history.StartedAfter(0) is var progress && (progress.AckedWrites < 3 || progress.Reads < 3))
+        internal static async Task WaitForProgressAsync(RegisterHistory history, Task running, string control, CancellationToken cancellationToken)
         {
-            CheckAbort(control);
-            if (running.IsCompleted)
-                await running;
-            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, timeout.Token);
-        }
-    }
-
-    private static async Task WaitForRecoveredWritesAsync(
-        RegisterHistory history,
-        string[] keys,
-        long recoveredAt,
-        Task running,
-        string control,
-        CancellationToken cancellationToken)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(1));
-        foreach (var key in keys)
-            while (!history.HasAcknowledgedWriteSince(key, recoveredAt))
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMinutes(1));
+            while (history.StartedAfter(0) is var progress && (progress.AckedWrites < 3 || progress.Reads < 3))
             {
                 CheckAbort(control);
                 if (running.IsCompleted)
                     await running;
                 await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, timeout.Token);
             }
+        }
+
+        internal static async Task WaitForRecoveredWritesAsync(
+            RegisterHistory history,
+            string[] keys,
+            long recoveredAt,
+            Task running,
+            string control,
+            CancellationToken cancellationToken)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMinutes(1));
+            foreach (var key in keys)
+                while (!history.HasAcknowledgedWriteSince(key, recoveredAt))
+                {
+                    CheckAbort(control);
+                    if (running.IsCompleted)
+                        await running;
+                    await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, timeout.Token);
+                }
+        }
+
+        private static void CheckAbort(string control)
+        {
+            if (File.Exists(Path.Join(control, "abort")))
+                throw new InvalidOperationException("The process fault controller aborted the run.");
+        }
     }
 }

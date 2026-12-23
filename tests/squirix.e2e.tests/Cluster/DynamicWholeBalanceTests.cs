@@ -10,7 +10,7 @@ using Squirix.Client;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -48,6 +48,9 @@ public sealed class DynamicWholeBalanceTests
     [Timeout(9_600_000)]
     public Task PopulatedRfFiveBalancesAllRanges(CancellationToken token) => DynamicProcessTests.RunWholeBalanceAsync(5, true, token);
 
+    /// <summary>Verifies balanced placement and direct reads after an operator admits a new member.</summary>
+    /// <param name="replicas">Number of founding voters.</param>
+    /// <param name="token">Test cancellation.</param>
     [Test]
     [Explicit]
     [Arguments(3)]
@@ -56,6 +59,27 @@ public sealed class DynamicWholeBalanceTests
     public Task OperatorExpandsFounders(int replicas, CancellationToken token) =>
         DynamicProcessTests.RunAsync(replicas, DynamicProcessTests.Scenario.OperatorExpansion, token);
 
+    /// <summary>Every final workload key must stay inside its selected 64-bit interval.</summary>
+    /// <param name="groups">Group count after admission.</param>
+    [Test]
+    [Arguments(4)]
+    [Arguments(6)]
+    public async Task FreshKeysCoverExpandedGroups(int groups)
+    {
+        var space = UInt128.One << 64;
+        foreach (var prefix in new[] { "before-restart-", "after-restart-" })
+            for (var i = 0; i < groups; i++)
+            {
+                var start = space * uint.CreateChecked(i) / uint.CreateChecked(groups);
+                var end = space * uint.CreateChecked(i + 1) / uint.CreateChecked(groups);
+                var key = DynamicTopologyProbe.FindRangeKey(prefix, start, end);
+                _ = await Assert.That(key).IsNotNull();
+                _ = await Assert.That(key!).StartsWith(prefix, StringComparison.Ordinal);
+                var hash = RangePartitioner.Hash(key!);
+                _ = await Assert.That(hash >= start && hash < end).IsTrue();
+            }
+    }
+
     internal static async Task VerifyOperatorAsync(string directory, Guid clusterId, DynamicProcessNode[] founders, CancellationToken token)
     {
         var initial = await DynamicTopologyProbe.ReadInitialMapAsync(founders[0].Uri, founders.Length, token);
@@ -63,39 +87,18 @@ public sealed class DynamicWholeBalanceTests
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         await using var joined = await candidate.JoinAsync(directory, clusterId, founders[^1], founders.Length, token);
         await RequestExpansionAsync(directory, clusterId, founders, candidate, token);
-        var settled = await DynamicTopologyProbe.WaitForBalancedRangesAsync(joined.Uri, initial, TimeSpan.FromSeconds(30), token);
-        await VerifyCandidateAsync(settled.Voters, founders, candidate);
+        var (_, hashesPerGroup, _, rangeCount, membership) = await DynamicTopologyProbe.WaitForBalancedRangesAsync(joined.Uri, initial, TimeSpan.FromSeconds(30), token);
+        await VerifyCandidateAsync(membership, founders, candidate);
         var key = initial.ExpansionKey();
-        var owner = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, key, 3, token);
-        var leader = await DynamicTopologyProbe.FindLeaderAsync(joined.Uri, key, owner.Epoch, null, token);
+        var (ownerGroup, ownerEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, key, 3, token);
+        var (leaderEndpoint, leaderTerm) = await DynamicTopologyProbe.FindLeaderAsync(joined.Uri, key, ownerEpoch, null, token);
         await using var writer = await ConnectAsync(founders[0].Uri, token);
         var cache = await writer.GetCacheAsync<string>("expansion", token);
         await cache.SetAsync(key, "confirmed", cancellationToken: token);
-        var direct = await DynamicLeaderNativeProbe.ReadFromLeaderAsync(leader.Endpoint, (owner.GroupId, owner.Epoch), "expansion", key, token);
-        _ = await Assert.That(direct).IsEqualTo((leader.Term, true, "confirmed"));
-        _ = await Assert.That(settled.RangeCount).IsEqualTo(founders.Length * 2);
-        _ = await Assert.That(settled.HashesPerGroup).IsEqualTo((ulong)((UInt128.One << 64) / (uint)(founders.Length + 1)));
-    }
-
-    private static async Task VerifyCandidateAsync(JsonObject membership, DynamicProcessNode[] founders, DynamicProcessNode candidate)
-    {
-        var expected = new HashSet<string>(StringComparer.Ordinal) { candidate.NodeId };
-        for (int i = 1; i < founders.Length; i++)
-            _ = expected.Add(founders[i].NodeId);
-
-        int assigned = 0;
-        foreach (var group in membership)
-        {
-            var members = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var voter in group.Value!.AsArray())
-                _ = members.Add(voter!.GetValue<string>());
-            if (!members.Contains(candidate.NodeId))
-                continue;
-            _ = await Assert.That(expected.SetEquals(members)).IsTrue();
-            assigned++;
-        }
-
-        _ = await Assert.That(assigned).IsEqualTo(1);
+        var direct = await DynamicLeaderNativeProbe.ReadFromLeaderAsync(leaderEndpoint, (ownerGroup, ownerEpoch), "expansion", key, token);
+        _ = await Assert.That(direct).IsEqualTo((leaderTerm, true, "confirmed"));
+        _ = await Assert.That(rangeCount).IsEqualTo(founders.Length * 2);
+        _ = await Assert.That(hashesPerGroup).IsEqualTo(ulong.CreateChecked((UInt128.One << 64) / uint.CreateChecked(founders.Length + 1)));
     }
 
     internal static async Task RequestExpansionAsync(
@@ -106,8 +109,11 @@ public sealed class DynamicWholeBalanceTests
         _ = await Assert.That(admission["ClusterId"]!.GetValue<Guid>()).IsEqualTo(clusterId);
         _ = await Assert.That(admission["Node"]!["NodeId"]!.GetValue<string>()).IsEqualTo(candidate.NodeId);
         var voters = new JsonArray(candidate.NodeId);
-        for (int i = 1; i < founders.Length; i++)
-            voters.Add(founders[i].NodeId);
+        for (var i = 1; i < founders.Length; i++)
+        {
+            JsonNode voter = founders[i].NodeId;
+            voters.Add(voter);
+        }
 
         var request = new JsonObject
         {
@@ -166,8 +172,8 @@ public sealed class DynamicWholeBalanceTests
         var (revision, smallest, moved, ranges, voters) = await DynamicTopologyProbe.WaitForBalancedRangesAsync(joined.Uri, initial, TimeSpan.FromMinutes(150), token);
         await VerifyCandidateAsync(voters, cluster.Nodes, candidate);
         var space = UInt128.One << 64;
-        var minimum = checked((ulong)(space / (uint)(replicas + 1)));
-        var remainder = space % (uint)(replicas + 1);
+        var minimum = ulong.CreateChecked(space / uint.CreateChecked(replicas + 1));
+        var remainder = space % uint.CreateChecked(replicas + 1);
         _ = await Assert.That(smallest).IsEqualTo(minimum);
         _ = await Assert.That(moved).IsGreaterThanOrEqualTo(minimum);
         _ = await Assert.That(moved).IsLessThanOrEqualTo(minimum + (remainder == 0 ? 0UL : 1UL));
@@ -201,6 +207,27 @@ public sealed class DynamicWholeBalanceTests
         _ = Directory.CreateDirectory(results);
         var name = string.Create(CultureInfo.InvariantCulture, $"rf{replicas}-{(populated ? "populated" : "empty")}-whole-balance.json");
         await File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
+    }
+
+    private static async Task VerifyCandidateAsync(JsonObject membership, DynamicProcessNode[] founders, DynamicProcessNode candidate)
+    {
+        var expected = new HashSet<string>(StringComparer.Ordinal) { candidate.NodeId };
+        for (var i = 1; i < founders.Length; i++)
+            _ = expected.Add(founders[i].NodeId);
+
+        var assigned = 0;
+        foreach (var group in membership)
+        {
+            var members = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var voter in group.Value!.AsArray())
+                _ = members.Add(voter!.GetValue<string>());
+            if (!members.Contains(candidate.NodeId))
+                continue;
+            _ = await Assert.That(expected.SetEquals(members)).IsTrue();
+            assigned++;
+        }
+
+        _ = await Assert.That(assigned).IsEqualTo(1);
     }
 
     private static async Task<JsonObject> VerifyLiveAuthorityAsync(
@@ -378,8 +405,8 @@ public sealed class DynamicWholeBalanceTests
                     .Because($"Key {deleted} in group {group} must remain deleted after cold recovery.");
             }
 
-            var owner = await DynamicTopologyProbe.ReadOwnershipAsync(endpoint, fresh, 0, token);
-            _ = await Assert.That(owner.GroupId).IsEqualTo(group);
+            var (ownerGroup, _, _) = await DynamicTopologyProbe.ReadOwnershipAsync(endpoint, fresh, 0, token);
+            _ = await Assert.That(ownerGroup).IsEqualTo(group);
             await cache.SetAsync(fresh, "created", cancellationToken: token);
             _ = await Assert.That((await cache.GetValueAsync(fresh, token)).Value).IsEqualTo("created");
             await cache.SetAsync(fresh, "overwritten", cancellationToken: token);
@@ -396,29 +423,6 @@ public sealed class DynamicWholeBalanceTests
     private static ValueTask<ISquirixClient> ConnectAsync(Uri endpoint, CancellationToken token) => SquirixClient.ConnectAsync(
         new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { endpoint } }, DynamicProcessTls.CreateClientOptions(), token);
 
-    /// <summary>Every final workload key must stay inside its selected 64-bit interval.</summary>
-    /// <param name="groups">Group count after admission.</param>
-    [Test]
-    [Arguments(4)]
-    [Arguments(6)]
-    public async Task FreshKeysCoverExpandedGroups(int groups)
-    {
-        var space = UInt128.One << 64;
-        foreach (var prefix in new[] { "before-restart-", "after-restart-" })
-        {
-            for (var i = 0; i < groups; i++)
-            {
-                var start = space * (uint)i / (uint)groups;
-                var end = space * (uint)(i + 1) / (uint)groups;
-                var key = DynamicTopologyProbe.FindRangeKey(prefix, start, end);
-                _ = await Assert.That(key).IsNotNull();
-                _ = await Assert.That(key!).StartsWith(prefix, StringComparison.Ordinal);
-                var hash = RangePartitioner.Hash(key!);
-                _ = await Assert.That(hash >= start && hash < end).IsTrue();
-            }
-        }
-    }
-
     private static string[] CreateSampleKeys()
     {
         var keys = new string[16_384];
@@ -428,7 +432,7 @@ public sealed class DynamicWholeBalanceTests
         {
             var key = string.Create(CultureInfo.InvariantCulture, $"balance{attempt}");
             attempt++;
-            var bucket = (int)(RangePartitioner.Hash(key) >> 50);
+            var bucket = int.CreateChecked(RangePartitioner.Hash(key) >> 50);
             if (keys[bucket] != null)
                 continue;
 

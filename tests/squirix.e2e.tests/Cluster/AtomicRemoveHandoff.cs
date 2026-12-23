@@ -30,6 +30,7 @@ internal sealed class AtomicRemoveHandoff
     {
         var first = await writer.GetCacheAsync<long>("atomic-remove-handoff", token);
         var second = await reader.GetCacheAsync<long>("atomic-remove-handoff", token);
+
         // A suffix changes the full-key hash. Select the second key inside the same transferred child.
         string[] keys = [moving, RangeProcessKeys.Moving(moving + "-atomic")];
         await first.SetAsync(keys[0], 1, cancellationToken: token);
@@ -73,8 +74,8 @@ internal sealed class AtomicRemoveHandoff
     {
         var events = _history.Snapshot();
         var order = AtomicRemoveHistory.Witness(events);
-        var report = new { keys = _keys, rejectedKeys = new[] { _keys[0], Outside }, recovery, events, order, accepted = order != null };
-        await File.WriteAllTextAsync(prefix + ".atomic.json", JsonSerializer.Serialize(report), token);
+        var report = new HistoryJsonContext.AtomicWitness(_keys, [_keys[0], Outside], recovery, events, order, order != null);
+        await File.WriteAllTextAsync(prefix + ".atomic.json", JsonSerializer.Serialize(report, HistoryJsonContext.Default.AtomicWitnessInfo), token);
         _ = await Assert.That(order).IsNotNull();
     }
 
@@ -84,11 +85,9 @@ internal sealed class AtomicRemoveHandoff
         var invoked = _history.Begin();
         var value = await ReadAsync(_keys[index], token);
         var kind = index == 0 ? AtomicRemoveHistory.Action.ReadFirst : AtomicRemoveHistory.Action.ReadSecond;
-        _history.End(invoked, kind, value.Found ? checked((int)value.Value) : 0);
+        _history.End(invoked, kind, value.Found ? int.CreateChecked(value.Value) : 0);
         if (value.Found)
-        {
             _ = await Assert.That(value.Value).IsEqualTo(index + 1L);
-        }
 
         return value;
     }

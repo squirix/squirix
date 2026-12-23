@@ -44,26 +44,7 @@ public sealed class DynamicLargeTransferTests
         var cache = await client.GetCacheAsync<string>("dynamic-large", token);
         var (source, oldEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Key(0), 1, token);
 
-        // Published ownership does not imply that the current leader can serve Native requests.
-        var beforeSeed = await Eventually.SucceedsAsync(
-            cache,
-            static (current, stopping) => current.GetEntryAsync(Key(0), stopping),
-            TimeSpan.FromSeconds(30),
-            [],
-            token);
-        _ = await Assert.That(beforeSeed.Found).IsFalse();
-        var deadlines = new DateTime[Markers.Length];
-        try
-        {
-            await SeedAsync(cache, token);
-            await VerifyValuesAsync(cache, deadlines, token);
-        }
-        catch (Exception error) when (error is SquirixTransportException or CommitOutcomeUnknownException)
-        {
-            await ReportClockRefusalsAsync(processes);
-
-            throw;
-        }
+        var deadlines = await PrepareAsync(cache, processes, token);
 
         using var candidate = new DynamicProcessNode("large-candidate");
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
@@ -77,8 +58,8 @@ public sealed class DynamicLargeTransferTests
         _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
         for (var index = 1; index < Markers.Length; index++)
         {
-            var owner = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, Key(index), 1, token);
-            _ = await Assert.That((owner.GroupId, owner.Epoch)).IsEqualTo((target, epoch)).Because(Key(index));
+            var (ownerGroup, ownerEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, Key(index), 1, token);
+            _ = await Assert.That((ownerGroup, ownerEpoch)).IsEqualTo((target, epoch)).Because(Key(index));
         }
 
         await VerifyValuesAsync(cache, deadlines, token);
@@ -103,6 +84,32 @@ public sealed class DynamicLargeTransferTests
         _ = await Assert.That(recovered.Found).IsTrue();
         await VerifyValuesAsync(cache, deadlines, token);
         await SaveAsync(directory, (source, target, epoch, movedAfter), (victim, term, replacement, replacementTerm, recoveredAfter), token);
+    }
+
+    private static async Task<DateTime[]> PrepareAsync(ICache<string> cache, ServerProcess[] processes, CancellationToken token)
+    {
+        // Published ownership does not imply that the current leader can serve Native requests.
+        var beforeSeed = await Eventually.SucceedsAsync(
+            cache,
+            static (current, stopping) => current.GetEntryAsync(Key(0), stopping),
+            TimeSpan.FromSeconds(30),
+            [],
+            token);
+        _ = await Assert.That(beforeSeed.Found).IsFalse();
+        var deadlines = new DateTime[Markers.Length];
+        try
+        {
+            await SeedAsync(cache, token);
+            await VerifyValuesAsync(cache, deadlines, token);
+        }
+        catch (Exception error) when (error is SquirixTransportException or CommitOutcomeUnknownException)
+        {
+            await ReportClockRefusalsAsync(processes);
+
+            throw;
+        }
+
+        return deadlines;
     }
 
     private static string Key(int index) => RangeProcessKeys.Moving(string.Create(CultureInfo.InvariantCulture, $"item-{index:D2}"));

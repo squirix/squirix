@@ -19,12 +19,12 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class DynamicPartitionProcessTests
 {
     private const string Cache = "admitted-peer-partition";
-    private static readonly string Key = RangeProcessKeys.Moving("partition");
-    private static readonly string Absent = RangeProcessKeys.Moving("partition-absent");
     private const string MajorityNative = "confirmed-majority";
     private const string MajorityResp = "confirmed-majority-resp";
     private const string RotationNative = "confirmed-rotated-majority";
     private const string RotationResp = "confirmed-rotated-majority-resp";
+    private static readonly string Key = RangeProcessKeys.Moving("partition");
+    private static readonly string Absent = RangeProcessKeys.Moving("partition-absent");
 
     /// <summary>A higher-term original voter holds the only authority while the admitted primary's peer sockets are partitioned.</summary>
     /// <param name="replicas">The number of voters per data group.</param>
@@ -57,24 +57,18 @@ public sealed class DynamicPartitionProcessTests
     internal static async Task VerifyAsync(
         (string Directory, Guid Cluster) deployment, DynamicProcessNode[] nodes, ServerProcess[] running, DynamicPeerRelays? relays, CancellationToken token)
     {
-        var seed = nodes[0].Uri;
-        var (source, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, Key, 1, token);
+        var (source, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Key, 1, token);
         using var candidate = new DynamicProcessNode("partition-candidate", isolatedUser: relays == null);
         relays?.Attach(candidate, token);
         await File.WriteAllBytesAsync(Path.Join(deployment.Directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         await using var joined = await candidate.JoinAsync(deployment.Directory, deployment.Cluster, nodes[^1], nodes.Length, token);
         await DynamicWholeBalanceTests.RequestExpansionAsync(deployment.Directory, deployment.Cluster, nodes, candidate, token);
-        var (group, moved, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, Key, epoch + 2, token);
-        _ = await Assert.That(moved).IsEqualTo(epoch + 2);
-        _ = await Assert.That(group).IsNotEqualTo(source);
-        _ = await Assert.That(voters.Length).IsEqualTo(nodes.Length);
-        _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
-        for (var i = 1; i < nodes.Length; i++)
-            _ = await Assert.That(Array.IndexOf(voters, nodes[i].NodeId)).IsGreaterThanOrEqualTo(0);
-        var former = await DynamicTopologyProbe.FindLeaderAsync(seed, Key, moved, null, token);
+        var (group, moved, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Key, epoch + 2, token);
+        await VerifyVotersAsync(nodes, candidate, (group, moved, voters), (source, epoch));
+        var former = await DynamicTopologyProbe.FindLeaderAsync(nodes[0].Uri, Key, moved, null, token);
         _ = await Assert.That(former.Endpoint).IsEqualTo(joined.Uri);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
-        options.Endpoints.Add(seed);
+        options.Endpoints.Add(nodes[0].Uri);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>(Cache, token);
         await cache.SetAsync(Key, "before-peer-cut", cancellationToken: token);
@@ -86,7 +80,7 @@ public sealed class DynamicPartitionProcessTests
         var network = (Ports(nodes, candidate), relays);
         await using (await BeginFaultAsync(network, candidate, joined.Id, token))
         {
-            successor = await DynamicTopologyProbe.FindLeaderAsync(seed, Key, moved, former.Endpoint, token);
+            successor = await DynamicTopologyProbe.FindLeaderAsync(nodes[0].Uri, Key, moved, former.Endpoint, token);
             _ = await Assert.That(successor.Term).IsGreaterThan(former.Term);
             await cache.SetAsync(Key, MajorityNative, cancellationToken: token);
             replacing = Array.FindIndex(running, process => process.Uri == successor.Endpoint);
@@ -109,6 +103,22 @@ public sealed class DynamicPartitionProcessTests
         await VerifyNoQuorumAsync(members, voters, (observer, joined), (group, active), network, token);
         var recovered = await VerifyRecoveryAsync(members, (joined.Uri, group, moved), cache, values, token);
         await SaveAsync(deployment.Directory, (nodes.Length, group, moved), (former, successor, recovered), rotation, token);
+    }
+
+    private static async Task VerifyVotersAsync(
+        DynamicProcessNode[] nodes,
+        DynamicProcessNode candidate,
+        (string Group, ulong Moved, string[] Voters) placement,
+        (string Source, ulong Epoch) initial)
+    {
+        var (group, moved, voters) = placement;
+        var (source, epoch) = initial;
+        _ = await Assert.That(moved).IsEqualTo(epoch + 2);
+        _ = await Assert.That(group).IsNotEqualTo(source);
+        _ = await Assert.That(voters.Length).IsEqualTo(nodes.Length);
+        _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        for (var i = 1; i < nodes.Length; i++)
+            _ = await Assert.That(Array.IndexOf(voters, nodes[i].NodeId)).IsGreaterThanOrEqualTo(0);
     }
 
     private static async Task<Rotation> RotateAuthorityAsync(

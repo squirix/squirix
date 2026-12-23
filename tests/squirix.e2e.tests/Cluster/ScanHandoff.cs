@@ -28,6 +28,7 @@ internal sealed class ScanHandoff
         var other = await client.GetCacheAsync<long>("scan-other", token);
         await cache.SetAsync(keys.Moving, 1, cancellationToken: token);
         await cache.SetAsync(keys.Stationary, 2, cancellationToken: token);
+
         // Cover three distinct founders at RF3 and RF5. Two names also exist in the preserved namespace.
         await other.SetAsync(keys.Stationary, 3, cancellationToken: token);
         await other.SetAsync(RangeProcessKeys.Middle("scan-other"), 4, cancellationToken: token);

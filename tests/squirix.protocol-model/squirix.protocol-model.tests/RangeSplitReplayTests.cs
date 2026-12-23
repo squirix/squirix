@@ -19,6 +19,10 @@ public sealed class RangeSplitReplayTests
     private static readonly GeometrySpan Right = Parent with { Id = Id(23), Start = Left.End, Epoch = 2 };
     private static readonly GeometryPlan Split = new(Id(30), GeometryAction.Split, Parent, null, Left, Right, 1, 1);
 
+    /// <summary>Enumerates all schedules and replication factors from the base model.</summary>
+    /// <returns>Matrix rows and voter counts.</returns>
+    public static IEnumerable<(int Row, int Replicas)> Schedules() => ParallelHandoffModelTests.Schedules();
+
     /// <summary>Runs each guarded schedule and its negative control with fresh child identities.</summary>
     /// <param name="row">X matrix row.</param>
     /// <param name="replicas">Data group voter count.</param>
@@ -36,10 +40,6 @@ public sealed class RangeSplitReplayTests
         _ = await Assert.That(ParallelHandoffModelTests.Replay(row, replicas, cover)).IsTrue();
     }
 
-    /// <summary>Enumerates all schedules and replication factors from the base model.</summary>
-    /// <returns>Matrix rows and voter counts.</returns>
-    public static IEnumerable<(int Row, int Replicas)> Schedules() => ParallelHandoffModelTests.Schedules();
-
     /// <summary>Every interrupted owner or catalog prefix must recover the same indivisible authority.</summary>
     /// <param name="catalog">Whether the interruption affects the catalog log.</param>
     [Test]
@@ -56,14 +56,12 @@ public sealed class RangeSplitReplayTests
         }
 
         foreach (var fenced in new[] { false, true })
-        {
             for (var edge = 1; edge <= (fenced ? 5 : 4); edge++)
             {
                 var trace = new History();
                 trace.Abort(fenced, group, edge);
                 _ = await Assert.That(trace.Drained()).IsTrue();
             }
-        }
     }
 
     /// <summary>Only the selected child changes authority, even after an election between seal and publication.</summary>
@@ -85,20 +83,20 @@ public sealed class RangeSplitReplayTests
         trace.Reject(GeometryStep.Reserve, Catalog, move with { Successor = moved with { Id = Parent.Id } });
         trace.Apply(GeometryStep.Reserve, Catalog, move);
         trace.Apply(GeometryStep.Fence, Source, move);
-        trace.Serve(sibling);
+        trace.Serve(in sibling);
         trace.Apply(GeometryStep.Seal, Target, move);
         trace.Restart(Target);
         trace.Apply(GeometryStep.Decide, Catalog, move);
         trace.Reject(GeometryStep.Activate, Target, move with { Parent = sibling });
         trace.Apply(GeometryStep.Activate, Target, move);
-        trace.Serve(sibling);
+        trace.Serve(in sibling);
         trace.Apply(GeometryStep.Publish, Catalog, move);
         trace.Apply(GeometryStep.Release, Source, move);
         trace.Apply(GeometryStep.Finish, Catalog, move);
-        trace.Serve(moved);
-        trace.Serve(sibling);
-        trace.Serve(Control);
-        _ = await Assert.That(trace.CanServe(child) || trace.CanServe(Parent)).IsFalse();
+        trace.Serve(in moved);
+        trace.Serve(in sibling);
+        trace.Serve(in Control);
+        _ = await Assert.That(trace.CanServe(in child) || trace.CanServe(in Parent)).IsFalse();
         _ = await Assert.That(trace.Drained()).IsTrue();
     }
 
@@ -111,7 +109,7 @@ public sealed class RangeSplitReplayTests
         private readonly Dictionary<Guid, ulong> _terms = new() { [Catalog] = 1, [Source] = 1, [Target] = 1 };
         private readonly Dictionary<Guid, ulong> _applied = new() { [Catalog] = 0, [Source] = 0, [Target] = 0 };
 
-        internal bool CanServe(GeometrySpan span) => _trace.CanServe(span);
+        internal bool CanServe(in GeometrySpan span) => _trace.CanServe(in span);
 
         internal bool Drained() => RangeGeometryTrace.Replay([Parent, Control], _accepted, _accepted.Count, true);
 
@@ -136,8 +134,10 @@ public sealed class RangeSplitReplayTests
                 Right = Right with { Id = Id(53) },
             });
 
-            void Edge(GeometryStep step, Guid group, bool parent, bool children) =>
+            void Edge(GeometryStep step, Guid group, bool parent, bool children)
+            {
                 Transition(step, group, failed, cut, parent, children);
+            }
         }
 
         internal void Abort(bool fenced, Guid failed, int cut)
@@ -152,28 +152,26 @@ public sealed class RangeSplitReplayTests
             Transition(GeometryStep.Unfreeze, Source, failed, cut, true, false);
             Transition(GeometryStep.Finish, Catalog, failed, cut, true, false);
             Reject(GeometryStep.Reserve, Catalog, Split with { Attempt = Id(61) });
-            Serve(Parent);
+            Serve(in Parent);
         }
 
         internal GeometrySpan[] ConfirmedCover()
         {
             Check(false, true);
-            Serve(Left);
-            Serve(Right);
-            Serve(Control);
-            if (!Drained())
-                throw new InvalidOperationException("Split history has not drained.");
-            return [Left, Right, Control];
+            Serve(in Left);
+            Serve(in Right);
+            Serve(in Control);
+            return Drained() ? [Left, Right, Control] : throw new InvalidOperationException("Split history has not drained.");
         }
 
-        internal void Serve(GeometrySpan span) =>
-            Accept(new(_accepted.Count + 1, GeometryStep.Serve, span.Owner, 1, Authority: span,
-                Term: _terms[span.Owner], Applied: _applied[span.Owner]));
+        internal void Serve(in GeometrySpan span) =>
+            Accept(new(_accepted.Count + 1, GeometryStep.Serve, span.Owner, 1, Authority: span, Term: _terms[span.Owner], Applied: _applied[span.Owner]));
 
         internal void Apply(GeometryStep step, Guid group, GeometryPlan plan)
         {
             Accept(Next(step, group, plan));
-            _applied[group]++;
+            var current = _applied[group];
+            _applied[group] = current + 1;
         }
 
         internal void Reject(GeometryStep step, Guid group, GeometryPlan plan) => Reject(Next(step, group, plan));
@@ -181,16 +179,16 @@ public sealed class RangeSplitReplayTests
         internal void Restart(Guid group)
         {
             Accept(new(_accepted.Count + 1, GeometryStep.Crash, group, 1));
-            if (group == Source && (CanServe(Parent) || CanServe(Left) || CanServe(Right)))
+            if (group == Source && (CanServe(in Parent) || CanServe(in Left) || CanServe(in Right)))
                 throw new InvalidOperationException("An offline owner served data.");
-            var recover = new RangeGeometryEvent(_accepted.Count + 1, GeometryStep.Recover, group, 1,
-                Term: _terms[group] + 1, Applied: _applied[group], Recoverable: true);
+            var recover = new RangeGeometryEvent(_accepted.Count + 1, GeometryStep.Recover, group, 1, Term: _terms[group] + 1, Applied: _applied[group], Recoverable: true);
             Reject(recover with { Recoverable = false });
             Reject(recover with { Term = _terms[group] });
             if (recover.Applied > 0)
                 Reject(recover with { Applied = recover.Applied - 1 });
             Accept(recover);
-            _terms[group]++;
+            var current = _terms[group];
+            _terms[group] = current + 1;
         }
 
         private void Transition(GeometryStep step, Guid group, Guid failed, int cut, bool parent, bool children)
@@ -206,13 +204,12 @@ public sealed class RangeSplitReplayTests
 
         private void Check(bool parent, bool children)
         {
-            if (CanServe(Parent) != parent || CanServe(Left) != children || CanServe(Right) != children || !CanServe(Control))
+            if (CanServe(in Parent) != parent || CanServe(in Left) != children || CanServe(in Right) != children || !CanServe(in Control))
                 throw new InvalidOperationException($"Unexpected split authority at sequence {_accepted.Count}.");
         }
 
         private RangeGeometryEvent Next(GeometryStep step, Guid group, GeometryPlan plan) =>
-            new(_accepted.Count + 1, step, group, 1, plan, Term: _terms[group], Applied: _applied[group] + 1,
-                Recoverable: step is GeometryStep.Activate or GeometryStep.Seal);
+            new(_accepted.Count + 1, step, group, 1, plan, Term: _terms[group], Applied: _applied[group] + 1, Recoverable: step is GeometryStep.Activate or GeometryStep.Seal);
 
         private void Accept(RangeGeometryEvent item)
         {

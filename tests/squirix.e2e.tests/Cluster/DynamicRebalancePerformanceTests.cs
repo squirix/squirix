@@ -103,12 +103,7 @@ public sealed class DynamicRebalancePerformanceTests
             _ = complete.TrySetResult();
             var observations = await Task.WhenAll(load);
 
-            _ = await Assert.That(target).IsNotEqualTo(source);
-            _ = await Assert.That(finalEpoch).IsEqualTo(epoch + 2);
-            _ = await Assert.That(voters.Length).IsEqualTo(Replicas);
-            _ = await Assert.That(Array.IndexOf(voters, nodes.Candidate.NodeId)).IsGreaterThanOrEqualTo(0);
-            for (var i = 0; i < ProbeKeys; i++)
-                _ = await Assert.That((await cache.GetValueAsync(ProbeKey(i), token)).Value).IsEqualTo(payload);
+            await VerifyCutoverAsync(cache, (source, epoch), (target, finalEpoch, voters), nodes.Candidate, payload, token);
 
             memory["afterCutover"] = ReadMemory(members);
             await SaveMetricsAsync(prefix + ".after", members, token);
@@ -123,6 +118,24 @@ public sealed class DynamicRebalancePerformanceTests
             _ = complete.TrySetResult();
             _ = await Task.WhenAll(load);
         }
+    }
+
+    private static async Task VerifyCutoverAsync(
+        ICache<string> cache,
+        (string Source, ulong Epoch) initial,
+        (string Target, ulong FinalEpoch, string[] Voters) placement,
+        DynamicProcessNode candidate,
+        string payload,
+        CancellationToken token)
+    {
+        var (source, epoch) = initial;
+        var (target, finalEpoch, voters) = placement;
+        _ = await Assert.That(target).IsNotEqualTo(source);
+        _ = await Assert.That(finalEpoch).IsEqualTo(epoch + 2);
+        _ = await Assert.That(voters.Length).IsEqualTo(Replicas);
+        _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        for (var i = 0; i < ProbeKeys; i++)
+            _ = await Assert.That((await cache.GetValueAsync(ProbeKey(i), token)).Value).IsEqualTo(payload);
     }
 
     private static async Task SeedAsync(ICache<string> cache, string[][] keys, string payload, CancellationToken token)
@@ -243,8 +256,13 @@ public sealed class DynamicRebalancePerformanceTests
     }
 
     private static async Task SaveReportAsync(
-        RunSettings run, string prefix, List<Sample>[] observations, JsonObject memory, (string Source, string Target) groups,
-        (long Started, long Join, long Cutover, long Finished) time, CancellationToken token)
+        RunSettings run,
+        string prefix,
+        List<Sample>[] observations,
+        JsonObject memory,
+        (string Source, string Target) groups,
+        (long Started, long Join, long Cutover, long Finished) time,
+        CancellationToken token)
     {
         var batches = JsonNode.Parse(await File.ReadAllTextAsync(prefix + ".batches.json", token))!.AsObject();
         var fence = new List<(long From, long To)>();

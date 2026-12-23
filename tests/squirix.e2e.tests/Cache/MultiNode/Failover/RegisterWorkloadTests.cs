@@ -2,10 +2,6 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures;
-using Squirix.Internal;
-using Squirix.Internal.Cluster.Reliability;
-using Squirix.Internal.Cluster.Transport;
-using Squirix.Networking.Scurry;
 using Squirix.Server.TestKit;
 using Squirix.Transport;
 using TUnit.Assertions;
@@ -27,34 +23,15 @@ public sealed class RegisterWorkloadTests
     /// <param name="detail">Response detail.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
-    [Arguments(CacheTransportStatusCode.Unavailable, Frames.OwnerUnreachableDetail)]
-    [Arguments(CacheTransportStatusCode.Unavailable, ClusterNativeRedirect.Retry)]
+    [Arguments(CacheTransportStatusCode.Unavailable, RegisterCapture.OwnerUnreachable)]
+    [Arguments(CacheTransportStatusCode.Unavailable, RegisterCapture.Retry)]
     [Arguments(CacheTransportStatusCode.ResourceExhausted, "Server is overloaded (replica_apply_pending).")]
     public async Task RefusedSdkWriteCannotExplainRead(CacheTransportStatusCode code, string detail, CancellationToken token)
     {
-        string? sent = null;
-        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(5), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "register");
-        await using var client = new BinaryCacheClient(new Uri("https://localhost"), null, null, (_, request, _, _) =>
-        {
-            sent = ((SetEntryAsyncRequest)request).OperationId;
-            return Task.FromException<WireMessage>(new SquirixTransportException(new CallStatus(code, detail)));
-        });
-        var pool = IClientPool.Mock(MockBehavior.Strict);
-        _ = pool.ForNode("node").Returns(new NodeClient(client, policy));
-        var cache = new RemoteCache<long>("demo", new EndpointFailover(["node"], "node", TimeSpan.FromSeconds(30), TimeProvider.System),
-            pool.Object, RemoteClientSessionFactory.CreateSerializer());
-        var workload = new RegisterWorkload(cache, cache, Keys);
-        await workload.RunAsync(1, 0, token);
-        var history = workload.History;
+        var (history, sent) = await RegisterCapture.RecordRefusalAsync(code, detail, Keys[0], token);
         var write = history.Snapshot().Writes[0];
         _ = await Assert.That(write.Stamp.Operation).IsEqualTo(sent);
         _ = await Assert.That(write.Stamp.Refused).IsTrue();
-        var begin = history.Begin(cache);
-        var end = history.End();
-        history.RecordRead(new RegisterRead("k", begin.Start, end.End, 1)
-        {
-            Stamp = new RegisterStamp(begin.Client, Guid.NewGuid().ToString("N"), begin.Invocation, end.Completion, false),
-        });
         _ = await Assert.That(history.Check(token)).IsNotEmpty();
     }
 

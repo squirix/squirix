@@ -12,8 +12,9 @@ namespace Squirix.E2ETests.Cache.MultiNode.Failover;
 public sealed class RegisterLinearizabilityTests
 {
     /// <summary>Either concurrent write may win, but an overwritten value cannot reappear.</summary>
+    /// <param name="token">Cancels the linearizability search.</param>
     [Test]
-    public async Task ContestedCallsRequireOneJointOrder()
+    public async Task ContestedCallsRequireOneJointOrder(CancellationToken token)
     {
         var first = Guid.NewGuid();
         var second = Guid.NewGuid();
@@ -21,15 +22,16 @@ public sealed class RegisterLinearizabilityTests
         RegisterWrite b = new("k", 2, 2, 3, true) { Stamp = new(second, "b", 2, 3, false) };
         RegisterRead one = new("k", 5, 6, 1);
         RegisterRead two = new("k", 7, 8, 2);
-        _ = await Assert.That(RegisterLinearizability.Check([a, b], [one])).IsEmpty();
-        _ = await Assert.That(RegisterLinearizability.Check([a, b], [two])).IsEmpty();
-        _ = await Assert.That(RegisterLinearizability.Check([a, b], [one, two])).HasSingleItem();
-        _ = await Assert.That(RegisterLinearizability.Check([a, b with { Value = 1 }], [one])).HasSingleItem();
-        _ = await Assert.That(RegisterLinearizability.Check([a, b with { Stamp = b.Stamp with { Client = first } }], [one])).HasSingleItem();
-        _ = await Assert.That(RegisterLinearizability.Check([a, b, new RegisterWrite("k", 3, 5, 6, true)
+        _ = await Assert.That(RegisterLinearizability.Check([a, b], [one], token)).IsEmpty();
+        _ = await Assert.That(RegisterLinearizability.Check([a, b], [two], token)).IsEmpty();
+        _ = await Assert.That(RegisterLinearizability.Check([a, b], [one, two], token)).HasSingleItem();
+        _ = await Assert.That(RegisterLinearizability.Check([a, b with { Value = 1 }], [one], token)).HasSingleItem();
+        _ = await Assert.That(RegisterLinearizability.Check([a, b with { Stamp = b.Stamp with { Client = first } }], [one], token)).HasSingleItem();
+        var third = new RegisterWrite("k", 3, 5, 6, true)
         {
             Stamp = new RegisterStamp(first, "c", 5, 6, false),
-        }], [two])).HasSingleItem();
+        };
+        _ = await Assert.That(RegisterLinearizability.Check([a, b, third], [two], token)).HasSingleItem();
     }
 
     /// <summary>Invisible failed writes must not multiply the search when a read needs to precede an overlapping write.</summary>

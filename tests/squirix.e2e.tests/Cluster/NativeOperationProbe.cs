@@ -17,8 +17,17 @@ internal static class NativeOperationProbe
         _ = await Assert.That(await cache.UpdateAsync(key, "missing", token)).IsFalse();
         await cache.AddAsync(key, "one", cancellationToken: token);
         _ = await Assert.That(await cache.TryAddAsync(key, "duplicate", cancellationToken: token)).IsFalse();
-        _ = await Assert.That(async () => await cache.AddAsync(key, "duplicate", cancellationToken: token))
-            .Throws<CacheConflictException>();
+        Exception? failure = null;
+        try
+        {
+            await cache.AddAsync(key, "duplicate", cancellationToken: token);
+        }
+        catch (CacheConflictException error)
+        {
+            failure = error;
+        }
+
+        _ = await Assert.That(failure).IsTypeOf<CacheConflictException>();
         var first = await cache.GetEntryAsync(key, token);
         _ = await Assert.That(first.Found).IsTrue();
         _ = await Assert.That(first.Entry!.Value).IsEqualTo("one");
@@ -48,13 +57,18 @@ internal static class NativeOperationProbe
         _ = await Assert.That(created.Value).IsEqualTo("created");
         var read = await cache.GetOrAddAsync(key, static (_, _) => Task.FromResult<string?>("not-used"), cancellationToken: token);
         _ = await Assert.That(read.Value).IsEqualTo("created");
+        await VerifyBatchAsync(cache, dynamicCluster, key, other, token);
+    }
+
+    private static async Task VerifyBatchAsync(ICache<string> cache, bool dynamicCluster, string key, string other, CancellationToken token)
+    {
         var writes = await cache.SetManyAsync([new(key, "left"), new(other, "right")], cancellationToken: token);
         _ = await Assert.That(writes.Count).IsEqualTo(2);
         foreach (var write in writes)
             _ = await Assert.That(write.Error == null && write.Result).IsTrue();
         var reads = await cache.GetManyAsync([other, key, other], token);
         _ = await Assert.That(reads.Count).IsEqualTo(3);
-        for (int i = 0; i < reads.Count; i++)
+        for (var i = 0; i < reads.Count; i++)
         {
             _ = await Assert.That(reads[i].Error).IsNull();
             _ = await Assert.That(reads[i].Result.Value).IsEqualTo(i == 1 ? "left" : "right");
@@ -68,7 +82,17 @@ internal static class NativeOperationProbe
         _ = await Assert.That((await cache.GetValueAsync(key, token)).Found).IsFalse();
         await cache.SetAsync(key, "clear-me", cancellationToken: token);
         var page = await cache.ScanAsync(10, cancellationToken: token);
-        _ = await Assert.That(page.Keys.Contains(key)).IsTrue();
+        var found = false;
+        foreach (var candidate in page.Keys)
+        {
+            if (string.Equals(candidate, key, StringComparison.Ordinal))
+            {
+                found = true;
+                break;
+            }
+        }
+
+        _ = await Assert.That(found).IsTrue();
         long removed = 0;
         foreach (var group in await cache.ClearAsync(token))
         {

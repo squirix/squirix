@@ -58,7 +58,7 @@ internal static class DynamicRegisterHandoff
             await WaitForProgressAsync(workload.History, Stopwatch.GetTimestamp(), token);
             _ = done.TrySetResult();
             await running;
-            await RegisterHistoryFile.SaveAsync(prefix + ".before-restart.history.json", workload.History, token, complete: false);
+            await RegisterHistoryFile.SaveAsync(prefix + ".before-restart.history.json", workload.History, token, false);
             await DynamicHandoffTiming.SaveAsync(
                 prefix, workload.History, (workloadStarted, joinAt, timing.Cutover, timing.Fault, timing.Exited, timing.Recovered), (Moving, Stationary), token);
             await VerifyRestartAsync(
@@ -291,27 +291,7 @@ internal static class DynamicRegisterHandoff
         }
         catch (TimeoutException failure)
         {
-            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            foreach (var start in starting)
-            {
-                if (!start.IsCompletedSuccessfully)
-                    continue;
-
-                var process = await start;
-                try
-                {
-                    var view = await DynamicTopologyProbe.Diagnostics.ReadObservationAsync(process.Uri, Moving, budget.Token);
-                    await Console.Out.WriteLineAsync($"{process.Uri} {view}".AsMemory(), budget.Token);
-                    await process.StopAsync(budget.Token);
-                    var output = await process.ReadOutputTailAsync().WaitAsync(budget.Token);
-                    await File.WriteAllTextAsync($"{prefix}.restart-{process.Uri.Port}.log", output, budget.Token);
-                    await Console.Out.WriteLineAsync(output.AsMemory(), budget.Token);
-                }
-                catch (Exception error)
-                {
-                    failure.Data[process.Uri] = error;
-                }
-            }
+            await ReportTimeoutAsync(starting, prefix, failure);
 
             throw;
         }
@@ -322,6 +302,31 @@ internal static class DynamicRegisterHandoff
 
         var volumes = Array.ConvertAll(cluster.Nodes, node => Path.Join(cluster.Directory, node.NodeId));
         await RegisterEffects.VerifyAsync(prefix + ".effects.json", volumes, registers.History, token);
+    }
+
+    private static async Task ReportTimeoutAsync(Task<ServerProcess>[] starting, string prefix, TimeoutException failure)
+    {
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        foreach (var start in starting)
+        {
+            if (!start.IsCompletedSuccessfully)
+                continue;
+
+            var process = await start;
+            try
+            {
+                var view = await DynamicTopologyProbe.Diagnostics.ReadObservationAsync(process.Uri, Moving, budget.Token);
+                await Console.Out.WriteLineAsync($"{process.Uri} {view}".AsMemory(), budget.Token);
+                await process.StopAsync(budget.Token);
+                var output = await process.ReadOutputTailAsync().WaitAsync(budget.Token);
+                await File.WriteAllTextAsync($"{prefix}.restart-{process.Uri.Port}.log", output, budget.Token);
+                await Console.Out.WriteLineAsync(output.AsMemory(), budget.Token);
+            }
+            catch (Exception error)
+            {
+                failure.Data[process.Uri] = error;
+            }
+        }
     }
 
     private static async Task VerifyRestartedKeyAsync(

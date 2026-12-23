@@ -2,7 +2,6 @@ using System;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.E2ETests.Cluster;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -12,19 +11,19 @@ namespace Squirix.E2ETests.Fixtures.ProcessHosting;
 /// <summary>Keeps one writer active on a separate range while the cluster changes ownership of the tested range.</summary>
 internal sealed class DynamicJoinWriteProbe : IAsyncDisposable
 {
-    internal static readonly string Key = RangeProcessKeys.Retained("dynamic-join-steady");
-
     private const string DefinitiveRouteRefusal = "cluster_route_unavailable";
     private readonly TaskCompletionSource _firstWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ICache<string> _cache;
+    private readonly string _key;
     private readonly Task _writer;
     private long _acknowledged;
     private long _preflightRefusals;
     private int _stopping;
 
-    internal DynamicJoinWriteProbe(ICache<string> cache, CancellationToken cancellationToken)
+    internal DynamicJoinWriteProbe(ICache<string> cache, string key, CancellationToken cancellationToken)
     {
         _cache = cache;
+        _key = key;
         _writer = WriteUntilStoppedAsync(cancellationToken);
     }
 
@@ -47,7 +46,7 @@ internal sealed class DynamicJoinWriteProbe : IAsyncDisposable
         _ = await Assert.That(Acknowledged).IsGreaterThan(before);
         await DisposeAsync().ConfigureAwait(false);
         var through = Acknowledged;
-        var read = await _cache.GetValueAsync(Key, token).ConfigureAwait(false);
+        var read = await _cache.GetValueAsync(_key, token).ConfigureAwait(false);
         _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, through.ToString(CultureInfo.InvariantCulture)));
         var progress = $"Stationary writes before join {before}, after join {through}, definite preflight refusals {_preflightRefusals}";
         await Console.Out.WriteLineAsync(progress.AsMemory(), token);
@@ -61,7 +60,7 @@ internal sealed class DynamicJoinWriteProbe : IAsyncDisposable
             var next = checked(sequence + 1);
             try
             {
-                await _cache.SetAsync(Key, next.ToString(CultureInfo.InvariantCulture), cancellationToken: cancellationToken).ConfigureAwait(false);
+                await _cache.SetAsync(_key, next.ToString(CultureInfo.InvariantCulture), cancellationToken: cancellationToken).ConfigureAwait(false);
                 sequence = next;
                 _ = Interlocked.Exchange(ref _acknowledged, sequence);
                 _ = _firstWrite.TrySetResult();

@@ -2,13 +2,15 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using JetBrains.Annotations;
 using Squirix.Client;
-using Squirix.Transport;
 using Squirix.E2ETests.Fixtures;
+using Squirix.Transport;
 
 namespace Squirix.RegisterTestKit;
 
 /// <summary>Records one SDK history through both transitions, preserving retries and failed calls.</summary>
+[UsedImplicitly]
 internal sealed class GeometryRegisters
 {
     private readonly RegisterHistory _history;
@@ -50,9 +52,9 @@ internal sealed class GeometryRegisters
         }
 
         var violations = await RegisterHistoryFile.CheckAsync(path, token);
-        if (violations.Count != 0)
-            throw new InvalidDataException(string.Join(Environment.NewLine, violations));
-        return registers._history;
+        return violations.Count == 0
+            ? registers._history
+            : throw new InvalidDataException(string.Join(Environment.NewLine, violations));
     }
 
     internal async Task VerifyAsync(CancellationToken token)
@@ -73,9 +75,10 @@ internal sealed class GeometryRegisters
         var index = 0;
         foreach (var key in _history.Keys)
         {
-            pending[index++] = TryAsync(_history.WriteRegisterAsync(_writer, key, ++_value, token));
-            pending[index++] = TryAsync(_history.ReadRegisterAsync(_reader, key, token));
+            pending[index++] = ObserveCallAsync(_history.WriteRegisterAsync(_writer, key, ++_value, token));
+            pending[index++] = ObserveCallAsync(_history.ReadRegisterAsync(_reader, key, token));
         }
+
         try
         {
             await release();
@@ -86,7 +89,7 @@ internal sealed class GeometryRegisters
         }
     }
 
-    private static async Task TryAsync(Task call)
+    private static async Task ObserveCallAsync(Task call)
     {
         try
         {

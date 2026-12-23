@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,7 +14,7 @@ internal static class RegisterEffects
     internal static async Task VerifyAsync(string path, string[] volumes, RegisterHistory history, CancellationToken token)
     {
         var effects = RegisterEffectAudit.Read(volumes, history.Namespace!, token);
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(effects), token);
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(effects, HistoryJsonContext.Default.Effects), token);
         Verify(history.Snapshot().Writes, effects);
     }
 
@@ -23,10 +24,10 @@ internal static class RegisterEffects
         foreach (var write in writes)
             pending.Add(write.Stamp.Operation, write);
 
-        foreach (var effect in effects)
+        foreach (var effect in CollectionsMarshal.AsSpan(effects))
         {
             if (!pending.Remove(effect.Operation, out var write) || write.Stamp.Refused ||
-                write.Key != effect.Key || write.Value != effect.Value || string.IsNullOrEmpty(effect.Receipt))
+                !string.Equals(write.Key, effect.Key, StringComparison.Ordinal) || write.Value != effect.Value || string.IsNullOrEmpty(effect.Receipt))
                 throw new InvalidDataException($"Unexpected or repeated register effect {effect.Operation} at {effect.Group}/{effect.Index}.");
         }
 

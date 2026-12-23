@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Threading.Tasks;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -26,7 +26,7 @@ public sealed class ProcessRegisterKeysTests
         UInt128 lower = 0;
         for (var i = 0; i < ranges.Length; i++)
         {
-            var upper = space * (uint)(i + 2) / (uint)(replicas + 1);
+            var upper = space * uint.CreateChecked(i + 2) / uint.CreateChecked(replicas + 1);
             var id = i.ToString(CultureInfo.InvariantCulture);
             ranges[i] = new DynamicTopologyProbe.Interval(lower, upper, id, id, 1);
             lower = upper;
@@ -46,7 +46,7 @@ public sealed class ProcessRegisterKeysTests
             }
         }
 
-        var disk = ProcessRegisterKeys.DiskKeys(ranges[0]);
+        var disk = ProcessRegisterKeys.DiskKeys(in ranges[0]);
         _ = await Assert.That(disk.Length).IsEqualTo(6);
         foreach (var key in disk)
         {

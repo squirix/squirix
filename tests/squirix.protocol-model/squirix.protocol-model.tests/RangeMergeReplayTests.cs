@@ -56,13 +56,11 @@ public sealed class RangeMergeReplayTests
         ];
         var count = 0;
         foreach (var path in paths)
-        {
-            for (int cut = 1; cut <= path.Length; cut++)
+            for (var cut = 1; cut <= path.Length; cut++)
             {
                 Replay(path, cut, failures);
                 count++;
             }
-        }
 
         _ = await Assert.That(count).IsEqualTo(15);
     }
@@ -89,8 +87,7 @@ public sealed class RangeMergeReplayTests
         var other = new RangeGeometryTrace([Left, foreign, Neighbor, Control]);
         _ = await Assert.That(other.Observe(reserve with { Plan = Plan with { Neighbor = foreign } })).IsFalse();
         _ = await Assert.That(trace.Observe(reserve)).IsTrue();
-        var overlap = new GeometryPlan(Id(30), GeometryAction.Move, Right, null,
-            Right with { Owner = Target, Id = Id(31), Epoch = 7 }, null, 1, 1);
+        var overlap = new GeometryPlan(Id(30), GeometryAction.Move, Right, null, Right with { Owner = Target, Id = Id(31), Epoch = 7 }, null, 1, 1);
         _ = await Assert.That(trace.Observe(reserve with { Sequence = 2, Applied = 2, Plan = overlap })).IsFalse();
     }
 
@@ -108,58 +105,26 @@ public sealed class RangeMergeReplayTests
         var term = new Dictionary<Guid, ulong> { [Owner] = 1, [Catalog] = 1, [Target] = 1 };
         var applied = new Dictionary<Guid, ulong> { [Owner] = 0, [Catalog] = 0, [Target] = 0 };
         var abort = Array.IndexOf(path, GeometryStep.Abort) >= 0;
-        for (int i = 0; i < path.Length; i++)
+        var opposite = abort ? GeometryStep.Decide : GeometryStep.Abort;
+        for (var i = 0; i < path.Length; i++)
         {
             var step = path[i];
-            var group = step is GeometryStep.Fence or GeometryStep.Activate or GeometryStep.Release or GeometryStep.Unfreeze ? Owner : Catalog;
-            Accept(new(events.Count + 1, step, group, 1, Plan, Term: term[group], Applied: ++applied[group],
-                Recoverable: step == GeometryStep.Activate));
-            var parents = step is GeometryStep.Reserve or GeometryStep.Unfreeze || (abort && step == GeometryStep.Finish);
-            var merged = !abort && step is GeometryStep.Activate or GeometryStep.Release or GeometryStep.Finish;
-            Check();
+            var group = ActingGroup(step);
+            Accept(new(events.Count + 1, step, group, 1, Plan, Term: term[group], Applied: ++applied[group], Recoverable: step == GeometryStep.Activate));
+            Check(trace, step, abort, cut);
             if (i + 1 == cut)
             {
-                var offline = new List<Guid>();
-                if ((failures & 1) != 0)
-                    offline.Add(Owner);
-                if ((failures & 2) != 0)
-                    offline.Add(Catalog);
-                if ((failures & 4) != 0)
-                    offline.Add(Target);
-                foreach (var id in offline)
-                    Accept(new(events.Count + 1, GeometryStep.Crash, id, 1));
-                if (offline.Contains(Owner) && (trace.CanServe(Left) || trace.CanServe(Right) || trace.CanServe(Merged)))
-                    throw new InvalidOperationException("An offline owner retained authority.");
-                foreach (var id in offline)
-                {
-                    var recovery = new RangeGeometryEvent(events.Count + 1, GeometryStep.Recover, id, 1,
-                        Term: ++term[id], Applied: applied[id], Recoverable: true);
-                    Reject(recovery with { Recoverable = false });
-                    if (applied[id] > 0)
-                        Reject(recovery with { Applied = applied[id] - 1 });
-                    Accept(recovery);
-                }
-
-                Check();
+                Recover(trace, events, failures, term, applied, Accept, Reject);
+                Check(trace, step, abort, cut);
             }
 
             if (step is GeometryStep.Decide or GeometryStep.Abort)
-            {
-                Reject(new(events.Count + 1, abort ? GeometryStep.Decide : GeometryStep.Abort, Catalog, 1,
-                    Plan, Term: term[Catalog], Applied: applied[Catalog] + 1));
-            }
-
-            void Check()
-            {
-                if (trace.CanServe(Left) != parents || trace.CanServe(Right) != parents || trace.CanServe(Merged) != merged ||
-                    !trace.CanServe(Neighbor) || !trace.CanServe(Control))
-                    throw new InvalidOperationException($"Unexpected authority after {step} at cut {cut}.");
-            }
+                Reject(new(events.Count + 1, opposite, Catalog, 1, Plan, Term: term[Catalog], Applied: applied[Catalog] + 1));
         }
 
         Reject(new(events.Count + 1, GeometryStep.Release, Owner, 1, Plan, Term: term[Owner], Applied: applied[Owner] + 1));
         Reject(new(events.Count + 1, GeometryStep.Fence, Owner, 1, Plan, Term: term[Owner], Applied: applied[Owner] + 1));
-        foreach (var span in abort ? new[] { Left, Right } : new[] { Merged })
+        foreach (var span in ServingRanges(abort))
             Accept(new(events.Count + 1, GeometryStep.Serve, Owner, 1, Authority: span, Term: term[Owner], Applied: applied[Owner]));
         if (!RangeGeometryTrace.Replay(initial, events, events.Count, true))
             throw new InvalidOperationException("Merged history did not drain.");
@@ -175,6 +140,50 @@ public sealed class RangeMergeReplayTests
         {
             if (trace.Observe(item))
                 throw new InvalidOperationException($"Accepted stale {item.Step} at cut {cut}.");
+        }
+    }
+
+    private static Guid ActingGroup(GeometryStep step) =>
+        step is GeometryStep.Fence or GeometryStep.Activate or GeometryStep.Release or GeometryStep.Unfreeze ? Owner : Catalog;
+
+    private static GeometrySpan[] ServingRanges(bool abort) => abort ? [Left, Right] : [Merged];
+
+    private static void Check(RangeGeometryTrace trace, GeometryStep step, bool abort, int cut)
+    {
+        var parents = step is GeometryStep.Reserve or GeometryStep.Unfreeze || (abort && step == GeometryStep.Finish);
+        var merged = !abort && step is GeometryStep.Activate or GeometryStep.Release or GeometryStep.Finish;
+        if (trace.CanServe(in Left) != parents || trace.CanServe(in Right) != parents || trace.CanServe(in Merged) != merged ||
+            !trace.CanServe(in Neighbor) || !trace.CanServe(in Control))
+            throw new InvalidOperationException($"Unexpected authority after {step} at cut {cut}.");
+    }
+
+    private static void Recover(
+        RangeGeometryTrace trace,
+        List<RangeGeometryEvent> events,
+        int failures,
+        Dictionary<Guid, ulong> term,
+        Dictionary<Guid, ulong> applied,
+        Action<RangeGeometryEvent> accept,
+        Action<RangeGeometryEvent> reject)
+    {
+        var offline = new List<Guid>();
+        if ((failures & 1) != 0)
+            offline.Add(Owner);
+        if ((failures & 2) != 0)
+            offline.Add(Catalog);
+        if ((failures & 4) != 0)
+            offline.Add(Target);
+        foreach (var id in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(offline))
+            accept(new(events.Count + 1, GeometryStep.Crash, id, 1));
+        if (offline.Contains(Owner) && (trace.CanServe(in Left) || trace.CanServe(in Right) || trace.CanServe(in Merged)))
+            throw new InvalidOperationException("An offline owner retained authority.");
+        foreach (var id in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(offline))
+        {
+            var recovery = new RangeGeometryEvent(events.Count + 1, GeometryStep.Recover, id, 1, Term: ++term[id], Applied: applied[id], Recoverable: true);
+            reject(recovery with { Recoverable = false });
+            if (applied[id] > 0)
+                reject(recovery with { Applied = applied[id] - 1 });
+            accept(recovery);
         }
     }
 

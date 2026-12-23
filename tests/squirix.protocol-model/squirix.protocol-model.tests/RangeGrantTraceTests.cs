@@ -41,32 +41,25 @@ public sealed class RangeGrantTraceTests
             commit ? RangeGrantStep.Commit : RangeGrantStep.Abort,
             commit ? RangeGrantStep.Credit : RangeGrantStep.Refund,
         ];
+        var winner = commit ? Target : Source;
+        var conflict = commit ? RangeGrantStep.Abort : RangeGrantStep.Commit;
+        var wrongSettlement = commit ? RangeGrantStep.Refund : RangeGrantStep.Credit;
         for (var cut = 0; cut <= steps.Length; cut++)
         {
-            var recovered = new RangeGrantTrace("a", 1, 1, Source, "key");
-            for (var i = 0; i < cut; i++)
-                _ = await Assert.That(recovered.Apply(Move, steps[i])).IsTrue();
+            var recovered = await RecoverAsync(steps, cut, conflict, redeliver);
 
-            // After reconstructing the prefix the replacement leader can proceed without any client retransmission.
-            _ = await Assert.That(recovered.Transit).IsEqualTo(cut is >= 3 and < 6 ? 1 : 0);
-            if (cut == 5)
-                _ = await Assert.That(recovered.Apply(Move, commit ? RangeGrantStep.Abort : RangeGrantStep.Commit)).IsFalse();
-            for (var i = redeliver ? 0 : cut; i < steps.Length; i++)
-                _ = await Assert.That(recovered.Apply(Move, steps[i])).IsTrue();
-
-            var winner = commit ? Target : Source;
             _ = await Assert.That(recovered.Apply(Move with { Key = "other" }, steps[^1])).IsFalse();
             _ = await Assert.That(recovered.Apply(Move with { Units = 2 }, steps[^1])).IsFalse();
-            _ = await Assert.That(recovered.Apply(Move, commit ? RangeGrantStep.Abort : RangeGrantStep.Commit)).IsFalse();
+            _ = await Assert.That(recovered.Apply(Move, conflict)).IsFalse();
             _ = await Assert.That(recovered.Owns(winner, "key")).IsTrue();
             _ = await Assert.That(recovered.Matches(0, 0, new Dictionary<Guid, int> { [winner] = 1 })).IsTrue();
             _ = await Assert.That(recovered.Matches(0, 0, new Dictionary<Guid, int> { [winner] = 2 })).IsFalse();
-            _ = await Assert.That(recovered.Apply(Move, commit ? RangeGrantStep.Refund : RangeGrantStep.Credit)).IsFalse();
+            _ = await Assert.That(recovered.Apply(Move, wrongSettlement)).IsFalse();
         }
     }
 
     [Test]
-    public async Task EveryPermutationRequiresEvidenceBeforeSpending()
+    public async Task SpendingRequiresEvidenceInEveryOrder()
     {
         RangeGrantStep[] steps = [RangeGrantStep.Debit, RangeGrantStep.Seal, RangeGrantStep.Commit, RangeGrantStep.Credit];
         var schedules = 0;
@@ -99,7 +92,7 @@ public sealed class RangeGrantTraceTests
     }
 
     [Test]
-    public async Task RetiringDonorCannotSpendOrReclaimTransferredUnits()
+    public async Task RetiredDonorCannotReuseUnits()
     {
         var trace = new RangeGrantTrace("a", 101, 1, Source);
         var reclaim = Move with { Key = null, Recipient = Guid.Empty, Units = 101 };
@@ -121,7 +114,7 @@ public sealed class RangeGrantTraceTests
     }
 
     [Test]
-    public async Task DifferentNamespacesCannotShareDebitOrCredit()
+    public async Task NamespacesCannotShareDebitOrCredit()
     {
         var first = new RangeGrantTrace("a", 1, 1, Source, "key");
         var other = new RangeGrantTrace("b", 3, 1, Source, "key");
@@ -135,6 +128,22 @@ public sealed class RangeGrantTraceTests
         _ = await Assert.That(other.Apply(Move, RangeGrantStep.Freeze)).IsFalse();
         _ = await Assert.That(other.Balance(Source)).IsEqualTo(3);
         _ = await Assert.That(first.Balance(Source)).IsEqualTo(1);
+    }
+
+    private static async Task<RangeGrantTrace> RecoverAsync(RangeGrantStep[] steps, int cut, RangeGrantStep conflict, bool redeliver)
+    {
+        var recovered = new RangeGrantTrace("a", 1, 1, Source, "key");
+        for (var i = 0; i < cut; i++)
+            _ = await Assert.That(recovered.Apply(Move, steps[i])).IsTrue();
+
+        // After reconstructing the prefix the replacement leader can proceed without any client retransmission.
+        _ = await Assert.That(recovered.Transit).IsEqualTo(cut is >= 3 and < 6 ? 1 : 0);
+        if (cut == 5)
+            _ = await Assert.That(recovered.Apply(Move, conflict)).IsFalse();
+        for (var i = redeliver ? 0 : cut; i < steps.Length; i++)
+            _ = await Assert.That(recovered.Apply(Move, steps[i])).IsTrue();
+
+        return recovered;
     }
 
     private static IEnumerable<RangeGrantStep[]> Permute(RangeGrantStep[] steps, int index)

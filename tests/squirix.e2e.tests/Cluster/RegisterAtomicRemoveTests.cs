@@ -1,6 +1,5 @@
 using System.Threading.Tasks;
 using TUnit.Assertions;
-using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using static Squirix.Server.TestKit.AtomicRemoveHistory;
 

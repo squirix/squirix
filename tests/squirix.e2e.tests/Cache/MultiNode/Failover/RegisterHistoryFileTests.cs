@@ -27,18 +27,18 @@ public sealed class RegisterHistoryFileTests
         foreach (var value in new[] { 1, 2 })
         {
             var begin = history.Begin(writer);
-            var end = history.End();
+            var (completion, _) = history.End();
             history.RecordWrite(new RegisterWrite("key", value, 1, 1, value == 1)
             {
-                Stamp = new RegisterStamp(begin.Client, Guid.CreateVersion7().ToString("N"), begin.Invocation, end.Completion, value == 2 && refused),
+                Stamp = new RegisterStamp(begin.Client, Guid.CreateVersion7().ToString("N"), begin.Invocation, completion, value == 2 && refused),
             });
         }
 
         var call = history.Begin(reader);
-        var response = history.End();
+        var (readCompletion, _) = history.End();
         history.RecordRead(new RegisterRead("key", 1, 1, 2)
         {
-            Stamp = new RegisterStamp(call.Client, Guid.NewGuid().ToString("N"), call.Invocation, response.Completion, false),
+            Stamp = new RegisterStamp(call.Client, Guid.NewGuid().ToString("N"), call.Invocation, readCompletion, false),
         });
         var directory = Directory.CreateTempSubdirectory("squirix-register-");
         try
@@ -81,11 +81,21 @@ public sealed class RegisterHistoryFileTests
         {
             Stamp = new RegisterStamp(Guid.NewGuid(), Guid.NewGuid().ToString("N"), 5, 6, false),
         });
-        var path = Path.GetTempFileName();
+        var path = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
         try
         {
             await RegisterHistoryFile.SaveAsync(path, history, token);
-            _ = await Assert.That(async () => await RegisterHistoryFile.CheckAsync(path, token)).Throws<InvalidDataException>();
+            Exception? failure = null;
+            try
+            {
+                _ = await RegisterHistoryFile.CheckAsync(path, token);
+            }
+            catch (InvalidDataException error)
+            {
+                failure = error;
+            }
+
+            _ = await Assert.That(failure).IsTypeOf<InvalidDataException>();
         }
         finally
         {

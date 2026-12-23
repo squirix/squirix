@@ -57,14 +57,7 @@ public sealed class LeaderRecoveryLoadTests
                 if (batch == 50)
                     stopping = cluster.AbruptShutdownNodeAsync(former).AsTask();
 
-                for (var offset = 0; offset < BatchSize; offset++)
-                {
-                    var index = (batch * BatchSize) + offset;
-                    var group = index % 3;
-                    var write = index % 2 == 0;
-                    var key = write ? keys[group][index / 6] : reads[group];
-                    calls.Add(InvokeAsync(cache, (key, index, write), durations, failures, cancellationToken));
-                }
+                ScheduleBatch(batch, cache, (keys, reads), calls, durations, failures, cancellationToken);
             }
 
             generated = Stopwatch.GetElapsedTime(started);
@@ -92,6 +85,25 @@ public sealed class LeaderRecoveryLoadTests
         await VerifyConfirmedWritesAsync(reader, keys, cancellationToken);
     }
 
+    private static void ScheduleBatch(
+        int batch,
+        ICache<long> cache,
+        (string[][] Keys, string[] Reads) data,
+        List<Task> calls,
+        double[] durations,
+        ConcurrentQueue<string> failures,
+        CancellationToken cancellationToken)
+    {
+        for (var offset = 0; offset < BatchSize; offset++)
+        {
+            var index = (batch * BatchSize) + offset;
+            var group = index % 3;
+            var write = index % 2 == 0;
+            var key = write ? data.Keys[group][index / 6] : data.Reads[group];
+            calls.Add(InvokeAsync(cache, (key, index, write), durations, failures, cancellationToken));
+        }
+    }
+
     private static async Task VerifyConfirmedWritesAsync(ICache<long> reader, string[][] keys, CancellationToken token)
     {
         var expected = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -100,9 +112,9 @@ public sealed class LeaderRecoveryLoadTests
 
         var verified = 0;
         foreach (var group in keys)
-        {
-            foreach (var batch in System.Linq.Enumerable.Chunk(group, 100))
+            for (var start = 0; start < group.Length; start += 100)
             {
+                var batch = group[start..Math.Min(start + 100, group.Length)];
                 var results = await reader.GetManyAsync(batch, token);
                 _ = await Assert.That(results.Count).IsEqualTo(batch.Length);
                 for (var i = 0; i < batch.Length; i++)
@@ -114,7 +126,6 @@ public sealed class LeaderRecoveryLoadTests
                     verified++;
                 }
             }
-        }
 
         _ = await Assert.That(verified).IsEqualTo(Batches * BatchSize / 2);
         await Console.Out.WriteLineAsync($"mixed-load readback groups={keys.Length} verified={verified}".AsMemory(), token);

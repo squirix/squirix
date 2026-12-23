@@ -151,6 +151,7 @@ internal sealed class DynamicProcessNode : IDisposable
                     start.ArgumentList.Add("--expansion-request");
                     start.ArgumentList.Add(Path.Join(directory, "expansion.json"));
                 }
+
                 if (_observeHandoff)
                 {
                     start.Environment["Logging__Console__FormatterName"] = "simple";

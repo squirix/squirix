@@ -1,18 +1,18 @@
 using System;
 using System.Globalization;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.E2ETests.Cache.MultiNode.Failover;
 
 /// <summary>Selects complete wire keys inside the actual ranges announced by the process cluster.</summary>
 internal static class ProcessRegisterKeys
 {
-    internal static string[] DiskKeys(DynamicTopologyProbe.Interval target)
+    internal static string[] DiskKeys(in DynamicTopologyProbe.Interval target)
     {
         var keys = new string[6];
         for (var i = 0; i < keys.Length; i++)
-            keys[i] = Find(target, string.Create(CultureInfo.InvariantCulture, $"confirmed-{i}:"));
+            keys[i] = Find(in target, string.Create(CultureInfo.InvariantCulture, $"confirmed-{i}:"));
         return keys;
     }
 
@@ -20,11 +20,11 @@ internal static class ProcessRegisterKeys
     {
         var keys = new string[ranges.Length];
         for (var i = 0; i < keys.Length; i++)
-            keys[i] = Find(ranges[i], string.Create(CultureInfo.InvariantCulture, $"step-{step}-{i}:"));
+            keys[i] = Find(in ranges[i], string.Create(CultureInfo.InvariantCulture, $"step-{step}-{i}:"));
         return keys;
     }
 
-    private static string Find(DynamicTopologyProbe.Interval range, string prefix)
+    private static string Find(in DynamicTopologyProbe.Interval range, string prefix)
     {
         for (var i = 0; i < 65536; i++)
         {

@@ -18,5 +18,11 @@
         <ProjectReference Include="..\..\src\squirix.extensions.caching\Squirix.Extensions.Caching.csproj"/>
         <ProjectReference Include="..\..\src\squirix.server.host\Squirix.Server.Host.csproj" ReferenceOutputAssembly="false"/>
         <ProjectReference Include="..\squirix.server\squirix.server.testkit\Squirix.Server.TestKit.csproj"/>
+        <ProjectReference Include="..\squirix\squirix.register.testkit\Squirix.RegisterTestKit.csproj"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <Compile Remove="Fixtures\Register*.cs"/>
+        <Compile Include="Fixtures\RegisterEffects.cs"/>
     </ItemGroup>
 </Project>
