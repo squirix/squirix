@@ -754,7 +754,7 @@ jobs:
               run: |
                   mvn -B -q -f tools/ci/knossos/pom.xml dependency:build-classpath \
                     -Dmdep.outputFile="$RUNNER_TEMP/knossos.cp" -DincludeScope=runtime
-                  python3 -B tools/ci/knossos/run_batch.py --root "$CHAOS_ROOT" --replicas "$CHAOS_REPLICAS" \
+                  python3 -B tools/ci/knossos/run_batch.py --root "$CHAOS_ROOT" --replicas "$CHAOS_REPLICAS" --seed "$SQUIRIX_FAULT_SEED" \
                     --revision "$(git rev-parse HEAD)" --classpath-file "$RUNNER_TEMP/knossos.cp"
 
             - name: Cross-check register verdicts

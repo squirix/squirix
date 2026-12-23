@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from random import Random
 import re
 import subprocess
 import sys
@@ -12,12 +13,27 @@ from history import require, unique_fields
 from replay import digest, new_report, run_checker
 
 EXITS = {"graceful-stop", "kill"}
-FAULTS = EXITS | {"pause", "partition", "bridge", "one-way", "latency", "clock", "disk-full"}
+FAULTS = ("graceful-stop", "kill", "pause", "partition", "bridge", "one-way", "latency", "clock", "disk-full")
 SCENARIOS = {"run": "chaos", "leader-exit": "leader-exit", "dns-loss": "leader-dns-loss"}
 
 
 def parse(raw):
     return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+
+
+def seeded_plan(seed, replicas, scenario):
+    # ChaosSchedule preserves the original integer-seeded Python shuffle. Even exit-only
+    # runs consume the permutations of skipped faults before selecting the next one.
+    generator = Random(seed)
+    kinds = list(FAULTS)
+    generator.shuffle(kinds)
+    steps = []
+    for kind in kinds:
+        nodes = list(range(replicas))
+        generator.shuffle(nodes)
+        if scenario == "chaos" or kind in EXITS:
+            steps.append(dict(kind=kind, nodes=nodes))
+    return steps
 
 
 def schedule(run, replicas, revision, scenario):
@@ -27,9 +43,11 @@ def schedule(run, replicas, revision, scenario):
     require(run.get("manifest_version") == 2 and run.get("initial_groups") == replicas,
             f"{scenario}: expected a range manifest and one initial group per founder")
     plan = run["schedule"]
-    required = FAULTS if scenario == "chaos" else EXITS
+    required = set(FAULTS) if scenario == "chaos" else EXITS
     require(len(plan) == len(required) and {item["kind"] for item in plan} == required,
             f"{scenario}: incomplete fault plan")
+    require(plan == seeded_plan(run["seed"], replicas, scenario),
+            f"{scenario}: recorded schedule does not match seed {run['seed']}")
     events = run["events"]
     phases = ("fault-start", "fault-active", "fault-window", "healed")
     milestones = ("register-writers-stopped", "all-nodes-stopped", "register-effects-captured", "full-cluster-restart", "passed")
@@ -204,9 +222,9 @@ def check_contenders(history, target, recovered):
     require(overlap and acknowledged == writers, "missing competing calls or recovery of both writers")
 
 
-def collect(root, replicas, revision, report):
+def collect(root, replicas, revision, report, expected_seed):
     require(re.fullmatch("[0-9a-f]{40}", revision), "expected full revision SHA")
-    report.update(revision=revision, replicas=replicas, schedules={})
+    report.update(revision=revision, replicas=replicas, schedules={}, plans={}, clusters={})
     inputs = []
     exits = None
     for folder, scenario in SCENARIOS.items():
@@ -214,6 +232,11 @@ def collect(root, replicas, revision, report):
         raw = (base / "run.json").read_bytes()
         run = parse(raw)
         plan = schedule(run, replicas, revision, scenario)
+        require(type(expected_seed) is int and run["seed"] == expected_seed, "wrong requested campaign seed")
+        cluster = UUID(run["cluster_id"]).hex
+        require(cluster != "0" * 32 and cluster not in report["clusters"].values(), "reused chaos cluster")
+        report["clusters"][folder] = cluster
+        report["plans"][folder] = digest(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode())
         report["schedules"][folder] = digest(raw)
         if exits is None:
             exits = [step for step in plan if step["kind"] in EXITS]
@@ -346,6 +369,7 @@ def main():
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--replicas", type=int, choices=(3, 5))
     selection.add_argument("--geometry", action="store_true")
+    parser.add_argument("--seed", type=int)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--classpath-file", type=Path, required=True)
     parser.add_argument("--timeout", type=int, default=120)
@@ -360,7 +384,7 @@ def main():
             report.update(revision=args.revision, workload="geometry")
             inputs = [geometry(args.root, rf) for rf in (3, 5)]
         else:
-            inputs = collect(args.root, args.replicas, args.revision, report)
+            inputs = collect(args.root, args.replicas, args.revision, report, args.seed)
         run_checker(args, report, inputs)
     except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError) as failure:
         report["error"] = str(failure)

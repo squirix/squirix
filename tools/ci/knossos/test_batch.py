@@ -6,7 +6,7 @@ import unittest
 from uuid import UUID
 
 from replay import digest, new_report, run_checker
-from run_batch import check_committed_order, check_contenders, collect, geometry, EXITS, FAULTS, SCENARIOS
+from run_batch import check_committed_order, check_contenders, collect, geometry, seeded_plan, EXITS, SCENARIOS
 
 SHA = "a" * 40
 
@@ -41,14 +41,14 @@ def add(history, key, identity, client, write=False, value=1):
 def fixture(root, replicas):
     for index, (folder, scenario) in enumerate(SCENARIOS.items(), 1):
         nodes = list(range(replicas))
-        plan = [dict(kind=kind, nodes=nodes) for kind in sorted(FAULTS if index == 1 else EXITS)]
+        plan = seeded_plan(1478, replicas, scenario)
         events = [dict(event="founders-ready")]
         effects, groups = [], {}
         for step, item in enumerate(plan):
             for phase in ("fault-start", "fault-active", "fault-window", "healed"):
                 event = dict(item, event=phase)
                 if item["kind"] in EXITS or item["kind"] == "pause":
-                    event.update(leader_before={"node": 1}, nodes=[1, 0, *nodes[2:]])
+                    event.update(leader_before={"node": 1}, nodes=[1] + [n for n in item["nodes"] if n != 1])
                 if phase == "fault-window":
                     event["window"] = dict(active=4*replicas, closing=4*replicas+4)
                 events.append(event)
@@ -79,7 +79,7 @@ def fixture(root, replicas):
         save(root / folder / "control/register-groups.json", dict(groups=groups, probe=f"step-{len(plan)+1}-0:probe"))
         save(root / folder / "control/register-effects.json", effects)
         events.extend(dict(event=name) for name in ("register-writers-stopped", "all-nodes-stopped", "register-effects-captured", "full-cluster-restart", "passed"))
-        save(root / folder / "run.json", dict(seed=1478, commit=SHA, replicas=replicas, manifest_version=2, initial_groups=replicas,
+        save(root / folder / "run.json", dict(seed=1478, cluster_id=str(UUID(int=index)), commit=SHA, replicas=replicas, manifest_version=2, initial_groups=replicas,
                                              scenario=scenario, schedule=plan, events=events))
     if replicas == 3:
         folder = root / "dynamic-handoff"
@@ -108,6 +108,28 @@ def fixture(root, replicas):
 
 
 class BatchTests(unittest.TestCase):
+    def test_seed_replay_and_run_identity(self):
+        # Independent golden vectors from tools/chaos/test-runner.cs.
+        plans = [seeded_plan(1478, rf, "chaos") for rf in (3, 5)]
+        for plan in plans:
+            self.assertEqual(["bridge", "clock", "partition", "kill", "graceful-stop", "latency", "one-way",
+                              "disk-full", "pause"], [step["kind"] for step in plan])
+        self.assertEqual([[2, 0, 1], [1, 0, 2]], [s["nodes"] for s in plans[0][3:5]])
+        self.assertEqual([[3, 2, 1, 4, 0], [2, 3, 4, 1, 0]], [s["nodes"] for s in plans[1][3:5]])
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, 5)
+            with self.assertRaisesRegex(ValueError, "wrong requested"):
+                collect(root, 5, SHA, new_report(), 1285140768)
+            path = root / "run/run.json"
+            run = json.loads(path.read_bytes())
+            run["schedule"][0]["nodes"].reverse()
+            for event in run["events"][1:5]:
+                event["nodes"] = run["schedule"][0]["nodes"]
+            save(path, run)
+            with self.assertRaisesRegex(ValueError, "does not match seed"):
+                collect(root, 5, SHA, new_report(), 1478)
+
     def test_geometry_requires_both_boundaries_and_exact_effects(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -194,7 +216,7 @@ class BatchTests(unittest.TestCase):
                 root = Path(temp)
                 fixture(root, replicas)
                 report = new_report()
-                inputs = collect(root, replicas, SHA, report)
+                inputs = collect(root, replicas, SHA, report, 1478)
                 output = root / "knossos"
                 output.mkdir()
                 args = SimpleNamespace(output=output, classpath_file=root / "missing")
@@ -219,6 +241,7 @@ class BatchTests(unittest.TestCase):
             ("leader-exit/run.json", lambda r: r["events"].pop()),
             ("dns-loss/run.json", lambda r: r.update(scenario="leader-exit")),
             ("dns-loss/run.json", lambda r: r.update(seed=0)),
+            ("dns-loss/run.json", lambda r: r.update(cluster_id=str(UUID(int=1)))),
             ("run/run.json", lambda r: r.update(commit="b" * 40)),
             ("run/run.json", lambda r: r.update(manifest_version=1)),
             ("run/run.json", lambda r: r.update(initial_groups=1)),
@@ -248,7 +271,7 @@ class BatchTests(unittest.TestCase):
                 change(data)
                 save(path, data)
                 with self.assertRaises(ValueError):
-                    collect(root, 3, SHA, new_report())
+                    collect(root, 3, SHA, new_report(), 1478)
 
     def test_process_effects_require_one_commit_on_the_expected_group(self):
         for change in (lambda rows: rows.pop(), lambda rows: rows.append(dict(rows[0], Index=100)),
@@ -261,7 +284,7 @@ class BatchTests(unittest.TestCase):
                 change(rows)
                 save(path, rows)
                 with self.assertRaises(ValueError):
-                    collect(root, 5, SHA, new_report())
+                    collect(root, 5, SHA, new_report(), 1478)
 
     def test_effect_corruption_blocks_batch(self):
         for change in (lambda rows: rows.pop(), lambda rows: rows.append(dict(rows[0], Index=100)),
@@ -275,7 +298,7 @@ class BatchTests(unittest.TestCase):
                 change(rows)
                 save(path, rows)
                 with self.assertRaises(ValueError):
-                    collect(root, 3, SHA, new_report())
+                    collect(root, 3, SHA, new_report(), 1478)
 
     def test_attempt_corruption_blocks_batch(self):
         for change in (lambda rows: rows.pop(), lambda rows: rows[0]["Attempts"].clear(),
@@ -290,7 +313,7 @@ class BatchTests(unittest.TestCase):
                 change(rows)
                 save(path, rows)
                 with self.assertRaises(ValueError):
-                    collect(root, 3, SHA, new_report())
+                    collect(root, 3, SHA, new_report(), 1478)
 
     def test_missing_or_extra_input_blocks_batch(self):
         with TemporaryDirectory() as temp:
@@ -300,11 +323,11 @@ class BatchTests(unittest.TestCase):
             extra = folder / "9.history.json"
             extra.write_bytes((folder / "0.history.json").read_bytes())
             with self.assertRaises(ValueError):
-                collect(root, 5, SHA, new_report())
+                collect(root, 5, SHA, new_report(), 1478)
             extra.unlink()
             (folder / "0.history.json").unlink()
             with self.assertRaises(ValueError):
-                collect(root, 5, SHA, new_report())
+                collect(root, 5, SHA, new_report(), 1478)
 
 
 if __name__ == "__main__":
