@@ -73,12 +73,22 @@ internal readonly struct ReplicaReadLookup
             _pipeline == null || !ReferenceEquals(_pipeline, _leader.RunningPipeline) ||
             _leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != _pipeline.Term)
         {
-            // A durable freeze denies the lookup even with a healthy quorum. Distinguish it
-            // only after the complete serving check has already rejected the read.
-            if (_range != null && ReferenceEquals(_range, _leader?.Applier.RangePrefix) && _range.HasSourceFence(_cacheName, _key))
+            // A freeze can land after ReadIndex. Use the latest applied fence only to classify
+            // the refusal. It must never authorize a lookup bound to an older generation.
+            if (HasCurrentSourceFence())
                 throw ServerOpContract.SlotTransferInProgress();
 
             throw ServerOpContract.ReadQuorumUnconfirmed();
         }
     }
+
+    private bool HasCurrentSourceFence() =>
+        _leader != null && _pipeline?.VotingConfiguration is { } voting &&
+        _leader.Applier.ServingRangePrefix is { } current &&
+        current.Image.Configuration == voting.Index && current.Image.Applied.Term == _pipeline.Term &&
+        current.HasSourceFence(_cacheName, _key) &&
+        current.Image.Applied.Index == _leader.Applier.AppliedIndex &&
+        ReferenceEquals(current, _leader.Applier.ServingRangePrefix) &&
+        ReferenceEquals(_pipeline, _leader.RunningPipeline) &&
+        _leader.Election?.ReadRoute() is { HasAuthority: true } route && route.Term == _pipeline.Term;
 }

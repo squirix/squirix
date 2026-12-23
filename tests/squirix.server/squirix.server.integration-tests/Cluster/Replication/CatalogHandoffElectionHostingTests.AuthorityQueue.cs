@@ -45,6 +45,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await WaitForCatalogAsync(source, pending.Revision, token);
             var reads = new ReplicatedCache(leader.Local, source.App.Services.Require<ReplicaGroupCommitters>(), true);
             var held = await reads.FenceReadAsync(cache, keys.Prefix, token);
+            var crossing = demote ? default : await reads.FenceReadAsync(cache, keys.Prefix, token);
             if (!leader.Registry.TryGetLog(leader.GroupId, out var log))
                 throw new InvalidOperationException("Missing source log.");
             var before = (await log.GetStatusAsync(token)).LastLogIndex;
@@ -56,7 +57,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(StoredValueProbe.Text(left?.Value)).IsEqualTo("moving");
             _ = await Assert.That(StoredValueProbe.Text(right?.Value)).IsEqualTo(demote ? "before" : "after");
             if (!demote)
+            {
+                // This lookup confirmed its read index before the freeze was applied.
+                var frozen = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+                    crossing.GetValueWithDeadlineAsync(token).AsTask(),
+                    TimeSpan.FromSeconds(3),
+                    TimeProvider.System,
+                    token);
+                _ = await Assert.That((frozen.StatusCode, frozen.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.SlotTransferInProgressDetail));
                 await VerifyAbortAsync((metadata, source), (pending, intent), catalog, reads, keys, token);
+            }
 
             var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
                 held.GetEntryAsync(token).AsTask(),

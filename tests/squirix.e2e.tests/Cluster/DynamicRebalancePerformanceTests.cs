@@ -195,10 +195,15 @@ public sealed class DynamicRebalancePerformanceTests
 
     private static string FailureReason(SquirixTransportException error, bool write)
     {
-        var routing = string.Equals(error.Message, ClusterNativeRedirect.Retry, StringComparison.Ordinal) ||
-                      string.Equals(error.Message, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal) ||
-                      string.Equals(error.Message, ClusterNativeRedirect.Detail, StringComparison.Ordinal);
-        return $"{(write ? "write" : "read")} {error.StatusCode} {(routing ? error.Message : "other")}";
+        // Keep stable protocol details only. Transport messages can contain endpoint or key data.
+        var detail = error.Message switch
+        {
+            ClusterNativeRedirect.Retry or ClusterNativeRedirect.RouteUnavailable or ClusterNativeRedirect.Detail or
+                ClusterNativeRedirect.ExpiryNotStarted or "read_quorum_unconfirmed" or "read_index_unapplied" or
+                "replica_leader_changed" or "replica_expiration_pending" => error.Message,
+            _ => "other",
+        };
+        return $"{(write ? "write" : "read")} {error.StatusCode} {detail}";
     }
 
     private static string ProbeKey(int index) => RangeProcessKeys.Moving(string.Create(CultureInfo.InvariantCulture, $"sample-{index}"));
@@ -288,6 +293,10 @@ public sealed class DynamicRebalancePerformanceTests
             ["probeKeys"] = ProbeKeys,
             ["payloadBytes"] = run.PayloadBytes,
             ["serverMemory"] = memory,
+            ["ticksPerSecond"] = Stopwatch.Frequency,
+            ["joinAt"] = time.Join,
+            ["cutoverAt"] = time.Cutover,
+            ["failureSamples"] = FailureSamples(observations),
             ["joinToCutoverMs"] = Stopwatch.GetElapsedTime(time.Join, time.Cutover).TotalMilliseconds,
             ["beforeJoin"] = Summarize(observations, [(time.Started, time.Join)]),
             ["duringJoin"] = Summarize(observations, [(time.Join, time.Cutover)]),
@@ -295,6 +304,33 @@ public sealed class DynamicRebalancePerformanceTests
             ["afterCutover"] = Summarize(observations, [(time.Cutover, time.Finished)]),
         };
         await File.WriteAllTextAsync(prefix + ".json", report.ToJsonString(), token);
+    }
+
+    private static JsonArray FailureSamples(List<Sample>[] observations)
+    {
+        var failures = new JsonArray();
+        for (var worker = 0; worker < observations.Length; worker++)
+        {
+            var retained = 0;
+            foreach (ref readonly var sample in CollectionsMarshal.AsSpan(observations[worker]))
+            {
+                if (sample.Result == Outcome.Success)
+                    continue;
+
+                JsonNode failure = new JsonObject
+                {
+                    ["worker"] = worker,
+                    ["start"] = sample.Start,
+                    ["stop"] = sample.Stop,
+                    ["reason"] = sample.Failure ?? "write COMMIT_OUTCOME_UNKNOWN",
+                };
+                failures.Add(failure);
+                if (++retained == 16)
+                    break;
+            }
+        }
+
+        return failures;
     }
 
     private static JsonObject Summarize(List<Sample>[] observations, List<(long From, long To)> windows)
