@@ -6,7 +6,7 @@ import unittest
 from uuid import UUID
 
 from replay import digest, new_report, run_checker
-from run_batch import check_contenders, collect, EXITS, FAULTS, SCENARIOS
+from run_batch import check_committed_order, check_contenders, collect, EXITS, FAULTS, SCENARIOS
 
 SHA = "a" * 40
 
@@ -108,6 +108,36 @@ def fixture(root, replicas):
 
 
 class BatchTests(unittest.TestCase):
+    def test_observed_winner_must_match_committed_order(self):
+        history = register(["k"], "process-chaos")
+        add(history, "k", 1, 1, write=True, value=1)
+        add(history, "k", 1, 2, write=True, value=2)
+        add(history, "k", 1, 3, value=1)
+        first, second = history["writes"]
+        first[3] = first[-1][3] = 4
+        second[2] = second[-1][2] = 2
+        second[3] = second[-1][3] = 3
+        a, b = first[-1][1], second[-1][1]
+        check_committed_order(history, {b: 5, a: 8})
+        with self.assertRaisesRegex(ValueError, "committed Raft order"):
+            check_committed_order(history, {a: 5, b: 8})
+        first[4], first[-1][4] = False, "info"
+        with self.assertRaisesRegex(ValueError, "no committed effect"):
+            check_committed_order(history, {b: 5})
+
+    def test_late_commit_after_timeout_is_legal(self):
+        history = register(["k"], "process-chaos")
+        add(history, "k", 1, 1, write=True, value=1)
+        add(history, "k", 1, 2, write=True, value=2)
+        add(history, "k", 1, 3, value=2)
+        add(history, "k", 1, 3, value=1)
+        first, second = history["writes"]
+        positions = {second[-1][1]: 5, first[-1][1]: 8}
+        with self.assertRaisesRegex(ValueError, "committed Raft order"):
+            check_committed_order(history, positions)
+        first[4], first[-1][4] = False, "info"
+        check_committed_order(history, positions)
+
     def test_distinct_sequential_writers_do_not_prove_contention(self):
         history = register(["key"], "process-chaos")
         for value in range(1, 5):

@@ -156,6 +156,33 @@ def handoff(folder, replicas):
     return path, raw
 
 
+def check_committed_order(history, positions):
+    # Only valid for keys that stay in one Raft group. Each SET has a unique
+    # positive value. A read belongs after that SET and before the next one.
+    ranks = {}
+    events = []
+    for key, value, _, _, ack, stamp in history["writes"]:
+        if stamp[1] not in positions:
+            continue
+        require((key, value) not in ranks, "ambiguous committed register value")
+        rank = 2 * positions[stamp[1]]
+        ranks[key, value] = rank
+        events.append((stamp[2], key, rank, False))
+        # An unknown response does not bound the time of application.
+        if ack:
+            events.append((stamp[3], key, rank, True))
+    for key, _, _, value, stamp in history["reads"]:
+        require(value == 0 or (key, value) in ranks, "read has no committed effect")
+        rank = 1 if value == 0 else ranks[key, value] + 1
+        events.extend(((stamp[2], key, rank, False), (stamp[3], key, rank, True)))
+    completed = {}
+    for _, key, rank, response in sorted(events):
+        if response:
+            completed[key] = max(completed.get(key, 0), rank)
+        else:
+            require(rank >= completed.get(key, 0), "observer history contradicts committed Raft order")
+
+
 def check_contenders(history, target, recovered):
     writers = set()
     acknowledged = set()
@@ -200,10 +227,11 @@ def collect(root, replicas, revision, report):
         groups = manifest["groups"]
         effects = parse((control / "register-effects.json").read_bytes())
         windows = [event["window"] for event in run["events"] if event["event"] == "fault-window"]
-        writes, records, declared = [], [], set()
+        writes, records, declared, histories = [], [], set(), []
         for index, path in enumerate(paths):
             raw = path.read_bytes()
             history = parse(raw)
+            histories.append(history)
             records.extend(attempts(path, history))
             writes.extend(history["writes"])
             declared.update(history["keys"])
@@ -245,6 +273,9 @@ def collect(root, replicas, revision, report):
             require(probe.startswith(f"step-{len(plan)+1}-0:") and probe not in declared, "invalid DNS probe key")
             effects = [effect for effect in effects if effect["Key"] != probe]
         check_effects({"writes": writes}, records, effects, groups)
+        positions = {effect["Operation"]: effect["Index"] for effect in effects}
+        for history in histories:
+            check_committed_order(history, positions)
     if replicas == 3:
         folder = root / "dynamic-handoff"
         meta = parse((folder / "revision.json").read_bytes())
