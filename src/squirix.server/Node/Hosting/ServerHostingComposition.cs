@@ -63,8 +63,8 @@ internal static class ServerHostingComposition
 
         args.DynamicGenesis = args.DynamicJoinReceipt?.Manifest ?? args.DynamicGenesis?.Canonicalize();
         if (args.DynamicGenesis == null && (cluster.ReplicaCount != 1 || cluster.Peers.Count != 1 ||
-            !string.Equals(cluster.Peers[0].NodeId, cluster.NodeId, StringComparison.Ordinal) || cluster.ReplicationEnabled ||
-            cluster.AutomaticFailoverEnabled || cluster.QuorumReadsEnabled || args.FoundationOnly))
+                                            !string.Equals(cluster.Peers[0].NodeId, cluster.NodeId, StringComparison.Ordinal) || cluster.ReplicationEnabled ||
+                                            cluster.AutomaticFailoverEnabled || cluster.QuorumReadsEnabled || args.FoundationOnly))
             throw new InvalidOperationException("Replicated or multi-node hosting requires a catalog identity.");
 
         if (args.DynamicGenesis is { Version: GenesisManifest.RangeVersion } manifest)
@@ -108,7 +108,7 @@ internal static class ServerHostingComposition
         if (services.Find<RangeVolume>() is { } volume)
         {
             await volume.InitializeAsync(cancellationToken).ConfigureAwait(false);
-            RestrictDirectory(services, volume.DataDirectory, warnAboutLock: false);
+            RestrictDirectory(services, volume.DataDirectory, false);
         }
         else
         {
@@ -133,8 +133,7 @@ internal static class ServerHostingComposition
         await OpenAuthorizedStorageAsync(services, registry, catalog, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static async Task OpenAuthorizedStorageAsync(
-        IServiceProvider services, ReplicaGroupRegistry? registry, CatalogHostState? catalog, CancellationToken cancellationToken)
+    internal static async Task OpenAuthorizedStorageAsync(IServiceProvider services, ReplicaGroupRegistry? registry, CatalogHostState? catalog, CancellationToken cancellationToken)
     {
         await PersistenceServiceRegistration.OpenPersistenceAsync(services, cancellationToken).ConfigureAwait(false);
         if (registry == null)
@@ -245,8 +244,7 @@ internal static class ServerHostingComposition
             sp.Find<ICriticalMemoryPressureReader>())
         {
             VoluntaryTransfer = sp.Find<CatalogHostState>() is { } catalog
-                ? (group, source, target, term, intent) => RangeLeadershipDriver.Authorize(
-                    catalog.Current, group, source, target, term, intent)
+                ? (group, source, target, term, intent) => RangeLeadershipDriver.Authorize(catalog.Current, group, source, target, term, intent)
                 : null,
         });
         _ = services.Own(static sp => new ReplicaRpcGateway(sp.Require<IServerClientPool>()));
@@ -285,7 +283,7 @@ internal static class ServerHostingComposition
     private static void RegisterCacheEndpoints(NodeServices services, TopologyOptions cluster, CompositionArgs args, bool persistenceEnabled, bool admitBeforeCommit)
     {
         // A cluster owner can receive RESP operations through a peer while its own RESP listener is disabled.
-        var orderedReadCacheName = (args.RespUri != null || cluster.Peers.Count > 1) ? CacheCommands.CacheName : null;
+        var orderedReadCacheName = args.RespUri != null || cluster.Peers.Count > 1 ? CacheCommands.CacheName : null;
         _ = services.AddSquirixCachePipeline(persistenceEnabled, args.MetricsEnabled, admitBeforeCommit, orderedReadCacheName);
         _ = services.AddSquirixNodeEndpointServices(persistenceEnabled);
         var authEnabled = services.AddSquirixSecurityServices(args.SecurityOptions);
@@ -348,7 +346,7 @@ internal static class ServerHostingComposition
         var directoryLock = RangeVolume.AcquireLegacyLock(dataDir);
         try
         {
-            RestrictDirectory(sp, directoryLock.Directory, warnAboutLock: !directoryLock.IsEnforced);
+            RestrictDirectory(sp, directoryLock.Directory, !directoryLock.IsEnforced);
 
             return directoryLock;
         }
@@ -379,11 +377,7 @@ internal static class ServerHostingComposition
     /// <param name="persistence">Resolved persistence options; <see langword="null" /> when persistence is disabled.</param>
     /// <param name="args">Composition arguments.</param>
     /// <exception cref="InvalidOperationException">Catalog genesis was requested without persistence.</exception>
-    private static void RegisterPersistenceAndReplication(
-        NodeServices services,
-        TopologyOptions cluster,
-        PersistenceOptions? persistence,
-        CompositionArgs args)
+    private static void RegisterPersistenceAndReplication(NodeServices services, TopologyOptions cluster, PersistenceOptions? persistence, CompositionArgs args)
     {
         if (persistence == null)
         {
@@ -449,45 +443,44 @@ internal static class ServerHostingComposition
             CatalogHosting.RegisterBootstrap(services, persistence.DataDir, genesis, cluster.NodeId, joined, args.MetadataReplacement);
             RegisterWorkers(services);
             AddReplicaElection(services);
-            if (genesis.Version == GenesisManifest.RangeVersion)
+            if (genesis.Version != GenesisManifest.RangeVersion)
+                return;
+            _ = services.Own(static sp => new RangeTelemetry(sp.Require<TimeProvider>()));
+            _ = services.Own<IRangeDemandMeter>(static sp => sp.Require<RangeTelemetry>());
+            _ = services.Own(static sp => new RangeObservationExchange(
+                sp.Require<CatalogHostState>(),
+                sp.Require<ReplicaGroupRegistry>(),
+                sp.Require<RangeTelemetry>(),
+                sp.Require<IServerClientPool>(),
+                sp.Require<TimeProvider>()));
+            _ = services.Own<IRangeObservationPeer>(static sp => sp.Require<RangeObservationExchange>());
+            _ = services.Own(static sp => new RangeAdaptivePlanner(sp.Require<TimeProvider>()));
+            _ = services.RunService(static sp => new RangePlacementWorker(
+                sp.Require<TimeProvider>(),
+                sp.Require<CatalogHostState>(),
+                sp.Require<ReplicaGroupRegistry>(),
+                sp.Require<RangeObservationExchange>(),
+                sp.Require<RangeAdaptivePlanner>(),
+                sp.Require<ReplicaGroupCommitters>()));
+            _ = services.Own(static sp =>
             {
-                _ = services.Own(static sp => new RangeTelemetry(sp.Require<TimeProvider>()));
-                _ = services.Own<IRangeDemandMeter>(static sp => sp.Require<RangeTelemetry>());
-                _ = services.Own(static sp => new RangeObservationExchange(
-                    sp.Require<CatalogHostState>(),
-                    sp.Require<ReplicaGroupRegistry>(),
-                    sp.Require<RangeTelemetry>(),
-                    sp.Require<IServerClientPool>(),
-                    sp.Require<TimeProvider>()));
-                _ = services.Own<IRangeObservationPeer>(static sp => sp.Require<RangeObservationExchange>());
-                _ = services.Own(static sp => new RangeAdaptivePlanner(sp.Require<TimeProvider>()));
-                _ = services.RunService(static sp => new RangePlacementWorker(
+                var payloads = sp.Require<PayloadStore>();
+                return new RangeResourceSampler(
                     sp.Require<TimeProvider>(),
-                    sp.Require<CatalogHostState>(),
-                    sp.Require<ReplicaGroupRegistry>(),
-                    sp.Require<RangeObservationExchange>(),
-                    sp.Require<RangeAdaptivePlanner>(),
-                    sp.Require<ReplicaGroupCommitters>()));
-                _ = services.Own(static sp =>
-                {
-                    var payloads = sp.Require<PayloadStore>();
-                    return new RangeResourceSampler(
-                        sp.Require<TimeProvider>(),
-                        sp.Find<ReplicaGroupRegistry>(),
-                        sp.Find<IReplicaStatusSource>(),
-                        sp.Find<IReplicaRpcGateway>(),
-                        () => payloads.BackingStore?.AllocatedBackingBytes ?? 0,
-                        sp.Require<CatalogHostState>());
-                });
-                _ = services.Own(static sp => new RangeStorageSampler(new AcorinStorageReader(sp.Require<NodeCache<SlotValue>>()), sp.Require<TimeProvider>()));
-                _ = services.RunService(static sp => new RangeTelemetryWorker(
-                    sp.Require<TopologyOptions>().NodeId,
-                    sp.Require<TimeProvider>(),
-                    () => sp.Require<CatalogHostState>().Current,
-                    sp.Require<RangeTelemetry>(),
-                    sp.Require<RangeResourceSampler>().CaptureAsync,
-                    sp.Require<RangeStorageSampler>().CaptureAsync));
-            }
+                    sp.Find<ReplicaGroupRegistry>(),
+                    sp.Find<IReplicaStatusSource>(),
+                    sp.Find<IReplicaRpcGateway>(),
+                    () => payloads.BackingStore?.AllocatedBackingBytes ?? 0,
+                    sp.Require<CatalogHostState>());
+            });
+            _ = services.Own(static sp => new RangeStorageSampler(new AcorinStorageReader(sp.Require<NodeCache<SlotValue>>()), sp.Require<TimeProvider>()));
+            _ = services.RunService(static sp => new RangeTelemetryWorker(
+                sp.Require<TopologyOptions>().NodeId,
+                sp.Require<TimeProvider>(),
+                () => sp.Require<CatalogHostState>().Current,
+                sp.Require<RangeTelemetry>(),
+                sp.Require<RangeResourceSampler>().CaptureAsync,
+                sp.Require<RangeStorageSampler>().CaptureAsync));
         }
 
         internal static void RegisterLeaders(NodeServices services)
@@ -624,18 +617,14 @@ internal static class ServerHostingComposition
             sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupAppliers>(),
             sp.Require<ReplicationMetrics>(),
             sp.Require<INodeLocator>(),
-            (
-                () => sp.Find<CatalogHostState>()?.Current,
+            (() => sp.Find<CatalogHostState>()?.Current,
                 sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster is not null
                     ? new RangeTransferPayload(
                         sp.Require<NodeCache<SlotValue>>().RangeKeys(),
                         sp.Require<ICacheRawReader<StoredValue>>(),
                         sp.Require<OwnerCache>().Value as IReplicaCacheMutations<StoredValue> ?? ThrowHelper.Throw<IReplicaCacheMutations<StoredValue>>(new InvalidCastException()),
                         sp.Require<RangeHandoffEvents>())
-                    : null,
-                sp.Find<CatalogHandoffLoad>() is { } load
-                    ? new RangeHostWork(() => load.ObserveHost(sp.Require<ReplicaGroupCommitters>()))
-                    : null))
+                    : null, sp.Find<CatalogHandoffLoad>() is { } load ? new RangeHostWork(() => load.ObserveHost(sp.Require<ReplicaGroupCommitters>())) : null))
         {
             Durability = sp.Require<IJournalCoordinator>(),
             Telemetry = sp.Find<RangeTelemetry>(),
@@ -688,7 +677,12 @@ internal static class ServerHostingComposition
         /// <param name="activation">The activated topology fingerprint.</param>
         /// <param name="mode">The metadata configuration and whether this host joined as a nonvoter.</param>
         /// <returns>The registry; its logs open in <see cref="OpenStorageAsync" />.</returns>
-        private static ReplicaGroupRegistry CreateReplicaGroupRegistry(IServiceProvider sp, TopologyOptions cluster, string dataDir, ReplicaGroupActivation activation, (GenesisManifest Genesis, bool Joined) mode)
+        private static ReplicaGroupRegistry CreateReplicaGroupRegistry(
+            IServiceProvider sp,
+            TopologyOptions cluster,
+            string dataDir,
+            ReplicaGroupActivation activation,
+            (GenesisManifest Genesis, bool Joined) mode)
         {
             var genesis = mode.Genesis;
             var groups = !mode.Joined && genesis.IsVoter(cluster.NodeId) ? new[] { CatalogLogCommand.GroupId } : [];

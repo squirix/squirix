@@ -88,17 +88,26 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         var scope = Correlation.CreateScopeState(null, "node-a", "/cache/SetEntry");
         var request = ICacheRequestContext.Mock(MockBehavior.Strict);
         _ = request.LogScope.Returns(scope);
-        _ = request.ClusterDirectHint.Returns((ClusterDirectHint?)null);
+        _ = request.ClusterDirectHint.Returns(null as ClusterDirectHint?);
 
-        var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k1"), Entry(), cancellationToken, request.Object), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k1"), Entry(), cancellationToken, request.Object),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var transport = error.ToServerCallException();
 
         // The remote owner reports the stable commit-unknown contract over gRPC.
         var remoteOwner = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
-        _ = remoteOwner.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-                       .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(ServerOpContract.CommitOutcomeUnknown().ToServerCallException()));
+        _ = remoteOwner
+           .SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+           .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(ServerOpContract.CommitOutcomeUnknown().ToServerCallException()));
         var forwarded = new DomainErrorMappingCacheDecorator<StoredValue>(remoteOwner.Object);
-        var remote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarded.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k1"), Entry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var remote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarded.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k1"), Entry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
         _ = await Assert.That(transport.StatusCode).IsEqualTo(FrameStatus.Unavailable);
@@ -125,7 +134,14 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         var clock = new DueTimerClock(ShortCommitBudget);
         await using var registry = await OpenRegistryAsync(cancellationToken);
         await using var defaults = CreateCommitter(registry, local, (log, log));
-        await using var committer = new ReplicaGroupCommitter(registry, new TwoNodeLocator(), gateway, local, (OwnedGroup, OwnedGroup), new ReplicaTopologyStamp(Fingerprint, 1), log)
+        await using var committer = new ReplicaGroupCommitter(
+            registry,
+            new TwoNodeLocator(),
+            gateway,
+            local,
+            (OwnedGroup, OwnedGroup),
+            new ReplicaTopologyStamp(Fingerprint, 1),
+            log)
         {
             Clock = TimeProvider.System,
             ShutdownTimeProvider = TimeProvider.System,
@@ -176,7 +192,11 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
             await local.ApplyEntered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
 
             await committer.DisposeAsync().AsTask().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+                committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             _ = await Assert.That(refused.StatusCode).IsEqualTo(FrameStatus.Unavailable);
             _ = await Assert.That(refused.Message).IsEqualTo(ServerOpContract.NoLeaderAuthorityDetail);
             _ = await Assert.That(log.LeakCount).IsEqualTo(1);
@@ -285,7 +305,8 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
                 throw new InvalidOperationException("The stalled group log is not open.");
 
             hooks.StallNextFrameWrite();
-            var first = new FollowerLogAppendRequest("leader-1", 1UL, 0UL, 0UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(1UL, 1UL, Encoding.UTF8.GetBytes("a"))));
+            var memory = ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(1UL, 1UL, Encoding.UTF8.GetBytes("a")));
+            var first = new FollowerLogAppendRequest("leader-1", 1UL, 0UL, 0UL, 0UL, memory);
             var append = stalled.AppendAsync(first, cancellationToken);
             await hooks.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
             _ = await Assert.That(IsReleased(idleLogPath)).IsFalse();
@@ -340,10 +361,18 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         var local = new ScriptedApplyCache(ApplyMode.Fail);
         await using var registry = await OpenRegistryAsync(cancellationToken);
         await using var committer = CreateCommitter(registry, local, (new LeakRecordingLogger(), NullLogger<ReplicaGroupCommitter>.Instance));
-        var first = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var first = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(first.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(refused.Code).IsEqualTo(SquirixErrorCode.TooManyRequests);
         _ = await Assert.That(refused.ToServerCallException().StatusCode).IsEqualTo(FrameStatus.ResourceExhausted);
         _ = await Assert.That(await LastLogIndexAsync(registry, cancellationToken)).IsEqualTo(1UL);
@@ -385,7 +414,11 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         await using var committer = CreateCommitter(registry, local, (new LeakRecordingLogger(), NullLogger<ReplicaGroupCommitter>.Instance));
         await FailFirstWriteThenDropMajorityAsync(committer, registry, cancellationToken);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), "cache", "k3", Entry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k3", Entry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(refused.Code).IsEqualTo(SquirixErrorCode.TooManyRequests);
         _ = await Assert.That(await LastLogIndexAsync(registry, cancellationToken)).IsEqualTo(1UL);
 
@@ -414,12 +447,24 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         listener.Start();
         var local = new ScriptedApplyCache(ApplyMode.Fail);
         local.Recover();
-        await using var registry = await OpenRegistryAsync([OwnedGroup], new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, IdempotencyCapacity = 1 }, NullLoggerFactory.Instance, cancellationToken);
-        await using var committer = CreateCommitter(registry, local, (new LeakRecordingLogger(), NullLogger<ReplicaGroupCommitter>.Instance), metrics: new ReplicationMetrics(meter));
+        await using var registry = await OpenRegistryAsync(
+            [OwnedGroup],
+            new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, IdempotencyCapacity = 1 },
+            NullLoggerFactory.Instance,
+            cancellationToken);
+        await using var committer = CreateCommitter(
+            registry,
+            local,
+            (new LeakRecordingLogger(), NullLogger<ReplicaGroupCommitter>.Instance),
+            metrics: new ReplicationMetrics(meter));
         var recorded = NewOperationId();
         await committer.CommitSetAsync(recorded, "cache", "k1", Entry(), cancellationToken);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var logIndex = await LastLogIndexAsync(registry, cancellationToken);
         await committer.CommitSetAsync(recorded, "cache", "k1", Entry(), cancellationToken);
 
@@ -436,13 +481,21 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     /// <returns>An asynchronous operation.</returns>
     private static async Task FailFirstWriteThenDropMajorityAsync(ReplicaGroupCommitter committer, ReplicaGroupRegistry registry, CancellationToken cancellationToken)
     {
-        var unknown = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var unknown = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(unknown.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
 
         // Invalid progress demotes a ready follower to catching up: the next write has no verified majority and drops the started
         // state, so the write after it resyncs (a new coordinator whose start re-verifies the follower).
         _ = registry.EligibilityFor("n1").TryMarkCatchingUp(1, default);
-        var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(refusal.StatusCode).IsEqualTo(FrameStatus.Unavailable);
     }
 
@@ -460,8 +513,10 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         IRequestCache<StoredValue> local,
         (IServerLogger<ReplicaGroupCommitter> Committer, IServerLogger<ReplicaGroupCommitter> Applier) logs,
         IReplicaRpcGateway? gateway = null,
-        ReplicationMetrics? metrics = null) =>
-        new(registry, new TwoNodeLocator(), gateway ?? new AcceptingGateway(), local, ("n1", "n1"), new ReplicaTopologyStamp(Fingerprint, 1), logs.Committer)
+        ReplicationMetrics? metrics = null)
+    {
+        var replicaRpcGateway = gateway ?? new AcceptingGateway();
+        return new ReplicaGroupCommitter(registry, new TwoNodeLocator(), replicaRpcGateway, local, ("n1", "n1"), new ReplicaTopologyStamp(Fingerprint, 1), logs.Committer)
         {
             Metrics = metrics,
             Clock = TimeProvider.System,
@@ -471,6 +526,7 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
             Applier = new ReplicaGroupApplier(local, logs.Applier, "n1", "n1"),
             ShutdownBudget = TimeSpan.FromMilliseconds(200),
         };
+    }
 
     private static NodeCacheEntry<StoredValue> Entry() => new() { Value = StoredValue.FromText("v"), Version = 1 };
 
@@ -492,8 +548,11 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
 
     private static string NewOperationId() => Guid.NewGuid().ToString("N");
 
-    private static FollowerLogOptions StallOptions(StallableFollowerLogFaultHooks hooks) =>
-        new() { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks, ShutdownBudget = LogShutdownBudget };
+    private static FollowerLogOptions StallOptions(StallableFollowerLogFaultHooks hooks)
+    {
+        var system = TimeProvider.System;
+        return new FollowerLogOptions { ShutdownTimeProvider = system, TimeProvider = system, FaultHooks = hooks, ShutdownBudget = LogShutdownBudget };
+    }
 
     /// <summary>
     /// Releases the stall, disposes the committer and the registry, and closes the log handle a timed-out dispose leaked, as the
@@ -523,12 +582,18 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         }
     }
 
-    private Task<ReplicaGroupRegistry> OpenRegistryAsync(CancellationToken cancellationToken) => OpenRegistryAsync([OwnedGroup], null, NullLoggerFactory.Instance, cancellationToken);
+    private Task<ReplicaGroupRegistry> OpenRegistryAsync(CancellationToken cancellationToken) =>
+        OpenRegistryAsync([OwnedGroup], null, NullLoggerFactory.Instance, cancellationToken);
 
-    private async Task<ReplicaGroupRegistry> OpenRegistryAsync(string[] groupIds, FollowerLogOptions? options, IServerLoggerFactory loggerFactory, CancellationToken cancellationToken)
+    private async Task<ReplicaGroupRegistry> OpenRegistryAsync(
+        string[] groupIds,
+        FollowerLogOptions? options,
+        IServerLoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
     {
         await SeededLogs.SeedGroupsAsync(Dir, groupIds, cancellationToken);
-        var registry = new ReplicaGroupRegistry(Dir, groupIds, 2, Fingerprint, 1, loggerFactory, options ?? new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }) { ElectionClock = TimeProvider.System };
+        var followerLogOptions = new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
+        var registry = new ReplicaGroupRegistry(Dir, groupIds, 2, Fingerprint, 1, loggerFactory, options ?? followerLogOptions) { ElectionClock = TimeProvider.System };
         try
         {
             await registry.OpenAsync(cancellationToken);
@@ -590,7 +655,13 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         public void Log<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
             LogWithScope(logLevel, eventId, state, exception, formatter, null);
 
-        public void LogWithScope<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter, object? scope)
+        public void LogWithScope<TState>(
+            ServerLogLevel logLevel,
+            ServerLogEventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter,
+            object? scope)
         {
             _events.Enqueue(eventId);
             if (eventId.Id == LogLeakedOnShutdownEventId && state is IReadOnlyList<KeyValuePair<string, object?>> values)

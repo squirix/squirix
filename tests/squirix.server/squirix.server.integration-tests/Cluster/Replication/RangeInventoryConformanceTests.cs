@@ -190,18 +190,18 @@ public sealed class RangeInventoryConformanceTests
             _ = await Assert.That(physical.Add(key)).IsTrue();
 
         // Independent System.IO.Hashing vectors. Do not derive expected order or cuts from the server partitioner.
-        const ulong Abc = 0x78AF5F94892F3950UL;
-        const ulong Tagged = 0xA40F7D1E8B07CD66UL;
-        const ulong Literal = 0xE6C632B61E964E1FUL;
-        UInt128 end = (UInt128)1 << 64;
-        ulong[] cuts = [0, Abc, Abc + 1, Tagged, Literal];
+        const ulong abc = 0x78AF5F94892F3950UL;
+        const ulong tagged = 0xA40F7D1E8B07CD66UL;
+        const ulong literal = 0xE6C632B61E964E1FUL;
+        var end = (UInt128)1 << 64;
+        ulong[] cuts = [0, abc, abc + 1, tagged, literal];
         var observed = new List<SlotKey>();
         for (var i = 0; i < cuts.Length; i++)
         {
-            UInt128 upper = i + 1 == cuts.Length ? end : cuts[i + 1];
+            var upper = i + 1 == cuts.Length ? end : cuts[i + 1];
             await foreach (var key in inventory.EnumerateRangeKeysAsync(cuts[i], upper, true, token))
             {
-                var hash = key.Key switch { "abc" => Abc, "{a}" => Tagged, "a" => Literal, _ => throw new InvalidOperationException() };
+                var hash = key.Key switch { "abc" => abc, "{a}" => tagged, "a" => literal, _ => throw new InvalidOperationException() };
                 _ = await Assert.That(hash >= cuts[i] && hash < upper).IsTrue();
                 observed.Add(key);
             }

@@ -24,7 +24,7 @@ internal static class DynamicRespHandoff
     private static readonly string Moving = RangeProcessKeys.Moving("resp-moving");
     private static readonly string Stationary = RangeProcessKeys.Retained("resp-stationary");
 
-    internal static async Task RunAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, RespHandoffTiming timing, CancellationToken token)
+    internal static async Task RunAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, DynamicProcessTiming timing, CancellationToken token)
     {
         timing.Begin("connect and warm");
         await using var redis = await ConnectAsync([nodes[0]], false, token);
@@ -270,7 +270,7 @@ internal static class DynamicRespHandoff
         string.Equals(error.Message, "TRYAGAIN Range transfer or election in progress", StringComparison.Ordinal);
 
     private static async Task<(ServerProcess Offline, JsonObject Evidence)> RecoverAsync(
-        (IDatabase Cache, DynamicProcessNode[] Nodes) clients, ServerProcess[] members, (Uri Inspection, ulong Epoch) placement, RespHandoffTiming timing, CancellationToken token)
+        (IDatabase Cache, DynamicProcessNode[] Nodes) clients, ServerProcess[] members, (Uri Inspection, ulong Epoch) placement, DynamicProcessTiming timing, CancellationToken token)
     {
         var cache = clients.Cache;
         timing.Begin("locate leader");
@@ -356,7 +356,7 @@ internal static class DynamicRespHandoff
     private static class GroupRoutes
     {
         internal static async Task<JsonArray> VerifyGroupRoutesAsync(
-            (ICache<string> Native, DynamicProcessNode[] Nodes) clients, ServerProcess[] members, ServerProcess? offline, (RespHandoffTiming Timing, string Phase) stage, CancellationToken token)
+            (ICache<string> Native, DynamicProcessNode[] Nodes) clients, ServerProcess[] members, ServerProcess? offline, (DynamicProcessTiming Timing, string Phase) stage, CancellationToken token)
         {
             var seed = ReferenceEquals(members[0], offline) ? members[1] : members[0];
             stage.Timing.Begin($"{stage.Phase} discover routes");

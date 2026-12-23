@@ -6,28 +6,33 @@ using System.Text.Json.Nodes;
 namespace Squirix.E2ETests.Cluster;
 
 /// <summary>Records sequential wall-clock phases outside the command latency samples.</summary>
-internal sealed class RespHandoffTiming : IDisposable
+internal sealed class DynamicProcessTiming : IDisposable
 {
-    private readonly int _replicas;
+    private readonly string _label;
     private readonly long _start = Stopwatch.GetTimestamp();
     private readonly JsonArray _phases = [];
     private long _since;
     private string? _phase;
 
-    internal RespHandoffTiming(int replicas)
+    internal DynamicProcessTiming(DynamicProcessTests.Scenario scenario, int replicas)
     {
-        _replicas = replicas;
+        var name = scenario == DynamicProcessTests.Scenario.RespHandoff ? "RESP" : Enum.GetName(scenario) ?? "Unknown";
+        _label = string.Create(CultureInfo.InvariantCulture, $"{name} RF{replicas}");
         Begin("cluster startup");
     }
 
-    public void Dispose() => Finish();
+    public void Dispose()
+    {
+        Finish();
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{_label} total {Stopwatch.GetElapsedTime(_start).TotalMilliseconds:F0} ms"));
+    }
 
     internal void Begin(string phase)
     {
         Finish();
         _phase = phase;
         _since = Stopwatch.GetTimestamp();
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"RESP RF{_replicas} +{Stopwatch.GetElapsedTime(_start, _since).TotalMilliseconds:F0} ms starting {phase}"));
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{_label} +{Stopwatch.GetElapsedTime(_start, _since).TotalMilliseconds:F0} ms starting {phase}"));
     }
 
     internal JsonArray Snapshot()
@@ -44,7 +49,7 @@ internal sealed class RespHandoffTiming : IDisposable
         var duration = Stopwatch.GetElapsedTime(_since).TotalMilliseconds;
         JsonNode sample = new JsonObject { ["phase"] = _phase, ["durationMs"] = duration };
         _phases.Add(sample);
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"RESP RF{_replicas} {_phase} elapsed {duration:F0} ms"));
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{_label} {_phase} elapsed {duration:F0} ms"));
         _phase = null;
     }
 }
