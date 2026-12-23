@@ -5,6 +5,7 @@ using Squirix.Networking.Scurry;
 using Squirix.TestKit;
 using Squirix.Transport;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -36,7 +37,7 @@ public sealed class NativeRangeTopologyTests
         _ = await Assert.That(original.CanRemoveAtomically([Key, Other])).IsTrue();
         var cut = Math.Max(RangePartitioner.Hash(Key), RangePartitioner.Hash(Other));
         var right = cut == RangePartitioner.Hash(Key) ? Key : Other;
-        var left = right == Key ? Other : Key;
+        var left = string.Equals(right, Key, StringComparison.Ordinal) ? Other : Key;
         response.Revision = 15;
         response.MapRevision = 14;
         response.Ranges.Clear();
@@ -47,8 +48,8 @@ public sealed class NativeRangeTopologyTests
         var split = Parse(response);
         _ = await Assert.That(split.CanReplace(original)).IsTrue();
         _ = await Assert.That(split.CanRemoveAtomically([Key, Other])).IsFalse();
-        _ = await Assert.That(split.RouteFor(right)?.Hint.Range?.RangeId).IsEqualTo(Guid.Parse(First));
-        _ = await Assert.That(split.RouteFor(left)?.Hint.Range?.RangeId).IsEqualTo(Guid.Parse(Child));
+        _ = await Assert.That(split.RouteFor(right)?.Hint.Range?.RangeId).IsEqualTo(Guid.ParseExact(First, "N"));
+        _ = await Assert.That(split.RouteFor(left)?.Hint.Range?.RangeId).IsEqualTo(Guid.ParseExact(Child, "N"));
         _ = await Assert.That(original.CanReplace(split)).IsFalse();
 
         response.Revision = 17;
@@ -73,25 +74,25 @@ public sealed class NativeRangeTopologyTests
         var route = view.RouteFor(Key)!.Value;
         var stamp = route.Hint.Range!;
         _ = await Assert.That(route.Address.AbsoluteUri).IsEqualTo(B);
-        _ = await Assert.That(stamp).IsEqualTo(new NativeRangeStamp(Guid.Parse(Cluster), Guid.Parse(Parent), 8, Guid.Parse(First), hash));
+        _ = await Assert.That(stamp).IsEqualTo(new NativeRangeStamp(Guid.ParseExact(Cluster, "N"), Guid.ParseExact(Parent, "N"), 8, Guid.ParseExact(First, "N"), hash));
         _ = await Assert.That(view.GroupFor(Key)).IsEqualTo(Target);
         _ = await Assert.That(view.MayServe(Key, Target)).IsTrue();
         _ = await Assert.That(view.MayServe(Key, Source)).IsTrue();
-        _ = await Assert.That(view.ServingGroups()).IsEquivalentTo(new[] { Source, Target });
+        _ = await Assert.That(view.ServingGroups().AsSpan().SequenceEqual([Source, Target])).IsTrue();
         _ = await Assert.That(view.CanRemoveAtomically([Key])).IsFalse();
-        var next = route.Hint with { Range = stamp with { Attempt = Guid.Parse(Second) } };
+        var next = route.Hint with { Range = stamp with { Attempt = Guid.ParseExact(Second, "N") } };
         var suffix = new ClusterDirectHint(Source, 1, 3) { Range = stamp with { Configuration = 7, Attempt = Guid.Empty } };
-        _ = await Assert.That(view.AcceptsRedirect(Key, in route, Redirect(B, next))).IsTrue();
-        _ = await Assert.That(view.AcceptsRedirect(Key, in route, Redirect(A, suffix))).IsTrue();
-        _ = await Assert.That(view.AcceptsRedirect(Other, in route, Redirect(B, next))).IsFalse();
-        _ = await Assert.That(view.AcceptsRedirect(Key, in route, Redirect(A, next))).IsFalse();
+        _ = await Assert.That(view.AcceptsRedirect(Key, in route, Redirect(B, in next))).IsTrue();
+        _ = await Assert.That(view.AcceptsRedirect(Key, in route, Redirect(A, in suffix))).IsTrue();
+        _ = await Assert.That(view.AcceptsRedirect(Other, in route, Redirect(B, in next))).IsFalse();
+        _ = await Assert.That(view.AcceptsRedirect(Key, in route, Redirect(A, in next))).IsFalse();
         _ = await Assert.That(view.AcceptsRedirect(Key, in route, Redirect(B, next with { Term = 2 }))).IsFalse();
         foreach (var invalid in new[]
         {
             stamp with { Configuration = 7 },
-            stamp with { Attempt = Guid.Parse(Child) },
-            stamp with { Cluster = Guid.Parse(Target) },
-            stamp with { RangeId = Guid.Parse(Child) },
+            stamp with { Attempt = Guid.ParseExact(Child, "N") },
+            stamp with { Cluster = Guid.ParseExact(Target, "N") },
+            stamp with { RangeId = Guid.ParseExact(Child, "N") },
             stamp with { Hash = hash + 1 },
         })
             _ = await Assert.That(view.AcceptsRedirect(Key, in route, Redirect(B, next with { Range = invalid }))).IsFalse();
@@ -192,7 +193,7 @@ public sealed class NativeRangeTopologyTests
     private static NativeClusterTopology Parse(ClusterTopologyResponse response) =>
         NativeClusterTopology.Parse(ClusterTopologyResponse.Parser.ParseFrom(response.ToByteArray()));
 
-    private static ClusterNativeRedirect Redirect(string address, ClusterDirectHint hint)
+    private static ClusterNativeRedirect Redirect(string address, in ClusterDirectHint hint)
     {
         var redirect = new ClusterNativeRedirect { Address = address, Hint = hint };
         return ClusterNativeRedirect.Parser.ParseFrom(redirect.ToByteArray());

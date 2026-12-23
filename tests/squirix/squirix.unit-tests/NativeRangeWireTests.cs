@@ -9,7 +9,7 @@ using Squirix.Internal.Cluster.Transport;
 using Squirix.Networking.Scurry;
 using Squirix.TestKit;
 using Squirix.Transport;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -33,7 +33,8 @@ public sealed class NativeRangeWireTests
         writer.UInt32(Unsafe.BitCast<BinaryOperation, uint>(BinaryOperation.GetDistributed));
         WriteLegacyHint(ref writer);
         writer.Raw(Request().ToByteArray());
-        _ = ExceptionAssert.For<InvalidDataException>().Throws(buffer.WrittenMemory,
+        _ = ExceptionAssert.For<InvalidDataException>().Throws(
+            buffer.WrittenMemory,
             static frame => _ = ClusterDirectCall.Parser.ParseFrom(frame.Span));
     }
 
@@ -81,6 +82,7 @@ public sealed class NativeRangeWireTests
     [Arguments(true)]
     public async Task RoundTripsRangeCoordinates(bool asking)
     {
+        const byte Version = 2;
         var hint = new ClusterDirectHint(Group, 3, 4, asking)
         {
             Range = new NativeRangeStamp(Guid.NewGuid(), Guid.NewGuid(), 5, asking ? Guid.NewGuid() : Guid.Empty, RangePartitioner.Hash(Key))
@@ -91,7 +93,7 @@ public sealed class NativeRangeWireTests
         var request = Request();
         var call = new ClusterDirectCall { Operation = BinaryOperation.GetDistributed, Hint = hint, PayloadMessage = request };
         var encoded = call.ToByteArray();
-        _ = await Assert.That(encoded[0]).IsEqualTo((byte)2);
+        _ = await Assert.That(encoded[0]).IsEqualTo(Version);
         var parsed = ClusterDirectCall.Parser.ParseFrom(encoded);
         _ = await Assert.That(parsed.Operation).IsEqualTo(call.Operation);
         _ = await Assert.That(parsed.Hint).IsEqualTo(hint);
@@ -99,11 +101,11 @@ public sealed class NativeRangeWireTests
 
         var redirect = new ClusterNativeRedirect { Hint = hint, Address = Address };
         var frame = redirect.ToByteArray();
-        _ = await Assert.That(frame[0]).IsEqualTo((byte)2);
+        _ = await Assert.That(frame[0]).IsEqualTo(Version);
         var failure = DecodeFailure(frame);
         _ = await Assert.That(failure.StatusCode).IsEqualTo(CacheTransportStatusCode.FailedPrecondition);
         _ = await Assert.That(failure.Status.Redirect!.Hint).IsEqualTo(hint);
-        _ = await Assert.That(failure.Status.Redirect!.Address).IsEqualTo(Address);
+        _ = await Assert.That(failure.Status.Redirect.Address).IsEqualTo(Address);
     }
 
     private static GetDistributedAsyncRequest Request() => new()
@@ -129,7 +131,7 @@ public sealed class NativeRangeWireTests
         writer.UInt32(slot);
         WriteLegacyHint(ref writer);
         writer.Text(Address);
-        return buffer.WrittenSpan.ToArray();
+        return [.. buffer.WrittenSpan];
     }
 
     private static SquirixTransportException DecodeFailure(byte[] frame)

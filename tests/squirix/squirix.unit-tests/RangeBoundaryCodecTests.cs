@@ -16,11 +16,11 @@ public sealed class RangeBoundaryCodecTests
     [Test]
     public async Task CanonicalBytes()
     {
-        await Check(0, false, "000000000000000000").ConfigureAwait(false);
-        await Check(0x0123456789ABCDEFUL, false, "000123456789ABCDEF").ConfigureAwait(false);
-        await Check(1UL << 63, false, "008000000000000000").ConfigureAwait(false);
-        await Check(ulong.MaxValue, false, "00FFFFFFFFFFFFFFFF").ConfigureAwait(false);
-        await Check((UInt128)ulong.MaxValue + 1, true, "01").ConfigureAwait(false);
+        await CheckAsync(0, false, "000000000000000000").ConfigureAwait(false);
+        await CheckAsync(0x0123456789ABCDEFUL, false, "000123456789ABCDEF").ConfigureAwait(false);
+        await CheckAsync(1UL << 63, false, "008000000000000000").ConfigureAwait(false);
+        await CheckAsync(ulong.MaxValue, false, "00FFFFFFFFFFFFFFFF").ConfigureAwait(false);
+        await CheckAsync((UInt128)ulong.MaxValue + 1, true, "01").ConfigureAwait(false);
     }
 
     /// <summary>Checks truncation, surplus payload, unknown tags and illegal end positions.</summary>
@@ -47,8 +47,7 @@ public sealed class RangeBoundaryCodecTests
     [Test]
     public async Task RejectedWritesLeaveBufferUntouched()
     {
-        var bytes = new byte[9];
-        Array.Fill(bytes, (byte)0xAA);
+        var bytes = Convert.FromHexString("AAAAAAAAAAAAAAAAAA");
         var end = (UInt128)ulong.MaxValue + 1;
         (UInt128 Value, bool Final, int Length)[] invalid =
         [
@@ -64,7 +63,7 @@ public sealed class RangeBoundaryCodecTests
         }
     }
 
-    private static async Task Check(UInt128 value, bool final, string hex)
+    private static async Task CheckAsync(UInt128 value, bool final, string hex)
     {
         var expected = Convert.FromHexString(hex);
         var bytes = new byte[expected.Length + 1];

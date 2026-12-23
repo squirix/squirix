@@ -10,6 +10,7 @@ using Squirix.Testing;
 using Squirix.TestKit;
 using Squirix.Transport;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -72,7 +73,8 @@ public sealed partial class NativeClusterTopologyTests
     public async Task RedirectScopeControlsNextRequest(bool asking, CancellationToken token)
     {
         var (key, other) = RangePartitioner.Hash("key{redirect}") < RangePartitioner.Hash("other{redirect}")
-            ? ("key{redirect}", "other{redirect}") : ("other{redirect}", "key{redirect}");
+            ? ("key{redirect}", "other{redirect}")
+            : ("other{redirect}", "key{redirect}");
         var discoveryCount = 0;
         await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(30), 1, peer: "discovery");
         await using var pool = SingleNodeClientPool.Create(
@@ -86,6 +88,7 @@ public sealed partial class NativeClusterTopologyTests
         {
             refreshes++;
             var published = Moving(key, 5);
+
             // Publish the target attempt without changing the source term for unrelated keys.
             published.Groups[0].LeaderTerm = 4;
             return published;
@@ -113,7 +116,7 @@ public sealed partial class NativeClusterTopologyTests
     /// <summary>A temporary fence can reject either hop without consuming a mutation or promoting an ASK route.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    public async Task FrozenDestinationRestartsAtPublishedAttempt(CancellationToken token)
+    public async Task FrozenTargetRestartsAtPublishedAttempt(CancellationToken token)
     {
         const string key = "key{moving}";
         await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(30), 1, peer: "discovery");
@@ -203,21 +206,18 @@ public sealed partial class NativeClusterTopologyTests
         var elected = Describe(Source, 3, 5);
         elected.Groups[0].LeaderNodeId = "n2";
         await using var client = ClientWithDiscovery(pool, fallback, () => elected);
-        int attempts = 0;
+        var attempts = 0;
         var operation = client.ExecuteAsync(
             "moving",
             (_, _, options) =>
             {
                 attempts++;
-                if (options.Direct?.Term == 4)
-                {
-                    throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "Binary connection closed."))
+                return options.Direct?.Term == 4
+                    ? throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "Binary connection closed."))
                     {
                         FailedBeforeSubmission = beforeSubmission,
-                    };
-                }
-
-                return ValueTask.FromResult(options.Direct!.Value.Term);
+                    }
+                    : ValueTask.FromResult(options.Direct!.Value.Term);
             },
             0,
             token);
@@ -241,7 +241,7 @@ public sealed partial class NativeClusterTopologyTests
         await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(30), 1, peer: "discovery");
         await using var pool = SingleNodeClientPool.Create(static (_, _, _, _) => Task.FromResult<WireMessage>(Describe(Source, 3, 4)), policy);
         var fallback = new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), TimeProvider.System);
-        await using var client = ClientWithDiscovery(pool, fallback, () => Moving(key, 5));
+        await using var client = ClientWithDiscovery(pool, fallback, static () => Moving(key, 5));
         var redirect = Ask(key, 5);
         var sends = 0;
         var operation = client.ExecuteAsync(
@@ -461,7 +461,7 @@ public sealed partial class NativeClusterTopologyTests
 
     /// <summary>A range-shaped response cannot opt into the retired discovery version.</summary>
     [Test]
-    public async Task RejectsVersionOneEvenWithCompleteCoverage()
+    public async Task RejectsV1EvenWithCompleteCoverage()
     {
         var response = DescribeRange();
         response.Version = 1;
@@ -589,30 +589,37 @@ public sealed partial class NativeClusterTopologyTests
 
     private static byte[] Boundary(ulong hash)
     {
-        var bytes = new byte[RangeBoundaryCodec.FiniteSize];
+        var bytes = GC.AllocateUninitializedArray<byte>(RangeBoundaryCodec.FiniteSize);
         return RangeBoundaryCodec.TryWrite(bytes, hash, false, out _) ? bytes : throw new InvalidOperationException();
     }
 
     private static ClusterDirectHint Hint(string key, string owner, ulong term, string? attempt = null, ulong epoch = 3) =>
         new(owner, epoch, term, attempt != null)
         {
-            Range = new NativeRangeStamp(Guid.Parse(Cluster), Guid.Parse(epoch == 3 ? Parent : Successor), 1,
-                attempt == null ? Guid.Empty : Guid.Parse(attempt), RangePartitioner.Hash(key)),
+            Range = new NativeRangeStamp(
+                Guid.ParseExact(Cluster, "N"),
+                Guid.Parse(epoch == 3 ? Parent : Successor),
+                1,
+                attempt == null ? Guid.Empty : Guid.Parse(attempt),
+                RangePartitioner.Hash(key)),
         };
 
     private static ClusterNativeRedirect Ask(string key, ulong term) =>
         new() { Address = Second, Hint = Hint(key, Target, term, NextAttempt) };
 
-    // Discovery omits tuple suffixes. Two batches can share a hash and only the server knows the exact cut.
     private static ClusterTopologyResponse Moving(string key, ulong term)
     {
+        // Discovery omits tuple suffixes. Two batches can share a hash and only the server knows the exact cut.
         var response = Describe(Source, 3, term);
         response.Revision = 5;
         foreach (var attempt in new[] { InitialAttempt, NextAttempt })
         {
             response.Overlays.Add(new ClusterTopologyOverlay
             {
-                Parent = Parent, Target = Target, Attempt = attempt, ThroughHash = RangePartitioner.Hash(key),
+                Parent = Parent,
+                Target = Target,
+                Attempt = attempt,
+                ThroughHash = RangePartitioner.Hash(key),
             });
         }
 
@@ -629,10 +636,13 @@ public sealed partial class NativeClusterTopologyTests
         response.Groups.Add(DescribeGroup(Target, "n2", term));
         response.Ranges.Add(new ClusterTopologyRange
         {
-            RangeId = owner == Source ? Parent : Successor, GroupId = owner, Epoch = epoch,
-            Start = Boundary(0), End = new byte[] { 1 },
+            RangeId = string.Equals(owner, Source, StringComparison.Ordinal) ? Parent : Successor,
+            GroupId = owner,
+            Epoch = epoch,
+            Start = Boundary(0),
+            End = new byte[] { 1 },
         });
-        if (owner == Target)
+        if (string.Equals(owner, Target, StringComparison.Ordinal))
             response.Retired.Add(Parent);
         return response;
     }

@@ -10,6 +10,7 @@ using Squirix.Testing;
 using Squirix.TestKit;
 using Squirix.Transport;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -28,14 +29,17 @@ public sealed class NativeRangeClientTests
     private const string Peer = "two{shared}";
 
     /// <summary>A pending item blocks only its own group. Both occurrences keep their result positions and separate identities.</summary>
+    /// <param name="readOnly">Whether to dispatch reads instead of writes.</param>
+    /// <param name="token">Test cancellation.</param>
+    /// <exception cref="SquirixTransportException">The independent owner refuses the request.</exception>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task DispatchesIndependentOwnersAndSerialDuplicates(bool readOnly, CancellationToken token)
+    public async Task OwnersRunInParallelAndDuplicatesInOrder(bool readOnly, CancellationToken token)
     {
         var clock = TimeProvider.System;
         await using var policy = new CallPolicy(clock, TimeSpan.FromSeconds(30), 1, peer: "discovery");
-        await using var pool = Discovery(Describe(split: true), policy);
+        await using var pool = Discovery(Describe(true), policy);
         await using var client = Client(pool, clock);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -44,13 +48,17 @@ public sealed class NativeRangeClientTests
         var calls = new (BinaryCacheClient Endpoint, ClusterDirectHint Hint, string? Identity)?[3];
         var items = new[] { (Key, 0), (Peer, 1), (Key, 2) };
         var batch = RemoteBatch.RunAsync(
-            items, static item => item.Item1, client.GetBatchTopologyAsync, client,
-            (cluster, item, stopping) => cluster.ExecuteAsync(item.Item1, SendAsync, item, stopping, readOnly).AsTask(), token);
+            items,
+            static item => item.Item1,
+            client.GetBatchTopologyAsync,
+            client,
+            (cluster, item, stopping) => cluster.ExecuteAsync(item.Item1, SendAsync, item, stopping, readOnly).AsTask(),
+            token);
 
         try
         {
             await Task.WhenAll(started.Task, failed.Task).WaitAsync(TimeSpan.FromSeconds(2), TimeProvider.System, token);
-            _ = await Assert.That(calls[2].HasValue).IsFalse();
+            _ = await Assert.That(calls[2] != null).IsFalse();
         }
         finally
         {
@@ -62,20 +70,7 @@ public sealed class NativeRangeClientTests
         _ = await Assert.That((results[0].Succeeded, results[0].Result)).IsEqualTo((true, 0));
         _ = await Assert.That(results[1].Error).IsSameReferenceAs(failure);
         _ = await Assert.That((results[2].Succeeded, results[2].Result)).IsEqualTo((true, 2));
-        var first = calls[0]!.Value;
-        var independent = calls[1]!.Value;
-        var repeated = calls[2]!.Value;
-        _ = await Assert.That(first.Hint.GroupId).IsNotEqualTo(independent.Hint.GroupId);
-        _ = await Assert.That(first.Hint.Range?.Hash).IsEqualTo(RangePartitioner.Hash(Key));
-        _ = await Assert.That(independent.Hint.Range?.Hash).IsEqualTo(RangePartitioner.Hash(Peer));
-        _ = await Assert.That(first.Hint).IsEqualTo(repeated.Hint);
-        _ = await Assert.That(ReferenceEquals(first.Endpoint, independent.Endpoint)).IsFalse();
-        _ = await Assert.That(repeated.Endpoint).IsSameReferenceAs(first.Endpoint);
-        if (!readOnly)
-        {
-            _ = await Assert.That(string.IsNullOrEmpty(first.Identity) || string.IsNullOrEmpty(repeated.Identity)).IsFalse();
-            _ = await Assert.That(first.Identity).IsNotEqualTo(repeated.Identity);
-        }
+        await CheckAttemptsAsync(calls, readOnly);
 
         async ValueTask<int> SendAsync(BinaryCacheClient endpoint, (string Name, int Index) item, BinaryCallOptions options)
         {
@@ -99,6 +94,9 @@ public sealed class NativeRangeClientTests
     }
 
     /// <summary>Rejects cross-owner, same-owner split and partially transferred ranges before any data call.</summary>
+    /// <param name="split">Whether the keys occupy separate ranges.</param>
+    /// <param name="separateOwners">Whether the ranges have different owners.</param>
+    /// <param name="token">Test cancellation.</param>
     [Test]
     [Arguments(true, true)]
     [Arguments(true, false)]
@@ -124,6 +122,7 @@ public sealed class NativeRangeClientTests
     }
 
     /// <summary>An ambiguous atomic result cannot be replayed as a new call or decomposed into per-key retries.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task LostAtomicReplyRemainsUnknown(CancellationToken token)
     {
@@ -139,7 +138,9 @@ public sealed class NativeRangeClientTests
                 sent.Add(BinaryClientProtocol.Capture(BinaryOperation.AtomicRemove, change, true, options.Direct).MutationOperationId);
                 throw BinaryClientProtocol.UnknownOutcome();
             },
-            request, token, atomicKeys: request.Keys);
+            request,
+            token,
+            atomicKeys: request.Keys);
 
         _ = await AsyncAssert.ThrowsAsync<CommitOutcomeUnknownException, int>(operation, TimeSpan.FromSeconds(2), TimeProvider.System, token);
         _ = await Assert.That(sent.Count).IsEqualTo(1);
@@ -148,6 +149,7 @@ public sealed class NativeRangeClientTests
     }
 
     /// <summary>A definite stale-leader refusal changes the endpoint and term, retaining the original identity and deadline.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task FollowsNewLeaderWithinOriginalBudget(CancellationToken token)
     {
@@ -171,17 +173,38 @@ public sealed class NativeRangeClientTests
                 var redirect = new ClusterNativeRedirect { Address = NextLeader, Hint = hint with { Term = 4 } };
                 throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterNativeRedirect.Detail, Redirect: redirect));
             },
-            Write(Key), token);
+            Write(Key),
+            token);
 
         _ = await Assert.That(result).IsTrue();
         _ = await Assert.That(attempts.Count).IsEqualTo(2);
         var (original, current) = (attempts[0], attempts[1]);
         _ = await Assert.That(ReferenceEquals(original.Endpoint, current.Endpoint)).IsFalse();
         _ = await Assert.That(current.Hint).IsEqualTo(original.Hint with { Term = 4 });
-        _ = await Assert.That(current.Hint.Range?.RangeId).IsEqualTo(Guid.Parse(Parent));
+        _ = await Assert.That(current.Hint.Range?.RangeId).IsEqualTo(Guid.ParseExact(Parent, "N"));
         _ = await Assert.That((original.Deadline, current.Deadline)).IsEqualTo((expectedDeadline, expectedDeadline));
         _ = await Assert.That(string.IsNullOrEmpty(original.Id)).IsFalse();
         _ = await Assert.That(current.Id).IsEqualTo(original.Id);
+    }
+
+    private static async Task CheckAttemptsAsync(
+        (BinaryCacheClient Endpoint, ClusterDirectHint Hint, string? Identity)?[] calls,
+        bool readOnly)
+    {
+        var (firstEndpoint, firstHint, firstIdentity) = calls[0]!.Value;
+        var (independentEndpoint, independentHint, _) = calls[1]!.Value;
+        var (repeatedEndpoint, repeatedHint, repeatedIdentity) = calls[2]!.Value;
+        _ = await Assert.That(firstHint.GroupId).IsNotEqualTo(independentHint.GroupId);
+        _ = await Assert.That(firstHint.Range?.Hash).IsEqualTo(RangePartitioner.Hash(Key));
+        _ = await Assert.That(independentHint.Range?.Hash).IsEqualTo(RangePartitioner.Hash(Peer));
+        _ = await Assert.That(firstHint).IsEqualTo(repeatedHint);
+        _ = await Assert.That(ReferenceEquals(firstEndpoint, independentEndpoint)).IsFalse();
+        _ = await Assert.That(repeatedEndpoint).IsSameReferenceAs(firstEndpoint);
+        if (!readOnly)
+        {
+            _ = await Assert.That(string.IsNullOrEmpty(firstIdentity) || string.IsNullOrEmpty(repeatedIdentity)).IsFalse();
+            _ = await Assert.That(firstIdentity).IsNotEqualTo(repeatedIdentity);
+        }
     }
 
     private static SetEntryAsyncRequest Write(string key) =>

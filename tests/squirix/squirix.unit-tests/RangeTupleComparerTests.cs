@@ -19,12 +19,12 @@ public sealed class RangeTupleComparerTests
         (ulong Hash, byte[] Cache, byte[] Key)[] ordered =
         [
             (0, [0xFF], [0xFF]),
-            ((ulong)long.MaxValue, [0xFF], [0xFF]),
-            (1UL << 63, "a"u8.ToArray(), "bc"u8.ToArray()),
-            (1UL << 63, "ab"u8.ToArray(), "c"u8.ToArray()),
-            (1UL << 63, "ab"u8.ToArray(), "cd"u8.ToArray()),
-            (1UL << 63, "ab"u8.ToArray(), [0x7F]),
-            (1UL << 63, "ab"u8.ToArray(), [0x80]),
+            ((1UL << 63) - 1, [0xFF], [0xFF]),
+            (1UL << 63, [.. "a"u8], [.. "bc"u8]),
+            (1UL << 63, [.. "ab"u8], [.. "c"u8]),
+            (1UL << 63, [.. "ab"u8], [.. "cd"u8]),
+            (1UL << 63, [.. "ab"u8], [0x7F]),
+            (1UL << 63, [.. "ab"u8], [0x80]),
             (1UL << 63, [0x7F], [0xFF]),
             (1UL << 63, [0x80], [0x01]),
             (ulong.MaxValue, [0x01], [0x01]),
@@ -32,11 +32,11 @@ public sealed class RangeTupleComparerTests
 
         for (var i = 0; i < ordered.Length; i++)
         {
-            var left = ordered[i];
+            var (leftHash, leftCache, leftKey) = ordered[i];
             for (var j = 0; j < ordered.Length; j++)
             {
-                var right = ordered[j];
-                var order = RangeTupleComparer.Compare(left.Hash, left.Cache, left.Key, right.Hash, right.Cache, right.Key);
+                var (rightHash, rightCache, rightKey) = ordered[j];
+                var order = RangeTupleComparer.Compare(leftHash, leftCache, leftKey, rightHash, rightCache, rightKey);
                 _ = await Assert.That(Math.Sign(order)).IsEqualTo(i.CompareTo(j));
             }
         }

@@ -18,7 +18,7 @@ public sealed class RangeRouteMapTests
 
     /// <summary>Checks immutable snapshots at both ends of the hash space.</summary>
     [Test]
-    public async Task MapsUnsignedBoundariesFromPrivateSnapshot()
+    public async Task UnsignedBoundariesUsePrivateSnapshot()
     {
         RangeRoute[] routes = [Left, Right];
         RangeRouteMap map = Create(routes);
@@ -31,16 +31,16 @@ public sealed class RangeRouteMapTests
 
     /// <summary>Checks lookup at widened equal cuts for several group counts.</summary>
     [Test]
-    public async Task GeneratedEqualCutsCoverBothSidesOfEveryBoundary()
+    public async Task EqualCutsCoverBothSidesOfEachBoundary()
     {
         const ulong Midpoint = 1UL << 63;
-        foreach (int count in new[] { 1, 2, 3, 5, 16, 255, 256 })
+        foreach (var count in new[] { 1, 2, 3, 5, 16, 255, 256 })
         {
             var routes = new RangeRoute[count];
-            for (int i = 0; i < count; i++)
+            for (var i = 0; i < count; i++)
             {
-                ulong start = (ulong)(End * (uint)i / (uint)count);
-                UInt128 end = End * (uint)(i + 1) / (uint)count;
+                var start = (ulong)(End * uint.CreateChecked(i) / uint.CreateChecked(count));
+                UInt128 end = End * uint.CreateChecked(i + 1) / uint.CreateChecked(count);
                 routes[i] = new RangeRoute(Id(i + 1), start, end, Owner, 1);
             }
 
@@ -78,14 +78,12 @@ public sealed class RangeRouteMapTests
             [Left with { End = 0 }, Right with { Start = 0 }],
         ];
         foreach (RangeRoute[] routes in invalid)
-        {
             _ = await Assert.That(RangeRouteMap.TryCreate(Cluster, 1, routes, out _)).IsFalse();
-        }
     }
 
     /// <summary>Verifies lineage and preservation of unaffected routes.</summary>
     [Test]
-    public async Task SplitMergeAndTransferPreserveSiblingAndRetireParents()
+    public async Task ChangesKeepSiblingAndRetireParents()
     {
         RangeRouteMap current = Create([Left, Right]);
         RangeRouteMap original = current;
@@ -118,7 +116,7 @@ public sealed class RangeRouteMapTests
 
     /// <summary>Checks indirect ancestry and rejects reuse after refresh.</summary>
     [Test]
-    public async Task FullRefreshPreservesRetiredIdsAndDistinguishesSkippedDeltas()
+    public async Task RefreshRetainsIdsAndSkippedLineage()
     {
         RangeRouteMap current = Create([Left, Right]);
         RangeRoute moved = Left with { Id = Id(3), Epoch = 2, Owner = Id(102) };
@@ -176,16 +174,16 @@ public sealed class RangeRouteMapTests
     [Test]
     public async Task RandomCutsAndInvalidSplitDeltas()
     {
-        var random = new Random(1285140768);
-        for (int iteration = 0; iteration < 32; iteration++)
+        var state = 1285140768UL;
+        for (var iteration = 0; iteration < 32; iteration++)
         {
-            ulong[] cuts = new ulong[random.Next(2, 65)];
-            for (int i = 1; i < cuts.Length; i++)
-                cuts[i] = ((ulong)random.NextInt64() << 1) | (uint)random.Next(2);
+            var cuts = new ulong[2 + int.CreateChecked(NextUInt64(ref state) % 63)];
+            for (var i = 1; i < cuts.Length; i++)
+                cuts[i] = NextUInt64(ref state);
 
             Array.Sort(cuts);
             var routes = new RangeRoute[cuts.Length];
-            for (int i = 0; i < cuts.Length; i++)
+            for (var i = 0; i < cuts.Length; i++)
                 routes[i] = new RangeRoute(Id(i + 1), cuts[i], i + 1 == cuts.Length ? End : cuts[i + 1], Owner, 1);
 
             RangeRouteMap map = Create(routes);
@@ -195,17 +193,32 @@ public sealed class RangeRouteMapTests
                 _ = await Assert.That(map.Lookup((ulong)(route.End - 1))).IsEqualTo(route);
             }
 
-            RangeRoute parent = routes[random.Next(routes.Length)];
-            ulong pivot = (ulong)((parent.Start + parent.End) / 2);
+            RangeRoute parent = routes[int.CreateChecked(NextUInt64(ref state) % ulong.CreateChecked(routes.Length))];
+            var pivot = (ulong)((parent.Start + parent.End) / 2);
             RangeRoute a = parent with { Id = Id(201), Epoch = 2, End = pivot };
             RangeRoute b = parent with { Id = Id(202), Epoch = 2, Start = pivot };
             RangeRouteMap original = map;
-            foreach (ulong start in new[] { pivot - 1, pivot + 1 })
+            foreach (var start in new[] { pivot - 1, pivot + 1 })
                 _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 1, 2, [parent], [a, b with { Start = start }])).IsFalse();
 
             _ = await Assert.That(ReferenceEquals(map, original)).IsTrue();
             _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 1, 2, [parent], [a, b])).IsTrue();
             _ = await Assert.That(map.Lookup(pivot)).IsEqualTo(b);
+        }
+    }
+
+    /// <summary>Generates reproducible, full-width cuts using SplitMix64.</summary>
+    /// <param name="state">Current generator state.</param>
+    /// <returns>The next unsigned sample.</returns>
+    private static ulong NextUInt64(ref ulong state)
+    {
+        unchecked
+        {
+            state += 0x9E3779B97F4A7C15UL;
+            var z = state;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+            return z ^ (z >> 31);
         }
     }
 

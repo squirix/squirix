@@ -106,7 +106,9 @@ public sealed class ConnectTests
             SquirixClient.ConnectAsync(cancelled), TimeSpan.FromSeconds(2), TimeProvider.System, token);
         _ = await AsyncAssert.ThrowsAsync<OperationCanceledException, ISquirixClient>(
             SquirixClient.ConnectFromSettingsAsync(static _ => throw new InvalidOperationException(), cancelled),
-            TimeSpan.FromSeconds(2), TimeProvider.System, token);
+            TimeSpan.FromSeconds(2),
+            TimeProvider.System,
+            token);
     }
 
     private static JsonDocument SettingsWith(string setting) =>

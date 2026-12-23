@@ -8,8 +8,10 @@ using TUnit.Core;
 
 namespace Squirix.UnitTests.Cluster;
 
+/// <summary>Verifies distributed read renewal identities across routing changes.</summary>
 public sealed class DistributedGetIdentityTests
 {
+    /// <summary>Checks identity reuse on redirection and renewal for the next read.</summary>
     [Test]
     public async Task RedirectKeepsRenewalIdentityAcrossTerms()
     {
@@ -18,16 +20,16 @@ public sealed class DistributedGetIdentityTests
         {
             Range = new(Guid.NewGuid(), Guid.NewGuid(), 1, Guid.Empty, 17),
         };
-        var first = Encode(wire, hint);
+        var first = Encode(wire, in hint);
         var retry = Encode(wire, hint with { Term = 3 });
-        var next = Encode(new GetDistributedAsyncRequest { CacheName = wire.CacheName, Key = wire.Key }, hint);
+        var next = Encode(new GetDistributedAsyncRequest { CacheName = wire.CacheName, Key = wire.Key }, in hint);
         _ = await Assert.That(Guid.TryParseExact(first.OperationId, "N", out _)).IsTrue();
         _ = await Assert.That(retry.OperationId).IsEqualTo(first.OperationId);
         _ = await Assert.That(next.OperationId).IsNotEqualTo(first.OperationId);
         _ = await Assert.That(BinaryClientProtocol.RequiresConfirmedOutcome(BinaryOperation.GetDistributed, true, true)).IsTrue();
     }
 
-    private static GetDistributedAsyncRequest Encode(GetDistributedAsyncRequest wire, ClusterDirectHint hint)
+    private static GetDistributedAsyncRequest Encode(GetDistributedAsyncRequest wire, in ClusterDirectHint hint)
     {
         var request = BinaryClientProtocol.PrepareRequest(BinaryOperation.GetDistributed, wire, true, direct: hint);
         var frame = new byte[Frames.RequestBytes + request.Size];
