@@ -317,6 +317,7 @@ jobs:
                       'CompetingDecisionsSurviveElection(True)',
                       'CrashDuringPublishedCleanup',
                       'CrashDuringTargetApply',
+                      'CrashWithoutSealingVolume',
                       'CursorSurvivesBothExitsBeforePublication(3, False)',
                       'CursorSurvivesBothExitsBeforePublication(3, True)',
                       'CursorSurvivesBothExitsBeforePublication(5, False)',

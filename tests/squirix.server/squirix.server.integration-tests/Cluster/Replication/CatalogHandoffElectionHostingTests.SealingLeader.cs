@@ -158,7 +158,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(voting.Voting.HasQuorum(mask)).IsTrue();
         }
 
-        private static async Task<SealedEvidence> ReadSealedAsync(Authority target, RangeTransferIdentity claim, CancellationToken token)
+        private static async Task<SealedEvidence> ReadSealedAsync(Authority target, RangeTransferIdentity claim, CancellationToken token, string key = Key)
         {
             _ = await Assert.That(target.Committer.Registry.TryGetLog(target.Committer.GroupId, out var log)).IsTrue();
             var state = target.App.Services.Require<CatalogHostState>().Current!;
@@ -189,7 +189,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             int keys = CountEntries(bytes, offset + size);
             foreach (var receipt in receipts)
             {
-                if (Encoding.UTF8.GetString(receipt.RoutingKey.Span) == Key)
+                if (Encoding.UTF8.GetString(receipt.RoutingKey.Span) == key)
                     return new SealedEvidence(stage, bytes, receipt, receipts, keys);
             }
 
