@@ -92,7 +92,7 @@ public sealed class FileExTests : ServerUnitTestBase
         if (!OperatingSystem.IsWindows())
             return;
 
-        using var dir = new TempDirectory("squirix-fileex-bounded");
+        using var dir = TempDirectory.CreateShortPath();
         var tempPath = Path.Join(dir, "temp.bin");
         var finalPath = Path.Join(dir, "final.bin");
         await File.WriteAllBytesAsync(tempPath, ReadOnlyMemory<byte>.Of(3, 4), cancellationToken);
@@ -171,7 +171,7 @@ public sealed class FileExTests : ServerUnitTestBase
         if (!OperatingSystem.IsWindows())
             return;
 
-        using var dir = new TempDirectory("squirix-fileex-sharing");
+        using var dir = TempDirectory.CreateShortPath();
         var tempPath = Path.Join(dir, "temp.bin");
         var finalPath = Path.Join(dir, "final.bin");
         await File.WriteAllBytesAsync(tempPath, ReadOnlyMemory<byte>.Of(3, 4), cancellationToken);

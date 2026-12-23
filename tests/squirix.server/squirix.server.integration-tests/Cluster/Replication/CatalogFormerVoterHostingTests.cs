@@ -25,7 +25,7 @@ using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElection
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Restarts a data voter that missed its own replacement while its local value was still present.</summary>
-[NotInParallel]
+[ParallelLimiter<CatalogHostingLimit>]
 public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
 {
     /// <summary>A stale disk cannot authorize direct operations or campaign against the new majority.</summary>

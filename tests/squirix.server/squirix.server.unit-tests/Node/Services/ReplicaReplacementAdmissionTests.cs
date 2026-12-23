@@ -9,6 +9,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
+using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -85,7 +86,10 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
         var gateway = new ParkingGateway();
         gateway.ArmForEntries();
         await using var registry = await OpenRegistryAsync(Dir, DefaultOptions(), cancellationToken);
-        await using var committer = CreateCommitter(registry, local, gateway, (TimeProvider.System, null), admission);
+
+        // Parking the follower controls queue order. Only the stall guards should measure wall time.
+        var budgetTime = new FakeTimeProvider();
+        await using var committer = CreateCommitter(registry, local, gateway, (budgetTime, null), admission);
 
         var firstOperationId = NewOperationId();
         var blocked = SetAsync(committer, "gate", cancellationToken);

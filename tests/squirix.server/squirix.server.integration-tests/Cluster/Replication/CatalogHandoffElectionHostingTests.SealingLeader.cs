@@ -15,6 +15,7 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
@@ -55,7 +56,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             });
 
         internal static async Task LoseSealingLeaderAsync(
-            (ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, (string Directory, ClusterNode[] Nodes, TaskCompletionSource Resume) setup, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, (TempDirectory Directory, ClusterNode[] Nodes, TaskCompletionSource Resume) setup, CancellationToken token)
         {
             var claim = await DecideImageAsync(hosts, null, token);
             var view = hosts[0].App.Services.Require<CatalogHostState>().Current!;
@@ -66,8 +67,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(original.Term).IsEqualTo(decision.Ready!.Value.Term);
             var baseline = await ReadSealedAsync(original, claim, token);
             await original.App.DisposeAsync();
-            LargeStage.ParkVolume(setup.Directory, setup.Nodes, original.Address);
-            DamageParkedJournal(RangeVolume.Preflight(Path.Join(setup.Directory, "unavailable-target"), claim.Cluster), group);
+            var parked = HandoffVolume.ParkVolume(setup.Directory, setup.Nodes, original.Address);
+            DamageParkedJournal(RangeVolume.Preflight(parked, claim.Cluster), group);
             var live = Array.FindAll(hosts, host => host.App != original.App);
             _ = await Assert.That(live.Length).IsEqualTo(hosts.Length - 1);
             var target = await FindLeaderAsync(live, group, null, token, TimeSpan.FromSeconds(25));

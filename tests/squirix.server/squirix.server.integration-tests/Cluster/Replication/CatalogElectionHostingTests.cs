@@ -38,7 +38,7 @@ using TUnit.Core;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Starts real mTLS listeners for the metadata voters before any data groups exist.</summary>
-[NotInParallel]
+[ParallelLimiter<CatalogHostingLimit>]
 public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Two configured voters commit genesis, then a returning voter reloads it without the original manifest file.</summary>
@@ -254,7 +254,10 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
     }
 
     internal static async Task<Guid> VerifyExpansionAsync(
-        (ServerApplication First, ServerApplication Second) hosts, ulong currentRangeRevision, CancellationToken cancellationToken)
+        (ServerApplication First, ServerApplication Second) hosts,
+        ulong currentRangeRevision,
+        CancellationToken cancellationToken,
+        (ServerApplication First, ServerApplication Second, ServerApplication Joined)? dataVoters = null)
     {
         var first = hosts.First.Services.Require<CatalogHostState>();
         var second = hosts.Second.Services.Require<CatalogHostState>();
@@ -272,11 +275,18 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(await worker.DeclareGroupAsync(cluster, operation, "n4", ["n1", "n2", "n4"], cancellationToken)).IsEqualTo(expectedId);
         _ = await Assert.That(await worker.DeclareGroupAsync(cluster, operation, "n1", ["n1", "n2", "n4"], cancellationToken)).IsNull();
         _ = await Assert.That(await worker.DeclareGroupAsync(Guid.NewGuid(), operation, "n4", ["n1", "n2", "n4"], cancellationToken)).IsNull();
-        var firstGroups = hosts.First.Services.Require<ReplicaGroupRegistry>();
-        var secondGroups = hosts.Second.Services.Require<ReplicaGroupRegistry>();
+
+        // The catalog leader can be n3, which has no local log for the n1/n2/n4 placement.
+        var firstGroups = (dataVoters?.First ?? hosts.First).Services.Require<ReplicaGroupRegistry>();
+        var secondGroups = (dataVoters?.Second ?? hosts.Second).Services.Require<ReplicaGroupRegistry>();
+        var joinedGroups = dataVoters?.Joined.Services.Require<ReplicaGroupRegistry>();
         var storageId = candidate.ToString("N");
-        await (firstGroups, secondGroups, storageId).WaitUntilAsync(
-            static state => state.firstGroups.TryGetLog(state.storageId, out _) && state.secondGroups.TryGetLog(state.storageId, out _),
+        await (first, second, candidate, firstGroups, secondGroups, joinedGroups, storageId).WaitUntilAsync(
+            static state => state.first.Current?.Groups?.FindPlan(state.candidate) != null &&
+                            state.second.Current?.Groups?.FindPlan(state.candidate) != null &&
+                            state.firstGroups.TryGetLog(state.storageId, out _) &&
+                            state.secondGroups.TryGetLog(state.storageId, out _) &&
+                            state.joinedGroups?.TryGetLog(state.storageId, out _) != false,
             cancellationToken);
 
         var placed = first.State!.Current!.Groups!.FindPlan(candidate)!;
@@ -395,7 +405,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             MtlsOptions? childTls = null)
         {
             var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = members.Replicas };
-            MtlsOptions? mtls = childTls;
+            var mtls = childTls;
             MtlsCertificate? certificate;
             if (childTls == null)
                 (_, mtls, certificate, _, _) = await ClusterIdentity.ResolveForBindAsync(identity, topology, null, cancellationToken);
@@ -527,7 +537,18 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             var (cluster, large, node, gate) = scenario;
             var dataDirectory = Path.Join(directory, RangeVolume.DataName);
             var seed = hosts.First.Services.Require<CatalogHostState>();
-            await seed.WaitUntilAsync(static state => state.Current?.Ranges?.Revision > 0, TimeSpan.FromSeconds(40), TimeProvider.System, token);
+            var settings = new SquirixServerJoinOptions
+            {
+                PeerAddress = node.PeerAddress,
+                NativeAddress = node.NativeAddress,
+                RespAddress = node.RespAddress,
+                Seeds = [JoinSeed(members.Peers[2])],
+            };
+
+            // The third voter stays offline throughout genesis. Its failed join uses only the candidate volume.
+            var pending = VerifyUnavailableAsync(identity, members, directory, settings, cluster, dataDirectory, token);
+            await Task.WhenAll(pending, seed.WaitUntilAsync(static state => state.Current?.Ranges?.Revision > 0, TimeSpan.FromSeconds(40), TimeProvider.System, token));
+            var pendingOperation = await pending;
             var initial = seed.Current!;
             var learnerRange = initial.Ranges!.Routes[0];
             var moving = initial.Ranges.Routes[1];
@@ -537,15 +558,6 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             var snapshotKey = KeyInRange(in learnerRange, "snapshot");
             await WriteToLeaderAsync(hosts, (members.Peers[0].Uri, members.Peers[1].Uri), snapshotKey, token);
             var image = large ? await LearnerImage.PrepareAsync(hosts, (members.Peers[0].Uri, members.Peers[1].Uri), (learnerRange, snapshotKey), token) : null;
-
-            var settings = new SquirixServerJoinOptions
-            {
-                PeerAddress = node.PeerAddress,
-                NativeAddress = node.NativeAddress,
-                RespAddress = node.RespAddress,
-                Seeds = [JoinSeed(members.Peers[2])],
-            };
-            var pendingOperation = await VerifyUnavailableAsync(identity, members, directory, settings, cluster, dataDirectory, token);
 
             settings.Seeds = [JoinSeed(members.Peers[2]), JoinSeed(members.Peers[0]), JoinSeed(members.Peers[1])];
             await using var candidate = await StartVoterAsync(identity, members, null, directory, token, (settings, cluster));

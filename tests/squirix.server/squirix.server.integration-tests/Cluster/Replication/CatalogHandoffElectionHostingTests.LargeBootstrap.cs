@@ -47,7 +47,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 (ServerApplication App, Uri Address)[] hosts = [(a, nodes[0].Uri), (b, nodes[1].Uri), (c, nodes[2].Uri)];
                 var moved = await MoveAsync(hosts, token);
                 await moved.Source.App.DisposeAsync();
-                LargeStage.ParkVolume(directory, nodes, moved.Source.Address);
+                _ = HandoffVolume.ParkVolume(directory, nodes, moved.Source.Address);
                 var target = await FindLeaderAsync(hosts, moved.Group, moved.Source.App, token, TimeSpan.FromSeconds(30));
                 await WaitForCatalogAsync(target, moved.Revision, token);
                 var replay = await DeleteAndRecreateAsync(target, moved.Route, token);

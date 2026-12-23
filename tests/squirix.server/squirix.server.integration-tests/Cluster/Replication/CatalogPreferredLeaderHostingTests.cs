@@ -26,7 +26,7 @@ using TUnit.Core;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Exercises the first transfer to the admitted preferred voter over real mTLS replication.</summary>
-[NotInParallel]
+[ParallelLimiter<CatalogHostingLimit>]
 public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
 {
     /// <summary>A late preferred voter takes the first tenure without changing ownership or losing a confirmed value.</summary>
@@ -54,7 +54,17 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
             using var transfer = new StartupTransferLog(group.StorageId);
             await using var d = await CatalogElectionHostingTests.StartVoterAsync(
                 owned, (nodes[3], peers), null, disk, token, (null, genesis.ClusterId), (null, null, null, transfer.Bind));
-            _ = await Assert.That(await transfer.Processed.WaitAsync(TimeSpan.FromSeconds(25), TimeProvider.System, token)).IsEqualTo(term);
+            try
+            {
+                _ = await Assert.That(await transfer.Processed.WaitAsync(TimeSpan.FromSeconds(25), TimeProvider.System, token)).IsEqualTo(term);
+            }
+            catch (TimeoutException error)
+            {
+                var details = await CatalogElectionDiagnostics.DescribeAsync(
+                    [(a, nodes[0].Uri), (b, nodes[1].Uri), (d, nodes[3].Uri)], group.StorageId, null, token);
+                throw new TimeoutException($"No processed transfer from term {term} to {applicant.NodeId}. {details}", error);
+            }
+
             await VerifyStartupTransferAsync((a, b, d), (nodes[0].Uri, group, unmoved, term, key), token);
         }
         finally

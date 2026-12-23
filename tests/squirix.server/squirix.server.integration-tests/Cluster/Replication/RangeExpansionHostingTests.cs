@@ -23,7 +23,7 @@ using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElection
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Exercises the operator path with real elections, background workers and one acknowledged key.</summary>
-[NotInParallel]
+[ParallelLimiter<CatalogHostingLimit>]
 public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Verifies workers expand ownership into the right half of the range.</summary>

@@ -33,7 +33,7 @@ using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElection
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Elects new serving authorities while a real three-log handoff is still pending.</summary>
-[NotInParallel]
+[ParallelLimiter<CatalogHostingLimit>]
 public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
 {
     private static async Task<Authority> FindLeaderAsync(
@@ -143,7 +143,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             ClusterIdentity? identity = null;
             var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
             using var owned = identity!;
-            using var directory = new TempDirectory("catalog-handoff-election");
+            using var directory = scenario.LoseVolume ? TempDirectory.CreateShortPath() : new TempDirectory("catalog-handoff-election");
             var voters = CreateVoters(peers, replicas);
             var manifest = RangeHostingManifest.Create(
                 Guid.NewGuid(),
@@ -183,7 +183,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
 
                 var rebuild = await ExerciseAsync(
                     hosts,
-                    (scenario.LoseSource, scenario.LoseBoth, scenario.LargeAfter, scenario.LoseVolume ? address => LargeStage.ParkVolume(directory, nodes, address) : null),
+                    (scenario.LoseSource, scenario.LoseBoth, scenario.LargeAfter, scenario.LoseVolume ? address => HandoffVolume.LoseVolumeAsync(directory, nodes, address) : null),
                     (LateReplies: network, Setup: setup),
                     token);
                 if (rebuild is { } target)
@@ -310,7 +310,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         }
 
         private static async Task<RecoveryTarget?> ExerciseAsync(
-            (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, bool LoseBoth, bool LargeAfter, Action<Uri>? ParkVolume) loss, (ReplicaNetworkFaults? LateReplies, ReplicaNetworkFaults? Setup) network, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, bool LoseBoth, bool LargeAfter, Func<Uri, Task>? LoseVolume) loss, (ReplicaNetworkFaults? LateReplies, ReplicaNetworkFaults? Setup) network, CancellationToken token)
         {
             const string key = "survives-handoff-election";
             var initial = hosts[0].App.Services.Require<CatalogHostState>();
@@ -320,7 +320,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var original = route.Parent;
             var target = Other(view.Groups!, original.Owner);
             var groups = (Source: original.Owner.ToString("N"), Target: target.ToString("N"));
-            var staged = loss.ParkVolume != null ? await LargeStage.WriteAsync(hosts, groups.Source, original, view.Revision, token) : null;
+            var staged = loss.LoseVolume != null ? await LargeStage.WriteAsync(hosts, groups.Source, original, view.Revision, token) : null;
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             using (var channel = CreateBinaryChannel(metadata.Address))
                 await VerifyWriteAsync(new CacheWireClient(channel), key, token);
@@ -332,7 +332,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                 race,
                 network.LateReplies != null ? FreshReads.SeedAsync(before.Source, original.Epoch, in original, token) : Task.CompletedTask);
 
-            var beforeDecision = loss.LoseSource || loss.ParkVolume != null;
+            var beforeDecision = loss.LoseSource || loss.LoseVolume != null;
             var (id, pendingPrefix) = await FreezeForElectionAsync(metadata, before.Source, original, target, beforeDecision, staged != null, token);
             var transfer = metadata.App.Services.Require<CatalogHostState>().Current!;
 
@@ -344,7 +344,8 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             }
 
             var stopped = await ObserveElectionAsync(hosts, groups, (loss.LoseSource, loss.LoseBoth, network.Setup), outage, token);
-            loss.ParkVolume?.Invoke(stopped.Address);
+            if (loss.LoseVolume != null)
+                await loss.LoseVolume(stopped.Address);
             var survivingMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped.App, token);
             await WaitForCatalogAsync(survivingMetadata, transfer.Revision, token);
 
@@ -726,7 +727,9 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             _ = await Assert.That(registry.TryGetLog(group, out var log)).IsTrue();
             var snapshot = (await log!.GetRetentionAsync(token)).SnapshotIndex;
             _ = await Assert.That(snapshot).IsGreaterThanOrEqualTo(replay.Through);
-            var installed = prior.Services.Require<ReplicaGroupCommitters>().For(group).Applier.RangePrefix!.ForkReplay().Latest(id.Attempt);
+
+            // The snapshot belongs to this replica even if another voter now leads the group.
+            var installed = prior.Services.Require<ReplicaGroupAppliers>().For(group).RangePrefix!.ForkReplay().Latest(id.Attempt);
             _ = await Assert.That(installed?.Step).IsEqualTo(RangeTransferStep.Publish);
             _ = await Assert.That(installed!.Decision).IsEqualTo(new HandoffLogPosition(paused.Proof.Decision, paused.Proof.DecisionTerm));
             _ = await Assert.That(installed.Seal).IsEqualTo(paused.Seal.Position);
@@ -942,14 +945,6 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             _ = await Assert.That(staged.Freeze).IsEqualTo(frozen.Position);
             _ = await Assert.That(staged.Seal).IsNull();
             return staged;
-        }
-
-        internal static void ParkVolume(string directory, ClusterNode[] nodes, Uri stopped)
-        {
-            var index = Array.FindIndex(nodes, node => node.Uri == stopped);
-            var folder = index >= 0 ? nodes[index].NodeId : throw new InvalidOperationException("The stopped target is absent from the test cluster.");
-
-            Directory.Move(Path.Join(directory, folder), Path.Join(directory, "unavailable-target"));
         }
 
         internal static async Task VerifyPrefixAsync(Authority metadata, RangeTransferRecord expected, CancellationToken token)

@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -57,18 +58,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     token,
                     (settings, manifest.ClusterId),
                     (null, null, null, ManualWorker.Suppress<CatalogHandoffWorker>));
-                var seeds = await RecycledRange.MetadataPairAsync(hosts, token);
-                await EnrollHostAsync(seeds, applicant.NodeId, token);
-                var extra = await VerifyExpansionAsync(seeds, catalog.Current!.Ranges!.Revision, token);
-                await (catalog, extra).WaitUntilAsync(
-                    static state => state.catalog.Current!.Groups!.HasProof(state.extra),
-                    TimeSpan.FromSeconds(35),
-                    TimeProvider.System,
-                    token);
-                await VerifyJoinedGroupAsync(catalog.Current, applicant.NodeId, extra);
+                await ExpandAsync(hosts, joined, catalog, applicant.NodeId, token);
 
                 // Both participants must remain on the original three voters after admission.
-                var target = catalog.Current.Ranges.Routes[2].Owner;
+                var target = catalog.Current!.Ranges!.Routes[2].Owner;
                 await RunAsync(hosts, (network, control), schedule, token, target);
             }
             finally
@@ -83,8 +76,26 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
         }
 
-        private static async Task VerifyJoinedGroupAsync(CatalogCheckpoint state, string applicant, Guid extra)
+        private static async Task ExpandAsync(
+            (ServerApplication App, Uri Address)[] hosts, ServerApplication joined, CatalogHostState catalog, string applicant, CancellationToken token)
         {
+            // Always include the non-data voter in the catalog checks, regardless of who won the election.
+            var leader = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            var seeds = (leader.App, leader.App == hosts[2].App ? hosts[0].App : hosts[2].App);
+            await EnrollHostAsync(seeds, applicant, token);
+            var extra = await VerifyExpansionAsync(seeds, catalog.Current!.Ranges!.Revision, token, (hosts[0].App, hosts[1].App, joined));
+            await (catalog, extra).WaitUntilAsync(
+                static state => state.catalog.Current!.Groups!.HasProof(state.extra),
+                TimeSpan.FromSeconds(35),
+                TimeProvider.System,
+                token);
+            await VerifyJoinedGroupAsync(catalog.Current, applicant, extra, hosts[2].App);
+        }
+
+        private static async Task VerifyJoinedGroupAsync(CatalogCheckpoint state, string applicant, Guid extra, ServerApplication excluded)
+        {
+            var registry = excluded.Services.Require<ReplicaGroupRegistry>();
+            _ = await Assert.That(registry.TryGetLog(extra.ToString("N"), out _)).IsFalse();
             var groups = state.Groups!;
             _ = await Assert.That(groups.Placements.Length).IsEqualTo(4);
             foreach (var placement in groups.Placements)

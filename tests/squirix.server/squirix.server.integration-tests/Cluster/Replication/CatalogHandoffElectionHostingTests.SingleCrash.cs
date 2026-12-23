@@ -96,8 +96,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     _ = await Assert.That(Decision(observed.View).Change.Successors[0].Owner).IsEqualTo(target);
                     if (!applying)
                     {
-                        LargeStage.ParkVolume(directory, nodes, victim.Uri);
-                        DamageParkedJournal(RangeVolume.Preflight(Path.Join(directory, "unavailable-target"), manifest.ClusterId), target.ToString("N"));
+                        var parked = HandoffVolume.ParkVolume(directory, nodes, victim.Uri);
+                        DamageParkedJournal(RangeVolume.Preflight(parked, manifest.ClusterId), target.ToString("N"));
                         resume.SetResult();
                     }
 

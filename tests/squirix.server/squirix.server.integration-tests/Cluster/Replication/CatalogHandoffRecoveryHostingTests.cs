@@ -7,7 +7,7 @@ using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogHandoffE
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Checks range handoff recovery after leader loss, restart, and storage faults.</summary>
-[NotInParallel]
+[ParallelLimiter<CatalogHostingLimit>]
 public sealed class CatalogHandoffRecoveryHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Restarts every voter after target activation but before the catalog publishes the new owner.</summary>
