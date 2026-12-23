@@ -38,9 +38,7 @@ internal sealed class ReplicaGroupAppliers
     /// <param name="log">Logger of the appliers.</param>
     /// <param name="metrics">Replication metrics counting the inconsistent records.</param>
     /// <param name="owners">Validates ownership of evicted keys on every apply.</param>
-    /// <param name="catalog">Applied range decisions used to resolve replicated ownership.</param>
-    /// <param name="payload">Access to the cache under the participant apply lease.</param>
-    /// <param name="rangeWork">Shared host scheduling limits for all range participants.</param>
+    /// <param name="range">Catalog decisions, cache access and scheduling limits for range participants.</param>
     internal ReplicaGroupAppliers(
         ReplicaGroupRegistry registry,
         IRequestCache<StoredValue> local,
@@ -48,9 +46,7 @@ internal sealed class ReplicaGroupAppliers
         IServerLogger<ReplicaGroupAppliers> log,
         ReplicationMetrics metrics,
         INodeLocator? owners = null,
-        Func<CatalogCheckpoint?>? catalog = null,
-        RangeTransferPayload? payload = null,
-        RangeHostWork? rangeWork = null)
+        (Func<CatalogCheckpoint?>? Catalog, RangeTransferPayload? Payload, RangeHostWork? Work) range = default)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(local);
@@ -58,14 +54,15 @@ internal sealed class ReplicaGroupAppliers
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(metrics);
         _registry = registry;
+        var (catalog, payload, rangeWork) = range;
         _catalog = catalog;
         RangeWork = rangeWork ?? new RangeHostWork();
         var cluster = registry.EntryPolicy.RangeCluster;
         _create = groupId => new ReplicaGroupApplier(local, log, groupId, nodeId, metrics)
         {
             Owners = owners,
-            RangeCluster = groupId == CatalogLogCommand.GroupId ? null : cluster,
-            RangeParticipant = cluster.HasValue && catalog != null && payload != null && Guid.TryParseExact(groupId, "N", out var data)
+            RangeCluster = string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) ? null : cluster,
+            RangeParticipant = cluster is not null && catalog != null && payload != null && Guid.TryParseExact(groupId, "N", out var data)
                 ? new RangeParticipant(cluster.Value, data, catalog, payload, PersistRangeSourceAsync) { Work = RangeWork, Telemetry = Telemetry }
                 : null,
             ReplicaGroup = registry.EntryPolicy.IsDynamic && Guid.TryParseExact(groupId, "N", out var group) ? group : Guid.Empty,
@@ -110,10 +107,19 @@ internal sealed class ReplicaGroupAppliers
     internal void AttachCatalog(CatalogReplicaState catalog) =>
         _appliers.GetOrAdd(CatalogLogCommand.GroupId, _create).Catalog = catalog;
 
-    internal async Task PersistRangeSourceAsync(Storage.Replication.RangeTransferRecord activation, CancellationToken token)
+    internal async Task PersistRangeSourceAsync(Runtime.Contracts.RangeTransferRecord activation, CancellationToken token)
     {
         var source = activation.Identity.Parent.Owner.ToString("N");
-        if (!_registry.TryGetLog(source, out _))
+        if (_registry.TryGetLog(source, out _))
+        {
+            var applier = For(source);
+            var record = applier.RangePrefix?.ForkReplay().Latest(activation.Identity.Attempt);
+            if (!RangeHandoffProof.CoversActivation(record, activation, applier.AppliedIndex))
+                throw new ReplicaUnseededException("Waiting for the local source to apply the exact range fence.");
+
+            await PersistSourceAsync(source, activation.Freeze.Index, token).ConfigureAwait(false);
+        }
+        else
         {
             // Registration can lag the catalog during restart. Only a current placement can prove the source is remote.
             var group = activation.Identity.Parent.Owner;
@@ -121,16 +127,7 @@ internal sealed class ReplicaGroupAppliers
                 activation.Decision is not { } decision || catalog.Revision < decision.Index ||
                 (!RangeGroupLifecycle.IsRetired(catalog, group) && catalog.Groups?.FindPlacement(group)?.IsAssigned(NodeId) != false))
                 throw new ReplicaUnseededException("Waiting for the range source assignment and local journal.");
-
-            return;
         }
-
-        var applier = For(source);
-        var record = applier.RangePrefix?.ForkReplay().Latest(activation.Identity.Attempt);
-        if (!RangeHandoffProof.CoversActivation(record, activation, applier.AppliedIndex))
-            throw new ReplicaUnseededException("Waiting for the local source to apply the exact range fence.");
-
-        await PersistSourceAsync(source, activation.Freeze.Index, token).ConfigureAwait(false);
     }
 
     private async Task PersistSourceAsync(string source, ulong freeze, CancellationToken token)

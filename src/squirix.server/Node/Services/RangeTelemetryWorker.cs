@@ -4,80 +4,10 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 
 namespace Squirix.Server.Node.Services;
-
-/// <summary>Local observation only. A window never establishes ownership or authorizes a client operation.</summary>
-internal sealed record RangeObservation(
-    string Node, Guid Cluster, ulong Revision, ulong MapRevision, RangeDemandWindow Demand, RangeHostResources Resources)
-{
-    internal RangeStorageEstimate[]? Storage { get; init; }
-
-    internal bool TryStorage(Guid group, Guid? range, TimeProvider clock, out RangeStorageEstimate estimate)
-    {
-        estimate = default;
-        if (Storage == null || !Resources.Complete)
-            return false;
-
-        long now = clock.GetTimestamp();
-        bool found = false;
-        foreach (var item in Storage)
-        {
-            if (item.Group != group || (range.HasValue && item.Range != range))
-                continue;
-            if (item.Started > now || clock.GetElapsedTime(item.Started, now) > RangeSamplingPolicy.MaximumAge)
-                return false;
-
-            estimate = new RangeStorageEstimate(group, range ?? Guid.Empty, estimate.Entries + item.Entries,
-                estimate.ResidentBytes + item.ResidentBytes, estimate.BackedBytes + item.BackedBytes)
-            {
-                MembershipChanges = Math.Max(estimate.MembershipChanges, item.MembershipChanges),
-                Started = found ? Math.Min(item.Started, estimate.Started) : item.Started,
-            };
-            found = true;
-        }
-
-        return found && (estimate.Entries != 0 || estimate.StableMembership);
-    }
-
-    internal RangeConfidence Confidence(CatalogCheckpoint? current, Guid group, Guid range, TimeProvider clock, GroupLeaderView live)
-    {
-        if (!live.Served || !live.HasAuthority || live.LedWithoutAuthority || live.HighestObservedTerm > live.Term ||
-            current?.Ranges is not { } ranges || current.ClusterId != Cluster || current.Revision != Revision ||
-            ranges.Revision != MapRevision || Demand.Policy != RangeSamplingPolicy.From(ranges.Metadata.Policy) ||
-            !Resources.Complete || Resources.WindowTicks < RangeSamplingPolicy.Duration.Ticks ||
-            Resources.WindowTicks >= RangeSamplingPolicy.MaximumAge.Ticks || RangeDecisionLedger.Uses(current, group))
-            return RangeConfidence.Missing;
-
-        foreach (var route in ranges.Routes)
-        {
-            if (route.Id != range || route.Owner != group)
-                continue;
-            foreach (var replica in Resources.Groups)
-            {
-                if (replica.GroupId != group || !replica.Complete || replica.Term == 0 || replica.Term != live.Term || replica.LeaderId != Node)
-                    continue;
-
-                RangeDemand? counter = null;
-                foreach (var row in Demand.Rows)
-                {
-                    if (row.Group == group && row.Range == range)
-                    {
-                        counter = row;
-                        break;
-                    }
-                }
-
-                return Demand.Confidence(counter, clock, clock.GetTimestamp());
-            }
-        }
-
-        return RangeConfidence.Missing;
-    }
-}
 
 /// <summary>Retains one sealed local observation. Discard samples spanning admission, ownership or election changes.</summary>
 internal sealed class RangeTelemetryWorker : NodeWorkerBase
@@ -87,12 +17,16 @@ internal sealed class RangeTelemetryWorker : NodeWorkerBase
     private readonly RangeTelemetry _telemetry;
     private readonly Func<CancellationToken, ValueTask<RangeHostResources>> _capture;
     private readonly string _node;
-    private RangeObservation? _baseline;
     private readonly Func<CatalogCheckpoint, CancellationToken, ValueTask<RangeStorageEstimate[]?>>? _storage;
+    private RangeObservation? _baseline;
     private RangeStorageEstimate[]? _estimates;
     private ulong _storageRevision;
 
-    internal RangeTelemetryWorker(string node, TimeProvider clock, Func<CatalogCheckpoint?> catalog, RangeTelemetry telemetry,
+    internal RangeTelemetryWorker(
+        string node,
+        TimeProvider clock,
+        Func<CatalogCheckpoint?> catalog,
+        RangeTelemetry telemetry,
         Func<CancellationToken, ValueTask<RangeHostResources>> capture,
         Func<CatalogCheckpoint, CancellationToken, ValueTask<RangeStorageEstimate[]?>>? storage = null)
     {
@@ -102,25 +36,6 @@ internal sealed class RangeTelemetryWorker : NodeWorkerBase
         _telemetry = telemetry;
         _capture = capture;
         _storage = storage;
-    }
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            await SampleAsync(stoppingToken).ConfigureAwait(false);
-            long start = _clock.GetTimestamp();
-            var remaining = RangeSamplingPolicy.Duration;
-            while (remaining > TimeSpan.Zero)
-            {
-                var wait = _estimates == null && _storage != null && remaining > TimeSpan.FromSeconds(1)
-                    ? TimeSpan.FromSeconds(1) : remaining;
-                await Task.Delay(wait, _clock, stoppingToken).ConfigureAwait(false);
-                await MeasureStorageAsync(stoppingToken).ConfigureAwait(false);
-
-                remaining = RangeSamplingPolicy.Duration - _clock.GetElapsedTime(start);
-            }
-        }
     }
 
     internal async ValueTask MeasureStorageAsync(CancellationToken token)
@@ -179,10 +94,31 @@ internal sealed class RangeTelemetryWorker : NodeWorkerBase
                 _ = local.Add(replica.GroupId);
             sample = sample with { Storage = Array.FindAll(storage, item => local.Contains(item.Group)) };
         }
+
         _baseline = sample;
-        bool stable = previous != null && previous.Cluster == sample.Cluster && previous.Revision == sample.Revision &&
+        var stable = previous != null && previous.Cluster == sample.Cluster && previous.Revision == sample.Revision &&
             previous.MapRevision == sample.MapRevision && StableLeaders(previous.Resources, resources);
         _telemetry.Publish(stable && window.Complete ? sample : null);
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            await SampleAsync(stoppingToken).ConfigureAwait(false);
+            var start = _clock.GetTimestamp();
+            var remaining = RangeSamplingPolicy.Duration;
+            while (remaining > TimeSpan.Zero)
+            {
+                var wait = _estimates == null && _storage != null && remaining > TimeSpan.FromSeconds(1)
+                    ? TimeSpan.FromSeconds(1)
+                    : remaining;
+                await Task.Delay(wait, _clock, stoppingToken).ConfigureAwait(false);
+                await MeasureStorageAsync(stoppingToken).ConfigureAwait(false);
+
+                remaining = RangeSamplingPolicy.Duration - _clock.GetElapsedTime(start);
+            }
+        }
     }
 
     private static bool StableLeaders(RangeHostResources before, RangeHostResources after)
@@ -193,10 +129,10 @@ internal sealed class RangeTelemetryWorker : NodeWorkerBase
         {
             if (group.Term == 0 || string.IsNullOrEmpty(group.LeaderId))
                 return false;
-            bool same = false;
+            var same = false;
             foreach (var prior in before.Groups)
             {
-                if (group.GroupId == prior.GroupId && group.LeaderId == prior.LeaderId && group.Term == prior.Term)
+                if (group.GroupId == prior.GroupId && string.Equals(group.LeaderId, prior.LeaderId, StringComparison.Ordinal) && group.Term == prior.Term)
                 {
                     same = true;
                     break;

@@ -13,39 +13,49 @@ internal static class RangePlacementScoring
     private const int ConsolidationAllowance = 100;
     private const int MaximumLagMilliseconds = 2000;
 
-    // Absolute projections include in-flight reservations. Background is the optional subset of Peak.
-    internal readonly record struct Host(
-        string Node, RangePlacementResources Capacity, RangePlacementResources Before, RangePlacementResources Peak,
-        RangePlacementResources Settled, RangePlacementResources Background, long LagMilliseconds);
-
-    internal readonly record struct Cost(
-        long ReplicatedBytes, long SpareBytesPerSecond, long MutationBytesPerSecond, long CatchUpMilliseconds);
-
-    // Eligibility includes ownership, topology, freshness, cooldown, streaks and operator-specific budgets.
-    internal readonly record struct Candidate(
-        RangePlacementKind Action, Guid Group, Guid Range, string Target, ulong Boundary, Host[] Hosts,
-        Cost Cost, long ReclaimedBytes, bool Eligible);
-
-    internal readonly record struct Score(int Before, int Peak, int Settled, long Milliseconds);
-
     internal enum Rejection
     {
-        None,
-        Invalid,
-        Paused,
-        Ineligible,
-        Missing,
-        Lag,
-        Peak,
-        Background,
-        Nonconvergent,
-        Overflow,
-        NotHot,
-        InsufficientGain,
-        Consolidation,
+        /// <summary>No restriction applies.</summary>
+        None = 0,
+
+        /// <summary>The input does not satisfy the required invariants.</summary>
+        Invalid = 1,
+
+        /// <summary>The policy has paused placement.</summary>
+        Paused = 2,
+
+        /// <summary>The candidate is excluded by policy.</summary>
+        Ineligible = 3,
+
+        /// <summary>Required observations are absent.</summary>
+        Missing = 4,
+
+        /// <summary>Replication lag exceeds the budget.</summary>
+        Lag = 5,
+
+        /// <summary>Peak usage would exceed available resources.</summary>
+        Peak = 6,
+
+        /// <summary>Existing background work consumes the budget.</summary>
+        Background = 7,
+
+        /// <summary>The proposed move cannot converge.</summary>
+        Nonconvergent = 8,
+
+        /// <summary>The calculation exceeded its representable range.</summary>
+        Overflow = 9,
+
+        /// <summary>The observed demand does not justify movement.</summary>
+        NotHot = 10,
+
+        /// <summary>The predicted improvement is too small.</summary>
+        InsufficientGain = 11,
+
+        /// <summary>The candidate conflicts with consolidation.</summary>
+        Consolidation = 12,
     }
 
-    internal static bool TryPressure(RangePlacementResources demand, RangePlacementResources capacity, out int pressure)
+    internal static bool TryPressure(in RangePlacementResources demand, in RangePlacementResources capacity, out int pressure)
     {
         pressure = 0;
         if (!demand.Nonnegative || !capacity.Positive)
@@ -69,131 +79,88 @@ internal static class RangePlacementScoring
         }
     }
 
-    // Pressure is relative to sustainable space. Peak admission below still uses the full
-    // physical limits, so the high watermark can trigger before the recovery reserve is touched.
-    internal static bool TryWorkingPressure(RangePlacementResources demand, RangePlacementResources capacity, out int pressure) =>
-        TryPressure(demand, capacity with
-        {
-            Memory = (long)((Int128)capacity.Memory * 4 / 5),
-            Disk = (long)((Int128)capacity.Disk * 4 / 5),
-        }, out pressure);
+    /// <summary>
+    /// Pressure is relative to sustainable space. Peak admission below still uses the full
+    /// physical limits, so the high watermark can trigger before the recovery reserve is touched.
+    /// </summary>
+    /// <param name="demand">The projected resource demand.</param>
+    /// <param name="capacity">The configured resource limit.</param>
+    /// <param name="pressure">The observed resource pressure.</param>
+    /// <returns>Whether working pressure could be calculated.</returns>
+    internal static bool TryWorkingPressure(in RangePlacementResources demand, in RangePlacementResources capacity, out int pressure) =>
+        TryPressure(
+            in demand,
+            capacity with
+            {
+                Memory = (long)((Int128)capacity.Memory * 4 / 5),
+                Disk = (long)((Int128)capacity.Disk * 4 / 5),
+            },
+            out pressure);
 
-    internal static Rejection Evaluate(RangeCatalogPolicy policy, Candidate candidate, int noise, out Score score)
+    internal static Rejection Evaluate(in RangeCatalogPolicy policy, in Candidate candidate, int noise, out Score score)
     {
         score = default;
-        if (policy.Version != 1 || policy.Revision == 0 || policy.Low <= 0 || policy.Low >= policy.High ||
-            policy.High >= Basis || policy.Concurrency is < 1 or > 4 || noise is < 0 or > Basis)
-            return Rejection.Invalid;
-        if (policy.Paused)
-            return Rejection.Paused;
-        if (!candidate.Eligible)
-            return Rejection.Ineligible;
-        if (candidate.Action is not (RangePlacementKind.Leader or RangePlacementKind.Replica or RangePlacementKind.Transfer or
-            RangePlacementKind.SplitAndMove or RangePlacementKind.Merge or RangePlacementKind.Colocate) ||
-            candidate.Group == Guid.Empty || candidate.Group == Guid.AllBitsSet || candidate.Range == Guid.AllBitsSet ||
-            (candidate.Range == Guid.Empty && candidate.Action is not (RangePlacementKind.Leader or RangePlacementKind.Replica)) ||
-            string.IsNullOrWhiteSpace(candidate.Target) || candidate.ReclaimedBytes < 0 ||
-            (candidate.Action == RangePlacementKind.SplitAndMove) != (candidate.Boundary != 0))
-            return Rejection.Invalid;
-        if (candidate.Hosts is not { Length: > 0 })
-            return Rejection.Missing;
-
-        var rejection = Movement(candidate.Action, candidate.Cost, out long milliseconds);
+        var rejection = CheckInputs(in policy, in candidate, noise);
         if (rejection != Rejection.None)
             return rejection;
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        int before = 0, peak = 0, settled = 0;
-        foreach (var host in candidate.Hosts)
-        {
-            var reason = !seen.Add(host.Node) ? Rejection.Invalid : Validate(host);
-            if (reason != Rejection.None)
-            {
-                // Pick the same rejection on permuted reports containing several independent errors.
-                if (rejection == Rejection.None || reason < rejection)
-                    rejection = reason;
-                continue;
-            }
+        rejection = Movement(candidate.Action, candidate.Cost, out var milliseconds);
+        if (rejection != Rejection.None)
+            return rejection;
 
-            if (!TryWorkingPressure(host.Before, host.Capacity, out int initial) ||
-                !TryWorkingPressure(host.Peak, host.Capacity, out int transient) ||
-                !TryWorkingPressure(host.Settled, host.Capacity, out int final))
-                return Rejection.Invalid;
-            before = Math.Max(before, initial);
-            peak = Math.Max(peak, transient);
-            settled = Math.Max(settled, final);
-        }
-
+        rejection = MeasureHosts(candidate.Hosts, out var before, out var peak, out var settled);
         if (rejection != Rejection.None)
             return rejection;
 
         score = new(before, peak, settled, milliseconds);
         if (candidate.Action is RangePlacementKind.Merge or RangePlacementKind.Colocate)
         {
-            return candidate.ReclaimedBytes > 0 && before < policy.Low && settled < policy.Low &&
-                peak < policy.High && settled - before <= ConsolidationAllowance
-                ? Rejection.None : Rejection.Consolidation;
+            var acceptable = candidate.ReclaimedBytes > 0 && before < policy.Low && settled < policy.Low &&
+                peak < policy.High && settled - before <= ConsolidationAllowance;
+            return acceptable ? Rejection.None : Rejection.Consolidation;
         }
 
         if (before < policy.High)
             return Rejection.NotHot;
-        return before - settled > Math.Max(MinimumGain, noise) ? Rejection.None : Rejection.InsufficientGain;
+
+        var gain = before - settled;
+        return gain > Math.Max(MinimumGain, noise) ? Rejection.None : Rejection.InsufficientGain;
     }
 
     /// <summary>Returns the selected candidate index or -1 for no action. The noise band is anchored to the global optimum.</summary>
-    internal static int Choose(RangeCatalogPolicy policy, ReadOnlySpan<Candidate> candidates, int noise)
+    /// <param name="policy">The placement constraints.</param>
+    /// <param name="candidates">The eligible alternatives.</param>
+    /// <param name="noise">The measured noise band.</param>
+    /// <returns>The selected candidate index, or -1 if no action qualifies.</returns>
+    internal static int Choose(in RangeCatalogPolicy policy, ReadOnlySpan<Candidate> candidates, int noise)
     {
         int best = -1, leader = -1;
         Score optimum = default, leadership = default;
-        for (int i = 0; i < candidates.Length; i++)
+        for (var i = 0; i < candidates.Length; i++)
         {
             var candidate = candidates[i];
-            if (Evaluate(policy, candidate, noise, out var score) != Rejection.None)
+            if (Evaluate(in policy, in candidate, noise, out var score) != Rejection.None)
                 continue;
-            if (best < 0 || Compare(candidate, score, candidates[best], optimum) < 0)
+            if (best < 0 || Compare(in candidate, in score, candidates[best], in optimum) < 0)
             {
                 best = i;
                 optimum = score;
             }
 
             if (candidate.Action == RangePlacementKind.Leader &&
-                (leader < 0 || Compare(candidate, score, candidates[leader], leadership) < 0))
+                (leader < 0 || Compare(in candidate, in score, candidates[leader], in leadership) < 0))
             {
                 leader = i;
                 leadership = score;
             }
         }
 
-        if (leader >= 0 && leadership.Settled - optimum.Settled <= Math.Max(NoiseFloor, noise) &&
-            (optimum.Milliseconds > 0 || candidates[best].Cost.ReplicatedBytes > 0))
-            return leader;
-        return best;
+        var preferLeader = leader >= 0 && leadership.Settled - optimum.Settled <= Math.Max(NoiseFloor, noise) &&
+            (optimum.Milliseconds > 0 || candidates[best].Cost.ReplicatedBytes > 0);
+        return preferLeader ? leader : best;
     }
 
-    private static Rejection Validate(Host host)
-    {
-        if (string.IsNullOrWhiteSpace(host.Node) || !host.Capacity.Positive || !host.Before.Nonnegative ||
-            !host.Peak.Nonnegative || !host.Settled.Nonnegative || !host.Background.Nonnegative || host.LagMilliseconds < 0)
-            return Rejection.Missing;
-        if (!Covers(host.Peak, host.Before) || !Covers(host.Peak, host.Settled) || !Covers(host.Peak, host.Background))
-            return Rejection.Invalid;
-        if (host.LagMilliseconds > MaximumLagMilliseconds)
-            return Rejection.Lag;
-        if (!Covers(host.Capacity, host.Peak) || (Int128)host.Peak.Memory * 5 >= (Int128)host.Capacity.Memory * 4 ||
-            (Int128)host.Peak.Disk * 5 >= (Int128)host.Capacity.Disk * 4)
-            return Rejection.Peak;
-        if ((Int128)host.Background.Cpu * 10 > host.Capacity.Cpu ||
-            (Int128)host.Background.Network * 10 > host.Capacity.Network ||
-            (Int128)host.Background.Flush * 10 > host.Capacity.Flush)
-            return Rejection.Background;
-        return Rejection.None;
-    }
-
-    private static bool Covers(RangePlacementResources total, RangePlacementResources demand) =>
-        total.Memory >= demand.Memory && total.Disk >= demand.Disk && total.Cpu >= demand.Cpu &&
-        total.Network >= demand.Network && total.Flush >= demand.Flush;
-
-    internal static Rejection Movement(RangePlacementKind action, Cost cost, out long milliseconds)
+    internal static Rejection Movement(RangePlacementKind action, in Cost cost, out long milliseconds)
     {
         milliseconds = 0;
         if (action is RangePlacementKind.Leader or RangePlacementKind.Merge)
@@ -204,17 +171,17 @@ internal static class RangePlacementScoring
         if (cost.MutationBytesPerSecond >= cost.SpareBytesPerSecond)
             return Rejection.Nonconvergent;
 
-        long net = cost.SpareBytesPerSecond - cost.MutationBytesPerSecond;
-        var duration = (((Int128)cost.ReplicatedBytes * 1000) + net - 1) / net + cost.CatchUpMilliseconds;
+        var net = cost.SpareBytesPerSecond - cost.MutationBytesPerSecond;
+        var duration = ((((Int128)cost.ReplicatedBytes * 1000) + net - 1) / net) + cost.CatchUpMilliseconds;
         if (duration > long.MaxValue)
             return Rejection.Overflow;
         milliseconds = (long)duration;
         return Rejection.None;
     }
 
-    internal static int Compare(Candidate a, Score left, Candidate b, Score right)
+    internal static int Compare(in Candidate a, in Score left, in Candidate b, in Score right)
     {
-        int order = left.Settled.CompareTo(right.Settled);
+        var order = left.Settled.CompareTo(right.Settled);
         if (order == 0)
             order = left.Milliseconds.CompareTo(right.Milliseconds);
         if (order == 0)
@@ -228,7 +195,125 @@ internal static class RangePlacementScoring
         if (order == 0)
             order = a.Boundary.CompareTo(b.Boundary);
         if (order == 0)
-            order = a.Action.CompareTo(b.Action);
+            order = Comparer<RangePlacementKind>.Default.Compare(a.Action, b.Action);
         return order;
     }
+
+    private static Rejection CheckInputs(in RangeCatalogPolicy policy, in Candidate candidate, int noise)
+    {
+        if (policy.Version != 1 || policy.Revision == 0 || policy.Low <= 0 || policy.Low >= policy.High ||
+            policy.High >= Basis || policy.Concurrency is < 1 or > 4 || noise is < 0 or > Basis)
+            return Rejection.Invalid;
+        if (policy.Paused)
+            return Rejection.Paused;
+        if (!candidate.Eligible)
+            return Rejection.Ineligible;
+        var invalid = candidate.Action is not (RangePlacementKind.Leader or RangePlacementKind.Replica or RangePlacementKind.Transfer or
+            RangePlacementKind.SplitAndMove or RangePlacementKind.Merge or RangePlacementKind.Colocate) ||
+            candidate.Group == Guid.Empty || candidate.Group == Guid.AllBitsSet || candidate.Range == Guid.AllBitsSet ||
+            (candidate.Range == Guid.Empty && candidate.Action is not (RangePlacementKind.Leader or RangePlacementKind.Replica)) ||
+            string.IsNullOrWhiteSpace(candidate.Target) || candidate.ReclaimedBytes < 0 ||
+            (candidate.Action == RangePlacementKind.SplitAndMove) != (candidate.Boundary != 0);
+        return invalid switch
+        {
+            true => Rejection.Invalid,
+            false when candidate.Hosts is { Length: > 0 } => Rejection.None,
+            _ => Rejection.Missing,
+        };
+    }
+
+    private static Rejection MeasureHosts(Host[] hosts, out int before, out int peak, out int settled)
+    {
+        var rejection = Rejection.None;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        before = peak = settled = 0;
+        foreach (var host in hosts)
+        {
+            var reason = !seen.Add(host.Node) ? Rejection.Invalid : Validate(in host);
+            if (reason != Rejection.None)
+            {
+                // Pick the same rejection on permuted reports containing several independent errors.
+                if (rejection == Rejection.None || reason < rejection)
+                    rejection = reason;
+                continue;
+            }
+
+            if (!TryWorkingPressure(host.Before, host.Capacity, out var initial) ||
+                !TryWorkingPressure(host.Peak, host.Capacity, out var transient) ||
+                !TryWorkingPressure(host.Settled, host.Capacity, out var final))
+                return Rejection.Invalid;
+            before = Math.Max(before, initial);
+            peak = Math.Max(peak, transient);
+            settled = Math.Max(settled, final);
+        }
+
+        return rejection;
+    }
+
+    private static Rejection Validate(in Host host)
+    {
+        if (string.IsNullOrWhiteSpace(host.Node) || !host.Capacity.Positive || !host.Before.Nonnegative ||
+            !host.Peak.Nonnegative || !host.Settled.Nonnegative || !host.Background.Nonnegative || host.LagMilliseconds < 0)
+            return Rejection.Missing;
+        if (!Covers(host.Peak, host.Before) || !Covers(host.Peak, host.Settled) || !Covers(host.Peak, host.Background))
+            return Rejection.Invalid;
+        if (host.LagMilliseconds > MaximumLagMilliseconds)
+            return Rejection.Lag;
+        if (!Covers(host.Capacity, host.Peak) || (Int128)host.Peak.Memory * 5 >= (Int128)host.Capacity.Memory * 4 ||
+            (Int128)host.Peak.Disk * 5 >= (Int128)host.Capacity.Disk * 4)
+            return Rejection.Peak;
+        var background = (Int128)host.Background.Cpu * 10 > host.Capacity.Cpu ||
+            (Int128)host.Background.Network * 10 > host.Capacity.Network ||
+            (Int128)host.Background.Flush * 10 > host.Capacity.Flush;
+        return background ? Rejection.Background : Rejection.None;
+    }
+
+    private static bool Covers(in RangePlacementResources total, in RangePlacementResources demand) =>
+        total.Memory >= demand.Memory && total.Disk >= demand.Disk && total.Cpu >= demand.Cpu &&
+        total.Network >= demand.Network && total.Flush >= demand.Flush;
+
+    /// <summary>Absolute projections include in-flight reservations. Background is the optional subset of Peak.</summary>
+    /// <param name="Node">The node being evaluated.</param>
+    /// <param name="Capacity">The configured resource limit.</param>
+    /// <param name="Before">The initial resource usage.</param>
+    /// <param name="Peak">The resource estimate during the transition.</param>
+    /// <param name="Settled">The resource estimate after cleanup.</param>
+    /// <param name="Background">The load from background work.</param>
+    /// <param name="LagMilliseconds">The observed lag in milliseconds.</param>
+    internal readonly record struct Host(
+        string Node,
+        RangePlacementResources Capacity,
+        RangePlacementResources Before,
+        RangePlacementResources Peak,
+        RangePlacementResources Settled,
+        RangePlacementResources Background,
+        long LagMilliseconds);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+    internal readonly record struct Cost(
+        long ReplicatedBytes, long SpareBytesPerSecond, long MutationBytesPerSecond, long CatchUpMilliseconds);
+
+    /// <summary>Eligibility includes ownership, topology, freshness, cooldown, streaks and operator-specific budgets.</summary>
+    /// <param name="Action">The requested transition.</param>
+    /// <param name="Group">The replica group.</param>
+    /// <param name="Range">The range being evaluated.</param>
+    /// <param name="Target">The destination of the operation.</param>
+    /// <param name="Boundary">The interval boundary.</param>
+    /// <param name="Hosts">The hosts considered for placement.</param>
+    /// <param name="Cost">The estimated work required.</param>
+    /// <param name="ReclaimedBytes">The estimated number of bytes released.</param>
+    /// <param name="Eligible">Whether the candidate meets the prerequisites.</param>
+    internal readonly record struct Candidate(
+        RangePlacementKind Action,
+        Guid Group,
+        Guid Range,
+        string Target,
+        ulong Boundary,
+        Host[] Hosts,
+        Cost Cost,
+        long ReclaimedBytes,
+        bool Eligible);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+    internal readonly record struct Score(int Before, int Peak, int Settled, long Milliseconds);
 }

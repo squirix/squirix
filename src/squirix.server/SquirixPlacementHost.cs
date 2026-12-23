@@ -17,7 +17,7 @@ public sealed class SquirixPlacementHost
         NodeId = nodeId;
         Incarnation = admission.Node.Incarnation;
         AdmissionId = admission.OperationId;
-        RangePlacementBudgetHost? current = Find(budget, nodeId);
+        var current = Find(budget, nodeId);
         Enrolled = current != null;
         Host = current?.Host ?? string.Empty;
         Domain = current?.Domain ?? string.Empty;
@@ -47,7 +47,7 @@ public sealed class SquirixPlacementHost
     /// <summary>Gets the committed join operation identifier.</summary>
     public Guid AdmissionId { get; }
 
-    /// <summary>Gets whether the catalog already assigns this host a budget.</summary>
+    /// <summary>Gets a value indicating whether the catalog already assigns this host a budget.</summary>
     public bool Enrolled { get; }
 
     /// <summary>Gets or sets the unique physical host identifier.</summary>
@@ -83,6 +83,11 @@ public sealed class SquirixPlacementHost
     /// <summary>Gets or sets the measured foreground throughput at equal offered load in requests per second.</summary>
     public long ControlRequestsPerSecond { get; set; }
 
+    internal static bool Confirmed(CatalogCheckpoint applied, RangeCatalogCommand update) =>
+        update.Host is { } desired && applied.Ranges?.Metadata.Budget is { } budget &&
+        Find(budget, desired.NodeId) is { } recorded && recorded.EnrolledAt > update.ExpectedRevision &&
+        recorded == desired with { EnrolledAt = recorded.EnrolledAt };
+
     internal RangeCatalogCommand? Update(CatalogCheckpoint current)
     {
         if (Enrolled || current.ClusterId != ClusterId || current.Revision != CatalogRevision || CatalogRevision == ulong.MaxValue ||
@@ -91,8 +96,17 @@ public sealed class SquirixPlacementHost
             Find(budget, NodeId) != null)
             return null;
 
-        var host = new RangePlacementBudgetHost(NodeId, Incarnation, Host, Domain, true, ReplicaLimit, LeaderLimit,
-            Capacity.Snapshot(), Reserved.Snapshot(), PerReplica.Snapshot())
+        var host = new RangePlacementBudgetHost(
+            NodeId,
+            Incarnation,
+            Host,
+            Domain,
+            true,
+            ReplicaLimit,
+            LeaderLimit,
+            Capacity.Snapshot(),
+            Reserved.Snapshot(),
+            PerReplica.Snapshot())
         {
             Foreground = new(DiskBytesPerSecond, ReservedDiskBytesPerSecond, ControlP99Ticks, ControlRequestsPerSecond),
         };
@@ -101,16 +115,11 @@ public sealed class SquirixPlacementHost
             : null;
     }
 
-    internal static bool Confirmed(CatalogCheckpoint applied, RangeCatalogCommand update) =>
-        update.Host is { } desired && applied.Ranges?.Metadata.Budget is { } budget &&
-        Find(budget, desired.NodeId) is { } recorded && recorded.EnrolledAt > update.ExpectedRevision &&
-        recorded == (desired with { EnrolledAt = recorded.EnrolledAt });
-
     private static RangePlacementBudgetHost? Find(RangePlacementBudget budget, string nodeId)
     {
         foreach (var host in budget.Hosts)
         {
-            if (host.NodeId == nodeId)
+            if (string.Equals(host.NodeId, nodeId, StringComparison.Ordinal))
                 return host;
         }
 

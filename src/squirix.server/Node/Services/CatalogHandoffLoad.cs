@@ -1,9 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Threading;
-using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling.Abstractions;
-using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Services;
 
@@ -74,7 +72,7 @@ internal sealed class CatalogHandoffLoad
     {
         lock (_sync)
         {
-            long now = _clock.GetTimestamp();
+            var now = _clock.GetTimestamp();
             if (_lastHostSample is { } last && _clock.GetElapsedTime(last, now) < TimeSpan.FromMilliseconds(50))
                 return _hostPressure;
 

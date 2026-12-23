@@ -76,7 +76,7 @@ internal static class FollowerLogSnapshot
 
     internal static GroupSnapshot? CaptureRange(FollowerLogJournal journal, IFollowerLogContext owner, ulong index, Guid cluster, bool forTransfer = false)
     {
-        var capture = Volatile.Read(ref journal.RangeCapture);
+        var capture = journal.RangeCapture;
         if (capture == null || journal.Voting.At(index) is not { } voting)
             return null;
 
@@ -87,7 +87,7 @@ internal static class FollowerLogSnapshot
         var stable = bytes.ToArray();
         var image = RangeGroupImage.Unpack(stable);
         var term = journal.EntryOffsets.TryGetValue(index, out var location) ? location.Term : journal.SnapshotBaseline.LastIncludedTerm;
-        if (image.Cluster != cluster || image.Group.ToString("N") != owner.GroupId || image.Applied.Index != index ||
+        if (image.Cluster != cluster || !string.Equals(image.Group.ToString("N"), owner.GroupId, StringComparison.Ordinal) || image.Applied.Index != index ||
             image.Applied.Term != term || image.Configuration != voting.Index ||
             (forTransfer ? image.Restore().BlocksTransfer(index) : image.Restore().Pins(index)))
             return null;
@@ -96,8 +96,8 @@ internal static class FollowerLogSnapshot
         foreach (var receipt in image.Receipts)
             receipts.Add((receipt.OperationScope, receipt.OperationId), receipt);
 
-        var outcomes = owner.Idempotency.ExportResolved(out var captured, index);
-        foreach (var outcome in outcomes)
+        DateTime captured;
+        foreach (var outcome in owner.Idempotency.ExportResolved(out captured, index))
         {
             if (!receipts.TryGetValue((outcome.OperationScope, outcome.OperationId), out var retained) ||
                 retained.LogIndex != outcome.LogIndex || retained.Term != outcome.Term || retained.Kind != outcome.Kind ||

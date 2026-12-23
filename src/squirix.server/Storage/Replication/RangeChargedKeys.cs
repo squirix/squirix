@@ -1,9 +1,8 @@
-using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using Squirix.Networking.Scurry;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Storage.Replication;
 

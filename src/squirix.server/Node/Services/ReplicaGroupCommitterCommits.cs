@@ -21,22 +21,6 @@ internal static class ReplicaGroupCommitterCommits
     /// <summary>The most keys one expiry batch decides, so one batch fits the acknowledgement buffer of a follower slot and the backlog of a sender.</summary>
     internal const int MaxExpiriesPerCommit = 64;
 
-    internal static RangeTransferReplay PreviewRangeProposal(RangeServingPrefix prefix, ReadOnlySpan<byte> encoded, HandoffLogPosition stamp)
-    {
-        var pending = prefix.ForkReplay();
-        try
-        {
-            pending.Append(encoded, stamp);
-            return pending;
-        }
-        catch (InvalidDataException)
-        {
-            // A new coordinator can advance the cursor between discovery and the commit gate.
-            // Only a locally encoded proposal can be refused here. Committed replay remains strict.
-            throw ServerOpContract.SlotTransferInProgress();
-        }
-    }
-
     extension(ReplicaGroupCommitter committer)
     {
         /// <summary>Closes the senders of a pipeline and logs a failure instead of throwing it, so the teardown that follows always runs.</summary>
@@ -98,8 +82,10 @@ internal static class ReplicaGroupCommitterCommits
         internal Task<CatalogCheckpoint> CommitCatalogAsync(CatalogLogCommand command, CancellationToken cancellationToken) =>
             committer.CommitCatalogAsync(command, null, cancellationToken);
 
-        internal async Task<CatalogCheckpoint> CommitCatalogAsync(CatalogLogCommand command,
-            RangePlacementFence? admission, CancellationToken cancellationToken)
+        internal async Task<CatalogCheckpoint> CommitCatalogAsync(
+            CatalogLogCommand command,
+            RangePlacementFence? admission,
+            CancellationToken cancellationToken)
         {
             if (committer.Applier.Catalog is not { } catalog || committer.Election == null)
                 throw new InvalidOperationException("A catalog command requires an elected metadata group committer.");
@@ -114,7 +100,7 @@ internal static class ReplicaGroupCommitterCommits
             var stamped = command with { Term = committer.Tenure!.Term, Index = committer.PeekNextIndex() };
             var prepared = factory.PrepareCatalog(stamped);
             using var binding = admission is { } current
-                ? (committer.RunningPipeline ?? throw new RangePlacementExpiredException()).BindPlacement(prepared, current)
+                ? (committer.RunningPipeline ?? ExpiredPlacement()).BindPlacement(prepared, in current)
                 : null;
             _ = await committer.CommitWithPreAppendResyncAsync(coordinator, prepared).ConfigureAwait(false);
 
@@ -367,7 +353,7 @@ internal static class ReplicaGroupCommitterCommits
                 Position = stamp,
                 Barrier = command.Step == RangeGeometryStep.Fence ? stamp : command.Barrier,
             };
-            if (!participant.AuthorizesGeometry(stamped))
+            if (!RangeParticipant.Geometry.AuthorizesGeometry(participant, stamped))
                 throw ServerOpContract.SlotTransferInProgress();
 
             var entry = new FollowerLogEntry(stamp.Index, stamp.Term, stamped.Encode());
@@ -394,34 +380,17 @@ internal static class ReplicaGroupCommitterCommits
             using var catchUp = await committer.CatchUpGate.LockAsync(token).ConfigureAwait(false);
             using var guard = await committer.Gate.LockAsync(token).ConfigureAwait(false);
             var (coordinator, factory) = await committer.EnsureStartedAsync(true, token).ConfigureAwait(false);
+
             // A full target may have no client traffic to trigger collection between batches.
             // Keep the new stamp and every authority check after the optional replicated collection.
-            if (participant is RangeParticipant local && (command.Step == RangeTransferStep.Freeze ||
-                command is { Step: RangeTransferStep.Chunk, Sequence: 0 }) &&
-                (!expectedTerm.HasValue || expectedTerm == committer.Tenure!.Term) && participant.Authorizes(command))
-                await local.CollectRetriesAsync(committer, coordinator, factory, command.Identity).ConfigureAwait(false);
+            if (participant is RangeParticipant local && committer.ShouldCollectRetries(participant, command, expectedTerm))
+                await RangeParticipant.Retry.CollectRetriesAsync(local, committer, coordinator, factory, command.Identity).ConfigureAwait(false);
 
             var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
-            var configuration = command.Group == command.Identity.Target ? command.Identity.TargetConfiguration : command.Identity.SourceConfiguration;
-            if ((expectedTerm.HasValue && expectedTerm != stamp.Term) ||
-                committer.RunningPipeline?.VotingConfiguration is not { IsJoint: false } voting || voting.Index != configuration ||
-                committer.Applier.RangePrefix is not { } prefix || stamp.Index != committer.Applier.AppliedIndex + 1 ||
-                !prefix.Matches(cluster, command.Group, configuration, new HandoffLogPosition(stamp.Index - 1, stamp.Term)))
-                throw ServerOpContract.SlotTransferInProgress();
+            var (configuration, prefix) = committer.VerifyTransferPrefix(cluster, command, stamp, expectedTerm);
 
-            // Two catalog leaders can deliver the same decision across an election.
-            // Reuse only the exact applied receipt while the reservation is still live.
-            if (command.Step == RangeTransferStep.Activate && command.Position == default &&
-                prefix.ForkReplay().Latest(command.Identity.Attempt) is { Step: RangeTransferStep.Activate } prior)
-            {
-                if (!command.Chunk.IsEmpty || !prior.Chunk.IsEmpty ||
-                    (command with { Position = prior.Position, Chunk = prior.Chunk }) != prior ||
-                    !participant.Authorizes(prior) ||
-                    committer.Election.ReadRoute() is not { HasAuthority: true } route || route.Term != stamp.Term)
-                    throw ServerOpContract.SlotTransferInProgress();
-
+            if (committer.PriorActivation(command, participant, prefix, stamp.Term) is { } prior)
                 return prior;
-            }
 
             var stamped = command with
             {
@@ -437,15 +406,7 @@ internal static class ReplicaGroupCommitterCommits
                 throw new RangeExportLimitException();
 
             if (stamped is { Step: RangeTransferStep.Seal, Sequence: > 0 })
-            {
-                if (!committer.Registry.TryGetLog(committer.GroupId, out var log) ||
-                    !await RangeParticipantStage.VerifyReceiptsAsync(prefix.ForkReplay(), stamped,
-                        (index, ct) => log.ReadEntriesAsync(index, 1, ct, HandoffFields.ImageChunkBytes + 32768), token).ConfigureAwait(false) ||
-                    !ReferenceEquals(prefix, committer.Applier.RangePrefix) ||
-                    committer.Election.ReadRoute() is not { HasAuthority: true } view || view.Term != stamp.Term ||
-                    !participant.Authorizes(stamped))
-                    throw ServerOpContract.SlotTransferInProgress();
-            }
+                await committer.VerifySealAsync(prefix, stamped, participant, token).ConfigureAwait(false);
 
             _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
             if (committer.Applier.RangePrefix is not { } applied || !applied.Matches(cluster, command.Group, configuration, stamp) ||
@@ -456,12 +417,71 @@ internal static class ReplicaGroupCommitterCommits
             return stamped;
         }
 
+        private bool ShouldCollectRetries(IRangeParticipant participant, RangeTransferRecord command, ulong? expectedTerm) =>
+            (command.Step == RangeTransferStep.Freeze || command is { Step: RangeTransferStep.Chunk, Sequence: 0 }) &&
+            (expectedTerm == null || expectedTerm == committer.Tenure!.Term) && participant.Authorizes(command);
+
+        private (ulong Configuration, RangeServingPrefix Prefix) VerifyTransferPrefix(
+            Guid cluster,
+            RangeTransferRecord command,
+            HandoffLogPosition stamp,
+            ulong? expectedTerm)
+        {
+            var configuration = command.Group == command.Identity.Target ? command.Identity.TargetConfiguration : command.Identity.SourceConfiguration;
+            if ((expectedTerm != null && expectedTerm != stamp.Term) ||
+                committer.RunningPipeline?.VotingConfiguration is not { IsJoint: false } voting || voting.Index != configuration)
+                throw ServerOpContract.SlotTransferInProgress();
+
+            var prefix = committer.Applier.RangePrefix ?? ThrowHelper.Throw<RangeServingPrefix>(ServerOpContract.SlotTransferInProgress());
+            var valid = stamp.Index == committer.Applier.AppliedIndex + 1 &&
+                prefix.Matches(cluster, command.Group, configuration, new HandoffLogPosition(stamp.Index - 1, stamp.Term));
+            return valid ? (configuration, prefix) : throw ServerOpContract.SlotTransferInProgress();
+        }
+
+        private RangeTransferRecord? PriorActivation(
+            RangeTransferRecord command,
+            IRangeParticipant participant,
+            RangeServingPrefix prefix,
+            ulong term)
+        {
+            // Two catalog leaders can deliver the same decision across an election.
+            // Reuse only the exact applied receipt while the reservation is still live.
+            if (command.Step != RangeTransferStep.Activate || command.Position != default ||
+                prefix.ForkReplay().Latest(command.Identity.Attempt) is not { Step: RangeTransferStep.Activate } prior)
+                return null;
+
+            var matches = command.Chunk.IsEmpty && prior.Chunk.IsEmpty &&
+                command with { Position = prior.Position, Chunk = prior.Chunk } == prior &&
+                participant.Authorizes(prior) &&
+                committer.Election!.ReadRoute() is { HasAuthority: true } route && route.Term == term;
+            return matches ? prior : throw ServerOpContract.SlotTransferInProgress();
+        }
+
+        private async Task VerifySealAsync(
+            RangeServingPrefix prefix,
+            RangeTransferRecord stamped,
+            IRangeParticipant participant,
+            CancellationToken token)
+        {
+            if (!committer.Registry.TryGetLog(committer.GroupId, out var log) ||
+                !await RangeParticipantStage.VerifyReceiptsAsync(
+                    prefix.ForkReplay(),
+                    stamped,
+                    (index, ct) => log.ReadEntriesAsync(index, 1, ct, HandoffFields.ImageChunkBytes + 32768),
+                    token).ConfigureAwait(false) ||
+                !ReferenceEquals(prefix, committer.Applier.RangePrefix) ||
+                committer.Election!.ReadRoute() is not { HasAuthority: true } view || view.Term != stamped.Position.Term ||
+                !participant.Authorizes(stamped))
+                throw ServerOpContract.SlotTransferInProgress();
+        }
+
         /// <summary>Decides each distinct key of a batch under the gate and collects the tombstones of the expired entries that are new to the group.</summary>
         /// <param name="factory">The running mutation factory.</param>
         /// <param name="keys">The keys of the batch.</param>
         /// <param name="batch">Receives the result of each key and the tombstones of the run.</param>
         /// <param name="cancellationToken">The budget token.</param>
         /// <returns>An asynchronous operation.</returns>
+        /// <exception cref="ServerCallException">The key lost its serving authority. The failure is recorded per key unless cancellation was requested.</exception>
         /// <remarks>
         /// The tombstones take consecutive indexes from the next log index, so a tombstone the group already retains is left out before the
         /// next key is prepared: a committed one is answered as tombstoned, an unresolved one fails alone with an unknown outcome. A key whose
@@ -500,9 +520,7 @@ internal static class ReplicaGroupCommitterCommits
                     continue;
                 }
 
-                var retained = committer.Registry.TryGetLog(committer.GroupId, out var log)
-                    ? log.Idempotency.Lookup(tombstone.OperationScope, tombstone.OperationId, tombstone.OperationFingerprint.Span, out _)
-                    : GroupIdempotencyLookup.Miss;
+                var retained = committer.LookupExpiry(tombstone);
                 if (retained == GroupIdempotencyLookup.Miss)
                 {
                     batch.Add(i, tombstone);
@@ -513,10 +531,31 @@ internal static class ReplicaGroupCommitterCommits
             }
         }
 
+        private GroupIdempotencyLookup LookupExpiry(PreparedReplicaMutation tombstone) =>
+            committer.Registry.TryGetLog(committer.GroupId, out var log)
+                ? log.Idempotency.Lookup(tombstone.OperationScope, tombstone.OperationId, tombstone.OperationFingerprint.Span, out _)
+                : GroupIdempotencyLookup.Miss;
+
         /// <summary>Tells whether the owned group log holds the entry of a prepared mutation.</summary>
         /// <param name="mutation">The prepared mutation.</param>
         /// <returns><see langword="true" /> when the log holds the entry.</returns>
         private ValueTask<bool> HoldsEntryAsync(PreparedReplicaMutation mutation) => committer.Registry.HoldsEntryAsync(committer.GroupId, mutation);
+    }
+
+    internal static RangeTransferReplay PreviewRangeProposal(RangeServingPrefix prefix, ReadOnlySpan<byte> encoded, HandoffLogPosition stamp)
+    {
+        var pending = prefix.ForkReplay();
+        try
+        {
+            pending.Append(encoded, stamp);
+            return pending;
+        }
+        catch (InvalidDataException)
+        {
+            // A new coordinator can advance the cursor between discovery and the commit gate.
+            // Only a locally encoded proposal can be refused here. Committed replay remains strict.
+            throw ServerOpContract.SlotTransferInProgress();
+        }
     }
 
     /// <summary>Tells whether a failure of the coordinator is an unknown outcome after the local append.</summary>
@@ -524,6 +563,8 @@ internal static class ReplicaGroupCommitterCommits
     /// <returns><see langword="true" /> when the outcome is unknown.</returns>
     internal static bool IsPostAppendOutcome(Exception error) =>
         error is InvalidOperationException && error.Message.StartsWith(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
+
+    private static ReplicaGroupCommitPipeline ExpiredPlacement() => throw new RangePlacementExpiredException();
 
     /// <summary>Maps a refusal of the coordinator that happened when the identities of a run were reserved, before anything was appended.</summary>
     /// <param name="error">The failure of the commit.</param>

@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
@@ -6,13 +7,11 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
-using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.Storage.Replication;
+using Squirix.Server.Node.App;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Services;
@@ -27,7 +26,7 @@ internal sealed class ReplicaGroupEntries
 {
     private readonly INodeLocator _locator;
     private readonly ICacheSnapshotReader<StoredValue> _reader;
-    private readonly NodeCache<SlotValue>.InventoryTraversal? _inventory;
+    private readonly RangeKeyReader? _inventory;
     private readonly ICacheRawReader<StoredValue>? _raw;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupEntries" /> class.</summary>
@@ -41,24 +40,26 @@ internal sealed class ReplicaGroupEntries
         _locator = locator;
     }
 
-    internal ReplicaGroupEntries(ICacheSnapshotReader<StoredValue> reader, INodeLocator locator,
-        NodeCache<SlotValue>.InventoryTraversal inventory, ICacheRawReader<StoredValue> raw)
+    internal ReplicaGroupEntries(
+        ICacheSnapshotReader<StoredValue> reader,
+        INodeLocator locator,
+        RangeKeyReader inventory,
+        ICacheRawReader<StoredValue> raw)
         : this(reader, locator)
     {
-        _inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
-        _raw = raw ?? throw new ArgumentNullException(nameof(raw));
+        ArgumentNullException.ThrowIfNull(inventory);
+        ArgumentNullException.ThrowIfNull(raw);
+        _inventory = inventory;
+        _raw = raw;
     }
 
     internal async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)> EnumeratePhysicalAsync(
         [EnumeratorCancellation] CancellationToken token, RangeServingPrefix? required = null)
     {
-        if (_inventory == null || _raw == null)
-            throw new InvalidOperationException("Range transfer requires the physical inventory.");
-
-        await foreach (var item in _inventory.EnumerateRangeKeysAsync(0, RangeBoundaryCodec.EndOfSpace, true, token).ConfigureAwait(false))
+        var (inventory, raw) = PhysicalReaders();
+        await foreach (var key in inventory(0, RangeBoundaryCodec.EndOfSpace, token).ConfigureAwait(false))
         {
-            var key = new CacheKey(item.Namespace, item.Key);
-            if (_raw.GetEntryRaw(key, token) is { } entry)
+            if (raw.GetEntryRaw(key, token) is { } entry)
                 yield return (key, entry);
             else if (required?.Image is { } image &&
                 required.CoversPhysical(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, key.Namespace, key.Key))
@@ -102,15 +103,33 @@ internal sealed class ReplicaGroupEntries
         }
     }
 
+    private (RangeKeyReader Inventory, ICacheRawReader<StoredValue> Raw) PhysicalReaders() =>
+        _inventory != null && _raw != null
+            ? (_inventory, _raw)
+            : throw new InvalidOperationException("Range transfer requires the physical inventory.");
+
     /// <summary>Owned by one repair pass, from capture under the commit gate through the last gateway call.</summary>
     internal sealed class Frozen : IAsyncDisposable
     {
         private readonly ReplicaGroupEntries _entries;
-        private FileStream? _file;
+        private Stream? _file;
         private ReadOnlyMemory<byte> _metadata;
         private ReplicaStateTotals _totals;
 
-        internal Frozen(ReplicaGroupEntries entries) => _entries = entries;
+        internal Frozen(ReplicaGroupEntries entries)
+        {
+            _entries = entries;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _metadata = default;
+            if (_file != null)
+            {
+                await _file.DisposeAsync().ConfigureAwait(false);
+                _file = null;
+            }
+        }
 
         internal bool Matches(ReadOnlyMemory<byte> metadata) => !metadata.IsEmpty && metadata.Equals(_metadata) && _file != null;
 
@@ -133,8 +152,11 @@ internal sealed class ReplicaGroupEntries
                 if (!covered || !origin.IsKnown || origin.Group != image.Group || origin.Index > image.Applied.Index)
                     return false;
 
-                var item = new ReplicaStateEntry(key.Namespace, WireReader.Utf8.GetBytes(key.Key),
-                    ReplicaCacheApplier.EncodeEntry(entry), entry.ExpiresUtc?.Ticks ?? 0);
+                var item = new ReplicaStateEntry(
+                    key.Namespace,
+                    WireReader.Utf8.GetBytes(key.Key),
+                    ReplicaCacheApplier.EncodeEntry(entry),
+                    entry.ExpiresUtc?.Ticks ?? 0);
                 var frame = ReplicaHandoffImageCodec.Encode(new ReplicaHandoffImageItem(item));
                 await file.WriteAsync(frame, token).ConfigureAwait(false);
                 checksum.Add(in item);
@@ -150,15 +172,14 @@ internal sealed class ReplicaGroupEntries
 
         internal async IAsyncEnumerable<ReplicaStateEntry> ReadAsync([EnumeratorCancellation] CancellationToken token)
         {
-            if (_file is not { Position: 0 } file || _metadata.IsEmpty)
-                throw new InvalidOperationException("No sealed range export.");
-
+            var file = OpenCapture();
             var checksum = new ReplicaStateChecksum();
-            var size = new byte[sizeof(int)];
+            using var scratch = MemoryPool<byte>.Shared.Rent(sizeof(int));
+            var size = scratch.Memory[..sizeof(int)];
             while (file.Position < file.Length)
             {
                 await file.ReadExactlyAsync(size, token).ConfigureAwait(false);
-                var length = ReplicaHandoffImageCodec.CheckedLength(BinaryPrimitives.ReadInt32LittleEndian(size));
+                var length = ReplicaHandoffImageCodec.CheckedLength(BinaryPrimitives.ReadInt32LittleEndian(size.Span));
                 var frame = GC.AllocateUninitializedArray<byte>(length);
                 await file.ReadExactlyAsync(frame, token).ConfigureAwait(false);
                 if (ReplicaHandoffImageCodec.Decode(frame).Entry is not { } entry)
@@ -171,10 +192,8 @@ internal sealed class ReplicaGroupEntries
                 throw new InvalidDataException("The captured range export changed before transmission.");
         }
 
-        public ValueTask DisposeAsync()
-        {
-            _metadata = default;
-            return Interlocked.Exchange(ref _file, null)?.DisposeAsync() ?? ValueTask.CompletedTask;
-        }
+        private Stream OpenCapture() => _file is { Position: 0 } file && !_metadata.IsEmpty
+            ? file
+            : throw new InvalidOperationException("No sealed range export.");
     }
 }

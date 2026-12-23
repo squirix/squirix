@@ -16,20 +16,16 @@ internal sealed class RangeRelocationWorker : NodeWorkerBase
     private RangeLeadershipDriver? _driver;
     private ulong _term;
 
-    internal RangeRelocationWorker(ReplicaGroupCommitters committers, CatalogHandoffPeerClient peers,
-        CatalogLearnerProofObserver observer, TimeProvider clock)
+    internal RangeRelocationWorker(
+        ReplicaGroupCommitters committers,
+        CatalogHandoffPeerClient peers,
+        CatalogLearnerProofObserver observer,
+        TimeProvider clock)
     {
         _committers = committers;
         _peers = peers;
         _observer = observer;
         _clock = clock;
-    }
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250), _clock);
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-            await ReconcileAsync(stoppingToken).ConfigureAwait(false);
     }
 
     internal async Task ReconcileAsync(CancellationToken token)
@@ -66,7 +62,17 @@ internal sealed class RangeRelocationWorker : NodeWorkerBase
             // The next tenure reads replicated state before retrying an ambiguous catalog append.
         }
 
-        bool Current() => ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized &&
+        bool Current()
+        {
+            return ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized &&
             metadata.Applier.Catalog?.Current?.Revision == current.Revision;
+        }
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250), _clock);
+        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+            await ReconcileAsync(stoppingToken).ConfigureAwait(false);
     }
 }

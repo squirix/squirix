@@ -9,12 +9,17 @@ internal static class RangeBoundaryCodec
     internal const int FiniteSize = 1 + sizeof(ulong);
     internal const int EndSize = 1;
 
+    internal static readonly UInt128 EndOfSpace = (UInt128)1 << 64;
+
     private const byte FiniteTag = 0;
     private const byte EndTag = 1;
 
-    internal static readonly UInt128 EndOfSpace = (UInt128)1 << 64;
-
     /// <summary>Writes only the encoded prefix. A failed write leaves the destination unchanged.</summary>
+    /// <param name="destination">Buffer for the encoded boundary.</param>
+    /// <param name="value">Boundary in the unsigned 64-bit keyspace or its exclusive end.</param>
+    /// <param name="isFinalUpperBound">Whether the field must encode the exclusive end of the keyspace.</param>
+    /// <param name="written">Encoded byte count, or zero on failure.</param>
+    /// <returns>True if the boundary is valid for its position and fits in the buffer.</returns>
     internal static bool TryWrite(Span<byte> destination, UInt128 value, bool isFinalUpperBound, out int written)
     {
         written = 0;
@@ -38,6 +43,10 @@ internal static class RangeBoundaryCodec
     }
 
     /// <summary>Decodes exactly one field. The caller supplies its position in the complete map.</summary>
+    /// <param name="source">Exact bytes of the boundary field.</param>
+    /// <param name="isFinalUpperBound">Whether the field must encode the exclusive end of the keyspace.</param>
+    /// <param name="value">Decoded boundary, or zero on failure.</param>
+    /// <returns>True if the field is valid for its position.</returns>
     internal static bool TryRead(ReadOnlySpan<byte> source, bool isFinalUpperBound, out UInt128 value)
     {
         value = 0;

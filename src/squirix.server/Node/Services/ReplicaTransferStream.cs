@@ -97,12 +97,15 @@ internal sealed class ReplicaTransferStream
     /// <param name="frozen">The immutable physical range image captured with this snapshot.</param>
     /// <returns>How the stream ended, and the refusal code of the follower when it refused.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>
-    internal Task<Result> RunAsync(in GroupSnapshot snapshot, ReplicaGroupEntries walk, CancellationToken cancellationToken,
+    internal Task<Result> RunAsync(
+        in GroupSnapshot snapshot,
+        ReplicaGroupEntries walk,
+        CancellationToken cancellationToken,
         ReplicaGroupEntries.Frozen? frozen = null)
     {
         ArgumentNullException.ThrowIfNull(walk);
         if (!snapshot.RangeImage.IsEmpty && (frozen?.Matches(snapshot.RangeImage) != true ||
-            !snapshot.CatalogImage.IsEmpty || snapshot.GroupId != _header.GroupId || snapshot.LastIncludedTerm > _header.Term ||
+            !snapshot.CatalogImage.IsEmpty || !string.Equals(snapshot.GroupId, _header.GroupId, StringComparison.Ordinal) || snapshot.LastIncludedTerm > _header.Term ||
             snapshot.CommitIndex != snapshot.LastIncludedIndex || snapshot.VotingConfiguration is not { } voting ||
             !RangeGroupImage.Matches(snapshot.RangeImage.Span, snapshot.GroupId, voting.Index, snapshot.LastIncludedIndex, snapshot.LastIncludedTerm)))
             return Task.FromResult(new Result(ReplicaTransferOutcome.NotReady, string.Empty));
@@ -248,8 +251,13 @@ internal sealed class ReplicaTransferStream
             if (!batch.Fits(size) && await FlushAsync(transferId, batch, token).ConfigureAwait(false) is { } ended)
                 return ended;
 
-            var entry = batch.Add(item.CacheName, WireReader.Utf8.GetString(item.Key.Span), item.Key.Length,
-                item.Payload.ToArray(), item.ExpiresUtcTicks, size);
+            var entry = batch.Add(
+                item.CacheName,
+                WireReader.Utf8.GetString(item.Key.Span),
+                item.Key.Length,
+                item.Payload.ToArray(),
+                item.ExpiresUtcTicks,
+                size);
             _checksum.Add(in entry);
         }
 
@@ -285,8 +293,12 @@ internal sealed class ReplicaTransferStream
     /// <param name="frozen">Sealed range entries, or null for a non-range snapshot.</param>
     /// <param name="cancellationToken">Cancellation token of the pass.</param>
     /// <returns>How the stream ended.</returns>
-    private async Task<Result> RunGuardedAsync(GroupSnapshot snapshot, int length, ReplicaGroupEntries walk,
-        ReplicaGroupEntries.Frozen? frozen, CancellationToken cancellationToken)
+    private async Task<Result> RunGuardedAsync(
+        GroupSnapshot snapshot,
+        int length,
+        ReplicaGroupEntries walk,
+        ReplicaGroupEntries.Frozen? frozen,
+        CancellationToken cancellationToken)
     {
         string? transferId = null;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Draining);
@@ -306,10 +318,13 @@ internal sealed class ReplicaTransferStream
                 ArrayPool<byte>.Shared.Return(rented);
             }
 
+            ended ??= await WipeAsync(transferId, linked.Token).ConfigureAwait(false);
+            if (frozen != null)
+                ended ??= await FrozenEntriesAsync(transferId, frozen, linked.Token).ConfigureAwait(false);
+            else if (ended == null && snapshot.CatalogImage.IsEmpty)
+                ended = await EntriesAsync(transferId, walk, linked.Token).ConfigureAwait(false);
+
             return ended ??
-                   await WipeAsync(transferId, linked.Token).ConfigureAwait(false) ??
-                   (frozen != null ? await FrozenEntriesAsync(transferId, frozen, linked.Token).ConfigureAwait(false) :
-                       snapshot.CatalogImage.IsEmpty ? await EntriesAsync(transferId, walk, linked.Token).ConfigureAwait(false) : null) ??
                    await FinishAsync(transferId, linked.Token).ConfigureAwait(false) ??
                    new Result(ReplicaTransferOutcome.Transferred, string.Empty);
         }

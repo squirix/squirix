@@ -8,6 +8,7 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Node.Services;
 
@@ -21,8 +22,13 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
     private readonly IServerClientPool _peers;
     private readonly TimeProvider _clock;
 
-    internal CatalogRespRangeAuthority(CatalogHostState catalog, IGroupLeaderTable leaders, CatalogLearnerProofObserver observer,
-        OwnerRouteMetrics metrics, IServerClientPool peers, TimeProvider clock)
+    internal CatalogRespRangeAuthority(
+        CatalogHostState catalog,
+        IGroupLeaderTable leaders,
+        CatalogLearnerProofObserver observer,
+        OwnerRouteMetrics metrics,
+        IServerClientPool peers,
+        TimeProvider clock)
     {
         _catalog = catalog;
         _leaders = leaders;
@@ -50,7 +56,7 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
         {
             // Refutation affects subsequent calls only. Never resend this command.
             if (!retain && !token.IsCancellationRequested)
-                _leaders.Refute(frame.Hint.GroupId, route);
+                _leaders.Refute(frame.Hint.GroupId, in route);
         }
     }
 
@@ -58,8 +64,11 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
         ResolveRangeAsync(keys, () => _catalog.Current, _leaders, _observer.ObserveLeaderAsync, token);
 
     internal static async ValueTask<RespRangeRoute?> ResolveRangeAsync(
-        string[] keys, Func<CatalogCheckpoint?> catalog, IGroupLeaderTable leaders,
-        Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> observe, CancellationToken token)
+        string[] keys,
+        Func<CatalogCheckpoint?> catalog,
+        IGroupLeaderTable leaders,
+        Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> observe,
+        CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         const string cache = "resp";
@@ -67,23 +76,14 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
             !NativeRangeAuthority.TryResolve(view, cache, keys[0], out var owner))
             return null;
 
-        for (var i = 1; i < keys.Length; i++)
-        {
-            if (!NativeRangeAuthority.TryResolve(view, cache, keys[i], out var other))
-                return null;
-            if (owner.Parent.Id != other.Parent.Id)
-                throw new ServerCallException(FrameStatus.FailedPrecondition, AtomicSlotContract.CrossSlotDetail);
-        }
+        if (!SameParent(view, cache, keys, owner.Parent.Id))
+            return null;
 
         var placement = owner.Placement;
         string? destination = null;
         if (!leaders.HasLocalAuthority(placement.StorageId, out var term))
         {
-            var group = placement.StorageId;
-            var known = leaders.TryGetLeader(group, out var cached) || leaders.TryGetLearnedLeader(group, out cached);
-            var leader = known && cached.Term >= 2 && placement.EffectiveVoters.AsSpan().Contains(cached.NodeId)
-                ? cached
-                : await observe(placement, token).ConfigureAwait(false);
+            var leader = await ResolveLeaderAsync(leaders, placement, observe, token).ConfigureAwait(false);
             if (leader is not { } route || !placement.EffectiveVoters.AsSpan().Contains(route.NodeId))
                 return null;
 
@@ -93,31 +93,66 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
 
         var hint = owner.Hint(view.ClusterId, term);
         var current = catalog();
-        if (term < 2 || !NativeRangeAuthority.Matches(current, cache, keys[0], hint) ||
-            (keys.Length > 1 && !ReplicaAtomicRemove.MatchesNative(current, cache, keys, keys[0], hint)))
+        if (term < 2 || !NativeRangeAuthority.Matches(current, cache, keys[0], in hint) ||
+            (keys.Length > 1 && !ReplicaAtomicRemove.MatchesNative(current, cache, keys, keys[0], in hint)))
             return null;
 
         if (destination != null)
         {
-            // A committed handoff has fenced the source. Before publication even a successful
-            // forward cannot serve this interval. Reject locally before risking a lost reply.
-            foreach (var decision in current!.Ranges!.Metadata.Decisions)
-            {
-                var change = decision.Change;
-                if (decision.Decision == 0 || decision.Aborted || decision.Published != 0 ||
-                    !change.IsTransfer || change.Parents[0] != owner.Parent)
-                    continue;
-
-                var transfer = RangeHandoffProof.Identity(current.ClusterId, change);
-                foreach (var key in keys)
-                {
-                    if (RangeServingPrefix.Inside(transfer, RangePartitioner.Hash(key), cache, key))
-                        return null;
-                }
-            }
+            if (Fenced(current!, owner.Parent, cache, keys))
+                return null;
 
             leaders.Learn(placement.StorageId, new LeaderRoute(destination, term));
         }
+
         return new RespRangeRoute(destination, hint);
+    }
+
+    private static async ValueTask<LeaderRoute?> ResolveLeaderAsync(
+        IGroupLeaderTable leaders,
+        CatalogGroupPlacement placement,
+        Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> observe,
+        CancellationToken token)
+    {
+        var group = placement.StorageId;
+        var known = leaders.TryGetLeader(group, out var cached) || leaders.TryGetLearnedLeader(group, out cached);
+        return known && cached.Term >= 2 && placement.EffectiveVoters.AsSpan().Contains(cached.NodeId)
+            ? cached
+            : await observe(placement, token).ConfigureAwait(false);
+    }
+
+    private static bool SameParent(CatalogCheckpoint view, string cache, string[] keys, Guid parent)
+    {
+        for (var i = 1; i < keys.Length; i++)
+        {
+            if (!NativeRangeAuthority.TryResolve(view, cache, keys[i], out var other))
+                return false;
+            if (parent != other.Parent.Id)
+                throw new ServerCallException(FrameStatus.FailedPrecondition, AtomicSlotContract.CrossSlotDetail);
+        }
+
+        return true;
+    }
+
+    private static bool Fenced(CatalogCheckpoint current, in RangeRoute parent, string cache, string[] keys)
+    {
+        // A committed handoff has fenced the source. Before publication even a successful
+        // forward cannot serve this interval. Reject locally before risking a lost reply.
+        foreach (var decision in current.Ranges!.Metadata.Decisions)
+        {
+            var change = decision.Change;
+            if (decision.Decision == 0 || decision.Aborted || decision.Published != 0 ||
+                !change.IsTransfer || change.Parents[0] != parent)
+                continue;
+
+            var transfer = RangeHandoffProof.Identity(current.ClusterId, change);
+            foreach (var key in keys)
+            {
+                if (RangeServingPrefix.Inside(transfer, RangePartitioner.Hash(key), cache, key))
+                    return true;
+            }
+        }
+
+        return false;
     }
 }

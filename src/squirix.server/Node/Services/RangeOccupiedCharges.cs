@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Node.Services;
 
@@ -14,7 +16,7 @@ internal static class RangeOccupiedCharges
         if (image.Quota is not { Limit: > 0 } || record.Freeze == default)
             return image;
 
-        var updated = (RangeGrantState[])image.Grants.Clone();
+        RangeGrantState[] updated = [.. image.Grants];
         for (var i = 0; i < updated.Length; i++)
         {
             var grant = updated[i];
@@ -45,7 +47,7 @@ internal static class RangeOccupiedCharges
         if (image.Quota is not { Limit: > 0 })
             return image;
 
-        var updated = (RangeGrantState[])image.Grants.Clone();
+        RangeGrantState[] updated = [.. image.Grants];
         var remaining = new HashSet<string>(payload.Entries.Keys, StringComparer.Ordinal);
         foreach (var source in payload.SourceGrants)
         {
@@ -60,25 +62,12 @@ internal static class RangeOccupiedCharges
             if (units != entries.Count || !remaining.Remove(source.Cache))
                 throw Invalid();
 
-            var i = Array.FindIndex(updated, grant => grant.Cache == source.Cache);
-            if (i < 0)
-                throw Invalid();
-            var target = updated[i];
-            var keys = target.Keys;
-            foreach (var key in entries)
-            {
-                if (keys.Contains(key) || !RangeServingPrefix.Inside(record.Identity, RangePartitioner.Hash(key), source.Cache, key))
-                    throw Invalid();
-                keys = keys.Add(key);
-            }
-
-            updated[i] = Adjust(target, record, units) with { Keys = keys };
+            CreditGrant(updated, source.Cache, CollectionsMarshal.AsSpan(entries), record, units);
         }
 
-        if (remaining.Count != 0)
-            throw Invalid();
-
-        return image with { Grants = updated };
+        return remaining.Count != 0
+            ? throw Invalid()
+            : image with { Grants = updated };
     }
 
     internal static int Debit(RangeGrantState grant, RangeTransferRecord record)
@@ -87,12 +76,35 @@ internal static class RangeOccupiedCharges
         {
             if (move.Attempt != record.Identity.Attempt)
                 continue;
-            if (move.Step != RangeTransferStep.Freeze || move.Position != record.Freeze)
-                throw Invalid();
-            return move.Units;
+            return move.Step != RangeTransferStep.Freeze || move.Position != record.Freeze
+                ? throw Invalid()
+                : move.Units;
         }
 
         return 0;
+    }
+
+    private static void CreditGrant(RangeGrantState[] updated, string cache, ReadOnlySpan<string> entries, RangeTransferRecord record, int units)
+    {
+        for (var i = 0; i < updated.Length; i++)
+        {
+            var target = updated[i];
+            if (!string.Equals(target.Cache, cache, StringComparison.Ordinal))
+                continue;
+
+            var keys = target.Keys;
+            foreach (var key in entries)
+            {
+                if (keys.Contains(key) || !RangeServingPrefix.Inside(record.Identity, RangePartitioner.Hash(key), cache, key))
+                    throw Invalid();
+                keys = keys.Add(key);
+            }
+
+            updated[i] = Adjust(target, record, units) with { Keys = keys };
+            return;
+        }
+
+        throw Invalid();
     }
 
     private static RangeGrantState Adjust(RangeGrantState grant, RangeTransferRecord record, int units)

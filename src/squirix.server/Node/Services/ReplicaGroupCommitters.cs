@@ -143,7 +143,10 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
 
     /// <inheritdoc />
     public async Task<bool> FenceTransferAsync(
-        string groupId, ulong term, CancellationToken cancellationToken, (ReplicaVotingRecord Voting, int Slot)? startup = null,
+        string groupId,
+        ulong term,
+        CancellationToken cancellationToken,
+        (ReplicaVotingRecord Voting, int Slot)? startup = null,
         RangeVoluntaryTransfer? voluntary = null)
     {
         if (Created(groupId) is not { } committer)
@@ -162,11 +165,14 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
             if (await log.GetTermAtAsync(candidate.Voting.Index + 1, cancellationToken).ConfigureAwait(false) != term)
                 return false;
         }
-        else if (voluntary.Term != term || voluntary.Source != _selfId || voluntary.GroupId != groupId ||
+        else if (voluntary.Term != term || !string.Equals(voluntary.Source, _selfId, StringComparison.Ordinal) || !string.Equals(voluntary.GroupId, groupId, StringComparison.Ordinal) ||
             candidate.Voting.IsJoint || candidate.Voting.Index != voluntary.Configuration ||
             candidate.Voting.Members.IndexOf(voluntary.Target) != candidate.Slot || !candidate.Voting.CanVote(voluntary.Target) ||
             status.CommitIndex < candidate.Voting.Index || state.ApplyBlock.IsBlocked || !voluntary.Authorized)
+        {
             return false;
+        }
+
         var leaderSlot = candidate.Voting.Members.IndexOf(_selfId);
         var recent = state.Options.ElectionTimeout;
         return state.HasAuthority && state.HighestObservedTerm == term && status.CurrentTerm == term &&

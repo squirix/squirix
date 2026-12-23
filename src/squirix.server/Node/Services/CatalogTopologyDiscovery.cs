@@ -9,6 +9,7 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Threading;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Node.Services;
 
@@ -54,8 +55,10 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         return topology;
     }
 
-    internal static async Task<ClusterTopologyResponse?> ProjectAsync(CatalogCheckpoint view,
-        Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> observe, CancellationToken cancellationToken)
+    internal static async Task<ClusterTopologyResponse?> ProjectAsync(
+        CatalogCheckpoint view,
+        Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> observe,
+        CancellationToken cancellationToken)
     {
         if (view.Membership is not { } members || view.Groups is not { } groups ||
             view.Ranges is not { Revision: > 0 } ranges)
@@ -125,17 +128,12 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
 
         static byte[] Boundary(UInt128 value, bool final)
         {
-            var bytes = new byte[final ? RangeBoundaryCodec.EndSize : RangeBoundaryCodec.FiniteSize];
-            if (!RangeBoundaryCodec.TryWrite(bytes, value, final, out var written) || written != bytes.Length)
-                throw new InvalidDataException("Invalid range boundary in catalog discovery.");
-            return bytes;
+            var bytes = GC.AllocateArray<byte>(final ? RangeBoundaryCodec.EndSize : RangeBoundaryCodec.FiniteSize);
+            return !RangeBoundaryCodec.TryWrite(bytes, value, final, out var written) || written != bytes.Length
+                ? throw new InvalidDataException("Invalid range boundary in catalog discovery.")
+                : bytes;
         }
     }
-
-    private Task<LeaderRoute?> ObserveAsync(CatalogGroupPlacement placement, CancellationToken token) =>
-        _leaders.TryGetLeader(placement.StorageId, out var route) && placement.EffectiveVoters.AsSpan().Contains(route.NodeId)
-            ? Task.FromResult<LeaderRoute?>(route)
-            : _observer.ObserveLeaderAsync(placement, token);
 
     private static ClusterTopologyGroup DescribeGroup(CatalogGroupPlacement placement, LeaderRoute? leader)
     {
@@ -156,4 +154,9 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
 
         return group;
     }
+
+    private Task<LeaderRoute?> ObserveAsync(CatalogGroupPlacement placement, CancellationToken token) =>
+        _leaders.TryGetLeader(placement.StorageId, out var route) && placement.EffectiveVoters.AsSpan().Contains(route.NodeId)
+            ? Task.FromResult<LeaderRoute?>(route)
+            : _observer.ObserveLeaderAsync(placement, token);
 }

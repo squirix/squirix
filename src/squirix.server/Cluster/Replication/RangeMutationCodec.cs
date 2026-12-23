@@ -6,11 +6,16 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using static Squirix.Server.Runtime.Contracts.HandoffFields;
 
 namespace Squirix.Server.Cluster.Replication;
 
 /// <summary>Version 10 binds the existing mutation and outcome to one exact range authority.</summary>
+/// <param name="Cluster">Cluster identity.</param>
+/// <param name="Route">Owning range at submission.</param>
+/// <param name="Configuration">Membership configuration that authorized the mutation.</param>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
 internal readonly record struct RangeMutationCodec(Guid Cluster, RangeRoute Route, ulong Configuration)
 {
     private const int Limit = ReplicaTransferOptions.MessageBudgetBytes;
@@ -49,8 +54,8 @@ internal readonly record struct RangeMutationCodec(Guid Cluster, RangeRoute Rout
 
     internal byte[] Encode(in ReplicaLogRecord mutation)
     {
-        Validate(mutation);
-        var body = ReplicaLogCodec.Encode(mutation);
+        Validate(in mutation);
+        var body = ReplicaLogCodec.Encode(in mutation);
         var buffer = new ArrayBufferWriter<byte>();
         var writer = new WireWriter(buffer);
         writer.Raw("SQR3"u8);
@@ -72,7 +77,9 @@ internal readonly record struct RangeMutationCodec(Guid Cluster, RangeRoute Rout
             throw new InvalidDataException("Range mutation exceeds the closed message size.");
 
         writer.Raw(body);
-        return buffer.WrittenSpan.ToArray();
+        var encoded = GC.AllocateUninitializedArray<byte>(buffer.WrittenCount);
+        buffer.WrittenSpan.CopyTo(encoded);
+        return encoded;
     }
 
     internal ReplicaLogRecord Decode(ReadOnlyMemory<byte> bytes, HandoffLogPosition position)
@@ -93,10 +100,12 @@ internal readonly record struct RangeMutationCodec(Guid Cluster, RangeRoute Rout
         if (!ReplicaLogCodec.IsWellFormed(payload.Span, position.Index, position.Term))
             throw new InvalidDataException("Invalid range mutation position.");
 
-        var result = ReplicaLogCodec.DecodeBorrowed(payload) ?? throw new InvalidDataException("Invalid range mutation.");
-        Validate(result);
+        var result = ReplicaLogCodec.DecodeBorrowed(payload) ?? InvalidMutation();
+        Validate(in result);
         return result with { RangeFramed = true };
     }
+
+    private static ReplicaLogRecord InvalidMutation() => throw new InvalidDataException("Invalid range mutation.");
 
     private static ulong ReadFinite(ref WireReader reader) =>
         BinaryPrimitives.ReadUInt64BigEndian(reader.ReadBytes(sizeof(ulong), out _).Span);
@@ -110,7 +119,7 @@ internal readonly record struct RangeMutationCodec(Guid Cluster, RangeRoute Rout
 
         try
         {
-            ulong hash = RangePartitioner.HashUtf8(record.KeyPayload.Span);
+            var hash = RangePartitioner.HashUtf8(record.KeyPayload.Span);
             if (hash < Route.Start || hash >= Route.End)
                 throw new InvalidDataException("Key lies outside the logged range.");
         }

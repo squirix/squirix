@@ -1,58 +1,24 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
-using System.Text.Json.Serialization;
 
 namespace Squirix.Server.Cluster.Dynamic;
 
-/// <summary>Memory and disk bytes, CPU and network rates, and flush time in a fixed policy window.</summary>
-internal readonly record struct RangePlacementResources(long Memory, long Disk, long Cpu, long Network, long Flush)
-{
-    internal bool Positive => Memory > 0 && Disk > 0 && Cpu > 0 && Network > 0 && Flush > 0;
-
-    internal bool Nonnegative => Memory >= 0 && Disk >= 0 && Cpu >= 0 && Network >= 0 && Flush >= 0;
-}
-
-/// <summary>Operator-pinned disk write envelope and equal-load foreground control. Never learned from a slow window.</summary>
-internal sealed record RangeForegroundBudget(
-    long DiskBytesPerSecond, long ReservedDiskBytesPerSecond, long ControlP99Ticks, long ControlRequestsPerSecond)
-{
-    internal bool Valid => DiskBytesPerSecond > 0 && ReservedDiskBytesPerSecond >= 0 &&
-        ReservedDiskBytesPerSecond < DiskBytesPerSecond && ControlP99Ticks > 0 && ControlRequestsPerSecond > 0;
-}
-
-/// <summary>Reserve external and in-flight work once. Per-replica demand includes promotion to leader during recovery.</summary>
-internal sealed record RangePlacementBudgetHost(
-    string NodeId, Guid Incarnation, string Host, string Domain, bool Eligible, int ReplicaLimit, int LeaderLimit,
-    RangePlacementResources Capacity, RangePlacementResources Reserved, RangePlacementResources PerReplica, ulong EnrolledAt = 0)
-{
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public RangeForegroundBudget? Foreground { get; init; }
-
-    internal bool Fits(int count, int retained = 0, int copies = 0, bool admission = false) =>
-        count <= ReplicaLimit &&
-        FitsBytes(Capacity.Memory, Reserved.Memory, PerReplica.Memory, (Int128)count + retained + copies, admission) &&
-        FitsBytes(Capacity.Disk, Reserved.Disk, PerReplica.Disk, (Int128)count + retained + copies, admission) &&
-        FitsRate(Capacity.Cpu, Reserved.Cpu, PerReplica.Cpu, count, copies) &&
-        FitsRate(Capacity.Network, Reserved.Network, PerReplica.Network, count, copies) &&
-        FitsRate(Capacity.Flush, Reserved.Flush, PerReplica.Flush, count, copies);
-
-    // At most one outbound snapshot (compaction or repair) and one inbound rebuild may coexist.
-    // Their peak must fit even when two replica envelopes exceed the usual 20% reserve.
-    private static bool FitsBytes(long capacity, long reserved, long unit, Int128 copies, bool admission)
-    {
-        var used = reserved + (copies * unit);
-        return used * 5 < (Int128)capacity * 4 && (!admission || used + ((Int128)2 * unit) <= capacity);
-    }
-
-    private static bool FitsRate(long capacity, long reserved, long unit, int replicas, int copies) =>
-        reserved + (((Int128)replicas + copies) * unit) <= capacity && (Int128)copies * unit * 10 <= capacity;
-}
-
 /// <summary>Admission projection only. Never used to veto elections or recovery of an existing assignment.</summary>
+/// <param name="Version">Budget format version.</param>
+/// <param name="ReplicaCount">Replicas per group.</param>
+/// <param name="GroupLimit">Maximum group count.</param>
+/// <param name="MinimumDomains">Minimum failure domain count.</param>
+/// <param name="MinimumSurvivors">Minimum surviving replicas.</param>
+/// <param name="Hosts">Enrolled host envelopes.</param>
 internal sealed record RangePlacementBudget(
-    int Version, int ReplicaCount, int GroupLimit, int MinimumDomains, int MinimumSurvivors,
+    int Version,
+    int ReplicaCount,
+    int GroupLimit,
+    int MinimumDomains,
+    int MinimumSurvivors,
     ImmutableArray<RangePlacementBudgetHost> Hosts)
 {
     internal void Validate()
@@ -69,8 +35,8 @@ internal sealed record RangePlacementBudget(
         {
             if (host == null || string.IsNullOrWhiteSpace(host.NodeId) || !nodes.Add(host.NodeId) ||
                 host.Incarnation == Guid.Empty || !incarnations.Add(host.Incarnation) ||
-                string.IsNullOrWhiteSpace(host.Host) || host.Host.Trim() != host.Host || !physical.Add(host.Host) ||
-                string.IsNullOrWhiteSpace(host.Domain) || host.Domain.Trim() != host.Domain ||
+                string.IsNullOrWhiteSpace(host.Host) || !string.Equals(host.Host.Trim(), host.Host, StringComparison.Ordinal) || !physical.Add(host.Host) ||
+                string.IsNullOrWhiteSpace(host.Domain) || !string.Equals(host.Domain.Trim(), host.Domain, StringComparison.Ordinal) ||
                 host.ReplicaLimit is < 1 or > 64 || host.LeaderLimit is < 1 or > 32 || host.LeaderLimit > host.ReplicaLimit ||
                 !host.Capacity.Positive || !host.PerReplica.Positive || !host.Reserved.Nonnegative || host.Foreground is { Valid: false } ||
                 (host.EnrolledAt != 0 && (!CatalogNodeIdentity.IsValidNodeId(host.Host) || !CatalogNodeIdentity.IsValidNodeId(host.Domain) ||
@@ -91,7 +57,7 @@ internal sealed record RangePlacementBudget(
             !Hosts.AsSpan(0, prior.Hosts.Length).SequenceEqual(prior.Hosts.AsSpan()))
             return false;
 
-        for (int i = prior.Hosts.Length; i < Hosts.Length; i++)
+        for (var i = prior.Hosts.Length; i < Hosts.Length; i++)
         {
             if (Hosts[i].EnrolledAt <= previous)
                 return false;
@@ -101,8 +67,14 @@ internal sealed record RangePlacementBudget(
         return true;
     }
 
-    // Both the operator preview and deterministic replay require the same prior join.
-    // A prepared host must be able to receive at least one learner alongside its staging copy.
+    /// <summary>
+    /// Both the operator preview and deterministic replay require the same prior join.
+    /// A prepared host must be able to receive at least one learner alongside its staging copy.
+    /// </summary>
+    /// <param name="state">The catalog state for this operation.</param>
+    /// <param name="host">The host under consideration.</param>
+    /// <param name="index">The log or inventory position to inspect.</param>
+    /// <returns>The revised budget, or null if enrollment is unavailable.</returns>
     internal RangePlacementBudget? Enroll(CatalogCheckpoint state, RangePlacementBudgetHost host, ulong index)
     {
         if (state.Ranges is not { Revision: > 0 } || index <= state.Revision || host.EnrolledAt != 0)
@@ -139,37 +111,36 @@ internal sealed record RangePlacementBudget(
     {
         // A committed expansion needs both staging copies and the coordinator spool
         // again after each release. Do not spend that headroom between batches.
-        if (state.Ranges?.Metadata.Expansion is { Completed: 0 } ||
-            state.Membership is not { } membership || candidate.GroupId == Guid.AllBitsSet ||
-            !candidate.IsValid(membership) || state.Groups?.FindPlacement(candidate.GroupId) != null)
-            return false;
-
-        return Project(state, candidate, null);
+        return state.Ranges?.Metadata.Expansion is not { Completed: 0 } &&
+            state.Membership is { } membership && candidate.GroupId != Guid.AllBitsSet &&
+            candidate.IsValid(membership) && state.Groups?.FindPlacement(candidate.GroupId) == null &&
+            Project(state, candidate, null);
     }
 
     internal bool AllowsLearner(CatalogCheckpoint state, CatalogLearnerPlan learner)
     {
-        if (state.Ranges?.Metadata.Expansion is { Completed: 0 } || state.Membership is not { } membership ||
-            state.Groups?.FindPlacement(learner.GroupId) is not { Proof: not null } placement ||
-            !placement.CanAssign(learner, membership) ||
-            RangeGroupLifecycle.IsDraining(state, learner.GroupId) ||
-            RangeDecisionLedger.Uses(state, learner.GroupId))
-            return false;
-
-        return Project(state, null, learner);
+        return state.Ranges?.Metadata.Expansion is not { Completed: 0 } && state.Membership is { } membership &&
+            state.Groups?.FindPlacement(learner.GroupId) is { Proof: not null } placement &&
+            placement.CanAssign(learner, membership) &&
+            !RangeGroupLifecycle.IsDraining(state, learner.GroupId) &&
+            !RangeDecisionLedger.Uses(state, learner.GroupId) && Project(state, null, learner);
     }
 
     internal bool AllowsTransfer(CatalogCheckpoint state, Guid source, Guid target) =>
         AllowsTransfers(state, [(source, target)]);
 
-    // The coordinator also receives a spool. Include every possible leader for a retry after election.
+    /// <summary>The coordinator also receives a spool. Include every possible leader for a retry after election.</summary>
+    /// <param name="state">The catalog state for this operation.</param>
+    /// <param name="source">The source of the operation.</param>
+    /// <param name="target">The destination of the operation.</param>
+    /// <returns>The estimated transfer size in bytes.</returns>
     internal long TransferBytes(CatalogCheckpoint state, Guid source, Guid target)
     {
         if (state.Groups?.FindPlacement(source) is not { } from ||
             state.Groups.FindPlacement(target) is not { } to || state.Membership == null)
             return 0;
 
-        long limit = long.MaxValue;
+        var limit = long.MaxValue;
         foreach (var voter in from.EffectiveVoters)
             Include(voter);
         foreach (var voter in to.EffectiveVoters)
@@ -186,7 +157,7 @@ internal sealed record RangePlacementBudget(
         {
             foreach (var host in Hosts)
             {
-                if (host.NodeId != voter || state.Membership.FindNode(voter)?.Incarnation != host.Incarnation)
+                if (!string.Equals(host.NodeId, voter, StringComparison.Ordinal) || state.Membership.FindNode(voter)?.Incarnation != host.Incarnation)
                     continue;
 
                 limit = Math.Min(limit, host.PerReplica.Disk);
@@ -200,7 +171,10 @@ internal sealed record RangePlacementBudget(
     internal bool AllowsTransfers(CatalogCheckpoint state, ReadOnlySpan<(Guid Source, Guid Target)> pending) =>
         !pending.IsEmpty && FitsExisting(state) && Project(state, null, null, pending);
 
-    private bool Project(CatalogCheckpoint state, CatalogGroupPlan? candidate, CatalogLearnerPlan? learner,
+    private bool Project(
+        CatalogCheckpoint state,
+        CatalogGroupPlan? candidate,
+        CatalogLearnerPlan? learner,
         ReadOnlySpan<(Guid Source, Guid Target)> pendingCopies = default)
     {
         try
@@ -212,83 +186,123 @@ internal sealed record RangePlacementBudget(
             return false;
         }
 
-        var hosts = new Dictionary<string, RangePlacementBudgetHost>(StringComparer.Ordinal);
-        foreach (var host in Hosts)
-            hosts.Add(host.NodeId, host);
+        var projection = new Projection(this, state, candidate != null || learner != null || !pendingCopies.IsEmpty);
+        return projection.Fits(candidate, learner, pendingCopies);
+    }
 
-        int groups = candidate == null ? 0 : 1;
-        var proposed = candidate?.OperationId ?? learner?.OperationId;
-        var replicas = new Dictionary<string, int>(StringComparer.Ordinal);
-        var retained = new Dictionary<string, int>(StringComparer.Ordinal);
-        var copies = new Dictionary<string, int>(StringComparer.Ordinal);
-        bool admission = candidate != null || learner != null || !pendingCopies.IsEmpty;
-        var leaders = new Dictionary<string, int>(StringComparer.Ordinal);
-        if (state.Groups is { } directory)
+    private sealed class Projection
+    {
+        private readonly RangePlacementBudget _budget;
+        private readonly CatalogCheckpoint _state;
+        private readonly bool _admission;
+        private readonly FrozenDictionary<string, RangePlacementBudgetHost> _hosts;
+        private readonly Dictionary<string, int> _replicas;
+        private readonly Dictionary<string, int> _retained;
+        private readonly Dictionary<string, int> _copies;
+        private readonly Dictionary<string, int> _leaders;
+
+        internal Projection(RangePlacementBudget budget, CatalogCheckpoint state, bool admission)
         {
-            foreach (var placement in directory.Placements)
-            {
-                if (proposed.HasValue && (placement.Plan.OperationId == proposed || placement.Learner?.Plan.OperationId == proposed))
-                    return false;
-
-                if (placement.Plan.GroupId == Guid.AllBitsSet || placement.Plan.Voters.Length != ReplicaCount)
-                    return false;
-
-                // A tombstone or a new configuration removes authority, not the physical copy.
-                // Retain every former replica until the catalog has explicit cleanup evidence.
-                bool retired = RangeGroupLifecycle.IsRetired(state, placement.Plan.GroupId);
-                foreach (var previous in placement.PriorLearners)
-                {
-                    if (previous.Plan.OperationId == proposed || !Retain(previous.Plan.ReplacedNodeId))
-                        return false;
-                }
-
-                if (placement.Learner is { Promotion: not null } promoted && !Retain(promoted.Plan.ReplacedNodeId))
-                    return false;
-
-                // Include unready groups and draining groups until the terminal retirement proof.
-                if (!retired && ++groups > GroupLimit)
-                    return false;
-
-                foreach (var voter in placement.EffectiveVoters)
-                {
-                    if (retired ? !Retain(voter) : !Charge(voter, voter == placement.PreferredVoter))
-                        return false;
-                }
-
-                if (!HasSpread(placement.EffectiveVoters))
-                    return false;
-                if (retired)
-                {
-                    if (placement.Learner is { Promotion: null })
-                        return false;
-                    continue;
-                }
-
-                var pending = placement.Learner is { Promotion: null } assignment ? assignment.Plan :
-                    learner?.GroupId == placement.Plan.GroupId ? learner : null;
-                if (pending == null)
-                    continue;
-
-                // The old voter remains charged throughout learner catch-up and joint consensus.
-                var replacement = placement.EffectiveVoters.Replace(pending.ReplacedNodeId, pending.CandidateNodeId);
-                if (!Charge(pending.CandidateNodeId, false) || !HasSpread(replacement))
-                    return false;
-                // Every current voter can become the sender after an election. Reserve a
-                // snapshot on each and a staging copy beside the new learner's own data.
-                if (admission && (!Copy(placement.Plan.GroupId) || !Stage(pending.CandidateNodeId)))
-                    return false;
-
-                var preferred = replacement.Contains(placement.Plan.PreferredLeader) ? placement.Plan.PreferredLeader : replacement[0];
-                if (placement.PreferredVoter != preferred && !ReserveLeadership(preferred))
-                    return false;
-            }
+            _budget = budget;
+            _state = state;
+            _admission = admission;
+            _hosts = budget.Hosts.ToFrozenDictionary(static host => host.NodeId, StringComparer.Ordinal);
+            _replicas = new Dictionary<string, int>(budget.Hosts.Length, StringComparer.Ordinal);
+            _retained = new Dictionary<string, int>(budget.Hosts.Length, StringComparer.Ordinal);
+            _copies = new Dictionary<string, int>(budget.Hosts.Length, StringComparer.Ordinal);
+            _leaders = new Dictionary<string, int>(budget.Hosts.Length, StringComparer.Ordinal);
         }
 
-        // Never block recovery of an existing decision. For new work reserve the source export and
-        // target staging separately, even on a shared voter, until the catalog records cleanup.
-        if (admission)
+        internal bool Fits(CatalogGroupPlan? candidate, CatalogLearnerPlan? learner, ReadOnlySpan<(Guid Source, Guid Target)> pendingCopies)
         {
-            if (state.Ranges is { } ranges)
+            var groups = candidate == null ? 0 : 1;
+            var proposed = candidate?.OperationId ?? learner?.OperationId;
+            if (_state.Groups is { } directory)
+            {
+                foreach (var placement in directory.Placements)
+                {
+                    if (!Include(placement, proposed, learner, ref groups))
+                        return false;
+                }
+            }
+
+            if (_admission && !ReserveCopies(pendingCopies))
+                return false;
+
+            if (candidate == null)
+                return true;
+
+            foreach (var voter in candidate.Voters)
+            {
+                if (!Charge(voter, string.Equals(voter, candidate.PreferredLeader, StringComparison.Ordinal)))
+                    return false;
+            }
+
+            return HasSpread(candidate.Voters);
+        }
+
+        private static CatalogLearnerPlan? ProposedLearner(CatalogGroupPlacement placement, CatalogLearnerPlan? learner) =>
+            learner?.GroupId == placement.Plan.GroupId ? learner : null;
+
+        private bool Include(CatalogGroupPlacement placement, Guid? proposed, CatalogLearnerPlan? learner, ref int groups)
+        {
+            if (proposed != null && (placement.Plan.OperationId == proposed || placement.Learner?.Plan.OperationId == proposed))
+                return false;
+
+            if (placement.Plan.GroupId == Guid.AllBitsSet || placement.Plan.Voters.Length != _budget.ReplicaCount)
+                return false;
+
+            // A tombstone or a new configuration removes authority, not the physical copy.
+            // Retain every former replica until the catalog has explicit cleanup evidence.
+            var retired = RangeGroupLifecycle.IsRetired(_state, placement.Plan.GroupId);
+            foreach (var previous in placement.PriorLearners)
+            {
+                if (previous.Plan.OperationId == proposed || !Retain(previous.Plan.ReplacedNodeId))
+                    return false;
+            }
+
+            // Include unready groups and draining groups until the terminal retirement proof.
+            return (placement.Learner is not { Promotion: not null } promoted || Retain(promoted.Plan.ReplacedNodeId)) &&
+                (retired || ++groups <= _budget.GroupLimit) && IncludeVoters(placement, retired) &&
+                (retired ? placement.Learner is not { Promotion: null } : IncludeLearner(placement, learner));
+        }
+
+        private bool IncludeVoters(CatalogGroupPlacement placement, bool retired)
+        {
+            foreach (var voter in placement.EffectiveVoters)
+            {
+                if (retired ? !Retain(voter) : !Charge(voter, string.Equals(voter, placement.PreferredVoter, StringComparison.Ordinal)))
+                    return false;
+            }
+
+            return HasSpread(placement.EffectiveVoters);
+        }
+
+        private bool IncludeLearner(CatalogGroupPlacement placement, CatalogLearnerPlan? learner)
+        {
+            var pending = placement.Learner is { Promotion: null } assignment ? assignment.Plan : ProposedLearner(placement, learner);
+            if (pending == null)
+                return true;
+
+            // The old voter remains charged throughout learner catch-up and joint consensus.
+            var replacement = placement.EffectiveVoters.Replace(pending.ReplacedNodeId, pending.CandidateNodeId, StringComparer.Ordinal);
+            if (!Charge(pending.CandidateNodeId, false) || !HasSpread(replacement))
+                return false;
+
+            // Every current voter can become the sender after an election. Reserve a
+            // snapshot on each and a staging copy beside the new learner's own data.
+            if (_admission && (!Copy(placement.Plan.GroupId) || !Stage(pending.CandidateNodeId)))
+                return false;
+
+            var preferred = replacement.Contains(placement.Plan.PreferredLeader, StringComparer.Ordinal) ? placement.Plan.PreferredLeader : replacement[0];
+            return string.Equals(placement.PreferredVoter, preferred, StringComparison.Ordinal) || ReserveLeadership(preferred);
+        }
+
+        private bool ReserveCopies(ReadOnlySpan<(Guid Source, Guid Target)> pendingCopies)
+        {
+            // Never block recovery of an existing decision. For new work reserve the source export and
+            // target staging separately, even on a shared voter, until the catalog records cleanup.
+            if (_state.Ranges is { } ranges)
             {
                 foreach (var item in ranges.Metadata.Decisions)
                 {
@@ -303,40 +317,34 @@ internal sealed record RangePlacementBudget(
                 if (source == target || !Copy(source) || !Copy(target) || !Spool())
                     return false;
             }
-        }
 
-        if (candidate == null)
             return true;
-
-        foreach (var voter in candidate.Voters)
-        {
-            if (!Charge(voter, voter == candidate.PreferredLeader))
-                return false;
         }
 
-        return HasSpread(candidate.Voters);
-
-        bool Spool()
+        private bool Spool()
         {
-            if (state.Membership == null)
+            if (_state.Membership == null)
                 return false;
-            foreach (var node in state.Membership.Admissions)
+            foreach (var node in _state.Membership.Admissions)
             {
-                string voter = node.Node.NodeId;
-                if (!(state.MetadataVoting?.CanVote(voter) ?? node.OperationId == Guid.Empty))
+                var voter = node.Node.NodeId;
+                if (!(_state.MetadataVoting?.CanVote(voter) ?? node.OperationId == Guid.Empty))
                     continue;
-                if (!Retain(voter) || !hosts[voter].Fits(replicas.GetValueOrDefault(voter), retained[voter],
-                    copies.GetValueOrDefault(voter), admission: true))
+                if (!Retain(voter) || !_hosts[voter].Fits(
+                    _replicas.GetValueOrDefault(voter),
+                    _retained[voter],
+                    _copies.GetValueOrDefault(voter),
+                    true))
                     return false;
             }
 
             return true;
         }
 
-        bool Copy(Guid group)
+        private bool Copy(Guid group)
         {
-            if (state.Groups?.FindPlacement(group) is not { Proof: not null } placement ||
-                RangeGroupLifecycle.IsRetired(state, group))
+            if (_state.Groups?.FindPlacement(group) is not { Proof: not null } placement ||
+                RangeGroupLifecycle.IsRetired(_state, group))
                 return false;
 
             foreach (var voter in placement.EffectiveVoters)
@@ -348,53 +356,53 @@ internal sealed record RangePlacementBudget(
             return true;
         }
 
-        bool Stage(string node)
+        private bool Stage(string node)
         {
-            copies[node] = copies.GetValueOrDefault(node) + 1;
-            return hosts[node].Fits(replicas[node], retained.GetValueOrDefault(node), copies[node], admission: true);
+            _copies[node] = _copies.GetValueOrDefault(node) + 1;
+            return _hosts[node].Fits(_replicas[node], _retained.GetValueOrDefault(node), _copies[node], true);
         }
 
-        bool ReserveLeadership(string node)
+        private bool ReserveLeadership(string node)
         {
-            leaders[node] = leaders.GetValueOrDefault(node) + 1;
-            return leaders[node] <= hosts[node].LeaderLimit;
+            _leaders[node] = _leaders.GetValueOrDefault(node) + 1;
+            return _leaders[node] <= _hosts[node].LeaderLimit;
         }
 
-        bool Retain(string node)
+        private bool Retain(string node)
         {
-            if (!hosts.TryGetValue(node, out var host) || state.Membership?.FindNode(node)?.Incarnation != host.Incarnation)
+            if (!_hosts.TryGetValue(node, out var host) || _state.Membership?.FindNode(node)?.Incarnation != host.Incarnation)
                 return false;
 
-            retained[node] = retained.GetValueOrDefault(node) + 1;
-            return host.Fits(replicas.GetValueOrDefault(node), retained[node], copies.GetValueOrDefault(node), admission);
+            _retained[node] = _retained.GetValueOrDefault(node) + 1;
+            return host.Fits(_replicas.GetValueOrDefault(node), _retained[node], _copies.GetValueOrDefault(node), _admission);
         }
 
-        bool Charge(string node, bool preferred)
+        private bool Charge(string node, bool preferred)
         {
-            if (!hosts.TryGetValue(node, out var host) || !host.Eligible ||
-                state.Membership?.FindNode(node)?.Incarnation != host.Incarnation)
+            if (!_hosts.TryGetValue(node, out var host) || !host.Eligible ||
+                _state.Membership?.FindNode(node)?.Incarnation != host.Incarnation)
                 return false;
 
-            replicas[node] = replicas.GetValueOrDefault(node) + 1;
-            return host.Fits(replicas[node], retained.GetValueOrDefault(node), copies.GetValueOrDefault(node), admission) &&
+            _replicas[node] = _replicas.GetValueOrDefault(node) + 1;
+            return host.Fits(_replicas[node], _retained.GetValueOrDefault(node), _copies.GetValueOrDefault(node), _admission) &&
                 (!preferred || ReserveLeadership(node));
         }
 
-        bool HasSpread(ImmutableArray<string> voters)
+        private bool HasSpread(ImmutableArray<string> voters)
         {
-            if (voters.Length != ReplicaCount)
+            if (voters.Length != _budget.ReplicaCount)
                 return false;
 
             var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             foreach (var voter in voters)
             {
-                var domain = hosts[voter].Domain;
+                var domain = _hosts[voter].Domain;
                 counts[domain] = counts.GetValueOrDefault(domain) + 1;
-                if (ReplicaCount - counts[domain] < MinimumSurvivors)
+                if (_budget.ReplicaCount - counts[domain] < _budget.MinimumSurvivors)
                     return false;
             }
 
-            return counts.Count >= MinimumDomains;
+            return counts.Count >= _budget.MinimumDomains;
         }
     }
 }

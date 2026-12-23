@@ -121,8 +121,8 @@ internal sealed class GroupIdempotencyState
     /// How long a resolved outcome is always retrievable: a full table gives up its oldest outcome to a new operation only once that outcome is this old.
     /// <see langword="null" /> selects <paramref name="retention" />, which never evicts an unexpired outcome.
     /// </param>
-    /// <param name="rangeImage">Whether the replicated range image owns retry boundaries and collection.</param>
     /// <param name="maxOutcomeBytes">The most snapshot bytes the resolved outcomes take; it bounds new reservations as the capacity does.</param>
+    /// <param name="rangeImage">Whether the replicated range image owns retry boundaries and collection.</param>
     /// <exception cref="ArgumentOutOfRangeException">
     /// The capacity or the byte bound is not positive, or a retention is negative or <paramref name="minRetention" /> exceeds <paramref name="retention" />.
     /// </exception>
@@ -145,11 +145,17 @@ internal sealed class GroupIdempotencyState
         _limits = new GroupOutcomeLimits(capacity, retention, floor, maxOutcomeBytes, timeProvider);
         _records = new GroupOutcomeTable { RetryHistory = rangeImage ? null : new GroupRetryHistory() };
         _order = new GroupOutcomeOrder<GroupOperationKey>(timeProvider, retention, floor, IsLiveRecord);
+
+        bool IsLiveRecord(GroupOperationKey key, long sequence, out TimeSpan age)
+        {
+            // Only a resolved record has a sequence, so an unresolved or replaced record never matches.
+            var live = _records.TryGetValue(key, out var stored) && stored.Sequence == sequence;
+            age = live ? stored.Age(_timeProvider) : TimeSpan.Zero;
+            return live;
+        }
     }
 
-    internal void ObserveDiscarded(string id, ReadOnlySpan<byte> key) => _records.RetryHistory?.Observe(id, key);
-
-    internal GroupRetryHistory RetryHistory => _records.RetryHistory ?? throw new InvalidOperationException("Range retries require the applied range image.");
+    internal GroupRetryHistory RetryHistory => _records.RetryHistory is { } history ? history : throw new InvalidOperationException("Range retries require the applied range image.");
 
     /// <summary>Gets the maximum number of retained idempotency records.</summary>
     internal int Capacity => _limits.Capacity;
@@ -198,6 +204,8 @@ internal sealed class GroupIdempotencyState
     internal static long ReservationCharge(GroupRecordKind kind, string scope, string operationId, int fingerprintLength, int outcomeLength, int routingKeyLength = 0) =>
         GroupOutcomeTable.AnswersRetries(kind) ? GroupSnapshotStore.OutcomeEncodedLength(scope, operationId, fingerprintLength, outcomeLength, routingKeyLength) : 0L;
 
+    internal void ObserveDiscarded(string id, ReadOnlySpan<byte> key) => _records.RetryHistory?.Observe(id, key);
+
     /// <summary>Records that the outcomes of the committed log entries are rebuilt, so a miss now means no outcome is retained.</summary>
     /// <remarks>Pins admitted past the capacity while the rebuild ran are made up for here: the outcomes with the oldest log indexes are evicted until the store fits.</remarks>
     internal void MarkOutcomesRebuilt()
@@ -223,7 +231,7 @@ internal sealed class GroupIdempotencyState
     internal void Expire()
     {
         lock (_sync)
-            ExpireCore();
+            _records.Expire(_order);
     }
 
     /// <summary>Exports only resolved records for inclusion in a group snapshot.</summary>
@@ -237,7 +245,7 @@ internal sealed class GroupIdempotencyState
     {
         lock (_sync)
         {
-            ExpireCore();
+            _records.Expire(_order);
 
             // Snapshots encode times in whole milliseconds: capture on one, and each export rounds the age up to one, so the age a
             // snapshot carries is never shorter than the true age.
@@ -272,7 +280,7 @@ internal sealed class GroupIdempotencyState
     {
         lock (_sync)
         {
-            ExpireCore();
+            _records.Expire(_order);
             return _records.Count - _records.ExemptPins + newRecords <= Capacity && _records.Bytes + newBytes <= MaxOutcomeBytes;
         }
     }
@@ -290,7 +298,7 @@ internal sealed class GroupIdempotencyState
     {
         lock (_sync)
         {
-            ExpireCore();
+            _records.Expire(_order);
             record = default;
             if (!_records.TryGetValue(new GroupOperationKey(scope, operationId), out var stored))
                 return GroupIdempotencyLookup.Miss;
@@ -341,7 +349,7 @@ internal sealed class GroupIdempotencyState
     {
         lock (_sync)
         {
-            ExpireCore();
+            _records.Expire(_order);
             var key = new GroupOperationKey(scope, operationId);
             if (_records.TryGetValue(key, out var stored))
             {
@@ -446,7 +454,8 @@ internal sealed class GroupIdempotencyState
         }
     }
 
-    // Recovery may already have rebuilt a later suffix. Never remove its result or an unresolved pin.
+    /// <summary>Recovery may already have rebuilt a later suffix. Never remove its result or an unresolved pin.</summary>
+    /// <param name="collected">The observations collected so far.</param>
     internal void ForgetCollected(in GroupIdempotencyRecord collected)
     {
         lock (_sync)
@@ -493,7 +502,7 @@ internal sealed class GroupIdempotencyState
 
         lock (_sync)
         {
-            ExpireCore();
+            _records.Expire(_order);
             var key = GroupOperationKey.Of(in record);
             var known = _records.TryGetValue(key, out var stored);
             if (known && stored.Record.IsResolved && stored.Record.LogIndex >= record.LogIndex)
@@ -552,7 +561,7 @@ internal sealed class GroupIdempotencyState
     {
         lock (_sync)
         {
-            ExpireCore();
+            _records.Expire(_order);
             var key = new GroupOperationKey(scope, operationId);
             if (!_records.TryGetValue(key, out var stored))
                 return false;
@@ -607,27 +616,11 @@ internal sealed class GroupIdempotencyState
         return counted && (_records.Bytes + incomingBytes <= MaxOutcomeBytes || _records.Bytes == 0L);
     }
 
-    private void ExpireCore()
-    {
-        while (_order.TryTakeExpired(out var key))
-            _ = _records.TryDrop(key, out _);
-
-        _order.Compact(_records.Count);
-    }
-
-    private bool IsLiveRecord(GroupOperationKey key, long sequence, out TimeSpan age)
-    {
-        // Only a resolved record has a sequence, so an unresolved or replaced record never matches.
-        var live = _records.TryGetValue(key, out var stored) && stored.Sequence == sequence;
-        age = live ? stored.Age(_timeProvider) : TimeSpan.Zero;
-        return live;
-    }
-
     private void RestoreSnapshot(IReadOnlyList<GroupIdempotencyRecord> records, DateTime capturedUtc, in RetainedLogIndexes retained)
     {
         lock (_sync)
         {
-            ExpireCore();
+            _records.Expire(_order);
             GroupIdempotencyRecord.ThrowIfOutcomeUnresolved(records);
             _records.ReplaceWithSnapshot(records, capturedUtc, in retained, _order, in _limits);
         }

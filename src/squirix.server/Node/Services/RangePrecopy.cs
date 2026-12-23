@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Runtime.Contracts;
@@ -16,7 +15,7 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Speculative encoding only. The frozen inventory alone decides which keys exist.</summary>
 internal sealed class RangePrecopy
 {
-    private readonly Dictionary<SlotKey, Saved> _frames = [];
+    private readonly Dictionary<CacheKey, Saved> _frames = [];
     private readonly RangeTransferIdentity _id;
     private readonly HandoffLogPosition _anchor;
     private int _bytes;
@@ -27,7 +26,7 @@ internal sealed class RangePrecopy
         _anchor = anchor;
     }
 
-    internal bool TryAdd(SlotKey key, NodeCacheEntry<StoredValue> entry)
+    internal bool TryAdd(CacheKey key, NodeCacheEntry<StoredValue> entry)
     {
         if (_frames.Count >= HandoffFields.MaximumPlannedKeys || !Reusable(entry) ||
             !entry.ReplicaOrigin.IsKnown || entry.ReplicaOrigin.Group != _id.Parent.Owner || entry.ReplicaOrigin.Index > _anchor.Index ||
@@ -50,8 +49,16 @@ internal sealed class RangePrecopy
             bytes = encoded.Payload[^value.Memory.Length..];
         }
 
-        var saved = new Saved(frame, entry.ReplicaOrigin, entry.InheritedVersion, entry.Version, entry.ExpiresUtc, entry.Tags,
-            value.Kind, value.Integer, bytes);
+        var saved = new Saved(
+            frame,
+            entry.ReplicaOrigin,
+            entry.InheritedVersion,
+            entry.Version,
+            entry.ExpiresUtc,
+            entry.Tags,
+            value.Kind,
+            value.Integer,
+            bytes);
         if (!_frames.TryAdd(key, saved))
             return false;
 
@@ -65,7 +72,7 @@ internal sealed class RangePrecopy
             await log.GetTermAtAsync(_anchor.Index, token).ConfigureAwait(false) != _anchor.Term)
             return null;
 
-        var suffix = await RangeTransferChunks.ReadSuffixAsync(log, _id, _anchor, freeze, applied, token).ConfigureAwait(false);
+        var suffix = await RangeLogSuffix.ReadSuffixAsync(log, _id, _anchor, freeze, applied, token).ConfigureAwait(false);
         if (suffix == null)
             return null;
 
@@ -77,22 +84,22 @@ internal sealed class RangePrecopy
                 continue;
 
             var change = codec.Decode(item.Payload, new HandoffLogPosition(item.LogIndex, item.Term));
-            if (change.MutationKind == ReplicaAtomicRemove.Kind)
+            if (string.Equals(change.MutationKind, ReplicaAtomicRemove.Kind, StringComparison.Ordinal))
             {
                 foreach (var key in ReplicaAtomicRemove.ReadKeys(in change))
-                    _ = _frames.Remove(new SlotKey(change.CacheName, key));
+                    _ = _frames.Remove(new CacheKey(change.CacheName, key));
                 continue;
             }
 
-            _ = _frames.Remove(new SlotKey(change.CacheName, WireReader.Utf8.GetString(change.KeyPayload.Span)));
+            _ = _frames.Remove(new CacheKey(change.CacheName, WireReader.Utf8.GetString(change.KeyPayload.Span)));
             if (change.EvictedKey != null)
-                _ = _frames.Remove(new SlotKey(change.CacheName, change.EvictedKey));
+                _ = _frames.Remove(new CacheKey(change.CacheName, change.EvictedKey));
         }
 
         return this;
     }
 
-    internal byte[]? Find(SlotKey key, NodeCacheEntry<StoredValue> entry)
+    internal byte[]? Find(CacheKey key, NodeCacheEntry<StoredValue> entry)
     {
         if (!_frames.TryGetValue(key, out var saved) || !Reusable(entry) || saved.Origin != entry.ReplicaOrigin ||
             saved.Inherited != entry.InheritedVersion || saved.Version != entry.Version || saved.Deadline != entry.ExpiresUtc ||
@@ -110,6 +117,14 @@ internal sealed class RangePrecopy
     private static bool Variable(StoredValue value) =>
         value.Kind is StoredValueKind.Text or StoredValueKind.Binary or StoredValueKind.Json;
 
-    private readonly record struct Saved(byte[] Frame, ReplicaEntryOrigin Origin, ReplicaEntryVersion? Inherited, long Version,
-        DateTime? Deadline, FrozenDictionary<string, string>? Tags, StoredValueKind Kind, long Bits, ReadOnlyMemory<byte> Bytes);
+    private readonly record struct Saved(
+        byte[] Frame,
+        ReplicaEntryOrigin Origin,
+        ReplicaEntryVersion? Inherited,
+        long Version,
+        DateTime? Deadline,
+        FrozenDictionary<string, string>? Tags,
+        StoredValueKind Kind,
+        long Bits,
+        ReadOnlyMemory<byte> Bytes);
 }

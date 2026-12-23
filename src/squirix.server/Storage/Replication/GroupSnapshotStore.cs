@@ -423,7 +423,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
         internal const byte RangeVersion = 13;
 
-        // The retired version 12 has no conversion path. Generic keyed logs use v2 retry frames.
+        /// <summary>The retired version 12 has no conversion path. Generic keyed logs use v2 retry frames.</summary>
         internal const byte RetryVersion = 14;
 
         /// <summary>Length-prefix byte count for a 16-bit-prefixed UTF-8 string field.</summary>
@@ -504,8 +504,12 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             {
                 if (outcomes.Count != 0 || !snapshot.CatalogImage.IsEmpty || !snapshot.RetryCheckpoint.IsEmpty ||
                     snapshot.VotingConfiguration is not { } rangeVoting ||
-                    !RangeGroupImage.Matches(snapshot.RangeImage.Span, snapshot.GroupId, rangeVoting.Index,
-                        snapshot.LastIncludedIndex, snapshot.LastIncludedTerm))
+                    !RangeGroupImage.Matches(
+                        snapshot.RangeImage.Span,
+                        snapshot.GroupId,
+                        rangeVoting.Index,
+                        snapshot.LastIncludedIndex,
+                        snapshot.LastIncludedTerm))
                     throw new InvalidDataException("A range snapshot must cover its exact applied prefix without preview sections.");
 
                 length += sizeof(int) + snapshot.RangeImage.Length;
@@ -519,7 +523,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             }
             else if (routingLength != 0 || !snapshot.RetryCheckpoint.IsEmpty)
             {
-                length += (2 * sizeof(int));
+                length += 2 * sizeof(int);
             }
 
             return length > int.MaxValue
@@ -577,7 +581,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
             observedVersion = fileBytes[SnapshotMagicByteCount];
             failure = "snapshot-version-unsupported";
-            if ((observedVersion == RangeVersion) != rangeCluster.HasValue)
+            if ((observedVersion == RangeVersion) != (rangeCluster != null))
                 return false;
             if (observedVersion is not (SnapshotVersion or VotingVersion or RoutingKeyVersion or CatalogVersion or RetryVersion or RangeVersion))
                 return false;
@@ -585,7 +589,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             failure = "snapshot-payload-undecodable";
             if (!GroupSnapshotDecoder.TryDecodeSnapshot(payload, materialize, observedVersion, out snapshot))
                 return false;
-            if (rangeCluster.HasValue && RangeGroupImage.Unpack(snapshot.RangeImage.Span).Cluster != rangeCluster.Value)
+            if (rangeCluster is { } cluster && RangeGroupImage.Unpack(snapshot.RangeImage.Span).Cluster != cluster)
             {
                 snapshot = default;
                 return false;
@@ -681,13 +685,16 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 outcomes ?? [],
                 header.CapturedUtc)
             {
-                RetryCheckpoint = materialize ? BufferEx.CopyToOwned(floors) : default,
+                RetryCheckpoint = CopySection(floors, materialize),
                 VotingConfiguration = tail.Voting,
-                CatalogImage = materialize && version == GroupSnapshotCodec.CatalogVersion ? BufferEx.CopyToOwned(tail.Catalog) : default,
-                RangeImage = materialize && version == GroupSnapshotCodec.RangeVersion ? BufferEx.CopyToOwned(tail.Catalog) : default,
+                CatalogImage = CopySection(tail.Catalog, materialize && version == GroupSnapshotCodec.CatalogVersion),
+                RangeImage = CopySection(tail.Catalog, materialize && version == GroupSnapshotCodec.RangeVersion),
             };
             return true;
         }
+
+        private static ReadOnlyMemory<byte> CopySection(ReadOnlySpan<byte> bytes, bool materialize) =>
+            materialize ? BufferEx.CopyToOwned(bytes) : default;
 
         private static bool TryReadRouting(ReadOnlySpan<byte> buffer, scoped ref int offset, int count, List<GroupIdempotencyRecord>? outcomes, byte version)
         {
@@ -736,13 +743,15 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             if (!TryReadVoting(tail, version, in header, out var voting))
                 return false;
 
-            if (version == GroupSnapshotCodec.RangeVersion && (voting == null ||
-                !RangeGroupImage.Matches(catalog, group, voting.Index, header.LastIncludedIndex, header.LastIncludedTerm)))
+            if (version == GroupSnapshotCodec.RangeVersion && !MatchesRange(voting, catalog, group, in header))
                 return false;
 
             decoded = new SnapshotTail(voting, catalog);
             return true;
         }
+
+        private static bool MatchesRange(ReplicaVotingRecord? voting, ReadOnlySpan<byte> catalog, string group, in SnapshotHeader header) =>
+            voting != null && RangeGroupImage.Matches(catalog, group, voting.Index, header.LastIncludedIndex, header.LastIncludedTerm);
 
         private static bool TryReadCatalog(ReadOnlySpan<byte> tail, out ReadOnlySpan<byte> catalog)
         {

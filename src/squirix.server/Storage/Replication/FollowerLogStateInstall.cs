@@ -36,7 +36,7 @@ internal static class FollowerLogStateInstall
         {
             (false, _) => FollowerLogRefusal.NotReady,
             (true, true) => FollowerLogRefusal.TopologyMismatch,
-            _ when journal.RangeCluster.HasValue && (transfer.Index != transfer.Snapshot.LastIncludedIndex ||
+            _ when journal.RangeCluster != null && (transfer.Index != transfer.Snapshot.LastIncludedIndex ||
                 transfer.Leader.Term < transfer.Snapshot.LastIncludedTerm) => FollowerLogRefusal.NotReady,
             _ when RefusesLeaderVoting(journal, owner, in transfer.Leader) => FollowerLogRefusal.TopologyMismatch,
             _ => RefuseTransfer(in meta, in transfer.Leader, (transfer.Index, FollowerLogAppend.EffectiveCommitIndex(owner))) ?? RefuseSnapshot(journal, owner, in transfer.Snapshot),
@@ -66,9 +66,9 @@ internal static class FollowerLogStateInstall
             return GroupSnapshotCapture.Refused(outcome);
 
         var image = journal.RangeCluster is { } cluster
-            ? FollowerLogSnapshot.CaptureRange(journal, owner, index, cluster, forTransfer: true)
+            ? FollowerLogSnapshot.CaptureRange(journal, owner, index, cluster, true)
             : FollowerLogSnapshot.BuildSnapshot(journal, owner, index);
-        return image is { } snapshot && (!journal.RangeCluster.HasValue || snapshot.VotingConfiguration is { IsJoint: false })
+        return image is { } snapshot && (journal.RangeCluster == null || snapshot.VotingConfiguration is { IsJoint: false })
             ? new GroupSnapshotCapture(outcome, snapshot)
             : GroupSnapshotCapture.Refused(GroupSnapshotCaptureOutcome.NotReady);
     }
@@ -182,7 +182,7 @@ internal static class FollowerLogStateInstall
 
     private static string? RefuseCompletion(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot, in StateInstallLeader leader)
     {
-        if (!MatchesFormat(journal, owner, in snapshot) || (journal.RangeCluster.HasValue && leader.Term < snapshot.LastIncludedTerm))
+        if (!MatchesFormat(journal, owner, in snapshot) || (journal.RangeCluster != null && leader.Term < snapshot.LastIncludedTerm))
             return FollowerLogRefusal.NotReady;
 
         var topologyMismatch = FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot);
@@ -214,7 +214,8 @@ internal static class FollowerLogStateInstall
         if (snapshot.LastIncludedIndex == FollowerLogAppend.EffectiveCommitIndex(owner))
         {
             var term = journal.TryGetEntryOffset(snapshot.LastIncludedIndex, out var location)
-                ? location.Term : journal.SnapshotBaseline.LastIncludedTerm;
+                ? location.Term
+                : journal.SnapshotBaseline.LastIncludedTerm;
             if (term != snapshot.LastIncludedTerm)
                 return false;
         }
@@ -222,7 +223,7 @@ internal static class FollowerLogStateInstall
         try
         {
             var image = RangeGroupImage.Unpack(snapshot.RangeImage.Span);
-            return image.Cluster == cluster && image.Group.ToString("N") == owner.GroupId && image.Configuration == voting.Index &&
+            return image.Cluster == cluster && string.Equals(image.Group.ToString("N"), owner.GroupId, StringComparison.Ordinal) && image.Configuration == voting.Index &&
                 image.Applied.Index == snapshot.LastIncludedIndex && image.Applied.Term == snapshot.LastIncludedTerm &&
                 !image.Restore().BlocksTransfer(snapshot.LastIncludedIndex);
         }

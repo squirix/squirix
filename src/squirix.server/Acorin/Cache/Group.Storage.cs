@@ -5,15 +5,16 @@ using Squirix.Server.Acorin.Primitives;
 
 namespace Squirix.Server.Acorin.Cache;
 
-internal readonly record struct StorageCell(ulong Hash, Guid Group, long Resident, long Backed);
-
-internal readonly record struct StoragePage(int Pages, int Count, int Next);
-
 internal sealed partial class Group<T>
 {
     internal long StorageRevision => _store.Inventory?.MembershipRevision ?? -1;
 
-    // Sample metadata only. Never resolve a reference, update eviction state, or wait behind a writer.
+    /// <summary>Samples metadata without resolving references, updating eviction state or waiting for writers.</summary>
+    /// <param name="offset">The starting offset.</param>
+    /// <param name="pages">The number of pages to inspect.</param>
+    /// <param name="cells">The destination for storage observations.</param>
+    /// <param name="result">The resulting observation.</param>
+    /// <returns>Whether the requested storage sample was read.</returns>
     internal bool TryReadStorage(int offset, int pages, Span<StorageCell> cells, out StoragePage result)
     {
         result = default;
@@ -22,42 +23,30 @@ internal sealed partial class Group<T>
 
         try
         {
-            int index = offset >> SlotPageBase.IndexBits;
-            int start = offset & (SlotPageBase.Capacity - 1);
-            int count = 0;
+            var index = offset >> SlotPageBase.IndexBits;
+            var start = offset & (SlotPageBase.Capacity - 1);
+            var count = 0;
             if (offset == 0)
                 pages = _store.PageCount;
 
             // Skip released pages without holding the writer lock for an unbounded sparse directory.
-            int bound = Math.Min(pages, index + cells.Length);
-            while (index < bound && _store.StorageLimit(index) <= start)
+            var bound = Math.Min(pages, index + cells.Length);
+            while (index < bound)
             {
-                index++;
-                start = 0;
-            }
-
-            if (index < bound && _store.StoragePage(index) is { } page)
-            {
-                int occupied = _store.StorageLimit(index);
-                int limit = Math.Min(occupied, start + cells.Length);
-                for (int i = start; i < limit; i++)
+                var page = _store.StoragePage(index, out var occupied);
+                if (occupied <= start)
                 {
-                    if (page.ReadIdentity(i) <= 0)
-                        continue;
-
-                    var payload = page.ReadPayload(i);
-                    var (hash, length) = payload.MeasureKey();
-                    var value = SlotPayload<T>.AsStored(SlotPayload<T>.Unpack(payload.Value));
-                    long resident = (long)length + Encoding.UTF8.GetByteCount(payload.Key.Namespace);
-                    int backed = value.IsReference ? page.BackedSize(i) : 0;
-                    if (value.IsReference && backed <= 0)
-                        return false;
-
-                    if (!value.IsReference)
-                        resident += value.EstimatedPayloadBytes;
-
-                    cells[count++] = new StorageCell(hash, page.Origin(i).Group, resident, backed);
+                    index++;
+                    start = 0;
+                    continue;
                 }
+
+                if (page == null)
+                    break;
+
+                var limit = Math.Min(occupied, start + cells.Length);
+                if (!TryCopyCells(page, start, limit, cells, out count))
+                    return false;
 
                 start = limit;
                 if (start >= occupied)
@@ -65,6 +54,8 @@ internal sealed partial class Group<T>
                     index++;
                     start = 0;
                 }
+
+                break;
             }
 
             result = new StoragePage(pages, count, index >= pages ? -1 : (index << SlotPageBase.IndexBits) + start);
@@ -74,5 +65,31 @@ internal sealed partial class Group<T>
         {
             _lock.Exit();
         }
+    }
+
+    private static bool TryCopyCells(SlotPage<T> page, int start, int limit, Span<StorageCell> cells, out int count)
+    {
+        count = 0;
+        for (var i = start; i < limit; i++)
+        {
+            if (page.ReadIdentity(i) <= 0)
+                continue;
+
+            var payload = page.ReadPayload(i);
+            var (hash, length) = payload.MeasureKey();
+            var value = SlotPayload<T>.AsStored(SlotPayload<T>.Unpack(payload.Value));
+            long resident = length;
+            resident += Encoding.UTF8.GetByteCount(payload.Key.Namespace);
+            var backed = value.IsReference ? page.BackedSize(i) : 0;
+            if (value.IsReference && backed <= 0)
+                return false;
+
+            if (!value.IsReference)
+                resident += value.EstimatedPayloadBytes;
+
+            cells[count++] = new StorageCell(hash, page.Origin(i).Group, resident, backed);
+        }
+
+        return true;
     }
 }

@@ -5,7 +5,6 @@ using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using Squirix.Networking.Scurry;
 using Squirix.Transport;
-using Squirix.Transport.Wire;
 
 namespace Squirix.Internal.Cluster.Transport;
 
@@ -45,8 +44,12 @@ internal sealed partial class NativeClusterTopology
         var nodes = ReadNodes(response.Nodes);
         var groups = ReadGroups(response.Groups, nodes);
         return new NativeClusterTopology(
-            cluster, response.Revision, groups.ToFrozenDictionary(StringComparer.Ordinal), nodes.ToFrozenDictionary(StringComparer.Ordinal),
-            nodes.Values.ToFrozenSet(), RangeView.Parse(response, cluster, groups));
+            cluster,
+            response.Revision,
+            groups.ToFrozenDictionary(StringComparer.Ordinal),
+            nodes.ToFrozenDictionary(StringComparer.Ordinal),
+            nodes.Values.ToFrozenSet(),
+            RangeView.Create(response, cluster, groups));
     }
 
     internal bool ContainsEndpoint(Uri address) => _endpoints.Contains(address);
@@ -110,6 +113,7 @@ internal sealed partial class NativeClusterTopology
                 continue;
 
             groups ??= new Dictionary<string, Group>(_groups, StringComparer.Ordinal);
+
             // A lagging observer of one group must not suppress a newer map or another group's leader.
             // Retain a known endpoint only for exactly the same voter incarnation and configuration.
             Uri? retained = null;

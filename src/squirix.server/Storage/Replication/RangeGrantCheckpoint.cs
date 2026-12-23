@@ -27,44 +27,23 @@ internal static class RangeGrantCheckpoint
         {
             writer.Text(grant.Cache);
             writer.Unsigned(grant.Configuration);
-            writer.Unsigned((ulong)grant.Capacity);
-            writer.Unsigned((ulong)grant.Initial);
-            writer.Unsigned((ulong)grant.Effective);
-            writer.Unsigned((ulong)grant.Charged);
+            writer.Unsigned(ulong.CreateChecked(grant.Capacity));
+            writer.Unsigned(ulong.CreateChecked(grant.Initial));
+            writer.Unsigned(ulong.CreateChecked(grant.Effective));
+            writer.Unsigned(ulong.CreateChecked(grant.Charged));
             writer.ItemCount(grant.Occupied.Length, Limit / 20);
             foreach (var occupied in grant.Occupied)
             {
                 WriteGuid(ref writer, occupied.Attempt);
                 WritePosition(ref writer, occupied.Position);
-                writer.Byte((byte)occupied.Step);
-                writer.Unsigned((ulong)occupied.Units);
+                writer.Byte(RangeRecordTags.Encode(occupied.Step));
+                writer.Unsigned(ulong.CreateChecked(occupied.Units));
                 Require(writer.Written <= Limit);
             }
 
             writer.ItemCount(grant.History.Length, Limit / 48);
             foreach (var move in grant.History)
-            {
-                WriteGuid(ref writer, move.Attempt);
-                WriteGuid(ref writer, move.Donor);
-                writer.Unsigned(move.DonorRevision);
-                WriteGuid(ref writer, move.Recipient);
-                writer.Unsigned(move.RecipientRevision);
-                writer.Unsigned((ulong)move.Units);
-                writer.Boolean(move.Key != null);
-                if (move.Key != null)
-                    writer.Text(move.Key);
-
-                WritePosition(ref writer, move.Reservation);
-                WriteOptionalPosition(ref writer, move.Freeze);
-                WriteOptionalPosition(ref writer, move.Debit);
-                WriteOptionalPosition(ref writer, move.Seal);
-                WriteOptionalPosition(ref writer, move.Decision);
-                writer.Boolean(move.Aborted);
-                WriteOptionalPosition(ref writer, move.Settlement);
-                WritePosition(ref writer, move.Applied);
-                WriteOptionalPosition(ref writer, move.Refusal);
-                Require(writer.Written <= Limit);
-            }
+                WriteOperation(ref writer, move);
         }
 
         Require(buffer.WrittenCount <= Limit);
@@ -78,37 +57,31 @@ internal static class RangeGrantCheckpoint
         {
             var reader = new WireReader(image);
             Require(reader.Byte() == Version && ReadGuid(ref reader) == group && ReadPosition(ref reader) == applied);
-            int count = reader.ItemCount(reader.Remaining / 8);
+            var count = reader.ItemCount(reader.Remaining / 8);
             var grants = new List<RangeGrantState>();
-            for (int i = 0; i < count; i++)
+            for (var i = 0; i < count; i++)
             {
                 var cache = reader.Text();
-                ulong configuration = reader.Unsigned();
-                int capacity = int.CreateChecked(reader.Unsigned());
-                int initial = int.CreateChecked(reader.Unsigned());
-                int effective = int.CreateChecked(reader.Unsigned());
-                int charged = int.CreateChecked(reader.Unsigned());
+                var configuration = reader.Unsigned();
+                var capacity = int.CreateChecked(reader.Unsigned());
+                var initial = int.CreateChecked(reader.Unsigned());
+                var effective = int.CreateChecked(reader.Unsigned());
+                var charged = int.CreateChecked(reader.Unsigned());
                 var occupied = new List<RangeOccupiedMove>();
-                int movements = reader.ItemCount(reader.Remaining / 20);
-                for (int j = 0; j < movements; j++)
+                var movements = reader.ItemCount(reader.Remaining / 20);
+                for (var j = 0; j < movements; j++)
                 {
-                    occupied.Add(new RangeOccupiedMove(ReadGuid(ref reader), ReadPosition(ref reader),
-                        (RangeTransferStep)reader.Byte(), int.CreateChecked(reader.Unsigned())));
+                    occupied.Add(new RangeOccupiedMove(
+                        ReadGuid(ref reader),
+                        ReadPosition(ref reader),
+                        ReadOccupiedStep(reader.Byte()),
+                        int.CreateChecked(reader.Unsigned())));
                 }
 
-                int length = reader.ItemCount(reader.Remaining / 48);
+                var length = reader.ItemCount(reader.Remaining / 48);
                 var history = new List<RangeGrantOperation>();
-                for (int j = 0; j < length; j++)
-                {
-                    history.Add(new RangeGrantOperation(
-                        ReadGuid(ref reader), ReadGuid(ref reader), reader.Unsigned(), ReadGuid(ref reader), reader.Unsigned(),
-                        int.CreateChecked(reader.Unsigned()), reader.Boolean() ? reader.Text() : null, ReadPosition(ref reader),
-                        ReadOptionalPosition(ref reader), ReadOptionalPosition(ref reader), ReadOptionalPosition(ref reader),
-                        ReadOptionalPosition(ref reader), reader.Boolean(), ReadOptionalPosition(ref reader), ReadPosition(ref reader))
-                    {
-                        Refusal = ReadOptionalPosition(ref reader),
-                    });
-                }
+                for (var j = 0; j < length; j++)
+                    history.Add(ReadOperation(ref reader));
 
                 grants.Add(new RangeGrantState(cache, configuration, capacity, initial, effective, charged, [.. history]) { Occupied = [.. occupied] });
             }
@@ -124,6 +97,63 @@ internal static class RangeGrantCheckpoint
         }
     }
 
+    private static void WriteOperation(ref WireWriter writer, RangeGrantOperation move)
+    {
+        WriteGuid(ref writer, move.Attempt);
+        WriteGuid(ref writer, move.Donor);
+        writer.Unsigned(move.DonorRevision);
+        WriteGuid(ref writer, move.Recipient);
+        writer.Unsigned(move.RecipientRevision);
+        writer.Unsigned(ulong.CreateChecked(move.Units));
+        writer.Boolean(move.Key != null);
+        if (move.Key != null)
+            writer.Text(move.Key);
+
+        WritePosition(ref writer, move.Reservation);
+        WriteOptionalPosition(ref writer, move.Freeze);
+        WriteOptionalPosition(ref writer, move.Debit);
+        WriteOptionalPosition(ref writer, move.Seal);
+        WriteOptionalPosition(ref writer, move.Decision);
+        writer.Boolean(move.Aborted);
+        WriteOptionalPosition(ref writer, move.Settlement);
+        WritePosition(ref writer, move.Applied);
+        WriteOptionalPosition(ref writer, move.Refusal);
+        Require(writer.Written <= Limit);
+    }
+
+    private static RangeTransferStep ReadOccupiedStep(byte tag) => tag switch
+    {
+        1 => RangeTransferStep.Freeze,
+        4 => RangeTransferStep.Activate,
+        8 => RangeTransferStep.ReleaseFence,
+
+        // RangeOccupiedMove.Validate rejects unknown steps after the complete checkpoint is decoded.
+        _ => default,
+    };
+
+    private static RangeGrantOperation ReadOperation(ref WireReader reader)
+    {
+        return new RangeGrantOperation(
+            ReadGuid(ref reader),
+            ReadGuid(ref reader),
+            reader.Unsigned(),
+            ReadGuid(ref reader),
+            reader.Unsigned(),
+            int.CreateChecked(reader.Unsigned()),
+            reader.Boolean() ? reader.Text() : null,
+            ReadPosition(ref reader),
+            ReadOptionalPosition(ref reader),
+            ReadOptionalPosition(ref reader),
+            ReadOptionalPosition(ref reader),
+            ReadOptionalPosition(ref reader),
+            reader.Boolean(),
+            ReadOptionalPosition(ref reader),
+            ReadPosition(ref reader))
+        {
+            Refusal = ReadOptionalPosition(ref reader),
+        };
+    }
+
     private static void Validate(Guid group, HandoffLogPosition applied, RangeGrantState[] grants)
     {
         Require(group != Guid.Empty && group != Guid.AllBitsSet && applied.IsValid());
@@ -136,87 +166,143 @@ internal static class RangeGrantCheckpoint
                     grant.Initial >= 0 && grant.Initial <= grant.Capacity &&
                     grant.Charged >= 0 && grant.Charged <= grant.Effective);
             _ = RangeOccupiedMove.Validate(grant, applied);
-            int occupied = 0;
-            long balance = grant.Initial;
-            RangeGrantOperation? previous = null;
-            ulong revision = 0;
-            foreach (var move in grant.History)
-            {
-                bool donor = move.Donor == group;
-                Require(move.Attempt != Guid.Empty && attempts.Add(move.Attempt) && move.Donor != move.Recipient &&
-                        move.Donor != Guid.AllBitsSet && move.Recipient != Guid.AllBitsSet && (donor || move.Recipient == group) &&
-                        move.DonorRevision < ulong.MaxValue && move.RecipientRevision < ulong.MaxValue &&
-                        (donor ? move.DonorRevision : move.RecipientRevision) == revision &&
-                        move.Units > 0 && move.Units <= grant.Capacity && move.Reservation.IsValid() && Within(move.Applied, applied));
-                ValidateProofs(move, donor);
-                // Interleave occupied and unused movements at their local log positions. A later
-                // incoming key must never be able to fund an earlier debit on this group.
-                var start = donor ? move.Refusal ?? move.Debit ?? move.Applied :
-                    move.Aborted ? move.Applied : move.Settlement ?? move.Applied;
-                if (previous != null)
-                    Require(previous.Settled && start.Follows(previous.Applied) && move.Reservation.Follows(previous.Decision!.Value));
-                ApplyOccupiedBefore(start);
-                if (donor && move.Refusal == null)
-                {
-                    Require(balance >= move.Units);
-                    if (move.Debit != null && !(move.Aborted && move.Settled))
-                        balance -= move.Units;
-                }
-                else if (move.Settled && !move.Aborted)
-                {
-                    balance += move.Units;
-                    Require(balance <= grant.Capacity);
-                }
+            ValidateHistory(group, applied, grant, attempts);
+        }
+    }
 
-                if (occupied < grant.Occupied.Length)
-                    Require(grant.Occupied[occupied].Position.Follows(move.Applied));
-                previous = move;
-                revision++;
-            }
+    private static void ValidateHistory(Guid group, HandoffLogPosition applied, RangeGrantState grant, HashSet<Guid> attempts)
+    {
+        var occupied = 0;
+        long balance = grant.Initial;
+        RangeGrantOperation? previous = null;
+        ulong revision = 0;
+        foreach (var move in grant.History)
+        {
+            var donor = move.Donor == group;
+            ValidateMove(group, applied, grant, attempts, move, revision, donor);
+            ValidateProofs(move, donor);
 
-            ApplyOccupiedBefore(null);
-            Require(balance == grant.Effective && balance <= grant.Capacity);
+            // Interleave occupied and unused movements at their local log positions. A later
+            // incoming key must never be able to fund an earlier debit on this group.
+            var start = StartPosition(move, donor);
+            if (previous != null)
+                Require(previous.Settled && start.Follows(previous.Applied) && move.Reservation.Follows(previous.Decision!.Value));
+            ApplyOccupiedBefore(grant, previous, start, ref occupied, ref balance);
+            balance = ApplyMove(grant, move, donor, balance);
 
-            void ApplyOccupiedBefore(HandoffLogPosition? before)
-            {
-                while (occupied < grant.Occupied.Length)
-                {
-                    var item = grant.Occupied[occupied];
-                    if (before is { } stop && !stop.Follows(item.Position))
-                        break;
+            if (occupied < grant.Occupied.Length)
+                Require(grant.Occupied[occupied].Position.Follows(move.Applied));
+            previous = move;
+            revision++;
+        }
 
-                    Require(previous == null || item.Position.Follows(previous.Applied));
-                    balance += item.Step == RangeTransferStep.Freeze ? -item.Units : item.Units;
-                    Require(balance >= 0 && balance <= grant.Capacity);
-                    occupied++;
-                }
-            }
+        ApplyOccupiedBefore(grant, previous, null, ref occupied, ref balance);
+        Require(balance == grant.Effective && balance <= grant.Capacity);
+    }
+
+    private static void ValidateMove(
+        Guid group,
+        HandoffLogPosition applied,
+        RangeGrantState grant,
+        HashSet<Guid> attempts,
+        RangeGrantOperation move,
+        ulong revision,
+        bool donor)
+    {
+        Require(move.Attempt != Guid.Empty && attempts.Add(move.Attempt) && move.Donor != move.Recipient &&
+                move.Donor != Guid.AllBitsSet && move.Recipient != Guid.AllBitsSet && (donor || move.Recipient == group) &&
+                move.DonorRevision < ulong.MaxValue && move.RecipientRevision < ulong.MaxValue &&
+                (donor ? move.DonorRevision : move.RecipientRevision) == revision &&
+                move.Units > 0 && move.Units <= grant.Capacity && move.Reservation.IsValid() && Within(move.Applied, applied));
+    }
+
+    private static HandoffLogPosition StartPosition(RangeGrantOperation move, bool donor) => donor switch
+    {
+        true => move.Refusal ?? move.Debit ?? move.Applied,
+        false when move.Aborted => move.Applied,
+        _ => move.Settlement ?? move.Applied,
+    };
+
+    private static long ApplyMove(RangeGrantState grant, RangeGrantOperation move, bool donor, long balance)
+    {
+        if (donor && move.Refusal == null)
+        {
+            Require(balance >= move.Units);
+            if (move.Debit != null && !(move.Aborted && move.Settled))
+                balance -= move.Units;
+        }
+        else if (move.Settled && !move.Aborted)
+        {
+            balance += move.Units;
+            Require(balance <= grant.Capacity);
+        }
+
+        return balance;
+    }
+
+    private static void ApplyOccupiedBefore(
+        RangeGrantState grant,
+        RangeGrantOperation? previous,
+        HandoffLogPosition? before,
+        ref int occupied,
+        ref long balance)
+    {
+        while (occupied < grant.Occupied.Length)
+        {
+            var item = grant.Occupied[occupied];
+            if (before is { } stop && !stop.Follows(item.Position))
+                break;
+
+            Require(previous == null || item.Position.Follows(previous.Applied));
+            balance += item.Step == RangeTransferStep.Freeze ? -item.Units : item.Units;
+            Require(balance >= 0 && balance <= grant.Capacity);
+            occupied++;
         }
     }
 
     private static void ValidateProofs(RangeGrantOperation move, bool donor)
     {
         if (move.Refusal is { } refusal)
+        {
             Require(donor && move.Key == null && move.Debit == null && move.Settlement == null &&
-                refusal.IsValid() && (move.Decision == null ? move.Applied == refusal : move.Aborted && move.Applied.Follows(refusal)));
+                refusal.IsValid() && (move.Decision == null ? move.Applied == refusal : move.Aborted && move.Applied.Follows(in refusal)));
+        }
 
         if (move.Key == null)
         {
-            Require(move.Freeze == null && move.Seal == null && move.Donor != Guid.Empty && move.Recipient != Guid.Empty);
-            if (move.Refusal == null)
-            {
-                Require(!move.Aborted && move.Debit != null);
-                if (donor)
-                    Require(move.Decision == null ? move.Applied == move.Debit :
-                        move.Settlement != null && move.Applied.Follows(move.Debit!.Value));
-                else
-                    Require(move.Settlement == move.Applied && move.Decision != null);
-            }
+            ValidateUnused(move, donor);
         }
         else
+        {
             Require(move.Units == 1 && move.Donor != Guid.Empty && move.Recipient != Guid.Empty &&
                     !string.IsNullOrWhiteSpace(move.Key) && move.Key.Length <= 1024);
+        }
 
+        ValidateMovementPositions(move, donor);
+        ValidateSettlement(move, donor);
+    }
+
+    private static void ValidateUnused(RangeGrantOperation move, bool donor)
+    {
+        Require(move.Freeze == null && move.Seal == null && move.Donor != Guid.Empty && move.Recipient != Guid.Empty);
+        if (move.Refusal == null)
+        {
+            Require(!move.Aborted && move.Debit != null);
+            if (donor)
+            {
+                Require(move.Decision == null
+                    ? move.Applied == move.Debit
+                    : move.Settlement != null && move.Applied.Follows(move.Debit!.Value));
+            }
+            else
+            {
+                Require(move.Settlement == move.Applied && move.Decision != null);
+            }
+        }
+    }
+
+    private static void ValidateMovementPositions(RangeGrantOperation move, bool donor)
+    {
         if (move.Freeze is { } freeze)
             Require(freeze.IsValid() && (!donor || Within(freeze, move.Applied)));
 
@@ -229,12 +315,19 @@ internal static class RangeGrantCheckpoint
 
         if (move.Seal is { } seal)
             Require(move.Debit != null && seal.IsValid() && (donor || Within(seal, move.Applied)));
+    }
 
+    private static void ValidateSettlement(RangeGrantOperation move, bool donor)
+    {
         if (move.Decision is { } decision)
+        {
             Require(decision.Follows(move.Reservation) &&
                     (move.Aborted || (move.Debit != null && (move.Key == null || move.Seal != null))));
+        }
         else
+        {
             Require(!move.Aborted);
+        }
 
         if (move.Settlement is { } settlement)
         {
@@ -242,7 +335,7 @@ internal static class RangeGrantCheckpoint
             if (move.Aborted)
                 Require(settlement.Follows(move.Debit!.Value));
             else if (move.Seal is { } ready)
-                Require(settlement.Follows(ready));
+                Require(settlement.Follows(in ready));
 
             if (donor == move.Aborted)
                 Require(Within(settlement, move.Applied));
@@ -250,7 +343,7 @@ internal static class RangeGrantCheckpoint
     }
 
     private static bool Within(HandoffLogPosition position, HandoffLogPosition through) =>
-        position.IsValid() && (position == through || through.Follows(position));
+        position.IsValid() && (position == through || through.Follows(in position));
 
     private static void Require(bool valid)
     {

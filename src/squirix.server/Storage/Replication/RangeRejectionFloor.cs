@@ -7,6 +7,10 @@ using Squirix.Transport.Wire;
 namespace Squirix.Server.Storage.Replication;
 
 /// <summary>A contiguous rejection interval. Minus one is explicit coverage with no collected IDs.</summary>
+/// <param name="Start">The inclusive lower hash bound.</param>
+/// <param name="End">The exclusive upper hash bound.</param>
+/// <param name="Issued">The latest rejected issuance timestamp, or minus one when none is rejected.</param>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
 internal readonly record struct RangeRejectionFloor(ulong Start, UInt128 End, long Issued)
 {
     internal const long MaximumIssued = 0xffffffffffff;
@@ -53,7 +57,12 @@ internal readonly record struct RangeRejectionFloor(ulong Start, UInt128 End, lo
         return false;
     }
 
-    // Merging concatenates the sorted slices. Never collapse neighboring histories to a single timestamp.
+    /// <summary>Merging concatenates the sorted slices. Never collapse neighboring histories to a single timestamp.</summary>
+    /// <param name="floors">The retained rejection boundaries.</param>
+    /// <param name="start">The inclusive lower bound.</param>
+    /// <param name="end">The exclusive upper bound.</param>
+    /// <returns>The portions of the floors intersecting the requested bounds.</returns>
+    /// <exception cref="InvalidDataException">The requested interval lacks complete retry coverage.</exception>
     internal static RangeRejectionFloor[] Slice(ReadOnlySpan<RangeRejectionFloor> floors, ulong start, UInt128 end)
     {
         if (!Covers(floors, start, end))
@@ -72,15 +81,19 @@ internal readonly record struct RangeRejectionFloor(ulong Start, UInt128 End, lo
         return [.. result];
     }
 
-    // Call only on a validated ordered checkpoint. Missing coverage cannot authorize a fresh effect.
+    /// <summary>Call only on a validated ordered checkpoint. Missing coverage cannot authorize a fresh effect.</summary>
+    /// <param name="floors">The retained rejection boundaries.</param>
+    /// <param name="hash">The routing hash of the key.</param>
+    /// <param name="operationId">The identifier used for deduplication.</param>
+    /// <returns>Whether the operation may proceed under these floors.</returns>
     internal static bool Allows(ReadOnlySpan<RangeRejectionFloor> floors, ulong hash, string operationId)
     {
         var issued = RangeRejectionFloor.IssuedAt(operationId);
-        int low = 0;
-        int high = floors.Length;
+        var low = 0;
+        var high = floors.Length;
         while (low < high)
         {
-            int middle = low + ((high - low) / 2);
+            var middle = low + ((high - low) / 2);
             var floor = floors[middle];
             if (hash < floor.Start)
                 high = middle;

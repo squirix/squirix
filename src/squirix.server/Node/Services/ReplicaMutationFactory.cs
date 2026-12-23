@@ -528,13 +528,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     /// <exception cref="ServerCallException">The insertion and its eviction exceed the replication message budget.</exception>
     private PreparedReplicaMutation Build(string scope, ReplicaLogRecord record, ulong index, string? key = null, PreparedJournalEntryBase? entry = null)
     {
-        if ((RangeWriter != null || SelectCapacityVictim != null) && key != null && entry != null &&
-            (string.Equals(record.MutationKind, ReplicaMutationKinds.Set, StringComparison.Ordinal) || string.Equals(record.MutationKind, ReplicaMutationKinds.TryAdd, StringComparison.Ordinal)))
-        {
-            var address = new CacheKey(record.CacheName, key);
-            var victim = RangeWriter != null ? RangeWriter.SelectVictim(address, InspectGrant) : SelectCapacityVictim!(address);
-            record = record with { EvictedKey = victim?.Key };
-        }
+        record = WithCapacityVictim(record, key, entry);
 
         byte[] canonical;
         if (entry == null)
@@ -558,18 +552,26 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
             throw;
         }
 
-        int receiptBytes = 0;
-        if (EntryPolicy.RangeCluster.HasValue && record.RecordKind != GroupRecordKinds.LeaderTerm)
+        var receiptBytes = 0;
+        if (EntryPolicy.RangeCluster is not null && !string.Equals(record.RecordKind, GroupRecordKinds.LeaderTerm, StringComparison.Ordinal))
         {
-            var writer = RangeWriter ?? throw ServerOpContract.SlotTransferInProgress();
+            var writer = RangeWriter ?? Utils.ThrowHelper.Throw<RangeParticipant>(ServerOpContract.SlotTransferInProgress());
             var decoded = DecodeRecord(canonical, index) with { RangeFramed = true };
-            canonical = writer.PrepareMutation(decoded);
-            if (record.RecordKind == GroupRecordKinds.UserMutation)
+            canonical = writer.PrepareMutation(in decoded);
+            if (string.Equals(record.RecordKind, GroupRecordKinds.UserMutation, StringComparison.Ordinal))
             {
                 var decided = new DateTime(decoded.DecidedUtcTicks, DateTimeKind.Utc);
-                var receipt = new GroupIdempotencyRecord(decoded.OperationScope, decoded.OperationId,
-                    decoded.OperationFingerprint, decoded.OutcomePayload, GroupRecordKind.UserMutation, decided, decided,
-                    decoded.LogIndex, decoded.Term) { RoutingKey = decoded.KeyPayload };
+                var receipt = new GroupIdempotencyRecord(
+                    decoded.OperationScope,
+                    decoded.OperationId,
+                    decoded.OperationFingerprint,
+                    decoded.OutcomePayload,
+                    GroupRecordKind.UserMutation,
+                    decided,
+                    decided,
+                    decoded.LogIndex,
+                    decoded.Term)
+                { RoutingKey = decoded.KeyPayload };
                 receiptBytes = RangeRetryCheckpoint.Measure(in receipt);
             }
         }
@@ -583,6 +585,19 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         var routingKey = EntryPolicy.IsDynamic && key != null ? Encoding.UTF8.GetBytes(key) : default;
         var prepared = PreparedReplicaMutation.TakeOwnership(identity, _term, index, payload, routingKey);
         return receiptBytes == 0 ? prepared : prepared with { RangeReceiptBytes = receiptBytes };
+    }
+
+    private ReplicaLogRecord WithCapacityVictim(ReplicaLogRecord record, string? key, PreparedJournalEntryBase? entry)
+    {
+        if ((RangeWriter != null || SelectCapacityVictim != null) && key != null && entry != null &&
+            (string.Equals(record.MutationKind, ReplicaMutationKinds.Set, StringComparison.Ordinal) || string.Equals(record.MutationKind, ReplicaMutationKinds.TryAdd, StringComparison.Ordinal)))
+        {
+            var address = new CacheKey(record.CacheName, key);
+            var victim = RangeWriter != null ? RangeWriter.SelectVictim(address, InspectGrant) : SelectCapacityVictim!(address);
+            record = record with { EvictedKey = victim?.Key };
+        }
+
+        return record;
     }
 
     internal sealed class AtomicRemovalWriter
@@ -614,7 +629,8 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
                 ReplicaAtomicRemove.EncodeRemoved(removed),
                 0,
                 now.Ticks,
-                0) { RangeFramed = _factory.EntryPolicy.RangeCluster.HasValue };
+                0)
+            { RangeFramed = _factory.EntryPolicy.RangeCluster is not null };
             return _factory.Build(request.CacheName, record, index, request.Keys[0]);
         }
     }

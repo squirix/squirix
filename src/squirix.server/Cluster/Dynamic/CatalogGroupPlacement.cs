@@ -29,10 +29,10 @@ internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong Declar
         {
             var voters = Plan.Voters;
             foreach (var previous in PriorLearners)
-                voters = voters.Replace(previous.Plan.ReplacedNodeId, previous.Plan.CandidateNodeId);
+                voters = voters.Replace(previous.Plan.ReplacedNodeId, previous.Plan.CandidateNodeId, StringComparer.Ordinal);
 
             return Learner is { Promotion: not null } assignment
-                ? voters.Replace(assignment.Plan.ReplacedNodeId, assignment.Plan.CandidateNodeId)
+                ? voters.Replace(assignment.Plan.ReplacedNodeId, assignment.Plan.CandidateNodeId, StringComparer.Ordinal)
                 : voters;
         }
     }
@@ -54,11 +54,11 @@ internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong Declar
         // admitted identity may acquire a new learner assignment for the same group.
         foreach (var previous in PriorLearners)
         {
-            if (previous.Plan.ReplacedNodeId == learner.CandidateNodeId)
+            if (string.Equals(previous.Plan.ReplacedNodeId, learner.CandidateNodeId, StringComparison.Ordinal))
                 return false;
         }
 
-        return Learner?.Plan.ReplacedNodeId != learner.CandidateNodeId;
+        return !string.Equals(Learner?.Plan.ReplacedNodeId, learner.CandidateNodeId, StringComparison.Ordinal);
     }
 
     internal bool AcceptsProof(CatalogLearnerProof proof) =>
@@ -74,7 +74,7 @@ internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong Declar
         HashSet<string>? retired = null;
         var boundary = ReadyRevision;
         CatalogLearnerPromotion? last = null;
-        for (int i = 0; i <= PriorLearners.Length; i++)
+        for (var i = 0; i <= PriorLearners.Length; i++)
         {
             var current = i < PriorLearners.Length ? PriorLearners[i] : Learner;
             if (current == null)
@@ -82,8 +82,7 @@ internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong Declar
 
             if (Proof == null || !current.IsValid(plan, boundary, membership, revision) ||
                 retired?.Contains(current.Plan.CandidateNodeId) == true ||
-                (last != null && current.Proof is { } proof &&
-                    (proof.CommitIndex < last.ConfigurationIndex || proof.LeaderTerm < last.ConfigurationTerm)))
+                !FollowsPromotion(current, last))
                 return false;
 
             if (i == PriorLearners.Length)
@@ -91,9 +90,9 @@ internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong Declar
 
             if (current.Promotion == null)
                 return false;
-            retired ??= new HashSet<string>(StringComparer.Ordinal);
+            retired ??= new HashSet<string>(PriorLearners.Length, StringComparer.Ordinal);
             _ = retired.Add(current.Plan.ReplacedNodeId);
-            plan = plan with { Voters = plan.Voters.Replace(current.Plan.ReplacedNodeId, current.Plan.CandidateNodeId) };
+            plan = plan with { Voters = plan.Voters.Replace(current.Plan.ReplacedNodeId, current.Plan.CandidateNodeId, StringComparer.Ordinal) };
             boundary = current.PromotionRevision;
             last = current.Promotion;
         }
@@ -103,7 +102,7 @@ internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong Declar
 
     internal bool RetainsHistory(CatalogGroupPlacement next, ulong previousRevision)
     {
-        int count = PriorLearners.Length;
+        var count = PriorLearners.Length;
         if (next.PriorLearners.Length < count || !PriorLearners.AsSpan().SequenceEqual(next.PriorLearners.AsSpan(0, count)))
             return false;
 
@@ -119,4 +118,8 @@ internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong Declar
         var following = next.PriorLearners.Length == count + 1 ? next.Learner : next.PriorLearners[count + 1];
         return following != null && following.Revision > previousRevision;
     }
+
+    private static bool FollowsPromotion(CatalogLearnerAssignment current, CatalogLearnerPromotion? last) =>
+        last == null || current.Proof is not { } proof ||
+        (proof.CommitIndex >= last.ConfigurationIndex && proof.LeaderTerm >= last.ConfigurationTerm);
 }

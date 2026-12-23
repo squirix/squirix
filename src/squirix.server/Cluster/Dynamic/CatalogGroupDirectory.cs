@@ -148,5 +148,4 @@ internal sealed class CatalogGroupDirectory
         (current.Proof == null
             ? next.Proof == null || next.ReadyRevision > previousRevision
             : current.Proof == next.Proof && current.ReadyRevision == next.ReadyRevision);
-
 }

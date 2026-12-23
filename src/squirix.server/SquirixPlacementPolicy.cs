@@ -46,10 +46,10 @@ public sealed class SquirixPlacementPolicy
     /// <summary>Gets the destination of the initial equal-share expansion, if accepted.</summary>
     public Guid? ExpansionTarget { get; }
 
-    /// <summary>Gets whether repeated export failures stopped new batches. Correct the capacity issue before resuming with a policy edit.</summary>
+    /// <summary>Gets a value indicating whether repeated export failures stopped new batches. Correct the capacity issue before resuming with a policy edit.</summary>
     public bool ExpansionBlocked { get; }
 
-    /// <summary>Gets whether the last transfer has published and released its source.</summary>
+    /// <summary>Gets a value indicating whether the last transfer has published and released its source.</summary>
     public bool ExpansionCompleted { get; }
 
     /// <summary>Gets the pending placement identifier, if any.</summary>
@@ -58,10 +58,10 @@ public sealed class SquirixPlacementPolicy
     /// <summary>Gets the planner status or admission veto for this revision, or Unknown without a current sample.</summary>
     public string Observation { get; }
 
-    /// <summary>Gets or sets whether to calculate recommendations without scheduling them.</summary>
+    /// <summary>Gets or sets a value indicating whether to calculate recommendations without scheduling them.</summary>
     public bool ObserveOnly { get; set; }
 
-    /// <summary>Gets or sets whether new plans are paused while accepted work drains.</summary>
+    /// <summary>Gets or sets a value indicating whether new plans are paused while accepted work drains.</summary>
     public bool Paused { get; set; }
 
     /// <summary>Gets or sets the transfer ceiling between one and four, subject to tighter host limits.</summary>
@@ -73,19 +73,19 @@ public sealed class SquirixPlacementPolicy
     /// <summary>Gets or sets the hot threshold in basis points, above Low and below 10000.</summary>
     public int High { get; set; }
 
-    /// <summary>Gets or sets whether to request voluntary elections.</summary>
+    /// <summary>Gets or sets a value indicating whether to request voluntary elections.</summary>
     public bool Leader { get; set; }
 
-    /// <summary>Gets or sets whether to relocate replicas through joint consensus.</summary>
+    /// <summary>Gets or sets a value indicating whether to relocate replicas through joint consensus.</summary>
     public bool Replica { get; set; }
 
-    /// <summary>Gets or sets whether to transfer ranges.</summary>
+    /// <summary>Gets or sets a value indicating whether to transfer ranges.</summary>
     public bool Transfer { get; set; }
 
-    /// <summary>Gets or sets whether to split ranges for subsequent transfer.</summary>
+    /// <summary>Gets or sets a value indicating whether to split ranges for subsequent transfer.</summary>
     public bool Split { get; set; }
 
-    /// <summary>Gets or sets whether to consolidate cold neighbors.</summary>
+    /// <summary>Gets or sets a value indicating whether to consolidate cold neighbors.</summary>
     public bool Merge { get; set; }
 
     internal RangeCatalogCommand? Update(CatalogCheckpoint current)
@@ -94,10 +94,9 @@ public sealed class SquirixPlacementPolicy
         {
             Execution = new(Leader, Replica, Transfer, Split, Merge),
         };
-        if (ClusterId != current.ClusterId || CatalogRevision != current.Revision || !next.ValidSettings ||
-            current.Ranges is not { Revision: > 0 } ranges || ranges.Metadata.Policy.Revision != PolicyRevision)
-            return null;
-
-        return new RangeCatalogCommand(RangeCatalogAction.Policy, CatalogRevision, Policy: next);
+        return ClusterId != current.ClusterId || CatalogRevision != current.Revision || !next.ValidSettings ||
+            current.Ranges is not { Revision: > 0 } ranges || ranges.Metadata.Policy.Revision != PolicyRevision
+                ? null
+                : new RangeCatalogCommand(RangeCatalogAction.Policy, CatalogRevision, Policy: next);
     }
 }

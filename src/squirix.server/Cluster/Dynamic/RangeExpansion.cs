@@ -1,17 +1,26 @@
 using System;
 using System.IO;
-using Squirix.Server.Storage.Replication;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Cluster.Dynamic;
 
 /// <summary>An explicit equal-share expansion of the founding map, independent of automatic hot-range proposals.</summary>
+/// <param name="Target">Destination group.</param>
+/// <param name="Plan">Expansion identifier.</param>
+/// <param name="Accepted">Acceptance revision.</param>
+/// <param name="Completed">Completion revision, or zero while active.</param>
 internal sealed record RangeExpansion(Guid Target, Guid Plan, ulong Accepted, ulong Completed = 0)
 {
     internal static RangeExpansion? Begin(CatalogCheckpoint state, Guid target, ulong index)
     {
         if (state.Ranges is not { Revision: > 0 } ranges ||
-            ranges.Metadata is not { Expansion: null, NamespaceQuota: { } quota, Placement.Pending: null,
-                Budget: { } budget, Policy: { Paused: false, ObserveOnly: false, Execution: { Transfer: true, Split: true } } } ||
+            ranges.Metadata is not
+            {
+                Expansion: null, NamespaceQuota: { } quota, Placement.Pending: null,
+                Budget: { } budget, Policy: { Paused: false, ObserveOnly: false, Execution: { Transfer: true, Split: true } },
+            }
+            ||
             ranges.Routes.Length != quota.InitialGroups || !ranges.Metadata.Overlays.IsEmpty ||
             state.Groups?.FindPlacement(target) is not { Proof: not null } placement ||
             !Ready(target) || !RangePlacementProgress.Unused(ranges.Metadata, placement.Plan.OperationId) ||
@@ -26,8 +35,20 @@ internal sealed record RangeExpansion(Guid Target, Guid Plan, ulong Accepted, ul
 
         return new(target, placement.Plan.OperationId, index);
 
-        bool Ready(Guid group) => !RangeDecisionLedger.Uses(state, group) &&
-            !RangeGroupLifecycle.IsDraining(state, group) && RangeDecisionLedger.Configuration(state, group) != 0;
+        bool Ready(Guid group)
+        {
+            return !RangeDecisionLedger.Uses(state, group) &&
+                !RangeGroupLifecycle.IsDraining(state, group) && RangeDecisionLedger.Configuration(state, group) != 0;
+        }
+    }
+
+    internal static void ValidateSuccessor(RangeExpansion? before, RangeExpansion? next, ulong previous)
+    {
+        var invalid = before == null
+            ? next?.Accepted <= previous
+            : next == null || before != next with { Completed = before.Completed } || before.CompletionRegressed(next, previous);
+        if (invalid)
+            throw new InvalidDataException("Range expansion history regressed.");
     }
 
     internal bool Pins(CatalogCheckpoint state, Guid group)
@@ -37,8 +58,11 @@ internal sealed record RangeExpansion(Guid Target, Guid Plan, ulong Accepted, ul
         if (Target == group)
             return true;
         foreach (var route in state.Ranges!.Routes)
+        {
             if (route.Owner == group)
                 return true;
+        }
+
         return false;
     }
 
@@ -53,14 +77,6 @@ internal sealed record RangeExpansion(Guid Target, Guid Plan, ulong Accepted, ul
         RangeExpansionProgress.ValidateHistory(state, this);
     }
 
-    internal static void ValidateSuccessor(RangeExpansion? before, RangeExpansion? next, ulong previous)
-    {
-        if (before == null ? next?.Accepted <= previous :
-            next == null || before != (next with { Completed = before.Completed }) ||
-            (before.Completed != 0 ? next.Completed != before.Completed : next.Completed != 0 && next.Completed <= previous))
-            throw new InvalidDataException("Range expansion history regressed.");
-    }
-
     internal bool CanReserve(CatalogCheckpoint state, RangeChange change)
     {
         if (Completed != 0)
@@ -68,11 +84,11 @@ internal sealed record RangeExpansion(Guid Target, Guid Plan, ulong Accepted, ul
         if (change.Plan != Plan || !Available(state) || change.Parents.Length != 1)
             return false;
         var step = RangeExpansionProgress.Resolve(state, Target, out var move, out var right);
-        if (step == RangeExpansionProgress.Step.Split)
-            return change.Parents[0] == move.Parent && change.Successors.Length == 2 &&
-                change.Successors[0].End == move.Cut && change.Successors[1].Start == move.Cut;
-        return step == RangeExpansionProgress.Step.Transfer && change.IsTransfer && change.Parents[0] == right &&
-            change.Successors[0].Owner == Target;
+        return step == RangeExpansionProgress.Step.Split
+            ? change.Parents[0] == move.Parent && change.Successors.Length == 2 &&
+                change.Successors[0].End == move.Cut && change.Successors[1].Start == move.Cut
+            : step == RangeExpansionProgress.Step.Transfer && change.IsTransfer && change.Parents[0] == right &&
+                change.Successors[0].Owner == Target;
     }
 
     internal RangeCatalogCommand? Split(CatalogCheckpoint state)
@@ -84,28 +100,48 @@ internal sealed record RangeExpansion(Guid Target, Guid Plan, ulong Accepted, ul
         var configuration = RangeDecisionLedger.Configuration(state, parent.Owner);
         var left = parent with { Id = Guid.NewGuid(), End = move.Cut, Epoch = parent.Epoch + 1 };
         var right = parent with { Id = Guid.NewGuid(), Start = move.Cut, Epoch = parent.Epoch + 1 };
-        return new(RangeCatalogAction.Reserve, state.Revision, new RangeChange(Plan, Guid.NewGuid(), configuration,
-            configuration, [parent], [left, right]));
+        return new(RangeCatalogAction.Reserve, state.Revision, new RangeChange(
+            Plan,
+            Guid.NewGuid(),
+            configuration,
+            configuration,
+            [parent],
+            [left, right]));
     }
 
     internal RangeTransferIdentity? Transfer(CatalogCheckpoint state)
     {
-        if (!Available(state) || !state.Ranges!.Metadata.Overlays.IsEmpty ||
-            RangeExpansionProgress.Resolve(state, Target, out _, out var right) != RangeExpansionProgress.Step.Transfer)
-            return null;
-
-        return new RangeTransferIdentity(state.ClusterId, Plan, Guid.NewGuid(), right, right.Start, right.End, Target,
-            RangeDecisionLedger.Configuration(state, right.Owner), RangeDecisionLedger.Configuration(state, Target), null, null);
+        RangeRoute right = default;
+        var unavailable = !Available(state) || !state.Ranges!.Metadata.Overlays.IsEmpty ||
+            RangeExpansionProgress.Resolve(state, Target, out _, out right) != RangeExpansionProgress.Step.Transfer;
+        return unavailable
+            ? null
+            : new RangeTransferIdentity(
+                state.ClusterId,
+                Plan,
+                Guid.NewGuid(),
+                right,
+                right.Start,
+                right.End,
+                Target,
+                RangeDecisionLedger.Configuration(state, right.Owner),
+                RangeDecisionLedger.Configuration(state, Target),
+                null,
+                null);
     }
 
-    // A replacement leader must not spin on an indivisible value or receipt set.
-    // Retry once at single-tuple granularity. A policy edit allows another attempt.
+    /// <summary>
+    /// A replacement leader must not spin on an indivisible value or receipt set.
+    /// Retry once at single-tuple granularity. A policy edit allows another attempt.
+    /// </summary>
+    /// <param name="metadata">The catalog metadata.</param>
+    /// <returns>The number of export failures.</returns>
     internal int ExportFailures(RangeCatalogMetadata metadata)
     {
         if (Completed != 0)
             return 0;
-        int failures = 0;
-        for (int i = metadata.Decisions.Length - 1; i >= 0; i--)
+        var failures = 0;
+        for (var i = metadata.Decisions.Length - 1; i >= 0; i--)
         {
             var item = metadata.Decisions[i];
             if (item.Change.Plan != Plan || item.Released == 0)
@@ -119,6 +155,9 @@ internal sealed record RangeExpansion(Guid Target, Guid Plan, ulong Accepted, ul
         return failures;
     }
 
+    private bool CompletionRegressed(RangeExpansion next, ulong previous) =>
+        Completed != 0 ? next.Completed != Completed : next.Completed != 0 && next.Completed <= previous;
+
     private bool Available(CatalogCheckpoint state)
     {
         if (Completed != 0 || state.Ranges!.Metadata.Policy is not { Paused: false, ObserveOnly: false, Execution: { Transfer: true, Split: true } })
@@ -126,8 +165,11 @@ internal sealed record RangeExpansion(Guid Target, Guid Plan, ulong Accepted, ul
         if (ExportFailures(state.Ranges.Metadata) >= 2)
             return false;
         foreach (var item in state.Ranges.Metadata.Decisions)
+        {
             if (item.Released == 0)
                 return false;
+        }
+
         return true;
     }
 }

@@ -8,7 +8,6 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
-using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Node.Services;
 
@@ -16,7 +15,6 @@ namespace Squirix.Server.Node.Services;
 internal sealed class CatalogHandoffWorker : NodeWorkerBase
 {
     private static readonly TimeSpan Idle = TimeSpan.FromMilliseconds(200);
-
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupCommitters _committers;
     private readonly RangeHandoffDriver.Peers _rangePeers;
@@ -43,21 +41,17 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         _concurrency = options.RebalanceConcurrency;
     }
 
+    internal static bool Retryable(Exception error) =>
+        error is IOException or ServerCallException { StatusCode: FrameStatus.Unavailable or FrameStatus.FailedPrecondition } or
+            SquirixException { Code: SquirixErrorCode.CommitOutcomeUnknown or SquirixErrorCode.TooManyRequests };
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } metadata)
-                {
-                    using var term = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, tenure.Token);
-                    var worker = new RangeHandoffWorker(_clock, _catalog.LocalNodeId, _concurrency, _rangePeers, _events);
-                    await worker.RunAsync(
-                        () => ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized ? metadata.Applier.Catalog?.Current : null,
-                        () => CatalogHandoffLoad.ObserveGroup(metadata) | _load.ObserveProcess(),
-                        term.Token).ConfigureAwait(false);
-                }
+                await RunAuthorizedAsync(stoppingToken).ConfigureAwait(false);
 
                 await Task.Delay(Idle, _clock, stoppingToken).ConfigureAwait(false);
             }
@@ -68,7 +62,16 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         }
     }
 
-    internal static bool Retryable(Exception error) =>
-        error is IOException or ServerCallException { StatusCode: FrameStatus.Unavailable or FrameStatus.FailedPrecondition } or
-            SquirixException { Code: SquirixErrorCode.CommitOutcomeUnknown or SquirixErrorCode.TooManyRequests };
+    private async Task RunAuthorizedAsync(CancellationToken stoppingToken)
+    {
+        if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } metadata)
+        {
+            using var term = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, tenure.Token);
+            var worker = new RangeHandoffWorker(_clock, _catalog.LocalNodeId, _concurrency, _rangePeers, _events);
+            await worker.RunAsync(
+                () => ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized ? metadata.Applier.Catalog?.Current : null,
+                () => CatalogHandoffLoad.ObserveGroup(metadata) | _load.ObserveProcess(),
+                term.Token).ConfigureAwait(false);
+        }
+    }
 }

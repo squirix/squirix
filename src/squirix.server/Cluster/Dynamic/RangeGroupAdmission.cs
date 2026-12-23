@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Immutable;
 using System.IO;
 
@@ -21,7 +20,7 @@ internal static class RangeGroupAdmission
             if (!budget.Allows(state, plan))
                 throw new InvalidDataException("Initial group layout exceeds placement limits.");
 
-            ulong index = state.Revision + 1;
+            var index = state.Revision + 1;
             directory = directory.Declare(plan, membership, index);
             state = state with { Revision = index, Groups = directory };
         }
@@ -57,7 +56,7 @@ internal static class RangeGroupAdmission
         if (command.Range is not { Action: RangeCatalogAction.Initial } initial || initial.Owners.Length != plans.Length)
             return false;
 
-        for (int i = 0; i < plans.Length; i++)
+        for (var i = 0; i < plans.Length; i++)
         {
             if (initial.Owners[i] != plans[i].GroupId || initial.Ids[i] != RangeGroupAllocation.InitialRangeId(manifest.ClusterId, i))
                 return false;

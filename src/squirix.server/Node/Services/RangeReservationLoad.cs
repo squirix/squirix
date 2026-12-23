@@ -10,7 +10,10 @@ internal sealed class RangeReservationLoad
     private readonly TimeProvider _clock;
     private Permit? _permit;
 
-    internal RangeReservationLoad(TimeProvider clock) => _clock = clock;
+    internal RangeReservationLoad(TimeProvider clock)
+    {
+        _clock = clock;
+    }
 
     internal CatalogLogCommand? Observe(CatalogCheckpoint state, ulong term, RangeObservation[]? samples)
     {
@@ -33,20 +36,25 @@ internal sealed class RangeReservationLoad
 
     internal bool Allows(CatalogCheckpoint state, ulong term, Guid plan) =>
         ManualReservation(state, plan) ||
-        Volatile.Read(ref _permit) is { } permit && permit.Cluster == state.ClusterId && permit.Revision == state.Revision &&
-        permit.Term == term && permit.Plan == plan && RangePlacementFence.Fresh(_clock, permit.Oldest);
+        (Volatile.Read(ref _permit) is { } permit && permit.Cluster == state.ClusterId && permit.Revision == state.Revision &&
+        permit.Term == term && permit.Plan == plan && RangePlacementFence.Fresh(_clock, permit.Oldest));
 
     internal RangePlacementFence? Fence(CatalogCheckpoint state, ReplicaLeaderTenure tenure, Guid plan)
     {
         if (ManualReservation(state, plan))
             return null;
-        if (Volatile.Read(ref _permit) is not { } permit || !Allows(state, tenure.Term, plan))
-            throw new RangePlacementExpiredException();
-        return new RangePlacementFence(tenure, state, _clock, permit.Oldest) { Reservations = this };
+        return Volatile.Read(ref _permit) is not { } permit || !Allows(state, tenure.Term, plan)
+            ? throw new RangePlacementExpiredException()
+            : new RangePlacementFence(tenure, state, _clock, permit.Oldest) { Reservations = this };
     }
 
-    // A committed operator expansion or published manual prefix has no advisory cost estimate.
-    // The catalog reducer still validates the exact step, budget and continuation cursor.
+    /// <summary>
+    /// A committed operator expansion or published manual prefix has no advisory cost estimate.
+    /// The catalog reducer still validates the exact step, budget and continuation cursor.
+    /// </summary>
+    /// <param name="state">The catalog state for this operation.</param>
+    /// <param name="plan">The plan identifier.</param>
+    /// <returns>Whether the plan has a manual reservation.</returns>
     private static bool ManualReservation(CatalogCheckpoint state, Guid plan)
     {
         if (state.Ranges is not { } ranges || ranges.Metadata.Placement.Pending?.Id == plan)

@@ -38,12 +38,12 @@ internal sealed class CatalogLearnerProofObserver
         var header = Header(placement.StorageId);
         var voters = RangeReplicaRelocation.FinalVoters(placement);
         var reads = new Task<ReplicaMemberStatus?>[voters.Length];
-        for (int i = 0; i < voters.Length; i++)
+        for (var i = 0; i < voters.Length; i++)
             reads[i] = ReadAsync(voters[i], header, token);
 
         var replies = await Task.WhenAll(reads).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        for (int i = 0; i < replies.Length; i++)
+        for (var i = 0; i < replies.Length; i++)
         {
             if (replies[i] is { } status && !MatchesTopology(in status, in header))
                 replies[i] = null;

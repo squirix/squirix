@@ -20,9 +20,9 @@ internal sealed class SlotDirectory<T>
     private int _spare = -1;
     private long _lastIdentity;
 
-    internal SlotEnumerator<T> GetEnumerator() => new(_pages, _pageCount);
-
     internal int PageCount => _pageCount;
+
+    internal SlotEnumerator<T> GetEnumerator() => new(_pages, _pageCount);
 
     internal int StorageLimit(int page) => _space[page].Used == 0 ? 0 : _space[page].Created;
 

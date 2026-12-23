@@ -44,16 +44,22 @@ internal sealed partial class NodeCache<T>
                     yield return key;
         }
 
-        // A cursor is a traversal aid only. An authoritative empty proof also needs the
-        // replica apply fence: a concurrent insertion can fall behind an advanced cursor.
+        /// <summary>
+        /// A cursor is a traversal aid only. An authoritative empty proof also needs the
+        /// replica apply fence: a concurrent insertion can fall behind an advanced cursor.
+        /// </summary>
+        /// <param name="start">The inclusive lower bound.</param>
+        /// <param name="end">The exclusive upper bound.</param>
+        /// <param name="includeExpired">Whether to include entries awaiting expiration cleanup.</param>
+        /// <param name="cancellationToken">Cancels the asynchronous operation.</param>
+        /// <returns>The matching keys in inventory order.</returns>
         internal async IAsyncEnumerable<SlotKey> EnumerateRangeKeysAsync(
             ulong start,
             UInt128 end,
             bool includeExpired,
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            if (end <= start || end > ((UInt128)1 << 64))
-                throw new ArgumentOutOfRangeException(nameof(end));
+            RangeKeyInventory.ValidateBounds(start, end);
 
             var queue = new PriorityQueue<RangePage, SlotKey>(_groups.Length, Comparer<SlotKey>.Create(RangeKeyInventory.Compare));
             foreach (var group in _groups)
@@ -64,7 +70,7 @@ internal sealed partial class NodeCache<T>
                     queue.Enqueue(page, page.Current);
             }
 
-            int visited = 0;
+            var visited = 0;
             while (queue.TryDequeue(out var page, out var key))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -120,6 +126,8 @@ internal sealed partial class NodeCache<T>
             next.Sort(static (left, right) => string.CompareOrdinal(left.Key, right.Key));
         }
 
+        private readonly record struct ScanCandidate(string Key, Group<T> Group);
+
         private sealed class RangePage
         {
             private readonly SlotKey[] _keys = new SlotKey[ScanPageSize];
@@ -151,7 +159,5 @@ internal sealed partial class NodeCache<T>
                 return _count > 0;
             }
         }
-
-        private readonly record struct ScanCandidate(string Key, Group<T> Group);
     }
 }

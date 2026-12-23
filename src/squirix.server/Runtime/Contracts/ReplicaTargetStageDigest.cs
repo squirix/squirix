@@ -1,7 +1,7 @@
 using System;
 using System.Security.Cryptography;
 
-namespace Squirix.Server.Storage.Replication;
+namespace Squirix.Server.Runtime.Contracts;
 
 /// <summary>Identifies an ordered interval image independently from the transport that supplied its chunks.</summary>
 internal static class ReplicaTargetStageDigest

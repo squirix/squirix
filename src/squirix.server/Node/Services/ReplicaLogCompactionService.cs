@@ -141,10 +141,10 @@ internal sealed class ReplicaLogCompactionService : NodeWorkerBase
         {
             await committer.FlushAppliedAsync(_durability, stoppingToken).ConfigureAwait(false);
             var participant = committer.Applier.RangeParticipant as RangeParticipant;
-            bool required = participant != null && participant.Work.Pressured &&
+            var required = participant?.Work.Pressured == true &&
                 _registry.TryGetLog(committer.GroupId, out var log) &&
                 _policy.IsPastRetentionLimit(await log.GetRetentionAsync(stoppingToken).ConfigureAwait(false));
-            using var snapshot = participant?.Work.TrySnapshot(required);
+            using var snapshot = participant?.Work.AcquireSnapshot(required);
             if (participant != null && snapshot == null)
                 return;
             Report(committer.GroupId, await committer.CompactOwnedLogAsync(_policy, _durability, stoppingToken).ConfigureAwait(false));
@@ -185,9 +185,9 @@ internal sealed class ReplicaLogCompactionService : NodeWorkerBase
         {
             await applier.FlushAsync(log, _durability, stoppingToken).ConfigureAwait(false);
             var participant = applier.RangeParticipant as RangeParticipant;
-            bool required = participant != null && participant.Work.Pressured &&
+            var required = participant?.Work.Pressured == true &&
                 _policy.IsPastRetentionLimit(await log.GetRetentionAsync(stoppingToken).ConfigureAwait(false));
-            using var snapshot = participant?.Work.TrySnapshot(required);
+            using var snapshot = participant?.Work.AcquireSnapshot(required);
             if (participant != null && snapshot == null)
                 return;
             Report(groupId, await ReplicaLogCompactionStep.RunFollowerAsync(log, _policy, stoppingToken).ConfigureAwait(false));

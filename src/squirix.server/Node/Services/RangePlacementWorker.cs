@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
@@ -19,8 +20,13 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
     private readonly ReplicaGroupCommitters _committers;
     private RangeAdaptivePlanner.Report? _latest;
 
-    internal RangePlacementWorker(TimeProvider clock, CatalogHostState catalog, ReplicaGroupRegistry registry,
-        RangeObservationExchange exchange, RangeAdaptivePlanner planner, ReplicaGroupCommitters committers)
+    internal RangePlacementWorker(
+        TimeProvider clock,
+        CatalogHostState catalog,
+        ReplicaGroupRegistry registry,
+        RangeObservationExchange exchange,
+        RangeAdaptivePlanner planner,
+        ReplicaGroupCommitters committers)
     {
         _clock = clock;
         _catalog = catalog;
@@ -32,13 +38,35 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
 
     internal RangeAdaptivePlanner.Report? Latest => Volatile.Read(ref _latest);
 
+    internal static CatalogLogCommand? Proposal(CatalogCheckpoint state, ulong term, RangeAdaptivePlanner.Report report)
+    {
+        if (term == 0 || report.Term != term || report.Revision != state.Revision ||
+            report.Status != RangePlacementHistory.Result.Accepted || report.Choice is not { } choice ||
+            choice.Id != Guid.Empty || state.Ranges?.Metadata.Placement is not { Pending: null } queue)
+            return null;
+
+        var intent = choice with { Id = Guid.NewGuid() };
+        return intent.HasShape() && intent.Eligible(state)
+            ? new CatalogLogCommand(
+                CatalogLogCommand.RangeVersion,
+                state.ClusterId,
+                0,
+                0,
+                CatalogOperation.PlacementIntent,
+                null,
+                null,
+                null,
+                Intent: new RangePlacementIntentCommand(state.Revision, intent, AfterCooldown: queue.CompletedAt))
+            : null;
+    }
+
     internal async Task<SquirixPlacementPolicy> ReadPolicyAsync(CancellationToken token)
     {
         var (state, _) = await ReadCatalogAsync(token).ConfigureAwait(false);
-        string observation = "Unknown";
+        var observation = "Unknown";
         if (Latest is { OldestSample: { } oldest } report && report.Revision == state.Revision &&
             report.Term == Term() && RangePlacementFence.Fresh(_clock, oldest))
-            observation = report.Admission?.ToString() ?? report.Status.ToString();
+            observation = report.Admission?.ToString() ?? Enum.GetName(report.Status) ?? $"{report.Status:D}";
 
         return new SquirixPlacementPolicy(state, observation);
     }
@@ -51,11 +79,19 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         if (state.Ranges!.Metadata.Policy == desired)
             return true;
 
-        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0,
-            CatalogOperation.Range, null, null, null, Range: update);
+        var command = new CatalogLogCommand(
+            CatalogLogCommand.RangeVersion,
+            state.ClusterId,
+            0,
+            0,
+            CatalogOperation.Range,
+            null,
+            null,
+            null,
+            Range: update);
         var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
         return applied.Ranges?.Metadata.Policy is { } policy && policy.Revision > state.Revision &&
-            policy == (desired with { Revision = policy.Revision });
+            policy == desired with { Revision = policy.Revision };
     }
 
     internal async Task<SquirixPlacementHost> ReadHostAsync(string nodeId, CancellationToken token)
@@ -70,8 +106,16 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         if (edit.Update(state) is not { } update)
             return false;
 
-        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0,
-            CatalogOperation.Range, null, null, null, Range: update);
+        var command = new CatalogLogCommand(
+            CatalogLogCommand.RangeVersion,
+            state.ClusterId,
+            0,
+            0,
+            CatalogOperation.Range,
+            null,
+            null,
+            null,
+            Range: update);
         var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
         return applied.ClusterId == state.ClusterId && SquirixPlacementHost.Confirmed(applied, update);
     }
@@ -89,17 +133,31 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         if (placement.Learner?.Plan == plan)
             return true;
         foreach (var prior in placement.PriorLearners)
+        {
             if (prior.Plan == plan)
                 return true;
+        }
 
         var edit = new RangeCatalogCommand(RangeCatalogAction.AssignReplica, candidate.CatalogRevision, Learner: plan);
         if (!edit.HasShape() || state.Revision != candidate.CatalogRevision ||
-            state.Ranges!.Metadata is not { Policy: { ObserveOnly: false, Paused: false, Execution.Replica: true },
-                Placement.Pending: null, Budget: { } budget } || !budget.AllowsLearner(state, plan))
+            state.Ranges!.Metadata is not
+            {
+                Policy: { ObserveOnly: false, Paused: false, Execution.Replica: true },
+                Placement.Pending: null, Budget: { } budget,
+            }
+            || !budget.AllowsLearner(state, plan))
             return false;
 
-        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0,
-            CatalogOperation.Range, null, null, null, Range: edit);
+        var command = new CatalogLogCommand(
+            CatalogLogCommand.RangeVersion,
+            state.ClusterId,
+            0,
+            0,
+            CatalogOperation.Range,
+            null,
+            null,
+            null,
+            Range: edit);
         var result = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
         return result.Groups?.FindPlacement(plan.GroupId)?.Learner?.Plan == plan;
     }
@@ -119,15 +177,23 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
             return false;
 
         var expansion = new RangeCatalogCommand(RangeCatalogAction.Expand, state.Revision, Group: target);
-        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0,
-            CatalogOperation.Range, null, null, null, Range: expansion);
+        var command = new CatalogLogCommand(
+            CatalogLogCommand.RangeVersion,
+            state.ClusterId,
+            0,
+            0,
+            CatalogOperation.Range,
+            null,
+            null,
+            null,
+            Range: expansion);
         var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
         return applied.Ranges?.Metadata.Expansion?.Target == target;
     }
 
-    internal async Task<Guid?> DeclareGroupAsync(Guid cluster, Guid operation, string preferred, string[] voters, CancellationToken token)
+    internal async Task<Guid?> DeclareGroupAsync(Guid cluster, Guid operation, string preferred, IReadOnlyList<string> voters, CancellationToken token)
     {
-        if (cluster == Guid.Empty || operation == Guid.Empty || voters.Length is < 3 or > 5)
+        if (cluster == Guid.Empty || operation == Guid.Empty || voters.Count is < 3 or > 5)
             return null;
 
         CatalogGroupPlan plan;
@@ -150,8 +216,16 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
                 return null;
 
             // The replicated declaration rechecks admission against the state at its log index.
-            var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, cluster, 0, 0,
-                CatalogOperation.DeclareGroup, null, null, null, Plan: plan);
+            var command = new CatalogLogCommand(
+                CatalogLogCommand.RangeVersion,
+                cluster,
+                0,
+                0,
+                CatalogOperation.DeclareGroup,
+                null,
+                null,
+                null,
+                plan);
             state = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
         }
 
@@ -160,22 +234,9 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
             : null;
     }
 
-    private async Task<(CatalogCheckpoint State, ReplicaGroupCommitter Leader)> ReadCatalogAsync(CancellationToken token)
-    {
-        if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } leader)
-        {
-            await leader.ConfirmReadAsync(token).ConfigureAwait(false);
-            if (leader.Applier.Catalog?.Current is { Ranges.Revision: > 0 } current &&
-                ReferenceEquals(leader.Tenure, tenure) && tenure.Authorized && Term() == tenure.Term)
-                return (current, leader);
-        }
-
-        throw new InvalidOperationException("Placement controls require the current catalog leader.");
-    }
-
     internal async Task ObserveAsync(CancellationToken token)
     {
-        ulong term = Term();
+        var term = Term();
         if (_catalog.Current is not { Ranges.Revision: > 0 } state || term == 0)
         {
             Volatile.Write(ref _latest, null);
@@ -184,9 +245,9 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
 
         var samples = await _exchange.CollectAsync(state, term, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        var report = _planner.Observe(state, term, samples ?? [], forExecution: true) with
+        var report = _planner.Observe(state, term, samples ?? [], true) with
         {
-            OldestSample = samples is { Length: > 0 } ? RangePlacementFence.OldestSample(samples) : null,
+            OldestSample = OldestSample(samples),
         };
         if (Term() != term || _catalog.Current?.Revision != state.Revision)
         {
@@ -226,22 +287,6 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         }
     }
 
-    internal static CatalogLogCommand? Proposal(CatalogCheckpoint state, ulong term, RangeAdaptivePlanner.Report report)
-    {
-        if (term == 0 || report.Term != term || report.Revision != state.Revision ||
-            report.Status != RangePlacementHistory.Result.Accepted || report.Choice is not { } choice ||
-            choice.Id != Guid.Empty || state.Ranges?.Metadata.Placement is not { Pending: null } queue)
-            return null;
-
-        var intent = choice with { Id = Guid.NewGuid() };
-        if (!intent.HasShape() || !intent.Eligible(state))
-            return null;
-
-        return new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0,
-            CatalogOperation.PlacementIntent, null, null, null,
-            Intent: new RangePlacementIntentCommand(state.Revision, intent, AfterCooldown: queue.CompletedAt));
-    }
-
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(RangeSamplingPolicy.Duration, _clock);
@@ -249,14 +294,30 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
             await ObserveAsync(stoppingToken).ConfigureAwait(false);
     }
 
+    private static long? OldestSample(RangeObservation[]? samples) =>
+        samples is { Length: > 0 } ? RangePlacementFence.OldestSample(samples) : null;
+
+    private async Task<(CatalogCheckpoint State, ReplicaGroupCommitter Leader)> ReadCatalogAsync(CancellationToken token)
+    {
+        if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } leader)
+        {
+            await leader.ConfirmReadAsync(token).ConfigureAwait(false);
+            if (leader.Applier.Catalog?.Current is { Ranges.Revision: > 0 } current &&
+                ReferenceEquals(leader.Tenure, tenure) && tenure.Authorized && Term() == tenure.Term)
+                return (current, leader);
+        }
+
+        throw new InvalidOperationException("Placement controls require the current catalog leader.");
+    }
+
     private ulong Term()
     {
         if (!_registry.TryGetState(CatalogLogCommand.GroupId, out var election))
             return 0;
         var view = election.ReadRoute();
-        var status = election.ObserveStatus();
-        return view.Served && view.HasAuthority && !view.LedWithoutAuthority && view.HighestObservedTerm <= view.Term &&
-            status.HasAuthority && election.ReadRoute() == view && status.ObservedTerm <= view.Term &&
-            status.HasMajorityContact ? view.Term : 0;
+        var (_, hasAuthority, hasMajorityContact, observedTerm) = election.ObserveStatus();
+        var authorized = view.Served && view.HasAuthority && !view.LedWithoutAuthority && view.HighestObservedTerm <= view.Term &&
+            hasAuthority && election.ReadRoute() == view && observedTerm <= view.Term && hasMajorityContact;
+        return authorized ? view.Term : 0;
     }
 }

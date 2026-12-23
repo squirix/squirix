@@ -168,7 +168,7 @@ internal sealed class GroupMetadataStore : IDisposable
         GroupMetadataSlots.Encode(_slot, next, in meta);
         _faults.OnMetaPublishing();
         RandomAccess.Write(handle, _slot, offset);
-        long start = Stopwatch.GetTimestamp();
+        var start = Stopwatch.GetTimestamp();
         RandomAccess.FlushToDisk(handle);
         Resources?.RecordFlush(Stopwatch.GetElapsedTime(start).Ticks);
         Resources?.RecordWrite(_slot.Length);
@@ -205,7 +205,7 @@ internal sealed class GroupMetadataStore : IDisposable
             _faults.OnMetaPublishing();
             using var temp = FileEx.OpenPrivate(_tempPath, FileMode.Create, FileAccess.Write, FileShare.None);
             RandomAccess.Write(temp, image.AsSpan(0, GroupMetadataSlots.FileSize), 0);
-            long start = Stopwatch.GetTimestamp();
+            var start = Stopwatch.GetTimestamp();
             RandomAccess.FlushToDisk(temp);
             Resources?.RecordFlush(Stopwatch.GetElapsedTime(start).Ticks);
             Resources?.RecordWrite(GroupMetadataSlots.FileSize);

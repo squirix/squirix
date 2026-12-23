@@ -38,7 +38,7 @@ internal sealed class GroupSnapshotCheckpointStore
     /// <returns>The verified generation, or null if the fallback changed.</returns>
     internal async Task<PreparedSnapshot?> PrepareAsync(GroupSnapshot snapshot, ulong previousIndex, CancellationToken cancellationToken)
     {
-        RequireFormat(snapshot);
+        RequireFormat(in snapshot);
         var pointers = GroupSnapshotPointers.Read(PointerPath);
         var (current, index) = await SelectCurrentAsync(pointers, cancellationToken).ConfigureAwait(false);
         if (previousIndex != index)
@@ -109,7 +109,7 @@ internal sealed class GroupSnapshotCheckpointStore
 
     internal async Task<GroupSnapshot> PublishAsync(GroupSnapshot snapshot, bool mirrored, ulong? previousIndex, CancellationToken cancellationToken)
     {
-        RequireFormat(snapshot);
+        RequireFormat(in snapshot);
         var pointers = GroupSnapshotPointers.Read(PointerPath);
         if (!mirrored && previousIndex.GetValueOrDefault() == 0UL && Array.TrueForAll(pointers, static pointer => pointer.Sequence == 0UL))
         {
@@ -186,8 +186,8 @@ internal sealed class GroupSnapshotCheckpointStore
 
     private void RequireFormat(in GroupSnapshot snapshot)
     {
-        if (snapshot.RangeImage.IsEmpty == _rangeCluster.HasValue ||
-            (_rangeCluster.HasValue && RangeGroupImage.Unpack(snapshot.RangeImage.Span).Cluster != _rangeCluster.Value))
+        if (snapshot.RangeImage.IsEmpty == (_rangeCluster != null) ||
+            (_rangeCluster is { } cluster && RangeGroupImage.Unpack(snapshot.RangeImage.Span).Cluster != cluster))
             throw new InvalidDataException("Snapshot belongs to another cluster or format family.");
     }
 
@@ -217,19 +217,25 @@ internal sealed class GroupSnapshotCheckpointStore
             read += count;
         }
 
+        return DecodeGeneration(bytes.Span, path, materialize);
+    }
+
+    private GroupSnapshot? DecodeGeneration(ReadOnlySpan<byte> bytes, string path, bool materialize)
+    {
         var decoded = _rangeCluster is { } cluster
-            ? GroupSnapshotStore.TryDecodeRange(bytes.Span, _maximum, cluster, out var snapshot, out var version)
-            : GroupSnapshotStore.TryDecodePublished(bytes.Span, _maximum, out snapshot, out version, materialize);
+            ? GroupSnapshotStore.TryDecodeRange(bytes, _maximum, cluster, out var snapshot, out var version)
+            : GroupSnapshotStore.TryDecodePublished(bytes, _maximum, out snapshot, out version, materialize);
         if (!decoded)
         {
             // A framed, checksummed image that fails range validation is not a torn write.
             // A mirror cannot establish that it belongs to this cluster and format.
-            if (_rangeCluster.HasValue && version != 0)
-                throw new InvalidDataException($"Replica group snapshot at '{path}' uses format version {version} and failed range checkpoint validation.");
-
-            return version != 0 && version != GroupSnapshotStore.PublishedVersion
-                ? throw new InvalidDataException($"Replica group snapshot at '{path}' uses format version {version}; version {GroupSnapshotStore.PublishedVersion} is required. Start with an empty data directory.")
-                : null;
+            return version switch
+            {
+                0 => null,
+                _ when _rangeCluster != null => throw new InvalidDataException($"Replica group snapshot at '{path}' uses format version {version} and failed range checkpoint validation."),
+                GroupSnapshotStore.PublishedVersion => null,
+                _ => throw new InvalidDataException($"Replica group snapshot at '{path}' uses format version {version}; version {GroupSnapshotStore.PublishedVersion} is required. Start with an empty data directory."),
+            };
         }
 
         return string.Equals(snapshot.GroupId, _groupId, StringComparison.Ordinal)

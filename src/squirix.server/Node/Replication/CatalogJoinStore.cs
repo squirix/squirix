@@ -122,13 +122,6 @@ internal sealed class CatalogJoinStore
         }
     }
 
-    private void ValidateRequest(CatalogJoinRequest request)
-    {
-        if (!request.Matches(request.ClusterId, _rangeFormat, request.ExpectedReplicaCount) || request.OperationId == Guid.Empty || request.KnownRevision != 0 ||
-            request.Node?.TryAddAddresses([]) != true)
-            throw new InvalidDataException("The cluster join request is invalid.");
-    }
-
     private static CatalogJoinReceipt ValidateReceipt(CatalogJoinRequest request, CatalogJoinReceipt receipt)
     {
         var manifest = receipt.Manifest.Canonicalize();
@@ -141,6 +134,13 @@ internal sealed class CatalogJoinStore
 
     private static Task PublishAsync(string path, byte[] bytes, CancellationToken token) =>
         CatalogGenesisStore.PublishIdentityFileAsync(path + FileExtensions.Temp, path, bytes, token);
+
+    private void ValidateRequest(CatalogJoinRequest request)
+    {
+        if (!request.Matches(request.ClusterId, _rangeFormat, request.ExpectedReplicaCount) || request.OperationId == Guid.Empty || request.KnownRevision != 0 ||
+            request.Node?.TryAddAddresses([]) != true)
+            throw new InvalidDataException("The cluster join request is invalid.");
+    }
 
     private void RequireFreshVolume()
     {

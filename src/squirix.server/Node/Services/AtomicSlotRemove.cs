@@ -54,8 +54,13 @@ internal sealed class AtomicSlotRemove : IAtomicSlotRemove
         return new AtomicRemoveResponse { Removed = uint.CreateChecked(removed) };
     }
 
-    private async ValueTask RequireOneOwnerAsync(string[] keys, string cacheName, string group, ICacheRequestContext call,
-        string anchor, CancellationToken token)
+    private async ValueTask RequireOneOwnerAsync(
+        string[] keys,
+        string cacheName,
+        string group,
+        ICacheRequestContext call,
+        string anchor,
+        CancellationToken token)
     {
         foreach (var key in keys)
         {

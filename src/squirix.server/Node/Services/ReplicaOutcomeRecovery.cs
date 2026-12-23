@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Utils;
 
@@ -122,38 +123,33 @@ internal static class ReplicaOutcomeRecovery
             if (RangeGrantRecord.HasMarker(payload.Span))
             {
                 var grant = RangeGrantRecord.Decode(payload.Span);
-                return grant.Position.Index == logIndex && grant.Position.Term == term
-                    ? true
-                    : throw new InvalidDataException("A committed grant has a different log position.");
+                return ValidatePosition(grant.Position, logIndex, term, "A committed grant has a different log position.");
             }
 
             if (RangeRetryRecord.HasMarker(payload.Span))
             {
                 var collection = RangeRetryRecord.Decode(payload.Span);
-                return collection.Position.Index == logIndex && collection.Position.Term == term
-                    ? true
-                    : throw new InvalidDataException("A committed receipt collection has a different log position.");
+                return ValidatePosition(collection.Position, logIndex, term, "A committed receipt collection has a different log position.");
             }
 
             if (RangeGeometryRecord.HasMarker(payload.Span))
             {
                 var geometry = RangeGeometryRecord.Decode(payload.Span);
-                return geometry.Position.Index == logIndex && geometry.Position.Term == term
-                    ? true
-                    : throw new InvalidDataException("A committed geometry record has a different log position.");
+                return ValidatePosition(geometry.Position, logIndex, term, "A committed geometry record has a different log position.");
             }
 
             if (ReplicaEntryPolicy.IsRangeTransfer(payload.Span))
             {
                 var record = RangeTransferRecord.Decode(payload.Span);
-                return record.Position.Index == logIndex && record.Position.Term == term
-                    ? true
-                    : throw new InvalidDataException("A committed range transfer has a different log position.");
+                return ValidatePosition(record.Position, logIndex, term, "A committed range transfer has a different log position.");
             }
 
             var decoded = DecodeCommitted(logIndex, term, payload);
             return RestoreRecord(in decoded);
         }
+
+        private static bool ValidatePosition(HandoffLogPosition position, ulong index, ulong term, string message) =>
+            position.Index == index && position.Term == term ? true : throw new InvalidDataException(message);
 
         private static bool ValidateVotingRecord(ulong index, ulong term, ReadOnlySpan<byte> payload) =>
             ReplicaVotingRecordCodec.TryDecode(payload, out var configuration) && configuration.Index == index && configuration.Term == term

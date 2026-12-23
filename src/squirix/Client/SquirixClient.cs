@@ -29,7 +29,7 @@ public sealed class SquirixClient : ISquirixClient
     public static ValueTask<ISquirixClient> ConnectAsync(CancellationToken cancellationToken = default) => ConnectFromSettingsAsync(cancellationToken: cancellationToken);
 
     /// <summary>Connects using appsettings.json with optional programmatic configuration.</summary>
-    /// <remarks>Set <c>Squirix:Client:ClusterRoutingEnabled</c> to true only for HTTPS seeds in one trusted dynamic cluster.
+    /// <remarks>Set the Squirix:Client:ClusterRoutingEnabled setting to true only for HTTPS seeds in one trusted dynamic cluster.
     /// The setting defaults to false. Discovered members may receive the configured credentials.</remarks>
     /// <param name="configure">Applies overrides and sets runtime options such as the bearer token provider.</param>
     /// <param name="cancellationToken">Cancellation token for loading settings and client warm-up.</param>

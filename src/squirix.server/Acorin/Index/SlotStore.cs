@@ -7,6 +7,7 @@ using Squirix.Server.Acorin.Cache;
 using Squirix.Server.Acorin.Disk;
 using Squirix.Server.Acorin.Layout;
 using Squirix.Server.Acorin.Primitives;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Acorin.Index;
 
@@ -58,11 +59,13 @@ internal sealed class SlotStore<T>
 
     internal KeyInventory? Inventory { get; }
 
-    internal SlotPage<T>? StoragePage(int page) => page < _slots.PageCount ? _slots.ReadPage((page << SlotPageBase.IndexBits) + 1) : null;
-
     internal int PageCount => _slots.PageCount;
 
-    internal int StorageLimit(int page) => _slots.StorageLimit(page);
+    internal SlotPage<T>? StoragePage(int page, out int limit)
+    {
+        limit = _slots.StorageLimit(page);
+        return page < _slots.PageCount && limit > 0 ? _slots.ReadPage((page << SlotPageBase.IndexBits) + 1) : null;
+    }
 
     /// <summary>Links a node whose key is not stored; call under the cache lock.</summary>
     /// <param name="key">The key.</param>
@@ -75,9 +78,10 @@ internal sealed class SlotStore<T>
     /// <param name="prepared">The encoded key and hash for this operation.</param>
     internal CacheSlot<T> AddLocked(SlotKey key, int hash, in CacheEntryRead<T> entry, EvictionNode<T>? policy, long? bytes, bool recovering = false, scoped in PreparedAcorinKey prepared = default)
     {
-        var position = Inventory == null ? default : RangeKeyInventory.Position.For(key);
         if (Keyed != null)
-            return AddKeyed(key, hash, in entry, policy, bytes, recovering, in prepared, position);
+            return AddKeyed(key, hash, in entry, policy, bytes, recovering, in prepared);
+
+        var position = Inventory == null ? default : RangeKeyInventory.Position.For(key);
 
         if (_previous == null && _table.NeedsRebuild(Count))
         {
@@ -91,7 +95,7 @@ internal sealed class SlotStore<T>
         var node = _slots.Add(key, hash, in entry, policy, bytes, out var slot);
         if (head == 0)
             _table.Used++;
-        Inventory?.Add(position);
+        Inventory?.Add(in position);
         Volatile.Write(ref head, slot);
         Count++;
         return node;
@@ -290,8 +294,9 @@ internal sealed class SlotStore<T>
         _slots.Release(page, offset, node.Slot);
     }
 
-    private CacheSlot<T> AddKeyed(SlotKey key, int hash, in CacheEntryRead<T> entry, EvictionNode<T>? policy, long? bytes, bool recovering, scoped in PreparedAcorinKey prepared, RangeKeyInventory.Position position)
+    private CacheSlot<T> AddKeyed(SlotKey key, int hash, in CacheEntryRead<T> entry, EvictionNode<T>? policy, long? bytes, bool recovering, scoped in PreparedAcorinKey prepared)
     {
+        var position = Inventory == null ? default : RangeKeyInventory.Position.For(key);
         var metadata = entry with { Value = default };
         var node = _slots.Add(key, hash, in metadata, policy, bytes, out _);
         try
@@ -299,7 +304,7 @@ internal sealed class SlotStore<T>
             var value = Keyed!.PrepareValue(in node, key, entry.Value, recovering, out var retiredRevision, in prepared);
             node.WriteValue(key, value);
             Keyed.CompleteWrite(in node, key, value, retiredRevision);
-            Inventory?.Add(position);
+            Inventory?.Add(in position);
             Count++;
             return node;
         }
@@ -411,11 +416,11 @@ internal sealed class SlotStore<T>
 
         internal long MembershipRevision => Volatile.Read(ref _membershipRevision);
 
-        internal void Add(RangeKeyInventory.Position position)
+        internal void Add(in RangeKeyInventory.Position position)
         {
             Volatile.Write(ref _membershipRevision, _membershipRevision + 1);
             var key = position.Key;
-            _ranges.Add(position);
+            _ranges.Add(in position);
             _slots.Add(PreviewSlotHash.GetSlot(key.Key), key);
             _scanKeys.Add(key);
         }
@@ -431,10 +436,9 @@ internal sealed class SlotStore<T>
         internal int CopyRangeKeys(int stored, ulong start, UInt128 end, SlotKey? after, Span<SlotKey> page)
         {
             // Both counts belong to the same writer lock. A partial rebuild cannot prove an empty interval.
-            if (_ranges.Count != stored)
-                throw new InvalidOperationException("The range key inventory does not cover the physical store.");
-
-            return _ranges.CopyRangeKeys(start, end, after, page);
+            return _ranges.Count == stored
+                ? _ranges.CopyRangeKeys(start, end, after, page)
+                : throw new InvalidOperationException("The range key inventory does not cover the physical store.");
         }
 
         internal SlotKey[] CopySlotKeys(int slot) =>

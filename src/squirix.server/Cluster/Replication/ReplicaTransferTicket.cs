@@ -116,7 +116,9 @@ internal sealed class ReplicaTransferTicket
                 return false;
         }
         else if (!GroupSnapshotStore.TryDecodePublished(_image, maxSnapshotBytes, out snapshot, out _, out failure))
+        {
             return false;
+        }
 
         var checksum = BinaryPrimitives.ReadUInt32LittleEndian(_image.AsSpan(_image.Length - sizeof(uint)));
         failure = true switch

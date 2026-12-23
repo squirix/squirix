@@ -40,13 +40,13 @@ internal sealed class ReplicaDistributedAccessRequest : ReplicaCommitRequestBase
     }
 
     /// <inheritdoc />
-    protected override byte[] Fingerprint() => ReplicaOperationFingerprints.DistributedAccess(OperationId, Scope, Key, _refresh);
-
-    /// <inheritdoc />
     internal override async ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaMutationFactory factory, ulong index, CancellationToken cancellationToken)
     {
         var prepared = await factory.PrepareDistributedAccessAsync(OperationId, Scope, Key, _refresh, index, cancellationToken).ConfigureAwait(false);
         Payload = prepared.Payload;
         return prepared.Mutation;
     }
+
+    /// <inheritdoc />
+    protected override byte[] Fingerprint() => ReplicaOperationFingerprints.DistributedAccess(OperationId, Scope, Key, _refresh);
 }

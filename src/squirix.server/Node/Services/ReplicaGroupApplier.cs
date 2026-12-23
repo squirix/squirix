@@ -1,15 +1,11 @@
 using System;
-using System.Collections.Immutable;
 using System.IO;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.Errors;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Replication;
@@ -37,7 +33,6 @@ internal sealed class ReplicaGroupApplier
 {
     /// <summary>The largest number of committed entries read from the log in one batch.</summary>
     private const int BatchSize = 1024;
-
     private readonly string _nodeId;
     private readonly IRequestCache<StoredValue> _local;
     private readonly IServerLogger _log;
@@ -78,22 +73,12 @@ internal sealed class ReplicaGroupApplier
 
     internal RangeServingPrefix? RangePrefix => Volatile.Read(ref _rangePrefix);
 
-    // A tombstone can arrive before local leadership and storage have finished shutting down.
+    /// <summary>Gets the serving prefix when publication is complete. A tombstone can precede local shutdown.</summary>
     internal RangeServingPrefix? ServingRangePrefix => RangeParticipant is RangeParticipant { MapPublished: false } ? null : RangePrefix;
 
     internal Guid? RangeCluster { get; init; }
 
     internal IRangeParticipant? RangeParticipant { get; init; }
-
-    // Called under the apply driver lease after restoring the cache and policy at the same position.
-    internal void RecoverRangePrefix(Guid cluster, ulong configuration, HandoffLogPosition applied, ReadOnlySpan<byte> image)
-    {
-        Volatile.Write(ref _rangePrefix, null);
-        if (applied.Index != AppliedIndex)
-            throw new InvalidDataException("Range ownership precedes or exceeds the restored state.");
-
-        Volatile.Write(ref _rangePrefix, RangeServingPrefix.Recover(cluster, GroupId, configuration, applied, image));
-    }
 
     /// <summary>Gets how many times a state transfer reset the applied index, which lets the apply loop tell a stopped group that got a new copy.</summary>
     internal long Reseeds => Volatile.Read(ref _reseeds);
@@ -116,6 +101,21 @@ internal sealed class ReplicaGroupApplier
     internal string GroupId { get; }
 
     internal INodeLocator? Owners { get; init; }
+
+    /// <summary>Called under the apply driver lease after restoring the cache and policy at the same position.</summary>
+    /// <param name="cluster">The cluster identifier.</param>
+    /// <param name="configuration">The expected membership configuration.</param>
+    /// <param name="applied">The applied log position.</param>
+    /// <param name="image">The range image.</param>
+    /// <exception cref="InvalidDataException">The image and restored state have different applied indexes.</exception>
+    internal void RecoverRangePrefix(Guid cluster, ulong configuration, HandoffLogPosition applied, ReadOnlySpan<byte> image)
+    {
+        Volatile.Write(ref _rangePrefix, null);
+        if (applied.Index != AppliedIndex)
+            throw new InvalidDataException("Range ownership precedes or exceeds the restored state.");
+
+        Volatile.Write(ref _rangePrefix, RangeServingPrefix.Recover(cluster, GroupId, configuration, applied, image));
+    }
 
     /// <summary>Waits until the applied index reaches <paramref name="index" />, woken by the apply that gets it there, without polling.</summary>
     /// <param name="index">The log index that must be applied.</param>
@@ -187,7 +187,7 @@ internal sealed class ReplicaGroupApplier
     internal async Task CatchUpAsync(IFollowerLog log, ulong durableAppliedIndex, ulong commitIndex, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(log);
-        if (RangeCluster.HasValue && (!_seeded || durableAppliedIndex > AppliedIndex))
+        if (RangeCluster is not null && (!_seeded || durableAppliedIndex > AppliedIndex))
         {
             Volatile.Write(ref _rangePrefix, null);
             _pendingRangeBase = null;
@@ -219,6 +219,7 @@ internal sealed class ReplicaGroupApplier
 
         if (AppliedIndex >= commitIndex)
             return;
+
         // The flow suppression covers only the start, and must be undone on this thread before the apply is awaited.
         Task reapply;
         if (ExecutionContext.IsFlowSuppressed())
@@ -242,7 +243,7 @@ internal sealed class ReplicaGroupApplier
         Volatile.Write(ref _rangePrefix, null);
         _pendingRangeBase = null;
         _advanced.Notify(index);
-        _seeded = !RangeCluster.HasValue;
+        _seeded = RangeCluster is null;
         _ = Interlocked.Increment(ref _reseeds);
     }
 
@@ -282,6 +283,25 @@ internal sealed class ReplicaGroupApplier
     private static GroupIdempotencyRecord BuildOutcome(ulong logIndex, in ReplicaLogRecord record, bool trackRoutingKey) => record.LogIndex == logIndex
         ? ReplicaOutcomeRecovery.OutcomeOf(in record, trackRoutingKey)
         : ThrowHelper.Throw<GroupIdempotencyRecord>(new InvalidDataException($"Replica log entry {logIndex} carries the record of entry {record.LogIndex}."));
+
+    private static ReplicaVotingRecord? ReadRangeVotingRecord(HandoffLogPosition position, ReadOnlyMemory<byte> payload)
+    {
+        var entry = new FollowerLogEntry(position.Index, position.Term, payload);
+        if (ReplicaEntryPolicy.IsLeaderNoop(in entry))
+            return null;
+
+        var valid = ReplicaVotingRecordCodec.TryDecode(payload.Span, out var voting) && voting.Index == position.Index && voting.Term == position.Term;
+        return valid ? voting : throw new InvalidDataException("Unsupported or mismatched range data record.");
+    }
+
+    private static bool IsVotingRecord(ulong index, ReadOnlyMemory<byte> payload)
+    {
+        if (!ReplicaVotingRecordCodec.HasMarker(payload.Span))
+            return false;
+
+        var valid = ReplicaVotingRecordCodec.TryDecode(payload.Span, out var configuration) && configuration.Index == index;
+        return valid ? true : throw new InvalidDataException($"Replica log entry {index} carries an invalid voting configuration.");
+    }
 
     /// <summary>Applies the next committed entry to memory, records its outcome when asked to, and advances the applied index to it.</summary>
     /// <param name="logIndex">The log index of the entry.</param>
@@ -373,65 +393,30 @@ internal sealed class ReplicaGroupApplier
         {
             if (RangeParticipant is not RangeParticipant participant || _pendingRangeBase == null)
                 throw new InvalidDataException("A range mutation needs a recovered participant.");
+
             // A snapshot installation must drain replay that has already checked ownership.
             using var effect = replayThrough == 0 ? default : await ReplayEffectGate.LockAsync(token).ConfigureAwait(false);
             next = await participant.ApplyMutationAsync(new FollowerLogEntry(index, term, payload), _local, outcomes, token, replayThrough).ConfigureAwait(false);
         }
         else if (RangeGrantRecord.HasMarker(payload.Span))
         {
-            var item = RangeGrantRecord.Decode(payload.Span);
-            if (item.Position != position || item.Cluster != cluster || item.Group != ReplicaGroup ||
-                _pendingRangeBase == null || _pendingRangeBase.Image.Applied.Index != AppliedIndex ||
-                RangeParticipant is not RangeParticipant participant)
-                throw new InvalidDataException("Grant was committed outside its owning prefix.");
-            next = participant.ApplyGrant(item);
+            next = ApplyGrant(cluster, position, payload.Span);
         }
         else if (RangeRetryRecord.HasMarker(payload.Span))
         {
-            var item = RangeRetryRecord.Decode(payload.Span);
-            if (item.Cluster != cluster || item.Group != ReplicaGroup ||
-                _pendingRangeBase == null || _pendingRangeBase.Image.Applied.Index != AppliedIndex ||
-                RangeParticipant is not RangeParticipant participant)
-                throw new InvalidDataException("Receipt collection was committed outside its owning prefix.");
-            next = participant.ApplyRetryCollection(item, position, outcomes);
+            next = ApplyRetry(cluster, position, payload.Span, outcomes);
         }
         else if (RangeGeometryRecord.HasMarker(payload.Span))
         {
-            var item = RangeGeometryRecord.Decode(payload.Span);
-            if (item.Position != position || item.Cluster != cluster || item.Group != ReplicaGroup ||
-                _pendingRangeBase == null || _pendingRangeBase.Image.Applied.Index != AppliedIndex ||
-                RangeParticipant is not RangeParticipant participant)
-                throw new InvalidDataException("Geometry was committed outside its owning prefix.");
-            next = participant.ApplyGeometry(item);
+            next = ApplyGeometry(cluster, position, payload.Span);
         }
         else if (ReplicaEntryPolicy.IsRangeTransfer(payload.Span))
         {
-            var record = RangeTransferRecord.Decode(payload.Span);
-            var configuration = record.Group == record.Identity.Target ? record.Identity.TargetConfiguration : record.Identity.SourceConfiguration;
-            if (record.Position != position || record.Identity.Cluster != cluster || record.Group != ReplicaGroup ||
-                _pendingRangeBase == null || RangeParticipant == null)
-                throw new InvalidDataException("A committed range transfer lacks a matching participant and recovered boundary.");
-
-            var replay = _pendingRangeBase.ForkReplay();
-            if (replay.Last.Index != AppliedIndex || !_pendingRangeBase.Matches(cluster, ReplicaGroup, configuration, replay.Last))
-                throw new InvalidDataException("A committed transfer does not follow the applied configuration.");
-
-            replay.Append(payload.Span, position);
-            using var effect = record.Step is RangeTransferStep.Activate or RangeTransferStep.Retire
-                ? await ReplayEffectGate.LockAsync(token).ConfigureAwait(false) : default;
-            next = await RangeParticipant.ApplyAsync(record, token, replayThrough).ConfigureAwait(false);
-            if (next == null || !next.Matches(cluster, ReplicaGroup, configuration, position) ||
-                next.ForkReplay().Latest(record.Identity.Attempt) != replay.Latest(record.Identity.Attempt))
-                throw new InvalidDataException("The applied range prefix does not include the committed transition.");
+            next = await ApplyTransferAsync(cluster, position, payload, replayThrough, token).ConfigureAwait(false);
         }
         else
         {
-            ReplicaVotingRecord? voting = null;
-            var entry = new FollowerLogEntry(index, term, payload);
-            if (!ReplicaEntryPolicy.IsLeaderNoop(in entry) &&
-                (!ReplicaVotingRecordCodec.TryDecode(payload.Span, out voting) || voting.Index != index || voting.Term != term))
-                throw new InvalidDataException("Unsupported or mismatched range data record.");
-
+            var voting = ReadRangeVotingRecord(position, payload);
             if (RangeParticipant != null)
                 next = await RangeParticipant.AdvanceAsync(position, voting, token).ConfigureAwait(false);
         }
@@ -440,16 +425,64 @@ internal sealed class ReplicaGroupApplier
         Volatile.Write(ref _rangePrefix, next);
     }
 
-    private static bool IsVotingRecord(ulong index, ReadOnlyMemory<byte> payload)
+    private RangeParticipant RequireParticipant(bool ownsRecord, string message)
     {
-        if (ReplicaVotingRecordCodec.HasMarker(payload.Span))
-        {
-            return ReplicaVotingRecordCodec.TryDecode(payload.Span, out var configuration) && configuration.Index == index
-                ? true
-                : throw new InvalidDataException($"Replica log entry {index} carries an invalid voting configuration.");
-        }
+        var valid = ownsRecord && _pendingRangeBase != null && _pendingRangeBase.Image.Applied.Index == AppliedIndex;
+        return valid && RangeParticipant is RangeParticipant participant ? participant : throw new InvalidDataException(message);
+    }
 
-        return false;
+    private RangeServingPrefix ApplyGrant(Guid cluster, HandoffLogPosition position, ReadOnlySpan<byte> payload)
+    {
+        var item = RangeGrantRecord.Decode(payload);
+        var participant = RequireParticipant(
+            item.Position == position && item.Cluster == cluster && item.Group == ReplicaGroup,
+            "Grant was committed outside its owning prefix.");
+        return participant.ApplyGrant(item);
+    }
+
+    private RangeServingPrefix ApplyRetry(Guid cluster, HandoffLogPosition position, ReadOnlySpan<byte> payload, GroupIdempotencyState? outcomes)
+    {
+        var item = RangeRetryRecord.Decode(payload);
+        var participant = RequireParticipant(
+            item.Cluster == cluster && item.Group == ReplicaGroup,
+            "Receipt collection was committed outside its owning prefix.");
+        return Services.RangeParticipant.Retry.ApplyRetryCollection(participant, item, position, outcomes);
+    }
+
+    private RangeServingPrefix ApplyGeometry(Guid cluster, HandoffLogPosition position, ReadOnlySpan<byte> payload)
+    {
+        var item = RangeGeometryRecord.Decode(payload);
+        var participant = RequireParticipant(
+            item.Position == position && item.Cluster == cluster && item.Group == ReplicaGroup,
+            "Geometry was committed outside its owning prefix.");
+        return Services.RangeParticipant.Geometry.ApplyGeometry(participant, item);
+    }
+
+    private async ValueTask<RangeServingPrefix?> ApplyTransferAsync(
+        Guid cluster,
+        HandoffLogPosition position,
+        ReadOnlyMemory<byte> payload,
+        ulong replayThrough,
+        CancellationToken token)
+    {
+        var record = RangeTransferRecord.Decode(payload.Span);
+        var configuration = record.Group == record.Identity.Target ? record.Identity.TargetConfiguration : record.Identity.SourceConfiguration;
+        if (record.Position != position || record.Identity.Cluster != cluster || record.Group != ReplicaGroup ||
+            _pendingRangeBase == null || RangeParticipant == null)
+            throw new InvalidDataException("A committed range transfer lacks a matching participant and recovered boundary.");
+
+        var replay = _pendingRangeBase.ForkReplay();
+        if (replay.Last.Index != AppliedIndex || !_pendingRangeBase.Matches(cluster, ReplicaGroup, configuration, replay.Last))
+            throw new InvalidDataException("A committed transfer does not follow the applied configuration.");
+
+        replay.Append(payload.Span, position);
+        using var effect = record.Step is RangeTransferStep.Activate or RangeTransferStep.Retire
+            ? await ReplayEffectGate.LockAsync(token).ConfigureAwait(false)
+            : default;
+        var next = await RangeParticipant.ApplyAsync(record, token, replayThrough).ConfigureAwait(false);
+        var matches = next?.Matches(cluster, ReplicaGroup, configuration, position) == true &&
+            next.ForkReplay().Latest(record.Identity.Attempt) == replay.Latest(record.Identity.Attempt);
+        return matches ? next : throw new InvalidDataException("The applied range prefix does not include the committed transition.");
     }
 
     private async Task ReapplyCoreAsync(IFollowerLog log, ulong commitIndex, CancellationToken cancellationToken)
@@ -476,8 +509,12 @@ internal sealed class ReplicaGroupApplier
                 // Only successful replay of that exact entry can discharge its outstanding pin.
                 if (ReplicaEntryPolicy.IsControlRecord(entry.PayloadSpan))
                 {
-                    _ = log.Idempotency.TryReleaseUnresolved(GroupRecordKinds.ControlScope,
-                        ReplicaLeaderOperationId.Create(entry.Term, entry.LogIndex), entry.LogIndex, entry.Term, GroupRecordKind.Control);
+                    _ = log.Idempotency.TryReleaseUnresolved(
+                        GroupRecordKinds.ControlScope,
+                        ReplicaLeaderOperationId.Create(entry.Term, entry.LogIndex),
+                        entry.LogIndex,
+                        entry.Term,
+                        GroupRecordKind.Control);
                 }
             }
         }

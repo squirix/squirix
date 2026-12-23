@@ -5,20 +5,18 @@ using Squirix.Server.Cluster.Dynamic;
 
 namespace Squirix.Server.Node.Services;
 
-/// <summary>Space-Saving upper bound. Count minus Error is guaranteed demand for this hash.</summary>
-internal readonly record struct RangeDemandKey(ulong Hash, long Count, long Error);
-
 /// <summary>One externally synchronized client window. Neither the histogram nor the sketch stores key material.</summary>
 internal sealed class RangeDemandSketch
 {
     private const int Capacity = 64;
     private const int Bins = 256;
 
-    // The frozen placement policy already budgets 200 bp of noise. Do not silently add more
-    // uncertainty when reducing the sketch to the exact-weight input of RangeSplitPlanner.
+    /// <summary>
+    /// The frozen placement policy already budgets 200 bp of noise. Do not silently add more
+    /// uncertainty when reducing the sketch to the exact-weight input of RangeSplitPlanner.
+    /// </summary>
     private const int NoiseFloorBasisPoints = 200;
-
-    private readonly Dictionary<ulong, int> _positions = new(Capacity);
+    private readonly Dictionary<ulong, int> _positions = [with(Capacity)];
     private readonly RangeDemandKey[] _heap = new RangeDemandKey[Capacity];
     private readonly long[] _histogram = new long[Bins];
 
@@ -26,57 +24,14 @@ internal sealed class RangeDemandSketch
 
     internal long P99Ticks => Count == 0 ? 0 : Percentile(_histogram, Count);
 
-    internal void Observe(ulong hash, long latencyTicks)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(latencyTicks);
-        Count = checked(Count + 1);
-        _histogram[Bin(latencyTicks)]++;
-
-        if (_positions.TryGetValue(hash, out int index))
-        {
-            var key = _heap[index];
-            Sink(index, key with { Count = key.Count + 1 });
-        }
-        else if (_positions.Count < Capacity)
-        {
-            index = _positions.Count;
-            var key = new RangeDemandKey(hash, 1, 0);
-            while (index != 0 && Less(key, _heap[(index - 1) / 2]))
-            {
-                Put(index, _heap[(index - 1) / 2]);
-                index = (index - 1) / 2;
-            }
-
-            Put(index, key);
-        }
-        else
-        {
-            var minimum = _heap[0];
-            _positions.Remove(minimum.Hash);
-            // The new hash could have contributed at most the evicted minimum before this observation.
-            // Restore the dictionary size first so Sink traverses all occupied heap slots.
-            _positions.Add(hash, 0);
-            Sink(0, new(hash, minimum.Count + 1, minimum.Count));
-        }
-    }
-
-    internal long[] Histogram() => (long[])_histogram.Clone();
-
-    internal RangeDemandKey[] Keys()
-    {
-        var result = _heap[.._positions.Count];
-        Array.Sort(result, static (a, b) => a.Hash.CompareTo(b.Hash));
-        return result;
-    }
-
     internal static bool TryMergeHistogram(Span<long> destination, ReadOnlySpan<long> source)
     {
-        if (destination.Overlaps(source, out int offset) && offset != 0)
+        if (destination.Overlaps(source, out var offset) && offset != 0)
             return false;
-        if (!TryTotal(destination, out long current) || !TryTotal(source, out long added) || added > long.MaxValue - current)
+        if (!TryTotal(destination, out var current) || !TryTotal(source, out var added) || added > long.MaxValue - current)
             return false;
 
-        for (int i = 0; i < Bins; i++)
+        for (var i = 0; i < Bins; i++)
             destination[i] += source[i];
         return true;
     }
@@ -84,7 +39,7 @@ internal sealed class RangeDemandSketch
     internal static bool TryP99(ReadOnlySpan<long> histogram, out long ticks)
     {
         ticks = 0;
-        if (!TryTotal(histogram, out long total) || total == 0)
+        if (!TryTotal(histogram, out var total) || total == 0)
             return false;
         ticks = Percentile(histogram, total);
         return true;
@@ -96,10 +51,10 @@ internal sealed class RangeDemandSketch
         if (keys.Length is < 4 or > Capacity || completedRequests < 100)
             return false;
 
-        long remaining = completedRequests;
+        var remaining = completedRequests;
         long uncertainty = 0;
         Span<RangeSplitPlanner.Sample> sorted = stackalloc RangeSplitPlanner.Sample[keys.Length];
-        for (int i = 0; i < keys.Length; i++)
+        for (var i = 0; i < keys.Length; i++)
         {
             var key = keys[i];
             if (key.Error < 0 || key.Error >= key.Count || key.Count > remaining || key.Count > completedRequests / 2)
@@ -114,14 +69,59 @@ internal sealed class RangeDemandSketch
             return false;
 
         sorted.Sort(static (a, b) => a.Hash.CompareTo(b.Hash));
-        for (int i = 1; i < sorted.Length; i++)
+        for (var i = 1; i < sorted.Length; i++)
         {
             if (sorted[i].Hash == sorted[i - 1].Hash)
                 return false;
         }
 
-        samples = sorted.ToArray();
+        samples = new RangeSplitPlanner.Sample[sorted.Length];
+        sorted.CopyTo(samples);
         return true;
+    }
+
+    internal void Observe(ulong hash, long latencyTicks)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(latencyTicks);
+        Count = checked(Count + 1);
+        _histogram[Bin(latencyTicks)]++;
+
+        if (_positions.TryGetValue(hash, out var index))
+        {
+            var key = _heap[index];
+            Sink(index, key with { Count = key.Count + 1 });
+        }
+        else if (_positions.Count < Capacity)
+        {
+            index = _positions.Count;
+            var key = new RangeDemandKey(hash, 1, 0);
+            while (index != 0 && Less(in key, in _heap[(index - 1) / 2]))
+            {
+                Put(index, in _heap[(index - 1) / 2]);
+                index = (index - 1) / 2;
+            }
+
+            Put(index, in key);
+        }
+        else
+        {
+            var minimum = _heap[0];
+            _ = _positions.Remove(minimum.Hash);
+
+            // The new hash could have contributed at most the evicted minimum before this observation.
+            // Restore the dictionary size first so Sink traverses all occupied heap slots.
+            _positions.Add(hash, 0);
+            Sink(0, new(hash, minimum.Count + 1, minimum.Count));
+        }
+    }
+
+    internal long[] Histogram() => _histogram[..];
+
+    internal RangeDemandKey[] Keys()
+    {
+        var result = _heap[.._positions.Count];
+        Array.Sort(result, static (a, b) => a.Hash.CompareTo(b.Hash));
+        return result;
     }
 
     private static bool TryTotal(ReadOnlySpan<long> histogram, out long total)
@@ -129,7 +129,7 @@ internal sealed class RangeDemandSketch
         total = 0;
         if (histogram.Length != Bins)
             return false;
-        foreach (long count in histogram)
+        foreach (var count in histogram)
         {
             if (count < 0 || count > long.MaxValue - total)
                 return false;
@@ -139,20 +139,24 @@ internal sealed class RangeDemandSketch
         return true;
     }
 
-    // Exact ticks through 15, pairs through 31, then four equal-width bins per power of two.
-    // Always report the upper edge so a latency guard cannot miss a breach within a bin.
+    /// <summary>
+    /// Exact ticks through 15, pairs through 31, then four equal-width bins per power of two.
+    /// Always report the upper edge so a latency guard cannot miss a breach within a bin.
+    /// </summary>
+    /// <param name="ticks">The measured duration in ticks.</param>
+    /// <returns>The histogram bin for this duration.</returns>
     private static int Bin(long ticks)
     {
         if (ticks < 32)
-            return ticks < 16 ? (int)ticks : 16 + (int)((ticks - 16) >> 1);
-        int exponent = BitOperations.Log2((ulong)ticks);
-        return 24 + ((exponent - 5) * 4) + (int)((ticks >> (exponent - 2)) & 3);
+            return ticks < 16 ? int.CreateChecked(ticks) : 16 + int.CreateChecked((ticks - 16) >> 1);
+        var exponent = BitOperations.Log2(ulong.CreateChecked(ticks));
+        return 24 + ((exponent - 5) * 4) + int.CreateChecked((ticks >> (exponent - 2)) & 3);
     }
 
     private static long Percentile(ReadOnlySpan<long> histogram, long total)
     {
-        long rank = total - (total / 100);
-        for (int i = 0; i < histogram.Length; i++)
+        var rank = total - (total / 100);
+        for (var i = 0; i < histogram.Length; i++)
         {
             if (rank > histogram[i])
             {
@@ -162,34 +166,34 @@ internal sealed class RangeDemandSketch
 
             if (i < 24)
                 return i < 16 ? i : 17 + ((i - 16) * 2);
-            int shift = 3 + ((i - 24) / 4);
-            return (long)(((5UL + (uint)(i & 3)) << shift) - 1);
+            var shift = 3 + ((i - 24) / 4);
+            return long.CreateTruncating(((5UL + uint.CreateChecked(i & 3)) << shift) - 1);
         }
 
         throw new InvalidOperationException("The histogram does not contain its declared sample count.");
     }
 
-    private static bool Less(RangeDemandKey a, RangeDemandKey b) =>
+    private static bool Less(in RangeDemandKey a, in RangeDemandKey b) =>
         a.Count < b.Count || (a.Count == b.Count && a.Hash < b.Hash);
 
-    private void Sink(int index, RangeDemandKey key)
+    private void Sink(int index, in RangeDemandKey key)
     {
-        int count = _positions.Count;
+        var count = _positions.Count;
         while ((2 * index) + 1 < count)
         {
-            int child = (2 * index) + 1;
-            if (child + 1 < count && Less(_heap[child + 1], _heap[child]))
+            var child = (2 * index) + 1;
+            if (child + 1 < count && Less(in _heap[child + 1], in _heap[child]))
                 child++;
-            if (!Less(_heap[child], key))
+            if (!Less(in _heap[child], in key))
                 break;
-            Put(index, _heap[child]);
+            Put(index, in _heap[child]);
             index = child;
         }
 
-        Put(index, key);
+        Put(index, in key);
     }
 
-    private void Put(int index, RangeDemandKey key)
+    private void Put(int index, in RangeDemandKey key)
     {
         _heap[index] = key;
         _positions[key.Hash] = index;

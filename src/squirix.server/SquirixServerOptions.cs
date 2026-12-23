@@ -8,7 +8,6 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability.Metrics;
-using Squirix.Transport.Wire;
 
 namespace Squirix.Server;
 

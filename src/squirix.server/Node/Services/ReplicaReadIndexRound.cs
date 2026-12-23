@@ -114,15 +114,16 @@ internal sealed class ReplicaReadIndexRound
     /// <param name="members">The group members in slot order.</param>
     /// <param name="header">The immutable request identity shared by this pipeline's follower senders.</param>
     /// <returns>The observing transport.</returns>
+    /// <exception cref="ArgumentException">The header or membership does not identify the current pipeline.</exception>
     internal IReplicaRpcGateway Observing(IReplicaRpcGateway inner, string[] members, in ReplicaRpcHeader header)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(members);
-        if (header.Term != _term || members.Length != _voting.SlotCount || header.LeaderNodeId != members[_leaderSlot] ||
-            header.SenderNodeId != header.LeaderNodeId || string.IsNullOrEmpty(header.GroupId))
-            throw new ArgumentException("Read observer requires the current pipeline identity.", nameof(header));
-
-        return new ObservingGateway(this, inner, members, in header);
+        var invalid = header.Term != _term || members.Length != _voting.SlotCount || !string.Equals(header.LeaderNodeId, members[_leaderSlot], StringComparison.Ordinal) ||
+            !string.Equals(header.SenderNodeId, header.LeaderNodeId, StringComparison.Ordinal) || string.IsNullOrEmpty(header.GroupId);
+        return invalid
+            ? throw new ArgumentException("Read observer requires the current pipeline identity.", nameof(header))
+            : new ObservingGateway(this, inner, members, in header);
     }
 
     /// <summary>Gets the ticket of a request about to be sent: the sequence number of the last round started.</summary>

@@ -28,37 +28,51 @@ internal sealed partial class CatalogHandoffPeerClient
         if (_leaders.TryGetLeader(placement.StorageId, out var hint) && placement.EffectiveVoters.AsSpan().Contains(hint.NodeId))
         {
             contacted = hint.NodeId;
-            if (await TryOwnerAsync(contacted).ConfigureAwait(false) is { } first)
+            if (await ContactRetirementAsync(catalog, request, proof.CommitIndex, placement.EffectivePromotion?.ConfigurationTerm ?? proof.Term, contacted, token).ConfigureAwait(false) is { } first)
                 return first;
         }
 
         foreach (var voter in placement.EffectiveVoters)
         {
-            if (voter != contacted && await TryOwnerAsync(voter).ConfigureAwait(false) is { } result)
+            if (!string.Equals(voter, contacted, StringComparison.Ordinal) && await ContactRetirementAsync(catalog, request, proof.CommitIndex, placement.EffectivePromotion?.ConfigurationTerm ?? proof.Term, voter, token).ConfigureAwait(false) is { } result)
                 return result;
         }
 
         throw ServerOpContract.SlotTransferInProgress();
+    }
 
-        async Task<RangeGroupLifecycleProof?> TryOwnerAsync(string node)
+    private async Task<RangeGroupLifecycleProof?> ContactRetirementAsync(
+        CatalogHostState catalog,
+        RangeRetirementFrame request,
+        ulong commitIndex,
+        ulong configurationTerm,
+        string node,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!Current())
+            throw ServerOpContract.SlotTransferInProgress();
+
+        var reply = await ContactControlAsync(
+            node,
+            PeerOperation.RangeRetirement,
+            request,
+            RangeRetirementFrame.Parser,
+            ct => _local is IRangeRetirementHandler handler
+                ? handler.ExecuteRetirementAsync(node, request, ct)
+                : Task.FromResult<RangeRetirementFrame?>(null),
+            token).ConfigureAwait(false);
+        if (reply == null)
+            return null;
+        return !Current() || !request.Matches(reply) || reply.Value.BarrierIndex <= commitIndex ||
+            reply.Value.BarrierTerm < configurationTerm
+                ? throw ServerOpContract.SlotTransferInProgress()
+                : reply.Value;
+
+        bool Current()
         {
-            token.ThrowIfCancellationRequested();
-            if (!Current())
-                throw ServerOpContract.SlotTransferInProgress();
-
-            var reply = await ContactControlAsync(node, PeerOperation.RangeRetirement, request, RangeRetirementFrame.Parser,
-                ct => _local is IRangeRetirementHandler handler ? handler.ExecuteRetirementAsync(node, request, ct) :
-                    Task.FromResult<RangeRetirementFrame?>(null), token).ConfigureAwait(false);
-            if (reply == null)
-                return null;
-            if (!Current() || !request.Matches(reply) || reply.Value.BarrierIndex <= proof.CommitIndex ||
-                reply.Value.BarrierTerm < (placement.EffectivePromotion?.ConfigurationTerm ?? proof.Term))
-                throw ServerOpContract.SlotTransferInProgress();
-
-            return reply.Value;
-
-            bool Current() => catalog.IsMetadataVoter(_self) && request.Find(catalog.Current) is { } current &&
-                current.EffectiveVoters.AsSpan().Contains(node);
+            return catalog.IsMetadataVoter(_self) && request.Find(catalog.Current) is { } current &&
+            current.EffectiveVoters.AsSpan().Contains(node);
         }
     }
 }

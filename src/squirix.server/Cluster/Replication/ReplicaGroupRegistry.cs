@@ -223,9 +223,10 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
 
         var plan = placement?.Plan;
         var groupId = plan?.StorageId ?? CatalogLogCommand.GroupId;
+
         // Later replacements move earlier promotions into history. Only original voters
         // may ever seed genesis, even when the most recent learner is another node.
-        var learner = metadata != null || (plan != null && !plan.Voters.AsSpan().Contains(local));
+        var learner = metadata != null || plan?.Voters.AsSpan().Contains(local) == false;
         using var guard = await _groupChanges.LockAsync(token).ConfigureAwait(false);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var groups = OpenedGroups;
@@ -343,7 +344,12 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         try
         {
             var composition = plan == null && !learner ? _composition : GroupComposition.Create(groupId);
-            log = new FollowerLog(_root, groupId, composition, _loggerFactory.CreateLogger<FollowerLog>(), _options,
+            log = new FollowerLog(
+                _root,
+                groupId,
+                composition,
+                _loggerFactory.CreateLogger<FollowerLog>(),
+                _options,
                 plan == null ? null : EntryPolicy.RangeCluster);
             await log.OpenAsync(cancellationToken).ConfigureAwait(false);
 

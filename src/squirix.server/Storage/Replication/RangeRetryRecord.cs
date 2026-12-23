@@ -3,39 +3,30 @@ using System.Buffers;
 using System.IO;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using static Squirix.Server.Runtime.Contracts.HandoffFields;
 
 namespace Squirix.Server.Storage.Replication;
 
 /// <summary>The leader obtains a quorum time bound once. Replicas and recovery only consume the committed cutoff.</summary>
-internal sealed record RangeRetryRecord(Guid Cluster, Guid Group, ulong Configuration, HandoffLogPosition Position, long CutoffUtcTicks,
+/// <param name="Cluster">The cluster identifier.</param>
+/// <param name="Group">The replica group.</param>
+/// <param name="Configuration">The committed configuration revision.</param>
+/// <param name="Position">The committed log position.</param>
+/// <param name="CutoffUtcTicks">The committed collection cutoff in UTC ticks.</param>
+/// <param name="PreviousBatch">The preceding batch identifier for continuation records.</param>
+internal sealed record RangeRetryRecord(
+    Guid Cluster,
+    Guid Group,
+    ulong Configuration,
+    HandoffLogPosition Position,
+    long CutoffUtcTicks,
     Guid PreviousBatch = default)
 {
     private const byte Collection = 0x81;
 
     internal static bool HasMarker(ReadOnlySpan<byte> payload) =>
         payload.Length >= 8 && payload.StartsWith("SQR3"u8) && payload[7] == Collection;
-
-    internal byte[] Encode()
-    {
-        Validate();
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new WireWriter(buffer);
-        writer.Raw("SQR3"u8);
-        writer.Byte(PreviousBatch == Guid.Empty ? (byte)1 : (byte)2);
-        writer.Byte(10);
-        writer.Byte(RangePartitioner.Version);
-        writer.Byte(Collection);
-        WriteGuid(ref writer, Cluster);
-        WriteGuid(ref writer, Group);
-        writer.Unsigned(Configuration);
-        WritePosition(ref writer, Position);
-        writer.Signed(CutoffUtcTicks);
-        if (PreviousBatch != Guid.Empty)
-            WriteGuid(ref writer, PreviousBatch);
-        return buffer.WrittenSpan.ToArray();
-    }
 
     internal static RangeRetryRecord Decode(ReadOnlySpan<byte> payload)
     {
@@ -50,6 +41,28 @@ internal sealed record RangeRetryRecord(Guid Cluster, Guid Group, ulong Configur
             throw new InvalidDataException("Trailing receipt collection bytes.");
         item.Validate();
         return item;
+    }
+
+    internal byte[] Encode()
+    {
+        Validate();
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new WireWriter(buffer);
+        writer.Raw("SQR3"u8);
+        const byte initial = 1;
+        const byte continuation = 2;
+        writer.Byte(PreviousBatch == Guid.Empty ? initial : continuation);
+        writer.Byte(10);
+        writer.Byte(RangePartitioner.Version);
+        writer.Byte(Collection);
+        WriteGuid(ref writer, Cluster);
+        WriteGuid(ref writer, Group);
+        writer.Unsigned(Configuration);
+        WritePosition(ref writer, Position);
+        writer.Signed(CutoffUtcTicks);
+        if (PreviousBatch != Guid.Empty)
+            WriteGuid(ref writer, PreviousBatch);
+        return WireReader.CopyBytes(buffer.WrittenSpan);
     }
 
     private void Validate()

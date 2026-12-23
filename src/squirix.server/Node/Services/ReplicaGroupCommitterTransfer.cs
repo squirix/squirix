@@ -2,7 +2,6 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
-using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
 
@@ -74,19 +73,9 @@ internal static class ReplicaGroupCommitterTransfer
             }
             else if (committer.Registry.EntryPolicy.RangeCluster is { } cluster)
             {
-                var prefix = committer.Applier.RangePrefix;
-                if (prefix == null || frozen == null || snapshot.RangeImage.IsEmpty ||
-                    snapshot.LastIncludedIndex != snapshot.CommitIndex || snapshot.LastIncludedTerm > target.Term ||
-                    snapshot.VotingConfiguration is not { } voting || prefix.Image.Group.ToString("N") != snapshot.GroupId ||
-                    !prefix.Matches(cluster, prefix.Image.Group, voting.Index, new(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm)) ||
-                    !await frozen.CaptureAsync(prefix, snapshot.RangeImage, cancellationToken).ConfigureAwait(false))
-                    return (ReplicaTransferOutcome.NotReady, default);
-
-                status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-                if (!ReferenceEquals(committer.RunningPipeline, target.Pipeline) || committer.LeadershipRefusal(in status, target.Term) != null)
-                    return (ReplicaTransferOutcome.NotLeading, default);
-                if (!ReferenceEquals(prefix, committer.Applier.RangePrefix) || committer.Applier.AppliedIndex != snapshot.LastIncludedIndex)
-                    return (ReplicaTransferOutcome.PendingApply, default);
+                var rejection = await committer.CaptureRangeAsync(target, cluster, log, snapshot, frozen, cancellationToken).ConfigureAwait(false);
+                if (rejection is { } reason)
+                    return (reason, default);
             }
             else if (!snapshot.RangeImage.IsEmpty)
             {
@@ -95,6 +84,30 @@ internal static class ReplicaGroupCommitterTransfer
 
             pin.Hold(snapshot.LastIncludedIndex);
             return (ReplicaTransferOutcome.Transferred, snapshot);
+        }
+
+        private async Task<ReplicaTransferOutcome?> CaptureRangeAsync(
+            (IReplicaCommitPipeline Pipeline, ulong Term) target,
+            Guid cluster,
+            IFollowerLog log,
+            GroupSnapshot snapshot,
+            ReplicaGroupEntries.Frozen? frozen,
+            CancellationToken cancellationToken)
+        {
+            var prefix = committer.Applier.RangePrefix;
+            if (prefix == null || frozen == null || snapshot.RangeImage.IsEmpty ||
+                snapshot.LastIncludedIndex != snapshot.CommitIndex || snapshot.LastIncludedTerm > target.Term ||
+                snapshot.VotingConfiguration is not { } voting || !string.Equals(prefix.Image.Group.ToString("N"), snapshot.GroupId, StringComparison.Ordinal) ||
+                !prefix.Matches(cluster, prefix.Image.Group, voting.Index, new(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm)) ||
+                !await frozen.CaptureAsync(prefix, snapshot.RangeImage, cancellationToken).ConfigureAwait(false))
+                return ReplicaTransferOutcome.NotReady;
+
+            var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+            if (!ReferenceEquals(committer.RunningPipeline, target.Pipeline) || committer.LeadershipRefusal(in status, target.Term) != null)
+                return ReplicaTransferOutcome.NotLeading;
+            return ReferenceEquals(prefix, committer.Applier.RangePrefix) && committer.Applier.AppliedIndex == snapshot.LastIncludedIndex
+                ? null
+                : ReplicaTransferOutcome.PendingApply;
         }
 
         /// <summary>Flushes the applied index once nothing waits to be applied and the idempotency outcomes of the log are rebuilt.</summary>

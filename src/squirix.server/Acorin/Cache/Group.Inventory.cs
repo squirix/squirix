@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin.Index;
 using Squirix.Server.Acorin.Primitives;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Acorin.Cache;
 

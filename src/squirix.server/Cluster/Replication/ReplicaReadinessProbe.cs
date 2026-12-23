@@ -270,15 +270,16 @@ internal static class ReplicaReadinessProbe
     }
 
     private static ReplicaProbeResult Classify(ulong requestTerm, in FollowerLogAppendResult response) =>
-        response.HasForeignLogTerm(requestTerm) ? new ReplicaProbeResult(ReplicaProbeKind.Refused, 0) :
-        (response.Success, response.RefusalCode) switch
-        {
-            (true, _) => new ReplicaProbeResult(ReplicaProbeKind.Accepted, response.LastLogIndex),
-            (false, RefusalCodes.LogMismatch) => new ReplicaProbeResult(ReplicaProbeKind.LogMismatch, response.LastLogIndex),
-            (false, RefusalCodes.Incomplete) => new ReplicaProbeResult(ReplicaProbeKind.Incomplete, 0),
-            (false, RefusalCodes.Unseeded) => new ReplicaProbeResult(ReplicaProbeKind.Unseeded, 0),
-            _ => new ReplicaProbeResult(ReplicaProbeKind.Refused, 0),
-        };
+        response.HasForeignLogTerm(requestTerm)
+            ? new ReplicaProbeResult(ReplicaProbeKind.Refused, 0)
+            : (response.Success, response.RefusalCode) switch
+            {
+                (true, _) => new ReplicaProbeResult(ReplicaProbeKind.Accepted, response.LastLogIndex),
+                (false, RefusalCodes.LogMismatch) => new ReplicaProbeResult(ReplicaProbeKind.LogMismatch, response.LastLogIndex),
+                (false, RefusalCodes.Incomplete) => new ReplicaProbeResult(ReplicaProbeKind.Incomplete, 0),
+                (false, RefusalCodes.Unseeded) => new ReplicaProbeResult(ReplicaProbeKind.Unseeded, 0),
+                _ => new ReplicaProbeResult(ReplicaProbeKind.Refused, 0),
+            };
 
     private static async Task<(int Slot, ReplicaProbeResult Result)> SendAsync(
         IReplicaRpcGateway gateway,

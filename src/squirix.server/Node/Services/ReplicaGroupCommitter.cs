@@ -38,7 +38,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     internal const string CommitBudgetRefusalReason = "replica_commit_budget";
     internal const int MaxInFlight = 2;
     private const string PendingApplyRefusalReason = "replica_apply_pending";
-
     private readonly Lazy<ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>>> _expiration;
     private readonly Lazy<ReplicaVerificationProbe> _probe;
     private ReplicaCommitCoordinator? _coordinator;
@@ -235,40 +234,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <summary>Gets the pipeline of the running coordinator, whose senders carry the heartbeats of an elected leader.</summary>
     internal ReplicaGroupCommitPipeline? RunningPipeline => Volatile.Read(ref _pipeline);
 
-    internal bool HasRangeAuthority(string cache, string key, ClusterDirectHint? direct = null, ReplicaAtomicRemove.Request? atomic = null)
-    {
-        if (Registry.EntryPolicy.RangeCluster is not { } cluster)
-            return direct?.Range == null;
-
-        if (direct is { } hint)
-        {
-            if (hint.Range == null || !string.Equals(hint.GroupId, GroupId, StringComparison.Ordinal))
-                return false;
-
-            var state = ReadCatalog?.Invoke();
-            if (atomic == null ? !NativeRangeAuthority.Matches(state, cache, key, hint) :
-                !ReplicaAtomicRemove.MatchesNative(state, cache, atomic.Keys, atomic.DirectAnchor, hint))
-                return false;
-        }
-
-        var pipeline = RunningPipeline;
-        if (pipeline?.VotingConfiguration is not { } voting || Election?.ReadRoute() is not { HasAuthority: true } view ||
-            view.Term != pipeline.Term || Applier.ServingRangePrefix is not { } prefix)
-            return false;
-
-        var applied = Applier.AppliedIndex;
-        if (atomic == null)
-            return prefix.Covers(cluster, applied, voting.Index, view.Term, cache, key, direct);
-
-        foreach (var item in atomic.Keys)
-        {
-            if (!prefix.Covers(cluster, applied, voting.Index, view.Term, cache, item, direct))
-                return false;
-        }
-
-        return atomic.Keys.Length > 0;
-    }
-
     /// <summary>Gets or initializes the longest wait for an in-flight commit on dispose, which also caps the coordinator's own teardown wait; 30 seconds unless set.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The budget is not positive.</exception>
     internal TimeSpan ShutdownBudget
@@ -356,6 +321,32 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
                 this.RefuseQueued();
             }
         }
+    }
+
+    internal bool HasRangeAuthority(string cache, string key, ClusterDirectHint? direct = null, ReplicaAtomicRemove.Request? atomic = null)
+    {
+        if (Registry.EntryPolicy.RangeCluster is not { } cluster)
+            return direct?.Range == null;
+
+        if (direct is { } hint && !MatchesDirectHint(cache, key, in hint, atomic))
+            return false;
+
+        var pipeline = RunningPipeline;
+        if (pipeline?.VotingConfiguration is not { } voting || Election?.ReadRoute() is not { HasAuthority: true } view ||
+            view.Term != pipeline.Term || Applier.ServingRangePrefix is not { } prefix)
+            return false;
+
+        var applied = Applier.AppliedIndex;
+        if (atomic == null)
+            return prefix.Covers(cluster, applied, voting.Index, view.Term, cache, key, direct);
+
+        foreach (var item in atomic.Keys)
+        {
+            if (!prefix.Covers(cluster, applied, voting.Index, view.Term, cache, item, direct))
+                return false;
+        }
+
+        return atomic.Keys.Length > 0;
     }
 
     /// <summary>Reports what the appends to the owned group log did, without taking the commit gate or the gate of the log.</summary>
@@ -634,6 +625,17 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
 
         await Recovery.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
         _recovered = true;
+    }
+
+    private bool MatchesDirectHint(string cache, string key, in ClusterDirectHint hint, ReplicaAtomicRemove.Request? atomic)
+    {
+        if (hint.Range == null || !string.Equals(hint.GroupId, GroupId, StringComparison.Ordinal))
+            return false;
+
+        var state = ReadCatalog?.Invoke();
+        return atomic == null
+            ? NativeRangeAuthority.Matches(state, cache, key, in hint)
+            : ReplicaAtomicRemove.MatchesNative(state, cache, atomic.Keys, atomic.DirectAnchor, in hint);
     }
 
     private ReplicaMemberPressure CreateMemberPressure()

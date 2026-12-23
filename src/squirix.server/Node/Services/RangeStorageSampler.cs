@@ -2,52 +2,35 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
-using Squirix.Server.Acorin.Cache;
-using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.App;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Services;
 
-/// <summary>Local logical key and resident value bytes plus encoded backing records. Excludes allocator and spare page overhead.</summary>
-internal readonly record struct RangeStorageEstimate(Guid Group, Guid Range, long Entries, long ResidentBytes, long BackedBytes)
-{
-    internal long Started { get; init; }
-
-    // Host-wide upper bound on the number of additions and removals during the sweep.
-    // It is shared by all rows, never summed across ranges. Replacements remain visit-time samples.
-    internal long MembershipChanges { get; init; }
-
-    internal bool StableMembership => MembershipChanges == 0;
-
-    internal bool EmptyProven => Entries == 0 && StableMembership;
-}
-
 /// <summary>Single-consumer rolling estimates. Catalog changes invalidate the sweep. Membership churn bounds count error.</summary>
 internal sealed class RangeStorageSampler
 {
-    private const int PageSize = 64;
-    private readonly NodeCache<SlotValue>.InventoryTraversal _inventory;
+    private readonly AcorinStorageReader _inventory;
     private readonly TimeProvider _clock;
     private readonly int _pages;
     private readonly long[] _versions;
     private Sweep? _active;
 
-    internal RangeStorageSampler(NodeCache<SlotValue> cache, TimeProvider clock, int pages = 1024)
+    internal RangeStorageSampler(AcorinStorageReader inventory, TimeProvider clock, int pages = 1024)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(pages, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(pages, 1024);
-        _inventory = cache.Inventory;
+        _inventory = inventory;
         _clock = clock;
         _pages = pages;
         _versions = new long[_inventory.PartitionCount];
     }
 
     internal ValueTask<RangeStorageEstimate[]?> CaptureAsync(CatalogCheckpoint current, CancellationToken token) =>
-        ValueTask.FromResult(Capture(current, token));
+        ValueTask.FromResult(Sample(current, token));
 
-    private RangeStorageEstimate[]? Capture(CatalogCheckpoint current, CancellationToken token)
+    private RangeStorageEstimate[]? Sample(CatalogCheckpoint current, CancellationToken token)
     {
         var sweep = _active;
         _active = null;
@@ -63,34 +46,24 @@ internal sealed class RangeStorageSampler
                 return null;
 
             sweep = new Sweep(map, current, _clock.GetTimestamp());
-            for (int i = 0; i < _versions.Length; i++)
+            for (var i = 0; i < _versions.Length; i++)
                 _versions[i] = _inventory.StorageRevision(i);
         }
 
-        Span<StorageCell> cells = stackalloc StorageCell[PageSize];
-        for (int i = 0; i < _pages && sweep.Partition < _versions.Length; i++)
+        return SamplePages(sweep, token);
+    }
+
+    private RangeStorageEstimate[]? SamplePages(Sweep sweep, CancellationToken token)
+    {
+        AcorinStoragePage page = default;
+        for (var i = 0; i < _pages && sweep.Partition < _versions.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            if (!_inventory.TryReadStorage(sweep.Partition, sweep.Offset, sweep.Pages, cells, out var page))
+            if (!_inventory.TryReadStorage(sweep.Partition, sweep.Offset, sweep.Pages, ref page))
                 break;
 
-            foreach (var cell in cells[..page.Count])
-            {
-                var route = sweep.Map.Lookup(cell.Hash);
-                if (route.Owner != cell.Group && (!sweep.Targets.TryGetValue(route.Id, out var target) || target != cell.Group))
-                    return null;
-
-                if (!sweep.Indices.TryGetValue(route.Id, out int index))
-                    continue;
-
-                var row = sweep.Rows[index];
-                sweep.Rows[index] = row with
-                {
-                    Entries = row.Entries + 1,
-                    ResidentBytes = row.ResidentBytes + cell.Resident,
-                    BackedBytes = row.BackedBytes + cell.Backed,
-                };
-            }
+            if (!sweep.Accumulate(ref page))
+                return null;
 
             if (page.Next < 0)
             {
@@ -110,18 +83,23 @@ internal sealed class RangeStorageSampler
             return null;
         }
 
+        return Finish(sweep, token);
+    }
+
+    private RangeStorageEstimate[]? Finish(Sweep sweep, CancellationToken token)
+    {
         long changes = 0;
-        for (int i = 0; i < _versions.Length; i++)
+        for (var i = 0; i < _versions.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            long revision = _inventory.StorageRevision(i);
+            var revision = _inventory.StorageRevision(i);
             if (_versions[i] < 0 || revision < _versions[i] || revision - _versions[i] > long.MaxValue - changes)
                 return null;
 
             changes += revision - _versions[i];
         }
 
-        for (int i = 0; i < sweep.Rows.Length; i++)
+        for (var i = 0; i < sweep.Rows.Length; i++)
             sweep.Rows[i] = sweep.Rows[i] with { MembershipChanges = changes };
 
         return _clock.GetElapsedTime(sweep.Started) <= RangeSamplingPolicy.MaximumAge ? sweep.Rows : null;
@@ -129,23 +107,13 @@ internal sealed class RangeStorageSampler
 
     private sealed class Sweep
     {
-        internal readonly RangeRouteMap Map;
-        internal readonly ulong Revision;
-        internal readonly long Started;
-        internal readonly Dictionary<Guid, int> Indices;
-        internal readonly Dictionary<Guid, Guid> Targets = [];
-        internal readonly RangeStorageEstimate[] Rows;
-        internal int Partition;
-        internal int Offset;
-        internal int Pages;
-
         internal Sweep(RangeRouteMap map, CatalogCheckpoint current, long started)
         {
             Map = map;
             Revision = current.Revision;
             Started = started;
-            Indices = new Dictionary<Guid, int>(map.Count);
-            var excluded = new HashSet<Guid>();
+            Indices = [with(map.Count)];
+            HashSet<Guid> excluded = [];
             foreach (var overlay in current.Ranges!.Metadata.Overlays)
             {
                 _ = excluded.Add(overlay.Source);
@@ -153,7 +121,7 @@ internal sealed class RangeStorageSampler
                 Targets[overlay.Parent] = overlay.Target;
             }
 
-            for (int i = 0; i < map.Count; i++)
+            for (var i = 0; i < map.Count; i++)
             {
                 var route = map[i];
                 if (!excluded.Contains(route.Owner))
@@ -161,12 +129,54 @@ internal sealed class RangeStorageSampler
             }
 
             Rows = new RangeStorageEstimate[Indices.Count];
-            for (int i = 0; i < map.Count; i++)
+            for (var i = 0; i < map.Count; i++)
             {
                 var route = map[i];
-                if (Indices.TryGetValue(route.Id, out int index))
+                if (Indices.TryGetValue(route.Id, out var index))
                     Rows[index] = new RangeStorageEstimate(route.Owner, route.Id, 0, 0, 0) { Started = started };
             }
+        }
+
+        internal RangeRouteMap Map { get; }
+
+        internal ulong Revision { get; }
+
+        internal long Started { get; }
+
+        internal Dictionary<Guid, int> Indices { get; }
+
+        internal Dictionary<Guid, Guid> Targets { get; } = [];
+
+        internal RangeStorageEstimate[] Rows { get; }
+
+        internal int Partition { get; set; }
+
+        internal int Offset { get; set; }
+
+        internal int Pages { get; set; }
+
+        internal bool Accumulate(ref AcorinStoragePage page)
+        {
+            for (var j = 0; j < page.Count; j++)
+            {
+                var (hash, group, resident, backed) = page[j];
+                var route = Map.Lookup(hash);
+                if (route.Owner != group && (!Targets.TryGetValue(route.Id, out var target) || target != group))
+                    return false;
+
+                if (!Indices.TryGetValue(route.Id, out var index))
+                    continue;
+
+                var row = Rows[index];
+                Rows[index] = row with
+                {
+                    Entries = row.Entries + 1,
+                    ResidentBytes = row.ResidentBytes + resident,
+                    BackedBytes = row.BackedBytes + backed,
+                };
+            }
+
+            return true;
         }
     }
 }

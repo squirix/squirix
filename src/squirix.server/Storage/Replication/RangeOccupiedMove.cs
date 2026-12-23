@@ -6,6 +6,11 @@ using Squirix.Server.Runtime.Contracts;
 namespace Squirix.Server.Storage.Replication;
 
 /// <summary>One occupied grant movement at the same WAL position as the corresponding data effect.</summary>
+/// <param name="Attempt">The unique transfer attempt.</param>
+/// <param name="Position">The committed log position.</param>
+/// <param name="Step">The movement recorded at this position.</param>
+/// <param name="Units">The number of capacity units.</param>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
 internal readonly record struct RangeOccupiedMove(Guid Attempt, HandoffLogPosition Position, RangeTransferStep Step, int Units)
 {
     internal static long Validate(RangeGrantState grant, HandoffLogPosition applied)
@@ -15,10 +20,7 @@ internal readonly record struct RangeOccupiedMove(Guid Attempt, HandoffLogPositi
         HandoffLogPosition? last = null;
         foreach (var move in grant.Occupied)
         {
-            if (move.Attempt == Guid.Empty || !move.Position.IsValid() ||
-                (move.Position != applied && !applied.Follows(move.Position)) ||
-                (last.HasValue && !move.Position.Follows(last.Value)) || move.Units <= 0 || move.Units > grant.Capacity)
-                throw Invalid();
+            ValidatePosition(in move, applied, last, grant.Capacity);
 
             if (move.Step == RangeTransferStep.ReleaseFence)
             {
@@ -40,7 +42,9 @@ internal readonly record struct RangeOccupiedMove(Guid Attempt, HandoffLogPositi
         return delta;
     }
 
-    internal static void VerifyHistory(RangeGrantState grant, RangeTransferReplay replay,
+    internal static void VerifyHistory(
+        RangeGrantState grant,
+        RangeTransferReplay replay,
         Dictionary<ulong, RangeTransferRecord> evidence)
     {
         var frozen = 0;
@@ -56,6 +60,14 @@ internal readonly record struct RangeOccupiedMove(Guid Attempt, HandoffLogPositi
         }
 
         if (grant.Keys.Count != checked(grant.Charged + frozen))
+            throw Invalid();
+    }
+
+    private static void ValidatePosition(in RangeOccupiedMove move, HandoffLogPosition applied, HandoffLogPosition? last, int capacity)
+    {
+        if (move.Attempt == Guid.Empty || !move.Position.IsValid() ||
+            (move.Position != applied && !applied.Follows(move.Position)) ||
+            (last is { } previous && !move.Position.Follows(in previous)) || move.Units <= 0 || move.Units > capacity)
             throw Invalid();
     }
 

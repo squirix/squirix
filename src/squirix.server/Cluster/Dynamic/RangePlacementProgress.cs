@@ -1,4 +1,5 @@
 using System;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Cluster.Dynamic;
@@ -8,10 +9,17 @@ internal static class RangePlacementProgress
 {
     internal enum Step
     {
-        Wait,
-        Geometry,
-        Transfer,
-        Close,
+        /// <summary>Wait for the required evidence.</summary>
+        Wait = 0,
+
+        /// <summary>Apply a change to the range boundaries.</summary>
+        Geometry = 1,
+
+        /// <summary>Move the interval to another group.</summary>
+        Transfer = 2,
+
+        /// <summary>Close the completed change.</summary>
+        Close = 3,
     }
 
     internal static bool IsRange(RangePlacementIntent intent) => intent.Kind is
@@ -24,6 +32,7 @@ internal static class RangePlacementProgress
             if (item.Change.Plan == plan)
                 return false;
         }
+
         return true;
     }
 
@@ -38,15 +47,16 @@ internal static class RangePlacementProgress
             return false;
 
         var step = Resolve(state, intent, out var parent);
-        if (step == Step.Transfer)
-            return change.IsTransfer && change.After == null && change.Parents[0] == parent &&
-                change.Successors[0].Owner == Guid.ParseExact(intent.Target, "N");
-        if (step == Step.Geometry)
-            return Geometry(intent, change);
+        return step switch
+        {
+            Step.Transfer => change.IsTransfer && change.After == null && change.Parents[0] == parent &&
+                change.Successors[0].Owner == Guid.ParseExact(intent.Target, "N"),
+            Step.Geometry => Geometry(intent, change),
 
-        // Only a published prefix can justify continuing a partially moved range.
-        return change.IsTransfer && change.After != null && state.Ranges.Metadata.Policy is { Paused: false, ObserveOnly: false } &&
-            RangeBatchLedger.CanContinue(state.Ranges.Metadata, change);
+            // Only a published prefix can justify continuing a partially moved range.
+            _ => change.IsTransfer && change.After != null && state.Ranges.Metadata.Policy is { Paused: false, ObserveOnly: false } &&
+                RangeBatchLedger.CanContinue(state.Ranges.Metadata, change),
+        };
     }
 
     internal static Step Resolve(CatalogCheckpoint state, RangePlacementIntent intent, out RangeRoute parent)
@@ -55,28 +65,10 @@ internal static class RangePlacementProgress
         if (!IsRange(intent) || state.Ranges is not { } ranges || ranges.Metadata.Placement.Pending != intent)
             return Step.Wait;
 
-        RangeDecision? last = null;
-        foreach (var item in ranges.Metadata.Decisions)
-        {
-            if (item.Change.Plan == intent.Id)
-                last = item;
-        }
+        var last = LastDecision(ranges.Metadata, intent.Id);
 
         if (last == null)
-        {
-            if (!intent.Eligible(state))
-                return Step.Close;
-            foreach (var route in ranges.Routes)
-            {
-                if (route.Id == intent.Range)
-                {
-                    parent = route;
-                    return intent.Kind is RangePlacementKind.SplitAndMove or RangePlacementKind.Merge ? Step.Geometry : Step.Transfer;
-                }
-            }
-
-            return Step.Close;
-        }
+            return ResolveInitial(state, intent, ranges, out parent);
 
         if (last.Released == 0)
             return Step.Wait;
@@ -84,8 +76,8 @@ internal static class RangePlacementProgress
         {
             // Terminal abort before publication leaves the original owner. After publication
             // an aborted suffix still needs its continuation, even on a replacement coordinator.
-            return last.Aborted ? (last.Change.After == null ? Step.Close : Step.Wait) :
-                last.Change.Through == null ? Step.Close : Step.Wait;
+            var cursor = last.Aborted ? last.Change.After : last.Change.Through;
+            return cursor == null ? Step.Close : Step.Wait;
         }
 
         if (last.Aborted || intent.Kind == RangePlacementKind.Merge)
@@ -95,9 +87,10 @@ internal static class RangePlacementProgress
         // placement constraints after the split, including map, configuration and policy.
         parent = last.Change.Successors[1];
         var transfer = intent with { Kind = RangePlacementKind.Transfer, Boundary = 0, MapRevision = last.Published, Range = parent.Id };
-        return last.Published != 0 && last.Applied != null && last.Cleanup != null &&
+        var eligible = last.Published != 0 && last.Applied != null && last.Cleanup != null &&
             last.Change.SourceConfiguration == RangeDecisionLedger.Configuration(state, intent.Group) &&
-            transfer.Eligible(state) && ranges.Routes.AsSpan().Contains(parent) ? Step.Transfer : Step.Close;
+            transfer.Eligible(state) && ranges.Routes.AsSpan().Contains(parent);
+        return eligible ? Step.Transfer : Step.Close;
     }
 
     internal static bool ValidHistory(RangeCatalogMetadata metadata, RangePlacementIntent intent, ulong accepted, ulong completed)
@@ -108,42 +101,91 @@ internal static class RangePlacementProgress
             return false;
 
         var parent = intent.Range;
-        bool geometry = intent.Kind is RangePlacementKind.SplitAndMove or RangePlacementKind.Merge;
-        bool terminal = false;
-        bool partial = false;
-        ulong previous = accepted;
+        var geometry = intent.Kind is RangePlacementKind.SplitAndMove or RangePlacementKind.Merge;
+        var terminal = false;
+        var partial = false;
+        var previous = accepted;
         foreach (var item in metadata.Decisions)
         {
             if (item?.Change is not { } change || change.Parents.IsDefaultOrEmpty || change.Successors.IsDefaultOrEmpty)
                 return false;
             if (change.Plan != intent.Id)
                 continue;
-            if (terminal || previous == 0 || item.Reservation <= previous ||
-                (completed != 0 && (item.Released == 0 || item.Released >= completed)))
+            if (!Follows(item, terminal, previous, completed))
                 return false;
             previous = item.Released;
 
-            if (geometry)
-            {
-                if (!Geometry(intent, change))
-                    return false;
-                geometry = false;
-                terminal = item.Aborted || intent.Kind == RangePlacementKind.Merge;
-                if (!terminal)
-                    parent = change.Successors[1].Id;
-                continue;
-            }
-
-            if (!change.IsTransfer || change.Parents[0].Id != parent || change.Parents[0].Owner != intent.Group ||
-                change.Successors[0].Owner != Guid.ParseExact(intent.Target, "N") || (change.After != null) != partial)
+            if (!AdvanceHistory(intent, item, ref geometry, ref terminal, ref parent, ref partial))
                 return false;
-            if (!item.Aborted)
-                partial = change.Through != null;
-            terminal = !partial;
         }
 
         return completed == 0 || !partial;
     }
+
+    private static RangeDecision? LastDecision(RangeCatalogMetadata metadata, Guid plan)
+    {
+        RangeDecision? last = null;
+        foreach (var item in metadata.Decisions)
+        {
+            if (item.Change.Plan == plan)
+                last = item;
+        }
+
+        return last;
+    }
+
+    private static bool AdvanceHistory(
+        RangePlacementIntent intent,
+        RangeDecision item,
+        ref bool geometry,
+        ref bool terminal,
+        ref Guid parent,
+        ref bool partial)
+    {
+        var change = item.Change;
+        if (geometry)
+        {
+            if (!Geometry(intent, change))
+                return false;
+            geometry = false;
+            terminal = item.Aborted || intent.Kind == RangePlacementKind.Merge;
+            if (!terminal)
+                parent = change.Successors[1].Id;
+            return true;
+        }
+
+        if (!Continues(intent, change, parent, partial))
+            return false;
+        if (!item.Aborted)
+            partial = change.Through != null;
+        terminal = !partial;
+        return true;
+    }
+
+    private static Step ResolveInitial(CatalogCheckpoint state, RangePlacementIntent intent, RangeCatalogState ranges, out RangeRoute parent)
+    {
+        parent = default;
+        if (!intent.Eligible(state))
+            return Step.Close;
+        foreach (var route in ranges.Routes)
+        {
+            if (route.Id == intent.Range)
+            {
+                parent = route;
+                return intent.Kind is RangePlacementKind.SplitAndMove or RangePlacementKind.Merge ? Step.Geometry : Step.Transfer;
+            }
+        }
+
+        return Step.Close;
+    }
+
+    private static bool Follows(RangeDecision item, bool terminal, ulong previous, ulong completed) =>
+        !terminal && previous != 0 && item.Reservation > previous &&
+        (completed == 0 || (item.Released != 0 && item.Released < completed));
+
+    private static bool Continues(RangePlacementIntent intent, RangeChange change, Guid parent, bool partial) =>
+        change.IsTransfer && change.Parents[0].Id == parent && change.Parents[0].Owner == intent.Group &&
+        change.Successors[0].Owner == Guid.ParseExact(intent.Target, "N") && (change.After != null) == partial;
 
     private static bool Geometry(RangePlacementIntent intent, RangeChange change) =>
         change.Parents[0].Owner == intent.Group && change.Successors[0].Owner == intent.Group &&

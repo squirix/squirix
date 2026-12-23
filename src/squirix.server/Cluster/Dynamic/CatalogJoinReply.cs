@@ -20,11 +20,6 @@ internal sealed record CatalogJoinReply(CatalogJoinStatus Status, CatalogAdmissi
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal string? Agreement { get; init; }
 
-    internal bool Matches(CatalogJoinRequest request) =>
-        Manifest is { Version: GenesisManifest.CurrentVersion or GenesisManifest.RangeVersion } manifest &&
-        !manifest.Voters.IsDefault && request.Matches(manifest.ClusterId, manifest.Version == GenesisManifest.RangeVersion, manifest.DataReplicaCount) &&
-        string.Equals(Agreement, request.Agreement, StringComparison.Ordinal);
-
     internal static CatalogJoinReply Redirect(GenesisManifest manifest, CatalogCheckpoint current)
     {
         var reply = new CatalogJoinReply(CatalogJoinStatus.Unavailable, null, manifest)
@@ -45,4 +40,9 @@ internal sealed record CatalogJoinReply(CatalogJoinStatus Status, CatalogAdmissi
 
         return reply with { Referrals = voters.MoveToImmutable() };
     }
+
+    internal bool Matches(CatalogJoinRequest request) =>
+        Manifest is { Version: GenesisManifest.CurrentVersion or GenesisManifest.RangeVersion } manifest &&
+        !manifest.Voters.IsDefault && request.Matches(manifest.ClusterId, manifest.Version == GenesisManifest.RangeVersion, manifest.DataReplicaCount) &&
+        string.Equals(Agreement, request.Agreement, StringComparison.Ordinal);
 }

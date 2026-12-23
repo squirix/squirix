@@ -85,19 +85,18 @@ internal static class CatalogHosting
             throw new InvalidOperationException("Dynamic metadata startup requires persistence.");
 
         var cluster = RangeVolume.ReadCluster(persistence.DataDir) ??
-            throw new InvalidDataException("No range cluster descriptor. A fresh dynamic node requires an explicit GenesisManifestPath or join settings.");
+            Utils.ThrowHelper.Throw<Guid>(new InvalidDataException("No range cluster descriptor. A fresh dynamic node requires an explicit GenesisManifestPath or join settings."));
         var path = Path.Join(persistence.DataDir, RangeVolume.DataName);
         var previous = await new CatalogGenesisStore(path).ReadAsync(cancellationToken).ConfigureAwait(false);
-        var joined = await new CatalogJoinStore(path, rangeFormat: true).ReadReceiptAsync(cancellationToken).ConfigureAwait(false);
+        var joined = await new CatalogJoinStore(path, true).ReadReceiptAsync(cancellationToken).ConfigureAwait(false);
         if (previous != null && joined != null)
             throw new InvalidDataException("A cluster volume cannot contain both voter and joined identities.");
 
         var identity = previous?.Manifest ?? joined?.Manifest ??
-            throw new InvalidDataException("A fresh dynamic node requires an explicit GenesisManifestPath or join settings.");
-        if (identity.Version != GenesisManifest.RangeVersion || identity.ClusterId != cluster)
-            throw new InvalidDataException("The cluster identity differs from its volume descriptor.");
-
-        return (identity, joined);
+            Utils.ThrowHelper.Throw<GenesisManifest>(new InvalidDataException("A fresh dynamic node requires an explicit GenesisManifestPath or join settings."));
+        return identity.Version != GenesisManifest.RangeVersion || identity.ClusterId != cluster
+            ? throw new InvalidDataException("The cluster identity differs from its volume descriptor.")
+            : (identity, joined);
     }
 
     internal static void RequireRangeJoinPolicy(TopologyOptions cluster)
@@ -114,7 +113,7 @@ internal static class CatalogHosting
 
         RequireRangeJoinPolicy(cluster);
         var data = RangeVolume.Preflight(persistence.DataDir, clusterId);
-        var store = new CatalogJoinStore(data, rangeFormat: true);
+        var store = new CatalogJoinStore(data, true);
         await store.CheckFreshStartupAsync(token).ConfigureAwait(false);
         var seeds = ValidateSeeds(join.Seeds, cluster.NodeId);
         var mtls = args.MtlsOptions ?? MtlsOptionsResolver.ResolveFromEnvironment();
@@ -129,12 +128,12 @@ internal static class CatalogHosting
             return saved;
 
         var reply = await client.JoinForAdmissionAsync(seeds, request, token).ConfigureAwait(false);
-        if (reply.Status == CatalogJoinStatus.Unavailable)
-            throw new IOException("No configured seed could reach the metadata leader for admission.");
-        if (reply.Status == CatalogJoinStatus.Rejected)
-            throw new InvalidDataException("The metadata catalog rejected the configured joining identity.");
-
-        return await store.CompleteAsync(reply, token).ConfigureAwait(false);
+        return reply.Status switch
+        {
+            CatalogJoinStatus.Unavailable => throw new IOException("No configured seed could reach the metadata leader for admission."),
+            CatalogJoinStatus.Rejected => throw new InvalidDataException("The metadata catalog rejected the configured joining identity."),
+            _ => await store.CompleteAsync(reply, token).ConfigureAwait(false),
+        };
     }
 
     internal static void RegisterRoutes(NodeServices services, GenesisManifest manifest)
@@ -169,8 +168,12 @@ internal static class CatalogHosting
             return new CatalogNativeRangeAuthority(() => catalog.Current, sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>().ObserveLeaderAsync);
         });
         _ = services.Own<IRespRangeAuthority>(static sp => new CatalogRespRangeAuthority(
-            sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<OwnerRouteMetrics>(),
-            sp.Require<IServerClientPool>(), sp.Require<TimeProvider>()));
+            sp.Require<CatalogHostState>(),
+            sp.Require<IGroupLeaderTable>(),
+            sp.Require<CatalogLearnerProofObserver>(),
+            sp.Require<OwnerRouteMetrics>(),
+            sp.Require<IServerClientPool>(),
+            sp.Require<TimeProvider>()));
         _ = services.Own<RespPeerDispatch>(static sp =>
         {
             var catalog = sp.Require<CatalogHostState>();
@@ -192,6 +195,11 @@ internal static class CatalogHosting
             sp.Require<OwnerCache>().Value));
         _ = services.Own<IClusterTopologyDiscovery>(static sp => new CatalogTopologyDiscovery(
             sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<TimeProvider>()));
+        RegisterWorkers(services, manifest, localNodeId);
+    }
+
+    private static void RegisterWorkers(NodeServices services, GenesisManifest manifest, string localNodeId)
+    {
         _ = services.RunService(static sp => new CatalogBootstrapService(
             sp.Require<CatalogHostState>(),
             (sp.Require<ReplicaGroupRegistry>(), sp.Require<ReplicaGroupAppliers>()),
@@ -208,16 +216,27 @@ internal static class CatalogHosting
             var peers = new CatalogHandoffPeerClient(
                 localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IRangeHandoffHandler>(), clock);
             return new CatalogHandoffWorker(
-                catalog, committers, clock, sp.Require<RangeHandoffEvents>(), sp.Require<CatalogHandoffLoad>(),
-                sp.Require<TopologyOptions>(), peers.RangePeers(catalog, committers, sp.Find<RangeObservationExchange>()?.Reservations));
+                catalog,
+                committers,
+                clock,
+                sp.Require<RangeHandoffEvents>(),
+                sp.Require<CatalogHandoffLoad>(),
+                sp.Require<TopologyOptions>(),
+                peers.RangePeers(catalog, committers, sp.Find<RangeObservationExchange>()?.Reservations));
         });
 
         if (manifest.Version == GenesisManifest.RangeVersion)
         {
-            _ = services.RunService(sp => new RangeRelocationWorker(sp.Require<ReplicaGroupCommitters>(),
-                new CatalogHandoffPeerClient(localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(),
-                    sp.Require<IRangeHandoffHandler>(), sp.Require<TimeProvider>()),
-                sp.Require<CatalogLearnerProofObserver>(), sp.Require<TimeProvider>()));
+            _ = services.RunService(sp => new RangeRelocationWorker(
+                sp.Require<ReplicaGroupCommitters>(),
+                new CatalogHandoffPeerClient(
+                    localNodeId,
+                    sp.Require<IGroupLeaderTable>(),
+                    sp.Require<IServerClientPool>(),
+                    sp.Require<IRangeHandoffHandler>(),
+                    sp.Require<TimeProvider>()),
+                sp.Require<CatalogLearnerProofObserver>(),
+                sp.Require<TimeProvider>()));
         }
 
         _ = services.RunService(static sp => new CatalogLearnerSyncService(

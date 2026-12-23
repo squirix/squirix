@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Storage.Replication;
 
@@ -18,7 +20,7 @@ internal static class RangeRetryCollection
         var floors = BoundFloors(image, cut);
         foreach (var receipt in image.Receipts)
         {
-            if (EligibleFloor(image, replay, receipt, cutoff, cut, floors, out _) >= 0)
+            if (EligibleFloor(image, replay, in receipt, cutoff, cut, floors, out _) >= 0)
                 return true;
         }
 
@@ -35,13 +37,13 @@ internal static class RangeRetryCollection
         var cut = Boundary(image, replay, item.PreviousBatch);
         var floors = BoundFloors(image, cut);
         if (ReferenceEquals(image.Floors, floors))
-            floors = (RangeRejectionFloor[])floors.Clone();
+            floors = [.. floors];
         var receipts = new List<GroupIdempotencyRecord>();
         var indices = new int[image.Receipts.Length];
-        for (int i = 0; i < image.Receipts.Length; i++)
+        for (var i = 0; i < image.Receipts.Length; i++)
         {
             var receipt = image.Receipts[i];
-            int interval = EligibleFloor(image, replay, receipt, item.CutoffUtcTicks, cut, floors, out long issued);
+            var interval = EligibleFloor(image, replay, in receipt, item.CutoffUtcTicks, cut, floors, out var issued);
             if (interval < 0)
             {
                 indices[i] = receipts.Count;
@@ -66,16 +68,21 @@ internal static class RangeRetryCollection
 
         var next = image with { Applied = item.Position, Floors = floors, Receipts = [.. receipts], Imports = [.. imports] };
         replay.CompletePrefix(item.Position);
+        ForgetCollected(image, outcomes, indices);
+
+        return next;
+    }
+
+    private static void ForgetCollected(RangeGroupImage image, GroupIdempotencyState? outcomes, int[] indices)
+    {
         if (outcomes != null)
         {
-            for (int i = 0; i < indices.Length; i++)
+            for (var i = 0; i < indices.Length; i++)
             {
                 if (indices[i] < 0)
                     outcomes.ForgetCollected(in image.Receipts[i]);
             }
         }
-
-        return next;
     }
 
     private static Cut? Boundary(RangeGroupImage image, RangeTransferReplay replay, Guid previous)
@@ -99,15 +106,20 @@ internal static class RangeRetryCollection
         return new Cut(record.Identity, RangePartitioner.HashUtf8(key), Convert.FromHexString(cursor.Namespace), key);
     }
 
-    // Both groups can retain different tuples of the same hash. Never extend a new cutoff
-    // across the cursor into a neighboring hash or across an older interval boundary.
+    /// <summary>
+    /// Both groups can retain different tuples of the same hash. Never extend a new cutoff
+    /// across the cursor into a neighboring hash or across an older interval boundary.
+    /// </summary>
+    /// <param name="image">The range image.</param>
+    /// <param name="cut">The boundary between the child ranges.</param>
+    /// <returns>The rejection floors for the selected interval.</returns>
     private static RangeRejectionFloor[] BoundFloors(RangeGroupImage image, Cut? cut)
     {
         if (cut is not { } boundary)
             return image.Floors;
 
         var result = new List<RangeRejectionFloor>(image.Floors.Length + 2);
-        ulong hash = boundary.Hash;
+        var hash = boundary.Hash;
         foreach (var floor in image.Floors)
         {
             if (hash < floor.Start || hash >= floor.End)
@@ -126,26 +138,41 @@ internal static class RangeRetryCollection
         return [.. result];
     }
 
-    private static int EligibleFloor(RangeGroupImage image, RangeTransferReplay replay, GroupIdempotencyRecord receipt,
-        long cutoff, Cut? cut, RangeRejectionFloor[] floors, out long issued)
+    private static int EligibleFloor(
+        RangeGroupImage image,
+        RangeTransferReplay replay,
+        in GroupIdempotencyRecord receipt,
+        long cutoff,
+        Cut? cut,
+        RangeRejectionFloor[] floors,
+        out long issued)
     {
         issued = RangeRejectionFloor.IssuedAt(receipt.OperationId);
         if (issued < 0 || issued > (cutoff - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond ||
             receipt.CreatedUtc.Ticks > cutoff || receipt.ResolvedUtc is not { } resolved || resolved.Ticks > cutoff)
             return -1;
 
-        ulong hash = RangePartitioner.HashUtf8(receipt.RoutingKey.Span);
+        var hash = RangePartitioner.HashUtf8(receipt.RoutingKey.Span);
         if (cut is { } boundary && hash >= boundary.Identity.Start && hash < boundary.Identity.End)
         {
-            bool moved = hash < boundary.Hash || (hash == boundary.Hash &&
-                RangeTupleComparer.Compare(hash, WireReader.Utf8.GetBytes(receipt.OperationScope), receipt.RoutingKey.Span,
-                    hash, boundary.Name, boundary.Key) <= 0);
-            if (moved != (image.Group == boundary.Identity.Target))
-                return -1;
-
-            return Find(floors, hash, boundary.Identity.Start, boundary.Identity.End);
+            var moved = hash < boundary.Hash || (hash == boundary.Hash &&
+                RangeTupleComparer.Compare(
+                    hash,
+                    WireReader.Utf8.GetBytes(receipt.OperationScope),
+                    receipt.RoutingKey.Span,
+                    hash,
+                    boundary.Name,
+                    boundary.Key) <= 0);
+            return moved == (image.Group == boundary.Identity.Target)
+                ? Find(floors, hash, boundary.Identity.Start, boundary.Identity.End)
+                : -1;
         }
 
+        return FindOwnedFloor(image, replay, floors, hash);
+    }
+
+    private static int FindOwnedFloor(RangeGroupImage image, RangeTransferReplay replay, RangeRejectionFloor[] floors, ulong hash)
+    {
         foreach (var owner in image.Owned)
         {
             if (hash < owner.Start || hash >= owner.End)
@@ -166,11 +193,11 @@ internal static class RangeRetryCollection
 
     private static int Find(RangeRejectionFloor[] floors, ulong hash, ulong start, UInt128 end)
     {
-        int low = 0;
-        int high = floors.Length;
+        var low = 0;
+        var high = floors.Length;
         while (low < high)
         {
-            int i = low + ((high - low) / 2);
+            var i = low + ((high - low) / 2);
             var floor = floors[i];
             if (hash < floor.Start)
                 high = i;

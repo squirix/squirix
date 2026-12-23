@@ -5,7 +5,7 @@ namespace Squirix.Server;
 /// <summary>One host capacity, reservation or replica envelope. All rates use the same measurement window.</summary>
 public sealed class SquirixPlacementResources
 {
-    internal SquirixPlacementResources(RangePlacementResources resources)
+    internal SquirixPlacementResources(in RangePlacementResources resources)
     {
         MemoryBytes = resources.Memory;
         DiskBytes = resources.Disk;

@@ -246,7 +246,8 @@ internal sealed partial class Session
         if (Request.IsCommand(0, "HELLO"u8))
             return await ExecuteHelloAsync(cancellationToken).ConfigureAwait(false);
 
-        return await IsAuthenticatedAsync(cancellationToken).ConfigureAwait(false) ? ExecuteCommand() : Response.NoAuth;
+        var authenticated = await IsAuthenticatedAsync(cancellationToken).ConfigureAwait(false);
+        return authenticated ? ExecuteCommand() : Response.NoAuth;
     }
 
     private async ValueTask<Response> ExecuteAuthAsync(CancellationToken cancellationToken) => Request.Count switch
@@ -284,7 +285,7 @@ internal sealed partial class Session
         if (Request.Count == 1)
             return await IsAuthenticatedAsync(cancellationToken).ConfigureAwait(false) ? _metadata.Hello(_resp3) : Response.NoAuth;
 
-        if (!TryGetProtocol(out var resp3))
+        if (!HelloOptions.TryGetProtocol(Request, out var resp3))
             return UnsupportedProtocol;
         if (!TryGetHelloOptions(out var hello))
             return Response.Syntax;
@@ -387,12 +388,6 @@ internal sealed partial class Session
         return true;
     }
 
-    private bool TryGetProtocol(out bool resp3)
-    {
-        resp3 = Request[1].Span.SequenceEqual("3"u8);
-        return resp3 || Request[1].Span.SequenceEqual("2"u8);
-    }
-
     [Immutable]
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct HelloOptions(int PasswordIndex, int NameIndex)
@@ -400,5 +395,11 @@ internal sealed partial class Session
         internal bool HasPassword => PasswordIndex != 0;
 
         internal bool HasName => NameIndex != 0;
+
+        internal static bool TryGetProtocol(RequestReader request, out bool resp3)
+        {
+            resp3 = request[1].Span.SequenceEqual("3"u8);
+            return resp3 || request[1].Span.SequenceEqual("2"u8);
+        }
     }
 }

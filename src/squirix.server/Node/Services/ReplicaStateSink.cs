@@ -101,7 +101,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
         work.Reset();
         if (_appliers.For(groupId).RangeParticipant is RangeParticipant participant)
         {
-            work.Rebuild = participant.Work.Rebuild.TryEnter();
+            work.Rebuild = participant.Work.Rebuild.Acquire();
             if (work.Rebuild == null)
             {
                 _appliers.For(groupId).DriverLease.EndLeading();
@@ -148,7 +148,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
 
     /// <inheritdoc />
     public bool ValidatesData(in GroupSnapshot snapshot) =>
-        snapshot.CatalogImage.IsEmpty && snapshot.RangeImage.IsEmpty && !_appliers.For(snapshot.GroupId).RangeCluster.HasValue;
+        snapshot.CatalogImage.IsEmpty && snapshot.RangeImage.IsEmpty && _appliers.For(snapshot.GroupId).RangeCluster is null;
 
     /// <inheritdoc />
     public bool ValidatesCatalog(in GroupSnapshot snapshot) => _appliers.For(snapshot.GroupId).Catalog?.ValidatesImage(in snapshot) == true;
@@ -177,7 +177,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
             if (work.Install != null && _appliers.For(groupId).RangeParticipant is RangeParticipant participant)
                 participant.InvalidateForInstall();
             await _appliers.WaitForReplayEffectsAsync(cancellationToken).ConfigureAwait(false);
-            work.Cursor = (work.Install?.Walk(_entries) ?? _entries.EnumerateKeysAsync(groupId, CancellationToken.None))
+            work.Cursor = (work.Install?.WalkAsync(_entries) ?? _entries.EnumerateKeysAsync(groupId, CancellationToken.None))
                 .GetAsyncEnumerator(CancellationToken.None);
         }
 

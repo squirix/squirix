@@ -1,8 +1,8 @@
 using System;
-using Squirix.Transport.Wire;
 using System.Collections.Generic;
 using System.Text;
 using Squirix.Server.Acorin.Primitives;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Acorin.Index;
 
@@ -16,14 +16,19 @@ internal sealed class RangeKeyInventory
 
     internal static int Compare(SlotKey left, SlotKey right) => Position.For(left).CompareTo(Position.For(right));
 
-    internal void Add(Position position) => _ = _keys.Add(position);
+    internal static void ValidateBounds(ulong start, UInt128 end)
+    {
+        if (end <= start || end > ((UInt128)1 << 64))
+            throw new ArgumentOutOfRangeException(nameof(end));
+    }
+
+    internal void Add(in Position position) => _ = _keys.Add(position);
 
     internal void Remove(SlotKey key) => _ = _keys.Remove(Position.For(key));
 
     internal int CopyRangeKeys(ulong start, UInt128 end, SlotKey? after, Span<SlotKey> page)
     {
-        if (end <= start || end > ((UInt128)1 << 64))
-            throw new ArgumentOutOfRangeException(nameof(end));
+        ValidateBounds(start, end);
 
         var lower = new Position(start, default);
         if (after is { } cursor)
@@ -55,6 +60,26 @@ internal sealed class RangeKeyInventory
 
     internal readonly record struct Position(UInt128 Hash, SlotKey Key) : IComparable<Position>
     {
+        public static bool operator <(in Position left, in Position right)
+        {
+            return left.CompareTo(right) < 0;
+        }
+
+        public static bool operator <=(in Position left, in Position right)
+        {
+            return left.CompareTo(right) <= 0;
+        }
+
+        public static bool operator >(in Position left, in Position right)
+        {
+            return left.CompareTo(right) > 0;
+        }
+
+        public static bool operator >=(in Position left, in Position right)
+        {
+            return left.CompareTo(right) >= 0;
+        }
+
         public int CompareTo(Position other)
         {
             var order = Hash.CompareTo(other.Hash);
@@ -73,7 +98,10 @@ internal sealed class RangeKeyInventory
             return new Position(RangePartitioner.Hash(key.Key), key);
         }
 
-        // Canonical UTF-8 byte order is scalar order. Ordinal UTF-16 differs for supplementary characters.
+        /// <summary>Compares scalar values in UTF-8 order, including supplementary characters.</summary>
+        /// <param name="left">The left operand.</param>
+        /// <param name="right">The right operand.</param>
+        /// <returns>The ordinal ordering of the UTF-8 byte sequences.</returns>
         private static int CompareUtf8(string left, string right)
         {
             var a = left.EnumerateRunes();

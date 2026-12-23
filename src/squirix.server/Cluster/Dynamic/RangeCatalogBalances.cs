@@ -37,7 +37,7 @@ internal static class RangeCatalogBalances
 
         var completed = new HashSet<RangeCatalogTerminal>(before.Terminals);
         foreach (var reservation in after.Reservations)
-            AccountDebit(reservation, pending, delta);
+            AccountDebit(in reservation, pending, delta);
 
         foreach (var terminal in after.Terminals)
         {
@@ -48,7 +48,7 @@ internal static class RangeCatalogBalances
                 throw new InvalidDataException("A grant terminal was backdated.");
 
             var item = terminal.Reservation;
-            AccountDebit(item, pending, delta);
+            AccountDebit(in item, pending, delta);
             var recipient = terminal.Refunded ? item.Source : item.Target;
             delta[recipient] = delta.GetValueOrDefault(recipient) + item.Amount;
         }
@@ -56,6 +56,11 @@ internal static class RangeCatalogBalances
         if (pending.Count != 0 || completed.Count != 0)
             throw new InvalidDataException("A reservation or terminal proof was discarded.");
 
+        ValidateDelta(after, delta);
+    }
+
+    private static void ValidateDelta(RangeCatalogCapacity after, Dictionary<Guid, Int128> delta)
+    {
         foreach (var grant in after.Grants)
             delta[grant.Group] = delta.GetValueOrDefault(grant.Group) - grant.Available - grant.Used;
 
@@ -67,7 +72,7 @@ internal static class RangeCatalogBalances
     }
 
     private static void AccountDebit(
-        RangeCatalogReservation item, Dictionary<Guid, RangeCatalogReservation> pending, Dictionary<Guid, Int128> delta)
+        in RangeCatalogReservation item, Dictionary<Guid, RangeCatalogReservation> pending, Dictionary<Guid, Int128> delta)
     {
         if (!pending.Remove(item.Operation, out var original))
             delta[item.Source] = delta.GetValueOrDefault(item.Source) - item.Amount;

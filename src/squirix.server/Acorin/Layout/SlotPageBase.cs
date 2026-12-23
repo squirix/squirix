@@ -20,6 +20,7 @@ internal abstract class SlotPageBase
     private long _sequence;
     private volatile long[]? _identities;
     private volatile int _published;
+    private int[]? _backedSizes;
     private long[]? _charges;
     private EntryOrigin[]? _origins;
     private EntryInheritedVersion?[]? _inheritedVersions;
@@ -76,6 +77,13 @@ internal abstract class SlotPageBase
         else
             _ = Interlocked.Or(ref ReuseWord(offset), 1 << ((offset % 16) * 2));
     }
+
+    /// <summary>Reads the backing size under the group lock. Resident replacements ignore the prior size.</summary>
+    /// <param name="offset">The starting offset.</param>
+    /// <returns>The backing size in bytes.</returns>
+    internal int BackedSize(int offset) => _backedSizes?[offset] ?? 0;
+
+    internal int[] PrepareBackingSizes() => _backedSizes ??= new int[Length];
 
     internal long Charge(int offset) => _charges is { } charges ? charges[offset] : _commonCharge;
 

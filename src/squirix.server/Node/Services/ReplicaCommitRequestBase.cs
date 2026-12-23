@@ -8,7 +8,7 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Storage.Replication;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Node.Services;
 
@@ -31,7 +31,6 @@ internal abstract class ReplicaCommitRequestBase
     private const int Taken = 1;
     private const int Leading = 2;
     private const int Canceled = 3;
-
     private readonly TaskCompletionSource<bool> _signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _completed;
     private int _state;
@@ -183,7 +182,7 @@ internal abstract class ReplicaCommitRequestBase
         record = default;
         foreach (var receipt in image.Receipts)
         {
-            if (receipt.OperationScope != Scope || receipt.OperationId != OperationId)
+            if (!string.Equals(receipt.OperationScope, Scope, StringComparison.Ordinal) || !string.Equals(receipt.OperationId, OperationId, StringComparison.Ordinal))
                 continue;
 
             if (receipt.Kind != GroupRecordKind.UserMutation || receipt.OperationFingerprint.IsEmpty || receipt.RoutingKey.IsEmpty)
@@ -198,17 +197,14 @@ internal abstract class ReplicaCommitRequestBase
             return GroupIdempotencyLookup.Found;
         }
 
-        return ReplicaOperationWindow.CanStart(OperationId, now) &&
-            RangeRejectionFloor.Allows(image.Floors, RangePartitioner.Hash(Key), OperationId)
-            ? GroupIdempotencyLookup.Miss
-            : GroupIdempotencyLookup.Unresolved;
+        var allowed = ReplicaOperationWindow.CanStart(OperationId, now) &&
+            RangeRejectionFloor.Allows(image.Floors, RangePartitioner.Hash(Key), OperationId);
+        return allowed ? GroupIdempotencyLookup.Miss : GroupIdempotencyLookup.Unresolved;
     }
 
     internal virtual void Replay(ReadOnlyMemory<byte> outcome) => Succeed(outcome);
 
     internal virtual bool HasRangeAuthority(ReplicaGroupCommitter committer) => committer.HasRangeAuthority(Scope, Key, DirectHint);
-
-    protected abstract byte[] Fingerprint();
 
     /// <summary>Prepares the mutation of this write at a log index.</summary>
     /// <param name="factory">The running mutation factory.</param>
@@ -216,6 +212,8 @@ internal abstract class ReplicaCommitRequestBase
     /// <param name="cancellationToken">The commit budget token.</param>
     /// <returns>The prepared mutation.</returns>
     internal abstract ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaMutationFactory factory, ulong index, CancellationToken cancellationToken);
+
+    protected abstract byte[] Fingerprint();
 
     private void Complete()
     {

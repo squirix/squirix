@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Text.Unicode;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Core;
 
@@ -66,7 +67,7 @@ internal static class CacheKeyValidator
             return false;
         }
 
-        if (!WireUtf16.IsWellFormed(key))
+        if (!Utf16Validator.IsWellFormed(key))
         {
             error = ServerKeyValidationError.InvalidEncoding;
             return false;

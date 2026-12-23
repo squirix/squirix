@@ -37,6 +37,8 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
         _ = _connect.Writer.TryWrite(true);
     }
 
+    internal string Authority => _endpoint.Authority;
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -53,8 +55,6 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             _ = _connect.Writer.TryWrite(true);
         }
     }
-
-    internal string Authority => _endpoint.Authority;
 
     internal static void ValidateEndpoint(Uri uri)
     {

@@ -71,7 +71,7 @@ internal sealed class CatalogJoinService
     private async Task<CatalogJoinReply> AdmitAsync(CatalogJoinRequest request, string authenticatedNode, CancellationToken token)
     {
         var manifest = _catalog.Manifest;
-        bool ranges = manifest.Version == GenesisManifest.RangeVersion;
+        var ranges = manifest.Version == GenesisManifest.RangeVersion;
         if (!request.Matches(manifest.ClusterId, ranges, manifest.DataReplicaCount) || request.Node == null ||
             !string.Equals(request.Node.NodeId, authenticatedNode, StringComparison.Ordinal))
             return Rejected;
@@ -88,8 +88,15 @@ internal sealed class CatalogJoinService
 
         try
         {
-            var command = new CatalogLogCommand(ranges ? CatalogLogCommand.RangeVersion : CatalogLogCommand.CurrentVersion,
-                request.ClusterId, 0, 0, CatalogOperation.Admit, null, request, authenticatedNode);
+            var command = new CatalogLogCommand(
+                ranges ? CatalogLogCommand.RangeVersion : CatalogLogCommand.CurrentVersion,
+                request.ClusterId,
+                0,
+                0,
+                CatalogOperation.Admit,
+                null,
+                request,
+                authenticatedNode);
             var published = await committer.CommitCatalogAsync(command, token).ConfigureAwait(false);
             return published.Membership?.FindReceipt(request, authenticatedNode) is { } admitted
                 ? BuildReply(request, published, admitted, manifest)

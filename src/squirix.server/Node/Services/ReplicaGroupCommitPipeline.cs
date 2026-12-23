@@ -81,17 +81,6 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
 
     internal ReplicaEntryPolicy EntryPolicy { private get; init; }
 
-    // The catalog committer holds its gate until the coordinator completes. Keep admission
-    // local to one new intent, never on a recovered entry or a hot-path mutation.
-    internal IDisposable BindPlacement(PreparedReplicaMutation mutation, RangePlacementFence fence)
-    {
-        if (_placement != null || !mutation.IsControlRecord || mutation.Term != Term ||
-            !EntryPolicy.IsCatalogGroup(mutation.GroupId) || !fence.Current(Tenure, _applier.Catalog?.Current))
-            throw new RangePlacementExpiredException();
-
-        return _placement = new PlacementAppend(this, mutation, fence);
-    }
-
     /// <summary>Gets the group log index after the last entry this pipeline appended locally, or after the seeded status.</summary>
     /// <remarks>Read by the committer under its gate, between commits, once the commit that last appended has completed.</remarks>
     internal ulong NextLogIndex => _prevLogIndex + 1;
@@ -240,7 +229,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         catch
         {
             if (_pendingAppend.Started)
-                _ = ObserveFailedRunAsync(_enqueued);
+                _ = FailedRun.ObserveFailedRunAsync(_enqueued);
 
             throw;
         }
@@ -258,6 +247,23 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     /// <inheritdoc />
     /// <remarks>Called under the commit gate and from background follower observation; it never waits and never throws.</remarks>
     public void RecordLaggingReplica(int replicaIndex, ulong logIndex) => _lagging.Record(replicaIndex, logIndex, _senders[_slots.SenderOf(replicaIndex)].NodeId);
+
+    /// <summary>
+    /// The catalog committer holds its gate until the coordinator completes. Keep admission
+    /// local to one new intent, never on a recovered entry or a hot-path mutation.
+    /// </summary>
+    /// <param name="mutation">The prepared mutation.</param>
+    /// <param name="fence">The source freeze record.</param>
+    /// <returns>A scope that holds the placement binding.</returns>
+    /// <exception cref="RangePlacementExpiredException">The current tenure or catalog no longer admits this mutation.</exception>
+    internal IDisposable BindPlacement(PreparedReplicaMutation mutation, in RangePlacementFence fence)
+    {
+        var valid = _placement == null && mutation.IsControlRecord && mutation.Term == Term &&
+            EntryPolicy.IsCatalogGroup(mutation.GroupId) && fence.Current(Tenure, _applier.Catalog?.Current);
+        return valid
+            ? PlacementAppend.Bind(this, mutation, in fence)
+            : throw new RangePlacementExpiredException();
+    }
 
     /// <summary>Sends one heartbeat, carrying the commit index, to every follower whose sender is idle.</summary>
     /// <param name="deferWhileBusy">Whether a busy sender sends the heartbeat once it runs out of entries, as a read-index round needs.</param>
@@ -314,43 +320,6 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         }
 
         return null;
-    }
-
-    private static async Task ObserveFailedRunAsync(Task<ReplicaDurableAcknowledgement>[] acknowledgements)
-    {
-        for (var index = 0; index < acknowledgements.Length; index++)
-        {
-            Task acknowledgement = acknowledgements[index];
-            await acknowledgement.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
-    }
-
-    private static void FailRemaining(Task<ReplicaDurableAcknowledgement>[] enqueued, int position, int senderCount, Task<ReplicaDurableAcknowledgement> refused)
-    {
-        var failure = Task.FromException<ReplicaDurableAcknowledgement>(refused.Exception?.InnerException ?? new InvalidOperationException("Follower append was refused."));
-        for (var i = position; i < enqueued.Length; i += senderCount)
-            enqueued[i] = failure;
-    }
-
-    private sealed class PlacementAppend : IDisposable
-    {
-        private readonly ReplicaGroupCommitPipeline _pipeline;
-
-        internal PlacementAppend(ReplicaGroupCommitPipeline pipeline, PreparedReplicaMutation mutation, RangePlacementFence fence)
-        {
-            _pipeline = pipeline;
-            Mutation = mutation;
-            Fence = fence;
-        }
-
-        internal PreparedReplicaMutation Mutation { get; }
-        internal RangePlacementFence Fence { get; }
-
-        public void Dispose()
-        {
-            if (ReferenceEquals(_pipeline._placement, this))
-                _pipeline._placement = null;
-        }
     }
 
     private static ReplicaLocalAppends.Outcome Classify(in FollowerLogAppendResult result) =>
@@ -440,7 +409,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
             // A sender that already refused an earlier entry never got the predecessor of this one.
             if (i > 0 && enqueued[position - _senders.Length] is { IsFaulted: true } refused)
             {
-                FailRemaining(enqueued, position, _senders.Length, refused);
+                FailedRun.FailRemaining(enqueued, position, _senders.Length, refused);
                 continue;
             }
 
@@ -487,5 +456,48 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         {
             LocalAppends.End(outcome);
         }
+    }
+
+    private static class FailedRun
+    {
+        internal static async Task ObserveFailedRunAsync(Task<ReplicaDurableAcknowledgement>[] acknowledgements)
+        {
+            for (var index = 0; index < acknowledgements.Length; index++)
+            {
+                Task acknowledgement = acknowledgements[index];
+                await acknowledgement.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+
+        internal static void FailRemaining(Task<ReplicaDurableAcknowledgement>[] enqueued, int position, int senderCount, Task<ReplicaDurableAcknowledgement> refused)
+        {
+            var failure = Task.FromException<ReplicaDurableAcknowledgement>(refused.Exception?.InnerException ?? new InvalidOperationException("Follower append was refused."));
+            for (var i = position; i < enqueued.Length; i += senderCount)
+                enqueued[i] = failure;
+        }
+    }
+
+    private sealed class PlacementAppend : IDisposable
+    {
+        private readonly ReplicaGroupCommitPipeline _pipeline;
+
+        private PlacementAppend(ReplicaGroupCommitPipeline pipeline, PreparedReplicaMutation mutation, in RangePlacementFence fence)
+        {
+            _pipeline = pipeline;
+            Mutation = mutation;
+            Fence = fence;
+        }
+
+        internal PreparedReplicaMutation Mutation { get; }
+        internal RangePlacementFence Fence { get; }
+
+        public void Dispose()
+        {
+            if (ReferenceEquals(_pipeline._placement, this))
+                _pipeline._placement = null;
+        }
+
+        internal static IDisposable Bind(ReplicaGroupCommitPipeline pipeline, PreparedReplicaMutation mutation, in RangePlacementFence fence) =>
+            pipeline._placement = new PlacementAppend(pipeline, mutation, in fence);
     }
 }

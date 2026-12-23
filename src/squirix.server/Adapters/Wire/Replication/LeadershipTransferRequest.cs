@@ -30,6 +30,6 @@ internal sealed class LeadershipTransferRequest : WireMessage
         Header = EnvelopeHeader.Read(ref reader),
         Target = reader.Text(),
         EffectiveVoting = reader.Remaining == 0 ? ReadOnlyMemory<byte>.Empty : reader.Bytes(out _),
-        TransferIntent = reader.Remaining == 0 ? (ReadOnlyMemory<byte>?)null : reader.Bytes(out _),
+        TransferIntent = reader.Remaining == 0 ? default(ReadOnlyMemory<byte>?) : reader.Bytes(out _),
     };
 }

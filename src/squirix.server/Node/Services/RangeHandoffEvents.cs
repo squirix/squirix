@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using Squirix.Server.Logging;
-using Squirix.Server.Storage.Replication;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Threading;
 
 namespace Squirix.Server.Node.Services;
@@ -27,7 +27,10 @@ internal sealed class RangeHandoffEvents
             if (!sample.Logger.IsEnabled(ServerLogLevel.Debug))
                 return;
 
-            Sample.Write(sample.Logger, ServerLogLevel.Debug, null,
+            Sample.Write(
+                sample.Logger,
+                ServerLogLevel.Debug,
+                null,
                 (sample.phase, sample.Owner.ToString("N"), sample.Target.ToString("N"), sample.Attempt.ToString("N"),
                     Stopwatch.GetTimestamp(), sample.keys, sample.bytes));
         });

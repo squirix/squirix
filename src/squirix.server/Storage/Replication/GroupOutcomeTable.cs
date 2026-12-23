@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Squirix.Server.Attributes;
-using Squirix.Server.Utils;
-using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Storage.Replication;
 
@@ -81,6 +79,14 @@ internal sealed class GroupOutcomeTable
         return false;
     }
 
+    internal void Expire(GroupOutcomeOrder<GroupOperationKey> order)
+    {
+        while (order.TryTakeExpired(out var key))
+            _ = TryDrop(key, out _);
+
+        order.Compact(Count);
+    }
+
     /// <summary>Stores a record under its identity, replacing the record there.</summary>
     /// <param name="key">The identity of the record.</param>
     /// <param name="stored">The record to store.</param>
@@ -88,9 +94,7 @@ internal sealed class GroupOutcomeTable
     {
         ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_records, key, out var replaced);
         if (replaced)
-        {
             Charge(in slot, -1);
-        }
 
         slot = stored;
         Charge(in stored, 1);

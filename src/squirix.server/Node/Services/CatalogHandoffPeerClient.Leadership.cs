@@ -9,25 +9,39 @@ namespace Squirix.Server.Node.Services;
 
 internal sealed partial class CatalogHandoffPeerClient
 {
-    internal async Task<RangeLeadershipDriver.Observation?> ProbeLeadershipAsync(CatalogCheckpoint state,
-        RangePlacementIntent intent, bool requestElection, CancellationToken token)
+    internal async Task<RangeLeadershipDriver.Observation?> ProbeLeadershipAsync(
+        CatalogCheckpoint state,
+        RangePlacementIntent intent,
+        bool requestElection,
+        CancellationToken token)
     {
         if (state.Groups?.FindPlacement(intent.Group) is not { } placement)
             return null;
         var request = new RangeLeadershipFrame
         {
-            Cluster = state.ClusterId, Intent = intent.Id, Probe = Guid.NewGuid(), Revision = state.Revision,
-            Configuration = RangeDecisionLedger.Configuration(state, intent.Group), RequestElection = requestElection,
+            Cluster = state.ClusterId,
+            Intent = intent.Id,
+            Probe = Guid.NewGuid(),
+            Revision = state.Revision,
+            Configuration = RangeDecisionLedger.Configuration(state, intent.Group),
+            RequestElection = requestElection,
         };
         if (request.Configuration == 0 || request.Find(state) != intent)
             return null;
 
+        Func<CancellationToken, Task<RangeLeadershipFrame?>> local = ct => _local is IRangeLeadershipHandler handler
+            ? handler.ExecuteLeadershipAsync(_self, request, ct)
+            : Task.FromResult<RangeLeadershipFrame?>(null);
         foreach (var voter in placement.EffectiveVoters)
         {
             token.ThrowIfCancellationRequested();
-            var reply = await ContactControlAsync(voter, PeerOperation.RangeLeadership, request, RangeLeadershipFrame.Parser,
-                ct => _local is IRangeLeadershipHandler handler ? handler.ExecuteLeadershipAsync(_self, request, ct) :
-                    Task.FromResult<RangeLeadershipFrame?>(null), token).ConfigureAwait(false);
+            var reply = await ContactControlAsync(
+                voter,
+                PeerOperation.RangeLeadership,
+                request,
+                RangeLeadershipFrame.Parser,
+                local,
+                token).ConfigureAwait(false);
             if (reply != null && request.Matches(reply))
                 return new RangeLeadershipDriver.Observation(voter, reply.ObservedTerm, reply.Configuration);
         }

@@ -1,9 +1,11 @@
-using System;
 using System.IO;
 
 namespace Squirix.Server.Storage.Replication;
 
 /// <summary>Frozen namespace default for this group. A missing policy never implies unlimited authority.</summary>
+/// <param name="Limit">The namespace capacity limit.</param>
+/// <param name="Initial">The initial allocation for this group.</param>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
 internal readonly record struct RangeQuotaShare(int Limit, int Initial)
 {
     internal void Validate(RangeGrantState[] grants)
@@ -18,8 +20,10 @@ internal readonly record struct RangeQuotaShare(int Limit, int Initial)
 
             // Occupied units must be bound to the handoff WAL through Occupied, never a second credit in History.
             foreach (var move in grant.History)
+            {
                 if (move.Key != null)
                     throw new InvalidDataException("An occupied grant requires a committed handoff.");
+            }
         }
     }
 
@@ -29,7 +33,7 @@ internal readonly record struct RangeQuotaShare(int Limit, int Initial)
             throw new InvalidDataException("The namespace does not have a durable quota policy.");
         foreach (var current in image.Grants)
         {
-            if (current.Cache == cache)
+            if (string.Equals(current.Cache, cache, System.StringComparison.Ordinal))
                 return image;
         }
 

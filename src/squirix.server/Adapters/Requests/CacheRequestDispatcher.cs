@@ -23,7 +23,6 @@ internal sealed class CacheRequestDispatcher
     private readonly IClusterTopologyDiscovery? _topology;
     private readonly IClusterKeyScan? _scan;
     private readonly IAtomicSlotRemove? _atomicRemove;
-    private readonly IRangeDemandMeter? _demand;
 
     internal CacheRequestDispatcher(
         RoutedCacheOperations<StoredValue> operations,
@@ -32,8 +31,7 @@ internal sealed class CacheRequestDispatcher
         BinaryCallObserver? observer = null,
         IClusterTopologyDiscovery? topology = null,
         IClusterKeyScan? scan = null,
-        IAtomicSlotRemove? atomicRemove = null,
-        IRangeDemandMeter? demand = null)
+        IAtomicSlotRemove? atomicRemove = null)
     {
         _operations = operations;
         _admission = admission;
@@ -42,8 +40,9 @@ internal sealed class CacheRequestDispatcher
         _topology = topology;
         _scan = scan;
         _atomicRemove = atomicRemove;
-        _demand = demand;
     }
+
+    internal IRangeDemandMeter? Demand { private get; init; }
 
     internal bool HasSoleOwner => _operations.Reads.HasSoleOwner;
 
@@ -136,6 +135,34 @@ internal sealed class CacheRequestDispatcher
         return response;
     }
 
+    private static long Measure<TRequest>(TRequest request, WireMessage? response)
+    {
+        try
+        {
+            var message = request switch
+            {
+                WireMessage single => single,
+                ValueTuple<IAtomicSlotRemove, AtomicRemoveRequest> atomic => atomic.Item2,
+                _ => null,
+            };
+            return message == null ? -1 : long.CreateChecked(message.CalculateSize()) + (response?.CalculateSize() ?? 0);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.IO.InvalidDataException or OverflowException)
+        {
+            return -1;
+        }
+    }
+
+    private static RangeClientOutcome Classify(ServerCallException error) => error.Message switch
+    {
+        "range_namespace_grant_exhausted" => RangeClientOutcome.LocalGrant,
+        "range_namespace_capacity_exhausted" => RangeClientOutcome.Capacity,
+        ServerOpContract.CommitOutcomeUnknownDetail => RangeClientOutcome.Ambiguous,
+        ServerOpContract.NoLeaderAuthorityDetail or ServerOpContract.LeaderChangedDetail => RangeClientOutcome.Refused,
+        _ when StaleRouteSignals.TryReadStale(error, out _) => RangeClientOutcome.Refused,
+        _ => error.RefusedBeforeAppend ? RangeClientOutcome.Refused : RangeClientOutcome.Failed,
+    };
+
     private static BinaryResponse MapDispatchError(Exception error) => error switch
     {
         ResourceExhaustedException => BinaryResponse.FromError(ServerOpContract.MemoryPressure()),
@@ -155,11 +182,12 @@ internal sealed class CacheRequestDispatcher
             return new BinaryResponse(FrameStatus.FailedPrecondition);
 
         var snapshot = await _topology.ReadAsync(token).ConfigureAwait(false);
-        if (snapshot == null)
-            return new BinaryResponse(FrameStatus.Unavailable);
-        return snapshot.Version == version
-            ? new BinaryResponse(FrameStatus.Ok, snapshot)
-            : new BinaryResponse(FrameStatus.FailedPrecondition);
+        return snapshot switch
+        {
+            null => new BinaryResponse(FrameStatus.Unavailable),
+            _ when snapshot.Version == version => new BinaryResponse(FrameStatus.Ok, snapshot),
+            _ => new BinaryResponse(FrameStatus.FailedPrecondition),
+        };
     }
 
     private ValueTask<BinaryResponse> ScanAsync(ReadOnlyMemory<byte> body, in Request context) =>
@@ -198,9 +226,10 @@ internal sealed class CacheRequestDispatcher
     {
         var call = context.Call;
         call.Deadline = context.Deadline;
+
         // Forwarded RESP and Native direct requests converge here only on local dispatch.
-        var meter = call.ClusterDirectHint?.Range != null ? _demand : null;
-        long started = meter == null ? 0 : Stopwatch.GetTimestamp();
+        var meter = call.ClusterDirectHint?.Range != null ? Demand : null;
+        var started = meter == null ? 0 : Stopwatch.GetTimestamp();
         long queued = 0;
         var outcome = RangeClientOutcome.Failed;
         WireMessage? payload = null;
@@ -230,15 +259,7 @@ internal sealed class CacheRequestDispatcher
         }
         catch (ServerCallException error) when (meter != null)
         {
-            outcome = error.Message switch
-            {
-                "range_namespace_grant_exhausted" => RangeClientOutcome.LocalGrant,
-                "range_namespace_capacity_exhausted" => RangeClientOutcome.Capacity,
-                ServerOpContract.CommitOutcomeUnknownDetail => RangeClientOutcome.Ambiguous,
-                ServerOpContract.NoLeaderAuthorityDetail or ServerOpContract.LeaderChangedDetail => RangeClientOutcome.Refused,
-                _ when StaleRouteSignals.TryReadStale(error, out _) => RangeClientOutcome.Refused,
-                _ => error.RefusedBeforeAppend ? RangeClientOutcome.Refused : RangeClientOutcome.Failed,
-            };
+            outcome = Classify(error);
             throw;
         }
         finally
@@ -246,30 +267,12 @@ internal sealed class CacheRequestDispatcher
             if (meter != null && call.DirectCall is { Hint.Range: { } range } direct &&
                 Guid.TryParseExact(direct.Hint.GroupId, "N", out var group))
             {
-                long elapsed = Stopwatch.GetElapsedTime(started).Ticks;
+                var elapsed = Stopwatch.GetElapsedTime(started).Ticks;
                 var write = direct.Operation is not (BinaryOperation.GetEntry or BinaryOperation.GetValue or
                     BinaryOperation.GetExpiration or BinaryOperation.GetDistributed);
-                long bytes = outcome == RangeClientOutcome.Success ? Measure(request, payload) : 0;
-                meter.Client(group, range.RangeId, range.Hash, write, bytes, elapsed, queued, outcome);
+                var bytes = outcome == RangeClientOutcome.Success ? Measure(request, payload) : 0;
+                meter.Client(group, range.RangeId, range.Hash, write, bytes, (elapsed, queued), outcome);
             }
-        }
-    }
-
-    private static long Measure<TRequest>(TRequest request, WireMessage? response)
-    {
-        try
-        {
-            var message = request switch
-            {
-                WireMessage single => single,
-                ValueTuple<IAtomicSlotRemove, AtomicRemoveRequest> atomic => atomic.Item2,
-                _ => null,
-            };
-            return message == null ? -1 : (long)message.CalculateSize() + (response?.CalculateSize() ?? 0);
-        }
-        catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.IO.InvalidDataException or OverflowException)
-        {
-            return -1;
         }
     }
 

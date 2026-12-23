@@ -1,7 +1,6 @@
 using System;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Transport;
-using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Node.Services;
 

@@ -23,8 +23,11 @@ internal sealed partial class CatalogHandoffParticipant : IRangeRetirementHandle
         var reply = new RangeRetirementFrame { Value = proof };
         return Current() && proof.BarrierTerm == pipeline.Term && request.Matches(reply) ? reply : null;
 
-        bool Current() => ReferenceEquals(pipeline, leader.RunningPipeline) &&
+        bool Current()
+        {
+            return ReferenceEquals(pipeline, leader.RunningPipeline) &&
             leader.Election?.ReadRoute() is { HasAuthority: true } view && view.Term == pipeline.Term &&
             _catalog.IsMetadataVoter(peer) && request.Find(_catalog.Current) != null;
+        }
     }
 }

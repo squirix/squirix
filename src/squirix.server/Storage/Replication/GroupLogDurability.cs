@@ -115,7 +115,7 @@ internal sealed class GroupLogDurability : IDisposable
     internal void Flush()
     {
         var handle = ThrowHelper.Required(_handle, LogNotOpenMessage);
-        long start = Stopwatch.GetTimestamp();
+        var start = Stopwatch.GetTimestamp();
         try
         {
             RandomAccess.FlushToDisk(handle);

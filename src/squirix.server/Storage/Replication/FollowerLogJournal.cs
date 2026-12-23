@@ -21,6 +21,8 @@ internal sealed class FollowerLogJournal : IDisposable
     private readonly SortedDictionary<ulong, FollowerLogEntry> _entries = [];
     private readonly SortedDictionary<ulong, (long Offset, ulong Term)> _entryOffsets = [];
 
+    private Func<ulong, ReadOnlyMemory<byte>>? _rangeCapture;
+
     internal FollowerLogJournal(FollowerLogPaths paths, GroupSnapshotStore snapshot, GroupMetadataStore metadata, string? localNodeId = null)
     {
         Voting = new ReplicaVotingHistory(localNodeId);
@@ -50,7 +52,11 @@ internal sealed class FollowerLogJournal : IDisposable
 
     internal Guid? RangeCluster { get; init; }
 
-    internal Func<ulong, ReadOnlyMemory<byte>>? RangeCapture;
+    internal Func<ulong, ReadOnlyMemory<byte>>? RangeCapture
+    {
+        get => Volatile.Read(ref _rangeCapture);
+        set => Volatile.Write(ref _rangeCapture, value);
+    }
 
     /// <summary>Gets the generation of the active group log file; 0 before a log exists.</summary>
     internal ulong LogGeneration { get; private set; }
@@ -240,10 +246,7 @@ internal sealed class FollowerLogJournal : IDisposable
     /// releases it, while recovery and installation rebuild both indexes from the retained tail afterward.
     /// </summary>
     /// <param name="baseline">The restored snapshot baseline.</param>
-    internal void RestoreBaseline(SnapshotBaseline baseline)
-    {
-        Voting.RestoreBaseline(baseline);
-    }
+    internal void RestoreBaseline(SnapshotBaseline baseline) => Voting.RestoreBaseline(baseline);
 
     /// <summary>Finds the start of a retained consecutive term run, without crossing the snapshot boundary.</summary>
     /// <param name="index">The index whose run is sought.</param>

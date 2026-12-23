@@ -7,7 +7,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Errors;
 using Squirix.Server.Storage.Replication;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Node.Services;
 
@@ -48,7 +48,7 @@ internal sealed class ReplicaCommitBatchFormer
         _committer = committer;
         _factory = factory;
         _log = committer.Registry.TryGetLog(committer.GroupId, out var log) ? log : null;
-        if (committer.Registry.EntryPolicy.RangeCluster.HasValue)
+        if (committer.Registry.EntryPolicy.RangeCluster is not null)
             _rangeReceipts = committer.Applier.ServingRangePrefix?.Used ?? default;
     }
 
@@ -131,8 +131,7 @@ internal sealed class ReplicaCommitBatchFormer
         if (!candidate.HasRangeAuthority(_committer))
         {
             candidate.Fail(ServerOpContract.SlotTransferInProgress());
-            if (queued)
-                _committer.Combiner.RemoveHead(candidate);
+            RemoveIfQueued(candidate, queued);
 
             return true;
         }
@@ -146,8 +145,7 @@ internal sealed class ReplicaCommitBatchFormer
 
         if (ReplayOrRefuse(candidate, retained))
         {
-            if (queued)
-                _committer.Combiner.RemoveHead(candidate);
+            RemoveIfQueued(candidate, queued);
 
             return false;
         }
@@ -156,23 +154,8 @@ internal sealed class ReplicaCommitBatchFormer
         var more = !ended;
         if (mutation != null)
         {
-            if (mutation.RangeReceiptBytes > 0)
-            {
-                var total = _rangeReceipts.Add(new(1, mutation.RangeReceiptBytes));
-                if (!total.Fits())
-                {
-                    if (queued)
-                        Return(candidate);
-                    else
-                        candidate.Fail(new ServerCallException(FrameStatus.ResourceExhausted, "Range receipt capacity exhausted.")
-                        {
-                            RefusedBeforeAppend = true,
-                        });
-                    return false;
-                }
-
-                _rangeReceipts = total;
-            }
+            if (!ReserveReceipts(candidate, mutation, queued))
+                return false;
 
             if (!TryAdd(candidate, mutation))
             {
@@ -184,15 +167,47 @@ internal sealed class ReplicaCommitBatchFormer
             more = more && !retained && !candidate.CommitAlone && _factory.SelectCapacityVictim == null && FitsAnother();
         }
 
-        if (queued)
-            _committer.Combiner.RemoveHead(candidate);
+        RemoveIfQueued(candidate, queued);
 
         return more;
     }
 
+    private void RemoveIfQueued(ReplicaCommitRequestBase candidate, bool queued)
+    {
+        if (queued)
+            _committer.Combiner.RemoveHead(candidate);
+    }
+
+    private bool ReserveReceipts(ReplicaCommitRequestBase candidate, PreparedReplicaMutation mutation, bool queued)
+    {
+        if (mutation.RangeReceiptBytes <= 0)
+            return true;
+
+        var total = _rangeReceipts.Add(new(1, mutation.RangeReceiptBytes));
+        if (total.Fits())
+        {
+            _rangeReceipts = total;
+            return true;
+        }
+
+        if (queued)
+        {
+            Return(candidate);
+        }
+        else
+        {
+            candidate.Fail(new ServerCallException(FrameStatus.ResourceExhausted, "Range receipt capacity exhausted.")
+            {
+                RefusedBeforeAppend = true,
+            });
+        }
+
+        return false;
+    }
+
     private bool ReplayOrRefuse(ReplicaCommitRequestBase candidate, bool retained)
     {
-        if (_committer.Registry.EntryPolicy.RangeCluster.HasValue)
+        if (_committer.Registry.EntryPolicy.RangeCluster is not null)
         {
             if (_committer.TryReplayRetained(candidate))
                 return true;

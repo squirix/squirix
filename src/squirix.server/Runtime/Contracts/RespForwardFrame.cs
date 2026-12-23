@@ -31,29 +31,9 @@ internal sealed class RespForwardFrame : WireMessage
 
     internal required byte[] Command { get; init; }
 
-    internal override void Encode(ref WireWriter writer)
-    {
-        Validate();
-        writer.Raw("SQR3"u8);
-        writer.Byte(1);
-        writer.Byte((byte)'F');
-        writer.Byte(1);
-        writer.Raw("resp"u8);
-        writer.Text(Hint.GroupId);
-        writer.Unsigned(Hint.Epoch);
-        writer.Unsigned(Hint.Term);
-        writer.Boolean(Hint.Asking);
-        Hint.Range!.Encode(ref writer);
-        writer.Text(OperationId);
-        writer.Text(ConnectionId);
-        writer.Text(Credential ?? string.Empty);
-        writer.Signed(DeadlineUtcTicks);
-        writer.Bytes(Command);
-    }
-
     internal static bool ReadBulk(ref ReadOnlySpan<byte> bytes)
     {
-        if (!TryReadNumber(ref bytes, (byte)'$', EntryLimits.MaxRespBulkBytes, out var length) ||
+        if (!TryReadNumber(ref bytes, "$"u8[0], EntryLimits.MaxRespBulkBytes, out var length) ||
             bytes.Length < length + 2 || !bytes[length..].StartsWith("\r\n"u8))
             return false;
 
@@ -71,10 +51,30 @@ internal sealed class RespForwardFrame : WireMessage
         return owned ?? bytes.ToArray();
     }
 
+    internal override void Encode(ref WireWriter writer)
+    {
+        Validate();
+        writer.Raw("SQR3"u8);
+        writer.Byte(1);
+        writer.Byte("F"u8[0]);
+        writer.Byte(1);
+        writer.Raw("resp"u8);
+        writer.Text(Hint.GroupId);
+        writer.Unsigned(Hint.Epoch);
+        writer.Unsigned(Hint.Term);
+        writer.Boolean(Hint.Asking);
+        Hint.Range!.Encode(ref writer);
+        writer.Text(OperationId);
+        writer.Text(ConnectionId);
+        writer.Text(Credential ?? string.Empty);
+        writer.Signed(DeadlineUtcTicks);
+        writer.Bytes(Command);
+    }
+
     private static RespForwardFrame Read(ref WireReader reader)
     {
         if (reader.Remaining > EnvelopeLimit || !reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) ||
-            reader.Byte() != 1 || reader.Byte() != (byte)'F' || reader.Byte() != 1 ||
+            reader.Byte() != 1 || reader.Byte() != "F"u8[0] || reader.Byte() != 1 ||
             !reader.ReadBytes(4, out _).Span.SequenceEqual("resp"u8))
             throw Invalid();
 
@@ -109,9 +109,9 @@ internal sealed class RespForwardFrame : WireMessage
     private static bool TryReadNumber(ref ReadOnlySpan<byte> bytes, byte prefix, int maximum, out int value)
     {
         value = 0;
-        if (bytes.Length < 4 || bytes[0] != prefix || bytes[1] is < (byte)'0' or > (byte)'9' ||
+        if (bytes.Length < 4 || bytes[0] != prefix || !char.IsAsciiDigit(Convert.ToChar(bytes[1])) ||
             !Utf8Parser.TryParse(bytes[1..], out value, out var consumed) || value > maximum ||
-            consumed > 7 || (consumed > 1 && bytes[1] == (byte)'0') || !bytes[(consumed + 1)..].StartsWith("\r\n"u8))
+            consumed > 7 || (consumed > 1 && bytes[1] == "0"u8[0]) || !bytes[(consumed + 1)..].StartsWith("\r\n"u8))
             return false;
 
         bytes = bytes[(consumed + 3)..];
@@ -125,7 +125,7 @@ internal sealed class RespForwardFrame : WireMessage
         if (Hint.Range is not { Configuration: > 0, ClearRevision: 0 } range ||
             range.Cluster == Guid.Empty || range.RangeId == Guid.Empty || Hint.Asking != (range.Attempt != Guid.Empty) ||
             Hint.Term < 2 || Hint.Epoch == 0 || !Guid.TryParseExact(Hint.GroupId, "N", out var group) ||
-            group == Guid.Empty || group == Guid.AllBitsSet || group.ToString("N") != Hint.GroupId ||
+            group == Guid.Empty || group == Guid.AllBitsSet || !string.Equals(group.ToString("N"), Hint.GroupId, StringComparison.Ordinal) ||
             (OperationId.Length != 0 && !WireReader.IsCompactId(OperationId)) ||
             ConnectionId.Length is 0 or > ConnectionLimit || !Ascii.IsValid(ConnectionId) ||
             (Credential != null && (Credential.Length is 0 or > TokenLimit || !Ascii.IsValid(Credential))) ||
@@ -134,12 +134,14 @@ internal sealed class RespForwardFrame : WireMessage
             throw Invalid();
 
         ReadOnlySpan<byte> bytes = Command;
-        if (!TryReadNumber(ref bytes, (byte)'*', MaxArguments, out var count) || count == 0)
+        if (!TryReadNumber(ref bytes, "*"u8[0], MaxArguments, out var count) || count == 0)
             throw Invalid();
 
         for (var i = 0; i < count; i++)
+        {
             if (!ReadBulk(ref bytes))
                 throw Invalid();
+        }
 
         if (!bytes.IsEmpty)
             throw Invalid();

@@ -10,20 +10,20 @@ namespace Squirix.Server.Cluster.Dynamic;
 internal static class RangeCatalogCodec
 {
     internal const ushort Version = 4;
-    private const int Header = 4 + 1 + 1 + sizeof(int);
     internal const int Width = 16 + 16 + sizeof(ulong) + (2 * RangeBoundaryCodec.FiniteSize);
+    private const int Header = 4 + 1 + 1 + sizeof(int);
 
     internal static byte[] Pack(RangeCatalogState state, ReadOnlySpan<byte> membership, int maximum)
     {
         var metadata = JsonSerializer.SerializeToUtf8Bytes(state.Metadata, RangeCatalogJsonContext.Default.Metadata);
-        var length = Header + ((long)state.Routes.Length * Width) + metadata.Length + membership.Length;
+        var length = Header + (long.CreateChecked(state.Routes.Length) * Width) + metadata.Length + membership.Length;
         if (!state.Routes.IsEmpty)
             length -= sizeof(ulong);
 
         if (length > maximum)
             throw new InvalidDataException("Range checkpoint exceeds the closed message limit.");
 
-        var bytes = new byte[(int)length];
+        var bytes = GC.AllocateArray<byte>(int.CreateChecked(length));
         "SQR3"u8.CopyTo(bytes);
         bytes[4] = 1;
         bytes[5] = 1;
@@ -52,19 +52,23 @@ internal static class RangeCatalogCodec
             count < 0 || count > (bytes.Length - Header + sizeof(ulong)) / Width)
             throw new InvalidDataException("Invalid range checkpoint header.");
 
-        int length = BinaryPrimitives.ReadInt32BigEndian(bytes[6..]);
+        var length = BinaryPrimitives.ReadInt32BigEndian(bytes[6..]);
         var rest = bytes[Header..];
         var routes = ImmutableArray.CreateBuilder<RangeRoute>(count);
-        for (int i = 0; i < count; i++)
+        for (var i = 0; i < count; i++)
         {
-            bool final = i == count - 1;
+            var final = i == count - 1;
             var size = final ? Width - sizeof(ulong) : Width;
             if (!RangeBoundaryCodec.TryRead(rest.Slice(40, 9), false, out var start) ||
                 !RangeBoundaryCodec.TryRead(rest[49..size], final, out var end))
                 throw new InvalidDataException("Malformed range checkpoint boundary.");
 
-            routes.Add(new RangeRoute(new Guid(rest[..16], true), (ulong)start, end,
-                new Guid(rest.Slice(16, 16), true), BinaryPrimitives.ReadUInt64BigEndian(rest[32..])));
+            routes.Add(new RangeRoute(
+                new Guid(rest[..16], true),
+                (ulong)start,
+                end,
+                new Guid(rest.Slice(16, 16), true),
+                BinaryPrimitives.ReadUInt64BigEndian(rest[32..])));
             rest = rest[size..];
         }
 
@@ -75,7 +79,7 @@ internal static class RangeCatalogCodec
         try
         {
             var metadata = JsonSerializer.Deserialize(rest[..length], RangeCatalogJsonContext.Default.Metadata)
-                ?? throw new InvalidDataException("Range metadata is null.");
+                ?? ThrowMissingMetadata();
             return new RangeCatalogState(revision, routes.MoveToImmutable(), metadata);
         }
         catch (JsonException error)
@@ -83,4 +87,6 @@ internal static class RangeCatalogCodec
             throw new InvalidDataException("Malformed range catalog metadata.", error);
         }
     }
+
+    private static RangeCatalogMetadata ThrowMissingMetadata() => throw new InvalidDataException("Range metadata is null.");
 }

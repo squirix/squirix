@@ -9,7 +9,6 @@ using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Networking.Resp;
@@ -23,26 +22,27 @@ internal sealed partial class CacheCommands
             .CappedAt(RpcAttemptTimeout.OperationDeadline);
         var left = budget.Remaining;
         if (left <= TimeSpan.Zero || _authority == null)
-            return EncodeReply(RetryRange);
+            return Forwarding.EncodeReply(in RetryRange);
 
         using var deadline = new TimedCancellation(left, _clock, token);
         using var request = new RequestReader();
-        using var input = new MemoryStream(frame.Command, writable: false);
+        var input = new MemoryStream(frame.Command, false);
+        await using var disposeInput = input.ConfigureAwait(false);
         if (await request.ReadAsync(input, deadline.Token).ConfigureAwait(false) != ParseStatus.Done ||
             request.HasFollowingBytes || input.Position != input.Length)
-            return EncodeReply(Response.Syntax);
+            return Forwarding.EncodeReply(in Response.Syntax);
 
         var operation = Identify(request);
-        if (operation == BinaryOperation.Unspecified || IsMutation(operation) != (frame.OperationId.Length != 0))
-            return EncodeReply(Response.Syntax);
+        if (operation == BinaryOperation.Unspecified || Forwarding.IsMutation(operation) != (frame.OperationId.Length != 0))
+            return Forwarding.EncodeReply(in Response.Syntax);
 
         AuthenticatedConnection? identity = null;
         if (_validator != null)
         {
             if (frame.Credential == null)
-                return EncodeReply(Response.NoAuth);
+                return Forwarding.EncodeReply(in Response.NoAuth);
             if (!_validator.TryEnter())
-                return EncodeReply(Response.Busy);
+                return Forwarding.EncodeReply(in Response.Busy);
             try
             {
                 identity = await _validator.ValidateAsync(frame.Credential, null, static () => { }, deadline.Token).ConfigureAwait(false);
@@ -53,44 +53,39 @@ internal sealed partial class CacheCommands
             }
 
             if (identity == null)
-                return EncodeReply(Response.NoAuth);
+                return Forwarding.EncodeReply(in Response.NoAuth);
         }
         else if (frame.Credential != null)
         {
-            return EncodeReply(Response.NoAuth);
+            return Forwarding.EncodeReply(in Response.NoAuth);
         }
 
-        var response = await ExecuteAsync(operation, request, frame.ConnectionId, identity, deadline.Token,
-            forwarded: frame, remaining: budget).ConfigureAwait(false);
-        return EncodeReply(response);
+        var response = await ExecuteAsync(
+            operation,
+            request,
+            frame.ConnectionId,
+            identity,
+            deadline.Token,
+            forwarding: (frame, budget)).ConfigureAwait(false);
+        return Forwarding.EncodeReply(in response);
     }
-
-    private static RespForwardReply EncodeReply(Response response)
-    {
-        var buffer = new ArrayBufferWriter<byte>(response.SizeHint);
-        response.AppendTo(buffer, false);
-        return new RespForwardReply { Payload = buffer.WrittenSpan.ToArray() };
-    }
-
-    private static bool IsMutation(BinaryOperation operation) =>
-        operation is not (BinaryOperation.GetValue or BinaryOperation.GetExpiration);
 
     private async ValueTask<Response> ExecuteRangeAsync(
-        IRespRangeAuthority ranges, BinaryOperation operation, RequestReader request, CacheRequestContext call,
-        string? credential, RespForwardFrame? forwarded, ServerDeadlineBudget budget)
+        IRespRangeAuthority ranges,
+        BinaryOperation operation,
+        RequestReader request,
+        CacheRequestContext call,
+        string? credential,
+        RespForwardFrame? forwarded,
+        ServerDeadlineBudget budget)
     {
         var atomic = operation == BinaryOperation.AtomicRemove;
-        if (atomic ? request.Count is < 3 or > (AtomicSlotContract.MaximumKeys + 1) : !HasValidArity(operation, request))
+        if (atomic ? request.Count is < 3 or > AtomicSlotContract.MaximumKeys + 1 : !HasValidArity(operation, request))
             return Response.Arity;
 
-        var keys = new string[atomic ? request.Count - 1 : 1];
-        for (var i = 0; i < keys.Length; i++)
-        {
-            var key = ReadKey(request[i + 1].Span);
-            if (key == null)
-                return InvalidKey;
-            keys[i] = key;
-        }
+        var keys = Forwarding.ReadKeys(request, atomic);
+        if (keys == null)
+            return InvalidKey;
 
         var token = call.RequestAborted;
         if (forwarded == null)
@@ -101,7 +96,7 @@ internal sealed partial class CacheCommands
             (forwarded != null && (route.Destination != null || forwarded.Hint != route.Hint)))
             return RetryRange;
 
-        var operationId = forwarded?.OperationId ?? (IsMutation(operation) ? RpcOperationIdentity.New() : string.Empty);
+        var operationId = forwarded?.OperationId ?? (Forwarding.IsMutation(operation) ? RpcOperationIdentity.New() : string.Empty);
         if (route.Destination is { } node)
         {
             var frame = new RespForwardFrame
@@ -110,9 +105,61 @@ internal sealed partial class CacheCommands
                 OperationId = operationId,
                 ConnectionId = call.ConnectionId!,
                 Credential = credential,
-                Command = RespForwardCommand.EncodeCommand(request),
+                Command = ForwardCommand.EncodeCommand(request),
                 DeadlineUtcTicks = (_clock.GetUtcNow() + budget.Remaining).UtcTicks,
             };
+            return await Forwarding.SendAsync(ranges, node, frame, operation, token).ConfigureAwait(false);
+        }
+
+        call.DirectCall = new ClusterDirectCall { Operation = operation, Hint = route.Hint };
+        call.RequiredLocalGroup = route.Hint.GroupId;
+        call.Deadline = budget;
+        if (!atomic)
+            return await DispatchAsync(operation, request, call, operationId).ConfigureAwait(false);
+
+        var remove = new AtomicRemoveRequest { CacheName = CacheName, OperationId = operationId };
+        remove.Keys.AddRange(keys);
+
+        var context = new CacheRequestDispatcher.Request(call, budget, Task.CompletedTask, call.Forwarded, ReportUnknownMutationOutcome: true);
+        var result = await _dispatch.AtomicRemoveAsync(remove, in context).ConfigureAwait(false);
+        return result.Status == FrameStatus.Ok && result.Payload is AtomicRemoveResponse removed
+            ? Response.Integer(removed.Removed)
+            : FromStatus(request, result.Status, result.Payload as BinaryCallError, true, "atomic");
+    }
+
+    private static class Forwarding
+    {
+        internal static RespForwardReply EncodeReply(in Response response)
+        {
+            var buffer = new ArrayBufferWriter<byte>(response.SizeHint);
+            response.AppendTo(buffer, false);
+            return new RespForwardReply { Payload = [.. buffer.WrittenSpan] };
+        }
+
+        internal static bool IsMutation(BinaryOperation operation) =>
+            operation is not (BinaryOperation.GetValue or BinaryOperation.GetExpiration);
+
+        internal static string[]? ReadKeys(RequestReader request, bool atomic)
+        {
+            var keys = new string[atomic ? request.Count - 1 : 1];
+            for (var i = 0; i < keys.Length; i++)
+            {
+                var key = ReadKey(request[i + 1].Span);
+                if (key == null)
+                    return null;
+                keys[i] = key;
+            }
+
+            return keys;
+        }
+
+        internal static async ValueTask<Response> SendAsync(
+            IRespRangeAuthority ranges,
+            string node,
+            RespForwardFrame frame,
+            BinaryOperation operation,
+            CancellationToken token)
+        {
             token.ThrowIfCancellationRequested();
             try
             {
@@ -145,21 +192,5 @@ internal sealed partial class CacheCommands
                 return CommitOutcomeUnknown;
             }
         }
-
-        call.DirectCall = new ClusterDirectCall { Operation = operation, Hint = route.Hint };
-        call.RequiredLocalGroup = route.Hint.GroupId;
-        call.Deadline = budget;
-        if (!atomic)
-            return await DispatchAsync(operation, request, call, operationId).ConfigureAwait(false);
-
-        var remove = new AtomicRemoveRequest { CacheName = CacheName, OperationId = operationId };
-        foreach (var key in keys)
-            remove.Keys.Add(key);
-
-        var context = new CacheRequestDispatcher.Request(call, budget, Task.CompletedTask, Forwarded: call.Forwarded, ReportUnknownMutationOutcome: true);
-        var result = await _dispatch.AtomicRemoveAsync(remove, in context).ConfigureAwait(false);
-        return result.Status == FrameStatus.Ok && result.Payload is AtomicRemoveResponse removed
-            ? Response.Integer(removed.Removed)
-            : FromStatus(request, result.Status, result.Payload as BinaryCallError, true, "atomic");
     }
 }

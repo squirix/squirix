@@ -4,9 +4,17 @@ using Squirix.Server.Storage.Replication;
 namespace Squirix.Server.Node.Services;
 
 /// <summary>One immutable frozen export view. Revoke the instance on a reseed, pin release or authority change.</summary>
+/// <param name="Image">Frozen group image.</param>
+/// <param name="Status">Log status at capture.</param>
+/// <param name="InventoryThrough">Last position represented in the physical inventory.</param>
+/// <param name="OutcomesRebuilt">Whether receipt reconstruction completed.</param>
+/// <param name="HasPendingEffects">Whether committed effects still await application.</param>
 internal sealed record RangeBatchPin(
-    RangeGroupImage Image, FollowerLogStatus Status, HandoffLogPosition InventoryThrough,
-    bool OutcomesRebuilt, bool HasPendingEffects)
+    RangeGroupImage Image,
+    FollowerLogStatus Status,
+    HandoffLogPosition InventoryThrough,
+    bool OutcomesRebuilt,
+    bool HasPendingEffects)
 {
     internal RangeTransferReplay? Replay { get; init; }
 
@@ -16,7 +24,7 @@ internal sealed record RangeBatchPin(
         if (!OutcomesRebuilt || HasPendingEffects || freeze.Step != RangeTransferStep.Freeze ||
             Image.Cluster != interval.Cluster || Image.Group != interval.Parent.Owner ||
             Image.Configuration != interval.SourceConfiguration || InventoryThrough != Image.Applied ||
-            Status.GroupId != Image.Group.ToString("N") || Status.Readiness != FollowerLogReadiness.Ready ||
+!string.Equals(Status.GroupId, Image.Group.ToString("N"), System.StringComparison.Ordinal) || Status.Readiness != FollowerLogReadiness.Ready ||
             Status.MemberState != GroupMemberState.Complete || Status.CommitIndex < Image.Applied.Index ||
             Status.LastAppliedIndex < Image.Applied.Index || Status.CurrentTerm < Image.Applied.Term ||
             Status.VotingConfiguration is not { IsJoint: false } voting || voting.Index != Image.Configuration ||
@@ -26,9 +34,10 @@ internal sealed record RangeBatchPin(
         var replay = Replay ?? Image.Restore();
         if (!replay.Matches(Image))
             return false;
+
         // Empty decoded buffers need not have the same backing array as the proposed freeze.
         if (!freeze.Chunk.IsEmpty || replay.Latest(interval.Attempt) is not { Step: RangeTransferStep.Freeze } applied ||
-            applied != (freeze with { Chunk = applied.Chunk }) || !replay.Pins(freeze.Position.Index))
+            applied != freeze with { Chunk = applied.Chunk } || !replay.Pins(freeze.Position.Index))
             return false;
 
         foreach (var floor in Image.Floors)
@@ -38,13 +47,11 @@ internal sealed record RangeBatchPin(
         }
 
         foreach (var grant in Image.Grants)
-        {
             foreach (var operation in grant.History)
             {
                 if (!operation.Settled)
                     return false;
             }
-        }
 
         return true;
     }

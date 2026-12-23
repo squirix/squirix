@@ -149,7 +149,7 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         {
             var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
             var view = _registry.TryGetState(header.GroupId, out var election) ? election.ReadRoute() : default;
-            var refusal = ReplicaTransferAdmission.Refusal(in header, in baseline, in status, in view) ?? ReplaceHeld(slot, in header);
+            var refusal = ReplicaTransferAdmission.Refusal(in header, in baseline, in status, in view) ?? slot.ReplaceHeld(in header);
             if (refusal == null && !_registry.EntryPolicy.IsCatalogGroup(header.GroupId) && _sink.IsJournalBusy)
                 refusal = _sink.IsSnapshotFailed ? RefusalCodes.JournalFull : RefusalCodes.JournalBusy;
 
@@ -293,25 +293,6 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             header,
             new ReplicaTransferMessage { Step = ReplicaTransferStep.Wipe, GroupId = header.GroupId, TransferId = header.TransferId, Sequence = sequence },
             cancellationToken);
-
-    /// <summary>Takes over a group whose held transfer is of a lower term or has been silent for the idle timeout.</summary>
-    /// <param name="slot">The install gate of the group, whose message gate the caller holds.</param>
-    /// <param name="header">The transfer that begins.</param>
-    /// <returns><see cref="RefusalCodes.TransferBusy" /> when the held transfer stays; otherwise <see langword="null" />, the group being free.</returns>
-    private static string? ReplaceHeld(ReplicaTransferSlot slot, in ReplicaTransferHeader header)
-    {
-        if (slot.Current is not { } held)
-            return null;
-
-        if (header.LeaderTerm > held.Header.LeaderTerm)
-            _ = slot.Drop(held, ReplicaTransferEnd.Superseded);
-        else if (slot.IsIdle(held))
-            _ = slot.Drop(held, ReplicaTransferEnd.Expired);
-        else
-            return RefusalCodes.TransferBusy;
-
-        return null;
-    }
 
     private async ValueTask<ReplicaTransferReply> DispatchAsync(
         (ReplicaTransferSlot Slot, IFollowerLog Log) group,
@@ -545,8 +526,14 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         {
             return Fail(group.Slot, ticket, RefusalCodes.TransferStale, term, ex.Message, "Wipe");
         }
+
+        return FinishWipe(group.Slot, ticket, term, step);
+    }
+
+    private ReplicaTransferReply FinishWipe(ReplicaTransferSlot slot, ReplicaTransferTicket ticket, ulong term, ReplicaWipeStep step)
+    {
         if (step == ReplicaWipeStep.JournalBusy)
-            return _sink.IsSnapshotFailed ? Fail(group.Slot, ticket, RefusalCodes.JournalFull, term) : Refuse(ticket.Header.GroupId, term, RefusalCodes.JournalBusy);
+            return _sink.IsSnapshotFailed ? Fail(slot, ticket, RefusalCodes.JournalFull, term) : Refuse(ticket.Header.GroupId, term, RefusalCodes.JournalBusy);
 
         if (step == ReplicaWipeStep.Done)
             ticket.Phase = ReplicaTransferPhase.Entries;

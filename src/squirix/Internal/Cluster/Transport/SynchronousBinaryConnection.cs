@@ -124,7 +124,7 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         _slots.Wait(token);
         var id = Interlocked.Increment(ref _next) & int.MaxValue;
         var pending = new Pending(parser);
-        var preventReplay = BinaryClientProtocol.RequiresConfirmedOutcome(operation, _supportsMutationReplay, clusterDirect: false);
+        var preventReplay = BinaryClientProtocol.RequiresConfirmedOutcome(operation, _supportsMutationReplay, false);
         var queued = false;
         try
         {

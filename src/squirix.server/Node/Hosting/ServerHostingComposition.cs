@@ -454,21 +454,40 @@ internal static class ServerHostingComposition
             {
                 _ = services.Own(static sp => new RangeTelemetry(sp.Require<TimeProvider>()));
                 _ = services.Own<IRangeDemandMeter>(static sp => sp.Require<RangeTelemetry>());
-                _ = services.Own(static sp => new RangeObservationExchange(sp.Require<CatalogHostState>(),
-                    sp.Require<ReplicaGroupRegistry>(), sp.Require<RangeTelemetry>(),
-                    sp.Require<IServerClientPool>(), sp.Require<TimeProvider>()));
+                _ = services.Own(static sp => new RangeObservationExchange(
+                    sp.Require<CatalogHostState>(),
+                    sp.Require<ReplicaGroupRegistry>(),
+                    sp.Require<RangeTelemetry>(),
+                    sp.Require<IServerClientPool>(),
+                    sp.Require<TimeProvider>()));
                 _ = services.Own<IRangeObservationPeer>(static sp => sp.Require<RangeObservationExchange>());
                 _ = services.Own(static sp => new RangeAdaptivePlanner(sp.Require<TimeProvider>()));
-                _ = services.RunService(static sp => new RangePlacementWorker(sp.Require<TimeProvider>(),
-                    sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupRegistry>(),
-                    sp.Require<RangeObservationExchange>(), sp.Require<RangeAdaptivePlanner>(), sp.Require<ReplicaGroupCommitters>()));
-                _ = services.Own(static sp => new RangeResourceSampler(sp.Require<TimeProvider>(),
-                    sp.Find<ReplicaGroupRegistry>(), sp.Find<IReplicaStatusSource>(),
-                    sp.Find<IReplicaRpcGateway>(), sp.Require<PayloadStore>(), sp.Require<CatalogHostState>()));
-                _ = services.Own(static sp => new RangeStorageSampler(sp.Require<NodeCache<SlotValue>>(), sp.Require<TimeProvider>()));
-                _ = services.RunService(static sp => new RangeTelemetryWorker(sp.Require<TopologyOptions>().NodeId, sp.Require<TimeProvider>(),
-                    () => sp.Require<CatalogHostState>().Current, sp.Require<RangeTelemetry>(),
-                    sp.Require<RangeResourceSampler>().CaptureAsync, sp.Require<RangeStorageSampler>().CaptureAsync));
+                _ = services.RunService(static sp => new RangePlacementWorker(
+                    sp.Require<TimeProvider>(),
+                    sp.Require<CatalogHostState>(),
+                    sp.Require<ReplicaGroupRegistry>(),
+                    sp.Require<RangeObservationExchange>(),
+                    sp.Require<RangeAdaptivePlanner>(),
+                    sp.Require<ReplicaGroupCommitters>()));
+                _ = services.Own(static sp =>
+                {
+                    var payloads = sp.Require<PayloadStore>();
+                    return new RangeResourceSampler(
+                        sp.Require<TimeProvider>(),
+                        sp.Find<ReplicaGroupRegistry>(),
+                        sp.Find<IReplicaStatusSource>(),
+                        sp.Find<IReplicaRpcGateway>(),
+                        () => payloads.BackingStore?.AllocatedBackingBytes ?? 0,
+                        sp.Require<CatalogHostState>());
+                });
+                _ = services.Own(static sp => new RangeStorageSampler(new AcorinStorageReader(sp.Require<NodeCache<SlotValue>>()), sp.Require<TimeProvider>()));
+                _ = services.RunService(static sp => new RangeTelemetryWorker(
+                    sp.Require<TopologyOptions>().NodeId,
+                    sp.Require<TimeProvider>(),
+                    () => sp.Require<CatalogHostState>().Current,
+                    sp.Require<RangeTelemetry>(),
+                    sp.Require<RangeResourceSampler>().CaptureAsync,
+                    sp.Require<RangeStorageSampler>().CaptureAsync));
             }
         }
 
@@ -606,14 +625,18 @@ internal static class ServerHostingComposition
             sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupAppliers>(),
             sp.Require<ReplicationMetrics>(),
             sp.Require<INodeLocator>(),
-            () => sp.Find<CatalogHostState>()?.Current,
-            sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster.HasValue
-                ? new RangeTransferPayload(sp.Require<NodeCache<SlotValue>>().Inventory, sp.Require<ICacheRawReader<StoredValue>>(),
-                    (IReplicaCacheMutations<StoredValue>)sp.Require<OwnerCache>().Value, sp.Require<RangeHandoffEvents>())
-                : null,
-            sp.Find<CatalogHandoffLoad>() is { } load
-                ? new RangeHostWork(() => load.ObserveHost(sp.Require<ReplicaGroupCommitters>()))
-                : null)
+            (
+                () => sp.Find<CatalogHostState>()?.Current,
+                sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster is not null
+                    ? new RangeTransferPayload(
+                        sp.Require<NodeCache<SlotValue>>().RangeKeys(),
+                        sp.Require<ICacheRawReader<StoredValue>>(),
+                        sp.Require<OwnerCache>().Value as IReplicaCacheMutations<StoredValue> ?? ThrowHelper.Throw<IReplicaCacheMutations<StoredValue>>(new InvalidCastException()),
+                        sp.Require<RangeHandoffEvents>())
+                    : null,
+                sp.Find<CatalogHandoffLoad>() is { } load
+                    ? new RangeHostWork(() => load.ObserveHost(sp.Require<ReplicaGroupCommitters>()))
+                    : null))
         {
             Durability = sp.Require<IJournalCoordinator>(),
             Telemetry = sp.Find<RangeTelemetry>(),

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Node.Services;
 
@@ -24,7 +25,7 @@ internal sealed class RangeHandoffWorker
     {
         _peers = peers;
         _clock = clock;
-        var limit = concurrency >= 4 ? 4 : concurrency >= 2 ? 2 : concurrency;
+        var limit = concurrency switch { >= 4 => 4, >= 2 => 2, _ => concurrency };
         _maximum = Math.Max(1, limit);
         _scheduler = new RangeBatchScheduler(clock, limit);
         _driver = new RangeHandoffDriver(_scheduler, localNode, peers, events);
@@ -50,33 +51,13 @@ internal sealed class RangeHandoffWorker
         // Recreate attempts on demand. A lost CAS is reconciled from the committed catalog.
         if (catalog.Ranges.Metadata.Policy is { Paused: false, ObserveOnly: false })
         {
-            if (catalog.Ranges.Metadata.Expansion?.Transfer(catalog) is { } transfer && RangeParticipant.CanPlan(catalog, transfer))
+            if (catalog.Ranges.Metadata.Expansion?.Transfer(catalog) is { } transfer && RangeParticipant.Planning.CanPlan(catalog, transfer))
                 work.Add(new(transfer, RangeBatchScheduler.Classify(null, transfer.After != null)));
 
             if (RangePlacementRangeDriver.Fresh(catalog) is { } first)
                 work.Add(new(first, RangeBatchScheduler.Classify(null, first.After != null)));
 
-            var latest = new Dictionary<Guid, RangeDecision>();
-            foreach (var item in catalog.Ranges.Metadata.Decisions)
-            {
-                if (item.Published == 0 || !item.Change.IsTransfer)
-                    continue;
-                var parent = item.Change.Parents[0].Id;
-                if (!latest.TryGetValue(parent, out var previous) || previous.Published < item.Published)
-                    latest[parent] = item;
-            }
-
-            foreach (var item in latest.Values)
-            {
-                if (item.Released == 0 || item.Change.Through == null)
-                    continue;
-                var id = RangeHandoffProof.Identity(catalog.ClusterId, item.Change) with
-                {
-                    Attempt = Guid.NewGuid(), After = item.Change.Through, Through = null,
-                };
-                if (RangeParticipant.CanPlan(catalog, id))
-                    work.Add(new(id, RangeBatchScheduler.Classify(null, id.After != null)));
-            }
+            AddSuccessors(catalog, work);
         }
 
         return work;
@@ -87,86 +68,22 @@ internal sealed class RangeHandoffWorker
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(tenure);
         var token = lifetime.Token;
         var active = new List<Task<bool>>(_maximum);
-        bool preferGeometry = true;
-        bool preferGrant = true;
-        bool preferRetirement = true;
+        var preference = new Preference();
         try
         {
             while (!token.IsCancellationRequested && applied() is { } catalog)
             {
-                bool progress = false;
-                bool retry = false;
-                for (int i = active.Count - 1; i >= 0; i--)
-                {
-                    var step = active[i];
-                    if (!step.IsCompleted)
-                        continue;
-
-                    active.RemoveAt(i);
-                    bool advanced = await step.ConfigureAwait(false);
-                    progress |= advanced;
-                    retry |= !advanced;
-                }
-
+                var (progress, retry) = await DrainAsync(active).ConfigureAwait(false);
                 var load = pressure() | (retry ? HandoffPressure.Quorum : HandoffPressure.None);
                 _scheduler.Observe(progress, load);
                 if (active.Count == 0 && _scheduler.CanStart && load == HandoffPressure.None &&
                     catalog.Ranges?.Metadata.Expansion?.Split(catalog) is { } split)
                     active.Add(TryAdvanceAsync(catalog, [], token, split: split));
                 var work = Pending(catalog);
-                var grant = !retry && preferGrant ? NextGrant(catalog, active.Count == 0) : null;
-                if (active.Count == 0 && grant != null)
-                {
-                    active.Add(TryAdvanceAsync(catalog, work, token, grant: grant));
-                    preferGrant = false;
-                }
-                else if (!retry && active.Count == 0)
-                {
-                    preferGrant = true;
-                }
+                if (!retry)
+                    await ScheduleAsync(catalog, work, active, preference, token).ConfigureAwait(false);
 
-                var retirement = !retry && preferRetirement ? NextRetirement(catalog, active.Count == 0) : null;
-                if (active.Count == 0 && retirement is { } group)
-                {
-                    active.Add(TryAdvanceAsync(catalog, work, token, retirement: group));
-                    preferRetirement = false;
-                }
-                else if (!retry && active.Count == 0)
-                {
-                    preferRetirement = true;
-                }
-
-                var geometry = !retry && (preferGeometry || work.Count == 0) ? NextGeometry(catalog, active.Count == 0) : null;
-                if (geometry != null && active.Count == 0)
-                {
-                    active.Add(TryAdvanceAsync(catalog, work, token, geometry));
-                    preferGeometry = false;
-                }
-
-                while (grant == null && retirement == null && preferRetirement && geometry == null && !retry && active.Count < Math.Min(work.Count, _maximum))
-                {
-                    preferGeometry = true;
-                    var step = TryAdvanceAsync(catalog, work, token);
-                    // A saturated scheduler returns false synchronously. Do not penalize the active sender.
-                    if (active.Count > 0 && step.IsCompletedSuccessfully && !await step.ConfigureAwait(false))
-                        break;
-
-                    active.Add(step);
-                    if (step.IsCompleted)
-                        break;
-                }
-
-                if (active.Count == 0)
-                {
-                    await Task.Delay(work.Count == 0 ? Idle : Retry, _clock, token).ConfigureAwait(false);
-                    continue;
-                }
-
-                var pending = new Task[active.Count + 1];
-                for (int i = 0; i < active.Count; i++)
-                    pending[i] = active[i];
-                pending[^1] = Task.Delay(Retry, _clock, token);
-                _ = await Task.WhenAny(pending).ConfigureAwait(false);
+                await WaitAsync(active, work.Count, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (tenure.IsCancellationRequested)
@@ -178,7 +95,7 @@ internal sealed class RangeHandoffWorker
             await lifetime.CancelAsync().ConfigureAwait(false);
             try
             {
-                await Task.WhenAll(active).ConfigureAwait(false);
+                _ = await Task.WhenAll(active).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -187,17 +104,153 @@ internal sealed class RangeHandoffWorker
         }
     }
 
-    // Spend one bounded turn on an existing reservation, alternating with transfer work.
-    // Failed or unavailable owners cannot keep an unrelated reservation at the back forever.
+    private static void AddSuccessors(CatalogCheckpoint catalog, List<RangeBatchScheduler.Work> work)
+    {
+        var latest = new Dictionary<Guid, RangeDecision>();
+        foreach (var item in catalog.Ranges!.Metadata.Decisions)
+        {
+            if (item.Published == 0 || !item.Change.IsTransfer)
+                continue;
+            var parent = item.Change.Parents[0].Id;
+            if (!latest.TryGetValue(parent, out var previous) || previous.Published < item.Published)
+                latest[parent] = item;
+        }
+
+        foreach (var item in latest.Values)
+        {
+            if (item.Released == 0 || item.Change.Through == null)
+                continue;
+            var id = RangeHandoffProof.Identity(catalog.ClusterId, item.Change) with
+            {
+                Attempt = Guid.NewGuid(),
+                After = item.Change.Through,
+                Through = null,
+            };
+            if (RangeParticipant.Planning.CanPlan(catalog, id))
+                work.Add(new(id, RangeBatchScheduler.Classify(null, id.After != null)));
+        }
+    }
+
+    private static async ValueTask<(bool Progress, bool Retry)> DrainAsync(List<Task<bool>> active)
+    {
+        var progress = false;
+        var retry = false;
+        for (var i = active.Count - 1; i >= 0; i--)
+        {
+            var step = active[i];
+            if (!step.IsCompleted)
+                continue;
+
+            active.RemoveAt(i);
+            var advanced = await step.ConfigureAwait(false);
+            progress |= advanced;
+            retry |= !advanced;
+        }
+
+        return (progress, retry);
+    }
+
+    private Task WaitAsync(List<Task<bool>> active, int workCount, CancellationToken token)
+    {
+        if (active.Count == 0)
+            return Task.Delay(workCount == 0 ? Idle : Retry, _clock, token);
+
+        var pending = new Task[active.Count + 1];
+        for (var i = 0; i < active.Count; i++)
+            pending[i] = active[i];
+        pending[^1] = Task.Delay(Retry, _clock, token);
+        return Task.WhenAny(pending);
+    }
+
+    private async ValueTask ScheduleAsync(
+        CatalogCheckpoint catalog,
+        IReadOnlyList<RangeBatchScheduler.Work> work,
+        List<Task<bool>> active,
+        Preference preference,
+        CancellationToken token)
+    {
+        var grant = ScheduleGrant(catalog, work, active, preference, token);
+        var retirement = preference.Retirement ? NextRetirement(catalog, active.Count == 0) : null;
+        if (active.Count == 0 && retirement is { } group)
+        {
+            active.Add(TryAdvanceAsync(catalog, work, token, retirement: group));
+            preference.Retirement = false;
+        }
+        else if (active.Count == 0)
+        {
+            preference.Retirement = true;
+        }
+
+        var geometry = preference.Geometry || work.Count == 0 ? NextGeometry(catalog, active.Count == 0) : null;
+        if (geometry != null && active.Count == 0)
+        {
+            active.Add(TryAdvanceAsync(catalog, work, token, geometry));
+            preference.Geometry = false;
+        }
+
+        if (grant == null && retirement == null && preference.Retirement && geometry == null)
+            await StartTransfersAsync(catalog, work, active, preference, token).ConfigureAwait(false);
+    }
+
+    private RangeGrantDecision? ScheduleGrant(
+        CatalogCheckpoint catalog,
+        IReadOnlyList<RangeBatchScheduler.Work> work,
+        List<Task<bool>> active,
+        Preference preference,
+        CancellationToken token)
+    {
+        var grant = preference.Grant ? NextGrant(catalog, active.Count == 0) : null;
+        if (active.Count == 0 && grant != null)
+        {
+            active.Add(TryAdvanceAsync(catalog, work, token, grant: grant));
+            preference.Grant = false;
+        }
+        else if (active.Count == 0)
+        {
+            preference.Grant = true;
+        }
+
+        return grant;
+    }
+
+    private async ValueTask StartTransfersAsync(
+        CatalogCheckpoint catalog,
+        IReadOnlyList<RangeBatchScheduler.Work> work,
+        List<Task<bool>> active,
+        Preference preference,
+        CancellationToken token)
+    {
+        while (active.Count < Math.Min(work.Count, _maximum))
+        {
+            preference.Geometry = true;
+            var step = TryAdvanceAsync(catalog, work, token);
+
+            // A saturated scheduler returns false synchronously. Do not penalize the active sender.
+            if (active.Count > 0 && step.IsCompletedSuccessfully && !await step.ConfigureAwait(false))
+                break;
+
+            active.Add(step);
+            if (step.IsCompleted)
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Spend one bounded turn on an existing reservation, alternating with transfer work.
+    /// Failed or unavailable owners cannot keep an unrelated reservation at the back forever.
+    /// </summary>
+    /// <param name="catalog">The catalog checkpoint.</param>
+    /// <param name="take">Whether to claim the pending work.</param>
+    /// <returns>The next geometry decision, if any.</returns>
     private RangeDecision? NextGeometry(CatalogCheckpoint catalog, bool take)
     {
         if (_peers.GeometryAsync == null || catalog.Ranges == null)
             return null;
 
         var records = catalog.Ranges.Metadata.Decisions;
-        for (int i = 0; i < records.Length; i++)
+        for (var i = 0; i < records.Length; i++)
         {
-            int index = (_geometryCursor + i) % records.Length;
+            var index = (_geometryCursor + i) % records.Length;
             var decision = records[index];
             if (decision.Released != 0 || decision.Change.IsTransfer)
                 continue;
@@ -215,9 +268,9 @@ internal sealed class RangeHandoffWorker
             return null;
 
         var records = catalog.Ranges.Metadata.GrantDecisions;
-        for (int i = 0; i < records.Length; i++)
+        for (var i = 0; i < records.Length; i++)
         {
-            int index = (_grantCursor + i) % records.Length;
+            var index = (_grantCursor + i) % records.Length;
             var decision = records[index];
             if (decision.Released != null)
                 continue;
@@ -235,9 +288,9 @@ internal sealed class RangeHandoffWorker
             return null;
 
         var records = catalog.Ranges.Metadata.Lifecycle;
-        for (int i = 0; i < records.Length; i++)
+        for (var i = 0; i < records.Length; i++)
         {
-            int index = (_retirementCursor + i) % records.Length;
+            var index = (_retirementCursor + i) % records.Length;
             var record = records[index];
             if (record.Proof != null || RangeGroupLifecycle.Referenced(catalog, record.Group))
                 continue;
@@ -250,31 +303,54 @@ internal sealed class RangeHandoffWorker
         return null;
     }
 
-    private async Task<bool> TryAdvanceAsync(CatalogCheckpoint catalog, IReadOnlyList<RangeBatchScheduler.Work> work,
-        CancellationToken token, RangeDecision? geometry = null, Guid? retirement = null, RangeGrantDecision? grant = null, RangeCatalogCommand? split = null)
+    private async Task<bool> TryAdvanceAsync(
+        CatalogCheckpoint catalog,
+        IReadOnlyList<RangeBatchScheduler.Work> work,
+        CancellationToken token,
+        RangeDecision? geometry = null,
+        Guid? retirement = null,
+        RangeGrantDecision? grant = null,
+        RangeCatalogCommand? split = null)
     {
         try
         {
             if (split != null)
             {
-                var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId, 0, 0,
-                    CatalogOperation.Range, null, null, null, Range: split);
+                var command = new CatalogLogCommand(
+                    CatalogLogCommand.RangeVersion,
+                    catalog.ClusterId,
+                    0,
+                    0,
+                    CatalogOperation.Range,
+                    null,
+                    null,
+                    null,
+                    Range: split);
                 var result = await _peers.DecideAsync(command, token).ConfigureAwait(false);
                 return result.Revision > catalog.Revision;
             }
 
-            if (grant != null)
-                return await RangeGrantDriver.AdvanceAsync(catalog, grant, _peers, token).ConfigureAwait(false);
-            if (retirement is { } group)
-                return await RangeRetirementDriver.AdvanceAsync(catalog, group, _peers, token).ConfigureAwait(false);
-            if (geometry != null)
-                return await RangeGeometryDriver.AdvanceAsync(catalog, geometry, _peers, token).ConfigureAwait(false);
-            return await _driver.AdvanceAsync(catalog, work, token).ConfigureAwait(false);
+            return grant switch
+            {
+                { } pending => await RangeGrantDriver.AdvanceAsync(catalog, pending, _peers, token).ConfigureAwait(false),
+                _ when retirement is { } group => await RangeRetirementDriver.AdvanceAsync(catalog, group, _peers, token).ConfigureAwait(false),
+                _ when geometry != null => await RangeGeometryDriver.AdvanceAsync(catalog, geometry, _peers, token).ConfigureAwait(false),
+                _ => await _driver.AdvanceAsync(catalog, work, token).ConfigureAwait(false),
+            };
         }
         catch (Exception error) when (CatalogHandoffWorker.Retryable(error) ||
             error is TimeoutException || (error is OperationCanceledException && !token.IsCancellationRequested))
         {
             return false;
         }
+    }
+
+    private sealed class Preference
+    {
+        internal bool Geometry { get; set; } = true;
+
+        internal bool Grant { get; set; } = true;
+
+        internal bool Retirement { get; set; } = true;
     }
 }

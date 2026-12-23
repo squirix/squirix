@@ -28,12 +28,23 @@ internal sealed class RangeVolume : IDisposable
         DataDirectory = Path.Join(lease.Directory, DataName);
     }
 
+    private enum VolumeState
+    {
+        Empty = 0,
+        Pending = 1,
+        Complete = 2,
+    }
+
     internal string DataDirectory { get; }
 
     public void Dispose() => _lease.Dispose();
 
-    // Schema, partitioner, layout, policy, canonical format, durability, hash family, placement, protocol,
-    // followed by the cluster UUID in network order. The exact same bytes bind the peer agreement.
+    /// <summary>
+    /// Schema, partitioner, layout, policy, canonical format, durability, hash family, placement, protocol,
+    /// followed by the cluster UUID in network order. The exact same bytes bind the peer agreement.
+    /// </summary>
+    /// <param name="cluster">The cluster identifier.</param>
+    /// <returns>The cluster agreement bytes.</returns>
     internal static byte[] Agreement(Guid cluster) => CatalogJoinRequest.GetAgreement(cluster);
 
     internal static string Preflight(string directory, Guid cluster)
@@ -53,17 +64,17 @@ internal sealed class RangeVolume : IDisposable
             return null;
         }
 
-        if ((marker.Attributes & FileAttributes.ReparsePoint) != 0 || marker.Length != DescriptorSize)
+        if (marker.Attributes.HasFlag(FileAttributes.ReparsePoint) || marker.Length != DescriptorSize)
             throw new InvalidDataException("Invalid range cluster descriptor.");
 
         Span<byte> bytes = stackalloc byte[DescriptorSize];
-        using var stream = marker.OpenRead();
-        stream.ReadExactly(bytes);
-        var cluster = new Guid(bytes[^16..], bigEndian: true);
-        if (Inspect(root, Agreement(cluster)) != VolumeState.Complete)
-            throw new InvalidDataException("Incomplete range cluster volume.");
-
-        return cluster;
+        using var handle = File.OpenHandle(marker.FullName);
+        if (!HandleEx.TryReadExact(handle, bytes, 0))
+            throw new EndOfStreamException();
+        var cluster = new Guid(bytes[^16..], true);
+        return Inspect(root, Agreement(cluster)) == VolumeState.Complete
+            ? cluster
+            : throw new InvalidDataException("Incomplete range cluster volume.");
     }
 
     internal static async Task<RangeVolume> OpenAsync(string directory, Guid cluster, CancellationToken token)
@@ -95,35 +106,15 @@ internal sealed class RangeVolume : IDisposable
 
             // Repeat under the writer lock. A concurrent opener may have initialized another cluster.
             var state = Inspect(root, agreement);
-            if (state < existing)
-                throw new InvalidDataException("The cluster descriptor disappeared during startup.");
-
-            return new RangeVolume(lease, state, agreement);
+            return state < existing
+                ? throw new InvalidDataException("The cluster descriptor disappeared during startup.")
+                : new RangeVolume(lease, state, agreement);
         }
         catch
         {
             lease.Dispose();
             throw;
         }
-    }
-
-    internal async Task InitializeAsync(CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        if (_state == VolumeState.Complete)
-            return;
-
-        var root = _lease.Directory;
-        var pending = Path.Join(root, PendingName);
-        // Publish the durable intent before creating the subtree so only empty initialization can resume.
-        if (_state == VolumeState.Empty)
-            await CatalogGenesisStore.PublishIdentityFileAsync(
-                Path.Join(root, TempName), pending, _agreement, token).ConfigureAwait(false);
-
-        token.ThrowIfCancellationRequested();
-        _ = DirectoryEx.CreateDirectory(DataDirectory);
-        token.ThrowIfCancellationRequested();
-        _ = FileEx.PublishFile(pending, Path.Join(root, DescriptorName), TimeProvider.System);
     }
 
     internal static DataDirectoryLock AcquireLegacyLock(string directory)
@@ -141,6 +132,28 @@ internal sealed class RangeVolume : IDisposable
             lease.Dispose();
             throw;
         }
+    }
+
+    internal async Task InitializeAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_state == VolumeState.Complete)
+            return;
+
+        var root = _lease.Directory;
+        var pending = Path.Join(root, PendingName);
+
+        // Publish the durable intent before creating the subtree so only empty initialization can resume.
+        if (_state == VolumeState.Empty)
+        {
+            await CatalogGenesisStore.PublishIdentityFileAsync(
+                Path.Join(root, TempName), pending, _agreement, token).ConfigureAwait(false);
+        }
+
+        token.ThrowIfCancellationRequested();
+        _ = await DirectoryEx.CreateDirectoryAsync(DataDirectory, cancellationToken: token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        _ = FileEx.PublishFile(pending, Path.Join(root, DescriptorName), TimeProvider.System);
     }
 
     private static void RejectNestedMount(string root)
@@ -171,35 +184,7 @@ internal sealed class RangeVolume : IDisposable
         var state = VolumeState.Empty;
         var data = false;
         foreach (var entry in directory.EnumerateFileSystemInfos())
-        {
-            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException("Range volume entries must not be links.");
-
-            switch (entry.Name)
-            {
-                case DataDirectoryLock.LockFileName when entry is FileInfo { Length: 0 }:
-                    break;
-                case DescriptorName or PendingName when entry is FileInfo file && file.Length == agreement.Length:
-                    if (state != VolumeState.Empty)
-                        throw new InvalidDataException("Conflicting cluster descriptors.");
-
-                    using (var stream = file.OpenRead())
-                    {
-                        var bytes = new byte[agreement.Length];
-                        stream.ReadExactly(bytes);
-                        if (!bytes.AsSpan().SequenceEqual(agreement) || stream.ReadByte() != -1)
-                            throw new InvalidDataException("Incompatible range format or cluster identity.");
-                    }
-
-                    state = entry.Name == DescriptorName ? VolumeState.Complete : VolumeState.Pending;
-                    break;
-                case DataName when entry is DirectoryInfo:
-                    data = true;
-                    break;
-                default:
-                    throw new InvalidDataException("Range initialization requires an empty volume or an exact format match.");
-            }
-        }
+            InspectEntry(entry, agreement, ref state, ref data);
 
         if (state == VolumeState.Pending && data)
         {
@@ -208,16 +193,44 @@ internal sealed class RangeVolume : IDisposable
                 throw new InvalidDataException("Pending range initialization cannot contain storage data.");
         }
 
-        if (state != VolumeState.Pending && data != (state == VolumeState.Complete))
-            throw new InvalidDataException("The range volume is missing its descriptor or its data directory.");
-
-        return state;
+        return state != VolumeState.Pending && data != (state == VolumeState.Complete)
+            ? throw new InvalidDataException("The range volume is missing its descriptor or its data directory.")
+            : state;
     }
 
-    private enum VolumeState
+    private static void InspectEntry(FileSystemInfo entry, byte[] agreement, ref VolumeState state, ref bool data)
     {
-        Empty,
-        Pending,
-        Complete,
+        if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new InvalidDataException("Range volume entries must not be links.");
+
+        switch (entry.Name)
+        {
+            case DataDirectoryLock.LockFileName when entry is FileInfo { Length: 0 }:
+                break;
+            case DescriptorName or PendingName when entry is FileInfo file && file.Length == agreement.Length:
+                if (state != VolumeState.Empty)
+                    throw new InvalidDataException("Conflicting cluster descriptors.");
+
+                VerifyDescriptor(file, agreement);
+
+                state = string.Equals(entry.Name, DescriptorName, StringComparison.Ordinal) ? VolumeState.Complete : VolumeState.Pending;
+                break;
+            case DataName when entry is DirectoryInfo:
+                data = true;
+                break;
+            default:
+                throw new InvalidDataException("Range initialization requires an empty volume or an exact format match.");
+        }
+    }
+
+    private static void VerifyDescriptor(FileInfo file, ReadOnlySpan<byte> agreement)
+    {
+        using var handle = File.OpenHandle(file.FullName);
+        Span<byte> bytes = stackalloc byte[DescriptorSize];
+        if (!HandleEx.TryReadExact(handle, bytes, 0))
+            throw new EndOfStreamException();
+
+        if (!bytes.SequenceEqual(agreement) || RandomAccess.Read(handle, bytes[..1], bytes.Length) != 0)
+            throw new InvalidDataException("Incompatible range format or cluster identity.");
     }
 }

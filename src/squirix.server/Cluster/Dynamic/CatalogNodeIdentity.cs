@@ -18,6 +18,20 @@ internal sealed record CatalogNodeIdentity(string NodeId, Guid Incarnation, Uri 
     private const int MaximumIdLength = 128;
     private const int MaximumAddressLength = 2048;
 
+    internal static bool IsValidNodeId(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id) || id.Length > MaximumIdLength || !Utf16Validator.IsWellFormed(id))
+            return false;
+
+        foreach (var character in id)
+        {
+            if (char.IsControl(character))
+                return false;
+        }
+
+        return true;
+    }
+
     internal void ValidateAddresses(HashSet<(string Host, int Port)> addresses)
     {
         if (!TryAddAddresses(addresses))
@@ -40,18 +54,4 @@ internal sealed record CatalogNodeIdentity(string NodeId, Guid Incarnation, Uri 
         string.IsNullOrEmpty(address.Fragment) &&
         string.Equals(address.Scheme, scheme, StringComparison.Ordinal) &&
         addresses.Add((address.IdnHost.ToUpperInvariant(), address.Port));
-
-    internal static bool IsValidNodeId(string? id)
-    {
-        if (string.IsNullOrWhiteSpace(id) || id.Length > MaximumIdLength || !WireUtf16.IsWellFormed(id))
-            return false;
-
-        foreach (var character in id)
-        {
-            if (char.IsControl(character))
-                return false;
-        }
-
-        return true;
-    }
 }

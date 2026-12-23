@@ -136,12 +136,13 @@ internal sealed class ReplicaStateTransfers
         }
 
         var participant = committer.Applier.RangeParticipant as RangeParticipant;
-        using var export = participant?.Work.TrySnapshot(required: true);
+        using var export = participant?.Work.AcquireSnapshot(true);
         if (participant != null && export == null)
             return false;
 
         var ceiling = unseeded ? await CheckCeilingAsync(committer, target, cancellationToken).ConfigureAwait(false) : ReplicaTransferOutcome.Transferred;
-        await using var frozen = new ReplicaGroupEntries.Frozen(_entries);
+        var frozen = new ReplicaGroupEntries.Frozen(_entries);
+        await using var frozenScope = frozen.ConfigureAwait(false);
         var (captured, snapshot) = ceiling == ReplicaTransferOutcome.Transferred
             ? await committer.CaptureForTransferAsync((target.Pipeline, target.Term), _durability, pin, cancellationToken, frozen).ConfigureAwait(false)
             : (ceiling, default);
@@ -184,7 +185,7 @@ internal sealed class ReplicaStateTransfers
             return;
 
         var work = (committer.Applier.RangeParticipant as RangeParticipant)?.Work;
-        using var catchUp = work?.TryCatchUp(learner: true);
+        using var catchUp = work?.AcquireCatchUp(true);
         if (work != null && catchUp == null)
             return;
 
@@ -225,7 +226,7 @@ internal sealed class ReplicaStateTransfers
             return false;
 
         var participant = committer.Applier.RangeParticipant as RangeParticipant;
-        using var export = participant?.Work.TrySnapshot(required: true);
+        using var export = participant?.Work.AcquireSnapshot(true);
         if (participant != null && export == null)
             return false;
 
@@ -236,7 +237,8 @@ internal sealed class ReplicaStateTransfers
         if (!ceiling.Suffices || ceiling.Highest > header.Term)
             return false;
 
-        await using var frozen = new ReplicaGroupEntries.Frozen(_entries);
+        var frozen = new ReplicaGroupEntries.Frozen(_entries);
+        await using var frozenScope = frozen.ConfigureAwait(false);
         var (outcome, snapshot) = await committer.CaptureForTransferAsync((source.Pipeline, header.Term), _durability, pin, token, frozen).ConfigureAwait(false);
         if (outcome != ReplicaTransferOutcome.Transferred)
             return false;

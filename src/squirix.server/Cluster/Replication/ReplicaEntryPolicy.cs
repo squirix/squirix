@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
@@ -57,6 +58,9 @@ internal readonly record struct ReplicaEntryPolicy
             _ => IsGroupRecord(groupId, in entry),
         };
     }
+
+    private static bool IsVotingRecord(in FollowerLogEntry entry) =>
+        ReplicaVotingRecordCodec.TryDecode(entry.PayloadSpan, out var voting) && voting.Index == entry.LogIndex && voting.Term == entry.Term;
 
     private bool IsGrant(string groupId, in FollowerLogEntry entry)
     {
@@ -114,9 +118,6 @@ internal readonly record struct ReplicaEntryPolicy
         }
     }
 
-    private static bool IsVotingRecord(in FollowerLogEntry entry) =>
-        ReplicaVotingRecordCodec.TryDecode(entry.PayloadSpan, out var voting) && voting.Index == entry.LogIndex && voting.Term == entry.Term;
-
     private bool IsRangeData(string groupId, in FollowerLogEntry entry)
     {
         if (!RangeMutationCodec.HasMarker(entry.PayloadSpan))
@@ -133,14 +134,20 @@ internal readonly record struct ReplicaEntryPolicy
     }
 
     private bool IsGroupRecord(string groupId, in FollowerLogEntry entry) =>
-        IsCatalogGroup(groupId)
-            ? IsCatalogRecord(in entry)
-            : _rangeFormat ? IsRangeData(groupId, in entry) : ReplicaLogCodec.IsWellFormed(entry.PayloadSpan, entry.LogIndex, entry.Term);
+        true switch
+        {
+            _ when IsCatalogGroup(groupId) => IsCatalogRecord(in entry),
+            _ when _rangeFormat => IsRangeData(groupId, in entry),
+            _ => ReplicaLogCodec.IsWellFormed(entry.PayloadSpan, entry.LogIndex, entry.Term),
+        };
 
-    private bool IsCatalogRecord(in FollowerLogEntry entry) =>
-        CatalogLogCodec.TryDecode(in entry, out var command)
-            ? command.ClusterId == _clusterId && command.HasShape() &&
-              command.Version == (_rangeFormat ? CatalogLogCommand.RangeVersion : CatalogLogCommand.CurrentVersion) &&
-              (command.Join == null || command.Join.Matches(_clusterId, _rangeFormat, _replicaCount))
-            : IsLeaderNoop(in entry);
+    private bool IsCatalogRecord(in FollowerLogEntry entry)
+    {
+        if (!CatalogLogCodec.TryDecode(in entry, out var command))
+            return IsLeaderNoop(in entry);
+
+        var version = _rangeFormat ? CatalogLogCommand.RangeVersion : CatalogLogCommand.CurrentVersion;
+        return command.ClusterId == _clusterId && command.HasShape() && command.Version == version &&
+            command.Join?.Matches(_clusterId, _rangeFormat, _replicaCount) != false;
+    }
 }

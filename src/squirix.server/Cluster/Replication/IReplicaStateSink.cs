@@ -64,6 +64,9 @@ internal interface IReplicaStateSink
     bool ValidatesRange(in GroupSnapshot snapshot) => false;
 
     /// <summary>Drain colocated source effects before replacing target state.</summary>
+    /// <param name="groupId">The group receiving the snapshot.</param>
+    /// <param name="token">Cancels preparation.</param>
+    /// <returns>Whether the target is ready to install the snapshot.</returns>
     ValueTask<bool> PrepareRangeAsync(string groupId, CancellationToken token) => ValueTask.FromResult(false);
 
     /// <summary>Checks the incoming metadata snapshot without changing the live catalog.</summary>

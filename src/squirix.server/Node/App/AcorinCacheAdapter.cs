@@ -205,8 +205,9 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
         var grant = adapter._storedCache != null
             ? adapter._storedCache.InspectGrant(cacheKey.ToSlot(), owner)
             : adapter._cache!.InspectGrant(cacheKey.ToSlot(), owner);
-        var decision = grant ?? throw ServerOpContract.SlotTransferInProgress();
-        return (decision.Exists, decision.Victim?.ToCore());
+        return grant is { } decision
+            ? (decision.Exists, decision.Victim?.ToCore())
+            : throw ServerOpContract.SlotTransferInProgress();
     });
 
     CacheKey? ICacheOwner<T>.SelectPressureVictim(string group) =>

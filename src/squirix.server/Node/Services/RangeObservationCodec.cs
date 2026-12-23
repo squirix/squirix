@@ -21,9 +21,9 @@ internal static class RangeObservationCodec
         var now = clock.GetTimestamp();
         var buffer = new ArrayBufferWriter<byte>();
         var writer = new WireWriter(buffer);
-        writer.UInt32(checked((uint)demand.Policy.Version));
+        writer.UInt32(uint.CreateChecked(demand.Policy.Version));
         writer.Unsigned(demand.Policy.Revision);
-        writer.UInt32(checked((uint)demand.Policy.MaximumRanges));
+        writer.UInt32(uint.CreateChecked(demand.Policy.MaximumRanges));
         Write(ref writer, demand.Sequence);
         Write(ref writer, clock.GetElapsedTime(demand.Started, demand.Ended).Ticks);
         Write(ref writer, Age(clock, demand.Ended, now));
@@ -57,29 +57,29 @@ internal static class RangeObservationCodec
 
     internal static RangeObservation Unpack(RangeObservationFrame frame, string node, TimeProvider clock, long sent)
     {
-        long now = clock.GetTimestamp();
-        long rtt = Age(clock, sent, now);
+        var now = clock.GetTimestamp();
+        var rtt = Age(clock, sent, now);
         if (frame.Payload.Length > RangeObservationFrame.MaximumPayload)
             throw Invalid();
         var reader = new WireReader(frame.Payload.Span);
-        var policy = new RangeSamplingPolicy(checked((int)reader.UInt32()), reader.Unsigned(), checked((int)reader.UInt32()));
+        var policy = new RangeSamplingPolicy(int.CreateChecked(reader.UInt32()), reader.Unsigned(), int.CreateChecked(reader.UInt32()));
         var sequence = Read(ref reader);
         var duration = Read(ref reader);
         var ended = LocalTime(clock, now, Read(ref reader), rtt);
         if (!policy.Valid || sequence <= 0 || !Window(duration))
             throw Invalid();
 
-        long started = checked(ended - Scale(clock, duration));
+        var started = checked(ended - Scale(clock, duration));
         var host = ReadHost(ref reader);
         var rows = new RangeDemand[reader.ItemCount(policy.MaximumRanges)];
-        for (int i = 0; i < rows.Length; i++)
+        for (var i = 0; i < rows.Length; i++)
             rows[i] = ReadRow(ref reader);
 
         RangeStorageEstimate[]? storage = null;
         if (reader.Boolean())
         {
             storage = new RangeStorageEstimate[reader.ItemCount(policy.MaximumRanges)];
-            for (int i = 0; i < storage.Length; i++)
+            for (var i = 0; i < storage.Length; i++)
             {
                 storage[i] = new(ReadGuid(ref reader), ReadGuid(ref reader), Read(ref reader), Read(ref reader), Read(ref reader))
                 {
@@ -89,10 +89,16 @@ internal static class RangeObservationCodec
             }
         }
 
-        if (reader.Remaining != 0)
-            throw Invalid();
-        return new RangeObservation(node, frame.Scope.Cluster, frame.Scope.Revision, frame.Scope.MapRevision,
-            new(policy, sequence, started, ended, true, rows), host) { Storage = storage };
+        return reader.Remaining != 0
+            ? throw Invalid()
+            : new RangeObservation(
+                node,
+                frame.Scope.Cluster,
+                frame.Scope.Revision,
+                frame.Scope.MapRevision,
+                new(policy, sequence, started, ended, true, rows),
+                host)
+            { Storage = storage };
     }
 
     private static void WriteHost(ref WireWriter writer, RangeHostResources host)
@@ -127,25 +133,45 @@ internal static class RangeObservationCodec
 
     private static RangeHostResources ReadHost(ref WireReader reader)
     {
-        var host = new RangeHostResources(Read(ref reader), Read(ref reader), Read(ref reader), Read(ref reader),
-            Read(ref reader), Read(ref reader), Read(ref reader), [], true)
+        var host = new RangeHostResources(
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            [],
+            true)
         {
-            TransferBytes = Read(ref reader), CatalogNetworkBytes = Read(ref reader),
-            CatalogDiskBytes = Read(ref reader), CatalogFlushTicks = Read(ref reader),
+            TransferBytes = Read(ref reader),
+            CatalogNetworkBytes = Read(ref reader),
+            CatalogDiskBytes = Read(ref reader),
+            CatalogFlushTicks = Read(ref reader),
         };
         if (!Window(host.WindowTicks))
             throw Invalid();
         var groups = new RangeGroupResources[reader.ItemCount(RangeResourceWindow.MaxGroups)];
-        for (int i = 0; i < groups.Length; i++)
+        for (var i = 0; i < groups.Length; i++)
         {
             var group = ReadGuid(ref reader);
-            int length = reader.Count();
+            var length = reader.Count();
             if (length is 0 or > 512)
                 throw Invalid();
             var name = reader.ReadBytes(length, out _);
-            groups[i] = new(group, WireReader.Utf8.GetString(name.Span), reader.Unsigned(), Read(ref reader),
-                Read(ref reader), Read(ref reader), Read(ref reader), Read(ref reader), true) { TransferBytes = Read(ref reader) };
+            groups[i] = new(
+                group,
+                WireReader.Utf8.GetString(name.Span),
+                reader.Unsigned(),
+                Read(ref reader),
+                Read(ref reader),
+                Read(ref reader),
+                Read(ref reader),
+                Read(ref reader),
+                true)
+            { TransferBytes = Read(ref reader) };
         }
+
         return host with { Groups = groups };
     }
 
@@ -180,6 +206,7 @@ internal static class RangeObservationCodec
             Write(ref writer, key.Count);
             Write(ref writer, key.Error);
         }
+
         writer.ItemCount(row.Bins.Length, 256);
         foreach (var bin in row.Bins)
         {
@@ -194,21 +221,38 @@ internal static class RangeObservationCodec
 
     private static RangeDemand ReadRow(ref WireReader reader)
     {
-        var row = new RangeDemand(ReadGuid(ref reader), ReadGuid(ref reader),
-            Read(ref reader), Read(ref reader), Read(ref reader), Read(ref reader),
-            Read(ref reader), Read(ref reader), Read(ref reader), Read(ref reader), Read(ref reader),
-            Read(ref reader), Read(ref reader), Read(ref reader), Read(ref reader), Read(ref reader), [], [])
+        var row = new RangeDemand(
+            ReadGuid(ref reader),
+            ReadGuid(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            Read(ref reader),
+            [],
+            [])
         {
-            ServiceTicks = Read(ref reader), ApplyTicks = Read(ref reader), TransferTicks = Read(ref reader),
+            ServiceTicks = Read(ref reader),
+            ApplyTicks = Read(ref reader),
+            TransferTicks = Read(ref reader),
         };
         var histogram = new long[reader.ItemCount(256)];
-        for (int i = 0; i < histogram.Length; i++)
+        for (var i = 0; i < histogram.Length; i++)
             histogram[i] = Read(ref reader);
         var keys = new RangeDemandKey[reader.ItemCount(64)];
-        for (int i = 0; i < keys.Length; i++)
+        for (var i = 0; i < keys.Length; i++)
             keys[i] = new(reader.Unsigned(), Read(ref reader), Read(ref reader));
         var bins = new RangeLoadBin[reader.ItemCount(256)];
-        for (int i = 0; i < bins.Length; i++)
+        for (var i = 0; i < bins.Length; i++)
             bins[i] = new(reader.Unsigned(), reader.Unsigned(), Read(ref reader), Read(ref reader), Read(ref reader), Read(ref reader));
         return row with { Histogram = histogram, Keys = keys, Bins = bins };
     }
@@ -217,7 +261,7 @@ internal static class RangeObservationCodec
     {
         if (when > now)
             throw Invalid();
-        long ticks = clock.GetElapsedTime(when, now).Ticks;
+        var ticks = clock.GetElapsedTime(when, now).Ticks;
         return ticks >= 0 && ticks <= RangeSamplingPolicy.MaximumAge.Ticks ? ticks : throw Invalid();
     }
 
@@ -228,7 +272,10 @@ internal static class RangeObservationCodec
         checked((long)((((Int128)ticks * clock.TimestampFrequency) + TimeSpan.TicksPerSecond - 1) / TimeSpan.TicksPerSecond));
 
     private static bool Window(long ticks) => ticks >= RangeSamplingPolicy.Duration.Ticks && ticks < RangeSamplingPolicy.MaximumAge.Ticks;
-    private static long Read(ref WireReader reader) => checked((long)reader.Unsigned());
-    private static void Write(ref WireWriter writer, long value) => writer.Unsigned(checked((ulong)value));
+
+    private static long Read(ref WireReader reader) => long.CreateChecked(reader.Unsigned());
+
+    private static void Write(ref WireWriter writer, long value) => writer.Unsigned(ulong.CreateChecked(value));
+
     private static InvalidDataException Invalid() => new("Invalid or stale placement observation.");
 }

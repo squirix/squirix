@@ -6,6 +6,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Journaling.Abstractions;
@@ -24,8 +25,8 @@ internal static class ReplicaTransferRegistration
         {
             var reader = sp.Require<ICacheSnapshotReader<StoredValue>>();
             var locator = sp.Require<INodeLocator>();
-            return sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster.HasValue
-                ? new ReplicaGroupEntries(reader, locator, sp.Require<NodeCache<SlotValue>>().Inventory, sp.Require<ICacheRawReader<StoredValue>>())
+            return sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster is not null
+                ? new ReplicaGroupEntries(reader, locator, sp.Require<NodeCache<SlotValue>>().RangeKeys(), sp.Require<ICacheRawReader<StoredValue>>())
                 : new ReplicaGroupEntries(reader, locator);
         }
 

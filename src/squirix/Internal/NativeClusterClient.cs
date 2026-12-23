@@ -49,7 +49,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         var budget = DeadlineBudget.Start((_fallback.Clock.GetUtcNow() + CallPolicyDefaults.OperationDeadline).UtcDateTime, _fallback.Clock);
         try
         {
-            return await ExecuteDirectAsync(key, action, state, budget, readOnly, token, atomicKeys).ConfigureAwait(false);
+            return await ExecuteDirectAsync(key, action, state, budget, readOnly, atomicKeys, token).ConfigureAwait(false);
         }
         catch (SquirixTransportException failure)
         {
@@ -114,8 +114,13 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
     }
 
     private async ValueTask<TResult> ExecuteDirectAsync<TState, TResult>(
-        string key, Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action, TState state, DeadlineBudget budget, bool readOnly, CancellationToken token,
-        IReadOnlyList<string>? atomicKeys)
+        string key,
+        Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action,
+        TState state,
+        DeadlineBudget budget,
+        bool readOnly,
+        IReadOnlyList<string>? atomicKeys,
+        CancellationToken token)
     {
         var cached = Volatile.Read(ref _view);
         var view = await GetViewAsync(key, in budget, token).ConfigureAwait(false);
@@ -127,22 +132,19 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         {
             try
             {
-                if (atomicKeys != null && ReferenceEquals(view, cached) && !view.CanRemoveAtomically(atomicKeys))
+                if (Routing.NeedsRefresh(atomicKeys, view, cached))
                 {
                     // A cached split or overlay may have ended. Re-evaluate the whole set before any data call.
                     cached = null;
                     view = await RefreshAsync(view, budget, token, minimumRevision: view.Revision + 1).ConfigureAwait(false);
                 }
 
-                if (atomicKeys != null && !view.CanRemoveAtomically(atomicKeys))
-                    throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, AtomicSlotContract.CrossSlotDetail));
-
-                var source = view.RouteFor(key) ?? ThrowNoRoute();
+                var source = Routing.RequireRoute(view, key, atomicKeys);
                 try
                 {
                     return await SendToEndpointAsync(in source, action, state, in budget, token).ConfigureAwait(false);
                 }
-                catch (SquirixTransportException ex) when (atomicKeys == null && ex.Status.Redirect is { } redirect)
+                catch (SquirixTransportException ex) when (Routing.DirectRedirect(atomicKeys, ex) is { } redirect)
                 {
                     var destination = await FollowAsync(key, source, view, redirect, budget, token).ConfigureAwait(false);
                     return await SendToEndpointAsync(in destination, action, state, in budget, token).ConfigureAwait(false);
@@ -176,7 +178,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
                 return routingAttempt++ < maxRoutingAttempts;
 
             Volatile.Write(ref _invalidated, view);
-            return routingAttempt++ < maxRoutingAttempts && (readOnly || error.FailedBeforeSubmission || error.Status.IsRouteRefusal);
+            return Routing.AllowsRetry(routingAttempt++, maxRoutingAttempts, readOnly, error);
         }
     }
 
@@ -203,8 +205,13 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         return destination;
     }
 
-    private async ValueTask<NativeClusterTopology> RefreshAsync(NativeClusterTopology? observed, DeadlineBudget budget, CancellationToken token, string? failedKey = null,
-        ulong minimumRevision = 0, string? failedGroup = null)
+    private async ValueTask<NativeClusterTopology> RefreshAsync(
+        NativeClusterTopology? observed,
+        DeadlineBudget budget,
+        CancellationToken token,
+        string? failedKey = null,
+        ulong minimumRevision = 0,
+        string? failedGroup = null)
     {
         var remaining = budget.Remaining;
         if (remaining <= TimeSpan.Zero)
@@ -237,8 +244,13 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         }
     }
 
-    private async ValueTask<NativeClusterTopology> FetchAsync(NativeClusterTopology? current, DeadlineBudget budget, string? failedKey,
-        ulong minimumRevision, string? failedGroup, CancellationToken token)
+    private async ValueTask<NativeClusterTopology> FetchAsync(
+        NativeClusterTopology? current,
+        DeadlineBudget budget,
+        string? failedKey,
+        ulong minimumRevision,
+        string? failedGroup,
+        CancellationToken token)
     {
         if (current != null && await DiscoverKnownAsync(current, budget, failedKey, minimumRevision, failedGroup, token).ConfigureAwait(false) is { } known)
             return known;
@@ -251,8 +263,12 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
     }
 
     private async ValueTask<NativeClusterTopology?> DiscoverKnownAsync(
-        NativeClusterTopology current, DeadlineBudget budget, string? failedKey,
-        ulong minimumRevision, string? failedGroup, CancellationToken token)
+        NativeClusterTopology current,
+        DeadlineBudget budget,
+        string? failedKey,
+        ulong minimumRevision,
+        string? failedGroup,
+        CancellationToken token)
     {
         var refused = failedKey is { } key ? current.RouteFor(key) : null;
         NativeClusterTopology? retained = null;
@@ -266,8 +282,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
                     continue;
 
                 if (topology.Revision >= minimumRevision &&
-                    (failedGroup == null || topology.Revision > current.Revision ||
-                        (topology.LeaderFor(failedGroup) is { } leader && leader != current.LeaderFor(failedGroup))) &&
+                    Routing.HasReplacementLeader(topology, current, failedGroup) &&
                     (failedKey is not { } rejected || (topology.RouteFor(rejected) is { } found && found != refused)))
                     return topology;
 
@@ -377,5 +392,26 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             await DisposeClientAsync(client).ConfigureAwait(false);
 
         await retirement.ConfigureAwait(false);
+    }
+
+    private static class Routing
+    {
+        internal static bool NeedsRefresh(IReadOnlyList<string>? atomicKeys, NativeClusterTopology view, NativeClusterTopology? cached) =>
+            atomicKeys != null && ReferenceEquals(view, cached) && !view.CanRemoveAtomically(atomicKeys);
+
+        internal static NativeClusterRoute RequireRoute(NativeClusterTopology view, string key, IReadOnlyList<string>? atomicKeys) =>
+            atomicKeys != null && !view.CanRemoveAtomically(atomicKeys)
+                ? throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, AtomicSlotContract.CrossSlotDetail))
+                : view.RouteFor(key) ?? ThrowNoRoute();
+
+        internal static ClusterNativeRedirect? DirectRedirect(IReadOnlyList<string>? atomicKeys, SquirixTransportException error) =>
+            atomicKeys == null ? error.Status.Redirect : null;
+
+        internal static bool AllowsRetry(int attempt, int limit, bool readOnly, SquirixTransportException error) =>
+            attempt < limit && (readOnly || error.FailedBeforeSubmission || error.Status.IsRouteRefusal);
+
+        internal static bool HasReplacementLeader(NativeClusterTopology topology, NativeClusterTopology current, string? failedGroup) =>
+            failedGroup == null || topology.Revision > current.Revision ||
+            (topology.LeaderFor(failedGroup) is { } leader && leader != current.LeaderFor(failedGroup));
     }
 }

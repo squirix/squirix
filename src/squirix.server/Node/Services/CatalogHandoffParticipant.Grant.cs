@@ -2,7 +2,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Cluster.Transport;
 
 namespace Squirix.Server.Node.Services;
@@ -20,17 +19,25 @@ internal sealed partial class CatalogHandoffParticipant : IRangeGrantHandler
             return null;
 
         var record = await RangeGrantParticipantDriver.AdvanceAsync(leader, request.Cluster, proof, token).ConfigureAwait(false);
-        if (!Current() || record.Position.Term > pipeline.Term || !RangeGrantDriver.Matches(proof, record))
-            return null;
+        return !Current() || record.Position.Term > pipeline.Term || !RangeGrantDriver.Matches(proof, in record)
+            ? null
+            : new RangeGrantFrame
+            {
+                Cluster = request.Cluster,
+                Group = request.Group,
+                Attempt = request.Attempt,
+                Reservation = request.Reservation,
+                Decision = request.Decision,
+                CreditedAt = request.CreditedAt,
+                Term = pipeline.Term,
+                Record = record,
+            };
 
-        return new RangeGrantFrame
+        bool Current()
         {
-            Cluster = request.Cluster, Group = request.Group, Attempt = request.Attempt, Reservation = request.Reservation,
-            Decision = request.Decision, CreditedAt = request.CreditedAt, Term = pipeline.Term, Record = record,
-        };
-
-        bool Current() => ReferenceEquals(pipeline, leader.RunningPipeline) &&
+            return ReferenceEquals(pipeline, leader.RunningPipeline) &&
             leader.Election?.ReadRoute() is { HasAuthority: true } view && view.Term == pipeline.Term &&
             _catalog.IsMetadataVoter(peer) && request.Find(_catalog.Current) == proof;
+        }
     }
 }

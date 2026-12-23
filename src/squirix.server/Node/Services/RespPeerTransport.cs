@@ -63,9 +63,9 @@ internal static class RespPeerTransport
         token.ThrowIfCancellationRequested();
         var end = new DateTime(frame.DeadlineUtcTicks, DateTimeKind.Utc);
         var budget = ServerDeadlineBudget.Start(end, clock).CappedAt(RpcAttemptTimeout.OperationDeadline);
-        if (budget.Budget <= TimeSpan.Zero)
-            throw new ServerCallException(FrameStatus.DeadlineExceeded, "RESP forwarding deadline exceeded.");
-        return budget;
+        return budget.Budget <= TimeSpan.Zero
+            ? throw new ServerCallException(FrameStatus.DeadlineExceeded, "RESP forwarding deadline exceeded.")
+            : budget;
     }
 
     private static bool IsUncertain(Exception error) => error switch

@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Errors;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -50,7 +49,10 @@ internal static class RangeGrantParticipantDriver
         pipeline.Heartbeat(true);
         return result;
 
-        bool Current() => ReferenceEquals(pipeline, leader.RunningPipeline) &&
+        bool Current()
+        {
+            return ReferenceEquals(pipeline, leader.RunningPipeline) &&
             leader.Election?.ReadRoute() is { HasAuthority: true } view && view.Term == pipeline.Term;
+        }
     }
 }

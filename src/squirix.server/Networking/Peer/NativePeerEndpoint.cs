@@ -239,6 +239,7 @@ internal sealed class NativePeerEndpoint
 
             if (!_verifier.TryVerify(certificate, out var peer))
                 return;
+
             // RESP delegation watches for disconnects until admission completes. Give it exclusive read access.
             if (frame.Operation != PeerOperation.RespForward)
                 consumed.SetResult(true);
@@ -274,7 +275,7 @@ internal sealed class NativePeerEndpoint
         try
         {
             token.ThrowIfCancellationRequested();
-            return await DispatchAsync(stream, frame, meta, body, identity.Certificate, identity.Peer, deadlineBudget, token).ConfigureAwait(false);
+            return await DispatchAsync(stream, frame, meta, body, identity, deadlineBudget, token).ConfigureAwait(false);
         }
         catch (ServerCallException error)
         {
@@ -294,8 +295,16 @@ internal sealed class NativePeerEndpoint
         }
     }
 
-    private async Task<BinaryResponse?> DispatchAsync(SslStream stream, PeerFrames.Request frame, byte[] meta, ReadOnlyMemory<byte> body, X509Certificate2 certificate, string peer, ServerDeadlineBudget? deadlineBudget, CancellationToken cancellationToken)
+    private async Task<BinaryResponse?> DispatchAsync(
+        SslStream stream,
+        PeerFrames.Request frame,
+        byte[] meta,
+        ReadOnlyMemory<byte> body,
+        (X509Certificate2 Certificate, string Peer) identity,
+        ServerDeadlineBudget? deadlineBudget,
+        CancellationToken cancellationToken)
     {
+        var (certificate, peer) = identity;
         if (frame.Operation == PeerOperation.Ping)
             return new BinaryResponse(body.IsEmpty ? FrameStatus.Ok : FrameStatus.InvalidArgument);
         var (fullPath, ownerOperation) = PeerProtocol.Route(frame.Operation);
@@ -305,11 +314,7 @@ internal sealed class NativePeerEndpoint
         var state = frame.State == 0 ? null : PeerFrames.Text.GetString(meta, frame.Fingerprint + frame.Parent, frame.State);
         if (ownerOperation is { } operation)
         {
-            var agreement = _services.Require<RingAgreement>();
-            if (frame.FingerprintIsDigest)
-                agreement.EnsureInboundDigestAgreement(meta.AsSpan(0, frame.Fingerprint), peer);
-            else
-                agreement.EnsureInboundAgreement(frame.Fingerprint == 0 ? null : PeerFrames.Text.GetString(meta, 0, frame.Fingerprint), peer);
+            EnsureAgreement(in frame, meta, peer);
             var call = new CacheRequestContext { Path = fullPath, RequestAborted = cancellationToken, TraceParent = parent, TraceState = state };
             var request = new CacheRequestDispatcher.Request(call, deadlineBudget, Task.CompletedTask, true);
             return await _services.Require<CacheRequestDispatcher>().ExecuteOwnerAsync(frame.Operation, operation, body, in request).ConfigureAwait(false);
@@ -318,69 +323,17 @@ internal sealed class NativePeerEndpoint
         if (!_replication)
             return new BinaryResponse(FrameStatus.Unimplemented);
         if (frame.Operation == PeerOperation.RespForward)
-        {
-            if (_services.Find<RespPeerDispatch>() is not { } dispatch)
-                return new BinaryResponse(FrameStatus.Unimplemented);
-            if (deadlineBudget == null)
-                return new BinaryResponse(FrameStatus.InvalidArgument);
-
-            var input = RespForwardFrame.Parser.ParseFrom(body.Span);
-            var output = await RespPeerRequest.ExecuteAsync(stream, peer, input, dispatch, cancellationToken).ConfigureAwait(false);
-            return output == null ? null : new BinaryResponse(FrameStatus.Ok, output);
-        }
-
+            return await ForwardAsync(stream, peer, body, deadlineBudget, cancellationToken).ConfigureAwait(false);
         if (frame.Operation == PeerOperation.RangeRetirement)
-        {
-            if (_services.Find<IRangeHandoffHandler>() is not IRangeRetirementHandler handler)
-                return new BinaryResponse(FrameStatus.Unimplemented);
-
-            var input = RangeRetirementFrame.Parser.ParseFrom(body.Span);
-            var output = await handler.ExecuteRetirementAsync(peer, input, cancellationToken).ConfigureAwait(false);
-            return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
-        }
-
+            return await RetirementAsync(peer, body, cancellationToken).ConfigureAwait(false);
         if (frame.Operation == PeerOperation.RangeLeadership)
-        {
-            if (_services.Find<IRangeHandoffHandler>() is not IRangeLeadershipHandler handler)
-                return new BinaryResponse(FrameStatus.Unimplemented);
-
-            var input = RangeLeadershipFrame.Parser.ParseFrom(body.Span);
-            var output = await handler.ExecuteLeadershipAsync(peer, input, cancellationToken).ConfigureAwait(false);
-            return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
-        }
-
+            return await LeadershipAsync(peer, body, cancellationToken).ConfigureAwait(false);
         if (frame.Operation == PeerOperation.RangeObservation)
-        {
-            if (_services.Find<IRangeObservationPeer>() is not { } handler)
-                return new BinaryResponse(FrameStatus.Unimplemented);
-
-            var input = RangeObservationFrame.Parser.ParseFrom(body.Span);
-            if (!input.Payload.IsEmpty)
-                return new BinaryResponse(FrameStatus.InvalidArgument);
-            var output = handler.Observe(peer, input, cancellationToken);
-            return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
-        }
-
+            return Observe(peer, body, cancellationToken);
         if (frame.Operation == PeerOperation.RangeGrant)
-        {
-            if (_services.Find<IRangeHandoffHandler>() is not IRangeGrantHandler handler)
-                return new BinaryResponse(FrameStatus.Unimplemented);
-
-            var input = RangeGrantFrame.Parser.ParseFrom(body.Span);
-            var output = await handler.ExecuteGrantAsync(peer, input, cancellationToken).ConfigureAwait(false);
-            return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
-        }
-
+            return await GrantAsync(peer, body, cancellationToken).ConfigureAwait(false);
         if (frame.Operation == PeerOperation.RangeGeometry)
-        {
-            if (_services.Find<IRangeHandoffHandler>() is not IRangeGeometryHandler handler)
-                return new BinaryResponse(FrameStatus.Unimplemented);
-
-            var input = RangeGeometryFrame.Parser.ParseFrom(body.Span);
-            var output = await handler.ExecuteGeometryAsync(peer, input, cancellationToken).ConfigureAwait(false);
-            return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
-        }
-
+            return await GeometryAsync(peer, body, cancellationToken).ConfigureAwait(false);
         if (frame.Operation == PeerOperation.RangeHandoff)
             return await HandoffAsync(peer, body, cancellationToken).ConfigureAwait(false);
 
@@ -390,6 +343,84 @@ internal sealed class NativePeerEndpoint
         var correlation = _services.Require<ServerCallCorrelation>();
         correlation.LogResult(correlation.CreateLogScope(fullPath, activity), response.Status);
         return response;
+    }
+
+    private void EnsureAgreement(in PeerFrames.Request frame, byte[] meta, string peer)
+    {
+        var agreement = _services.Require<RingAgreement>();
+        if (frame.FingerprintIsDigest)
+            agreement.EnsureInboundDigestAgreement(meta.AsSpan(0, frame.Fingerprint), peer);
+        else
+            agreement.EnsureInboundAgreement(frame.Fingerprint == 0 ? null : PeerFrames.Text.GetString(meta, 0, frame.Fingerprint), peer);
+    }
+
+    private async ValueTask<BinaryResponse?> ForwardAsync(
+        SslStream stream,
+        string peer,
+        ReadOnlyMemory<byte> body,
+        ServerDeadlineBudget? deadlineBudget,
+        CancellationToken cancellationToken)
+    {
+        if (_services.Find<RespPeerDispatch>() is not { } dispatch)
+            return new BinaryResponse(FrameStatus.Unimplemented);
+        if (deadlineBudget == null)
+            return new BinaryResponse(FrameStatus.InvalidArgument);
+
+        var input = RespForwardFrame.Parser.ParseFrom(body.Span);
+        var output = await RespPeerRequest.ExecuteAsync(stream, peer, input, dispatch, cancellationToken).ConfigureAwait(false);
+        return output == null ? null : new BinaryResponse(FrameStatus.Ok, output);
+    }
+
+    private async ValueTask<BinaryResponse> RetirementAsync(string peer, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
+    {
+        if (_services.Find<IRangeHandoffHandler>() is not IRangeRetirementHandler handler)
+            return new BinaryResponse(FrameStatus.Unimplemented);
+
+        var input = RangeRetirementFrame.Parser.ParseFrom(body.Span);
+        var output = await handler.ExecuteRetirementAsync(peer, input, cancellationToken).ConfigureAwait(false);
+        return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
+    }
+
+    private async ValueTask<BinaryResponse> LeadershipAsync(string peer, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
+    {
+        if (_services.Find<IRangeHandoffHandler>() is not IRangeLeadershipHandler handler)
+            return new BinaryResponse(FrameStatus.Unimplemented);
+
+        var input = RangeLeadershipFrame.Parser.ParseFrom(body.Span);
+        var output = await handler.ExecuteLeadershipAsync(peer, input, cancellationToken).ConfigureAwait(false);
+        return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
+    }
+
+    private BinaryResponse Observe(string peer, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
+    {
+        if (_services.Find<IRangeObservationPeer>() is not { } handler)
+            return new BinaryResponse(FrameStatus.Unimplemented);
+
+        var input = RangeObservationFrame.Parser.ParseFrom(body.Span);
+        if (!input.Payload.IsEmpty)
+            return new BinaryResponse(FrameStatus.InvalidArgument);
+        var output = handler.Observe(peer, input, cancellationToken);
+        return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
+    }
+
+    private async ValueTask<BinaryResponse> GrantAsync(string peer, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
+    {
+        if (_services.Find<IRangeHandoffHandler>() is not IRangeGrantHandler handler)
+            return new BinaryResponse(FrameStatus.Unimplemented);
+
+        var input = RangeGrantFrame.Parser.ParseFrom(body.Span);
+        var output = await handler.ExecuteGrantAsync(peer, input, cancellationToken).ConfigureAwait(false);
+        return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
+    }
+
+    private async ValueTask<BinaryResponse> GeometryAsync(string peer, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
+    {
+        if (_services.Find<IRangeHandoffHandler>() is not IRangeGeometryHandler handler)
+            return new BinaryResponse(FrameStatus.Unimplemented);
+
+        var input = RangeGeometryFrame.Parser.ParseFrom(body.Span);
+        var output = await handler.ExecuteGeometryAsync(peer, input, cancellationToken).ConfigureAwait(false);
+        return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
     }
 
     private async Task<BinaryResponse> HandoffAsync(string peer, ReadOnlyMemory<byte> body, CancellationToken token)

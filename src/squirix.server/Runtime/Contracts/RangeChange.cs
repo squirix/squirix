@@ -1,0 +1,26 @@
+using System;
+using System.Collections.Immutable;
+using Squirix.Transport.Wire;
+
+namespace Squirix.Server.Runtime.Contracts;
+
+internal sealed record RangeChange(
+    Guid Plan,
+    Guid Attempt,
+    ulong SourceConfiguration,
+    ulong TargetConfiguration,
+    ImmutableArray<RangeRoute> Parents,
+    ImmutableArray<RangeRoute> Successors)
+{
+    internal bool IsTransfer => Parents.Length == 1 && Successors.Length == 1;
+
+    internal HandoffBoundary? After { get; init; }
+
+    internal HandoffBoundary? Through { get; init; }
+
+    internal bool SameAs(RangeChange other) =>
+        Plan == other.Plan && Attempt == other.Attempt && After == other.After && Through == other.Through &&
+        SourceConfiguration == other.SourceConfiguration &&
+        TargetConfiguration == other.TargetConfiguration && Parents.AsSpan().SequenceEqual(other.Parents.AsSpan()) &&
+        Successors.AsSpan().SequenceEqual(other.Successors.AsSpan());
+}

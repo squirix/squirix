@@ -110,8 +110,7 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         var sizes = MeasureBacking ? _slots.PageFor(node.Slot).PrepareBackingSizes() : null;
         if (WriteRecord(encoded.Bytes, in node, in stored, revision, recovering, prepared.Hash))
         {
-            if (sizes != null)
-                sizes[SlotPageBase.OffsetOf(node.Slot)] = HeaderSize + encoded.Bytes.Length + stored.Memory.Length;
+            sizes?[SlotPageBase.OffsetOf(node.Slot)] = HeaderSize + encoded.Bytes.Length + stored.Memory.Length;
 
             return SlotPayload<T>.AsGeneric(SlotValue.FromReference(revision, stored.Kind));
         }

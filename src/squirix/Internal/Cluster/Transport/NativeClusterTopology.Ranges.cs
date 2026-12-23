@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using Squirix.Networking.Scurry;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Internal.Cluster.Transport;
 
@@ -37,8 +39,10 @@ internal sealed partial class NativeClusterTopology
             return false;
 
         for (var i = 1; i < keys.Count; i++)
+        {
             if (_view.Map.Lookup(RangePartitioner.Hash(keys[i])).Id != range.Id)
                 return false;
+        }
 
         return true;
     }
@@ -53,13 +57,15 @@ internal sealed partial class NativeClusterTopology
             hint.Epoch != parent.Epoch || hint.Epoch < source.Hint.Epoch || hint.Asking != (stamp.Attempt != Guid.Empty) ||
             !_groups.TryGetValue(hint.GroupId, out var group) || stamp.Configuration != group.Configuration ||
             hint.Term < 2 || hint.Term < group.Term ||
-            (hint.Term == group.Term && group.Leader != null && group.Leader.AbsoluteUri != redirect.Address) ||
+            (hint.Term == group.Term && group.Leader != null && !string.Equals(group.Leader.AbsoluteUri, redirect.Address, StringComparison.Ordinal)) ||
             !_view.Matches(hash, hint.GroupId, stamp.Attempt))
             return false;
 
         foreach (var voter in group.Voters)
-            if (_nodes[voter].AbsoluteUri == redirect.Address)
+        {
+            if (string.Equals(_nodes[voter].AbsoluteUri, redirect.Address, StringComparison.Ordinal))
                 return true;
+        }
 
         return false;
     }
@@ -74,22 +80,15 @@ internal sealed partial class NativeClusterTopology
         FrozenSet<Guid> Retired,
         FrozenDictionary<string, Guid> Incarnations)
     {
-        internal static RangeView Parse(ClusterTopologyResponse response, Guid cluster, Dictionary<string, Group> groups)
+        internal static RangeView Create(ClusterTopologyResponse response, Guid cluster, Dictionary<string, Group> groups)
         {
-            var incarnations = new Dictionary<string, Guid>(StringComparer.Ordinal);
-            var unique = new HashSet<Guid>();
-            foreach (var node in response.Nodes)
-            {
-                var incarnation = Id(node.Incarnation);
-                if (!unique.Add(incarnation))
-                    throw InvalidTopology();
-
-                incarnations.Add(node.NodeId, incarnation);
-            }
+            var incarnations = ReadIncarnations(response);
 
             foreach (var (group, data) in groups)
+            {
                 if (data.Configuration == 0 || Id(group) == Guid.AllBitsSet)
                     throw InvalidTopology();
+            }
 
             var routes = new RangeRoute[response.Ranges.Count];
             var owners = new Dictionary<Guid, string>();
@@ -112,33 +111,20 @@ internal sealed partial class NativeClusterTopology
                 throw InvalidTopology();
 
             var retired = new HashSet<Guid>();
-            foreach (var entry in response.Retired)
+            foreach (var entry in CollectionsMarshal.AsSpan(response.Retired))
             {
                 var id = Id(entry);
                 if (owners.ContainsKey(id) || !retired.Add(id))
                     throw InvalidTopology();
             }
 
-            var prefixes = new Dictionary<Guid, List<Prefix>>();
-            var attempts = new HashSet<Guid>();
-            foreach (var item in response.Overlays)
-            {
-                var parent = map.Lookup(item.ThroughHash);
-                var attempt = Id(item.Attempt);
-                if (parent.Id != Id(item.Parent) || !groups.ContainsKey(item.Target) || item.Target == owners[parent.Id] || !attempts.Add(attempt))
-                    throw InvalidTopology();
-
-                if (!prefixes.TryGetValue(parent.Id, out var batches))
-                    prefixes.Add(parent.Id, batches = []);
-                else if (item.ThroughHash < batches[^1].ThroughHash || item.Target != batches[^1].Target)
-                    throw InvalidTopology();
-
-                batches.Add(new Prefix(item.ThroughHash, item.Target, attempt));
-            }
-
-            return new RangeView(map, routes, owners.ToFrozenDictionary(),
-                prefixes.ToFrozenDictionary(static item => item.Key, static item => item.Value.ToArray()),
-                retired.ToFrozenSet(), incarnations.ToFrozenDictionary(StringComparer.Ordinal));
+            return new RangeView(
+                map,
+                routes,
+                owners.ToFrozenDictionary(),
+                ReadPrefixes(response, map, groups, owners),
+                retired.ToFrozenSet(),
+                incarnations.ToFrozenDictionary(StringComparer.Ordinal));
         }
 
         internal (RangeRoute Range, string Group, Guid Attempt) Select(ulong hash)
@@ -154,7 +140,11 @@ internal sealed partial class NativeClusterTopology
             return (range, Owners[range.Id], Guid.Empty);
         }
 
-        // Discovery omits tuple suffixes. At a shared hash the authority can be any equal cut or its immediate successor.
+        /// <summary>Checks all equal hash cuts and their immediate successor because discovery omits tuple suffixes.</summary>
+        /// <param name="hash">Key partition hash.</param>
+        /// <param name="group">Candidate serving group.</param>
+        /// <param name="attempt">Transfer attempt to match, or null to accept any attempt.</param>
+        /// <returns>True if the group can serve the key.</returns>
         internal bool Matches(ulong hash, string group, Guid? attempt)
         {
             var range = Map.Lookup(hash);
@@ -162,7 +152,7 @@ internal sealed partial class NativeClusterTopology
             {
                 for (var i = FirstCovering(batches, hash); i < batches.Length; i++)
                 {
-                    if (batches[i].Target == group && (!attempt.HasValue || batches[i].Attempt == attempt))
+                    if (string.Equals(batches[i].Target, group, StringComparison.Ordinal) && (attempt is null || batches[i].Attempt == attempt))
                         return true;
 
                     if (batches[i].ThroughHash > hash)
@@ -170,7 +160,7 @@ internal sealed partial class NativeClusterTopology
                 }
             }
 
-            return Owners[range.Id] == group && (!attempt.HasValue || attempt == Guid.Empty);
+            return string.Equals(Owners[range.Id], group, StringComparison.Ordinal) && (attempt is null || attempt == Guid.Empty);
         }
 
         internal void AddServingGroups(HashSet<string> groups)
@@ -184,15 +174,8 @@ internal sealed partial class NativeClusterTopology
 
         internal bool CanReplace(RangeView prior, bool sameRevision)
         {
-            if (sameRevision)
-            {
-                if (Prefixes.Count != prior.Prefixes.Count || Map.Revision != prior.Map.Revision)
-                    return false;
-
-                foreach (var (node, incarnation) in prior.Incarnations)
-                    if (Incarnations.GetValueOrDefault(node) != incarnation)
-                        return false;
-            }
+            if (sameRevision && !MatchesRevision(prior))
+                return false;
 
             foreach (var (id, previous) in prior.Prefixes)
             {
@@ -211,15 +194,66 @@ internal sealed partial class NativeClusterTopology
                 return false;
 
             foreach (var id in prior.Owners.Keys)
+            {
                 if (!Owners.ContainsKey(id) && !Retired.Contains(id))
                     return false;
+            }
 
             var before = prior.Map;
             return RangeRouteMap.TryRefresh(ref before, Map.Cluster, Map.Revision, Routes, Retired.Items.AsSpan());
         }
 
+        private static Dictionary<string, Guid> ReadIncarnations(ClusterTopologyResponse response)
+        {
+            var incarnations = new Dictionary<string, Guid>(StringComparer.Ordinal);
+            var unique = new HashSet<Guid>();
+            foreach (var node in CollectionsMarshal.AsSpan(response.Nodes))
+            {
+                var incarnation = Id(node.Incarnation);
+                if (!unique.Add(incarnation))
+                    throw InvalidTopology();
+
+                incarnations.Add(node.NodeId, incarnation);
+            }
+
+            return incarnations;
+        }
+
+        private static FrozenDictionary<Guid, Prefix[]> ReadPrefixes(
+            ClusterTopologyResponse response,
+            RangeRouteMap map,
+            Dictionary<string, Group> groups,
+            Dictionary<Guid, string> owners)
+        {
+            var prefixes = new Dictionary<Guid, List<Prefix>>();
+            var attempts = new HashSet<Guid>();
+            foreach (var item in CollectionsMarshal.AsSpan(response.Overlays))
+            {
+                var parent = map.Lookup(item.ThroughHash);
+                var attempt = Id(item.Attempt);
+                if (parent.Id != Id(item.Parent) || !groups.ContainsKey(item.Target) || string.Equals(item.Target, owners[parent.Id], StringComparison.Ordinal) || !attempts.Add(attempt))
+                    throw InvalidTopology();
+
+                if (!prefixes.TryGetValue(parent.Id, out var batches))
+                {
+                    batches = [];
+                    prefixes.Add(parent.Id, batches);
+                }
+                else if (item.ThroughHash < batches[^1].ThroughHash || !string.Equals(item.Target, batches[^1].Target, StringComparison.Ordinal))
+                {
+                    throw InvalidTopology();
+                }
+
+                batches.Add(new Prefix(item.ThroughHash, item.Target, attempt));
+            }
+
+            return prefixes.ToFrozenDictionary(static item => item.Key, static item => CopyPrefixes(item.Value));
+        }
+
+        private static Prefix[] CopyPrefixes(List<Prefix> prefixes) => [.. prefixes];
+
         private static Guid Id(string value) =>
-            Guid.TryParseExact(value, "N", out var id) && id != Guid.Empty && id.ToString("N") == value ? id : throw InvalidTopology();
+            Guid.TryParseExact(value, "N", out var id) && id != Guid.Empty && string.Equals(id.ToString("N"), value, StringComparison.Ordinal) ? id : throw InvalidTopology();
 
         private static int FirstCovering(Prefix[] batches, ulong hash)
         {
@@ -235,6 +269,20 @@ internal sealed partial class NativeClusterTopology
             }
 
             return low;
+        }
+
+        private bool MatchesRevision(RangeView prior)
+        {
+            if (Prefixes.Count != prior.Prefixes.Count || Map.Revision != prior.Map.Revision)
+                return false;
+
+            foreach (var (node, incarnation) in prior.Incarnations)
+            {
+                if (Incarnations.GetValueOrDefault(node) != incarnation)
+                    return false;
+            }
+
+            return true;
         }
     }
 }

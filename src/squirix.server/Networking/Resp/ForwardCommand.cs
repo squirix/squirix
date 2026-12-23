@@ -4,7 +4,7 @@ using System.IO;
 
 namespace Squirix.Server.Networking.Resp;
 
-internal static class RespForwardCommand
+internal static class ForwardCommand
 {
     internal static byte[] EncodeCommand(RequestReader request)
     {
@@ -12,22 +12,22 @@ internal static class RespForwardCommand
             throw Invalid();
 
         Span<byte> header = stackalloc byte[16];
-        var size = WriteNumber(header, (byte)'*', request.Count);
+        var size = WriteNumber(header, "*"u8[0], request.Count);
         for (var i = 0; i < request.Count; i++)
         {
             var length = request[i].Length;
-            size += WriteNumber(header, (byte)'$', length) + length + 2;
+            size += WriteNumber(header, "$"u8[0], length) + length + 2;
         }
 
         if (size > RequestReader.MaxFrameBytes)
             throw Invalid();
 
-        var command = new byte[size];
-        var offset = WriteNumber(command, (byte)'*', request.Count);
+        var command = GC.AllocateArray<byte>(size);
+        var offset = WriteNumber(command, "*"u8[0], request.Count);
         for (var i = 0; i < request.Count; i++)
         {
             var data = request[i].Span;
-            offset += WriteNumber(command.AsSpan(offset), (byte)'$', data.Length);
+            offset += WriteNumber(command.AsSpan(offset), "$"u8[0], data.Length);
             data.CopyTo(command.AsSpan(offset));
             offset += data.Length;
             "\r\n"u8.CopyTo(command.AsSpan(offset));

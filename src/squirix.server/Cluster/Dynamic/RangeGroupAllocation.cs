@@ -14,7 +14,7 @@ internal static class RangeGroupAllocation
     internal static ImmutableArray<CatalogGroupPlan> CreatePlans(GenesisManifest manifest, int? initialCount = null)
     {
         var canonical = manifest.Canonicalize();
-        int count = initialCount ?? canonical.DataReplicaCount;
+        var count = initialCount ?? canonical.DataReplicaCount;
         if (count is < 1 or > MaximumGroups)
             throw new InvalidDataException("Invalid initial data group count.");
 
@@ -24,7 +24,7 @@ internal static class RangeGroupAllocation
 
         var voters = OrderedVoters(names.MoveToImmutable());
         var plans = ImmutableArray.CreateBuilder<CatalogGroupPlan>(count);
-        for (int ordinal = 0; ordinal < count; ordinal++)
+        for (var ordinal = 0; ordinal < count; ordinal++)
         {
             var operation = InitialId(canonical.ClusterId, ordinal, 1);
             var group = GroupId(canonical.ClusterId, operation);
@@ -41,10 +41,9 @@ internal static class RangeGroupAllocation
     internal static CatalogGroupPlan CreateOnline(Guid clusterId, Guid operationId, string preferred, ImmutableArray<string> voters)
     {
         var ordered = OrderedVoters(voters);
-        if (operationId == Guid.Empty || !ordered.AsSpan().Contains(preferred))
-            throw new InvalidDataException("Group creation requires an operation identity and a preferred voter.");
-
-        return new CatalogGroupPlan(operationId, GroupId(clusterId, operationId), preferred, ordered);
+        return operationId == Guid.Empty || !ordered.AsSpan().Contains(preferred)
+            ? throw new InvalidDataException("Group creation requires an operation identity and a preferred voter.")
+            : new CatalogGroupPlan(operationId, GroupId(clusterId, operationId), preferred, ordered);
     }
 
     private static ImmutableArray<string> OrderedVoters(ImmutableArray<string> voters)
@@ -53,7 +52,7 @@ internal static class RangeGroupAllocation
             throw new InvalidDataException("Invalid data voter count.");
 
         var ordered = voters.Sort(StringComparer.Ordinal);
-        for (int i = 0; i < ordered.Length; i++)
+        for (var i = 0; i < ordered.Length; i++)
         {
             if (string.IsNullOrWhiteSpace(ordered[i]) || (i > 0 && string.Equals(ordered[i - 1], ordered[i], StringComparison.Ordinal)))
                 throw new InvalidDataException("Data voters must be distinct admitted nodes.");
@@ -93,8 +92,8 @@ internal static class RangeGroupAllocation
         identity.CopyTo(input[(domain.Length + 17)..]);
         Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
         _ = SHA256.HashData(input, digest);
-        digest[6] = (byte)((digest[6] & 15) | 0x80);
-        digest[8] = (byte)((digest[8] & 63) | 0x80);
+        digest[6] = byte.CreateChecked((digest[6] & 15) | 0x80);
+        digest[8] = byte.CreateChecked((digest[8] & 63) | 0x80);
         return new Guid(digest[..16], true);
     }
 }

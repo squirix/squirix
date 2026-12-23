@@ -14,20 +14,23 @@ using Squirix.Transport.Wire;
 
 namespace Squirix.Internal;
 
+/// <summary>Provides typed cache operations over the remote transport.</summary>
+/// <typeparam name="T">Cache value type.</typeparam>
 [Immutable]
 internal sealed class RemoteCache<T> : IIdentifiedCache<T>
 {
-    private readonly string _cacheName;
     private readonly CoalescingCacheRpc _rpc;
     private readonly ISquirixSerializer _serializer;
 
     internal RemoteCache(string cacheName, EndpointFailover failover, IClientPool clients, ISquirixSerializer serializer, NativeClusterClient? cluster = null)
     {
-        _cacheName = CacheName.ParsePublic(cacheName).Canonical;
+        Namespace = CacheName.ParsePublic(cacheName).Canonical;
         ArgumentNullException.ThrowIfNull(serializer);
         _serializer = serializer;
-        _rpc = new CoalescingCacheRpc(_cacheName, failover, clients, serializer, cluster);
+        _rpc = new CoalescingCacheRpc(Namespace, failover, clients, serializer, cluster);
     }
+
+    public string Namespace { get; }
 
     public async Task AddAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -41,7 +44,7 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
         var response = await _rpc.ExecuteAsync(
             key,
             static (client, state, options) => client.GetEntryAsync(new GetEntryAsyncRequest { CacheName = state.CacheName, Key = state.Key }, in options),
-            (CacheName: _cacheName, Key: key),
+            (CacheName: Namespace, Key: key),
             cancellationToken,
             true).ConfigureAwait(false);
 
@@ -63,7 +66,7 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
         var response = await _rpc.ExecuteAsync(
             key,
             static (client, state, options) => client.GetExpirationAsync(new GetExpirationAsyncRequest { CacheName = state.CacheName, Key = state.Key }, in options),
-            (CacheName: _cacheName, Key: key),
+            (CacheName: Namespace, Key: key),
             cancellationToken,
             true).ConfigureAwait(false);
 
@@ -92,7 +95,7 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
             key,
             new GetOrAddFlightState(this, key, valueFactory, options),
             static (state, ct) => state.ValueFactory(state.Key, ct),
-            static (state, created, ct) => SendGetOrAddAsync(state, created, ct),
+            static (state, created, ct) => GetOrAddFlightState.SendGetOrAddAsync(state, created, ct),
             cancellationToken);
     }
 
@@ -102,7 +105,7 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
         var r = await _rpc.ExecuteAsync(
             key,
             static (client, state, options) => client.GetValueAsync(new GetValueAsyncRequest { CacheName = state.CacheName, Key = state.Key }, in options),
-            (CacheName: _cacheName, Key: key),
+            (CacheName: Namespace, Key: key),
             cancellationToken,
             true).ConfigureAwait(false);
 
@@ -112,7 +115,7 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
     public async Task<bool> RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
         KeyInputValidator.Validate(key, nameof(key));
-        var request = new RemoveAsyncRequest { CacheName = _cacheName, Key = key };
+        var request = new RemoveAsyncRequest { CacheName = Namespace, Key = key };
         var response = await _rpc.ExecuteAsync(
             key,
             static (client, state, options) => client.RemoveAsync(state, in options),
@@ -125,7 +128,7 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
     public async Task<bool> RemoveExpirationAsync(string key, CancellationToken cancellationToken = default)
     {
         KeyInputValidator.Validate(key, nameof(key));
-        var request = new RemoveExpirationAsyncRequest { CacheName = _cacheName, Key = key };
+        var request = new RemoveExpirationAsyncRequest { CacheName = Namespace, Key = key };
         var response = await _rpc.ExecuteAsync(
             key,
             static (client, state, options) => client.RemoveExpirationAsync(state, in options),
@@ -135,15 +138,21 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
         return response.Found;
     }
 
-    public Task SetAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default) =>
-        SetCoreAsync(key, value, options, string.Empty, cancellationToken);
+    public async Task SetAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        var request = _rpc.PrepareSet(key, value, options, string.Empty);
 
-    public string Namespace => _cacheName;
+        _ = await _rpc.ExecuteAsync(
+            key,
+            static (client, state, options) => client.SetEntryAsync(state, in options),
+            request,
+            cancellationToken).ConfigureAwait(false);
+    }
 
     public async Task SetWithIdentityAsync(
         string key, T? value, CacheEntryOptions? options, string operationId, Action<SetAttempt> observe, CancellationToken cancellationToken)
     {
-        var request = PrepareSet(key, value, options, operationId);
+        var request = _rpc.PrepareSet(key, value, options, operationId);
         _ = await _rpc.ExecuteAsync(key, SendObservedAsync, (request, observe), cancellationToken).ConfigureAwait(false);
 
         static async ValueTask<SetAsyncResponse> SendObservedAsync(
@@ -164,37 +173,27 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
             {
                 var end = Stopwatch.GetTimestamp();
                 var route = call.Direct;
-                state.Observe(new SetAttempt(state.Request.CacheName, state.Request.Key, state.Request.OperationId,
-                    client.Authority, route?.GroupId, route?.Term, route?.Epoch, route?.Asking ?? false, start, end, failure));
+                state.Observe(new SetAttempt(
+                    state.Request.CacheName,
+                    state.Request.Key,
+                    state.Request.OperationId,
+                    client.Authority,
+                    route?.GroupId,
+                    route?.Term,
+                    route?.Epoch,
+                    route?.Asking ?? false,
+                    start,
+                    end,
+                    failure));
             }
         }
-    }
-
-    private SetEntryAsyncRequest PrepareSet(string key, T? value, CacheEntryOptions? options, string operationId)
-    {
-        KeyInputValidator.Validate(key, nameof(key));
-        var request = _rpc.ToSetEntryAsyncRequest(key, value);
-        request.OperationId = operationId;
-        request.Entry = _rpc.WithExpiration(request.Entry, options);
-        return request;
-    }
-
-    private async Task SetCoreAsync(string key, T? value, CacheEntryOptions? options, string operationId, CancellationToken cancellationToken)
-    {
-        var request = PrepareSet(key, value, options, operationId);
-
-        _ = await _rpc.ExecuteAsync(
-            key,
-            static (client, state, options) => client.SetEntryAsync(state, in options),
-            request,
-            cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> TouchAsync(string key, TimeSpan expiration, CancellationToken cancellationToken = default)
     {
         KeyInputValidator.Validate(key, nameof(key));
         expiration.ThrowIfNegativeOrZero(nameof(expiration), "expiration must be greater than zero.");
-        var request = new TouchAsyncRequest { CacheName = _cacheName, Key = key, Expiration = expiration };
+        var request = new TouchAsyncRequest { CacheName = Namespace, Key = key, Expiration = expiration };
         var response = await _rpc.ExecuteAsync(
             key,
             static (client, state, options) => client.TouchAsync(state, in options),
@@ -260,32 +259,12 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
             },
             cancellationToken);
 
-    private static async Task<CacheValueResult<T>> SendGetOrAddAsync(GetOrAddFlightState state, T? created, CancellationToken cancellationToken)
-    {
-        var cache = state.Cache;
-        var request = cache._rpc.ToGetOrAddAsyncRequest(state.Key, created);
-        request.Entry = cache._rpc.WithExpiration(request.Entry, state.Options);
-        var r = await cache._rpc.ExecuteAsync(
-            state.Key,
-            static (client, requestState, options) => client.GetOrAddAsync(requestState, in options),
-            request,
-            cancellationToken).ConfigureAwait(false);
-
-        // An add answers without the value: the caller already holds the instance it created.
-        return (r.Added, r.Found) switch
-        {
-            (true, _) => new CacheValueResult<T>(true, created),
-            (false, true) => new CacheValueResult<T>(true, WireMapping.Read<T>(r.Value, cache._serializer)),
-            _ => new CacheValueResult<T>(false, default),
-        };
-    }
-
     private async Task<bool> UpdateCoreAsync(string key, T? value, ReadOnlyMemory<byte>? expectedVersion, CancellationToken cancellationToken)
     {
         KeyInputValidator.Validate(key, nameof(key));
         var request = new UpdateAsyncRequest
         {
-            CacheName = _cacheName,
+            CacheName = Namespace,
             Key = key,
             Entry = WireMapping.CreateWireEntry(value, _serializer),
             ExpectedVersion = expectedVersion,
@@ -301,7 +280,28 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
     }
 
     [Immutable]
-    private sealed record GetOrAddFlightState(RemoteCache<T> Cache, string Key, Func<string, CancellationToken, Task<T?>> ValueFactory, CacheEntryOptions? Options);
+    private sealed record GetOrAddFlightState(RemoteCache<T> Cache, string Key, Func<string, CancellationToken, Task<T?>> ValueFactory, CacheEntryOptions? Options)
+    {
+        internal static async Task<CacheValueResult<T>> SendGetOrAddAsync(GetOrAddFlightState state, T? created, CancellationToken cancellationToken)
+        {
+            var cache = state.Cache;
+            var request = cache._rpc.ToGetOrAddAsyncRequest(state.Key, created);
+            request.Entry = cache._rpc.WithExpiration(request.Entry, state.Options);
+            var r = await cache._rpc.ExecuteAsync(
+                state.Key,
+                static (client, requestState, options) => client.GetOrAddAsync(requestState, in options),
+                request,
+                cancellationToken).ConfigureAwait(false);
+
+            // An add answers without the value: the caller already holds the instance it created.
+            return (r.Added, r.Found) switch
+            {
+                (true, _) => new CacheValueResult<T>(true, created),
+                (false, true) => new CacheValueResult<T>(true, WireMapping.Read<T>(r.Value, cache._serializer)),
+                _ => new CacheValueResult<T>(false, default),
+            };
+        }
+    }
 
     [Immutable]
     internal class RemoteCacheRpc
@@ -326,6 +326,15 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
 
         /// <summary>Gets the client clock absolute expirations are given on.</summary>
         internal TimeProvider Clock => _failover.Clock;
+
+        internal SetEntryAsyncRequest PrepareSet(string key, T? value, CacheEntryOptions? options, string operationId)
+        {
+            KeyInputValidator.Validate(key, nameof(key));
+            var request = ToSetEntryAsyncRequest(key, value);
+            request.OperationId = operationId;
+            request.Entry = WithExpiration(request.Entry, options);
+            return request;
+        }
 
         /// <summary>
         /// Sets the expiration of an already serialized wire entry, measured now on the client clock, so the time spent serializing the value

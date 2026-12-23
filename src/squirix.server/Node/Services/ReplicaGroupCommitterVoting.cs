@@ -50,10 +50,7 @@ internal static class ReplicaGroupCommitterVoting
             if (!view.HasAuthority || view.Term != term || committer.IsRetiring)
                 return;
 
-            // A committed but unapplied freeze, or an uncommitted tail, cannot be certified by the old prefix.
-            if (committer.Applier.RangeCluster.HasValue &&
-                (status.LastLogIndex != status.CommitIndex || committer.Applier.AppliedIndex != status.CommitIndex ||
-                 committer.Applier.RangePrefix?.CanReconfigure(status.CommitIndex, status.VotingConfiguration.Index) != true))
+            if (!committer.CanReconfigure(in status))
                 return;
 
             // Fence read-index rounds and close the old coordinator before the new voting record is durable.
@@ -71,6 +68,14 @@ internal static class ReplicaGroupCommitterVoting
 
             // Recover the durable control entry in a coordinator whose quorum is the configuration just appended.
             await committer.StartAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        private bool CanReconfigure(in FollowerLogStatus status)
+        {
+            // A committed but unapplied freeze, or an uncommitted tail, cannot be certified by the old prefix.
+            return committer.Applier.RangeCluster == null ||
+                (status.LastLogIndex == status.CommitIndex && committer.Applier.AppliedIndex == status.CommitIndex &&
+                 committer.Applier.RangePrefix?.CanReconfigure(status.CommitIndex, status.VotingConfiguration!.Index) == true);
         }
     }
 

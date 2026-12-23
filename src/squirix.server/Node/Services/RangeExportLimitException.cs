@@ -9,4 +9,14 @@ internal sealed class RangeExportLimitException : Exception
         : base("The frozen range image exceeds its reserved spill space.")
     {
     }
+
+    internal RangeExportLimitException(string message)
+        : base(message)
+    {
+    }
+
+    internal RangeExportLimitException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
 }

@@ -1,18 +1,11 @@
 using System;
 using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Storage.Replication;
+using Squirix.Server.Runtime.Contracts;
 using static Squirix.Server.Runtime.Contracts.HandoffFields;
 
 namespace Squirix.Server.Cluster.Transport;
-
-internal interface IRangeGeometryHandler
-{
-    Task<RangeGeometryFrame?> ExecuteGeometryAsync(string peer, RangeGeometryFrame request, CancellationToken token);
-}
 
 /// <summary>Only the catalog identifies the split. A caller cannot supply replacement ranges or a barrier.</summary>
 internal sealed class RangeGeometryFrame : WireMessage
@@ -28,7 +21,7 @@ internal sealed class RangeGeometryFrame : WireMessage
     internal ulong Term { get; init; }
     internal RangeGeometryRecord? Record { get; init; }
 
-    // Transport observation only. The durable decision remains the catalog's Commit or Abort.
+    /// <summary>Gets or initializes the observed split eligibility. Only the catalog can commit or abort the change.</summary>
     internal bool? Separable { get; init; }
 
     internal bool IsRequest => Record == null && Term == 0 && Separable == null && ValidIdentity();
@@ -54,7 +47,7 @@ internal sealed class RangeGeometryFrame : WireMessage
         Validate();
         writer.Raw("SQR3"u8);
         writer.Byte(2);
-        writer.Byte((byte)'G');
+        writer.Byte("G"u8[0]);
         WriteGuid(ref writer, Cluster);
         WriteGuid(ref writer, Group);
         WriteGuid(ref writer, Attempt);
@@ -62,7 +55,7 @@ internal sealed class RangeGeometryFrame : WireMessage
         writer.Unsigned(Decision);
         writer.Unsigned(Published);
         writer.Unsigned(Term);
-        writer.Byte(Separable switch { true => (byte)1, false => (byte)2, null => (byte)0 });
+        writer.Byte(Separable switch { true => 1, false => 2, null => 0 });
         if (Record != null)
             writer.Raw(Record.Encode());
     }
@@ -70,7 +63,7 @@ internal sealed class RangeGeometryFrame : WireMessage
     private static RangeGeometryFrame Read(ref WireReader reader)
     {
         if (reader.Remaining > 512 || !reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) ||
-            reader.Byte() != 2 || reader.Byte() != (byte)'G')
+            reader.Byte() != 2 || reader.Byte() != "G"u8[0])
             throw new InvalidDataException("Invalid range geometry envelope.");
 
         var frame = new RangeGeometryFrame

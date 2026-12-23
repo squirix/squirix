@@ -1,4 +1,3 @@
-using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -28,12 +27,19 @@ internal sealed partial class CatalogHandoffParticipant : IRangeLeadershipHandle
             !_catalog.IsMetadataVoter(peer) || request.Find(_catalog.Current) != intent)
             return null;
 
-        if (request.RequestElection && view.Term == intent.LeaderTerm && intent.SourceNode == _catalog.LocalNodeId)
+        if (request.RequestElection && view.Term == intent.LeaderTerm && string.Equals(intent.SourceNode, _catalog.LocalNodeId, System.StringComparison.Ordinal))
         {
             token.ThrowIfCancellationRequested();
-            _ = RangeVoluntaryTransfer.TryRequest(election, leader.GroupId, intent.SourceNode, intent.Target,
-                view.Term, voting.Index, intent.Id,
-                (group, source, target, term, id) => RangeLeadershipDriver.Authorize(_catalog.Current, group, source, target, term, id));
+            _ = RangeVoluntaryTransfer.TryRequest(
+                election,
+                new RangeVoluntaryTransfer(
+                    leader.GroupId,
+                    intent.SourceNode,
+                    intent.Target,
+                    view.Term,
+                    voting.Index,
+                    intent.Id,
+                    (group, source, target, term, id) => RangeLeadershipDriver.Authorize(_catalog.Current, group, source, target, term, id)));
         }
 
         return request.Reply(view.Term);

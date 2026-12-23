@@ -1,7 +1,6 @@
 using System;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Services;
 
@@ -14,9 +13,18 @@ internal static class RangeHandoffProof
             throw new ArgumentException("Only a transfer has a remote participant.", nameof(change));
 
         var parent = change.Parents[0];
-        return new RangeTransferIdentity(cluster, change.Plan, change.Attempt, parent,
-            parent.Start, parent.End, change.Successors[0].Owner, change.SourceConfiguration,
-            change.TargetConfiguration, change.After, change.Through);
+        return new RangeTransferIdentity(
+            cluster,
+            change.Plan,
+            change.Attempt,
+            parent,
+            parent.Start,
+            parent.End,
+            change.Successors[0].Owner,
+            change.SourceConfiguration,
+            change.TargetConfiguration,
+            change.After,
+            change.Through);
     }
 
     internal static RangeDecision? Find(CatalogCheckpoint? state, RangeTransferIdentity identity)
@@ -33,20 +41,21 @@ internal static class RangeHandoffProof
         return null;
     }
 
-    // A colocated source may have applied retirement before this target follower catches up.
+    /// <summary>A colocated source may have applied retirement before this target follower catches up.</summary>
+    /// <param name="source">The source of the operation.</param>
+    /// <param name="activation">The target activation record.</param>
+    /// <param name="applied">The applied log position.</param>
+    /// <returns>Whether the retained proof covers the activation.</returns>
     internal static bool CoversActivation(RangeTransferRecord? source, RangeTransferRecord activation, ulong applied)
     {
-        if (activation.Step != RangeTransferStep.Activate || source == null || source.Identity != activation.Identity ||
-            source.Freeze != activation.Freeze || applied < source.Position.Index)
-            return false;
-
-        return source.Step switch
-        {
-            RangeTransferStep.Freeze => source.Position == activation.Freeze,
-            RangeTransferStep.Retire => source.Position.Follows(activation.Freeze) && source.Publication != null &&
-                source.Seal != null && source.Seal == activation.Seal && source.Decision != null && source.Decision == activation.Decision,
-            _ => false,
-        };
+        return activation.Step == RangeTransferStep.Activate && source != null && source.Identity == activation.Identity &&
+            source.Freeze == activation.Freeze && applied >= source.Position.Index && source.Step switch
+            {
+                RangeTransferStep.Freeze => source.Position == activation.Freeze,
+                RangeTransferStep.Retire => source.Position.Follows(activation.Freeze) && source.Publication != null &&
+                    source.Seal != null && source.Seal == activation.Seal && source.Decision != null && source.Decision == activation.Decision,
+                _ => false,
+            };
     }
 
     internal static bool Matches(RangeDecision decision, RangeTransferRecord record, bool proposing)
@@ -56,38 +65,44 @@ internal static class RangeHandoffProof
             return false;
 
         if (record.Step is RangeTransferStep.Freeze or RangeTransferStep.Chunk or RangeTransferStep.Seal)
+            return MatchesPreparation(decision, record, proposing);
+
+        var decided = decision.Decision != 0 && record.Decision == new HandoffLogPosition(decision.Decision, decision.DecisionTerm);
+        return (decided, decision.Aborted) switch
         {
-            if (decision.Decision == 0)
-                return true;
-            if (proposing)
-                return false;
+            (false, _) => false,
+            (_, true) => record.Step == RangeTransferStep.Abort ||
+                (record.Step == RangeTransferStep.ReleaseFence && (decision.Cleanup == null || record.Position == decision.Cleanup)),
+            _ => MatchesCommitted(decision, record),
+        };
+    }
 
-            return decision.Aborted || (record.Freeze == decision.Barrier && record.Step switch
-            {
-                RangeTransferStep.Seal => record.Position == decision.Ready && record.Digest == decision.Digest,
-                RangeTransferStep.Chunk => decision.Ready!.Value.Follows(record.Position),
-                _ => record.Position == decision.Barrier,
-            });
-        }
-
-        if (decision.Decision == 0 || record.Decision != new HandoffLogPosition(decision.Decision, decision.DecisionTerm))
-            return false;
-        if (decision.Aborted)
-            return record.Step == RangeTransferStep.Abort ||
-                (record.Step == RangeTransferStep.ReleaseFence && (decision.Cleanup == null || record.Position == decision.Cleanup));
-
-        if (record.Freeze != decision.Barrier || record.Seal != decision.Ready)
-            return false;
-        if (record.Step == RangeTransferStep.Activate)
-            return record.Digest == decision.Digest && (decision.Applied == null || record.Position == decision.Applied);
-
-        if (decision.Published == 0 || record.Publication != new HandoffLogPosition(decision.Published, decision.PublicationTerm))
-            return false;
-        return record.Step switch
+    private static bool MatchesCommitted(RangeDecision decision, RangeTransferRecord record)
+    {
+        return record.Freeze == decision.Barrier && record.Seal == decision.Ready && record.Step switch
         {
-            RangeTransferStep.Publish => record.Digest == decision.Digest && record.Position.Follows(decision.Applied!.Value),
+            RangeTransferStep.Activate => string.Equals(record.Digest, decision.Digest, StringComparison.Ordinal) &&
+                (decision.Applied == null || record.Position == decision.Applied),
+            _ => decision.Published != 0 && record.Publication == new HandoffLogPosition(decision.Published, decision.PublicationTerm) &&
+                PublishedStep(decision, record),
+        };
+    }
+
+    private static bool PublishedStep(RangeDecision decision, RangeTransferRecord record) =>
+        record.Step switch
+        {
+            RangeTransferStep.Publish => string.Equals(record.Digest, decision.Digest, StringComparison.Ordinal) && record.Position.Follows(decision.Applied!.Value),
             RangeTransferStep.Retire => decision.Cleanup == null || record.Position == decision.Cleanup,
             _ => false,
         };
+
+    private static bool MatchesPreparation(RangeDecision decision, RangeTransferRecord record, bool proposing)
+    {
+        return decision.Decision == 0 || (!proposing && (decision.Aborted || (record.Freeze == decision.Barrier && record.Step switch
+        {
+            RangeTransferStep.Seal => record.Position == decision.Ready && string.Equals(record.Digest, decision.Digest, StringComparison.Ordinal),
+            RangeTransferStep.Chunk => decision.Ready!.Value.Follows(record.Position),
+            _ => record.Position == decision.Barrier,
+        })));
     }
 }

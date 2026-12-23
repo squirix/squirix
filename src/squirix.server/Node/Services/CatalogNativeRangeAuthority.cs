@@ -39,7 +39,7 @@ internal sealed class CatalogNativeRangeAuthority : IClusterDirectAuthority
         var expected = owner.Hint(view.ClusterId, hint.Term);
         if (stamp.ClearRevision != 0)
         {
-            if (!NativeRangeAuthority.Matches(view, cache, key, hint))
+            if (!NativeRangeAuthority.Matches(view, cache, key, in hint))
                 throw new ServerCallException(FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail);
             expected = hint;
         }
@@ -50,16 +50,7 @@ internal sealed class CatalogNativeRangeAuthority : IClusterDirectAuthority
         if (hint == expected && _leaders.HasLocalAuthority(group.StorageId, out var term) && term == hint.Term)
             return;
 
-        if (!_leaders.TryGetLeader(group.StorageId, out var leader) || leader.Term < 2 || !group.EffectiveVoters.AsSpan().Contains(leader.NodeId))
-        {
-            var observed = await _observeLeader(group, token).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            if (observed is not { Term: >= 2 } remote || !group.EffectiveVoters.AsSpan().Contains(remote.NodeId) ||
-                !StillCurrent(group, cache, key, expected))
-                throw new ServerCallException(FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable);
-
-            leader = remote;
-        }
+        var leader = await ResolveLeaderAsync(group, cache, key, expected, token).ConfigureAwait(false);
 
         if (view.Membership.FindNode(leader.NodeId)?.NativeAddress is not { } address)
             throw new ServerCallException(FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable);
@@ -77,10 +68,27 @@ internal sealed class CatalogNativeRangeAuthority : IClusterDirectAuthority
         throw new ServerCallException(FrameStatus.FailedPrecondition, error);
     }
 
-    private bool StillCurrent(CatalogGroupPlacement group, string cache, string key, ClusterDirectHint expected)
+    private async ValueTask<LeaderRoute> ResolveLeaderAsync(
+        CatalogGroupPlacement group, string cache, string key, ClusterDirectHint expected, CancellationToken token)
+    {
+        if (!_leaders.TryGetLeader(group.StorageId, out var leader) || leader.Term < 2 || !group.EffectiveVoters.AsSpan().Contains(leader.NodeId))
+        {
+            var observed = await _observeLeader(group, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (observed is not { Term: >= 2 } remote || !group.EffectiveVoters.AsSpan().Contains(remote.NodeId) ||
+                !StillCurrent(group, cache, key, in expected))
+                throw new ServerCallException(FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable);
+
+            leader = remote;
+        }
+
+        return leader;
+    }
+
+    private bool StillCurrent(CatalogGroupPlacement group, string cache, string key, in ClusterDirectHint expected)
     {
         var next = _catalog();
-        return NativeRangeAuthority.Matches(next, cache, key, expected) &&
+        return NativeRangeAuthority.Matches(next, cache, key, in expected) &&
             next?.Groups?.FindPlacement(group.Plan.GroupId) == group;
     }
 }

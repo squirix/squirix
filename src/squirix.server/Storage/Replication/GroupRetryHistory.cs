@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using Squirix.Server.Attributes;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Storage.Replication;
 
@@ -57,7 +57,7 @@ internal sealed class GroupRetryHistory
                 return [];
 
             var floors = new RangeRejectionFloor[_points.Count];
-            int index = 0;
+            var index = 0;
             foreach (var (hash, issued) in _points)
                 floors[index++] = new(hash, (UInt128)hash + 1, issued);
 

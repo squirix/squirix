@@ -15,7 +15,9 @@ internal static class CatalogLogApply
         if (!rangeFormat)
             return next;
 
-        var ranges = next.Ranges ?? new RangeCatalogState(0, [],
+        var ranges = next.Ranges ?? new RangeCatalogState(
+            0,
+            [],
             new RangeCatalogMetadata(new RangeCatalogPolicy(1, entry.LogIndex, true, false, 4000, 8000, 1), [], [], [])
             {
                 Budget = genesis.Manifest.PlacementBudget,
@@ -42,8 +44,8 @@ internal static class CatalogLogApply
               !RangeGroupAdmission.MatchesInitial(genesis.Manifest, command))))
             return state;
 
-        return command.Version == (rangeFormat ? CatalogLogCommand.RangeVersion : CatalogLogCommand.CurrentVersion) &&
-            command.ClusterId == genesis.Manifest.ClusterId && command.HasShape()
+        var version = rangeFormat ? CatalogLogCommand.RangeVersion : CatalogLogCommand.CurrentVersion;
+        return command.Version == version && command.ClusterId == genesis.Manifest.ClusterId && command.HasShape()
             ? ApplyCatalogCommand(state, genesis, command)
             : throw new InvalidDataException("Catalog command targets a different cluster or has an invalid shape.");
     }
@@ -66,6 +68,7 @@ internal static class CatalogLogApply
                 CatalogOperation.Admit => ApplyAdmission(state, membership, command),
                 CatalogOperation.DeclareGroup => DeclareGroup(state, membership, command),
                 CatalogOperation.GroupReady => MarkReady(state, membership, command),
+
                 // A correctly shaped proposal can precede a committed group proof. Consume its
                 // index without publishing a partial map or interrupting subsequent replay.
                 CatalogOperation.Range when command.Range is { Action: RangeCatalogAction.Initial } initial &&
@@ -76,7 +79,7 @@ internal static class CatalogLogApply
                     RangeDecisionLedger.Uses(state, command.Learner!.GroupId) ||
                     RangeGroupLifecycle.IsDraining(state, command.Learner.GroupId) => state,
                 CatalogOperation.AssignLearner when state.Ranges != null &&
-                    state.Ranges.Metadata.Budget?.AllowsLearner(state, command.Learner!) != true => state,
+                    state.Ranges.Metadata.Budget?.AllowsLearner(state, command.Learner) != true => state,
                 CatalogOperation.AssignLearner => state with { Groups = state.Groups?.AssignLearner(command.Learner, membership, command.Index) },
                 CatalogOperation.LearnerReady => state with { Groups = state.Groups?.RecordLearnerProof(command.LearnerProof!, membership, command.Index) },
                 CatalogOperation.LearnerPromoted => state with { Groups = state.Groups?.RecordLearnerPromotion(command.LearnerPromotion!, membership, command.Index) },

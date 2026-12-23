@@ -81,13 +81,13 @@ internal sealed partial class CacheCommands
         AuthenticatedConnection? identity,
         CancellationToken cancellationToken,
         string? credential = null,
-        RespForwardFrame? forwarded = null,
-        ServerDeadlineBudget? remaining = null)
+        (RespForwardFrame Frame, ServerDeadlineBudget Budget)? forwarding = null)
     {
         if (_validator != null && identity == null)
             return Response.NoAuth;
 
-        var budget = remaining ?? new ServerDeadlineBudget(_clock, RpcAttemptTimeout.OperationDeadline, _clock.GetTimestamp());
+        var forwarded = forwarding?.Frame;
+        var budget = forwarding?.Budget ?? new ServerDeadlineBudget(_clock, RpcAttemptTimeout.OperationDeadline, _clock.GetTimestamp());
         var scope = _validator?.CreateRequestScope();
         try
         {
@@ -102,16 +102,13 @@ internal sealed partial class CacheCommands
             };
             var status = await AuthorizeAsync(operation, identity, call).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            if (status != FrameStatus.Ok)
-                return FromStatus(request, status, null, false, "authorize");
-
-            if (_authority != null)
-                return await ExecuteRangeAsync(_authority, operation, request, call, credential, forwarded, budget).ConfigureAwait(false);
-
-            if (forwarded != null)
-                return RetryRange;
-
-            return await DispatchAsync(operation, request, call).ConfigureAwait(false);
+            return _authority switch
+            {
+                _ when status != FrameStatus.Ok => FromStatus(request, status, null, false, "authorize"),
+                { } authority => await ExecuteRangeAsync(authority, operation, request, call, credential, forwarded, budget).ConfigureAwait(false),
+                null when forwarded != null => RetryRange,
+                _ => await DispatchAsync(operation, request, call).ConfigureAwait(false),
+            };
         }
         catch (ServerCallException error)
         {
@@ -276,7 +273,7 @@ internal sealed partial class CacheCommands
             return InvalidKey;
 
         var deadline = call.Deadline ?? new ServerDeadlineBudget(_clock, RpcAttemptTimeout.OperationDeadline, _clock.GetTimestamp());
-        var context = new CacheRequestDispatcher.Request(call, deadline, Task.CompletedTask, Forwarded: call.Forwarded, ReportUnknownMutationOutcome: true);
+        var context = new CacheRequestDispatcher.Request(call, deadline, Task.CompletedTask, call.Forwarded, ReportUnknownMutationOutcome: true);
         if (operation is BinaryOperation.SetEntry or BinaryOperation.TryAddEntry or BinaryOperation.Update)
             return await WriteAsync(request, key, context, operationId).ConfigureAwait(false);
         if (IsExpirationChange(request))

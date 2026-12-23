@@ -1,11 +1,10 @@
-using System;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Errors;
-using Squirix.Server.Storage.Replication;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Transport.Wire;
+using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Node.Services;
 
@@ -22,7 +21,7 @@ internal static class RangeMutationAuthority
         if (record.EvictedKey != null && !Owns(record.EvictedKey))
             return null;
         var authority = RouteFor(prefix, catalog, record.CacheName, key);
-        if (record.MutationKind == ReplicaAtomicRemove.Kind)
+        if (string.Equals(record.MutationKind, ReplicaAtomicRemove.Kind, System.StringComparison.Ordinal))
         {
             if (!record.RangeFramed || authority == null)
                 return null;
@@ -36,8 +35,10 @@ internal static class RangeMutationAuthority
 
         return authority;
 
-        bool Owns(string member) =>
-            prefix.Covers(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, record.CacheName, member);
+        bool Owns(string member)
+        {
+            return prefix.Covers(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, record.CacheName, member);
+        }
     }
 
     internal static RangeMutationCodec? RouteFor(RangeServingPrefix prefix, CatalogCheckpoint? catalog, string cache, string key)
@@ -58,27 +59,31 @@ internal static class RangeMutationAuthority
             if (item.Step == RangeTransferStep.Publish && id.Through != null && id.Target == image.Group &&
                 hash >= id.Start && hash < id.End && RangeServingPrefix.Inside(id, hash, cache, key) &&
                 !replay.IsClosed(id) && RangeHandoffProof.Find(catalog, id) is { } decision && RangeHandoffProof.Matches(decision, item, false))
-                return new RangeMutationCodec(image.Cluster,
-                    decision.Change.Successors[0], image.Configuration);
+            {
+                return new RangeMutationCodec(
+                    image.Cluster,
+                    decision.Change.Successors[0],
+                    image.Configuration);
+            }
         }
 
         return null;
     }
 
-    internal static byte[] Prepare(RangeServingPrefix prefix, CatalogCheckpoint? catalog, ReplicaLogRecord record)
+    internal static byte[] Prepare(RangeServingPrefix prefix, CatalogCheckpoint? catalog, in ReplicaLogRecord record)
     {
         // Historical effects still have to resolve against their original prefix during WAL replay.
         if (catalog != null && RangeGroupLifecycle.IsRetired(catalog, prefix.Image.Group))
             throw ServerOpContract.SlotTransferInProgress();
 
-        var codec = Resolve(prefix, catalog, record) ?? throw ServerOpContract.SlotTransferInProgress();
-        if (record.RecordKind == GroupRecordKinds.UserMutation &&
+        var codec = Resolve(prefix, catalog, record) ?? Utils.ThrowHelper.Throw<RangeMutationCodec>(ServerOpContract.SlotTransferInProgress());
+        if (string.Equals(record.RecordKind, GroupRecordKinds.UserMutation, System.StringComparison.Ordinal) &&
             !RangeRejectionFloor.Allows(prefix.Image.Floors, RangePartitioner.HashUtf8(record.KeyPayload.Span), record.OperationId))
             throw ServerOpContract.CommitOutcomeUnknown();
 
         foreach (var receipt in prefix.Image.Receipts)
         {
-            if (receipt.OperationScope == record.OperationScope && receipt.OperationId == record.OperationId)
+            if (string.Equals(receipt.OperationScope, record.OperationScope, System.StringComparison.Ordinal) && string.Equals(receipt.OperationId, record.OperationId, System.StringComparison.Ordinal))
                 throw ServerOpContract.CommitOutcomeUnknown();
         }
 
@@ -89,6 +94,6 @@ internal static class RangeMutationAuthority
             _ = RangeCharges.Apply(prefix.Image, in record, effect);
         }
 
-        return codec.Encode(record);
+        return codec.Encode(in record);
     }
 }

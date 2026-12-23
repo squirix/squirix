@@ -68,8 +68,15 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         if (genesis.Manifest.Version != GenesisManifest.RangeVersion)
             throw new InvalidOperationException("Bootstrap requires a range cluster manifest.");
 
-        var request = new CatalogLogCommand(CatalogLogCommand.RangeVersion,
-            genesis.Manifest.ClusterId, 0, 0, CatalogOperation.Genesis, genesis.Digest, null, null);
+        var request = new CatalogLogCommand(
+            CatalogLogCommand.RangeVersion,
+            genesis.Manifest.ClusterId,
+            0,
+            0,
+            CatalogOperation.Genesis,
+            genesis.Digest,
+            null,
+            null);
         var plans = RangeGroupAdmission.Initial(genesis.Manifest);
         var registeredMembership = 0UL;
         while (!stoppingToken.IsCancellationRequested)
@@ -160,11 +167,14 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         }
 
         var ids = ImmutableArray.CreateBuilder<Guid>(plans.Length);
-        for (int i = 0; i < plans.Length; i++)
+        for (var i = 0; i < plans.Length; i++)
             ids.Add(RangeGroupAllocation.InitialRangeId(current.ClusterId, i));
 
-        var placement = new RangeCatalogCommand(RangeCatalogAction.Initial, current.Revision,
-            Owners: owners.MoveToImmutable(), Ids: ids.MoveToImmutable());
+        var placement = new RangeCatalogCommand(
+            RangeCatalogAction.Initial,
+            current.Revision,
+            Owners: owners.MoveToImmutable(),
+            Ids: ids.MoveToImmutable());
         return pending with { Operation = CatalogOperation.Range, Range = placement };
     }
 
@@ -189,21 +199,21 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
         foreach (var placement in groups.Placements)
         {
-            if (placement.Learner is { Promotion: null } learner)
-            {
-                if (learner.Proof == null && await _learners.ObserveAsync(placement.EffectivePlan, learner.Plan, token).ConfigureAwait(false) is { } proof)
-                    return genesis with { Operation = CatalogOperation.LearnerReady, GenesisDigest = null, LearnerProof = proof };
+            if (placement.Learner is not { Promotion: null } learner)
+                continue;
 
-                if (learner.Proof != null)
-                {
-                    // A candidate may fail after final configuration commit. The final majority
-                    // still has the proof needed to publish the new voting configuration.
-                    var promotion = genesis.Version == CatalogLogCommand.RangeVersion
-                        ? await _learners.ObserveRelocationAsync(placement, token).ConfigureAwait(false)
-                        : await _learners.ObservePromotionAsync(placement.EffectivePlan, learner, token).ConfigureAwait(false);
-                    if (promotion != null)
-                        return genesis with { Operation = CatalogOperation.LearnerPromoted, GenesisDigest = null, LearnerPromotion = promotion };
-                }
+            if (learner.Proof == null && await _learners.ObserveAsync(placement.EffectivePlan, learner.Plan, token).ConfigureAwait(false) is { } proof)
+                return genesis with { Operation = CatalogOperation.LearnerReady, GenesisDigest = null, LearnerProof = proof };
+
+            if (learner.Proof != null)
+            {
+                // A candidate may fail after final configuration commit. The final majority
+                // still has the proof needed to publish the new voting configuration.
+                var promotion = genesis.Version == CatalogLogCommand.RangeVersion
+                    ? await _learners.ObserveRelocationAsync(placement, token).ConfigureAwait(false)
+                    : await _learners.ObservePromotionAsync(placement.EffectivePlan, learner, token).ConfigureAwait(false);
+                if (promotion != null)
+                    return genesis with { Operation = CatalogOperation.LearnerPromoted, GenesisDigest = null, LearnerPromotion = promotion };
             }
         }
 

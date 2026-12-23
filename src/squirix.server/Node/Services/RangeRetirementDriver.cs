@@ -37,25 +37,24 @@ internal static class RangeRetirementDriver
             throw ServerOpContract.SlotTransferInProgress();
 
         var proof = new RangeGroupLifecycleProof(cluster, group, revision, voting.Index, status.CommitIndex, view.Term, 0, 0);
-        if (Accepts(current, proof))
+        if (Accepts(current, in proof))
             return proof;
 
         // Cleanup may be the last entry of an idle group. Commit one later boundary.
         // On retry reuse the applied boundary even if the previous reply was lost.
         proof = proof with { BarrierIndex = checked(status.CommitIndex + 1) };
-        if (!Accepts(current, proof))
+        if (!Accepts(current, in proof))
             throw ServerOpContract.SlotTransferInProgress();
 
         var (coordinator, factory) = await leader.EnsureStartedAsync(true, token).ConfigureAwait(false);
         if (!ReferenceEquals(pipeline, leader.RunningPipeline) || pipeline.NextLogIndex != proof.BarrierIndex)
             throw ServerOpContract.SlotTransferInProgress();
         _ = await leader.CommitWithPreAppendResyncAsync(coordinator, factory.PrepareLeaderTerm(proof.BarrierIndex)).ConfigureAwait(false);
-        if (leader.Applier.RangePrefix is not { } applied ||
+        var unavailable = leader.Applier.RangePrefix is not { } applied ||
             !applied.Matches(cluster, group, voting.Index, new HandoffLogPosition(proof.BarrierIndex, view.Term)) ||
             !IsEmpty(applied) || leader.ReadCatalog?.Invoke()?.Revision != revision ||
-            leader.Election.ReadRoute() is not { HasAuthority: true } after || after.Term != view.Term)
-            throw ServerOpContract.SlotTransferInProgress();
-        return proof;
+            leader.Election.ReadRoute() is not { HasAuthority: true } after || after.Term != view.Term;
+        return unavailable ? throw ServerOpContract.SlotTransferInProgress() : proof;
     }
 
     internal static bool IsEmpty(RangeServingPrefix prefix)
@@ -87,20 +86,30 @@ internal static class RangeRetirementDriver
             return false;
 
         // A lagging owner must not put an invalid retirement in the replicated catalog.
-        if (!Accepts(state, proof))
+        if (!Accepts(state, in proof))
             return false;
 
         var command = new RangeCatalogCommand(RangeCatalogAction.Retire, state.Revision, Retirement: proof);
-        var next = await peers.DecideAsync(new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId,
-            0, 0, CatalogOperation.Range, null, null, null, Range: command), token).ConfigureAwait(false);
+        var next = await peers.DecideAsync(
+            new CatalogLogCommand(
+                CatalogLogCommand.RangeVersion,
+                state.ClusterId,
+                0,
+                0,
+                CatalogOperation.Range,
+                null,
+                null,
+                null,
+                Range: command),
+            token).ConfigureAwait(false);
         return RangeGroupLifecycle.IsRetired(next, group);
     }
 
-    private static bool Accepts(CatalogCheckpoint state, RangeGroupLifecycleProof proof)
+    private static bool Accepts(CatalogCheckpoint state, in RangeGroupLifecycleProof proof)
     {
         try
         {
-            _ = RangeGroupLifecycle.Retire(state, proof, checked(state.Revision + 1));
+            _ = RangeGroupLifecycle.Retire(state, in proof, checked(state.Revision + 1));
             return true;
         }
         catch (InvalidDataException)

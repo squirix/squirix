@@ -52,6 +52,6 @@ internal readonly record struct ReplicaLogRecord(
     /// <summary>Gets the key in this cache evicted by this write, selected once by its group leader.</summary>
     internal string? EvictedKey { get; init; }
 
-    // Derived from the validated outer frame. Never accepted from the inner mutation.
+    /// <summary>Gets or initializes a value indicating whether the outer frame establishes range authority. The inner mutation cannot set this flag.</summary>
     internal bool RangeFramed { get; init; }
 }

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
@@ -107,7 +106,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             options.TimeProvider,
             options.IdempotencyMinRetention,
             options.ResolveIdempotencyMaxOutcomeBytes(),
-            rangeImage: rangeCluster.HasValue);
+            rangeCluster != null);
         Idempotency = _idempotency;
     }
 
@@ -481,13 +480,13 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         if (_journal.RangeCluster != cluster)
             throw new InvalidDataException("A range snapshot provider belongs to another cluster.");
 
-        Volatile.Write(ref _journal.RangeCapture, capture);
+        _journal.RangeCapture = capture;
     }
 
     async ValueTask<RangeGroupImage?> IFollowerLog.ReadRangeImageAsync(CancellationToken token)
     {
         using var guard = await _gate.LockAsync(token).ConfigureAwait(false);
-        if (!IsOpen || !_journal.RangeCluster.HasValue)
+        if (!IsOpen || _journal.RangeCluster == null)
             throw new InvalidOperationException("Range recovery requires an open range WAL.");
 
         var baseline = _journal.SnapshotBaseline;
@@ -495,12 +494,12 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             return null;
 
         var image = RangeGroupImage.ReadBaseline(baseline.RangeImage);
-        if (image.Cluster != _journal.RangeCluster || image.Group.ToString("N") != GroupId ||
+        var invalid = image.Cluster != _journal.RangeCluster || !string.Equals(image.Group.ToString("N"), GroupId, StringComparison.Ordinal) ||
             image.Configuration != baseline.VotingConfiguration?.Index ||
-            image.Applied != new HandoffLogPosition(baseline.LastIncludedIndex, baseline.LastIncludedTerm))
-            throw new InvalidDataException("The range image differs from the recovered WAL boundary.");
-
-        return image;
+            image.Applied != new HandoffLogPosition(baseline.LastIncludedIndex, baseline.LastIncludedTerm);
+        return invalid
+            ? throw new InvalidDataException("The range image differs from the recovered WAL boundary.")
+            : image;
     }
 
     /// <inheritdoc />

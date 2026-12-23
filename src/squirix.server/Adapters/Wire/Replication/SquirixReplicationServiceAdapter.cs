@@ -184,14 +184,16 @@ internal sealed class SquirixReplicationServiceAdapter
         RangeVoluntaryTransfer? offer = null;
         if (request.TransferIntent is { } intent)
         {
-            if (h.SenderNodeId != h.LeaderNodeId || voting == null ||
+            if (!string.Equals(h.SenderNodeId, h.LeaderNodeId, StringComparison.Ordinal) || voting == null ||
                 VoluntaryOffer(h, _nodeId, h.Term, intent, voting) is not { } valid)
                 return StubVoteRefusal();
 
             offer = valid;
         }
         else if (!await CanTransferAsync(h, _nodeId, h.Term, context.RequestAborted).ConfigureAwait(false))
+        {
             return StubVoteRefusal();
+        }
 
         var header = new ReplicaRpcHeader(h.GroupId, h.TopologyFingerprint, h.ConfigurationGeneration, h.Term, h.LeaderNodeId, h.SenderNodeId)
         {
@@ -210,7 +212,7 @@ internal sealed class SquirixReplicationServiceAdapter
         // Graceful leadership transfer ADR, D4: the authenticated candidate forwards a hint it accepted from the retiring leader.
         // Under the crash-fault model, voters trust that candidate and independently check their known leader, term and configuration.
         var ballot = Ballot(h, request);
-        bool transferred = transfer && h.Term > 1 && !string.Equals(h.SenderNodeId, h.LeaderNodeId, StringComparison.Ordinal);
+        var transferred = transfer && h.Term > 1 && !string.Equals(h.SenderNodeId, h.LeaderNodeId, StringComparison.Ordinal);
         if (request.TransferIntent is { } intent)
         {
             if (!transferred || ballot.EffectiveVoting == null ||
@@ -218,7 +220,10 @@ internal sealed class SquirixReplicationServiceAdapter
                 return StubVoteRefusal();
         }
         else
+        {
             transferred = transferred && await CanTransferAsync(h, h.SenderNodeId, h.Term - 1, context.RequestAborted).ConfigureAwait(false);
+        }
+
         var result = await _follower.PreVoteAsync(h.GroupId, h.TopologyFingerprint, h.ConfigurationGeneration, ballot, context.RequestAborted, transferred ? h.LeaderNodeId : null)
                                     .ConfigureAwait(false);
         return MapVote(in result);
@@ -296,8 +301,14 @@ internal sealed class SquirixReplicationServiceAdapter
             voting.IsJoint || !voting.CanVote(header.LeaderNodeId) || !voting.CanVote(target))
             return null;
 
-        var offer = new RangeVoluntaryTransfer(header.GroupId, header.LeaderNodeId, target, term, voting.Index,
-            new Guid(intent.Span, true), VoluntaryTransfer);
+        var offer = new RangeVoluntaryTransfer(
+            header.GroupId,
+            header.LeaderNodeId,
+            target,
+            term,
+            voting.Index,
+            new Guid(intent.Span, true),
+            VoluntaryTransfer);
         return offer.Authorized ? offer : null;
     }
 

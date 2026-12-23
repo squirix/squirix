@@ -37,15 +37,14 @@ internal sealed class ReplicaStateCommitRequest<TState> : ReplicaCommitRequestBa
     /// <inheritdoc />
     internal override bool HasRangeAuthority(ReplicaGroupCommitter committer)
     {
-        if (_arguments is not ReplicaAtomicRemove.Request removal)
-            return base.HasRangeAuthority(committer);
-
-        return committer.HasRangeAuthority(Scope, Key, DirectHint, removal);
+        return _arguments is not ReplicaAtomicRemove.Request removal
+            ? base.HasRangeAuthority(committer)
+            : committer.HasRangeAuthority(Scope, Key, DirectHint, removal);
     }
-
-    protected override byte[] Fingerprint() => _fingerprint(_arguments);
 
     /// <inheritdoc />
     internal override ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaMutationFactory factory, ulong index, CancellationToken cancellationToken) =>
         _prepare(factory, _arguments, index, cancellationToken);
+
+    protected override byte[] Fingerprint() => _fingerprint(_arguments);
 }

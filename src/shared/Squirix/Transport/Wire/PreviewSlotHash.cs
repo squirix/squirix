@@ -2,11 +2,7 @@ using System;
 using System.Buffers;
 using System.Text.Unicode;
 
-#if SQUIRIX_SERVER
-namespace Squirix.Server.Acorin.Primitives;
-#else
-namespace Squirix.Transport.Wire;
-#endif
+namespace Squirix.Transport.Wire.Primitives;
 
 /// <summary>Legacy preview only. Never use for a range descriptor.</summary>
 internal static class PreviewSlotHash

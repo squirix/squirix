@@ -1,4 +1,5 @@
 using System;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Cluster.Dynamic;
@@ -11,28 +12,65 @@ internal static class RangeSplitPlanner
     private const int MaximumBins = 256;
     private const int MinimumHashes = 2;
 
-    internal readonly record struct Sample(ulong Hash, long Weight);
-
-    internal readonly record struct Request(
-        Guid Cluster, ulong Revision, RangeRoute Parent, ulong Configuration,
-        Guid Plan, Guid Attempt, Guid Left, Guid Right, long AgeMilliseconds, long CompletedRequests);
-
     internal enum Result
     {
-        Unavailable,
-        Planned,
-        Stale,
-        InvalidIdentity,
-        InvalidSample,
-        InsufficientSamples,
-        Overflow,
-        Indivisible,
-        InsufficientHashes,
+        /// <summary>The required state is unavailable.</summary>
+        Unavailable = 0,
+
+        /// <summary>A valid plan is available.</summary>
+        Planned = 1,
+
+        /// <summary>The observation no longer matches the current state.</summary>
+        Stale = 2,
+
+        /// <summary>The range identity does not match.</summary>
+        InvalidIdentity = 3,
+
+        /// <summary>An observation failed validation.</summary>
+        InvalidSample = 4,
+
+        /// <summary>There are too few observations.</summary>
+        InsufficientSamples = 5,
+
+        /// <summary>The calculation exceeded its representable range.</summary>
+        Overflow = 6,
+
+        /// <summary>No representable interior boundary exists.</summary>
+        Indivisible = 7,
+
+        /// <summary>Too few distinct hashes are available.</summary>
+        InsufficientHashes = 8,
     }
 
-    internal static Result Plan(CatalogCheckpoint state, Request request, ReadOnlySpan<Sample> samples, out RangeChange? change)
+    internal static Result Plan(CatalogCheckpoint state, in Request request, ReadOnlySpan<Sample> samples, out RangeChange? change)
     {
         change = null;
+        var parent = request.Parent;
+        var status = Validate(state, in request, samples);
+        if (status != Result.Planned)
+            return status;
+
+        Span<Sample> bins = stackalloc Sample[samples.Length];
+        samples.CopyTo(bins);
+        status = FindBoundary(bins, out var boundary);
+        if (status != Result.Planned)
+            return status;
+
+        var left = parent with { Id = request.Left, End = boundary, Epoch = parent.Epoch + 1 };
+        var right = parent with { Id = request.Right, Start = boundary, Epoch = parent.Epoch + 1 };
+        var proposed = new RangeChange(request.PlanId, request.Attempt, request.Configuration, request.Configuration, [parent], [left, right]);
+
+        // Preview the pure reducer to reject conflicts, retired IDs, overlays and membership changes using the exact reservation rules.
+        var reserve = new RangeCatalogCommand(RangeCatalogAction.Reserve, request.Revision, proposed);
+        if (RangeDecisionLedger.Apply(state, reserve, request.Revision + 1, 1).Revision == request.Revision)
+            return Result.Unavailable;
+
+        change = proposed;
+        return Result.Planned;
+    }
+
+    private static Result Validate(CatalogCheckpoint state, in Request request, ReadOnlySpan<Sample> samples)
+    {
         var parent = request.Parent;
         if (state.ClusterId != request.Cluster || state.Revision != request.Revision ||
             state.Ranges is not { Revision: > 0 } ranges || !ranges.Routes.AsSpan().Contains(parent) ||
@@ -42,7 +80,7 @@ internal static class RangeSplitPlanner
         if (state.Revision == ulong.MaxValue || parent.Epoch == ulong.MaxValue)
             return Result.Overflow;
 
-        if (request.Plan == Guid.Empty || request.Attempt == Guid.Empty || request.Configuration == 0 ||
+        if (request.PlanId == Guid.Empty || request.Attempt == Guid.Empty || request.Configuration == 0 ||
             request.Left == Guid.Empty || request.Right == Guid.Empty || request.Left == request.Right ||
             request.Left == parent.Id || request.Right == parent.Id)
             return Result.InvalidIdentity;
@@ -57,12 +95,16 @@ internal static class RangeSplitPlanner
                 return Result.InvalidSample;
         }
 
-        Span<Sample> bins = stackalloc Sample[samples.Length];
-        samples.CopyTo(bins);
+        return Result.Planned;
+    }
+
+    private static Result FindBoundary(Span<Sample> bins, out ulong boundary)
+    {
+        boundary = 0;
         bins.Sort(static (a, b) => a.Hash.CompareTo(b.Hash));
         long total = 0;
-        int count = 0;
-        for (int i = 0; i < bins.Length; i++)
+        var count = 0;
+        for (var i = 0; i < bins.Length; i++)
         {
             var sample = bins[i];
             if (sample.Weight > long.MaxValue - total)
@@ -77,9 +119,8 @@ internal static class RangeSplitPlanner
         }
 
         long prefix = 0;
-        long best = long.MaxValue;
-        ulong boundary = 0;
-        for (int i = 0; i < count; i++)
+        var best = long.MaxValue;
+        for (var i = 0; i < count; i++)
         {
             if (bins[i].Weight > total / 2)
                 return Result.Indivisible;
@@ -94,18 +135,22 @@ internal static class RangeSplitPlanner
             prefix += bins[i].Weight;
         }
 
-        if (best == long.MaxValue)
-            return Result.InsufficientHashes;
-
-        var left = parent with { Id = request.Left, End = boundary, Epoch = parent.Epoch + 1 };
-        var right = parent with { Id = request.Right, Start = boundary, Epoch = parent.Epoch + 1 };
-        var proposed = new RangeChange(request.Plan, request.Attempt, request.Configuration, request.Configuration, [parent], [left, right]);
-        // Preview the pure reducer to reject conflicts, retired IDs, overlays and membership changes using the exact reservation rules.
-        var reserve = new RangeCatalogCommand(RangeCatalogAction.Reserve, request.Revision, proposed);
-        if (RangeDecisionLedger.Apply(state, reserve, request.Revision + 1, 1).Revision == request.Revision)
-            return Result.Unavailable;
-
-        change = proposed;
-        return Result.Planned;
+        return best == long.MaxValue ? Result.InsufficientHashes : Result.Planned;
     }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+    internal readonly record struct Sample(ulong Hash, long Weight);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+    internal readonly record struct Request(
+        Guid Cluster,
+        ulong Revision,
+        RangeRoute Parent,
+        ulong Configuration,
+        Guid PlanId,
+        Guid Attempt,
+        Guid Left,
+        Guid Right,
+        long AgeMilliseconds,
+        long CompletedRequests);
 }

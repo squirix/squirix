@@ -12,14 +12,12 @@ internal sealed partial class Session
     {
         private const string ServerVersion = BuildMetadata.InformationalVersion;
 
-        internal static readonly Response NoSlots = Response.Encoded([.. "-ERR Redis Cluster discovery is unavailable for range routing\r\n"u8]);
-
         private static readonly byte[] ServerInfo = [.. "# Server\r\nredis_mode:standalone\r\n"u8];
         private static readonly byte[] ReplicationInfo = [.. "# Replication\r\nrole:master\r\nconnected_slaves:0\r\n"u8];
         private static readonly byte[] ClusterInfo = [.. "# Cluster\r\ncluster_enabled:0\r\n"u8];
         private static readonly byte[] AllInfo = [.. ServerInfo, .. "\r\n"u8, .. ReplicationInfo, .. "\r\n"u8, .. ClusterInfo];
 
-        // A range ingress is a single RESP endpoint, with no Redis Cluster map or global primary role.
+        /// <summary>A range ingress is a single RESP endpoint, with no Redis Cluster map or global primary role.</summary>
         private static readonly byte[] RangeReplicationInfo = [.. "# Replication\r\n"u8];
         private static readonly byte[] AllRangeInfo = [.. ServerInfo, .. "\r\n"u8, .. RangeReplicationInfo, .. "\r\n"u8, .. ClusterInfo];
 
@@ -30,6 +28,8 @@ internal sealed partial class Session
             _id = id;
             IsDynamic = isDynamic;
         }
+
+        internal static Response NoSlots { get; } = Response.Encoded([.. "-ERR Redis Cluster discovery is unavailable for range routing\r\n"u8]);
 
         internal bool IsDynamic { get; }
 
@@ -67,7 +67,13 @@ internal sealed partial class Session
 
         internal Response Hello(bool resp3)
         {
-            var header = resp3 ? (IsDynamic ? "%6\r\n" : "%7\r\n") : (IsDynamic ? "*12\r\n" : "*14\r\n");
+            var header = (resp3, IsDynamic) switch
+            {
+                (true, true) => "%6\r\n",
+                (true, false) => "%7\r\n",
+                (false, true) => "*12\r\n",
+                _ => "*14\r\n",
+            };
             var version = resp3 ? 3 : 2;
             const string mode = "standalone";
             var role = IsDynamic ? string.Empty : "$4\r\nrole\r\n$6\r\nmaster\r\n";

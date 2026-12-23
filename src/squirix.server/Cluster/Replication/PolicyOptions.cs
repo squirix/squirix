@@ -38,7 +38,7 @@ internal static class PolicyOptions
     internal const string QuorumAckMode = "majority-no-lease";
 
     /// <summary>Default RF>1 idempotency capacity included in the fingerprint.</summary>
-    internal const int RfIdempotencyMaxInFlightRecords = 1 << 19;
+    internal const int RfIdempotencyMaxInFlightRecords = RangeReceiptBudget.MaximumCount;
 
     /// <summary>Default RF>1 bound on the bytes the idempotency outcomes are charged, included in the fingerprint.</summary>
     /// <remarks>The snapshot limit less one closed replication message; see <see cref="GroupIdempotencyState.DefaultMaxOutcomeBytes" />.</remarks>

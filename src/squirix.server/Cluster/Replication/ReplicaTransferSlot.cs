@@ -131,6 +131,24 @@ internal sealed class ReplicaTransferSlot : IDisposable
         }
     }
 
+    /// <summary>Takes over a group whose held transfer is of a lower term or has been silent for the idle timeout.</summary>
+    /// <param name="header">The transfer that begins.</param>
+    /// <returns><see cref="RefusalCodes.TransferBusy" /> when the held transfer stays; otherwise <see langword="null" />, the group being free.</returns>
+    internal string? ReplaceHeld(in ReplicaTransferHeader header)
+    {
+        if (Current is not { } held)
+            return null;
+
+        if (header.LeaderTerm > held.Header.LeaderTerm)
+            _ = Drop(held, ReplicaTransferEnd.Superseded);
+        else if (IsIdle(held))
+            _ = Drop(held, ReplicaTransferEnd.Expired);
+        else
+            return RefusalCodes.TransferBusy;
+
+        return null;
+    }
+
     private void DropLocked(ReplicaTransferTicket ticket, ReplicaTransferEnd end)
     {
         _ticket = null;

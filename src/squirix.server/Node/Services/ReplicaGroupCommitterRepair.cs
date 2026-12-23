@@ -188,7 +188,7 @@ internal static class ReplicaGroupCommitterRepair
             AsyncLockHolder guard = default;
             ReplicaFollowerCatchUp? lease = null;
             var work = (committer.Applier.RangeParticipant as RangeParticipant)?.Work;
-            using var repair = work?.TryCatchUp(learner: false);
+            using var repair = work?.AcquireCatchUp(false);
             if (work != null && repair == null)
                 return (new ReplicaCatchUpResult(ReplicaCatchUpOutcome.Yielded, 0, 0, 0, 0, 0), false, false);
             try

@@ -14,10 +14,10 @@ internal sealed class GroupResourceCounters
 
     internal void RecordFlush(long ticks)
     {
-        long previous = Volatile.Read(ref _peakFlush);
+        var previous = Volatile.Read(ref _peakFlush);
         while (previous < ticks)
         {
-            long found = Interlocked.CompareExchange(ref _peakFlush, ticks, previous);
+            var found = Interlocked.CompareExchange(ref _peakFlush, ticks, previous);
             if (found == previous)
                 return;
             previous = found;
@@ -33,8 +33,11 @@ internal sealed class GroupResourceCounters
     }
 
     internal Sample Drain() => new(
-        Interlocked.Exchange(ref _appendBytes, 0), Interlocked.Exchange(ref _transferBytes, 0),
-        Interlocked.Exchange(ref _writtenBytes, 0), Interlocked.Exchange(ref _peakFlush, 0));
+        Interlocked.Exchange(ref _appendBytes, 0),
+        Interlocked.Exchange(ref _transferBytes, 0),
+        Interlocked.Exchange(ref _writtenBytes, 0),
+        Interlocked.Exchange(ref _peakFlush, 0));
 
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
     internal readonly record struct Sample(long AppendBytes, long TransferBytes, long DiskBytes, long FlushTicks);
 }

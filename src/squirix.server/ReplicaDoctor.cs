@@ -43,7 +43,7 @@ public static class ReplicaDoctor
                 return new ReplicaDoctorReport(true, ["Legacy topology stamp found. Use a fresh volume."]);
 
             var genesis = await new CatalogGenesisStore(dataDirectory).ReadAsync(cancellationToken).ConfigureAwait(false);
-            var joined = await new CatalogJoinStore(dataDirectory, rangeFormat: true).ReadReceiptAsync(cancellationToken).ConfigureAwait(false);
+            var joined = await new CatalogJoinStore(dataDirectory, true).ReadReceiptAsync(cancellationToken).ConfigureAwait(false);
             var manifest = genesis?.Manifest ?? joined?.Manifest;
             if (manifest == null || (genesis != null && Path.Exists(Path.Join(dataDirectory, CatalogJoinStore.RequestName))))
                 return new ReplicaDoctorReport(true, ["Catalog identity missing, conflicting or join incomplete."]);
@@ -57,7 +57,7 @@ public static class ReplicaDoctor
                 return new ReplicaDoctorReport(true, ["Catalog identity does not match the volume, configured node, cluster or replica count."]);
 
             var main = await new CatalogCheckpointStore(dataDirectory, rangeFormat: true).ReadAsync(cancellationToken).ConfigureAwait(false);
-            var learner = await new CatalogCheckpointStore(dataDirectory, CatalogCheckpointStore.LearnerName, rangeFormat: true)
+            var learner = await new CatalogCheckpointStore(dataDirectory, CatalogCheckpointStore.LearnerName, true)
                 .ReadAsync(cancellationToken).ConfigureAwait(false);
             return await InspectCatalogAsync(options, dataDirectory, manifest, joined, Latest(main, learner), cancellationToken).ConfigureAwait(false);
         }
@@ -136,9 +136,9 @@ public static class ReplicaDoctor
 
         if (main.Revision == learner.Revision)
         {
-            if (!CatalogCheckpointStore.Pack(main).AsSpan().SequenceEqual(CatalogCheckpointStore.Pack(learner)))
-                throw new InvalidDataException("Conflicting local catalog checkpoints.");
-            return main;
+            return !CatalogCheckpointStore.Pack(main).AsSpan().SequenceEqual(CatalogCheckpointStore.Pack(learner))
+                ? throw new InvalidDataException("Conflicting local catalog checkpoints.")
+                : main;
         }
 
         var (earlier, latest) = main.Revision < learner.Revision ? (main, learner) : (learner, main);

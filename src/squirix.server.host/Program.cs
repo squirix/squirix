@@ -323,7 +323,7 @@ internal static class Program
 
             private static void ValidateCommandFlags(string name, FlagState state)
             {
-                if (state.ExpansionPath != null && name != "run")
+                if (state.ExpansionPath != null && !string.Equals(name, "run", StringComparison.Ordinal))
                     throw new InvalidOperationException("--expansion-request applies only to run.");
                 if (string.Equals(name, "run", StringComparison.Ordinal) || string.Equals(name, "doctor", StringComparison.Ordinal))
                     return;

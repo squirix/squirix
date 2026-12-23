@@ -5,7 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Unicode;
 using Squirix.Networking.Scurry;
-using Squirix.Transport.Wire;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Storage.Replication;
 
@@ -17,9 +17,9 @@ internal static class RangeRetryCheckpoint
     private const int Limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
 
     internal static byte[] Pack(ReadOnlySpan<RangeRejectionFloor> floors, IReadOnlyList<GroupIdempotencyRecord> receipts)
-        => TryPack(floors, receipts, Limit) ?? throw new InvalidDataException("Oversized retry section.");
+        => PackWithinBudget(floors, receipts, Limit) is { } packed ? packed : throw new InvalidDataException("Oversized retry section.");
 
-    internal static byte[]? TryPack(ReadOnlySpan<RangeRejectionFloor> floors, IReadOnlyList<GroupIdempotencyRecord> receipts, long maximumBytes)
+    internal static byte[]? PackWithinBudget(ReadOnlySpan<RangeRejectionFloor> floors, IReadOnlyList<GroupIdempotencyRecord> receipts, long maximumBytes)
     {
         if (!RangeRejectionFloor.IsOrdered(floors))
             throw new InvalidDataException("Invalid range rejection floors.");
@@ -40,11 +40,11 @@ internal static class RangeRetryCheckpoint
                 return null;
         }
 
-        int floorBytes = writer.Written;
-        var identities = new HashSet<(string, string)>();
+        var floorBytes = writer.Written;
+        var identities = new HashSet<(string Scope, string Id)>();
         foreach (var record in receipts)
         {
-            Validate(record, identities);
+            Validate(in record, identities);
             if (Measure(in record) > maximumBytes - writer.Written)
                 return null;
             WriteRecord(ref writer, in record);
@@ -66,8 +66,13 @@ internal static class RangeRetryCheckpoint
         return writer.Written;
     }
 
-    // The frozen image starts with the fence frame and then a length-prefixed retry frame.
-    // Both the ordered floor table and the receipts can span several chunks.
+    /// <summary>
+    /// The frozen image starts with the fence frame and then a length-prefixed retry frame.
+    /// Both the ordered floor table and the receipts can span several chunks.
+    /// </summary>
+    /// <param name="chunk">The encoded fragment of the transfer.</param>
+    /// <param name="reservation">The reservation for this transition.</param>
+    /// <returns>Whether the import size was established.</returns>
     internal static bool TryMeasureImport(ReadOnlySpan<byte> chunk, out RangeReceiptBudget reservation) =>
         TryMeasureImport(chunk, out reservation, out _, out _);
 
@@ -78,7 +83,7 @@ internal static class RangeRetryCheckpoint
         size = 0;
         if (chunk.Length < 8)
             return false;
-        int fence = BinaryPrimitives.ReadInt32LittleEndian(chunk);
+        var fence = BinaryPrimitives.ReadInt32LittleEndian(chunk);
         if (fence <= 0 || fence > chunk.Length - 8)
             return false;
 
@@ -90,6 +95,66 @@ internal static class RangeRetryCheckpoint
         return true;
     }
 
+    internal static bool TryUnpack(ReadOnlySpan<byte> image, out RangeRejectionFloor[] floors, out GroupIdempotencyRecord[] receipts)
+    {
+        floors = [];
+        receipts = [];
+        if (!TryHeader(image, image.Length, out var count, out var floorBytes, out var budget))
+            return false;
+
+        try
+        {
+            var reader = new WireReader(image.Slice(HeaderSize, floorBytes));
+            var intervals = new List<RangeRejectionFloor>();
+            for (var i = 0; i < count; i++)
+            {
+                var start = ulong.CreateChecked(ReadBound(ref reader));
+                intervals.Add(new RangeRejectionFloor(start, ReadBound(ref reader), reader.Signed()));
+            }
+
+            RangeRejectionFloor[] coverage = [.. intervals];
+            if (reader.Remaining != 0 || !RangeRejectionFloor.IsOrdered(coverage))
+                return false;
+
+            var identities = new HashSet<(string Scope, string Id)>();
+            var outcomes = new List<GroupIdempotencyRecord>();
+            reader = new WireReader(image[(HeaderSize + floorBytes)..]);
+            for (var i = 0; i < budget.Count; i++)
+            {
+                var record = new GroupIdempotencyRecord(
+                    reader.Text(),
+                    reader.OperationId(),
+                    reader.Bytes(out _),
+                    reader.Bytes(out _),
+                    ReadKind(reader.Byte()),
+                    reader.Timestamp(),
+                    reader.Timestamp(),
+                    reader.Unsigned(),
+                    reader.Unsigned())
+                {
+                    RoutingKey = reader.Bytes(out _),
+                };
+                Validate(in record, identities);
+                outcomes.Add(record);
+            }
+
+            if (reader.Remaining != 0)
+                return false;
+
+            floors = coverage;
+            receipts = [.. outcomes];
+            return true;
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException)
+        {
+            return false;
+        }
+    }
+
+    internal static void WriteBound(ref WireWriter writer, UInt128 value) => RangeBounds.WriteBound(ref writer, value);
+
+    internal static UInt128 ReadBound(ref WireReader reader) => RangeBounds.ReadBound(ref reader);
+
     private static bool TryHeader(ReadOnlySpan<byte> prefix, int size, out int floors, out int floorBytes, out RangeReceiptBudget budget)
     {
         floors = 0;
@@ -100,12 +165,13 @@ internal static class RangeRetryCheckpoint
 
         floors = BinaryPrimitives.ReadInt32LittleEndian(prefix[1..]);
         floorBytes = BinaryPrimitives.ReadInt32LittleEndian(prefix[5..]);
-        int count = BinaryPrimitives.ReadInt32LittleEndian(prefix[9..]);
-        int bytes = BinaryPrimitives.ReadInt32LittleEndian(prefix[13..]);
+        var count = BinaryPrimitives.ReadInt32LittleEndian(prefix[9..]);
+        var bytes = BinaryPrimitives.ReadInt32LittleEndian(prefix[13..]);
+
         // Only the final upper bound can use the one-byte end marker. A signed 48-bit
         // millisecond threshold takes at most seven bytes on the wire.
         if (floors < 0 || floorBytes < 0 || count < 0 || bytes < 0 ||
-            (long)floorBytes + bytes != size - HeaderSize ||
+            long.CreateChecked(floorBytes) + bytes != size - HeaderSize ||
             floorBytes < (19L * floors) - 8 || floorBytes > 25L * floors ||
             count > bytes / 10 || (count == 0) != (bytes == 0))
             return false;
@@ -120,7 +186,13 @@ internal static class RangeRetryCheckpoint
         writer.OperationId(record.OperationId);
         writer.Bytes(record.OperationFingerprint);
         writer.Bytes(record.OutcomePayload);
-        writer.Byte((byte)record.Kind);
+        writer.Byte(record.Kind switch
+        {
+            GroupRecordKind.UserMutation => 1,
+            GroupRecordKind.Expiration => 2,
+            GroupRecordKind.Metadata => 3,
+            _ => throw new InvalidDataException("Invalid operation receipt kind."),
+        });
         writer.Timestamp(record.CreatedUtc);
         writer.Timestamp(record.ResolvedUtc!.Value);
         writer.Unsigned(record.LogIndex);
@@ -128,56 +200,15 @@ internal static class RangeRetryCheckpoint
         writer.Bytes(record.RoutingKey);
     }
 
-    internal static bool TryUnpack(ReadOnlySpan<byte> image, out RangeRejectionFloor[] floors, out GroupIdempotencyRecord[] receipts)
+    private static GroupRecordKind ReadKind(byte kind) => kind switch
     {
-        floors = [];
-        receipts = [];
-        if (!TryHeader(image, image.Length, out int count, out int floorBytes, out var budget))
-            return false;
+        1 => GroupRecordKind.UserMutation,
+        2 => GroupRecordKind.Expiration,
+        3 => GroupRecordKind.Metadata,
+        _ => throw new InvalidDataException("Invalid operation receipt kind."),
+    };
 
-        try
-        {
-            var reader = new WireReader(image.Slice(HeaderSize, floorBytes));
-            var intervals = new List<RangeRejectionFloor>();
-            for (var i = 0; i < count; i++)
-            {
-                var start = ulong.CreateChecked(ReadBound(ref reader));
-                intervals.Add(new RangeRejectionFloor(start, ReadBound(ref reader), reader.Signed()));
-            }
-
-            var coverage = intervals.ToArray();
-            if (reader.Remaining != 0 || !RangeRejectionFloor.IsOrdered(coverage))
-                return false;
-
-            var identities = new HashSet<(string, string)>();
-            var outcomes = new List<GroupIdempotencyRecord>();
-            reader = new WireReader(image[(HeaderSize + floorBytes)..]);
-            for (var i = 0; i < budget.Count; i++)
-            {
-                var record = new GroupIdempotencyRecord(
-                    reader.Text(), reader.OperationId(), reader.Bytes(out _), reader.Bytes(out _),
-                    (GroupRecordKind)reader.Byte(), reader.Timestamp(), reader.Timestamp(), reader.Unsigned(), reader.Unsigned())
-                {
-                    RoutingKey = reader.Bytes(out _),
-                };
-                Validate(record, identities);
-                outcomes.Add(record);
-            }
-
-            if (reader.Remaining != 0)
-                return false;
-
-            floors = coverage;
-            receipts = outcomes.ToArray();
-            return true;
-        }
-        catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException)
-        {
-            return false;
-        }
-    }
-
-    private static void Validate(GroupIdempotencyRecord record, HashSet<(string, string)> identities)
+    private static void Validate(in GroupIdempotencyRecord record, HashSet<(string Scope, string Id)> identities)
     {
         if (string.IsNullOrWhiteSpace(record.OperationScope) || string.IsNullOrWhiteSpace(record.OperationId) ||
             record.OperationFingerprint.IsEmpty || record.IsUnresolved || record.LogIndex == 0 || record.Term == 0 ||
@@ -186,7 +217,7 @@ internal static class RangeRetryCheckpoint
             throw new InvalidDataException("Invalid or duplicate operation receipt.");
 
         Span<char> text = stackalloc char[1024];
-        if (Utf8.ToUtf16(record.RoutingKey.Span, text, out _, out int written, replaceInvalidSequences: false) != OperationStatus.Done ||
+        if (Utf8.ToUtf16(record.RoutingKey.Span, text, out _, out var written, false) != OperationStatus.Done ||
             text[..written].IsWhiteSpace())
             throw new InvalidDataException("Invalid receipt routing key.");
 
@@ -195,27 +226,5 @@ internal static class RangeRetryCheckpoint
             if (char.IsControl(unit))
                 throw new InvalidDataException("Invalid receipt routing key.");
         }
-    }
-
-    internal static void WriteBound(ref WireWriter writer, UInt128 value)
-    {
-        Span<byte> field = stackalloc byte[RangeBoundaryCodec.FiniteSize];
-        if (!RangeBoundaryCodec.TryWrite(field, value, value == RangeBoundaryCodec.EndOfSpace, out var length))
-            throw new InvalidDataException("Invalid rejection boundary.");
-
-        writer.Raw(field[..length]);
-    }
-
-    internal static UInt128 ReadBound(ref WireReader reader)
-    {
-        Span<byte> bytes = stackalloc byte[RangeBoundaryCodec.FiniteSize];
-        bytes[0] = reader.Byte();
-        int size = bytes[0] == 1 ? RangeBoundaryCodec.EndSize : RangeBoundaryCodec.FiniteSize;
-        for (int i = 1; i < size; i++)
-            bytes[i] = reader.Byte();
-
-        return RangeBoundaryCodec.TryRead(bytes[..size], size == RangeBoundaryCodec.EndSize, out var value)
-            ? value
-            : throw new InvalidDataException("Invalid rejection boundary.");
     }
 }

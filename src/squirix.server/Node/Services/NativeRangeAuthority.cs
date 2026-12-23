@@ -3,14 +3,20 @@ using System.Text;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Node.Services;
 
 /// <summary>Resolves published ownership only. Election authority and the applied prefix are checked separately.</summary>
+/// <param name="Parent">Published range descriptor.</param>
+/// <param name="Placement">Placement of the owning group.</param>
+/// <param name="Configuration">Expected membership configuration.</param>
+/// <param name="Attempt">Transfer attempt identifier.</param>
+/// <param name="Hash">Key routing hash.</param>
 internal readonly record struct NativeRangeAuthority(
     RangeRoute Parent, CatalogGroupPlacement Placement, ulong Configuration, Guid Attempt, ulong Hash)
 {
-    internal static bool Matches(CatalogCheckpoint? state, string cache, string key, ClusterDirectHint hint, bool requireHash = true) =>
+    internal static bool Matches(CatalogCheckpoint? state, string cache, string key, in ClusterDirectHint hint, bool requireHash = true) =>
         state != null && hint.Range is { } stamp && state.ClusterId == stamp.Cluster &&
         (stamp.ClearRevision == 0 || (stamp.ClearRevision == state.Revision && !HasPendingChanges(state))) &&
         TryResolve(state, cache, key, out var owner) &&
@@ -23,6 +29,7 @@ internal readonly record struct NativeRangeAuthority(
     {
         if (state.Ranges == null)
             return false;
+
         // A released split or batch can leave no active decision while the expansion still owns the map.
         if (state.Ranges.Metadata.Expansion is { Completed: 0 } || !state.Ranges.Metadata.Overlays.IsEmpty)
             return true;
@@ -42,21 +49,8 @@ internal readonly record struct NativeRangeAuthority(
             return false;
 
         var hash = RangePartitioner.Hash(key);
-        int start = 0;
-        int end = ranges.Routes.Length;
-        while (start < end)
-        {
-            int middle = start + ((end - start) / 2);
-            if (ranges.Routes[middle].End <= hash)
-                start = middle + 1;
-            else
-                end = middle;
-        }
-
-        if (start == ranges.Routes.Length || ranges.Routes[start].Start > hash)
+        if (FindParent(ranges.Routes.AsSpan(), hash) is not { } parent)
             return false;
-
-        var parent = ranges.Routes[start];
         var group = parent.Owner;
         var attempt = Guid.Empty;
         foreach (var overlay in ranges.Metadata.Overlays)
@@ -66,8 +60,12 @@ internal readonly record struct NativeRangeAuthority(
 
             var through = RangePartitioner.Hash(overlay.Key);
             if (hash > through || (hash == through && RangeTupleComparer.Compare(
-                hash, Encoding.UTF8.GetBytes(cache), Encoding.UTF8.GetBytes(key),
-                through, Encoding.UTF8.GetBytes(overlay.Namespace), Encoding.UTF8.GetBytes(overlay.Key)) > 0))
+                hash,
+                Encoding.UTF8.GetBytes(cache),
+                Encoding.UTF8.GetBytes(key),
+                through,
+                Encoding.UTF8.GetBytes(overlay.Namespace),
+                Encoding.UTF8.GetBytes(overlay.Key)) > 0))
                 continue;
 
             group = overlay.Target;
@@ -88,4 +86,20 @@ internal readonly record struct NativeRangeAuthority(
         {
             Range = new(cluster, Parent.Id, Configuration, Attempt, Hash),
         };
+
+    private static RangeRoute? FindParent(ReadOnlySpan<RangeRoute> routes, ulong hash)
+    {
+        var start = 0;
+        var end = routes.Length;
+        while (start < end)
+        {
+            var middle = start + ((end - start) / 2);
+            if (routes[middle].End <= hash)
+                start = middle + 1;
+            else
+                end = middle;
+        }
+
+        return start == routes.Length || routes[start].Start > hash ? null : routes[start];
+    }
 }

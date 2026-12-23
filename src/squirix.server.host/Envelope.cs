@@ -1,0 +1,17 @@
+namespace Squirix.Server.Host;
+
+internal sealed record Envelope(long Memory, long Disk, long Cpu, long Network, long Flush)
+{
+    internal bool Matches(SquirixPlacementResources resources) =>
+        Memory == resources.MemoryBytes && Disk == resources.DiskBytes && Cpu == resources.CpuTicksPerSecond &&
+        Network == resources.NetworkBytesPerSecond && Flush == resources.FlushTicks;
+
+    internal void CopyTo(SquirixPlacementResources resources)
+    {
+        resources.MemoryBytes = Memory;
+        resources.DiskBytes = Disk;
+        resources.CpuTicksPerSecond = Cpu;
+        resources.NetworkBytesPerSecond = Network;
+        resources.FlushTicks = Flush;
+    }
+}

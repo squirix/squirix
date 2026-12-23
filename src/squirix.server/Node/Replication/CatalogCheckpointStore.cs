@@ -12,7 +12,6 @@ using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Utils;
-using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Replication;
 
@@ -42,13 +41,9 @@ internal sealed class CatalogCheckpointStore
     private readonly string _tempPath;
     private readonly GroupSnapshotStore _logSnapshots;
 
-    private readonly bool _rangeFormat;
-
-    internal bool RangeFormat => _rangeFormat;
-
     internal CatalogCheckpointStore(string dataDirectory, string? checkpointName = null, bool rangeFormat = false)
     {
-        _rangeFormat = rangeFormat;
+        RangeFormat = rangeFormat;
         var directory = FilePathValidator.ResolveValidatedDirectoryPath(dataDirectory);
         _firstPath = PathEx.Combine(directory, checkpointName == null ? FirstName : checkpointName + ".0");
         _secondPath = PathEx.Combine(directory, checkpointName == null ? SecondName : checkpointName + ".1");
@@ -56,48 +51,11 @@ internal sealed class CatalogCheckpointStore
         _logSnapshots = new GroupSnapshotStore(directory, CatalogLogCommand.GroupId);
     }
 
+    internal bool RangeFormat { get; }
+
     internal static CatalogCheckpoint Decode(ReadOnlySpan<byte> bytes) => DecodeCore(bytes, false);
 
     internal static CatalogCheckpoint DecodeRange(ReadOnlySpan<byte> bytes) => DecodeCore(bytes, true);
-
-    private static CatalogCheckpoint DecodeCore(ReadOnlySpan<byte> bytes, bool rangeFormat)
-    {
-        if (bytes.Length is < HeaderSize + ChecksumSize or > MaximumLength)
-            throw new InvalidDataException("Catalog checkpoint length is invalid.");
-
-        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes) != Magic ||
-            BinaryPrimitives.ReadUInt16LittleEndian(bytes[4..]) != (rangeFormat ? RangeCatalogCodec.Version : Version))
-            throw new InvalidDataException("Catalog checkpoint format is invalid or unsupported.");
-
-        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes[RangeCountOffset..]);
-        if (rangeFormat ? bytes.Length > MaximumStateBytes : count != 0)
-            throw new InvalidDataException("Catalog checkpoint range count does not match the file length.");
-
-        var checksum = BinaryPrimitives.ReadUInt32LittleEndian(bytes[^ChecksumSize..]);
-        if (checksum != Crc32C.Compute(bytes[..^ChecksumSize]))
-            throw new InvalidDataException("Catalog checkpoint checksum is invalid.");
-
-        var cluster = new Guid(bytes.Slice(6, 16), true);
-        var revision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[22..]);
-        var rangeRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[RangeRevisionOffset..]);
-        var membershipRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[MembershipRevisionOffset..]);
-        if (!rangeFormat && rangeRevision != 0)
-            throw new InvalidDataException("A metadata checkpoint cannot contain a routing revision.");
-
-        var rangeBytes = 0;
-        var ranges = rangeFormat ? RangeCatalogCodec.Read(bytes[HeaderSize..^ChecksumSize], count, rangeRevision, out rangeBytes) : null;
-        var (membership, groups, voting, learners) = ReadState(bytes[(HeaderSize + rangeBytes)..^ChecksumSize], cluster, membershipRevision, revision, rangeFormat);
-
-        var checkpoint = new CatalogCheckpoint(cluster, revision, membership)
-        {
-            Ranges = ranges,
-            Groups = groups,
-            MetadataVoting = voting,
-            MetadataLearners = learners,
-        };
-        checkpoint.Validate();
-        return checkpoint;
-    }
 
     internal static CatalogCheckpoint DecodeSnapshot(GenesisManifest manifest, in GroupSnapshot snapshot, bool rangeFormat = false)
     {
@@ -114,9 +72,9 @@ internal sealed class CatalogCheckpointStore
     internal static byte[] Pack(CatalogCheckpoint checkpoint)
     {
         checkpoint.Validate();
-        var state = EncodeState(checkpoint);
-        var bytes = GC.AllocateUninitializedArray<byte>(LengthOf(state.Length));
-        Encode(checkpoint, bytes, state);
+        var state = CheckpointWriter.EncodeState(checkpoint);
+        var bytes = GC.AllocateUninitializedArray<byte>(CheckpointWriter.LengthOf(state.Length));
+        CheckpointWriter.Encode(checkpoint, bytes, state);
         return bytes;
     }
 
@@ -163,7 +121,7 @@ internal sealed class CatalogCheckpointStore
                 if (entry.LogIndex != position + 1)
                     throw new InvalidDataException("Catalog replay cannot cross a gap in the committed suffix.");
 
-                checkpoint = CatalogLogApply.Apply(checkpoint, genesis, in entry, _rangeFormat);
+                checkpoint = CatalogLogApply.Apply(checkpoint, genesis, in entry, RangeFormat);
                 position = entry.LogIndex;
             }
 
@@ -176,19 +134,19 @@ internal sealed class CatalogCheckpointStore
 
     internal async Task WriteAsync(CatalogCheckpoint checkpoint, CancellationToken cancellationToken)
     {
-        if (_rangeFormat != (checkpoint.Ranges != null))
+        if (RangeFormat != (checkpoint.Ranges != null))
             throw new InvalidDataException("Incompatible catalog checkpoint format.");
 
         checkpoint.Validate();
         var (previous, latestPath) = await ReadLatestAsync(cancellationToken).ConfigureAwait(false);
         previous?.ValidateSuccessor(checkpoint);
 
-        var state = EncodeState(checkpoint);
-        var length = LengthOf(state.Length);
+        var state = CheckpointWriter.EncodeState(checkpoint);
+        var length = CheckpointWriter.LengthOf(state.Length);
         var bytes = ArrayPool<byte>.Shared.Rent(length);
         try
         {
-            Encode(checkpoint, bytes.AsSpan(0, length), state);
+            CheckpointWriter.Encode(checkpoint, bytes.AsSpan(0, length), state);
             using (var handle = await FileEx.OpenCheckpointTempAsync(_tempPath, TimeProvider.System, cancellationToken).ConfigureAwait(false))
             {
                 await RandomAccess.WriteAsync(handle, bytes.AsMemory(0, length), 0, cancellationToken).ConfigureAwait(false);
@@ -209,77 +167,50 @@ internal sealed class CatalogCheckpointStore
         }
     }
 
+    private static CatalogCheckpoint DecodeCore(ReadOnlySpan<byte> bytes, bool rangeFormat)
+    {
+        if (bytes.Length is < HeaderSize + ChecksumSize or > MaximumLength)
+            throw new InvalidDataException("Catalog checkpoint length is invalid.");
+
+        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes) != Magic ||
+            BinaryPrimitives.ReadUInt16LittleEndian(bytes[4..]) != (rangeFormat ? RangeCatalogCodec.Version : Version))
+            throw new InvalidDataException("Catalog checkpoint format is invalid or unsupported.");
+
+        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes[RangeCountOffset..]);
+        if (rangeFormat ? bytes.Length > MaximumStateBytes : count != 0)
+            throw new InvalidDataException("Catalog checkpoint range count does not match the file length.");
+
+        var checksum = BinaryPrimitives.ReadUInt32LittleEndian(bytes[^ChecksumSize..]);
+        if (checksum != Crc32C.Compute(bytes[..^ChecksumSize]))
+            throw new InvalidDataException("Catalog checkpoint checksum is invalid.");
+
+        var cluster = new Guid(bytes.Slice(6, 16), true);
+        var revision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[22..]);
+        var rangeRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[RangeRevisionOffset..]);
+        var membershipRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[MembershipRevisionOffset..]);
+        if (!rangeFormat && rangeRevision != 0)
+            throw new InvalidDataException("A metadata checkpoint cannot contain a routing revision.");
+
+        var rangeBytes = 0;
+        var ranges = rangeFormat ? RangeCatalogCodec.Read(bytes[HeaderSize..^ChecksumSize], count, rangeRevision, out rangeBytes) : null;
+        var (membership, groups, voting, learners) = ReadState(bytes[(HeaderSize + rangeBytes)..^ChecksumSize], cluster, membershipRevision, revision, rangeFormat);
+
+        var checkpoint = new CatalogCheckpoint(cluster, revision, membership)
+        {
+            Ranges = ranges,
+            Groups = groups,
+            MetadataVoting = voting,
+            MetadataLearners = learners,
+        };
+        checkpoint.Validate();
+        return checkpoint;
+    }
+
     private static async Task AdvanceAppliedAsync(IFollowerLog log, ulong position, CancellationToken cancellationToken)
     {
         var applied = await log.AdvanceAppliedAsync(position, cancellationToken).ConfigureAwait(false);
         if (!applied.Success)
             throw new InvalidDataException("Catalog log refused to advance past its committed checkpoint.");
-    }
-
-    private async Task<CatalogCheckpoint?> ReadFileAsync(string path, CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.SequentialScan);
-            var length = RandomAccess.GetLength(handle);
-            if (length is < HeaderSize + ChecksumSize or > MaximumLength)
-                throw new InvalidDataException("Catalog checkpoint length is invalid.");
-
-            var size = int.CreateChecked(length);
-            var bytes = ArrayPool<byte>.Shared.Rent(size);
-            try
-            {
-                var read = await HandleEx.ReadExactAsync(handle, bytes.AsMemory(0, size), 0, cancellationToken).ConfigureAwait(false);
-                return read != null
-                    ? DecodeCore(bytes.AsSpan(0, size), _rangeFormat)
-                    : throw new InvalidDataException("Catalog checkpoint was truncated.");
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.ReturnCleared(bytes);
-            }
-        }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return null;
-        }
-    }
-
-    private static int LengthOf(int stateLength) =>
-        HeaderSize + stateLength + ChecksumSize;
-
-    private static byte[] EncodeState(CatalogCheckpoint checkpoint)
-    {
-        var learners = checkpoint.MetadataLearners.IsDefaultOrEmpty ? default : checkpoint.MetadataLearners;
-        var state = checkpoint.Membership is { } membership
-            ? JsonSerializer.SerializeToUtf8Bytes(
-                new CatalogCheckpointPayload(
-                    membership.Admissions,
-                    checkpoint.Groups?.Placements ?? [],
-                    checkpoint.MetadataVoting,
-                    learners),
-                CatalogCheckpointJsonContext.Default.Payload)
-            : [];
-        if (checkpoint.Ranges is { } ranges)
-            return RangeCatalogCodec.Pack(ranges, state, MaximumStateBytes - HeaderSize - ChecksumSize);
-
-        return state.Length <= MaximumStateBytes ? state : throw new InvalidDataException("Catalog state exceeds the checkpoint limit.");
-    }
-
-    private static void Encode(CatalogCheckpoint checkpoint, Span<byte> bytes, ReadOnlySpan<byte> state)
-    {
-        BinaryPrimitives.WriteUInt32LittleEndian(bytes, Magic);
-        BinaryPrimitives.WriteUInt16LittleEndian(bytes[4..], checkpoint.Ranges == null ? Version : RangeCatalogCodec.Version);
-        _ = checkpoint.ClusterId.TryWriteBytes(bytes[6..], true, out _);
-        BinaryPrimitives.WriteUInt64LittleEndian(bytes[22..], checkpoint.Revision);
-        BinaryPrimitives.WriteUInt64LittleEndian(bytes[RangeRevisionOffset..], checkpoint.Ranges?.Revision ?? 0);
-        BinaryPrimitives.WriteInt32LittleEndian(bytes[RangeCountOffset..], checkpoint.Ranges?.Routes.Length ?? 0);
-        BinaryPrimitives.WriteUInt64LittleEndian(bytes[MembershipRevisionOffset..], checkpoint.Membership?.Revision ?? 0);
-
-        var offset = HeaderSize;
-        state.CopyTo(bytes[offset..]);
-        offset += state.Length;
-        BinaryPrimitives.WriteUInt32LittleEndian(bytes[offset..], Crc32C.Compute(bytes[..offset]));
     }
 
     private static (CatalogMembership? Membership, CatalogGroupDirectory? Groups, CatalogMetadataVoting? MetadataVoting, ImmutableArray<CatalogLearnerAssignment> Learners) ReadState(
@@ -320,6 +251,35 @@ internal sealed class CatalogCheckpointStore
             : throw new InvalidDataException("Catalog checkpoint does not match the durable log boundary.");
     }
 
+    private async Task<CatalogCheckpoint?> ReadFileAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.SequentialScan);
+            var length = RandomAccess.GetLength(handle);
+            if (length is < HeaderSize + ChecksumSize or > MaximumLength)
+                throw new InvalidDataException("Catalog checkpoint length is invalid.");
+
+            var size = int.CreateChecked(length);
+            var bytes = ArrayPool<byte>.Shared.Rent(size);
+            try
+            {
+                var read = await HandleEx.ReadExactAsync(handle, bytes.AsMemory(0, size), 0, cancellationToken).ConfigureAwait(false);
+                return read != null
+                    ? DecodeCore(bytes.AsSpan(0, size), RangeFormat)
+                    : throw new InvalidDataException("Catalog checkpoint was truncated.");
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.ReturnCleared(bytes);
+            }
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
     private async Task<(CatalogCheckpoint? Checkpoint, ulong Position)> ReadReplayStartAsync(
         IFollowerLog log, CatalogGenesisFile genesis, FollowerLogStatus status, bool recover, CancellationToken cancellationToken)
     {
@@ -343,7 +303,7 @@ internal sealed class CatalogCheckpointStore
         if (durable is not { CatalogImage.IsEmpty: false } snapshot || snapshot.LastIncludedIndex != index)
             throw new InvalidDataException("The metadata snapshot does not match the retained log boundary.");
 
-        var checkpoint = DecodeSnapshot(manifest, in snapshot, _rangeFormat);
+        var checkpoint = DecodeSnapshot(manifest, in snapshot, RangeFormat);
         await WriteAsync(checkpoint, token).ConfigureAwait(false);
         return checkpoint;
     }
@@ -374,5 +334,47 @@ internal sealed class CatalogCheckpointStore
 
         first.ValidateSuccessor(second);
         return (second, _secondPath);
+    }
+
+    private static class CheckpointWriter
+    {
+        internal static int LengthOf(int stateLength) =>
+            HeaderSize + stateLength + ChecksumSize;
+
+        internal static byte[] EncodeState(CatalogCheckpoint checkpoint)
+        {
+            var learners = checkpoint.MetadataLearners.IsDefaultOrEmpty ? default : checkpoint.MetadataLearners;
+            var state = checkpoint.Membership is { } membership
+                ? JsonSerializer.SerializeToUtf8Bytes(
+                    new CatalogCheckpointPayload(
+                        membership.Admissions,
+                        checkpoint.Groups?.Placements ?? [],
+                        checkpoint.MetadataVoting,
+                        learners),
+                    CatalogCheckpointJsonContext.Default.Payload)
+                : [];
+            return checkpoint.Ranges switch
+            {
+                { } ranges => RangeCatalogCodec.Pack(ranges, state, MaximumStateBytes - HeaderSize - ChecksumSize),
+                null when state.Length <= MaximumStateBytes => state,
+                null => throw new InvalidDataException("Catalog state exceeds the checkpoint limit."),
+            };
+        }
+
+        internal static void Encode(CatalogCheckpoint checkpoint, Span<byte> bytes, ReadOnlySpan<byte> state)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes, Magic);
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes[4..], checkpoint.Ranges == null ? Version : RangeCatalogCodec.Version);
+            _ = checkpoint.ClusterId.TryWriteBytes(bytes[6..], true, out _);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes[22..], checkpoint.Revision);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes[RangeRevisionOffset..], checkpoint.Ranges?.Revision ?? 0);
+            BinaryPrimitives.WriteInt32LittleEndian(bytes[RangeCountOffset..], checkpoint.Ranges?.Routes.Length ?? 0);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes[MembershipRevisionOffset..], checkpoint.Membership?.Revision ?? 0);
+
+            var offset = HeaderSize;
+            state.CopyTo(bytes[offset..]);
+            offset += state.Length;
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes[offset..], Crc32C.Compute(bytes[..offset]));
+        }
     }
 }

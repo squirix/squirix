@@ -8,15 +8,20 @@ namespace Squirix.Server.Cluster.Dynamic;
 
 internal static class RangeInitialPlacement
 {
-    // The voting record and leader barrier precede map publication. Seed the physical
-    // image from the same immutable assignment without opening the serving gate.
+    /// <summary>
+    /// The voting record and leader barrier precede map publication. Seed the physical
+    /// image from the same immutable assignment without opening the serving gate.
+    /// </summary>
+    /// <param name="checkpoint">The catalog checkpoint.</param>
+    /// <param name="group">The replica group.</param>
+    /// <returns>The initial route for the group, if present.</returns>
     internal static RangeRoute? Founder(CatalogCheckpoint checkpoint, Guid group)
     {
         if (checkpoint.Ranges is not { Revision: 0, Metadata.NamespaceQuota: { } quota } ||
             checkpoint.Groups?.FindPlacement(group) == null)
             return null;
 
-        for (int i = 0; i < quota.InitialGroups; i++)
+        for (var i = 0; i < quota.InitialGroups; i++)
         {
             if (RangeGroupAllocation.InitialGroupId(checkpoint.ClusterId, i) == group)
                 return Route(RangeGroupAllocation.InitialRangeId(checkpoint.ClusterId, i), group, i, quota.InitialGroups);
@@ -26,8 +31,12 @@ internal static class RangeInitialPlacement
     }
 
     internal static RangeRoute Route(Guid id, Guid owner, int ordinal, int count) =>
-        new(id, checked((ulong)(RangeBoundaryCodec.EndOfSpace * (uint)ordinal / (uint)count)),
-            RangeBoundaryCodec.EndOfSpace * (uint)(ordinal + 1) / (uint)count, owner, 1);
+        new(
+            id,
+            checked((ulong)(RangeBoundaryCodec.EndOfSpace * uint.CreateChecked(ordinal) / uint.CreateChecked(count))),
+            RangeBoundaryCodec.EndOfSpace * uint.CreateTruncating(ordinal + 1) / uint.CreateChecked(count),
+            owner,
+            1);
 
     internal static ImmutableArray<RangeRoute> Create(
         CatalogCheckpoint checkpoint, ulong revision, ImmutableArray<Guid> owners, ImmutableArray<Guid> rangeIds)
@@ -38,9 +47,9 @@ internal static class RangeInitialPlacement
             throw new InvalidDataException("Invalid initial range placement.");
 
         var groups = new HashSet<Guid>();
-        var ids = checkpoint.Ranges == null ? new HashSet<Guid>() : new HashSet<Guid>(checkpoint.Ranges.Metadata.Retired);
+        HashSet<Guid> ids = checkpoint.Ranges == null ? [] : [.. checkpoint.Ranges.Metadata.Retired];
         var routes = ImmutableArray.CreateBuilder<RangeRoute>(owners.Length);
-        for (int i = 0; i < owners.Length; i++)
+        for (var i = 0; i < owners.Length; i++)
         {
             var owner = owners[i];
             RangeCatalogState.RequireReady(checkpoint, owner, revision);

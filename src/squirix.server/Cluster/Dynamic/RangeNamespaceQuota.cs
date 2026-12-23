@@ -4,6 +4,9 @@ using System.IO;
 namespace Squirix.Server.Cluster.Dynamic;
 
 /// <summary>Immutable bootstrap allocation per namespace. Zero means no logical count limit.</summary>
+/// <param name="Limit">Logical entry limit, or zero if unlimited.</param>
+/// <param name="InitialGroups">Number of founding groups.</param>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
 internal readonly record struct RangeNamespaceQuota(int Limit, int InitialGroups)
 {
     internal static RangeNamespaceQuota From(GenesisManifest manifest) =>

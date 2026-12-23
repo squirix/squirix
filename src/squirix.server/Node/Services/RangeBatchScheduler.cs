@@ -1,9 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Storage.Replication;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Node.Services;
 
@@ -28,15 +29,22 @@ internal sealed class RangeBatchScheduler
         _throttle.Observe(false, HandoffPressure.None);
     }
 
-    internal bool CanStart => _throttle.CanStart;
-
     internal enum Phase
     {
-        Decided,
-        Frozen,
-        Continuation,
-        Fresh,
+        /// <summary>The catalog has recorded its decision.</summary>
+        Decided = 0,
+
+        /// <summary>The source fence is in place.</summary>
+        Frozen = 1,
+
+        /// <summary>Resume the existing interval transfer.</summary>
+        Continuation = 2,
+
+        /// <summary>Start a new interval transfer.</summary>
+        Fresh = 3,
     }
+
+    internal bool CanStart => _throttle.CanStart;
 
     internal static Phase Classify(ulong? decisionIndex, bool continuation) => decisionIndex switch
     {
@@ -45,19 +53,20 @@ internal sealed class RangeBatchScheduler
         _ => continuation ? Phase.Continuation : Phase.Fresh,
     };
 
-    internal readonly record struct Work(RangeTransferIdentity Identity, Phase Phase);
-
     internal void Observe(bool progress, HandoffPressure pressure)
     {
         lock (_gate)
         {
             _throttle.Observe(progress, pressure);
             _pressured = pressure != HandoffPressure.None;
-            _rotate |= !progress && (pressure & HandoffPressure.Quorum) != 0;
+            _rotate |= !progress && (pressure & HandoffPressure.Quorum) != HandoffPressure.None;
         }
     }
 
-    internal bool TryAcquire(CatalogCheckpoint catalog, IReadOnlyList<Work> candidates, string localNode,
+    internal bool TryAcquire(
+        CatalogCheckpoint catalog,
+        IReadOnlyList<Work> candidates,
+        string localNode,
         [NotNullWhen(true)] out Lease? lease)
     {
         lock (_gate)
@@ -68,31 +77,15 @@ internal sealed class RangeBatchScheduler
                 return false;
 
             // Prefer durable work, but periodically rotate over all eligible proposals, even after successful steps.
-            bool fair = _rotate || _preferred >= 3;
-            int start = _preferred >= 3 ? _fairCursor : _cursor;
-            int best = -1;
-            for (int offset = 0; offset < candidates.Count; offset++)
-            {
-                int i = (start + offset) % candidates.Count;
-                var work = candidates[i];
-                if (!fair && best >= 0 && work.Phase >= candidates[best].Phase)
-                    continue;
-
-                if (!Eligible(catalog, ranges, work))
-                    continue;
-
-                best = i;
-                if (fair || work.Phase == Phase.Decided)
-                    break;
-            }
-
+            var fair = _rotate || _preferred >= 3;
+            var best = Select(catalog, ranges, candidates, fair);
             if (best < 0)
                 return false;
 
             var selected = candidates[best];
             var source = catalog.Groups.FindPlacement(selected.Identity.Parent.Owner)!;
             var target = catalog.Groups.FindPlacement(selected.Identity.Target)!;
-            bool shared = source.EffectiveVoters.AsSpan().Contains(localNode) && target.EffectiveVoters.AsSpan().Contains(localNode);
+            var shared = source.EffectiveVoters.AsSpan().Contains(localNode) && target.EffectiveVoters.AsSpan().Contains(localNode);
             lease = new Lease(this, selected, _throttle, shared, _pressured);
             _active.Add(lease);
             _preferred = fair ? 0 : _preferred + 1;
@@ -104,38 +97,9 @@ internal sealed class RangeBatchScheduler
         }
     }
 
-    private bool Eligible(CatalogCheckpoint catalog, RangeCatalogState ranges, Work work)
+    private static bool TryCountReservations(RangeCatalogState ranges, RangeTransferIdentity id, out int reserved)
     {
-        var id = work.Identity;
-        if (id.Cluster != catalog.ClusterId || !id.IsValid() || id.Start != id.Parent.Start || id.End != id.Parent.End ||
-            !Ready(id.Parent.Owner, id.SourceConfiguration) || !Ready(id.Target, id.TargetConfiguration))
-            return false;
-
-        foreach (var active in _active)
-        {
-            var other = active.Work.Identity;
-            if (id.Attempt == other.Attempt || id.Parent.Id == other.Parent.Id || id.Overlaps(other))
-                return false;
-        }
-
-        // At most four permits globally, so even complete voter overlap respects the per-voter cap of four.
-        if (work.Phase is Phase.Decided or Phase.Frozen)
-            return RangeHandoffProof.Find(catalog, id) is { Released: 0 } decision &&
-                (decision.Decision != 0) == (work.Phase == Phase.Decided);
-
-        if (_pressured || !_throttle.CanStart || ranges.Metadata.Policy is { Paused: true } or { ObserveOnly: true } ||
-            (work.Phase != Phase.Fresh && work.Phase != Phase.Continuation) ||
-            (work.Phase == Phase.Fresh) != (id.After == null) ||
-            !ranges.Routes.AsSpan().Contains(id.Parent) || RangeGroupLifecycle.IsDraining(catalog, id.Target) ||
-            ranges.Metadata.Budget is not { } budget)
-            return false;
-
-        var proposed = new RangeChange(id.Plan, id.Attempt, id.SourceConfiguration, id.TargetConfiguration,
-            [id.Parent], [id.Parent with { Owner = id.Target }]) { After = id.After, Through = id.Through };
-        if (!RangeBatchLedger.CanContinue(ranges.Metadata, proposed))
-            return false;
-
-        int reserved = 0;
+        reserved = 0;
         foreach (var item in ranges.Metadata.Decisions)
         {
             if (item.Change.Attempt == id.Attempt)
@@ -152,10 +116,87 @@ internal sealed class RangeBatchScheduler
                 reserved++;
         }
 
+        return true;
+    }
+
+    private int Select(CatalogCheckpoint catalog, RangeCatalogState ranges, IReadOnlyList<Work> candidates, bool fair)
+    {
+        var start = _preferred >= 3 ? _fairCursor : _cursor;
+        var best = -1;
+        for (var offset = 0; offset < candidates.Count; offset++)
+        {
+            var i = (start + offset) % candidates.Count;
+            var work = candidates[i];
+            if (!fair && best >= 0 && work.Phase >= candidates[best].Phase)
+                continue;
+
+            if (!Eligible(catalog, ranges, work))
+                continue;
+
+            best = i;
+            if (fair || work.Phase == Phase.Decided)
+                break;
+        }
+
+        return best;
+    }
+
+    private bool Eligible(CatalogCheckpoint catalog, RangeCatalogState ranges, Work work)
+    {
+        var id = work.Identity;
+        if (id.Cluster != catalog.ClusterId || !id.IsValid() || id.Start != id.Parent.Start || id.End != id.Parent.End ||
+            !Ready(id.Parent.Owner, id.SourceConfiguration) || !Ready(id.Target, id.TargetConfiguration))
+            return false;
+
+        foreach (var active in CollectionsMarshal.AsSpan(_active))
+        {
+            var other = active.Work.Identity;
+            if (id.Attempt == other.Attempt || id.Parent.Id == other.Parent.Id || id.Overlaps(other))
+                return false;
+        }
+
+        // At most four permits globally, so even complete voter overlap respects the per-voter cap of four.
+        return work.Phase is Phase.Decided or Phase.Frozen
+            ? RangeHandoffProof.Find(catalog, id) is { Released: 0 } decision &&
+                (decision.Decision != 0) == (work.Phase == Phase.Decided)
+            : CanPropose(catalog, ranges, in work);
+
+        bool Ready(Guid group, ulong configuration)
+        {
+            return catalog.Groups!.FindPlacement(group) is { Proof: { } proof, Learner: not { Promotion: null } } placement &&
+            !RangeGroupLifecycle.IsRetired(catalog, group) &&
+            (placement.EffectivePromotion?.ConfigurationIndex ?? proof.ConfigurationIndex) == configuration;
+        }
+    }
+
+    private bool CanPropose(CatalogCheckpoint catalog, RangeCatalogState ranges, in Work work)
+    {
+        var id = work.Identity;
+        if (_pressured || !_throttle.CanStart || ranges.Metadata.Policy is { Paused: true } or { ObserveOnly: true } ||
+            (work.Phase != Phase.Fresh && work.Phase != Phase.Continuation) ||
+            (work.Phase == Phase.Fresh) != (id.After == null) ||
+            !ranges.Routes.AsSpan().Contains(id.Parent) || RangeGroupLifecycle.IsDraining(catalog, id.Target) ||
+            ranges.Metadata.Budget is not { } budget)
+            return false;
+
+        var proposed = new RangeChange(
+            id.Plan,
+            id.Attempt,
+            id.SourceConfiguration,
+            id.TargetConfiguration,
+            [id.Parent],
+            [id.Parent with { Owner = id.Target }])
+        { After = id.After, Through = id.Through };
+        if (!RangeBatchLedger.CanContinue(ranges.Metadata, proposed))
+            return false;
+
+        if (!TryCountReservations(ranges, id, out var reserved))
+            return false;
+
         Span<(Guid Source, Guid Target)> pending = stackalloc (Guid, Guid)[5];
         pending[0] = (id.Parent.Owner, id.Target);
-        int count = 1;
-        foreach (var active in _active)
+        var count = 1;
+        foreach (var active in CollectionsMarshal.AsSpan(_active))
         {
             var other = active.Work.Identity;
             if (active.Work.Phase is Phase.Fresh or Phase.Continuation &&
@@ -168,12 +209,9 @@ internal sealed class RangeBatchScheduler
 
         return reserved < Math.Min(_throttle.Limit, ranges.Metadata.Policy.Concurrency) &&
             budget.AllowsTransfers(catalog, pending[..count]);
-
-        bool Ready(Guid group, ulong configuration) =>
-            catalog.Groups!.FindPlacement(group) is { Proof: { } proof, Learner: not { Promotion: null } } placement &&
-            !RangeGroupLifecycle.IsRetired(catalog, group) &&
-            (placement.EffectivePromotion?.ConfigurationIndex ?? proof.ConfigurationIndex) == configuration;
     }
+
+    internal readonly record struct Work(RangeTransferIdentity Identity, Phase Phase);
 
     internal sealed class Lease : IDisposable
     {
@@ -200,7 +238,7 @@ internal sealed class RangeBatchScheduler
 
         internal bool AllowPrecopy { get; }
 
-        // An optimization hint only. The local image must still pass the exact transfer manifest check.
+        /// <summary>Gets a value indicating whether to check the local image against the transfer manifest before copying.</summary>
         internal bool MayReuseLocal { get; }
 
         public void Dispose()

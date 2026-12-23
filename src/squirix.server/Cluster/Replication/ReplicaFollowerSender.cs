@@ -984,8 +984,13 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
             }
         }
 
-        // Catch-up also acknowledges queued writes when the lease ends. Both paths need the
-        // requested term and a durable prefix covering every entry before crediting the queue.
+        /// <summary>
+        /// Catch-up also acknowledges queued writes when the lease ends. Both paths need the
+        /// requested term and a durable prefix covering every entry before crediting the queue.
+        /// </summary>
+        /// <param name="batch">The entries offered by the leader.</param>
+        /// <param name="result">The resulting observation.</param>
+        /// <returns>The result of validating the append.</returns>
         private static FollowerLogAppendResult ValidateAppend(in FollowerBatch batch, in FollowerLogAppendResult result)
         {
             if (result.HasForeignLogTerm(batch.LeaderTerm))

@@ -73,7 +73,8 @@ internal static class ReplicaGroupCommitterWrites
                 static (factory, write, index, token) => factory.PrepareRemoveAsync(write.OperationId, write.CacheName, write.Key, index, token)),
             ReplicaOutcomeCodec.DecodeApplied,
             cancellationToken,
-            scope, direct);
+            scope,
+            direct);
 
         /// <summary>Commits a replicated expiration removal.</summary>
         /// <param name="operationId">Client operation identifier.</param>
@@ -91,7 +92,8 @@ internal static class ReplicaGroupCommitterWrites
                 static (factory, write, index, token) => factory.PrepareRemoveExpirationAsync(write.OperationId, write.CacheName, write.Key, index, token)),
             ReplicaOutcomeCodec.DecodeApplied,
             cancellationToken,
-            scope, direct);
+            scope,
+            direct);
 
         /// <summary>Commits a replicated unconditional writing.</summary>
         /// <param name="operationId">Client operation identifier.</param>
@@ -110,7 +112,8 @@ internal static class ReplicaGroupCommitterWrites
                 static (factory, write, index, _) => new ValueTask<PreparedReplicaMutation>(factory.PrepareSet(write.OperationId, write.CacheName, write.Key, write.Entry, index))),
             static _ => true,
             cancellationToken,
-            scope, direct);
+            scope,
+            direct);
 
         /// <summary>Commits a replicated conditional expiration refresh.</summary>
         /// <param name="operationId">Client operation identifier.</param>
@@ -129,7 +132,8 @@ internal static class ReplicaGroupCommitterWrites
                 static (factory, write, index, token) => factory.PrepareTouchAsync(write.OperationId, write.CacheName, write.Key, write.Expiration, index, token)),
             ReplicaOutcomeCodec.DecodeApplied,
             cancellationToken,
-            scope, direct);
+            scope,
+            direct);
 
         /// <summary>Commits a replicated conditional adding and returns whether the key was absent.</summary>
         /// <param name="operationId">Client operation identifier.</param>
@@ -148,7 +152,8 @@ internal static class ReplicaGroupCommitterWrites
                 static (factory, write, index, token) => factory.PrepareTryAddAsync(write.OperationId, write.CacheName, write.Key, write.Entry, index, token)),
             ReplicaOutcomeCodec.DecodeApplied,
             cancellationToken,
-            scope, direct);
+            scope,
+            direct);
 
         internal Task<bool> CommitReplaceEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, object? scope = null, ClusterDirectHint? direct = null) => committer.CommitAsync(
             new ReplicaStateCommitRequest<(string OperationId, string CacheName, string Key, NodeCacheEntry<StoredValue> Entry)>(
@@ -162,7 +167,8 @@ internal static class ReplicaGroupCommitterWrites
             },
             ReplicaOutcomeCodec.DecodeApplied,
             cancellationToken,
-            scope, direct);
+            scope,
+            direct);
 
         /// <summary>Commits a replicated value replacement.</summary>
         /// <param name="operationId">Client operation identifier.</param>
@@ -181,6 +187,7 @@ internal static class ReplicaGroupCommitterWrites
                 static (factory, write, index, token) => factory.PrepareUpdateAsync(write.OperationId, write.CacheName, write.Key, write.Value, index, token)),
             ReplicaOutcomeCodec.DecodeApplied,
             cancellationToken,
-            scope, direct);
+            scope,
+            direct);
     }
 }

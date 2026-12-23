@@ -288,7 +288,7 @@ internal sealed class ReplicaFollower
         return ReplicaVotingRecord.Matches(status.VotingConfiguration, header.EffectiveVoting) &&
                MayAnswerBallot(header.GroupId, header.SenderNodeId, in status) &&
                !status.IsTopologyMismatch(header.TopologyFingerprint, header.ConfigurationGeneration) && status.CurrentTerm == header.Term && status.MemberState == GroupMemberState.Complete && status.Readiness == FollowerLogReadiness.Ready &&
-               (request == null || request.Authorized) &&
+               request?.Authorized != false &&
                _groups.StateFor(header.GroupId).Transfers.AcceptTransfer(header.SenderNodeId, header.Term, status.VotingConfiguration, request);
     }
 

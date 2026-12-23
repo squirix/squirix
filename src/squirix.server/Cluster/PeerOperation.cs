@@ -86,6 +86,8 @@ internal enum PeerOperation : byte
 
     /// <summary>Delegates one already authenticated RESP data command to its range leader.</summary>
     RespForward = 27,
+
+    /// <summary>Transfers unused capacity between groups.</summary>
     RangeGrant = 28,
 
     /// <summary>Reads a bounded, already sampled placement window from an admitted host.</summary>

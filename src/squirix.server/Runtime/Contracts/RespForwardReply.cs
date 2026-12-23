@@ -17,13 +17,13 @@ internal sealed class RespForwardReply : WireMessage
         Validate(Payload);
         writer.Raw("SQR3"u8);
         writer.Byte(1);
-        writer.Byte((byte)'f');
+        writer.Byte("f"u8[0]);
         writer.Bytes(Payload);
     }
 
     private static RespForwardReply Read(ref WireReader reader)
     {
-        if (!reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) || reader.Byte() != 1 || reader.Byte() != (byte)'f')
+        if (!reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) || reader.Byte() != 1 || reader.Byte() != "f"u8[0])
             throw Invalid();
 
         var payload = RespForwardFrame.ReadPayload(ref reader);
@@ -40,11 +40,11 @@ internal sealed class RespForwardReply : WireMessage
             return;
 
         var content = bytes[1..^2];
-        var valid = bytes[0] switch
+        var valid = Convert.ToChar(bytes[0]) switch
         {
-            (byte)'+' or (byte)'-' => !content.IsEmpty && !content.ContainsAny((byte)13, (byte)10),
-            (byte)':' => Utf8Parser.TryParse(content, out long _, out var read) && read == content.Length,
-            (byte)'$' => RespForwardFrame.ReadBulk(ref bytes) && bytes.IsEmpty,
+            '+' or '-' => !content.IsEmpty && !content.ContainsAny("\r\n"u8),
+            ':' => Utf8Parser.TryParse(content, out long _, out var read) && read == content.Length,
+            '$' => RespForwardFrame.ReadBulk(ref bytes) && bytes.IsEmpty,
             _ => false,
         };
         if (!valid)

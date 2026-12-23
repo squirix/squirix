@@ -11,6 +11,10 @@ using static Squirix.Server.Runtime.Contracts.HandoffFields;
 namespace Squirix.Server.Node.Services;
 
 /// <summary>Immutable namespace policy and occupied debit for a single frozen batch.</summary>
+/// <param name="Cache">Canonical cache name.</param>
+/// <param name="Configuration">Source membership configuration.</param>
+/// <param name="Capacity">Cache capacity at the freeze.</param>
+/// <param name="Units">Units charged to the frozen interval.</param>
 internal readonly record struct RangeFreezeGrant(string Cache, ulong Configuration, int Capacity, int Units)
 {
     private const byte Marker = 0xD1;
@@ -41,13 +45,13 @@ internal readonly record struct RangeFreezeGrant(string Cache, ulong Configurati
             grant.Validate();
             writer.Text(grant.Cache);
             writer.Unsigned(grant.Configuration);
-            writer.Unsigned((ulong)grant.Capacity);
-            writer.Unsigned((ulong)grant.Units);
+            writer.Unsigned(ulong.CreateChecked(grant.Capacity));
+            writer.Unsigned(ulong.CreateChecked(grant.Units));
             if (writer.Written > ReplicaTransferOptions.MessageBudgetBytes)
                 throw new RangeExportLimitException();
         }
 
-        return buffer.WrittenSpan.ToArray();
+        return [.. buffer.WrittenSpan];
     }
 
     internal static RangeFreezeGrant[] Unpack(byte[] bytes, RangeTransferRecord freeze, HashSet<string> namespaces)
@@ -60,19 +64,22 @@ internal readonly record struct RangeFreezeGrant(string Cache, ulong Configurati
                 throw Invalid();
 
             var grants = new RangeFreezeGrant[namespaces.Count];
-            for (int i = 0; i < grants.Length; i++)
+            for (var i = 0; i < grants.Length; i++)
             {
-                var grant = new RangeFreezeGrant(reader.Text(), reader.Unsigned(),
-                    int.CreateChecked(reader.Unsigned()), int.CreateChecked(reader.Unsigned()));
+                var grant = new RangeFreezeGrant(
+                    reader.Text(),
+                    reader.Unsigned(),
+                    int.CreateChecked(reader.Unsigned()),
+                    int.CreateChecked(reader.Unsigned()));
                 grant.Validate();
                 if (!namespaces.Contains(grant.Cache) || (i > 0 && string.CompareOrdinal(grants[i - 1].Cache, grant.Cache) >= 0))
                     throw Invalid();
                 grants[i] = grant;
             }
 
-            if (reader.Remaining != 0)
-                throw Invalid();
-            return grants;
+            return reader.Remaining != 0
+                ? throw Invalid()
+                : grants;
         }
         catch (Exception error) when (error is ArgumentException or OverflowException)
         {

@@ -5,7 +5,7 @@ using System.Runtime.Intrinsics;
 namespace Squirix.Transport.Wire;
 
 /// <summary>Validates UTF-16 inputs before strict encoding on the wire.</summary>
-internal static class WireUtf16
+internal static class Utf16Validator
 {
     private const ushort SurrogateMask = 0xF800;
     private const ushort SurrogatePrefix = 0xD800;

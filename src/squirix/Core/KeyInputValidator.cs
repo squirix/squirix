@@ -1,5 +1,6 @@
 using System;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Core;
 
@@ -19,30 +20,6 @@ internal static class KeyInputValidator
     {
         if (!TryValidate(key, out var error))
             throw new ArgumentException(GetMessage(error), parameterName);
-    }
-
-    /// <summary>Returns a stable, non-user-input diagnostic message for the given validation error.</summary>
-    /// <param name="error">The validation failure.</param>
-    /// <returns>English message suitable for APIs and logs (no raw key material).</returns>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="error" /> is not a known validation failure.</exception>
-    private static string GetMessage(CacheKeyValidationError error) => error switch
-    {
-        CacheKeyValidationError.Required => "Cache key is required.",
-        CacheKeyValidationError.TooLong => TooLongMessage,
-        CacheKeyValidationError.ControlCharacters => "Cache key contains control characters.",
-        CacheKeyValidationError.InvalidEncoding => "Cache key contains invalid UTF-16.",
-        _ => throw new ArgumentOutOfRangeException(nameof(error), "Unsupported cache key validation error."),
-    };
-
-    private static bool IsWhiteSpaceOnly(string key)
-    {
-        for (var i = 0; i < key.Length; i++)
-        {
-            if (!char.IsWhiteSpace(key[i]))
-                return false;
-        }
-
-        return true;
     }
 
     /// <summary>Attempts to validate a key without throwing.</summary>
@@ -71,13 +48,37 @@ internal static class KeyInputValidator
             return false;
         }
 
-        if (!WireUtf16.IsWellFormed(key))
+        if (!Utf16Validator.IsWellFormed(key))
         {
             error = CacheKeyValidationError.InvalidEncoding;
             return false;
         }
 
         error = default;
+        return true;
+    }
+
+    /// <summary>Returns a stable, non-user-input diagnostic message for the given validation error.</summary>
+    /// <param name="error">The validation failure.</param>
+    /// <returns>English message suitable for APIs and logs (no raw key material).</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="error" /> is not a known validation failure.</exception>
+    private static string GetMessage(CacheKeyValidationError error) => error switch
+    {
+        CacheKeyValidationError.Required => "Cache key is required.",
+        CacheKeyValidationError.TooLong => TooLongMessage,
+        CacheKeyValidationError.ControlCharacters => "Cache key contains control characters.",
+        CacheKeyValidationError.InvalidEncoding => "Cache key contains invalid UTF-16.",
+        _ => throw new ArgumentOutOfRangeException(nameof(error), "Unsupported cache key validation error."),
+    };
+
+    private static bool IsWhiteSpaceOnly(string key)
+    {
+        for (var i = 0; i < key.Length; i++)
+        {
+            if (!char.IsWhiteSpace(key[i]))
+                return false;
+        }
+
         return true;
     }
 }

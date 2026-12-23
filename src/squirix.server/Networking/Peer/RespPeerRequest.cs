@@ -17,6 +17,18 @@ internal static class RespPeerRequest
         token.ThrowIfCancellationRequested();
         using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var stop = new CancellationTokenSource();
+        return await DispatchAsync(stream, peer, frame, dispatch, request, stop, token).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<RespForwardReply?> DispatchAsync(
+        SslStream stream,
+        string peer,
+        RespForwardFrame frame,
+        RespPeerDispatch dispatch,
+        CancellationTokenSource request,
+        CancellationTokenSource stop,
+        CancellationToken token)
+    {
         var watcher = WatchAsync(stream, request, stop.Token);
         RespForwardReply reply;
         try

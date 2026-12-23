@@ -45,8 +45,13 @@ internal sealed class Eviction<T>
         return scope.Victim()?.Occupant.Key ?? key;
     }
 
-    // The catalog can still name the source during activation. Use the actual policy membership
-    // under the store lock, and let the caller decide whether its committed grant is exhausted.
+    /// <summary>
+    /// The catalog can still name the source during activation. Use the actual policy membership
+    /// under the store lock, and let the caller decide whether its committed grant is exhausted.
+    /// </summary>
+    /// <param name="key">The cache key.</param>
+    /// <param name="group">The replica group.</param>
+    /// <returns>The existing entry and possible victim when inspection is available.</returns>
     internal (bool Exists, SlotKey? Victim)? InspectGrantLocked(SlotKey key, string group)
     {
         if (!HasCapacity || _scopes == null || _groupForKey == null)

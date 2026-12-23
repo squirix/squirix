@@ -2,9 +2,6 @@ using System;
 
 namespace Squirix.Server.Node.Services;
 
-/// <summary>Inclusive observed bounds and unweighted client demand. PeakBytes is the largest individual sample.</summary>
-internal readonly record struct RangeLoadBin(ulong Hash, ulong Last, long Reads, long Writes, long Bytes, long PeakBytes);
-
 /// <summary>One externally synchronized range window. Keep separate weights until the limiting resource is known.</summary>
 internal sealed class RangeLoadBins
 {
@@ -31,7 +28,7 @@ internal sealed class RangeLoadBins
         ArgumentOutOfRangeException.ThrowIfNegative(bytes);
 
         // Both the full hash space and the scaled offset can exceed UInt64.
-        int index = (int)(((UInt128)(hash - _start) * (uint)_bins.Length) / _width);
+        var index = (int)(((UInt128)(hash - _start) * uint.CreateChecked(_bins.Length)) / _width);
         ref var bin = ref _bins[index];
         if (bin.Reads == 0 && bin.Writes == 0)
         {
@@ -52,7 +49,7 @@ internal sealed class RangeLoadBins
     internal RangeLoadBin[] Snapshot()
     {
         var result = new RangeLoadBin[_occupied];
-        int index = 0;
+        var index = 0;
         foreach (ref readonly var bin in _bins.AsSpan())
         {
             if (bin.Reads != 0 || bin.Writes != 0)

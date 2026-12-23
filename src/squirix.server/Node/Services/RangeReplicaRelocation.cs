@@ -26,45 +26,69 @@ internal static class RangeReplicaRelocation
             case Step.Assign:
                 return Proposal(new(state.Revision, intent, AssignReplica: true));
             case Step.Withdraw:
-                return Proposal(new(state.Revision, intent, Complete: true));
+                return Proposal(new(state.Revision, intent, true));
             case Step.Publish:
             case Step.Confirm:
                 var placement = state.Groups!.FindPlacement(intent.Group)!;
                 var observed = await observer(placement, token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                if (observed == null || !observed.Matches(placement.Learner!))
+                if (observed?.Matches(placement.Learner!) != true)
                     return null;
 
                 if (step == Step.Publish)
                 {
                     // A final data quorum can outlive the newly promoted voter. Its committed proof
                     // also unblocks publication if the original coordinator lost the promotion reply.
-                    return new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0,
-                        CatalogOperation.LearnerPromoted, null, null, null, LearnerPromotion: observed);
+                    return new CatalogLogCommand(
+                        CatalogLogCommand.RangeVersion,
+                        state.ClusterId,
+                        0,
+                        0,
+                        CatalogOperation.LearnerPromoted,
+                        null,
+                        null,
+                        null,
+                        LearnerPromotion: observed);
                 }
 
                 return CanClose(state, intent, observed)
-                    ? Proposal(new(state.Revision, intent, Complete: true, Promoted: observed))
+                    ? Proposal(new(state.Revision, intent, true, Promoted: observed))
                     : null;
+            case Step.Wait:
             default:
                 return null;
         }
 
-        CatalogLogCommand Proposal(RangePlacementIntentCommand command) =>
-            new(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0,
-                CatalogOperation.PlacementIntent, null, null, null, Intent: command);
+        CatalogLogCommand Proposal(RangePlacementIntentCommand command)
+        {
+            return new(
+                CatalogLogCommand.RangeVersion,
+                state.ClusterId,
+                0,
+                0,
+                CatalogOperation.PlacementIntent,
+                null,
+                null,
+                null,
+                Intent: command);
+        }
     }
 
     internal static ImmutableArray<string> FinalVoters(CatalogGroupPlacement placement)
     {
         var voters = placement.EffectiveVoters;
         return placement.Learner is { Promotion: null } learner
-            ? voters.Replace(learner.Plan.ReplacedNodeId, learner.Plan.CandidateNodeId)
+            ? voters.Replace(learner.Plan.ReplacedNodeId, learner.Plan.CandidateNodeId, StringComparer.Ordinal)
             : voters;
     }
 
-    // One authenticated response per expected final voter, indexed in FinalVoters order.
-    // The old voter, learner progress and joint records never contribute to this majority.
+    /// <summary>
+    /// One authenticated response per expected final voter, indexed in FinalVoters order.
+    /// The old voter, learner progress and joint records never contribute to this majority.
+    /// </summary>
+    /// <param name="placement">The proposed placement.</param>
+    /// <param name="replies">The participant responses.</param>
+    /// <returns>The confirmed learner promotion, if any.</returns>
     internal static CatalogLearnerPromotion? Confirm(CatalogGroupPlacement placement, ReadOnlySpan<ReplicaMemberStatus?> replies)
     {
         if (placement.Learner is not { Proof: not null } learner)
@@ -74,7 +98,42 @@ internal static class RangeReplicaRelocation
         if (voters.Length != replies.Length)
             return null;
 
-        ulong highest = 0;
+        var leader = FindLeader(replies, out var highest);
+
+        if (leader is not { CommittedVoting: { IsJoint: false } final } active || active.Term != highest ||
+            highest < final.Term || BitOperations.PopCount(final.Voting.NewVoters) != voters.Length)
+            return null;
+
+        var matching = 0;
+        for (var i = 0; i < voters.Length; i++)
+        {
+            if (!final.CanVote(voters[i]))
+                return null;
+            if (replies[i] is not { } status)
+                continue;
+            if (Matches(in status, final, highest))
+                matching++;
+            else if (Conflicts(in status, final))
+                return null;
+        }
+
+        var promotion = new CatalogLearnerPromotion(learner.Plan.GroupId, learner.Plan.OperationId, final.Index, final.Term);
+        var confirmed = matching > voters.Length / 2 && promotion.Matches(learner) &&
+            (learner.Promotion == null || learner.Promotion == promotion);
+        return confirmed ? promotion : null;
+    }
+
+    private static bool Conflicts(in ReplicaMemberStatus status, ReplicaVotingRecord final) =>
+        status.Leads || (status.CommittedVoting is { } known && known.Index >= final.Index && !final.SameConfiguration(known));
+
+    private static bool Matches(in ReplicaMemberStatus status, ReplicaVotingRecord final, ulong highest) =>
+        status.Ready && status.MemberState == GroupMemberState.Complete && status.Term == highest &&
+            status.CommittedVoting is { } voting && final.SameConfiguration(voting) &&
+            status.CommitIndex >= final.Index && status.LastLogIndex >= status.CommitIndex;
+
+    private static ReplicaMemberStatus? FindLeader(ReadOnlySpan<ReplicaMemberStatus?> replies, out ulong highest)
+    {
+        highest = 0;
         ReplicaMemberStatus? leader = null;
         foreach (var reply in replies)
         {
@@ -88,27 +147,6 @@ internal static class RangeReplicaRelocation
             leader = status;
         }
 
-        if (leader is not { CommittedVoting: { IsJoint: false } final } active || active.Term != highest ||
-            highest < final.Term || BitOperations.PopCount(final.Voting.NewVoters) != voters.Length)
-            return null;
-
-        int matching = 0;
-        for (int i = 0; i < voters.Length; i++)
-        {
-            if (!final.CanVote(voters[i]))
-                return null;
-            if (replies[i] is not { } status)
-                continue;
-            if (status.Ready && status.MemberState == GroupMemberState.Complete && status.Term == highest &&
-                status.CommittedVoting is { } voting && final.SameConfiguration(voting) &&
-                status.CommitIndex >= final.Index && status.LastLogIndex >= status.CommitIndex)
-                matching++;
-            else if (status.Leads || status.CommittedVoting is { } known && known.Index >= final.Index && !final.SameConfiguration(known))
-                return null;
-        }
-
-        var promotion = new CatalogLearnerPromotion(learner.Plan.GroupId, learner.Plan.OperationId, final.Index, final.Term);
-        return matching > voters.Length / 2 && promotion.Matches(learner) &&
-            (learner.Promotion == null || learner.Promotion == promotion) ? promotion : null;
+        return leader;
     }
 }

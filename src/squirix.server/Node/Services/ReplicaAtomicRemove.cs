@@ -10,7 +10,6 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.Errors;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 
@@ -21,7 +20,7 @@ internal static class ReplicaAtomicRemove
 {
     internal const string Kind = "atomic-remove";
 
-    internal static bool MatchesNative(CatalogCheckpoint? state, string cache, string[] keys, string? anchor, ClusterDirectHint hint)
+    internal static bool MatchesNative(CatalogCheckpoint? state, string cache, string[] keys, string? anchor, in ClusterDirectHint hint)
     {
         if (state?.Ranges is not { } ranges || hint.Range is not { } stamp || stamp.Attempt != Guid.Empty || hint.Asking || anchor == null)
             return false;
@@ -34,25 +33,19 @@ internal static class ReplicaAtomicRemove
                 continue;
 
             foreach (var parent in decision.Change.Parents)
+            {
                 if (parent.Id == stamp.RangeId)
                     return false;
+            }
         }
 
         foreach (var overlay in ranges.Metadata.Overlays)
+        {
             if (overlay.Parent == stamp.RangeId)
                 return false;
-
-        var anchorSeen = false;
-        foreach (var key in keys)
-        {
-            var first = key == anchor;
-            if (!NativeRangeAuthority.Matches(state, cache, key, hint, requireHash: first))
-                return false;
-
-            anchorSeen |= first;
         }
 
-        return anchorSeen;
+        return MatchesKeys(state, cache, keys, anchor, in hint);
     }
 
     internal static string[] ValidateKeys(IReadOnlyList<string> keys)
@@ -145,6 +138,21 @@ internal static class ReplicaAtomicRemove
         }
 
         return count;
+    }
+
+    private static bool MatchesKeys(CatalogCheckpoint state, string cache, string[] keys, string anchor, in ClusterDirectHint hint)
+    {
+        var anchorSeen = false;
+        foreach (var key in keys)
+        {
+            var first = string.Equals(key, anchor, StringComparison.Ordinal);
+            if (!NativeRangeAuthority.Matches(state, cache, key, in hint, first))
+                return false;
+
+            anchorSeen |= first;
+        }
+
+        return anchorSeen;
     }
 
     private static InvalidDataException InvalidRecord() => new("Invalid atomic remove replica record.");

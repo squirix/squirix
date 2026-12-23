@@ -62,7 +62,7 @@ internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMemb
         if (string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
             return _current()?.MetadataVoting is { } voting ? voting.Voters.AsSpan() : _members;
 
-        ImmutableArray<string> voters = FindPlacement(groupId)?.EffectiveVoters ?? [];
+        var voters = FindPlacement(groupId)?.EffectiveVoters ?? [];
         return voters.AsSpan();
     }
 }

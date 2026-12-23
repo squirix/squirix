@@ -1,18 +1,11 @@
 using System;
 using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Runtime.Contracts;
 using static Squirix.Server.Runtime.Contracts.HandoffFields;
 
 namespace Squirix.Server.Cluster.Transport;
-
-internal interface IRangeGrantHandler
-{
-    Task<RangeGrantFrame?> ExecuteGrantAsync(string peer, RangeGrantFrame request, CancellationToken token);
-}
 
 /// <summary>The local committed catalog supplies the namespace, participants and amount.</summary>
 internal sealed class RangeGrantFrame : WireMessage
@@ -36,9 +29,10 @@ internal sealed class RangeGrantFrame : WireMessage
             return null;
 
         var proof = RangeGrantLedger.Find(state.Ranges.Metadata, Attempt);
-        return proof != null && proof.Released == null && proof.NextGroup == Group &&
+        var matches = proof != null && proof.Released == null && proof.NextGroup == Group &&
             proof.Reservation.Index == Reservation && (proof.Decision?.Index ?? 0) == Decision &&
-            proof.CreditedAt == CreditedAt ? proof : null;
+            proof.CreditedAt == CreditedAt;
+        return matches ? proof : null;
     }
 
     internal override void Encode(ref WireWriter writer)
@@ -46,7 +40,7 @@ internal sealed class RangeGrantFrame : WireMessage
         Validate();
         writer.Raw("SQR3"u8);
         writer.Byte(1);
-        writer.Byte((byte)'Q');
+        writer.Byte("Q"u8[0]);
         WriteGuid(ref writer, Cluster);
         WriteGuid(ref writer, Group);
         WriteGuid(ref writer, Attempt);
@@ -64,7 +58,7 @@ internal sealed class RangeGrantFrame : WireMessage
     private static RangeGrantFrame Read(ref WireReader reader)
     {
         if (reader.Remaining > 512 || !reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) ||
-            reader.Byte() != 1 || reader.Byte() != (byte)'Q')
+            reader.Byte() != 1 || reader.Byte() != "Q"u8[0])
             throw new InvalidDataException("Invalid range grant envelope.");
 
         var cluster = ReadGuid(ref reader);

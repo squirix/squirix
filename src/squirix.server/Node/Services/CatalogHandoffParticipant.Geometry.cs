@@ -27,20 +27,28 @@ internal sealed partial class CatalogHandoffParticipant : IRangeGeometryHandler
             separable = await participant.CheckSplitAsync(record, token).ConfigureAwait(false);
         }
 
-        if (!Current() || record.Cluster != request.Cluster || record.Position.Term > pipeline.Term ||
-            record.Step != RangeGeometryDriver.Expected(proof) || !RangeParticipant.MatchesGeometry(proof, record))
-            return null;
+        return !Current() || record.Cluster != request.Cluster || record.Position.Term > pipeline.Term ||
+            record.Step != RangeGeometryDriver.Expected(proof) || !RangeParticipant.Geometry.MatchesGeometry(proof, record)
+                ? null
+                : new RangeGeometryFrame
+                {
+                    Cluster = request.Cluster,
+                    Group = request.Group,
+                    Attempt = request.Attempt,
+                    Reservation = request.Reservation,
+                    Decision = request.Decision,
+                    Published = request.Published,
+                    Term = pipeline.Term,
+                    Record = record,
+                    Separable = separable,
+                };
 
-        return new RangeGeometryFrame
+        bool Current()
         {
-            Cluster = request.Cluster, Group = request.Group, Attempt = request.Attempt, Reservation = request.Reservation,
-            Decision = request.Decision, Published = request.Published, Term = pipeline.Term, Record = record,
-            Separable = separable,
-        };
-
-        bool Current() => ReferenceEquals(pipeline, leader.RunningPipeline) &&
+            return ReferenceEquals(pipeline, leader.RunningPipeline) &&
             leader.Election?.ReadRoute() is { HasAuthority: true } view && view.Term == pipeline.Term &&
             _catalog.IsMetadataVoter(peer) && request.Find(_catalog.Current) is { } current &&
-            current.Change.SameAs(proof.Change) && (current with { Change = proof.Change }) == proof;
+            current.Change.SameAs(proof.Change) && current with { Change = proof.Change } == proof;
+        }
     }
 }

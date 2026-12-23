@@ -7,9 +7,6 @@ internal static class GroupRecordKinds
 {
     internal const string ControlScope = "squirix:control";
 
-    internal static GroupRecordKind Of(PreparedReplicaMutation mutation) =>
-        mutation.IsControlRecord ? GroupRecordKind.Control : FromScope(mutation.OperationScope);
-
     /// <summary>The canonical name of an expiration record.</summary>
     internal const string Expiration = "expiration";
 
@@ -18,6 +15,9 @@ internal static class GroupRecordKinds
 
     /// <summary>The canonical name of a user-mutation record.</summary>
     internal const string UserMutation = "user-mutation";
+
+    internal static GroupRecordKind Of(PreparedReplicaMutation mutation) =>
+        mutation.IsControlRecord ? GroupRecordKind.Control : FromScope(mutation.OperationScope);
 
     /// <summary>Returns the record kind of an operation scope.</summary>
     /// <param name="scope">The operation scope of the record.</param>

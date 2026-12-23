@@ -8,12 +8,44 @@ using System.Threading.Tasks;
 namespace Squirix.Server.Host;
 
 /// <summary>One local operator request. Publish the same immutable file atomically on the catalog voters.</summary>
+/// <param name="ClusterId">Cluster receiving the request.</param>
+/// <param name="OperationId">Stable expansion operation.</param>
+/// <param name="AdmissionId">Admission assigned by the catalog.</param>
+/// <param name="Incarnation">Disk incarnation of the candidate.</param>
+/// <param name="Candidate">Node proposed as leader.</param>
+/// <param name="Voters">Voters for the new group.</param>
+/// <param name="Host">Physical host identifier.</param>
+/// <param name="Domain">Failure domain.</param>
+/// <param name="ReplicaLimit">Maximum resident replicas.</param>
+/// <param name="LeaderLimit">Maximum hosted leaders.</param>
+/// <param name="Capacity">Available resources.</param>
+/// <param name="Reserved">Reserved resources.</param>
+/// <param name="PerReplica">Cost of a replica.</param>
+/// <param name="DiskBytesPerSecond">Disk throughput.</param>
+/// <param name="ReservedDiskBytesPerSecond">Reserved disk throughput.</param>
+/// <param name="ControlP99Ticks">Control latency in ticks.</param>
+/// <param name="ControlRequestsPerSecond">Control request rate.</param>
 internal sealed record ExpansionRequest(
-    Guid ClusterId, Guid OperationId, Guid AdmissionId, Guid Incarnation, string Candidate, string[] Voters,
-    string Host, string Domain, int ReplicaLimit, int LeaderLimit, Envelope Capacity, Envelope Reserved, Envelope PerReplica,
-    long DiskBytesPerSecond, long ReservedDiskBytesPerSecond, long ControlP99Ticks, long ControlRequestsPerSecond)
+    Guid ClusterId,
+    Guid OperationId,
+    Guid AdmissionId,
+    Guid Incarnation,
+    string Candidate,
+    string[] Voters,
+    string Host,
+    string Domain,
+    int ReplicaLimit,
+    int LeaderLimit,
+    Envelope Capacity,
+    Envelope Reserved,
+    Envelope PerReplica,
+    long DiskBytesPerSecond,
+    long ReservedDiskBytesPerSecond,
+    long ControlP99Ticks,
+    long ControlRequestsPerSecond)
 {
-    public ReplicaReplacement? Replacement { get; init; }
+    [JsonInclude]
+    internal ReplicaReplacement? Replacement { get; init; }
 
     internal static async Task ReconcileAsync(SquirixServer server, string path)
     {
@@ -24,25 +56,10 @@ internal sealed record ExpansionRequest(
             while (!File.Exists(path))
                 _ = await timer.WaitForNextTickAsync(token).ConfigureAwait(false);
 
-            if (new FileInfo(path).Length is <= 0 or > 65536)
-                throw new InvalidDataException("Invalid expansion file length.");
-            var bytes = await File.ReadAllBytesAsync(path, token).ConfigureAwait(false);
-            var request = JsonSerializer.Deserialize(bytes, ExpansionJsonContext.Default.ExpansionRequest);
-            if (request == null || request.ClusterId == Guid.Empty || request.OperationId == Guid.Empty ||
-                request.AdmissionId == Guid.Empty || request.Incarnation == Guid.Empty ||
-                string.IsNullOrWhiteSpace(request.Candidate) || string.IsNullOrWhiteSpace(request.Host) ||
-                string.IsNullOrWhiteSpace(request.Domain) || request.Capacity == null || request.Reserved == null ||
-                request.PerReplica == null || request.Voters is not { Length: >= 3 and <= 5 } ||
-                Array.IndexOf(request.Voters, request.Candidate) < 0)
-                throw new InvalidDataException("Missing expansion identity, membership or capacity.");
-
-            if (request.Replacement is { } replacement && (replacement.GroupId == Guid.Empty ||
-                replacement.OperationId == Guid.Empty || replacement.OperationId == request.OperationId ||
-                string.IsNullOrWhiteSpace(replacement.ReplacedNodeId) || replacement.ReplacedNodeId == request.Candidate))
-                throw new InvalidDataException("Invalid follow-up replica replacement.");
+            var request = await ReadAsync(path, token).ConfigureAwait(false);
 
             // The local request survives leadership changes and long transfers until the catalog accepts it.
-            int attempts = 0;
+            var attempts = 0;
             do
             {
                 try
@@ -53,7 +70,7 @@ internal sealed record ExpansionRequest(
                 catch (InvalidOperationException error) when (!token.IsCancellationRequested)
                 {
                     if (attempts == 0)
-                        await Console.Error.WriteLineAsync($"Waiting for catalog authority: {error.Message}").ConfigureAwait(false);
+                        await Console.Error.WriteLineAsync($"Waiting for catalog authority: {error.Message}".AsMemory(), token).ConfigureAwait(false);
                 }
 
                 attempts = (attempts + 1) % 30;
@@ -62,12 +79,36 @@ internal sealed record ExpansionRequest(
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
+            // Normal host shutdown ends reconciliation.
         }
         catch (Exception error)
         {
             // A rejected local request must never stop the data service.
-            await Console.Error.WriteLineAsync($"Expansion request stopped: {error.Message}").ConfigureAwait(false);
+            await ReportFailureAsync(error).ConfigureAwait(false);
         }
+    }
+
+    private static Task ReportFailureAsync(Exception error) =>
+        Console.Error.WriteLineAsync($"Expansion request stopped: {error.Message}".AsMemory(), CancellationToken.None);
+
+    private static async Task<ExpansionRequest> ReadAsync(string path, CancellationToken token)
+    {
+        if (new FileInfo(path).Length is <= 0 or > 65536)
+            throw new InvalidDataException("Invalid expansion file length.");
+        var bytes = await File.ReadAllBytesAsync(path, token).ConfigureAwait(false);
+        var request = JsonSerializer.Deserialize(bytes, ExpansionJsonContext.Default.ExpansionRequest);
+        if (request == null || request.ClusterId == Guid.Empty || request.OperationId == Guid.Empty ||
+            request.AdmissionId == Guid.Empty || request.Incarnation == Guid.Empty ||
+            string.IsNullOrWhiteSpace(request.Candidate) || string.IsNullOrWhiteSpace(request.Host) ||
+            string.IsNullOrWhiteSpace(request.Domain) || request.Capacity == null || request.Reserved == null ||
+            request.PerReplica == null || request.Voters is not { Length: >= 3 and <= 5 } ||
+            Array.IndexOf(request.Voters, request.Candidate) < 0)
+            throw new InvalidDataException("Missing expansion identity, membership or capacity.");
+
+        var invalidReplacement = request.Replacement is { } replacement && (replacement.GroupId == Guid.Empty ||
+            replacement.OperationId == Guid.Empty || replacement.OperationId == request.OperationId ||
+            string.IsNullOrWhiteSpace(replacement.ReplacedNodeId) || string.Equals(replacement.ReplacedNodeId, request.Candidate, StringComparison.Ordinal));
+        return invalidReplacement ? throw new InvalidDataException("Invalid follow-up replica replacement.") : request;
     }
 
     private async Task<bool> ApplyAsync(SquirixServer server, CancellationToken token)
@@ -77,51 +118,19 @@ internal sealed record ExpansionRequest(
             throw new InvalidDataException("Expansion request does not match the admitted disk.");
 
         var policy = await server.ReadPlacementAsync(token).ConfigureAwait(false);
-        if (policy.ClusterId != ClusterId || policy.Paused || policy.ExpansionBlocked)
-            throw new InvalidDataException("Foreign, paused or blocked expansion.");
-        if (policy.ObserveOnly && policy.PolicyRevision != 1)
-            throw new InvalidDataException("Expansion cannot override an edited observation policy.");
-
-        if (host.Enrolled && (host.Host != Host || host.Domain != Domain || host.ReplicaLimit != ReplicaLimit ||
-            host.LeaderLimit != LeaderLimit || !Capacity.Matches(host.Capacity) || !Reserved.Matches(host.Reserved) ||
-            !PerReplica.Matches(host.PerReplica) || host.DiskBytesPerSecond != DiskBytesPerSecond ||
-            host.ReservedDiskBytesPerSecond != ReservedDiskBytesPerSecond || host.ControlP99Ticks != ControlP99Ticks ||
-            host.ControlRequestsPerSecond != ControlRequestsPerSecond))
-            throw new InvalidDataException("The admitted disk has a different placement budget.");
-
+        ValidatePolicy(policy);
+        ValidateBudget(host);
         if (policy.ExpansionTarget != null)
-        {
-            if (policy.ExpansionOperation != OperationId ||
-                await server.TryDeclareGroupAsync(ClusterId, OperationId, Candidate, Voters, token).ConfigureAwait(false) != policy.ExpansionTarget)
-                throw new InvalidDataException("Another expansion owns this catalog.");
-            if (Replacement == null)
-                return true;
-            if (!policy.ExpansionCompleted || host.CatalogRevision != policy.CatalogRevision)
-                return false;
-            if (policy.ObserveOnly || !policy.Replica)
-                throw new InvalidDataException("Replica changes are disabled.");
-            return await server.TryAssignReplicaAsync(host, Replacement.OperationId, Replacement.GroupId,
-                Replacement.ReplacedNodeId, token).ConfigureAwait(false);
-        }
+            return await ResumeAsync(server, policy, host, token).ConfigureAwait(false);
 
         if (!host.Enrolled)
         {
-            host.Host = Host;
-            host.Domain = Domain;
-            host.ReplicaLimit = ReplicaLimit;
-            host.LeaderLimit = LeaderLimit;
-            Capacity.CopyTo(host.Capacity);
-            Reserved.CopyTo(host.Reserved);
-            PerReplica.CopyTo(host.PerReplica);
-            host.DiskBytesPerSecond = DiskBytesPerSecond;
-            host.ReservedDiskBytesPerSecond = ReservedDiskBytesPerSecond;
-            host.ControlP99Ticks = ControlP99Ticks;
-            host.ControlRequestsPerSecond = ControlRequestsPerSecond;
+            SetBudget(host);
             if (!await server.TryEnrollPlacementHostAsync(host, token).ConfigureAwait(false))
                 return false;
         }
 
-        if (await server.TryDeclareGroupAsync(ClusterId, OperationId, Candidate, Voters, token).ConfigureAwait(false) is not { } target)
+        if (await server.DeclareGroupAsync(ClusterId, OperationId, Candidate, Voters, token).ConfigureAwait(false) is not { } target)
             return false;
 
         // Only opt a pristine catalog into split and transfer. Never undo a subsequent operator pause.
@@ -140,26 +149,54 @@ internal sealed record ExpansionRequest(
         var accepted = await server.TryExpandAsync(policy, target, token).ConfigureAwait(false);
         return accepted && Replacement == null;
     }
-}
 
-internal sealed record ReplicaReplacement(Guid OperationId, Guid GroupId, string ReplacedNodeId);
-
-internal sealed record Envelope(long Memory, long Disk, long Cpu, long Network, long Flush)
-{
-    internal bool Matches(SquirixPlacementResources resources) =>
-        Memory == resources.MemoryBytes && Disk == resources.DiskBytes && Cpu == resources.CpuTicksPerSecond &&
-        Network == resources.NetworkBytesPerSecond && Flush == resources.FlushTicks;
-
-    internal void CopyTo(SquirixPlacementResources resources)
+    private void ValidatePolicy(SquirixPlacementPolicy policy)
     {
-        resources.MemoryBytes = Memory;
-        resources.DiskBytes = Disk;
-        resources.CpuTicksPerSecond = Cpu;
-        resources.NetworkBytesPerSecond = Network;
-        resources.FlushTicks = Flush;
+        if (policy.ClusterId != ClusterId || policy.Paused || policy.ExpansionBlocked)
+            throw new InvalidDataException("Foreign, paused or blocked expansion.");
+        if (policy.ObserveOnly && policy.PolicyRevision != 1)
+            throw new InvalidDataException("Expansion cannot override an edited observation policy.");
+    }
+
+    private void ValidateBudget(SquirixPlacementHost host)
+    {
+        if (host.Enrolled && (!string.Equals(host.Host, Host, StringComparison.Ordinal) || !string.Equals(host.Domain, Domain, StringComparison.Ordinal) || host.ReplicaLimit != ReplicaLimit ||
+            host.LeaderLimit != LeaderLimit || !Capacity.Matches(host.Capacity) || !Reserved.Matches(host.Reserved) ||
+            !PerReplica.Matches(host.PerReplica) || host.DiskBytesPerSecond != DiskBytesPerSecond ||
+            host.ReservedDiskBytesPerSecond != ReservedDiskBytesPerSecond || host.ControlP99Ticks != ControlP99Ticks ||
+            host.ControlRequestsPerSecond != ControlRequestsPerSecond))
+            throw new InvalidDataException("The admitted disk has a different placement budget.");
+    }
+
+    private void SetBudget(SquirixPlacementHost host)
+    {
+        host.Host = Host;
+        host.Domain = Domain;
+        host.ReplicaLimit = ReplicaLimit;
+        host.LeaderLimit = LeaderLimit;
+        Capacity.CopyTo(host.Capacity);
+        Reserved.CopyTo(host.Reserved);
+        PerReplica.CopyTo(host.PerReplica);
+        host.DiskBytesPerSecond = DiskBytesPerSecond;
+        host.ReservedDiskBytesPerSecond = ReservedDiskBytesPerSecond;
+        host.ControlP99Ticks = ControlP99Ticks;
+        host.ControlRequestsPerSecond = ControlRequestsPerSecond;
+    }
+
+    private async Task<bool> ResumeAsync(
+        SquirixServer server, SquirixPlacementPolicy policy, SquirixPlacementHost host, CancellationToken token)
+    {
+        if (policy.ExpansionOperation != OperationId ||
+            await server.DeclareGroupAsync(ClusterId, OperationId, Candidate, Voters, token).ConfigureAwait(false) != policy.ExpansionTarget)
+            throw new InvalidDataException("Another expansion owns this catalog.");
+        if (Replacement == null)
+            return true;
+        var ready = policy.ExpansionCompleted && host.CatalogRevision == policy.CatalogRevision;
+        return ready switch
+        {
+            false => false,
+            _ when policy.ObserveOnly || !policy.Replica => throw new InvalidDataException("Replica changes are disabled."),
+            _ => await server.TryAssignReplicaAsync(host, Replacement.OperationId, Replacement.GroupId, Replacement.ReplacedNodeId, token).ConfigureAwait(false),
+        };
     }
 }
-
-[JsonSerializable(typeof(ExpansionRequest))]
-[JsonSourceGenerationOptions(AllowDuplicateProperties = false, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true)]
-internal sealed partial class ExpansionJsonContext : JsonSerializerContext;
