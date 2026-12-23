@@ -57,6 +57,8 @@ internal sealed class PlacementSweep
         var groups = int.Parse(Required("SQUIRIX_SWEEP_GROUPS"), CultureInfo.InvariantCulture);
         var results = Required("SQUIRIX_DYNAMIC_TEST_RESULTS");
         var run = new PlacementSweep(input, mode, groups, results);
+        if (!PlacementComparison.Counts(input).Contains(groups))
+            throw new InvalidDataException("Group count is outside the planned sweep.");
         if (!string.Equals(input["revision"]!.GetValue<string>(), Required("SQUIRIX_REBALANCE_REVISION"), StringComparison.Ordinal) ||
             !File.Exists(Required("SQUIRIX_TEST_SERVER_HOST")))
             throw new InvalidDataException("Wrong revision or missing placement host.");
@@ -65,6 +67,12 @@ internal sealed class PlacementSweep
         using var output = File.OpenHandle(Path.Join(results, "manifest.json"), FileMode.CreateNew, FileAccess.Write, FileShare.None, FileOptions.Asynchronous);
         await RandomAccess.WriteAsync(output, raw, 0, token);
         return run;
+    }
+
+    internal static string Required(string name)
+    {
+        var setting = Environment.GetEnvironmentVariable(name);
+        return string.IsNullOrWhiteSpace(setting) ? throw new InvalidDataException($"Missing {name}.") : setting;
     }
 
     internal void Configure(JsonObject genesis)
@@ -94,11 +102,5 @@ internal sealed class PlacementSweep
         }
 
         return keys;
-    }
-
-    private static string Required(string name)
-    {
-        var setting = Environment.GetEnvironmentVariable(name);
-        return string.IsNullOrWhiteSpace(setting) ? throw new InvalidDataException($"Missing {name}.") : setting;
     }
 }

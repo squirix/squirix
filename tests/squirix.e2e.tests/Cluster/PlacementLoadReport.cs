@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,6 +14,7 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Retains every offered slot and validates the measured window before accepting the run.</summary>
 internal static class PlacementLoadReport
 {
+    private const string Header = "index,due,started,completed,operation,result";
     private const int MinimumSuccesses = 10_000;
 
     internal static async Task SaveAsync(
@@ -19,11 +22,94 @@ internal static class PlacementLoadReport
     {
         _ = Directory.CreateDirectory(directory);
         await SaveSlotsAsync(Path.Join(directory, "placement-load.csv"), schedule, samples, token);
+        await using Stream raw = File.OpenRead(Path.Join(directory, "placement-load.csv"));
+        var digest = Convert.ToHexString(await SHA256.HashDataAsync(raw, token));
+        var report = BuildReport(schedule, samples, digest, out var accepted);
+        await File.WriteAllTextAsync(Path.Join(directory, "placement-load.json"), report.ToJsonString(), token);
+        if (!accepted)
+            throw new InvalidDataException("Placement load failed the schedule or sample requirements. See placement-load.json.");
+    }
+
+    internal static async Task<JsonObject> VerifyAsync(string directory, PlacementSchedule schedule, CancellationToken token)
+    {
+        var text = await File.ReadAllTextAsync(Path.Join(directory, "placement-load.json"), token);
+        var saved = ParseReport(text);
+        if (saved["frequencyHz"] is not JsonValue value || !value.TryGetValue<long>(out var frequency) || frequency != Stopwatch.Frequency)
+            throw new InvalidDataException("Incompatible placement clock frequency.");
+
+        await using Stream raw = File.OpenRead(Path.Join(directory, "placement-load.csv"));
+        var digest = Convert.ToHexString(await SHA256.HashDataAsync(raw, token));
+        raw.Position = 0;
+        using var reader = new StreamReader(raw, leaveOpen: true);
+        if (!string.Equals(await reader.ReadLineAsync(token), Header, StringComparison.Ordinal))
+            throw new InvalidDataException("Invalid placement trace header.");
+
+        var samples = new PlacementLoad.Sample[schedule.Count];
+        for (var index = 0; index < samples.Length; index++)
+        {
+            var line = await reader.ReadLineAsync(token);
+            samples[index] = ParseSlot(line, schedule, index);
+        }
+
+        if (await reader.ReadLineAsync(token) != null)
+            throw new InvalidDataException("Unexpected trailing placement samples.");
+
+        var expected = BuildReport(schedule, samples, digest, out var accepted);
+        return accepted && JsonNode.DeepEquals(saved, expected)
+            ? expected
+            : throw new InvalidDataException("Invalid placement trace or mismatched placement summary.");
+    }
+
+    private static JsonObject ParseReport(string text)
+    {
+        try
+        {
+            if (JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false }) is JsonObject report)
+                return report;
+        }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException("Malformed placement summary.", error);
+        }
+
+        throw new InvalidDataException("Expected a placement summary object.");
+    }
+
+    private static PlacementLoad.Sample ParseSlot(string? line, PlacementSchedule schedule, int index)
+    {
+        var row = line.AsSpan();
+        Span<Range> fields = stackalloc Range[7];
+        if (row.Split(fields, ',') != 6 ||
+            Number(row[fields[0]]) != index ||
+            !row[fields[4]].SequenceEqual(schedule.IsWrite(index) ? "write" : "read"))
+            throw new InvalidDataException("Invalid placement sample row or operation.");
+
+        var result = row[fields[5]] switch
+        {
+            "Success" => PlacementLoad.Outcome.Success,
+            "Missed" => PlacementLoad.Outcome.Missed,
+            "TransportFailure" => PlacementLoad.Outcome.TransportFailure,
+            "UnknownCommit" => PlacementLoad.Outcome.UnknownCommit,
+            _ => throw new InvalidDataException("Invalid placement outcome."),
+        };
+        return new PlacementLoad.Sample(Number(row[fields[1]]), Number(row[fields[2]]), Number(row[fields[3]]), result);
+    }
+
+    private static long Number(ReadOnlySpan<char> text)
+    {
+        return (text.Length <= 1 || text[0] != '0') && long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+            ? number
+            : throw new InvalidDataException("Invalid placement timestamp or index.");
+    }
+
+    private static JsonObject BuildReport(PlacementSchedule schedule, PlacementLoad.Sample[] samples, string digest, out bool accepted)
+    {
         var warmup = Summarize(schedule, samples, 0, schedule.WarmupCount, 30, out var warmed);
         var measurement = Summarize(schedule, samples, schedule.WarmupCount, schedule.Count, 120, out var measured);
-        var accepted = samples.Length == schedule.Count && warmed && measured;
-        var report = new JsonObject
+        accepted = samples.Length == schedule.Count && warmed && measured;
+        return new JsonObject
         {
+            ["csvSha256"] = digest,
             ["frequencyHz"] = Stopwatch.Frequency,
             ["workers"] = schedule.Workers,
             ["recorded"] = samples.Length,
@@ -31,16 +117,13 @@ internal static class PlacementLoadReport
             ["measurement"] = measurement,
             ["accepted"] = accepted,
         };
-        await File.WriteAllTextAsync(Path.Join(directory, "placement-load.json"), report.ToJsonString(), token);
-        if (!accepted)
-            throw new InvalidDataException("Placement load failed the schedule or sample requirements. See placement-load.json.");
     }
 
     private static async Task SaveSlotsAsync(
         string path, PlacementSchedule schedule, PlacementLoad.Sample[] samples, CancellationToken token)
     {
         await using var writer = new StreamWriter(path);
-        await writer.WriteLineAsync("index,due,started,completed,operation,result".AsMemory(), token);
+        await writer.WriteLineAsync(Header.AsMemory(), token);
         for (var i = 0; i < samples.Length; i++)
         {
             var sample = samples[i];

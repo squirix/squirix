@@ -29,7 +29,7 @@ public sealed class PlacementLoadReportTests
         }
 
         await PlacementLoadReport.SaveAsync(root, schedule, samples, token);
-        var report = await ReadAsync(root, token);
+        var report = await PlacementLoadReport.VerifyAsync(root, schedule, token);
         var measured = report["measurement"]!;
         _ = await Assert.That(report["accepted"]!.GetValue<bool>()).IsTrue();
         _ = await Assert.That(report["warmup"]!["offered"]!.GetValue<int>()).IsEqualTo(3000);
@@ -58,6 +58,7 @@ public sealed class PlacementLoadReportTests
         _ = await Assert.That(report["warmup"]!["transportFailures"]!.GetValue<int>()).IsEqualTo(1);
         _ = await Assert.That(measured["unknownCommits"]!.GetValue<int>()).IsEqualTo(1);
         _ = await Assert.That(measured["missed"]!.GetValue<int>()).IsEqualTo(1);
+        _ = await Assert.That(PlacementLoadReport.VerifyAsync(root, schedule, token)).Throws<InvalidDataException>();
         var rows = await File.ReadAllLinesAsync(Path.Join(root, "placement-load.csv"), token);
         _ = await Assert.That(rows.Length).IsEqualTo(schedule.Count + 1);
         _ = await Assert.That(rows[^1].EndsWith(",write,Missed", StringComparison.Ordinal)).IsTrue();
@@ -78,6 +79,49 @@ public sealed class PlacementLoadReportTests
         _ = await Assert.That(report["measurement"]!["invalid"]!.GetValue<int>()).IsEqualTo(1);
         var sparse = new PlacementSchedule(83, 4);
         _ = await Assert.That(PlacementLoadReport.SaveAsync(root, sparse, Trace(sparse), token)).Throws<InvalidDataException>();
+    }
+
+    /// <summary>Only the exact accepted trace can substantiate a saved result.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task RejectsAlteredTraceRows(CancellationToken token)
+    {
+        using var root = new TempDirectory("placement-trace");
+        var schedule = new PlacementSchedule(100, 4);
+        await PlacementLoadReport.SaveAsync(root, schedule, Trace(schedule), token);
+        var path = Path.Join(root, "placement-load.csv");
+        var rows = await File.ReadAllLinesAsync(path, token);
+        await File.WriteAllLinesAsync(path, rows[..^1], token);
+        _ = await Assert.That(PlacementLoadReport.VerifyAsync(root, schedule, token)).Throws<InvalidDataException>();
+
+        rows[1] = "0,0,0,0,write,Success";
+        await File.WriteAllLinesAsync(path, rows, token);
+        _ = await Assert.That(PlacementLoadReport.VerifyAsync(root, schedule, token)).Throws<InvalidDataException>();
+
+        // This single legal delay does not change the reported p99.
+        rows[1] = "0,0,0,1,read,Success";
+        await File.WriteAllLinesAsync(path, rows, token);
+        _ = await Assert.That(PlacementLoadReport.VerifyAsync(root, schedule, token)).Throws<InvalidDataException>();
+    }
+
+    /// <summary>Rejects summary edits even when the raw samples and digest are intact.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ChecksSummariesAndClock(CancellationToken token)
+    {
+        using var root = new TempDirectory("placement-summary");
+        var schedule = new PlacementSchedule(100, 4);
+        await PlacementLoadReport.SaveAsync(root, schedule, Trace(schedule), token);
+        var path = Path.Join(root, "placement-load.json");
+        var report = await ReadAsync(root, token);
+        report["frequencyHz"] = Stopwatch.Frequency + 1;
+        await File.WriteAllTextAsync(path, report.ToJsonString(), token);
+        _ = await Assert.That(PlacementLoadReport.VerifyAsync(root, schedule, token)).Throws<InvalidDataException>();
+
+        report["frequencyHz"] = Stopwatch.Frequency;
+        report["measurement"]!["goodput"] = 101;
+        await File.WriteAllTextAsync(path, report.ToJsonString(), token);
+        _ = await Assert.That(PlacementLoadReport.VerifyAsync(root, schedule, token)).Throws<InvalidDataException>();
     }
 
     private static PlacementLoad.Sample[] Trace(PlacementSchedule schedule)
