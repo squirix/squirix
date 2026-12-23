@@ -456,6 +456,26 @@ internal static class DynamicTopologyProbe
 
     internal static class Diagnostics
     {
+        internal static async Task<JsonObject> ReadPlacementAsync(Uri endpoint, int replicas, CancellationToken token)
+        {
+            using var channel = new PublicBinaryChannel(endpoint);
+            var view = await new CacheWireClient(channel).ReadTopologyAsync(2, token).ConfigureAwait(false);
+            var owners = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var route in CollectionsMarshal.AsSpan(view.Ranges))
+                _ = owners.Add(route.GroupId);
+
+            return new JsonObject
+            {
+                ["revision"] = view.Revision,
+                ["mapRevision"] = view.MapRevision,
+                ["groups"] = view.Groups.Count,
+                ["owners"] = owners.Count,
+                ["ranges"] = view.Ranges.Count,
+                ["overlays"] = view.Overlays.Count,
+                ["voters"] = Coverage.VerifyVoters(view, replicas),
+            };
+        }
+
         internal static async Task<string> ReadObservationAsync(Uri observer, string key, CancellationToken token)
         {
             try

@@ -37,6 +37,8 @@ internal sealed class DynamicProcessNode : IDisposable
     internal Uri RespUri => new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri;
     internal string NodeId { get; }
 
+    internal (string Mode, string Ready)? Sweep { get; init; }
+
     internal bool AcceptExpansion { get; init; }
 
     public void Dispose()
@@ -146,6 +148,12 @@ internal sealed class DynamicProcessNode : IDisposable
                 }
 
                 start.ArgumentList.Add("--metrics");
+                if (Sweep is { } sweep)
+                {
+                    start.Environment["SQUIRIX_SWEEP_MODE"] = sweep.Mode;
+                    start.Environment["SQUIRIX_SWEEP_READY"] = sweep.Ready;
+                }
+
                 if (AcceptExpansion && manifest != null)
                 {
                     start.ArgumentList.Add("--expansion-request");
