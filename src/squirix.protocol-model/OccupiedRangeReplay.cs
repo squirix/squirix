@@ -1,15 +1,11 @@
 using System;
 using System.Collections.Generic;
+using JetBrains.Annotations;
 
 namespace Squirix.ProtocolModel;
 
-/// <summary>One observed applied boundary and the grant facts observed in that same boundary.</summary>
-internal sealed record OccupiedBoundary(
-    RangeGeometryEvent Geometry,
-    RangeGrantMove? Grant,
-    params RangeGrantStep[] Effects);
-
 /// <summary>Checks the single-key projection of a transfer against both independent state machines.</summary>
+[UsedImplicitly]
 internal static class OccupiedRangeReplay
 {
     internal static bool Verify(
@@ -26,6 +22,18 @@ internal static class OccupiedRangeReplay
 
         var geometry = new RangeGeometryTrace(initial);
         var charges = new RangeGrantTrace(grant.Cache, 1, grant.Configuration, grant.Donor, key);
+        return CheckHistory(expected, grant, history, expectedCount, geometry, charges, key);
+    }
+
+    private static bool CheckHistory(
+        GeometryPlan expected,
+        RangeGrantMove grant,
+        IEnumerable<OccupiedBoundary> history,
+        int expectedCount,
+        RangeGeometryTrace geometry,
+        RangeGrantTrace charges,
+        string key)
+    {
         var count = 0;
         var debited = false;
         var finished = false;
@@ -39,24 +47,8 @@ internal static class OccupiedRangeReplay
             if (!geometry.Observe(item))
                 return false;
 
-            ReadOnlySpan<RangeGrantStep> required = item.Step switch
-            {
-                GeometryStep.Reserve => [RangeGrantStep.Reserve],
-                GeometryStep.Fence => [RangeGrantStep.Freeze, RangeGrantStep.Debit],
-                GeometryStep.Seal => [RangeGrantStep.Seal],
-                GeometryStep.Decide => [RangeGrantStep.Commit],
-                GeometryStep.Activate => [RangeGrantStep.Credit],
-                GeometryStep.Abort => [RangeGrantStep.Abort],
-                GeometryStep.Unfreeze when debited => [RangeGrantStep.Refund],
-                _ => [],
-            };
-
-            if (boundary.Grant != (required.IsEmpty ? null : grant) || !required.SequenceEqual(boundary.Effects))
+            if (!ApplyEffects(boundary, grant, charges, debited))
                 return false;
-
-            foreach (var effect in required)
-                if (!charges.Apply(grant, effect))
-                    return false;
 
             debited |= item.Step == GeometryStep.Fence;
             committed |= item.Step == GeometryStep.Decide;
@@ -70,5 +62,31 @@ internal static class OccupiedRangeReplay
 
         return finished && count == expectedCount && charges.Transit == 0 &&
             charges.Owns(committed ? grant.Recipient : grant.Donor, key);
+    }
+
+    private static bool ApplyEffects(OccupiedBoundary boundary, RangeGrantMove grant, RangeGrantTrace charges, bool debited)
+    {
+        ReadOnlySpan<RangeGrantStep> required = boundary.Geometry.Step switch
+        {
+            GeometryStep.Reserve => [RangeGrantStep.Reserve],
+            GeometryStep.Fence => [RangeGrantStep.Freeze, RangeGrantStep.Debit],
+            GeometryStep.Seal => [RangeGrantStep.Seal],
+            GeometryStep.Decide => [RangeGrantStep.Commit],
+            GeometryStep.Activate => [RangeGrantStep.Credit],
+            GeometryStep.Abort => [RangeGrantStep.Abort],
+            GeometryStep.Unfreeze when debited => [RangeGrantStep.Refund],
+            _ => [],
+        };
+
+        if (boundary.Grant != (required.IsEmpty ? null : grant) || !required.SequenceEqual(boundary.Effects))
+            return false;
+
+        foreach (var effect in required)
+        {
+            if (!charges.Apply(grant, effect))
+                return false;
+        }
+
+        return true;
     }
 }

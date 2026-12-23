@@ -43,6 +43,13 @@ public sealed partial class SlotRangeTrace
     }
 
     /// <summary>Reserve disjoint range ordinals even when another range shares the same participant groups.</summary>
+    /// <param name="start">First included slot.</param>
+    /// <param name="end">First excluded slot.</param>
+    /// <param name="source">Expected current owner.</param>
+    /// <param name="target">Requested destination.</param>
+    /// <param name="epoch">Expected owner epoch for each slot.</param>
+    /// <param name="claim">Catalog position of the reservation.</param>
+    /// <returns>Whether the model accepted the reservation.</returns>
     public bool ReserveRange(int start, int end, Guid source, Guid target, ulong epoch, ulong claim)
     {
         if (start >= end || source == target || source == Guid.Empty || target == Guid.Empty || claim == 0)

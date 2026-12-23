@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using JetBrains.Annotations;
 
 namespace Squirix.ProtocolModel;
 
@@ -7,6 +8,7 @@ namespace Squirix.ProtocolModel;
 /// Checks one cluster's register history at ordered application and lookup. Configuration and serving
 /// events come from independently verified membership, barrier and geometry transitions.
 /// </summary>
+[UsedImplicitly]
 internal sealed class RangeResponseTrace
 {
     private readonly Dictionary<Guid, Leadership> _leaders = [];
@@ -18,13 +20,25 @@ internal sealed class RangeResponseTrace
     private readonly Dictionary<(string Cache, string Operation), (string Key, ulong Start)> _reads = [];
     private readonly HashSet<(string Cache, string Operation)> _completedReads = [];
 
-    // Supply only committed, applied configurations after the current-term barrier.
-    internal bool Establish(Guid group, ulong term, ulong configuration, RangeResponseVoter leader,
-        RangeResponseVoter[] voters, RangeResponseVoter[]? incoming = null)
+    /// <summary>Supply only committed, applied configurations after the current-term barrier.</summary>
+    /// <param name="group">Serving group.</param>
+    /// <param name="term">Current term.</param>
+    /// <param name="configuration">Membership revision.</param>
+    /// <param name="leader">Elected leader.</param>
+    /// <param name="voters">Current voting members.</param>
+    /// <param name="incoming">Incoming members during joint consensus.</param>
+    /// <returns>Whether the membership and leadership are consistent with prior observations.</returns>
+    internal bool Establish(
+        Guid group,
+        ulong term,
+        ulong configuration,
+        in RangeResponseVoter leader,
+        RangeResponseVoter[] voters,
+        RangeResponseVoter[]? incoming = null)
     {
         if (group == Guid.Empty || term == 0 || configuration == 0 || term < _terms.GetValueOrDefault(group) ||
             !Valid(voters) || (incoming != null && !Valid(incoming)) ||
-            (!Array.Exists(voters, x => x == leader) && (incoming == null || !Array.Exists(incoming, x => x == leader))))
+            (Array.IndexOf(voters, leader) < 0 && (incoming == null || Array.IndexOf(incoming, leader) < 0)))
             return false;
 
         var current = new HashSet<RangeResponseVoter>(voters);
@@ -62,7 +76,12 @@ internal sealed class RangeResponseTrace
         return true;
     }
 
-    // The geometry checker must first match the terminal abort to the original attempt.
+    /// <summary>The geometry checker must first match the terminal abort to the original attempt.</summary>
+    /// <param name="cache">Cache name.</param>
+    /// <param name="key">Register key.</param>
+    /// <param name="group">Serving group.</param>
+    /// <param name="epoch">Ownership epoch.</param>
+    /// <returns>Whether the fenced owner resumed serving.</returns>
     internal bool ResumeAfterAbort(string cache, string key, Guid group, ulong epoch)
     {
         if (!_owners.TryGetValue((cache, key), out var owner) || owner != new Authority(group, epoch, true))
@@ -72,11 +91,15 @@ internal sealed class RangeResponseTrace
         return true;
     }
 
-    // A logical operation identity includes client incarnation. A null value models an ordered delete.
-    internal bool Apply(RangeResponseRound item, RangeResponseVoter leader, RangeResponseReply[] votes)
+    /// <summary>A logical operation identity includes client incarnation. A null value models an ordered delete.</summary>
+    /// <param name="item">Proposed mutation.</param>
+    /// <param name="leader">Elected leader.</param>
+    /// <param name="votes">Observed voter responses.</param>
+    /// <returns>Whether the model accepted the transition.</returns>
+    internal bool Apply(RangeResponseRound item, in RangeResponseVoter leader, RangeResponseReply[] votes)
     {
         var identity = (item.Cache, item.Operation);
-        if (!Authorized(item, leader, votes) || _receipts.ContainsKey(identity) ||
+        if (!Authorized(item, in leader, votes) || _receipts.ContainsKey(identity) ||
             _reads.ContainsKey(identity) || _completedReads.Contains(identity))
             return false;
 
@@ -90,7 +113,9 @@ internal sealed class RangeResponseTrace
         return true;
     }
 
-    // A delayed reply may replay a proved receipt. It cannot grant a new mutation or read.
+    /// <summary>A delayed reply may replay a proved receipt. It cannot grant a new mutation or read.</summary>
+    /// <param name="item">Proposed mutation.</param>
+    /// <returns>Whether a matching receipt exists.</returns>
     internal bool Acknowledge(RangeResponseRound item) =>
         _receipts.TryGetValue((item.Cache, item.Operation), out var receipt) && receipt == item;
 
@@ -99,18 +124,28 @@ internal sealed class RangeResponseTrace
         !_completedReads.Contains((cache, operation)) && !_receipts.ContainsKey((cache, operation)) &&
         _reads.TryAdd((cache, operation), (key, invocation));
 
-    // Sequence and invocation use the same monotonic trace counter across groups and terms.
-    internal bool Read(RangeResponseRound round, RangeResponseVoter leader, RangeResponseReply[] votes,
-        ulong appliedIndex, string? observed)
+    /// <summary>Sequence and invocation use the same monotonic trace counter across groups and terms.</summary>
+    /// <param name="round">Read barrier request.</param>
+    /// <param name="leader">Elected leader.</param>
+    /// <param name="votes">Observed voter responses.</param>
+    /// <param name="appliedIndex">Local index at lookup.</param>
+    /// <param name="observed">Value returned by the lookup.</param>
+    /// <returns>Whether the read is authorized and matches the register.</returns>
+    internal bool Read(
+        RangeResponseRound round,
+        in RangeResponseVoter leader,
+        RangeResponseReply[] votes,
+        ulong appliedIndex,
+        string? observed)
     {
         var request = (round.Cache, round.Operation);
-        if (!_reads.TryGetValue(request, out var read) || read.Key != round.Key || read.Start >= round.Sequence ||
-            !Authorized(round, leader, votes) || round.Value != null || appliedIndex < round.Index ||
+        if (!_reads.TryGetValue(request, out var read) || !string.Equals(read.Key, round.Key, StringComparison.Ordinal) || read.Start >= round.Sequence ||
+            !Authorized(round, in leader, votes) || round.Value != null || appliedIndex < round.Index ||
             (_applied.TryGetValue(round.Group, out var last) && appliedIndex < last.Index) ||
-            _values.GetValueOrDefault((round.Cache, round.Key)) != observed)
+            !string.Equals(_values.GetValueOrDefault((round.Cache, round.Key)), observed, StringComparison.Ordinal))
             return false;
 
-        _reads.Remove(request);
+        _ = _reads.Remove(request);
         _completedReads.Add(request);
         return true;
     }
@@ -122,13 +157,27 @@ internal sealed class RangeResponseTrace
 
         var nodes = new HashSet<Guid>();
         foreach (var voter in voters)
+        {
             if (voter.Node == Guid.Empty || voter.Incarnation == 0 || !nodes.Add(voter.Node))
                 return false;
+        }
 
         return true;
     }
 
-    private bool Authorized(RangeResponseRound round, RangeResponseVoter leader, RangeResponseReply[] votes)
+    private static bool Majority(HashSet<RangeResponseVoter> voters, HashSet<RangeResponseVoter> counted)
+    {
+        var count = 0;
+        foreach (var voter in voters)
+        {
+            if (counted.Contains(voter))
+                count++;
+        }
+
+        return count > voters.Count / 2;
+    }
+
+    private bool Authorized(RangeResponseRound round, in RangeResponseVoter leader, RangeResponseReply[] votes)
     {
         if (!_leaders.TryGetValue(round.Group, out var state))
             return false;
@@ -153,18 +202,12 @@ internal sealed class RangeResponseTrace
             round.Sequence > 0 && Majority(state.Current, counted) && Majority(state.Next, counted);
     }
 
-    private static bool Majority(HashSet<RangeResponseVoter> voters, HashSet<RangeResponseVoter> counted)
-    {
-        var count = 0;
-        foreach (var voter in voters)
-            if (counted.Contains(voter))
-                count++;
-
-        return count > voters.Count / 2;
-    }
-
-    private sealed record Leadership(ulong Term, ulong Configuration, RangeResponseVoter Leader,
-        HashSet<RangeResponseVoter> Current, HashSet<RangeResponseVoter> Next);
+    private sealed record Leadership(
+        ulong Term,
+        ulong Configuration,
+        RangeResponseVoter Leader,
+        HashSet<RangeResponseVoter> Current,
+        HashSet<RangeResponseVoter> Next);
 
     private sealed record Authority(Guid Group, ulong Epoch, bool Fenced);
 }

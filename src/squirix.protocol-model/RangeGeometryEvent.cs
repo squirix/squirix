@@ -2,50 +2,18 @@ using System;
 
 namespace Squirix.ProtocolModel;
 
-/// <summary>Normalized keyspace facts captured at durable transitions, independent of production codecs.</summary>
-internal readonly record struct GeometrySpan(Guid Id, UInt128 Start, UInt128 End, Guid Owner, ulong Epoch);
-
-internal enum GeometryAction
-{
-    Split = 1,
-    Merge = 2,
-    Move = 3,
-}
-
-internal sealed record GeometryPlan(
-    Guid Attempt,
-    GeometryAction Action,
-    GeometrySpan Parent,
-    GeometrySpan? Neighbor,
-    GeometrySpan Successor,
-    GeometrySpan? Right,
-    ulong SourceConfiguration,
-    ulong TargetConfiguration);
-
-internal enum GeometryStep
-{
-    Create = 1,
-    Ready = 2,
-    Reserve = 3,
-    Fence = 4,
-    Seal = 5,
-    Decide = 6,
-    Activate = 7,
-    Publish = 8,
-    Release = 9,
-    Abort = 10,
-    Crash = 11,
-    Recover = 12,
-    Reconfigure = 13,
-    Retire = 14,
-    Serve = 15,
-    Unfreeze = 16,
-    Finish = 17,
-    Pause = 18,
-    Resume = 19,
-}
-
 /// <summary>Events describe observed successes. A rejected event invalidates the trace.</summary>
+/// <param name="Sequence">One-based observation number.</param>
+/// <param name="Step">Observed transition.</param>
+/// <param name="Group">Acting group.</param>
+/// <param name="Configuration">Group configuration revision.</param>
+/// <param name="Plan">Affected plan, if any.</param>
+/// <param name="Authority">Range served by the group, if applicable.</param>
+/// <param name="Term">Acting term.</param>
+/// <param name="Applied">Applied log index.</param>
+/// <param name="Recoverable">Whether durable state can be restored.</param>
+/// <param name="CatalogTerm">Catalog term for lifecycle changes.</param>
+/// <param name="CatalogIndex">Catalog index for lifecycle changes.</param>
 internal sealed record RangeGeometryEvent(
     long Sequence,
     GeometryStep Step,

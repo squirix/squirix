@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace Squirix.ProtocolModel;
 
@@ -8,7 +7,7 @@ namespace Squirix.ProtocolModel;
 internal sealed class RangeGeometryTrace
 {
     internal static readonly UInt128 End = (UInt128)ulong.MaxValue + 1;
-    internal static readonly Guid Catalog = new("ffffffff-ffff-ffff-ffff-ffffffffffff");
+    internal static readonly Guid Catalog = Guid.AllBitsSet;
     private readonly Dictionary<Guid, GeometrySpan> _map = [];
     private readonly Dictionary<Guid, Group> _groups = [];
     private readonly Dictionary<Guid, Pending> _pending = [];
@@ -29,7 +28,7 @@ internal sealed class RangeGeometryTrace
 
             cursor = span.End;
             _map.Add(span.Id, span);
-            _groups.TryAdd(span.Owner, new Group { Ready = true });
+            _ = _groups.TryAdd(span.Owner, new Group { Ready = true });
         }
 
         if (cursor != End)
@@ -68,7 +67,7 @@ internal sealed class RangeGeometryTrace
         return true;
     }
 
-    internal bool CanServe(GeometrySpan span)
+    internal bool CanServe(in GeometrySpan span)
     {
         if (!_groups.TryGetValue(span.Owner, out var group) || !group.Ready || group.Down || group.Retired)
             return false;
@@ -87,6 +86,26 @@ internal sealed class RangeGeometryTrace
         }
 
         return _map.TryGetValue(span.Id, out var actual) && actual == span;
+    }
+
+    private static bool CanAdvance(RangeGeometryEvent item, GeometryPlan plan, GeometryStep prior)
+    {
+        var source = plan.Parent.Owner;
+        var target = plan.Successor.Owner;
+        var move = plan.Action == GeometryAction.Move;
+        return item.Step switch
+        {
+            GeometryStep.Fence => item.Group == source && prior == GeometryStep.Reserve,
+            GeometryStep.Seal => move && item.Group == target && prior == GeometryStep.Fence && item.Recoverable,
+            GeometryStep.Decide => item.Group == Catalog && prior == (move ? GeometryStep.Seal : GeometryStep.Fence),
+            GeometryStep.Activate => item.Group == target && prior == GeometryStep.Decide && item.Recoverable,
+            GeometryStep.Publish => item.Group == Catalog && move && prior == GeometryStep.Activate,
+            GeometryStep.Release => item.Group == source && prior == (move ? GeometryStep.Publish : GeometryStep.Activate),
+            GeometryStep.Abort => item.Group == Catalog && prior < GeometryStep.Decide,
+            GeometryStep.Unfreeze => item.Group == source && prior == GeometryStep.Abort,
+            GeometryStep.Finish => item.Group == Catalog && prior is GeometryStep.Release or GeometryStep.Unfreeze,
+            _ => false,
+        };
     }
 
     private bool Apply(RangeGeometryEvent item)
@@ -108,9 +127,11 @@ internal sealed class RangeGeometryTrace
             return true;
         }
 
-        if (group.Down)
-            return false;
+        return !group.Down && ApplyActive(item, group);
+    }
 
+    private bool ApplyActive(RangeGeometryEvent item, Group group)
+    {
         switch (item.Step)
         {
             case GeometryStep.Pause:
@@ -135,14 +156,33 @@ internal sealed class RangeGeometryTrace
                 group.Configuration++;
                 return true;
             case GeometryStep.Retire:
-                if (item.Group == Catalog || Busy(item.Group) || _map.Values.Any(span => span.Owner == item.Group))
+                if (item.Group == Catalog || Busy(item.Group) || OwnsRange(item.Group))
                     return false;
                 group.Retired = true;
                 return true;
             case GeometryStep.Serve:
-                return item.Term == group.Term && item.Applied == group.Applied && item.Authority is { } span && span.Owner == item.Group && CanServe(span);
+                return item.Term == group.Term && item.Applied == group.Applied && item.Authority is { } span && span.Owner == item.Group && CanServe(in span);
+            case GeometryStep.Create:
+            case GeometryStep.Recover:
+                return false;
+            case GeometryStep.Reserve:
+            case GeometryStep.Fence:
+            case GeometryStep.Seal:
+            case GeometryStep.Decide:
+            case GeometryStep.Activate:
+            case GeometryStep.Publish:
+            case GeometryStep.Release:
+            case GeometryStep.Abort:
+            case GeometryStep.Unfreeze:
+            case GeometryStep.Finish:
+                return ApplyPlan(item, group);
+            default:
+                return false;
         }
+    }
 
+    private bool ApplyPlan(RangeGeometryEvent item, Group group)
+    {
         if (!group.Ready || item.Plan is not { } plan || item.Term != group.Term || item.Applied <= group.Applied)
             return false;
 
@@ -152,45 +192,44 @@ internal sealed class RangeGeometryTrace
         return true;
     }
 
-    private bool Busy(Guid id) =>
-        _pending.Values.Any(p => p.Plan.Parent.Owner == id || p.Plan.Successor.Owner == id);
+    private bool OwnsRange(Guid id)
+    {
+        foreach (var span in _map.Values)
+        {
+            if (span.Owner == id)
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool Busy(Guid id)
+    {
+        foreach (var pending in _pending.Values)
+        {
+            if (pending.Plan.Parent.Owner == id || pending.Plan.Successor.Owner == id)
+                return true;
+        }
+
+        return false;
+    }
 
     private bool Advance(RangeGeometryEvent item, GeometryPlan plan)
     {
-        var source = plan.Parent.Owner;
-        var target = plan.Successor.Owner;
-        var move = plan.Action == GeometryAction.Move;
         if (item.Step == GeometryStep.Reserve)
             return !_paused && item.Group == Catalog && Reserve(plan);
 
         if (!_pending.TryGetValue(plan.Attempt, out var pending) || pending.Plan != plan)
             return false;
 
-        var prior = pending.Step;
-        switch (item.Step)
-        {
-            case GeometryStep.Fence when item.Group == source && prior == GeometryStep.Reserve:
-            case GeometryStep.Seal when move && item.Group == target && prior == GeometryStep.Fence && item.Recoverable:
-                break;
-            case GeometryStep.Decide when item.Group == Catalog && prior == (move ? GeometryStep.Seal : GeometryStep.Fence):
-                if (!move)
-                    Publish(plan);
-                break;
-            case GeometryStep.Activate when item.Group == target && prior == GeometryStep.Decide && item.Recoverable:
-                break;
-            case GeometryStep.Publish when item.Group == Catalog && move && prior == GeometryStep.Activate:
-                Publish(plan);
-                break;
-            case GeometryStep.Release when item.Group == source && prior == (move ? GeometryStep.Publish : GeometryStep.Activate):
-            case GeometryStep.Abort when item.Group == Catalog && prior < GeometryStep.Decide:
-                break;
-            case GeometryStep.Unfreeze when item.Group == source && prior == GeometryStep.Abort:
-                break;
-            case GeometryStep.Finish when item.Group == Catalog && prior is GeometryStep.Release or GeometryStep.Unfreeze:
-                return _pending.Remove(plan.Attempt);
-            default:
-                return false;
-        }
+        if (!CanAdvance(item, plan, pending.Step))
+            return false;
+
+        if (item.Step == GeometryStep.Finish)
+            return _pending.Remove(plan.Attempt);
+
+        if (item.Step == GeometryStep.Publish || (item.Step == GeometryStep.Decide && plan.Action != GeometryAction.Move))
+            Publish(plan);
 
         pending.Step = item.Step;
         return true;
@@ -198,9 +237,9 @@ internal sealed class RangeGeometryTrace
 
     private void Publish(GeometryPlan plan)
     {
-        _map.Remove(plan.Parent.Id);
+        _ = _map.Remove(plan.Parent.Id);
         if (plan.Neighbor is { } sibling)
-            _map.Remove(sibling.Id);
+            _ = _map.Remove(sibling.Id);
         _map.Add(plan.Successor.Id, plan.Successor);
         if (plan.Right is { } right)
             _map.Add(right.Id, right);
@@ -218,28 +257,8 @@ internal sealed class RangeGeometryTrace
             group.Configuration != plan.TargetConfiguration)
             return false;
 
-        var end = parent.End;
-        switch (plan.Action)
-        {
-            case GeometryAction.Split when plan.Right is { } right && plan.Neighbor is null:
-                if (next.Owner != parent.Owner || right.Owner != next.Owner || next.End != right.Start ||
-                    next.End <= parent.Start || next.End >= parent.End || right.End != parent.End ||
-                    right.Id == Guid.Empty || right.Id == next.Id || _ids.Contains(right.Id) || right.Epoch <= parent.Epoch)
-                    return false;
-                break;
-            case GeometryAction.Merge when plan.Neighbor is { } other && plan.Right is null:
-                if (!_map.TryGetValue(other.Id, out var neighbor) || neighbor != other || other.Owner != parent.Owner ||
-                    next.Owner != parent.Owner || parent.End != other.Start || next.End != other.End || next.Epoch <= other.Epoch)
-                    return false;
-                end = other.End;
-                break;
-            case GeometryAction.Move when plan.Neighbor is null && plan.Right is null:
-                if (next.Owner == parent.Owner || next.End != parent.End)
-                    return false;
-                break;
-            default:
-                return false;
-        }
+        if (!ValidShape(plan, out var end))
+            return false;
 
         foreach (var pending in _pending.Values)
         {
@@ -256,19 +275,59 @@ internal sealed class RangeGeometryTrace
         return true;
     }
 
+    private bool ValidShape(GeometryPlan plan, out UInt128 end)
+    {
+        var parent = plan.Parent;
+        var next = plan.Successor;
+        end = parent.End;
+        switch (plan.Action)
+        {
+            case GeometryAction.Split:
+                if (plan.Right is not { } right || plan.Neighbor != null ||
+                    next.Owner != parent.Owner || right.Owner != next.Owner || next.End != right.Start ||
+                    next.End <= parent.Start || next.End >= parent.End || right.End != parent.End ||
+                    right.Id == Guid.Empty || right.Id == next.Id || _ids.Contains(right.Id) || right.Epoch <= parent.Epoch)
+                    return false;
+                break;
+            case GeometryAction.Merge:
+                if (plan.Neighbor is not { } other || plan.Right != null ||
+                    !_map.TryGetValue(other.Id, out var neighbor) || neighbor != other || other.Owner != parent.Owner ||
+                    next.Owner != parent.Owner || parent.End != other.Start || next.End != other.End || next.Epoch <= other.Epoch)
+                    return false;
+                end = other.End;
+                break;
+            case GeometryAction.Move:
+                if (plan.Neighbor != null || plan.Right != null || next.Owner == parent.Owner || next.End != parent.End)
+                    return false;
+                break;
+            default:
+                return false;
+        }
+
+        return true;
+    }
+
     private sealed class Group
     {
-        internal ulong Configuration = 1;
-        internal ulong Term = 1;
-        internal ulong Applied;
-        internal bool Down;
-        internal bool Ready;
-        internal bool Retired;
+        internal ulong Configuration { get; set; } = 1;
+
+        internal ulong Term { get; set; } = 1;
+
+        internal ulong Applied { get; set; }
+
+        internal bool Down { get; set; }
+
+        internal bool Ready { get; set; }
+
+        internal bool Retired { get; set; }
     }
 
     private sealed class Pending
     {
-        internal Pending(GeometryPlan plan) => Plan = plan;
+        internal Pending(GeometryPlan plan)
+        {
+            Plan = plan;
+        }
 
         internal GeometryPlan Plan { get; }
 

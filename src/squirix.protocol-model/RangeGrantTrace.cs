@@ -14,28 +14,36 @@ internal sealed class RangeGrantTrace
     private readonly int _capacity;
     private readonly Dictionary<Guid, int> _grants = [];
     private readonly Dictionary<Guid, ulong> _revisions = [];
-    private readonly Dictionary<string, Guid> _owners = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Guid> _owners;
     private readonly Dictionary<Guid, RangeGrantMove> _moves = [];
     private readonly HashSet<(Guid Attempt, RangeGrantStep Step)> _facts = [];
     private readonly HashSet<Guid> _retired = [];
 
-    internal RangeGrantTrace(string cache, int capacity, ulong configuration, Guid initialGroup, params string[] keys)
+    internal RangeGrantTrace(string cache, int capacity, ulong configuration, Guid initialGroup)
     {
         ArgumentException.ThrowIfNullOrEmpty(cache);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         ArgumentOutOfRangeException.ThrowIfZero(configuration);
-        if (initialGroup == Guid.Empty || keys.Length > capacity)
+        if (initialGroup == Guid.Empty)
             throw new ArgumentException("Invalid initial grant.", nameof(initialGroup));
 
+        _owners = [with(StringComparer.Ordinal)];
         _cache = cache;
         _configuration = configuration;
         _capacity = capacity;
         _grants.Add(initialGroup, capacity);
-        foreach (var key in keys)
-        {
-            ArgumentException.ThrowIfNullOrEmpty(key);
-            _owners.Add(key, initialGroup);
-        }
+    }
+
+    internal RangeGrantTrace(string cache, int capacity, ulong configuration, Guid initialGroup, params string[] keys)
+        : this(cache, capacity, configuration, initialGroup)
+    {
+        AddInitialKeys(initialGroup, keys.AsSpan(0, keys.Length));
+    }
+
+    internal RangeGrantTrace(string cache, int capacity, ulong configuration, Guid initialGroup, params ReadOnlySpan<string> keys)
+        : this(cache, capacity, configuration, initialGroup)
+    {
+        AddInitialKeys(initialGroup, keys);
     }
 
     internal int Transit { get; private set; }
@@ -50,13 +58,18 @@ internal sealed class RangeGrantTrace
             return false;
 
         foreach (var move in _moves.Values)
+        {
             if ((move.Donor == group || move.Recipient == group) && !Settled(move.Attempt))
                 return false;
+        }
 
         return _retired.Add(group);
     }
 
-    // Only an exact replay of a previously applied fact is a no-op. An observed extra credit still fails Matches.
+    /// <summary>Only an exact replay of a previously applied fact is a no-op. An observed extra credit still fails Matches.</summary>
+    /// <param name="move">Transfer intent.</param>
+    /// <param name="step">Observed grant transition.</param>
+    /// <returns>Whether the model accepted the transition.</returns>
     internal bool Apply(RangeGrantMove move, RangeGrantStep step)
     {
         if (!_moves.TryGetValue(move.Attempt, out var original))
@@ -80,7 +93,7 @@ internal sealed class RangeGrantTrace
                 _grants[move.Donor] = Balance(move.Donor) - move.Units;
                 Transit += move.Units;
                 if (move.Key != null)
-                    _owners.Remove(move.Key);
+                    _ = _owners.Remove(move.Key);
                 break;
             case RangeGrantStep.Seal when move.Key != null && debited && !aborted:
                 break;
@@ -94,6 +107,14 @@ internal sealed class RangeGrantTrace
             case RangeGrantStep.Refund when aborted && debited:
                 Settle(move, move.Donor);
                 break;
+            case RangeGrantStep.Freeze:
+            case RangeGrantStep.Debit:
+            case RangeGrantStep.Seal:
+            case RangeGrantStep.Commit:
+            case RangeGrantStep.Abort:
+            case RangeGrantStep.Credit:
+            case RangeGrantStep.Refund:
+            case RangeGrantStep.Reserve:
             default:
                 return false;
         }
@@ -106,7 +127,7 @@ internal sealed class RangeGrantTrace
         if (transit != Transit || unassigned != Balance(Guid.Empty))
             return false;
 
-        long total = (long)transit + unassigned;
+        var total = 0L + transit + unassigned;
         foreach (var (group, amount) in groups)
         {
             if (group == Guid.Empty || _retired.Contains(group) || amount != Balance(group))
@@ -117,9 +138,23 @@ internal sealed class RangeGrantTrace
         return total == _capacity;
     }
 
+    private static void ValidateKey(string key) => ArgumentException.ThrowIfNullOrEmpty(key);
+
+    private void AddInitialKeys(Guid initialGroup, ReadOnlySpan<string> keys)
+    {
+        if (keys.Length > _capacity)
+            throw new ArgumentException("Invalid initial grant.", nameof(initialGroup));
+
+        foreach (var key in keys)
+        {
+            ValidateKey(key);
+            _owners.Add(key, initialGroup);
+        }
+    }
+
     private bool Reserve(RangeGrantMove move)
     {
-        if (move.Cache != _cache || move.Attempt == Guid.Empty || move.Configuration != _configuration ||
+        if (!string.Equals(move.Cache, _cache, StringComparison.Ordinal) || move.Attempt == Guid.Empty || move.Configuration != _configuration ||
             move.Donor == move.Recipient || _retired.Contains(move.Donor) || _retired.Contains(move.Recipient) ||
             move.Units <= 0 || move.Units > Balance(move.Donor) ||
             move.DonorRevision != _revisions.GetValueOrDefault(move.Donor) || move.DonorRevision == ulong.MaxValue ||
@@ -128,8 +163,10 @@ internal sealed class RangeGrantTrace
 
         var available = Balance(move.Donor);
         foreach (var owner in _owners.Values)
+        {
             if (owner == move.Donor)
                 available--;
+        }
 
         if (move.Key == null ? available < move.Units : move.Units != 1 || move.Recipient == Guid.Empty || !Owns(move.Donor, move.Key))
             return false;

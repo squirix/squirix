@@ -1,25 +1,11 @@
 using System;
 using System.Collections.Generic;
+using JetBrains.Annotations;
 
 namespace Squirix.ProtocolModel;
 
-/// <summary>Expected identity and size are supplied by the independent schedule, never inferred from the last observed record.</summary>
-internal sealed record RangeTraceManifest(Guid Cluster, Guid Run, string Revision, int Count, string? RequiredFault);
-
-internal sealed record RangeTraceFrame<T>(
-    int Version,
-    Guid Cluster,
-    Guid Run,
-    string Revision,
-    int Position,
-    Guid Attempt,
-    string KeyDigest,
-    string? WitnessedFault,
-    T Event);
-
-internal sealed record RangeTraceFailure(long Position, Guid Attempt, string KeyDigest, string Reason);
-
 /// <summary>Replays a versioned stream in observation order. The first discrepancy terminates replay.</summary>
+[UsedImplicitly]
 internal static class RangeTraceReplay
 {
     internal static RangeTraceFailure? Check<T>(
@@ -39,13 +25,13 @@ internal static class RangeTraceReplay
                 return new(next, Guid.Empty, string.Empty, "Missing event");
 
             if (frame.Version != 1 || frame.Cluster != expected.Cluster || frame.Run != expected.Run ||
-                frame.Revision != expected.Revision || frame.Position != next || next > expected.Count || frame.Event == null)
+                !string.Equals(frame.Revision, expected.Revision, StringComparison.Ordinal) || frame.Position != next || next > expected.Count || frame.Event is not { } payload)
                 return new(next, frame.Attempt, frame.KeyDigest, "Invalid frame or sequence");
 
-            if (!accept(frame.Event))
+            if (!accept(payload))
                 return new(next, frame.Attempt, frame.KeyDigest, "Transition rejected");
 
-            witnessed |= expected.RequiredFault == frame.WitnessedFault;
+            witnessed |= string.Equals(expected.RequiredFault, frame.WitnessedFault, StringComparison.Ordinal);
             next++;
         }
 
