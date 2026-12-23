@@ -118,8 +118,11 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         {
             (CatalogAdmission Admission, RangeRoute Learner, RangeRoute Moved, LargeReplicaImage? Image) admitted;
             var gate = new LearnerProofGate();
-            await using (var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, cancellationToken, configuration: (null, null, null, gate.Bind)))
-            await using (var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, cancellationToken, configuration: (null, null, null, gate.Bind)))
+            var voters = await VoterHost.StartPairAsync(
+                StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, cancellationToken, configuration: (null, null, null, gate.Bind)),
+                StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, cancellationToken, configuration: (null, null, null, gate.Bind)));
+            await using (var first = voters[0])
+            await using (var second = voters[1])
                 admitted = await Admission.JoinCandidateAsync(ownedIdentity, (nodes[3], peers), (first, second), candidateDirectory, (manifest.ClusterId, large, applicant, gate), cancellationToken);
 
             var dataDirectory = Path.Join(candidateDirectory, RangeVolume.DataName);
@@ -371,6 +374,23 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
 
     internal static class VoterHost
     {
+        internal static async Task<ServerApplication[]> StartPairAsync(Task<ServerApplication> first, Task<ServerApplication> second)
+        {
+            try
+            {
+                return await Task.WhenAll(first, second);
+            }
+            catch
+            {
+                // WhenAll settles both starts. Only a successful sibling still owns a live host.
+                if (first.IsCompletedSuccessfully)
+                    await (await first).DisposeAsync();
+                if (second.IsCompletedSuccessfully)
+                    await (await second).DisposeAsync();
+                throw;
+            }
+        }
+
         internal static Task<ServerApplication> StartManualHandoffAsync(
             ClusterIdentity identity,
             (ClusterNode Node, ServerPeer[] Peers) members,
