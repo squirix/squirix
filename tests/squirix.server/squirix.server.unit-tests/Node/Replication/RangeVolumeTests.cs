@@ -15,7 +15,7 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 /// <summary>Verifies the read-only compatibility boundary before any new writer is opened.</summary>
 public sealed class RangeVolumeTests
 {
-    private static readonly Guid Cluster = new("00112233-4455-6677-8899-aabbccddeeff");
+    private static readonly Guid Cluster = new(0x00112233, 0x4455, 0x6677, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff);
 
     /// <summary>A compatible restart preserves the exact UUID, marker and data.</summary>
     /// <param name="token">Test cancellation.</param>
@@ -25,37 +25,37 @@ public sealed class RangeVolumeTests
         using var root = new TempDirectory("range-volume");
         using (var held = await RangeVolume.OpenAsync(root, Cluster, token))
         {
-            await File.WriteAllBytesAsync(Path.Join(held.DataDirectory, "state"), new byte[] { 42 }, token);
-            _ = await Assert.That(async () => await OpenAndCloseAsync(root, Cluster, token)).Throws<InvalidOperationException>();
+            await File.WriteAllBytesAsync(Path.Join(held.DataDirectory, "state"), [42], token);
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(OpenAndCloseAsync(root, Cluster, token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
         }
 
         var marker = Path.Join(root, RangeVolume.DescriptorName);
         var before = await File.ReadAllBytesAsync(marker, token);
         _ = await Assert.That(Convert.ToHexString(before)).IsEqualTo("5351523301010101030303030200112233445566778899AABBCCDDEEFF");
-        _ = await Assert.That(async () => await OpenAndCloseAsync(root, Guid.NewGuid(), token)).Throws<InvalidDataException>();
-        _ = await Assert.That(() => RangeVolume.AcquireLegacyLock(root).Dispose()).Throws<InvalidDataException>();
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(OpenAndCloseAsync(root, Guid.NewGuid(), token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(root, static item => RangeVolume.AcquireLegacyLock(item).Dispose());
         using var reopened = await RangeVolume.OpenAsync(root, Cluster, token);
-        _ = await Assert.That(before.AsSpan().SequenceEqual(File.ReadAllBytes(marker))).IsTrue();
-        _ = await Assert.That(File.ReadAllBytes(Path.Join(reopened.DataDirectory, "state"))).IsEquivalentTo(new byte[] { 42 });
+        _ = await Assert.That((await File.ReadAllBytesAsync(marker, token)).AsSpan().SequenceEqual(before)).IsTrue();
+        _ = await Assert.That((await File.ReadAllBytesAsync(Path.Join(reopened.DataDirectory, "state"), token)).AsSpan().SequenceEqual<byte>([42])).IsTrue();
     }
 
     /// <summary>Every identity or version mismatch is rejected without creating even the lock file.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task RejectsAlteredAndTruncatedDescriptorsBeforeLock(CancellationToken token)
+    public async Task RejectsDamagedDescriptorsBeforeLock(CancellationToken token)
     {
         using var root = new TempDirectory("range-altered");
         _ = Directory.CreateDirectory(Path.Join(root, RangeVolume.DataName));
         var marker = Path.Join(root, RangeVolume.DescriptorName);
         var reference = RangeVolume.Agreement(Cluster);
-        for (int i = 0; i <= reference.Length; i++)
+        for (var i = 0; i <= reference.Length; i++)
         {
             var bytes = i == reference.Length ? reference[..^1] : reference[..];
             if (i < bytes.Length)
                 bytes[i] ^= 1;
             await File.WriteAllBytesAsync(marker, bytes, token);
-            _ = await Assert.That(async () => await OpenAndCloseAsync(root, Cluster, token)).Throws<InvalidDataException>();
-            _ = await Assert.That(bytes.AsSpan().SequenceEqual(File.ReadAllBytes(marker))).IsTrue();
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(OpenAndCloseAsync(root, Cluster, token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That((await File.ReadAllBytesAsync(marker, token)).AsSpan().SequenceEqual(bytes)).IsTrue();
             _ = await Assert.That(File.Exists(Path.Join(root, DataDirectoryLock.LockFileName))).IsFalse();
         }
     }
@@ -77,9 +77,9 @@ public sealed class RangeVolumeTests
         }
 
         var foreign = Path.Join(root, CatalogGenesisStore.GenesisName);
-        await File.WriteAllBytesAsync(foreign, new byte[] { 1, 2, 3 }, token);
-        _ = await Assert.That(async () => await OpenAndCloseAsync(root, Cluster, token)).Throws<InvalidDataException>();
-        _ = await Assert.That(File.ReadAllBytes(foreign).AsSpan().SequenceEqual(new byte[] { 1, 2, 3 })).IsTrue();
+        await File.WriteAllBytesAsync(foreign, [1, 2, 3], token);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(OpenAndCloseAsync(root, Cluster, token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = await Assert.That((await File.ReadAllBytesAsync(foreign, token)).AsSpan().SequenceEqual<byte>([1, 2, 3])).IsTrue();
         _ = await Assert.That(File.Exists(marker)).IsEqualTo(mixed);
         _ = await Assert.That(Directory.GetFileSystemEntries(root).Length).IsEqualTo(mixed ? 3 : 1);
     }
@@ -99,13 +99,13 @@ public sealed class RangeVolumeTests
         if (created)
             _ = Directory.CreateDirectory(Path.Join(root, RangeVolume.DataName));
 
-        _ = await Assert.That(async () => await OpenAndCloseAsync(root, Guid.NewGuid(), token)).Throws<InvalidDataException>();
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(OpenAndCloseAsync(root, Guid.NewGuid(), token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
         _ = await Assert.That(File.Exists(Path.Join(root, DataDirectoryLock.LockFileName))).IsFalse();
-        _ = await Assert.That(File.ReadAllBytes(pending).AsSpan().SequenceEqual(bytes)).IsTrue();
+        _ = await Assert.That((await File.ReadAllBytesAsync(pending, token)).AsSpan().SequenceEqual(bytes)).IsTrue();
         using var reopened = await RangeVolume.OpenAsync(root, Cluster, token);
         _ = await Assert.That(Directory.Exists(reopened.DataDirectory)).IsTrue();
         _ = await Assert.That(File.Exists(pending)).IsFalse();
-        _ = await Assert.That(File.ReadAllBytes(Path.Join(root, RangeVolume.DescriptorName)).AsSpan().SequenceEqual(bytes)).IsTrue();
+        _ = await Assert.That((await File.ReadAllBytesAsync(Path.Join(root, RangeVolume.DescriptorName), token)).AsSpan().SequenceEqual(bytes)).IsTrue();
     }
 
     /// <summary>An intent cannot legitimize pre-existing data or an ambiguous committed descriptor.</summary>
@@ -116,12 +116,12 @@ public sealed class RangeVolumeTests
         using var root = new TempDirectory("range-incomplete");
         var data = Directory.CreateDirectory(Path.Join(root, RangeVolume.DataName));
         var key = Path.Join(data.FullName, "key");
-        await File.WriteAllBytesAsync(key, new byte[] { 42 }, token);
+        await File.WriteAllBytesAsync(key, [42], token);
         await File.WriteAllBytesAsync(Path.Join(root, RangeVolume.PendingName), RangeVolume.Agreement(Cluster), token);
-        _ = await Assert.That(async () => await OpenAndCloseAsync(root, Cluster, token)).Throws<InvalidDataException>();
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(OpenAndCloseAsync(root, Cluster, token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
         await File.WriteAllBytesAsync(Path.Join(root, RangeVolume.DescriptorName), RangeVolume.Agreement(Cluster), token);
-        _ = await Assert.That(async () => await OpenAndCloseAsync(root, Cluster, token)).Throws<InvalidDataException>();
-        _ = await Assert.That(File.ReadAllBytes(key)).IsEquivalentTo(new byte[] { 42 });
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(OpenAndCloseAsync(root, Cluster, token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = await Assert.That((await File.ReadAllBytesAsync(key, token)).AsSpan().SequenceEqual<byte>([42])).IsTrue();
         _ = await Assert.That(File.Exists(Path.Join(root, DataDirectoryLock.LockFileName))).IsFalse();
     }
 

@@ -4,8 +4,10 @@ using System.Threading.Tasks;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Testing;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -31,7 +33,7 @@ public sealed class RangeSuccessorReceiptTests
         var activation = Activate(seal, 2, 2);
         var receipt = Receipt("counter", Operation) with { OperationFingerprint = System.Text.Encoding.UTF8.GetBytes(effect) };
         var image = Empty(activation.Position, [seal.Encode(), activation.Encode()]);
-        var payload = Payload(seal, receipt);
+        var payload = Payload(seal, in receipt);
         var restored = RangeGroupImage.Unpack(RangePayloadEffects.Import(image, activation, payload).Pack());
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var successor = new GroupIdempotencyState(4, TimeSpan.FromMinutes(1), clock);
@@ -39,8 +41,8 @@ public sealed class RangeSuccessorReceiptTests
         _ = await Assert.That(successor.Lookup("cache", Operation, receipt.OperationFingerprint.Span, out var saved)).IsEqualTo(GroupIdempotencyLookup.Found);
         _ = await Assert.That(saved.OutcomePayload.Span.SequenceEqual("42"u8)).IsTrue();
         _ = await Assert.That(successor.Lookup("cache", Operation, "different"u8, out _)).IsEqualTo(GroupIdempotencyLookup.Mismatch);
-        var conflict = payload with { Receipts = [receipt with { OperationFingerprint = "different"u8.ToArray() }] };
-        _ = await Assert.That(() => RangePayloadEffects.Import(restored, activation, conflict)).Throws<InvalidDataException>();
+        var conflict = payload with { Receipts = [receipt with { OperationFingerprint = System.Text.Encoding.UTF8.GetBytes("different") }] };
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((restored, activation, conflict), static input => RangePayloadEffects.Import(input.restored, input.activation, input.conflict));
 
         clock.Advance(TimeSpan.FromMinutes(2));
         successor.Expire();
@@ -80,7 +82,7 @@ public sealed class RangeSuccessorReceiptTests
         var next = RangeGroupImage.Unpack(updated.Pack());
         var applied = next with { Applied = later.Position, History = [.. next.History, later.Encode()] };
         var missing = Payload(later, Receipt(reverse ? low : high, "00000000000d70008000000000000000"));
-        _ = await Assert.That(() => RangePayloadEffects.Import(history, later, missing)).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((history, later, missing), static input => RangePayloadEffects.Import(input.history, input.later, input.missing));
         var successor = RangeGroupImage.Unpack(RangePayloadEffects.Import(applied, later, missing).Pack());
         _ = await Assert.That(successor.Receipts.Length).IsEqualTo(4);
         _ = await Assert.That(successor.Imports.Length).IsEqualTo(2);
@@ -95,8 +97,14 @@ public sealed class RangeSuccessorReceiptTests
     {
         var parent = new RangeRoute(Guid.NewGuid(), start, end, Guid.NewGuid(), 1);
         var id = new RangeTransferIdentity(Cluster, Guid.NewGuid(), Guid.NewGuid(), parent, start, end, Target, 1, 1, null, null);
-        return new RangeTransferRecord(id, new(index, 1), RangeTransferStep.Seal, Freeze, 0,
-            ReplicaTargetStageDigest.Empty, Seal: new(index, 1));
+        return new RangeTransferRecord(
+            id,
+            new(index, 1),
+            RangeTransferStep.Seal,
+            Freeze,
+            0,
+            ReplicaTargetStageDigest.Empty,
+            Seal: new(index, 1));
     }
 
     private static RangeTransferRecord Activate(RangeTransferRecord seal, ulong index, ulong term) =>
@@ -108,12 +116,20 @@ public sealed class RangeSuccessorReceiptTests
             Grants = [new("cache", 1, 20, 2, 2, 1, [])],
         };
 
-    private static RangeTransferPayloadResult Payload(RangeTransferRecord record, GroupIdempotencyRecord receipt) =>
+    private static RangeTransferPayloadResult Payload(RangeTransferRecord record, in GroupIdempotencyRecord receipt) =>
         new([receipt], [new(record.Identity.Start, record.Identity.End, 4)], [new("cache", 1, 20, 0)]);
 
     private static GroupIdempotencyRecord Receipt(string key, string operation) =>
-        new("cache", operation, "increment"u8.ToArray(), "42"u8.ToArray(),
-            GroupRecordKind.UserMutation, DateTime.UnixEpoch, DateTime.UnixEpoch, 4, 1)
+        new(
+            "cache",
+            operation,
+            System.Text.Encoding.UTF8.GetBytes("increment"),
+            System.Text.Encoding.UTF8.GetBytes("42"),
+            GroupRecordKind.UserMutation,
+            DateTime.UnixEpoch,
+            DateTime.UnixEpoch,
+            4,
+            1)
         {
             RoutingKey = System.Text.Encoding.UTF8.GetBytes(key),
         };

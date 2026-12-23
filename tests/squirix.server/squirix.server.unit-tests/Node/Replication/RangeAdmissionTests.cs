@@ -20,26 +20,29 @@ public sealed class RangeAdmissionTests
 {
     /// <summary>A fresh node must support the complete CP policy before creating a request.</summary>
     [Test]
-    public async Task RejectsUnsafeJoinPolicy()
+    public void RejectsUnsafeJoinPolicy()
     {
         CatalogHosting.RequireRangeJoinPolicy(Options(3));
         CatalogHosting.RequireRangeJoinPolicy(Options(4));
         CatalogHosting.RequireRangeJoinPolicy(Options(5));
-        foreach (var invalid in new[] { Options(1), Options(2), Options(6), Options(3, replication: false), Options(5, failover: false), Options(3, reads: false) })
-            _ = await Assert.That(() => CatalogHosting.RequireRangeJoinPolicy(invalid)).Throws<InvalidOperationException>();
+        foreach (var invalid in new[] { Options(1), Options(2), Options(6), Options(3, false), Options(5, failover: false), Options(3, reads: false) })
+            _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(invalid, static item => CatalogHosting.RequireRangeJoinPolicy(item));
 
-        static TopologyOptions Options(int count, bool replication = true, bool failover = true, bool reads = true) => new(Array.Empty<ServerPeer>())
+        static TopologyOptions Options(int count, bool replication = true, bool failover = true, bool reads = true)
         {
-            ReplicaCount = count,
-            ReplicationEnabled = replication,
-            AutomaticFailoverEnabled = failover,
-            QuorumReadsEnabled = reads,
-        };
+            return new(Array.Empty<ServerPeer>())
+            {
+                ReplicaCount = count,
+                ReplicationEnabled = replication,
+                AutomaticFailoverEnabled = failover,
+                QuorumReadsEnabled = reads,
+            };
+        }
     }
 
     /// <summary>Four data voters retain a separate three-voter catalog and reject an incorrect joining width.</summary>
     [Test]
-    public async Task FourVotersRequireMatchingAdmissionAndThreeSurvivors()
+    public async Task FourVotersRequireThreeMatchingSurvivors()
     {
         var seed = Manifest();
         var fourth = Node("d", 4);
@@ -67,7 +70,7 @@ public sealed class RangeAdmissionTests
 
     /// <summary>No preview, foreign, malformed or unauthenticated request can obtain a receipt.</summary>
     [Test]
-    public async Task RejectsIncompatibleRequestsEvenAfterAdmission()
+    public async Task RejectsIncompatibleAdmittedRequests()
     {
         var manifest = Manifest();
         var genesis = CatalogMembership.Bootstrap(manifest, 1);
@@ -95,15 +98,15 @@ public sealed class RangeAdmissionTests
     /// <summary>A range join persists only a matching receipt, then restores the committed range view.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    public async Task InstallsAuthenticatedRangeCheckpointAndRestarts(CancellationToken token)
+    public async Task RestartsFromAuthenticatedRangeCheckpoint(CancellationToken token)
     {
         using var directory = new TempDirectory("catalog-range-admission");
         var manifest = Manifest();
         using var volume = await RangeVolume.OpenAsync(directory, manifest.ClusterId, token);
-        var store = new CatalogJoinStore(volume.DataDirectory, rangeFormat: true);
+        var store = new CatalogJoinStore(volume.DataDirectory, true);
         var request = await store.PrepareAsync(manifest.ClusterId, Node("d", 4), token, 3);
         await RejectAsync(store.PrepareAsync(manifest.ClusterId, Node("d", 4), token, 5), token);
-        using var wire = new MemoryStream();
+        await using var wire = new MemoryStream();
         await CatalogJoinWire.WriteRequestAsync(wire, request, token);
         wire.Position = 0;
         var received = await CatalogJoinWire.ReadRequestAsync(wire, token);
@@ -136,7 +139,7 @@ public sealed class RangeAdmissionTests
 
         // Recreate the crash boundary after the checkpoint rename and before receipt publication.
         File.Delete(Path.Join(volume.DataDirectory, CatalogJoinStore.ReceiptName));
-        var retry = new CatalogJoinStore(volume.DataDirectory, rangeFormat: true);
+        var retry = new CatalogJoinStore(volume.DataDirectory, true);
         _ = await Assert.That(await retry.PrepareAsync(manifest.ClusterId, Node("d", 4), token, 3)).IsEqualTo(request);
         _ = await Assert.That((await retry.CompleteAsync(response, token)).Admission).IsEqualTo(receipt.Admission);
         var restored = await store.ReadReceiptAsync(token);
@@ -144,7 +147,7 @@ public sealed class RangeAdmissionTests
         await reopened.RestoreAsync(token);
         _ = await Assert.That(reopened.Current!.Revision).IsEqualTo(3UL);
         await RejectAsync(reopened.InstallAsync(response with { Agreement = "00" }, token), token);
-        _ = await Assert.That(reopened.Current!.Membership!.FindReceipt(request, "d")).IsEqualTo(admission);
+        _ = await Assert.That(reopened.Current.Membership!.FindReceipt(request, "d")).IsEqualTo(admission);
         _ = await Assert.That(reopened.Current.Ranges).IsNotNull();
     }
 
@@ -159,8 +162,17 @@ public sealed class RangeAdmissionTests
     }
 
     private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
-        new(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32,
-            new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+        new(
+            node.NodeId,
+            node.Incarnation,
+            node.NodeId,
+            node.NodeId,
+            true,
+            64,
+            32,
+            new(100, 100, 100, 100, 100),
+            default,
+            new(1, 1, 1, 1, 1));
 
     private static CatalogNodeIdentity Node(string node, int incarnation) => new(
         node,

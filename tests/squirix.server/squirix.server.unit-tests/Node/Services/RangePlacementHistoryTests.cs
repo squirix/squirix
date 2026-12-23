@@ -11,44 +11,49 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
+/// <summary>Checks range placement history.</summary>
 public sealed class RangePlacementHistoryTests
 {
+    /// <summary>Checks that hot streak requires distinct consecutive windows at one term.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task HotStreakRequiresDistinctConsecutiveWindowsAtOneTerm()
+    public async Task HotStreakNeedsOneTerm()
     {
         var trace = new Trace();
         var first = trace.Next(100);
-        trace.Add(first, 8100);
+        _ = trace.Add(first, 8100);
         _ = await Assert.That(trace.Add(first, 8100)).IsEqualTo(RangePlacementHistory.Result.Waiting);
         _ = await Assert.That(trace.Count.Hot).IsEqualTo(1);
-        trace.Add(trace.Next(100), 8900);
-        trace.Add(trace.Next(100), 8800);
+        _ = trace.Add(trace.Next(100), 8900);
+        _ = trace.Add(trace.Next(100), 8800);
         _ = await Assert.That(trace.Count.Hot).IsEqualTo(3);
         _ = await Assert.That(trace.Count.Noise).IsEqualTo(800);
-        trace.Add(trace.Next(100, 2), 8800);
+        _ = trace.Add(trace.Next(100, 2), 8800);
         _ = await Assert.That(trace.Count.Hot).IsEqualTo(1);
-        trace.Add(trace.Next(100, 2), 8800, 3);
+        _ = trace.Add(trace.Next(100, 2), 8800, 3);
         _ = await Assert.That(trace.Count.Hot).IsEqualTo(1);
-        trace.Next(100);
-        trace.Add(trace.Next(100, 2), 8800, 3);
+        _ = trace.Next(100);
+        _ = trace.Add(trace.Next(100, 2), 8800, 3);
         _ = await Assert.That(trace.Count.Hot).IsEqualTo(1);
-        trace.Add(trace.Next(99, 2), 8800, 3);
+        _ = trace.Add(trace.Next(99, 2), 8800, 3);
         _ = await Assert.That(trace.Count.Hot).IsEqualTo(0);
     }
 
+    /// <summary>Checks that only complete cold windows survive until rebound.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task OnlyCompleteColdWindowsSurviveUntilRebound()
+    public async Task ColdWindowsExpireOnRebound()
     {
         var trace = new Trace();
-        for (int i = 0; i < 12; i++)
-            trace.Add(trace.Next(0), 3000);
+        for (var i = 0; i < 12; i++)
+            _ = trace.Add(trace.Next(0), 3000);
         _ = await Assert.That(trace.Count.Cold).IsEqualTo(12);
-        trace.Add(trace.Next(1), 3000);
+        _ = trace.Add(trace.Next(1), 3000);
         _ = await Assert.That(trace.Count.Cold).IsEqualTo(0);
-        trace.Add(trace.Next(0), 3000);
+        _ = trace.Add(trace.Next(0), 3000);
         var burst = trace.Next(0);
         var churn = Trace.Row(0) with { Expirations = 20, Evictions = 1 };
-        trace.Add(burst with { Demand = burst.Demand with { Rows = [churn] } }, 3000);
+        _ = trace.Add(burst with { Demand = burst.Demand with { Rows = [churn] } }, 3000);
         _ = await Assert.That(trace.Count.Cold).IsEqualTo(0);
         var stale = trace.Next(0);
         trace.Clock.Advance(TimeSpan.FromSeconds(21));
@@ -67,7 +72,9 @@ public sealed class RangePlacementHistoryTests
         private readonly RangePlacementHistory _history = new();
         private readonly CatalogCheckpoint _state = new(Guid.NewGuid(), 8, null)
         {
-            Ranges = new RangeCatalogState(8, [new RangeRoute(Range, 0, RangeBoundaryCodec.EndOfSpace, Group, 1)],
+            Ranges = new RangeCatalogState(
+                8,
+                [new RangeRoute(Range, 0, RangeBoundaryCodec.EndOfSpace, Group, 1)],
                 new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])),
         };
 
@@ -81,16 +88,29 @@ public sealed class RangePlacementHistoryTests
 
         internal RangeObservation Next(int reads, ulong term = 1)
         {
-            long start = Clock.GetTimestamp();
+            var start = Clock.GetTimestamp();
             Clock.Advance(RangeSamplingPolicy.Duration);
-            var window = new RangeDemandWindow(RangeSamplingPolicy.From(_state.Ranges!.Metadata.Policy), ++_sequence,
-                start, Clock.GetTimestamp(), true, reads == 0 ? [] : [Row(reads)]);
-            var sample = new RangeHostResources(RangeSamplingPolicy.Duration.Ticks, 0, 0, 0, 0, 0, 0,
-                [new RangeGroupResources(Group, "a", term, 0, 0, 0, 0, 0, true)], true);
+            var window = new RangeDemandWindow(
+                RangeSamplingPolicy.From(_state.Ranges!.Metadata.Policy),
+                ++_sequence,
+                start,
+                Clock.GetTimestamp(),
+                true,
+                reads == 0 ? [] : [Row(reads)]);
+            var sample = new RangeHostResources(
+                RangeSamplingPolicy.Duration.Ticks,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                [new RangeGroupResources(Group, "a", term, 0, 0, 0, 0, 0, true)],
+                true);
             return new RangeObservation("a", _state.ClusterId, 8, 8, window, sample);
         }
 
         internal RangePlacementHistory.Result Add(RangeObservation window, int pressure, ulong term = 1) =>
-            _history.Advance(_state, term, [window], new Dictionary<string, int> { ["a"] = pressure }, Clock);
+            _history.Advance(_state, term, [window], new Dictionary<string, int>(StringComparer.Ordinal) { ["a"] = pressure }, Clock);
     }
 }

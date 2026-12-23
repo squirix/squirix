@@ -399,15 +399,17 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
         _ = await NodeAsyncAssert.ThrowsAsync<IOException>(appendTask, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(log.Idempotency.Lookup("client", "pending", [1], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
-    }
 
-    /*
-     * The declared predecessor term stays 1 so a term-2 entry at index 2 conflicts with the term-1 predecessor and
-     * reaches the truncation path. Do not replace this with FollowerFoundationScenario.Append, which derives the
-     * predecessor term from the entry term and would be refused with LogMismatch.
-     */
-    private static FollowerLogAppendRequest Append(ulong index, ulong term, string payload) =>
-        new("leader", term, index - 1UL, index == 1UL ? 0UL : 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(index, term, Encoding.UTF8.GetBytes(payload))));
+        /*
+         * The declared predecessor term stays 1 so a term-2 entry at index 2 conflicts with the term-1 predecessor and
+         * reaches the truncation path. Do not replace this with FollowerFoundationScenario.Append, which derives the
+         * predecessor term from the entry term and would be refused with LogMismatch.
+         */
+        static FollowerLogAppendRequest Append(ulong index, ulong term, string payload)
+        {
+            return new("leader", term, index - 1UL, index == 1UL ? 0UL : 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(index, term, Encoding.UTF8.GetBytes(payload))));
+        }
+    }
 
     private static GroupIdempotencyRecord Outcome(string operationId, ulong logIndex) =>
         new("client", operationId, new byte[] { 1 }, new byte[] { 200 }, GroupRecordKind.UserMutation, DateTime.UnixEpoch, DateTime.UnixEpoch, logIndex, 1UL);

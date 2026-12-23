@@ -7,19 +7,24 @@ using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
-public sealed partial class RangeParticipantTests
+/// <summary>Verifies mutation authority, installation, and retry collection.</summary>
+public sealed partial class RangeParticipantMutationTests
 {
     /// <summary>X20. A cold source replays the committed removal and its exact retry receipt before the final fence.</summary>
     /// <param name="token">Test cancellation.</param>
@@ -32,7 +37,7 @@ public sealed partial class RangeParticipantTests
         var harness = new FusedWriteHarness(data, journal);
         var mutation = Removal(2);
         var expected = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true);
-        var authority = new RangeMutationCodec(Cluster, Parent, 1);
+        var authority = new RangeMutationCodec(ClusterId, Parent, 1);
         var freeze = Freeze with { Position = new(3, 2), Freeze = new(3, 2) };
         await using (var registry = Registry(root))
         {
@@ -62,8 +67,8 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(actual.OperationFingerprint.Span.SequenceEqual(expected.OperationFingerprint.Span)).IsTrue();
         _ = await Assert.That(actual.RoutingKey.Span.SequenceEqual("gone"u8)).IsTrue();
         _ = await Assert.That(actual.OutcomePayload.Span.SequenceEqual(expected.OutcomePayload.Span)).IsTrue();
-        _ = await Assert.That(current.Covers(Cluster, 3, 1, 2, "cache", "gone")).IsFalse();
-        var suffix = await RangeTransferChunks.ReadSuffixAsync(durable, Identity, new(1, 1), freeze, 3, token);
+        _ = await Assert.That(current.Covers(ClusterId, 3, 1, 2, "cache", "gone")).IsFalse();
+        var suffix = await RangeLogSuffix.ReadSuffixAsync(durable, Identity, new(1, 1), freeze, 3, token);
         _ = await Assert.That(suffix!.Count).IsEqualTo(2);
         _ = await Assert.That(authority.Decode(suffix[0].Payload, Cut).OperationId).IsEqualTo(actual.OperationId);
         _ = await Assert.That(suffix[1].PayloadSpan.SequenceEqual(freeze.Encode())).IsTrue();
@@ -82,7 +87,7 @@ public sealed partial class RangeParticipantTests
         await using var journal = await StallableJournal.CreateAsync(data, false, token);
         var harness = new FusedWriteHarness(data, journal);
         var index = frozen ? 3UL : 2UL;
-        var authority = new RangeMutationCodec(Cluster, frozen ? Parent : Parent with { Epoch = 2 }, 1);
+        var authority = new RangeMutationCodec(ClusterId, frozen ? Parent : Parent with { Epoch = 2 }, 1);
         await using (var registry = Registry(root))
         {
             var log = await OpenAsync(registry, Source, token);
@@ -101,24 +106,16 @@ public sealed partial class RangeParticipantTests
         await using var reopened = Registry(root);
         var durable = await OpenAsync(reopened, Source, token);
         var source = MutationParticipant(harness);
-        _ = await Assert.That(async () => await source.RestoreAsync(durable, index, token)).Throws<InvalidDataException>();
+        _ = await Assert.That(source.RestoreAsync(durable, index, token).AsTask()).Throws<InvalidDataException>();
         _ = await Assert.That(source.Capture(index).IsEmpty).IsTrue();
         _ = await Assert.That(source.Capture(index - 1).IsEmpty).IsTrue();
-    }
-
-    private static RangeParticipant MutationParticipant(FusedWriteHarness harness)
-    {
-        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
-        var payload = new RangeTransferPayload(inventory.Inventory, harness.Physical.RawReader, harness.Cache);
-        return new RangeParticipant(Cluster, Source.GroupId, () => Catalog(new RangeDecision(Change, 6)), payload,
-            static (_, _) => throw new InvalidOperationException("Unexpected source activation."));
     }
 
     /// <summary>X14. A frozen second member excludes the entire remove and cannot become an eviction victim.</summary>
     [Test]
     public async Task RevalidateEveryMemberAtSerialization()
     {
-        var anchor = Removal(3) with { KeyPayload = "alpha"u8.ToArray(), RangeFramed = true };
+        var anchor = Removal(3) with { KeyPayload = System.Text.Encoding.UTF8.GetBytes("alpha"), RangeFramed = true };
         var keys = ReplicaAtomicRemove.ValidateKeys(["omega", "alpha"]);
         var atomic = anchor with
         {
@@ -127,15 +124,15 @@ public sealed partial class RangeParticipantTests
             OutcomePayload = ReplicaAtomicRemove.EncodeRemoved(2),
         };
         var initial = Image(Source);
-        var bytes = RangeMutationAuthority.Prepare(new RangeServingPrefix(initial), null, atomic);
+        var bytes = RangeMutationAuthority.Prepare(new RangeServingPrefix(initial), null, in atomic);
         var decoded = RangeMutationCodec.Read(bytes, new(3, 2), out var authority);
         _ = await Assert.That(authority.Route).IsEqualTo(Parent);
-        _ = await Assert.That(ReplicaAtomicRemove.ReadKeys(in decoded)).IsEquivalentTo(keys);
+        _ = await Assert.That(ReplicaAtomicRemove.ReadKeys(in decoded).AsSpan().SequenceEqual(keys)).IsTrue();
 
-        var policy = new ReplicaEntryPolicy(Cluster, rangeFormat: true);
+        var policy = new ReplicaEntryPolicy(ClusterId, true);
         var owner = Parent.Owner.ToString("N");
         _ = await Assert.That(policy.IsWellFormed(owner, new FollowerLogEntry(3, 2, bytes))).IsTrue();
-        _ = await Assert.That(policy.IsWellFormed(owner, new FollowerLogEntry(3, 2, ReplicaLogCodec.Encode(atomic)))).IsFalse();
+        _ = await Assert.That(policy.IsWellFormed(owner, new FollowerLogEntry(3, 2, ReplicaLogCodec.Encode(in atomic)))).IsFalse();
         _ = await Assert.That(RangeMutationAuthority.Resolve(new RangeServingPrefix(initial), null, atomic with { RangeFramed = false })).IsNull();
 
         // A group can own both children. A single authority frame may still cover only one child.
@@ -144,9 +141,9 @@ public sealed partial class RangeParticipantTests
         var right = new RangeRoute(Guid.NewGuid(), boundary, Parent.End, Parent.Owner, 2);
         var split = new RangeServingPrefix(initial with { Owned = [left, right] });
         _ = await Assert.That(RangeMutationAuthority.Resolve(split, null, anchor)).IsNotNull();
-        _ = await Assert.That(RangeMutationAuthority.Resolve(split, null, anchor with { KeyPayload = "omega"u8.ToArray() })).IsNotNull();
+        _ = await Assert.That(RangeMutationAuthority.Resolve(split, null, anchor with { KeyPayload = System.Text.Encoding.UTF8.GetBytes("omega") })).IsNotNull();
         _ = await Assert.That(RangeMutationAuthority.Resolve(split, null, decoded)).IsNull();
-        _ = await Assert.That(() => RangeMutationAuthority.Prepare(split, null, atomic)).Throws<ServerCallException>();
+        _ = NodeExceptionAssert.For<ServerCallException>().Throws((split, atomic), static input => RangeMutationAuthority.Prepare(input.split, null, in input.atomic));
 
         var interval = RangePartitioner.Hash("alpha") < RangePartitioner.Hash("omega")
             ? Identity with { After = HandoffBoundary.FromKey("cache", "alpha"u8) }
@@ -158,38 +155,65 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(RangeMutationAuthority.Resolve(held, null, anchor with { EvictedKey = "omega" })).IsNull();
         var expiration = anchor with
         {
-            KeyPayload = "omega"u8.ToArray(),
+            KeyPayload = System.Text.Encoding.UTF8.GetBytes("omega"),
             OperationScope = ReplicaExpirationOperationId.OperationScope,
             RecordKind = GroupRecordKinds.Expiration,
             MutationKind = ReplicaMutationKinds.Expire,
         };
         _ = await Assert.That(RangeMutationAuthority.Resolve(held, null, expiration)).IsNull();
-        _ = await Assert.That(() => RangeMutationAuthority.Prepare(held, null, expiration)).Throws<ServerCallException>();
-        _ = await Assert.That(() => RangeMutationAuthority.Prepare(held, null, atomic)).Throws<ServerCallException>();
+        _ = NodeExceptionAssert.For<ServerCallException>().Throws((held, expiration), static input => RangeMutationAuthority.Prepare(input.held, null, in input.expiration));
+        _ = NodeExceptionAssert.For<ServerCallException>().Throws((held, atomic), static input => RangeMutationAuthority.Prepare(input.held, null, in input.atomic));
     }
 
-    private static ReplicaLogRecord Removal(ulong index)
+    internal static ReplicaLogRecord Removal(ulong index)
     {
         var time = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
         var operation = Guid.CreateVersion7(time).ToString("N");
-        return new ReplicaLogRecord(index, 2, operation, "cache", ReplicaOperationFingerprints.Remove(operation, "cache", "gone"),
-            GroupRecordKinds.UserMutation, "cache", "gone"u8.ToArray(), ReplicaMutationKinds.Remove, default,
-            ReplicaOutcomeCodec.Applied, 0, time.UtcTicks, 0);
+        return new ReplicaLogRecord(
+            index,
+            2,
+            operation,
+            "cache",
+            ReplicaOperationFingerprints.Remove(operation, "cache", "gone"),
+            GroupRecordKinds.UserMutation,
+            "cache",
+            System.Text.Encoding.UTF8.GetBytes("gone"),
+            ReplicaMutationKinds.Remove,
+            default,
+            ReplicaOutcomeCodec.Applied,
+            0,
+            time.UtcTicks,
+            0);
     }
 
-    private static async Task<bool> TryAppendAsync(
-        ReplicaGroupRegistry registry, RangeMutationCodec authority, ReplicaLogRecord mutation, CancellationToken token)
+    internal static async Task<bool> TryAppendAsync(
+        ReplicaGroupRegistry registry,
+        RangeMutationCodec authority,
+        ReplicaLogRecord mutation,
+        CancellationToken token)
     {
         var index = mutation.LogIndex;
-        var entry = new FollowerLogEntry(index, 2, authority.Encode(mutation));
+        var entry = new FollowerLogEntry(index, 2, authority.Encode(in mutation));
         var follower = new ReplicaFollower(registry, new SourceMembers());
         var batch = new FollowerBatch([entry], "b", 2, index - 1, index == 2 ? 1UL : 2UL, index - 1);
         return (await follower.AppendAsync(Source.StorageId, registry.TopologyFingerprint, 1, batch, token)).Success;
     }
 
+    private static RangeParticipant MutationParticipant(FusedWriteHarness harness)
+    {
+        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
+        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
+        return new RangeParticipant(
+            ClusterId,
+            Source.GroupId,
+            static () => Catalog(new RangeDecision(Change, 6)),
+            payload,
+            static (_, _) => throw new InvalidOperationException("Unexpected source activation."));
+    }
+
     private sealed class SourceMembers : IReplicaMembership
     {
-        public bool IsMember(string groupId, string nodeId) =>
-            groupId == Source.StorageId && nodeId is "a" or "b" or "c";
+        public bool IsMember(string groupId, string nodeId) => string.Equals(groupId, Source.StorageId, StringComparison.Ordinal) &&
+            (string.Equals(nodeId, "a", StringComparison.Ordinal) || string.Equals(nodeId, "b", StringComparison.Ordinal) || string.Equals(nodeId, "c", StringComparison.Ordinal));
     }
 }

@@ -142,15 +142,18 @@ public sealed class DynamicTopologyProbeTests
 
     /// <summary>A split raises both epochs but only ownership changes count as movement.</summary>
     [Test]
-    public async Task CountsOwnerChangesAcrossUnequalBoundaries()
+    public async Task CountsChangesAcrossUnequalBoundaries()
     {
         var view = Balanced();
         var end = RangeBoundaryCodec.EndOfSpace;
-        var initial = new DynamicTopologyProbe.InitialMap(view.ClusterId, 10,
-        [
-            new(0, end / 3U, Id(1), Id(51), 1),
-            new(end / 3U, end, Id(3), Id(52), 1),
-        ]);
+        var initial = new DynamicTopologyProbe.InitialMap(
+            view.ClusterId,
+            10,
+            [
+                new(0, end / 3U, Id(1), Id(51), 1),
+                new(end / 3U, end, Id(3), Id(52), 1),
+            ]);
+
         // Unchanged intersections are [0, 1/4) and [1/2, 3/4).
         var moved = DynamicTopologyProbe.MovedHashes(initial, view, false);
         _ = await Assert.That(moved).IsEqualTo(end / 2U);
@@ -160,19 +163,19 @@ public sealed class DynamicTopologyProbeTests
 
     private static byte[] Boundary(UInt128 value)
     {
-        bool final = value == RangeBoundaryCodec.EndOfSpace;
+        var final = value == RangeBoundaryCodec.EndOfSpace;
         var result = new byte[final ? RangeBoundaryCodec.EndSize : RangeBoundaryCodec.FiniteSize];
-        if (!RangeBoundaryCodec.TryWrite(result, value, final, out var length) || length != result.Length)
-            throw new InvalidOperationException("Invalid test boundary.");
-
-        return result;
+        return RangeBoundaryCodec.TryWrite(result, value, final, out var length) && length == result.Length
+            ? result
+            : throw new InvalidOperationException("Invalid test boundary.");
     }
 
     private static ClusterTopologyResponse Balanced(int groupCount = 4)
     {
         var view = new ClusterTopologyResponse { Version = 2, ClusterId = Id(101), Revision = 17, MapRevision = 12 };
-        var share = RangeBoundaryCodec.EndOfSpace / (uint)groupCount;
-        int extra = (int)(RangeBoundaryCodec.EndOfSpace % (uint)groupCount);
+        var count = uint.CreateChecked(groupCount);
+        var share = RangeBoundaryCodec.EndOfSpace / count;
+        var extra = int.CreateChecked(RangeBoundaryCodec.EndOfSpace % count);
         UInt128 first = 0;
         for (var i = 0; i < groupCount; i++)
         {

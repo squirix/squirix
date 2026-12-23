@@ -6,6 +6,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
@@ -23,8 +24,8 @@ public sealed class RangeParticipantWalTests
     private static readonly Guid Target = Guid.NewGuid();
     private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Source, 1);
     private static readonly RangeTransferIdentity Identity = new(Cluster, Guid.NewGuid(), Guid.NewGuid(), Parent, 0, Parent.End, Target, 1, 1, null, null);
-    private static readonly HandoffLogPosition Position = new(2, 1);
-    private static readonly RangeTransferRecord Freeze = new(Identity, Position, RangeTransferStep.Freeze, Position, 0, ReplicaTargetStageDigest.Empty);
+    private static readonly HandoffLogPosition FreezeStamp = new(2, 1);
+    private static readonly RangeTransferRecord Freeze = new(Identity, FreezeStamp, RangeTransferStep.Freeze, FreezeStamp, 0, ReplicaTargetStageDigest.Empty);
 
     /// <summary>A frame for another term, node, or cluster must not enter the recovered proposal tail.</summary>
     [Test]
@@ -35,31 +36,43 @@ public sealed class RangeParticipantWalTests
         var frame = new FollowerLogEntry(2, 1, Freeze.Encode());
         var factory = new ReplicaMutationFactory(new StubCache(), group, 2, TimeProvider.System, NullLogger.Instance) { EntryPolicy = policy };
         _ = await Assert.That(factory.Rebuild(frame).IsControlRecord).IsTrue();
-        _ = await Assert.That(() => factory.Rebuild(frame with { Term = 2 })).Throws<InvalidDataException>();
-        _ = await Assert.That(() => factory.Rebuild(frame with { LogIndex = 3 })).Throws<InvalidDataException>();
-        _ = await Assert.That(policy.IsWellFormed(Target.ToString("N"), frame)).IsFalse();
-        _ = await Assert.That(new ReplicaEntryPolicy(Target, true, 3).IsWellFormed(group, frame)).IsFalse();
-        _ = await Assert.That(new ReplicaEntryPolicy(Cluster).IsWellFormed(group, frame)).IsFalse();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((factory, frame), static input => input.factory.Rebuild(input.frame with { Term = 2 }));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((factory, frame), static input => input.factory.Rebuild(input.frame with { LogIndex = 3 }));
+        _ = await Assert.That(policy.IsWellFormed(Target.ToString("N"), in frame)).IsFalse();
+        _ = await Assert.That(new ReplicaEntryPolicy(Target, true, 3).IsWellFormed(group, in frame)).IsFalse();
+        _ = await Assert.That(new ReplicaEntryPolicy(Cluster).IsWellFormed(group, in frame)).IsFalse();
         _ = await Assert.That(policy.IsWellFormed(group, frame with { Payload = frame.Payload[..10] })).IsFalse();
     }
 
     /// <summary>Only a fully restored effect advances the applier. A retry of that position remains possible.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task FailedApplyRefusesServiceAndDoesNotAdvance(CancellationToken token)
+    public async Task FailedApplyBlocksServiceAndAdvance(CancellationToken token)
     {
         var participant = new Participant();
         var applier = new ReplicaGroupApplier(new StubCache(), NullLogger.Instance, Source.ToString("N"))
         {
-            RangeCluster = Cluster, ReplicaGroup = Source, RangeParticipant = participant,
+            RangeCluster = Cluster,
+            ReplicaGroup = Source,
+            RangeParticipant = participant,
         };
         applier.ResetTo(1);
         var original = Image(new(1, 1), []);
         applier.RecoverRangePrefix(Cluster, 1, original.Applied, original.Pack());
         var bytes = Freeze.Encode();
-        _ = await Assert.That(async () => await applier.ApplyAsync(2, bytes, token, term: 2)).Throws<InvalidDataException>();
+        async Task Invoke1Async()
+        {
+            await applier.ApplyAsync(2, bytes, token, term: 2);
+        }
+
+        _ = await Assert.That(Invoke1Async()).Throws<InvalidDataException>();
         _ = await Assert.That(participant.Calls).IsEqualTo(0);
-        _ = await Assert.That(async () => await applier.ApplyAsync(2, bytes, token, term: 1)).Throws<InvalidDataException>();
+        async Task Invoke2Async()
+        {
+            await applier.ApplyAsync(2, bytes, token, term: 1);
+        }
+
+        _ = await Assert.That(Invoke2Async()).Throws<InvalidDataException>();
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(1UL);
         _ = await Assert.That(applier.RangePrefix).IsNull();
         await applier.ApplyAsync(2, bytes, token, term: 1);

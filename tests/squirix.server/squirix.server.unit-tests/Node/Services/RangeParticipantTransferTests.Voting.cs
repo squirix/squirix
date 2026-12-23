@@ -7,6 +7,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
@@ -14,11 +15,12 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantReplayTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
-/// <summary>Verifies durable handoff boundaries across changes in authority.</summary>
-public sealed partial class RangeParticipantTests
+public sealed partial class RangeParticipantTransferTests
 {
     /// <summary>Promotion during a freeze and copy does not confer readiness to acknowledge an unapplied seal.</summary>
     /// <param name="replicas">Number of voters in either stable set.</param>
@@ -30,18 +32,21 @@ public sealed partial class RangeParticipantTests
     {
         using var directory = new TempDirectory("joint-handoff");
         ImmutableArray<string> members = replicas == 3 ? ["a", "b", "c", "f"] : ["a", "b", "c", "d", "e", "f"];
+
         // A voting change cannot cross a live range pin. Start both transfers in the new stable configuration.
         var left = Parent with { End = ulong.MaxValue };
         var right = new RangeRoute(Guid.NewGuid(), ulong.MaxValue, Parent.End, Target.GroupId, 1);
         var incoming = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), 1, 3, [left], [Child with { End = left.End }]);
-        var outgoing = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), 3, 1, [right],
+        var outgoing = new RangeChange(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            3,
+            1,
+            [right],
             [right with { Id = Guid.NewGuid(), Owner = Source.GroupId, Epoch = 2 }]);
-        var freeze = Freeze with { Identity = RangeHandoffProof.Identity(Cluster, outgoing), Position = new(4, 2), Freeze = new(4, 2) };
+        var freeze = Freeze with { Identity = RangeHandoffProof.Identity(ClusterId, outgoing), Position = new(4, 2), Freeze = new(4, 2) };
         var bytes = await ExportValuesAsync(token);
-        var chunk = new RangeTransferRecord(RangeHandoffProof.Identity(Cluster, incoming), new(5, 2),
-            RangeTransferStep.Chunk, Cut, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
-        var seal = new RangeTransferRecord(chunk.Identity, new(6, 2), RangeTransferStep.Seal, Cut, 1,
-            ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest), Seal: new(6, 2));
+        var (chunk, seal) = JointStage(incoming, bytes);
         await PrepareJointAsync(directory, members, freeze, chunk, seal, token);
 
         await using var recovered = OpenVoter(directory);
@@ -53,25 +58,20 @@ public sealed partial class RangeParticipantTests
         var caughtUp = new ElectionVoteRequest("f", 3, 6, 2) { EffectiveVoting = status.VotingConfiguration };
         _ = await Assert.That((await recovered.CheckPreVoteAsync(caughtUp, token)).Granted).IsTrue();
         _ = await Assert.That((await recovered.RequestVoteAsync(caughtUp, token)).Granted).IsTrue();
-        IFollowerLog log = recovered;
-        var catalog = Catalog(new RangeDecision(incoming, 6));
-        var ranges = catalog.Ranges!;
-        catalog = catalog with
-        {
-            Ranges = ranges with
-            {
-                Routes = [left, right],
-                Metadata = ranges.Metadata with { Decisions = [new(incoming, 6), new(outgoing, 7)] },
-            },
-        };
-        var participant = new RangeParticipant(Cluster, Target.GroupId, () => catalog, null!,
+        var log = recovered;
+        var catalog = JointCatalog(incoming, outgoing, in left, in right);
+        var participant = new RangeParticipant(
+            ClusterId,
+            Target.GroupId,
+            () => catalog,
+            UnusedPayload(),
             static (_, _) => throw new InvalidOperationException());
         _ = await Assert.That((status.LastAppliedIndex, status.CommitIndex)).IsEqualTo((5UL, 6UL));
         var before = (await participant.RestoreAsync(log, status.LastAppliedIndex, token))!;
         _ = await Assert.That(before.ForkReplay().Latest(outgoing.Attempt)).IsEqualTo(freeze);
         _ = await Assert.That(before.ForkReplay().Latest(incoming.Attempt)!.Step).IsEqualTo(RangeTransferStep.Chunk);
         _ = await Assert.That(before.CanReconfigure(5, 3)).IsFalse();
-        _ = await Assert.That(() => before.ForkReplay().Reconfigure(7)).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(before, static input => input.ForkReplay().Reconfigure(7));
         var entry = (await log.ReadEntriesAsync(6, 1, token)).Entries[0];
         var after = await participant.ApplyAsync(RangeTransferRecord.Decode(entry.PayloadSpan), token);
         _ = await Assert.That((await recovered.AdvanceAppliedAsync(6, token)).Success).IsTrue();
@@ -81,12 +81,17 @@ public sealed partial class RangeParticipantTests
         await using var stream = await RangeParticipantStage.OpenAsync(log, activation, token);
         var restored = new byte[bytes.Length];
         await stream.ReadExactlyAsync(restored, token);
-        _ = await Assert.That(stream.Length).IsEqualTo((long)bytes.Length);
+        _ = await Assert.That(stream.Length).IsEqualTo(bytes.LongLength);
         _ = await Assert.That(restored.AsSpan().SequenceEqual(bytes)).IsTrue();
     }
 
     private static async Task PrepareJointAsync(
-        string directory, ImmutableArray<string> members, RangeTransferRecord freeze, RangeTransferRecord chunk, RangeTransferRecord seal, CancellationToken token)
+        string directory,
+        ImmutableArray<string> members,
+        RangeTransferRecord freeze,
+        RangeTransferRecord chunk,
+        RangeTransferRecord seal,
+        CancellationToken token)
     {
         var incoming = 1UL << (members.Length - 1);
         var outgoing = incoming >> 1;
@@ -105,10 +110,13 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That((await original.AdvanceAppliedAsync(3, token)).Success).IsTrue();
         var image = Image(Target) with
         {
-            Applied = new(3, 2), Configuration = 3, Owned = [freeze.Identity.Parent],
+            Applied = new(3, 2),
+            Configuration = 3,
+            Owned = [freeze.Identity.Parent],
             Floors = [new(freeze.Identity.Start, freeze.Identity.End, -1)],
         };
-        ((IFollowerLog)original).BindRangeCapture(Cluster, _ => image.Pack());
+        IFollowerLog capture = original;
+        capture.BindRangeCapture(ClusterId, _ => image.Pack());
         _ = await Assert.That(await original.CompactThroughAsync(3, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
         await AppendAsVoterAsync(original, freeze, token);
         await AppendAsVoterAsync(original, chunk, token);
@@ -122,11 +130,16 @@ public sealed partial class RangeParticipantTests
     {
         var group = Target.StorageId;
         var options = new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System, LocalNodeId = "a" };
-        return new FollowerLog(directory, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, options, Cluster);
+        return new FollowerLog(directory, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, options, ClusterId);
     }
 
     private static async Task AppendVotingAsync(
-        FollowerLog log, ImmutableArray<string> members, ulong index, ulong previous, ulong next, CancellationToken token)
+        FollowerLog log,
+        ImmutableArray<string> members,
+        ulong index,
+        ulong previous,
+        ulong next,
+        CancellationToken token)
     {
         var voting = new ReplicaVotingConfiguration(members.Length, previous, next);
         var record = new ReplicaVotingRecord(index, 2, members, in voting);
@@ -142,5 +155,40 @@ public sealed partial class RangeParticipantTests
         var index = stage.Position.Index;
         var request = new FollowerLogAppendRequest("a", 2, index - 1, 2, index - 1, new[] { new FollowerLogEntry(index, 2, stage.Encode()) });
         _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
+    }
+
+    private static (RangeTransferRecord Chunk, RangeTransferRecord Seal) JointStage(RangeChange incoming, byte[] bytes)
+    {
+        var chunk = new RangeTransferRecord(
+            RangeHandoffProof.Identity(ClusterId, incoming),
+            new(5, 2),
+            RangeTransferStep.Chunk,
+            Cut,
+            0,
+            ReplicaTargetStageDigest.Hash(bytes),
+            bytes);
+        var seal = new RangeTransferRecord(
+            chunk.Identity,
+            new(6, 2),
+            RangeTransferStep.Seal,
+            Cut,
+            1,
+            ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest),
+            Seal: new(6, 2));
+        return (chunk, seal);
+    }
+
+    private static CatalogCheckpoint JointCatalog(RangeChange incoming, RangeChange outgoing, in RangeRoute left, in RangeRoute right)
+    {
+        var catalog = Catalog(new RangeDecision(incoming, 6));
+        var ranges = catalog.Ranges!;
+        return catalog with
+        {
+            Ranges = ranges with
+            {
+                Routes = [left, right],
+                Metadata = ranges.Metadata with { Decisions = [new(incoming, 6), new(outgoing, 7)] },
+            },
+        };
     }
 }

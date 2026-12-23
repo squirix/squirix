@@ -10,7 +10,6 @@ using Squirix.Server.Errors;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
@@ -46,8 +45,15 @@ public sealed class CatalogHandoffPeerClientTests
             Term = 2,
             Action = RangePeerAction.Append,
             Identity = identity,
-            Record = new RangeTransferRecord(identity, default, RangeTransferStep.Activate, new(8, 2), 0,
-                ReplicaTargetStageDigest.Empty, Seal: new(9, 2), Decision: new(5, 2)),
+            Record = new RangeTransferRecord(
+                identity,
+                default,
+                RangeTransferStep.Activate,
+                new(8, 2),
+                0,
+                ReplicaTargetStageDigest.Empty,
+                Seal: new(9, 2),
+                Decision: new(5, 2)),
         };
 
         _ = await Assert.That(activate.IsRequest()).IsTrue();
@@ -71,7 +77,7 @@ public sealed class CatalogHandoffPeerClientTests
 
     private sealed class UnexpectedLocalCall : IRangeHandoffHandler
     {
-        public Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken cancellationToken) =>
+        public Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken token) =>
             throw new InvalidOperationException("The activation must go through the remote peer channel.");
     }
 }

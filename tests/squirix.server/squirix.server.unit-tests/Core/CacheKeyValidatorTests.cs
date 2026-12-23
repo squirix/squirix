@@ -135,9 +135,9 @@ public sealed class CacheKeyValidatorTests : ServerUnitTestBase
 
     /// <summary>Malformed UTF-8 cannot alias a valid replacement character during direct lookup.</summary>
     [Test]
-    public async Task RejectsMalformedUtf8WithoutReplacingBytes()
+    public async Task RejectsMalformedUtf8WithoutReplacement()
     {
-        foreach (byte[] invalid in new byte[][] { [0xC0, 0x80], [0xED, 0xA0, 0x80], [0xF4, 0x90, 0x80, 0x80], [0xFF] })
+        foreach (var invalid in new byte[][] { [0xC0, 0x80], [0xED, 0xA0, 0x80], [0xF4, 0x90, 0x80, 0x80], [0xFF] })
             _ = await Assert.That(CacheKeyValidator.TryPrepareUtf8("orders", invalid, out _)).IsFalse();
 
         _ = await Assert.That(CacheKeyValidator.TryPrepareUtf8("orders", Encoding.UTF8.GetBytes("\uFFFD"), out _)).IsTrue();

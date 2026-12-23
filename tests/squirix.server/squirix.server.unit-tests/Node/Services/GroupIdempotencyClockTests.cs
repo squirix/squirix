@@ -12,12 +12,12 @@ using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
-using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
-namespace Squirix.Server.UnitTests.Persistence.Replication;
+namespace Squirix.Server.UnitTests.Node.Services;
 
 /// <summary>Group idempotency outcomes age on one clock: a restoring node never compares its clock with the capturing node's.</summary>
 [Immutable]

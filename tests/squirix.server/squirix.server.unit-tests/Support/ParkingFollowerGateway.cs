@@ -6,7 +6,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Storage.Replication;
 
-namespace Squirix.Server.UnitTests.Cluster.Replication;
+namespace Squirix.Server.UnitTests.Support;
 
 /// <summary>
 /// Follower transport double that parks every append until the test answers it, and records what each request carried; a call can

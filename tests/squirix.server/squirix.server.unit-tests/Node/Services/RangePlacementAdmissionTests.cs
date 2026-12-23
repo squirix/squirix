@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Services;
+using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -10,36 +11,41 @@ using static Squirix.Server.Node.Services.RangePlacementAdmission;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
+/// <summary>Checks range placement admission.</summary>
 public sealed class RangePlacementAdmissionTests
 {
     private static readonly RangeForegroundBudget Control = new(16L << 20, 1L << 20, 600000, 10);
 
+    /// <summary>Checks that breach breaks consecutive healthy execution windows.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task BreachBreaksConsecutiveHealthyExecutionWindows()
+    public async Task BreachBreaksHealthyStreak()
     {
         var trace = new RangeAdaptivePlannerTests.Trace(observeOnly: false, spare: true);
         var state = Configure(trace.State, Control);
         var planner = new RangeAdaptivePlanner(trace.Clock);
-        _ = planner.Observe(state, 2, trace.MemoryWindow(), forExecution: true);
+        _ = planner.Observe(state, 2, trace.MemoryWindow(), true);
         var bad = trace.MemoryWindow();
         var demand = bad[0].Demand;
         bad[0] = bad[0] with { Demand = demand with { Rows = [demand.Rows[0] with { Ambiguous = 1 }] } };
-        var blocked = planner.Observe(state, 2, bad, forExecution: true);
+        var blocked = planner.Observe(state, 2, bad, true);
         _ = await Assert.That(blocked.Admission).IsEqualTo(Veto.Foreground);
-        for (int i = 0; i < 2; i++)
-            _ = await Assert.That(planner.Observe(state, 2, trace.MemoryWindow(), forExecution: true).Choice).IsNull();
-        var recovered = planner.Observe(state, 2, trace.MemoryWindow(), forExecution: true);
+        for (var i = 0; i < 2; i++)
+            _ = await Assert.That(planner.Observe(state, 2, trace.MemoryWindow(), true).Choice).IsNull();
+        var recovered = planner.Observe(state, 2, trace.MemoryWindow(), true);
         _ = await Assert.That(recovered.Choice?.Kind).IsEqualTo(RangePlacementKind.Replica);
     }
 
+    /// <summary>Checks that admits measured replica move after budget round trip.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task AdmitsMeasuredReplicaMoveAfterBudgetRoundTrip()
+    public async Task BudgetRoundTripAllowsMeasuredMove()
     {
         var (trace, state, move, samples) = Candidate();
         _ = await Assert.That(move.Kind).IsEqualTo(RangePlacementKind.Replica);
         _ = await Assert.That(move.ReplicatedBytes).IsEqualTo(24L << 20);
         var packed = RangeCatalogCodec.Pack(state.Ranges!, [], int.MaxValue);
-        var restored = RangeCatalogCodec.Read(packed, 1, state.Revision, out int consumed);
+        var restored = RangeCatalogCodec.Read(packed, 1, state.Revision, out var consumed);
         _ = await Assert.That(consumed).IsEqualTo(packed.Length);
         _ = await Assert.That(restored.Metadata.Budget!.Hosts[3].Foreground).IsEqualTo(Control);
         _ = await Assert.That(Check(state with { Ranges = restored }, move, samples, trace.Clock)).IsEqualTo(Veto.None);
@@ -48,24 +54,31 @@ public sealed class RangePlacementAdmissionTests
         _ = await Assert.That(Check(state, move, samples, trace.Clock)).IsEqualTo(Veto.Missing);
     }
 
+    /// <summary>Checks that requires pinned control and successful foreground.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task RequiresPinnedControlAndSuccessfulForeground()
+    public async Task NeedsPinnedControlAndForeground()
     {
         var (trace, state, move, windows) = Candidate();
-        Veto With(RangeForegroundBudget? budget) => Check(Configure(state, budget), move, windows, trace.Clock);
+        Veto With(RangeForegroundBudget? budget)
+        {
+            return Check(Configure(state, budget), move, windows, trace.Clock);
+        }
+
         _ = await Assert.That(With(null)).IsEqualTo(Veto.Missing);
         _ = await Assert.That(With(Control with { ControlP99Ticks = 500000 })).IsEqualTo(Veto.Latency);
         _ = await Assert.That(With(Control with { ControlRequestsPerSecond = 11 })).IsEqualTo(Veto.Throughput);
         _ = await Assert.That(With(Control with { DiskBytesPerSecond = 9L << 20 })).IsEqualTo(Veto.Disk);
-        _ = await Assert.That(() => Configure(state, Control with { DiskBytesPerSecond = 0 }).Validate())
-            .Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(state, static input => Configure(input, Control with { DiskBytesPerSecond = 0 }).Validate());
         var demand = windows[0].Demand;
         windows[0] = windows[0] with { Demand = demand with { Rows = [demand.Rows[0] with { Ambiguous = 1 }] } };
         _ = await Assert.That(Check(state, move, windows, trace.Clock)).IsEqualTo(Veto.Foreground);
     }
 
+    /// <summary>Checks that counts actual writes and foreground even on an idle learner.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task CountsActualWritesAndForegroundEvenOnAnIdleLearner()
+    public async Task IdleLearnerStillCountsTraffic()
     {
         var (trace, state, move, windows) = Candidate();
         var host = windows[3].Resources;
@@ -86,6 +99,8 @@ public sealed class RangePlacementAdmissionTests
         _ = await Assert.That(With(host)).IsEqualTo(Veto.Missing);
     }
 
+    /// <summary>Checks that rejects lag only above two seconds.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task RejectsLagOnlyAboveTwoSeconds()
     {
@@ -110,9 +125,11 @@ public sealed class RangePlacementAdmissionTests
         _ = planner.Observe(state, 2, trace.MemoryWindow());
         _ = planner.Observe(state, 2, trace.MemoryWindow());
         var windows = trace.MemoryWindow();
-        var choice = planner.Observe(state, 2, windows).Choice ?? throw new InvalidOperationException("Expected a replica recommendation.");
+        var choice = planner.Observe(state, 2, windows).Choice ?? MissingRecommendation();
         return (trace, state, choice, windows);
     }
+
+    private static RangePlacementIntent MissingRecommendation() => throw new InvalidOperationException("Expected a replica recommendation.");
 
     private static CatalogCheckpoint Configure(CatalogCheckpoint state, RangeForegroundBudget? control)
     {
@@ -120,7 +137,7 @@ public sealed class RangePlacementAdmissionTests
         var metadata = ranges.Metadata;
         var budget = metadata.Budget!;
         var hosts = budget.Hosts.ToBuilder();
-        for (int i = 0; i < hosts.Count; i++)
+        for (var i = 0; i < hosts.Count; i++)
             hosts[i] = hosts[i] with { Foreground = control };
         var policy = metadata.Policy with { Execution = new(false, true, false, false, false) };
         var next = metadata with { Budget = budget with { Hosts = hosts.ToImmutable() }, Policy = policy };

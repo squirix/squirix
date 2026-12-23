@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using Squirix.Server.Node.Services;
+using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -12,12 +13,14 @@ public sealed class RangeLoadBinsTests
 {
     private static readonly UInt128 End = (UInt128)1 << 64;
 
+    /// <summary>Checks that more than sixty four hashes retain every resource weight across the full space.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task MoreThanSixtyFourHashesRetainEveryResourceWeightAcrossTheFullSpace()
+    public async Task FullSpaceRetainsAllResourceWeights()
     {
         var ascending = new RangeLoadBins(0, End);
         var descending = new RangeLoadBins(0, End);
-        for (int i = 0; i < 1024; i++)
+        for (var i = 0; i < 1024; i++)
         {
             Add(ascending, i);
             Add(descending, 1023 - i);
@@ -26,23 +29,25 @@ public sealed class RangeLoadBinsTests
         var bins = ascending.Snapshot();
         _ = await Assert.That(bins.Length).IsEqualTo(256);
         _ = await Assert.That(bins.AsSpan().SequenceEqual(descending.Snapshot())).IsTrue();
-        for (int i = 0; i < bins.Length; i++)
+        for (var i = 0; i < bins.Length; i++)
         {
-            ulong first = (ulong)i << 56;
-            ulong last = i == 255 ? ulong.MaxValue : first + (3UL << 54);
+            var first = ulong.CreateChecked(i) << 56;
+            var last = i == 255 ? ulong.MaxValue : first + (3UL << 54);
             _ = await Assert.That(bins[i]).IsEqualTo(new RangeLoadBin(first, last, 2, 2, 202, 100));
         }
 
         static void Add(RangeLoadBins window, int i)
         {
-            ulong hash = i == 1023 ? ulong.MaxValue : (ulong)i << 54;
-            bool write = (i & 1) != 0;
+            var hash = i == 1023 ? ulong.MaxValue : ulong.CreateChecked(i) << 54;
+            var write = (i & 1) != 0;
             window.Observe(hash, write, write ? 100 : 1);
         }
     }
 
+    /// <summary>Checks that non aligned offset keeps actual extrema and does not split collisions.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task NonAlignedOffsetKeepsActualExtremaAndDoesNotSplitCollisions()
+    public async Task OffsetPreservesExtremaAndCollisions()
     {
         // Width 513 gives the first bucket three possible hashes, followed by two per bucket.
         var window = new RangeLoadBins(100, 613);
@@ -61,8 +66,10 @@ public sealed class RangeLoadBinsTests
         _ = await Assert.That(bins[0].Hash).IsEqualTo(101UL);
     }
 
+    /// <summary>Checks that adjacent top hashes remain distinct even in the last single hash range.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task AdjacentTopHashesRemainDistinctEvenInTheLastSingleHashRange()
+    public async Task AdjacentTopHashesRemainDistinct()
     {
         var pair = new RangeLoadBins(ulong.MaxValue - 1, End);
         pair.Observe(ulong.MaxValue, true, 1);
@@ -75,18 +82,20 @@ public sealed class RangeLoadBinsTests
         _ = await Assert.That(singleton.Snapshot()[0]).IsEqualTo(bins[1]);
     }
 
+    /// <summary>Checks that invalid input or overflow leaves no partial charge.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task InvalidInputOrOverflowLeavesNoPartialCharge()
+    public async Task BadChargeLeavesNoPartialState()
     {
-        _ = await Assert.That(() => { _ = new RangeLoadBins(1, 1); }).Throws<ArgumentOutOfRangeException>();
-        _ = await Assert.That(() => { _ = new RangeLoadBins(0, End + 1); }).Throws<ArgumentOutOfRangeException>();
+        _ = await Assert.That(static () => { _ = new RangeLoadBins(1, 1); }).Throws<ArgumentOutOfRangeException>();
+        _ = await Assert.That(static () => { _ = new RangeLoadBins(0, End + 1); }).Throws<ArgumentOutOfRangeException>();
         var window = new RangeLoadBins(1, 3);
-        _ = await Assert.That(() => window.Observe(0, false, 0)).Throws<ArgumentOutOfRangeException>();
-        _ = await Assert.That(() => window.Observe(3, false, 0)).Throws<ArgumentOutOfRangeException>();
-        _ = await Assert.That(() => window.Observe(1, false, -1)).Throws<ArgumentOutOfRangeException>();
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(window, static input => input.Observe(0, false, 0));
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(window, static input => input.Observe(3, false, 0));
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(window, static input => input.Observe(1, false, -1));
         _ = await Assert.That(window.Snapshot().Length).IsEqualTo(0);
         window.Observe(1, false, long.MaxValue);
-        _ = await Assert.That(() => window.Observe(1, true, 1)).Throws<OverflowException>();
+        _ = NodeExceptionAssert.For<OverflowException>().Throws(window, static input => input.Observe(1, true, 1));
         _ = await Assert.That(window.Snapshot()[0]).IsEqualTo(new RangeLoadBin(1, 1, 1, 0, long.MaxValue, long.MaxValue));
     }
 }

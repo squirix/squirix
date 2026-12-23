@@ -217,6 +217,8 @@ public sealed class ReplicaReadinessProbeTests
     }
 
     /// <summary>A recycled index in another term grants neither a contact nor a verified prefix.</summary>
+    /// <param name="term">The term reported by the follower.</param>
+    /// <param name="success">Whether the follower acknowledged the append.</param>
     [Test]
     [Arguments(1, true)]
     [Arguments(1, false)]
@@ -231,7 +233,7 @@ public sealed class ReplicaReadinessProbeTests
         _ = state.BecomeLeader(2UL);
         time.Advance(options.ElectionTimeout);
         var followers = new ScriptedFollowers();
-        followers.Answer("n2", new FollowerLogAppendResult(success, success ? string.Empty : RefusalCodes.LogMismatch, (ulong)term, 3));
+        followers.Answer("n2", new FollowerLogAppendResult(success, success ? string.Empty : RefusalCodes.LogMismatch, ulong.CreateChecked(term), 3));
         var healthy = followers.Hang("n3");
         var probing = ProbeAsync(followers, [false, true, true], 1, CancellationToken.None, state, 2UL);
         var waiting = !probing.IsCompleted;

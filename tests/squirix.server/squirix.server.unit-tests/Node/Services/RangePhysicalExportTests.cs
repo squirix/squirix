@@ -4,7 +4,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
@@ -14,11 +13,11 @@ using Squirix.Server.Storage.Replication;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using TUnit.Mocks;
-using TUnit.Mocks.Generated;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
@@ -39,10 +38,10 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         var origin = new ReplicaEntryOrigin(Group, 7);
         var deadline = clock.GetUtcNow().UtcDateTime.AddMinutes(1);
         var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("first"), 11, deadline)
-            .WithReplicaOrigin(prior).MoveToReplica(in origin);
+            .WithReplicaOrigin(in prior).MoveToReplica(in origin);
         owner.Set(Key, entry, token);
         var neighbor = new CacheKey("cache", "neighbor");
-        owner.Set(neighbor, entry.WithReplicaOrigin(prior), token);
+        owner.Set(neighbor, entry.WithReplicaOrigin(in prior), token);
         clock.Advance(TimeSpan.FromMinutes(2));
         var prefix = Prefix();
         var metadata = prefix.Image.Pack();
@@ -59,9 +58,9 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
             _ = await Assert.That(item.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
             _ = await Assert.That(JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(item.Payload.Span, item.ExpiresUtcTicks, out var restored, out _)).IsTrue();
             _ = await Assert.That(restored!.Value.Memory.Span.SequenceEqual("first"u8)).IsTrue();
-            _ = await Assert.That(restored!.ReplicaOrigin).IsEqualTo(origin);
-            _ = await Assert.That(restored!.CurrentVersion).IsEqualTo(prior);
-            _ = await Assert.That(restored!.Version).IsEqualTo(11L);
+            _ = await Assert.That(restored.ReplicaOrigin).IsEqualTo(origin);
+            _ = await Assert.That(restored.CurrentVersion).IsEqualTo(prior);
+            _ = await Assert.That(restored.Version).IsEqualTo(11L);
         }
 
         _ = await Assert.That(count).IsEqualTo(1);
@@ -77,7 +76,7 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
     {
         var (owner, entries) = Create(new FakeTimeProvider(DateTimeOffset.UnixEpoch));
         var origin = foreign ? new ReplicaEntryOrigin(Guid.NewGuid(), 1) : new ReplicaEntryOrigin(Group, 8);
-        owner.Set(Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("x")).WithReplicaOrigin(origin), token);
+        owner.Set(Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("x")).WithReplicaOrigin(in origin), token);
         var prefix = Prefix();
         var metadata = prefix.Image.Pack();
         await using var frozen = new ReplicaGroupEntries.Frozen(entries);
@@ -93,10 +92,12 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         var prefix = Prefix();
         var metadata = prefix.Image.Pack();
         await using var frozen = new ReplicaGroupEntries.Frozen(entries);
-        _ = await Assert.That(async () =>
+        async Task CaptureCanceledAsync()
         {
             _ = await frozen.CaptureAsync(prefix, metadata, new CancellationToken(true));
-        }).Throws<OperationCanceledException>();
+        }
+
+        _ = await Assert.That(CaptureCanceledAsync()).Throws<OperationCanceledException>();
         _ = await Assert.That(frozen.Matches(metadata)).IsFalse();
     }
 
@@ -117,7 +118,7 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         var origin = new ReplicaEntryOrigin(Group, 4);
         foreach (var key in new[] { "x{a}", "abc" })
         {
-            owner.Set(new CacheKey("cache", key), new NodeCacheEntry<StoredValue>(StoredValue.FromText(key)).WithReplicaOrigin(origin), token);
+            owner.Set(new CacheKey("cache", key), new NodeCacheEntry<StoredValue>(StoredValue.FromText(key)).WithReplicaOrigin(in origin), token);
             _ = await Assert.That(prefix.Covers(image.Cluster, 7, 1, 2, "cache", key)).IsFalse();
             _ = await Assert.That(prefix.CoversPhysical(image.Cluster, 7, 1, 2, "cache", key)).IsTrue();
             _ = await Assert.That(prefix.CoversPhysical(image.Cluster, 7, 1, 2, "other", key)).IsFalse();
@@ -131,7 +132,10 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         await foreach (var item in frozen.ReadAsync(token))
         {
             count++;
-            seen |= item.Key.Span.SequenceEqual("x{a}"u8) ? 1 : item.Key.Span.SequenceEqual("abc"u8) ? 2 : 0;
+            if (item.Key.Span.SequenceEqual("x{a}"u8))
+                seen |= 1;
+            else if (item.Key.Span.SequenceEqual("abc"u8))
+                seen |= 2;
             _ = await Assert.That(JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(
                 item.Payload.Span, item.ExpiresUtcTicks, out var restored, out _)).IsTrue();
             _ = await Assert.That(restored!.Value.Memory.Span.SequenceEqual(item.Key.Span)).IsTrue();
@@ -146,13 +150,23 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
     /// <summary>The geometry exemption must not clear a live transfer pin in a disjoint range.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task ConcurrentTransferStillBlocksGeometryReseed(CancellationToken token)
+    public async Task TransferBlocksGeometryReseed(CancellationToken token)
     {
         var (_, entries) = Create(new FakeTimeProvider(DateTimeOffset.UnixEpoch));
         var image = GeometryImage(true);
         var neighbor = image.Owned[^1];
-        var id = new RangeTransferIdentity(image.Cluster, Guid.NewGuid(), Guid.NewGuid(), neighbor, neighbor.Start,
-            neighbor.End, Guid.NewGuid(), 1, 1, null, null);
+        var id = new RangeTransferIdentity(
+            image.Cluster,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            neighbor,
+            neighbor.Start,
+            neighbor.End,
+            Guid.NewGuid(),
+            1,
+            1,
+            null,
+            null);
         var freeze = new RangeTransferRecord(id, image.Applied, RangeTransferStep.Freeze, image.Applied, 0, ReplicaTargetStageDigest.Empty);
         image = image with { History = [.. image.History, freeze.Encode()] };
         var prefix = new RangeServingPrefix(image);
@@ -175,8 +189,7 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         return image with
         {
             Owned = applied ? [lower, upper, neighbor] : [parent, neighbor],
-            Floors = applied ? [new(0, lower.End, -1), new(upper.Start, upper.End, -1), new(neighbor.Start, neighbor.End, -1)]
-                : [new(0, parent.End, -1), new(neighbor.Start, neighbor.End, -1)],
+            Floors = applied ? [new(0, lower.End, -1), new(upper.Start, upper.End, -1), new(neighbor.Start, neighbor.End, -1)] : [new(0, parent.End, -1), new(neighbor.Start, neighbor.End, -1)],
             History = applied ? [fence.Encode(), apply.Encode()] : [fence.Encode()],
         };
     }
@@ -186,7 +199,7 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         var cache = new NodeCache<SlotValue>(clock, null, (null, true), expiry: DeadlineAuthority.CommittedRecords);
         ICacheOwner<StoredValue> owner = new AcorinCacheAdapter<StoredValue>(cache, clock);
         var locator = INodeLocator.Mock(MockBehavior.Strict);
-        return (owner, new ReplicaGroupEntries(owner, locator.Object, cache.Inventory, owner.RawReader));
+        return (owner, new ReplicaGroupEntries(owner, locator.Object, cache.RangeKeys(), owner.RawReader));
     }
 
     private static RangeServingPrefix Prefix()

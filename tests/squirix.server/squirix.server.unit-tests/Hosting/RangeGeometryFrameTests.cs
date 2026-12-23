@@ -10,7 +10,7 @@ using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Transport.Wire;
@@ -25,8 +25,14 @@ public sealed class RangeGeometryFrameTests
 {
     private static readonly Guid Cluster = Id(1);
     private static readonly RangeRoute Parent = new(Id(2), 0, RangeBoundaryCodec.EndOfSpace, Id(3), 1);
-    private static readonly RangeChange Change = new(Id(4), Id(5), 1, 1, [Parent],
+    private static readonly RangeChange Change = new(
+        Id(4),
+        Id(5),
+        1,
+        1,
+        [Parent],
         [Parent with { Id = Id(6), Epoch = 2, End = 10 }, Parent with { Id = Id(7), Epoch = 2, Start = 10 }]);
+
     private static readonly RangeDecision Reserved = new(Change, 4);
     private static readonly RangeGeometryRecord Fence = new(Cluster, Change, 4, RangeGeometryStep.Fence, new(5, 2), new(5, 2));
 
@@ -61,7 +67,12 @@ public sealed class RangeGeometryFrameTests
     [Test]
     public async Task MergeRejectsMixedGeometryProof()
     {
-        var merged = new RangeChange(Change.Plan, Change.Attempt, 1, 1, Change.Successors,
+        var merged = new RangeChange(
+            Change.Plan,
+            Change.Attempt,
+            1,
+            1,
+            Change.Successors,
             [Parent with { Id = Id(8), Epoch = 4 }]);
         var reserve = Reserved with { Change = merged };
         var request = RoundTrip(Frame(reserve));
@@ -73,7 +84,7 @@ public sealed class RangeGeometryFrameTests
         var apply = fence with { Step = RangeGeometryStep.Apply, Position = new(7, 3), Decision = new(6, 4) };
         var applied = RoundTrip(Frame(commit, apply));
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), commit, applied)).IsTrue();
-        foreach (int i in new[] { 0, 1 })
+        foreach (var i in new[] { 0, 1 })
         {
             var changed = merged with { Parents = merged.Parents.SetItem(i, merged.Parents[i] with { Epoch = 3 }) };
             var other = fence with { Change = changed };
@@ -89,10 +100,13 @@ public sealed class RangeGeometryFrameTests
     {
         var request = RoundTrip(Frame(Reserved));
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
-        CatalogCheckpoint State(RangeDecision proof) => new(Cluster, 10, null)
+        CatalogCheckpoint State(RangeDecision proof)
         {
-            Ranges = new RangeCatalogState(10, [Parent], metadata with { Decisions = [proof] }),
-        };
+            return new(Cluster, 10, null)
+            {
+                Ranges = new RangeCatalogState(10, [Parent], metadata with { Decisions = [proof] }),
+            };
+        }
 
         _ = await Assert.That(request.Find(State(Reserved))).IsEqualTo(Reserved);
         _ = await Assert.That(request.Find(State(Reserved) with { ClusterId = Id(99) })).IsNull();
@@ -103,9 +117,9 @@ public sealed class RangeGeometryFrameTests
         _ = await Assert.That(request.Find(State(Reserved with { Released = 9 }))).IsNull();
         _ = await Assert.That(Frame(Reserved, Fence).Find(State(Reserved))).IsNull();
         var bytes = request.ToByteArray();
-        _ = await Assert.That(() => RangeGeometryFrame.Parser.ParseFrom(bytes.AsSpan(0, bytes.Length - 1))).Throws<InvalidDataException>();
-        _ = await Assert.That(() => RangeGeometryFrame.Parser.ParseFrom([.. bytes, 0])).Throws<InvalidDataException>();
-        _ = await Assert.That(() => RangePeerFrame.Parser.ParseFrom(bytes)).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeGeometryFrame.Parser.ParseFrom(input.AsSpan(0, input.Length - 1)));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeGeometryFrame.Parser.ParseFrom([.. input, 0]));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangePeerFrame.Parser.ParseFrom(input));
     }
 
     /// <summary>Authorization is checked before any leader or catalog access can dispatch a mutation.</summary>
@@ -116,14 +130,17 @@ public sealed class RangeGeometryFrameTests
         using var root = new TempDirectory("geometry-rpc");
         var manifest = new GenesisManifest(GenesisManifest.RangeVersion, Cluster, [Node("a"), Node("b"), Node("c")]);
         var catalog = new CatalogHostState(root, manifest, "a", null);
-        using var participant = new CatalogHandoffParticipant(catalog, null!);
-        var exception = await Assert.That(async () => await participant.ExecuteGeometryAsync("other", Frame(Reserved), token))
-            .Throws<ServerCallException>();
-        _ = await Assert.That(exception!.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
+        await using var leaders = new ReplicaGroupCommitters([], "a", new FixtureRangeLocator(["a", "b", "c"]), TimeProvider.System);
+        using var participant = new CatalogHandoffParticipant(catalog, leaders);
+        var exception = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            participant.ExecuteGeometryAsync("other", Frame(Reserved), token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(exception.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
         _ = await Assert.That(await participant.ExecuteGeometryAsync("a", Frame(Reserved), token)).IsNull();
 
-        static CatalogNodeIdentity Node(string name) =>
-            new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+        static CatalogNodeIdentity Node(string name)
+        {
+            return new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+        }
     }
 
     /// <summary>Geometry has a dedicated replication opcode over the authenticated peer channel.</summary>
@@ -146,17 +163,21 @@ public sealed class RangeGeometryFrameTests
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, Reserved, await call.WaitAsync(token))).IsTrue();
     }
 
+    /// <summary>Checks that split observation is bound to fence.</summary>
+    /// <param name="separable">Whether the keys can be separated by hash.</param>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     [Arguments(true)]
     [Arguments(false)]
     public async Task SplitObservationIsBoundToFence(bool separable)
     {
         var observed = RoundTrip(Frame(Reserved, Fence, separable: separable));
-        _ = await Assert.That(observed.Separable).IsEqualTo((bool?)separable);
-        _ = await Assert.That(() => Frame(Reserved, separable: separable).ToByteArray()).Throws<InvalidDataException>();
+        bool? expected = separable;
+        _ = await Assert.That(observed.Separable).IsEqualTo(expected);
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(separable, static input => _ = Frame(Reserved, separable: input).ToByteArray());
         var committed = Reserved with { Barrier = Fence.Position, Decision = 6, DecisionTerm = 4, Digest = Fence.FenceDigest() };
         var apply = Fence with { Step = RangeGeometryStep.Apply, Position = new(7, 3), Decision = new(6, 4) };
-        _ = await Assert.That(() => Frame(committed, apply, separable: separable).ToByteArray()).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((committed, apply, separable), static state => _ = Frame(state.committed, state.apply, separable: state.separable).ToByteArray());
     }
 
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
@@ -165,8 +186,14 @@ public sealed class RangeGeometryFrameTests
 
     private static RangeGeometryFrame Frame(RangeDecision proof, RangeGeometryRecord? item = null, ulong term = 3, bool? separable = null) => new()
     {
-        Cluster = Cluster, Group = Parent.Owner, Attempt = proof.Change.Attempt,
-        Reservation = proof.Reservation, Decision = proof.Decision, Published = proof.Published,
-        Term = item == null ? 0 : term, Record = item, Separable = separable,
+        Cluster = Cluster,
+        Group = Parent.Owner,
+        Attempt = proof.Change.Attempt,
+        Reservation = proof.Reservation,
+        Decision = proof.Decision,
+        Published = proof.Published,
+        Term = item == null ? 0 : term,
+        Record = item,
+        Separable = separable,
     };
 }

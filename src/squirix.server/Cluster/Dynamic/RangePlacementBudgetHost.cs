@@ -28,6 +28,7 @@ internal sealed record RangePlacementBudgetHost(
     RangePlacementResources PerReplica,
     ulong EnrolledAt = 0)
 {
+    [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal RangeForegroundBudget? Foreground { get; init; }
 

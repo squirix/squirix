@@ -30,15 +30,15 @@ public sealed class RangeExpansionPlanTests
         _ = await Assert.That(plan.AsSpan().SequenceEqual(repeat.AsSpan())).IsTrue();
 
         var space = (UInt128)ulong.MaxValue + 1;
-        var share = space / (uint)(count + 1);
-        int remainder = (int)(space % (uint)(count + 1));
+        var share = space / uint.CreateChecked(count + 1);
+        var remainder = (int)(space % uint.CreateChecked(count + 1));
         UInt128 moved = 0;
-        for (int i = 0; i < count; i++)
+        for (var i = 0; i < count; i++)
         {
             var step = plan[i];
             _ = await Assert.That(step.Parent).IsEqualTo(parents[i]);
             _ = await Assert.That(step.Target).IsEqualTo(target);
-            int rank = first ? 1 : 0;
+            var rank = first ? 1 : 0;
             foreach (var other in parents)
             {
                 if (string.CompareOrdinal(other.Owner.ToString("N"), step.Parent.Owner.ToString("N")) < 0)
@@ -59,25 +59,25 @@ public sealed class RangeExpansionPlanTests
     {
         var parents = Founders(3);
         var target = Id(1);
-        await Refused([], target);
-        await Refused(parents, Guid.Empty);
-        await Refused(parents, parents[2].Owner);
-        await Refused(Founders(257), target);
+        await RefusedAsync([], target);
+        await RefusedAsync(parents, Guid.Empty);
+        await RefusedAsync(parents, parents[2].Owner);
+        await RefusedAsync(Founders(257), target);
         var (a, b, c) = (parents[0], parents[1], parents[2]);
-        await Refused([a, b, c with { Owner = b.Owner }], target);
-        await Refused([a, b, c with { Owner = Guid.Empty }], target);
-        await Refused([a, b, c with { Id = a.Id }], target);
-        await Refused([a, b, c with { Id = Guid.Empty }], target);
-        await Refused([a, b, c with { Epoch = 0 }], target);
-        await Refused([a, b, c with { Epoch = ulong.MaxValue - 1 }], target);
-        await Refused([a, b, c with { Start = c.Start - 1 }], target);
-        await Refused([a, b, c with { Start = c.Start + 1 }], target);
-        await Refused([a, b, c with { End = ulong.MaxValue }], target);
-        await Refused([a, b, c with { End = c.End + 1 }], target);
-        await Refused([a with { End = a.End - 1 }, b with { Start = b.Start - 1 }, c], target);
+        await RefusedAsync([a, b, c with { Owner = b.Owner }], target);
+        await RefusedAsync([a, b, c with { Owner = Guid.Empty }], target);
+        await RefusedAsync([a, b, c with { Id = a.Id }], target);
+        await RefusedAsync([a, b, c with { Id = Guid.Empty }], target);
+        await RefusedAsync([a, b, c with { Epoch = 0 }], target);
+        await RefusedAsync([a, b, c with { Epoch = ulong.MaxValue - 1 }], target);
+        await RefusedAsync([a, b, c with { Start = c.Start - 1 }], target);
+        await RefusedAsync([a, b, c with { Start = c.Start + 1 }], target);
+        await RefusedAsync([a, b, c with { End = ulong.MaxValue }], target);
+        await RefusedAsync([a, b, c with { End = c.End + 1 }], target);
+        await RefusedAsync([a with { End = a.End - 1 }, b with { Start = b.Start - 1 }, c], target);
     }
 
-    private static async Task Refused(RangeRoute[] parents, Guid target)
+    private static async Task RefusedAsync(RangeRoute[] parents, Guid target)
     {
         _ = await Assert.That(RangeExpansionPlan.TryCreate(parents, target, out var plan)).IsFalse();
         _ = await Assert.That(plan.IsEmpty).IsTrue();
@@ -86,10 +86,10 @@ public sealed class RangeExpansionPlanTests
     private static RangeRoute[] Founders(int count)
     {
         var routes = new RangeRoute[count];
-        for (int i = 0; i < count; i++)
+        for (var i = 0; i < count; i++)
         {
-            var start = RangeBoundaryCodec.EndOfSpace * (uint)i / (uint)count;
-            var end = RangeBoundaryCodec.EndOfSpace * (uint)(i + 1) / (uint)count;
+            var start = RangeBoundaryCodec.EndOfSpace * uint.CreateChecked(i) / uint.CreateChecked(count);
+            var end = RangeBoundaryCodec.EndOfSpace * uint.CreateChecked(i + 1) / uint.CreateChecked(count);
             routes[i] = new RangeRoute(Id(i + 1000), (ulong)start, end, Id(count - i + 1), 1);
         }
 

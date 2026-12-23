@@ -11,7 +11,7 @@ using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Testing;
 
-namespace Squirix.Server.UnitTests.Cluster.Replication;
+namespace Squirix.Server.UnitTests.Support;
 
 /// <summary>A voter set that answers by a script across rounds, and a leadership that records what the election driver asked of it.</summary>
 internal static class ElectionTestDoubles
@@ -226,7 +226,10 @@ internal static class ElectionTestDoubles
         internal Action? DuringRetirement { get; set; }
 
         public Task<bool> FenceTransferAsync(
-            string groupId, ulong term, CancellationToken cancellationToken, (ReplicaVotingRecord Voting, int Slot)? startup = null,
+            string groupId,
+            ulong term,
+            CancellationToken cancellationToken,
+            (ReplicaVotingRecord Voting, int Slot)? startup = null,
             RangeVoluntaryTransfer? voluntary = null)
         {
             if (startup is not { } candidate)

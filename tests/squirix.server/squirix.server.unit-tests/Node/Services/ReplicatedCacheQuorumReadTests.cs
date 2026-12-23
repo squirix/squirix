@@ -200,13 +200,19 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
         cache.OnLookup = () => state.ObserveHigherTerm(3UL);
         var replicated = new ReplicatedCache(cache, committers, true);
         var key = new CacheKey(CacheName, "b");
-        Task reading = valueOnly
-            ? replicated.GetValueAsync(key, cancellationToken).AsTask()
-            : replicated.GetEntryAsync(key, cancellationToken).AsTask();
+        var reading = ReadAsync();
         await PollAsync(time, reading);
         var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(reading, HangGuard, TimeProvider.System, cancellationToken);
         _ = await Assert.That(state.ReadRoute().HighestObservedTerm).IsEqualTo(3UL);
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadQuorumUnconfirmedDetail));
+
+        async Task ReadAsync()
+        {
+            if (valueOnly)
+                _ = await replicated.GetValueAsync(key, cancellationToken);
+            else
+                _ = await replicated.GetEntryAsync(key, cancellationToken);
+        }
     }
 
     /// <summary>A leader that lost its authority in the led term, asked to fence a read directly, sends no read-index request and refuses the read.</summary>

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Immutable;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -25,7 +26,7 @@ public sealed class RangeExpansionProgressTests
         var state = Initial(count);
         var original = state.Ranges!.Routes;
         _ = await Assert.That(RangeExpansionPlan.TryCreate(original.AsSpan(), Target, out var plan)).IsTrue();
-        for (int i = 0; i < count; i++)
+        for (var i = 0; i < count; i++)
         {
             _ = await Assert.That(Resolve(state, Target, out var move, out var empty)).IsEqualTo(Step.Split);
             _ = await Assert.That(move).IsEqualTo(plan[i]);
@@ -42,9 +43,11 @@ public sealed class RangeExpansionProgressTests
             state = Publish(state, selected, [right with { Id = Id(300 + i), Epoch = 3, Owner = Target }]);
             var after = state.Ranges!.Routes;
             _ = await Assert.That(after.Length).IsEqualTo(before.Length);
-            for (int j = 0; j < before.Length; j++)
+            for (var j = 0; j < before.Length; j++)
+            {
                 if (j != selected)
                     _ = await Assert.That(after[j]).IsEqualTo(before[j]);
+            }
 
             _ = await Assert.That(Resolve(state, Target, out var following, out _)).IsNotEqualTo(Step.Transfer);
             _ = await Assert.That(following.Parent.Id).IsNotEqualTo(move.Parent.Id);
@@ -62,30 +65,33 @@ public sealed class RangeExpansionProgressTests
         var initial = Initial(3);
         var map = initial.Ranges!;
         _ = await Assert.That(RangeExpansionPlan.TryCreate(map.Routes.AsSpan(), Target, out var plan)).IsTrue();
-        await Invalid(initial, plan[0].Parent.Owner);
-        await Invalid(initial, Guid.Empty);
-        await Invalid(initial with { Ranges = null }, Target);
-        await Invalid(initial with { Ranges = map with { Routes = map.Routes.RemoveAt(2) } }, Target);
-        await Invalid(initial with { Ranges = map with { Routes = map.Routes.SetItem(2, plan[2].Parent with { Id = Id(55) }) } }, Target);
+        await InvalidAsync(initial, plan[0].Parent.Owner);
+        await InvalidAsync(initial, Guid.Empty);
+        await InvalidAsync(initial with { Ranges = null }, Target);
+        await InvalidAsync(initial with { Ranges = map with { Routes = map.Routes.RemoveAt(2) } }, Target);
+        await InvalidAsync(initial with { Ranges = map with { Routes = map.Routes.SetItem(2, plan[2].Parent with { Id = Id(55) }) } }, Target);
         var late = plan[1];
-        await Invalid(Publish(initial, 1, [
-            late.Parent with { Id = Id(33), End = late.Cut, Epoch = 2 },
-            late.Parent with { Id = Id(34), Start = late.Cut, Epoch = 2 }]), Target);
+        await InvalidAsync(
+            Publish(initial, 1, [
+                late.Parent with { Id = Id(33), End = late.Cut, Epoch = 2 },
+                late.Parent with { Id = Id(34), Start = late.Cut, Epoch = 2 },
+            ]),
+            Target);
 
         var first = plan[0];
         var left = first.Parent with { Id = Id(41), End = first.Cut, Epoch = 2 };
         var right = first.Parent with { Id = Id(42), Start = first.Cut, Epoch = 2 };
-        await Invalid(Publish(initial, 0, [left with { End = first.Cut - 1 }, right with { Start = first.Cut - 1 }]), Target);
-        await Invalid(Publish(initial, 0, [left, right with { Id = left.Id }]), Target);
-        await Invalid(Publish(initial, 0, [left, right with { Epoch = 3 }]), Target);
+        await InvalidAsync(Publish(initial, 0, [left with { End = first.Cut - 1 }, right with { Start = first.Cut - 1 }]), Target);
+        await InvalidAsync(Publish(initial, 0, [left, right with { Id = left.Id }]), Target);
+        await InvalidAsync(Publish(initial, 0, [left, right with { Epoch = 3 }]), Target);
         var split = Publish(initial, 0, [left, right]);
-        await Invalid(split with { Ranges = split.Ranges! with { Routes = split.Ranges!.Routes.SetItem(1, right with { Id = Id(99) }) } }, Target);
-        await Invalid(Publish(split, 1, [right with { Id = first.Parent.Id, Owner = Target, Epoch = 3 }]), Target);
-        await Invalid(Publish(split, 1, [right with { Id = Id(43), Owner = Id(4), Epoch = 3 }]), Target);
-        await Invalid(Publish(split, 1, [right with { Id = Id(43), Owner = Target, Epoch = 2 }]), Target);
+        await InvalidAsync(split with { Ranges = split.Ranges! with { Routes = split.Ranges.Routes.SetItem(1, right with { Id = Id(99) }) } }, Target);
+        await InvalidAsync(Publish(split, 1, [right with { Id = first.Parent.Id, Owner = Target, Epoch = 3 }]), Target);
+        await InvalidAsync(Publish(split, 1, [right with { Id = Id(43), Owner = Id(4), Epoch = 3 }]), Target);
+        await InvalidAsync(Publish(split, 1, [right with { Id = Id(43), Owner = Target, Epoch = 2 }]), Target);
     }
 
-    private static async Task Invalid(CatalogCheckpoint state, Guid target)
+    private static async Task InvalidAsync(CatalogCheckpoint state, Guid target)
     {
         _ = await Assert.That(Resolve(state, target, out var move, out var right)).IsEqualTo(Step.Invalid);
         _ = await Assert.That(move).IsEqualTo(default(RangeExpansionPlan.Move));
@@ -96,7 +102,7 @@ public sealed class RangeExpansionProgressTests
     {
         var cluster = Id(1);
         var routes = ImmutableArray.CreateBuilder<RangeRoute>(count);
-        for (int i = 0; i < count; i++)
+        for (var i = 0; i < count; i++)
             routes.Add(RangeInitialPlacement.Route(RangeGroupAllocation.InitialRangeId(cluster, i), RangeGroupAllocation.InitialGroupId(cluster, i), i, count));
 
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], [])

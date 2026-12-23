@@ -15,6 +15,9 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class ReplicaReadIndexRoundTests
 {
     /// <summary>One slow shared peer and crossed response order must neither stall nor authorize the other group.</summary>
+    /// <param name="replicas">Replication factor.</param>
+    /// <param name="append">Whether to append the entry.</param>
+    /// <param name="token">Cancels the scenario.</param>
     [Test]
     [Arguments(ThreeReplicas, false)]
     [Arguments(ThreeReplicas, true)]
@@ -25,12 +28,12 @@ public sealed partial class ReplicaReadIndexRoundTests
         var wire = new HeldGateway();
         var stalled = new Leader(7, replicas);
         var healthy = new Leader(11, replicas);
-        var a = Header("left");
-        var b = Header("right");
+        var a = RoundRequest.Header("left");
+        var b = RoundRequest.Header("right");
         string[] members = replicas == ThreeReplicas ? ["n1", "n2", "n3"] : ["n1", "n2", "n3", "n4", "n5"];
         var left = stalled.Rounds.Observing(wire, members, in a);
         var right = healthy.Rounds.Observing(wire, members, in b);
-        var batch = Batch(append);
+        var batch = RoundRequest.Batch(append);
         try
         {
             var old = left.AppendEntriesAsync("n2", a, batch, token);
@@ -69,11 +72,12 @@ public sealed partial class ReplicaReadIndexRoundTests
     }
 
     /// <summary>A fresh majority belongs to the exact round and request envelope, even on a reused connection.</summary>
+    /// <param name="token">Cancels the scenario.</param>
     [Test]
-    public async Task RejectsWrongRoundTermGroupAndConfiguration(CancellationToken token)
+    public async Task RejectsMismatchedRoundIdentity(CancellationToken token)
     {
         var leader = new Leader(17);
-        var expected = Header("left");
+        var expected = RoundRequest.Header("left");
         var wire = new EchoGateway();
         var gateway = leader.Rounds.Observing(wire, ["n1", "n2", "n3"], in expected);
         var read = leader.ConfirmAsync(token);
@@ -89,7 +93,7 @@ public sealed partial class ReplicaReadIndexRoundTests
                 expected with { EffectiveVotingBytes = new byte[] { 1 } },
             })
             {
-                var response = await gateway.AppendEntriesAsync("n2", header, Batch(false), token).WaitAsync(HangGuard, TimeProvider.System, token);
+                var response = await gateway.AppendEntriesAsync("n2", header, RoundRequest.Batch(false), token).WaitAsync(HangGuard, TimeProvider.System, token);
                 _ = await Assert.That(response.Success).IsFalse();
                 _ = await Assert.That(response.RefusalCode).IsEqualTo(FollowerLogRefusal.TopologyMismatch);
             }
@@ -105,18 +109,19 @@ public sealed partial class ReplicaReadIndexRoundTests
     }
 
     /// <summary>A late higher term still revokes the tenure. It fails both the active reader and the next waiting reader.</summary>
+    /// <param name="token">Cancels the scenario.</param>
     [Test]
-    public async Task DelayedHigherTermFencesActiveAndWaitingReaders(CancellationToken token)
+    public async Task HigherTermFencesAllReaders(CancellationToken token)
     {
         var leader = new Leader(8);
-        var header = Header("left");
+        var header = RoundRequest.Header("left");
         var wire = new HeldGateway();
         var gateway = leader.Rounds.Observing(wire, ["n1", "n2", "n3"], in header);
         try
         {
             var first = leader.ConfirmAsync(token);
             var ticket = await leader.NextBeatAsync(token);
-            var delayed = gateway.AppendEntriesAsync("n2", header, Batch(true), token);
+            var delayed = gateway.AppendEntriesAsync("n2", header, RoundRequest.Batch(true), token);
             var held = await wire.NextAsync(token);
             leader.Rounds.Observe(ticket, 2, Accepted(Term));
             _ = await Assert.That(await first.WaitAsync(HangGuard, TimeProvider.System, token)).IsEqualTo(8UL);
@@ -140,10 +145,13 @@ public sealed partial class ReplicaReadIndexRoundTests
         }
     }
 
-    private static ReplicaRpcHeader Header(string group) => new(group, new byte[] { 1 }, 1, Term, "n1", "n1");
+    private static class RoundRequest
+    {
+        internal static ReplicaRpcHeader Header(string group) => new(group, new byte[] { 1 }, 1, Term, "n1", "n1");
 
-    private static FollowerBatch Batch(bool append) =>
-        new(append ? [new FollowerLogEntry(8, Term, new byte[] { 1 })] : [], "n1", Term, 7, Term, 7);
+        internal static FollowerBatch Batch(bool append) =>
+            new(append ? [new FollowerLogEntry(8, Term, new byte[] { 1 })] : [], "n1", Term, 7, Term, 7);
+    }
 
     private sealed class EchoGateway : IReplicaRpcGateway
     {

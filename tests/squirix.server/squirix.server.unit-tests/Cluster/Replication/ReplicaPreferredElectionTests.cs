@@ -7,7 +7,7 @@ using Squirix.Server.Storage.Replication;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Cluster.Replication.ElectionTestDoubles;
+using static Squirix.Server.UnitTests.Support.ElectionTestDoubles;
 
 namespace Squirix.Server.UnitTests.Cluster.Replication;
 

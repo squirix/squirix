@@ -19,7 +19,7 @@ public sealed class ReplicaClusterIdentityAdapterTests : ServerUnitTestBase
     [Test]
     public async Task DynamicStatusChecksClusterIdentity(CancellationToken token)
     {
-        await using var follower = await SquirixReplicationFollowerAdapterTests.CreateFollowerScopeAsync("group", true, null, null, token, dynamic: true);
+        await using var follower = await SquirixReplicationFollowerAdapterTests.CreateFollowerScopeAsync("group", true, null, null, token, cluster: (true, null));
         var header = follower.Header;
         var request = new GetReplicaStatusRequest { Header = header };
         var original = header.TopologyFingerprint;

@@ -7,7 +7,7 @@ using Squirix.Server.Storage.Replication;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Cluster.Replication.ElectionTestDoubles;
+using static Squirix.Server.UnitTests.Support.ElectionTestDoubles;
 
 namespace Squirix.Server.UnitTests.Cluster.Replication;
 
@@ -16,27 +16,33 @@ public sealed class RangeVoluntaryTransferTests
 {
     private static readonly Guid Intent = Guid.NewGuid();
 
+    /// <summary>Checks that fences only for caught up named voter and keeps elections live.</summary>
+    /// <param name="closeDuringRetirement">Whether to close the participant during retirement.</param>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task FencesOnlyForCaughtUpNamedVoterAndKeepsElectionsLive(bool closeDuringRetirement, CancellationToken token)
+    public async Task OnlyFencesForCaughtUpNamedVoter(bool closeDuringRetirement, CancellationToken token)
     {
         string[] members = ["n1", "n2", "n3"];
         var votes = new ScriptedVotes(static call => new FollowerLogVoteResult(true, string.Empty, call.PreVote ? call.Term - 1 : call.Term));
         await using var scope = await OpenAsync("range", 3, votes);
         var election = await ElectAsync(scope, members, token);
-        bool pending = true;
-        bool Authorized(string group, string source, string target, ulong term, Guid id) =>
-            pending && group == "range" && source == "n1" && target == "n3" && term == 2 && id == Intent;
-        bool Request(ulong configuration = 1) =>
-            RangeVoluntaryTransfer.TryRequest(scope.State, "range", "n1", "n3", 2, configuration, Intent, Authorized);
+        var pending = true;
+        bool Authorized(string group, string source, string target, ulong term, Guid id)
+        {
+            return pending && string.Equals(group, "range", StringComparison.Ordinal) && string.Equals(source, "n1", StringComparison.Ordinal) && string.Equals(target, "n3", StringComparison.Ordinal) && term == 2 && id == Intent;
+        }
 
-        _ = await Assert.That(RangeVoluntaryTransfer.TryRequest(scope.State, "range", "n1", "n2", 2, 1, Intent, Authorized)).IsFalse();
-        _ = await Assert.That(RangeVoluntaryTransfer.TryRequest(scope.State, "range", "n1", "n3", 2, 1, Guid.NewGuid(), Authorized)).IsFalse();
-        _ = scope.State.RecordFollowerContact(1, 2, canStand: true);
-        _ = scope.State.RecordFollowerContact(2, 2, canStand: true);
-        scope.Leadership.MatchIndexes[1] = 2;
-        scope.Leadership.MatchIndexes[2] = 1;
+        bool Request(ulong configuration = 1)
+        {
+            return RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n3", 2, configuration, Intent, Authorized));
+        }
+
+        _ = await Assert.That(RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n2", 2, 1, Intent, Authorized))).IsFalse();
+        _ = await Assert.That(RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n3", 2, 1, Guid.NewGuid(), Authorized))).IsFalse();
+        SetFollowerProgress(scope);
         _ = await Assert.That(Request()).IsTrue();
         _ = await election.StepAsync(token);
         _ = await Assert.That(scope.State.HasAuthority).IsTrue();
@@ -66,11 +72,7 @@ public sealed class RangeVoluntaryTransferTests
         _ = await Assert.That(scope.State.IsElectionDriven).IsTrue();
         _ = await Assert.That(Request()).IsFalse();
         _ = await Assert.That(string.Join(',', votes.TransferTargets)).IsEqualTo(closeDuringRetirement ? string.Empty : "n3");
-        if (!closeDuringRetirement)
-        {
-            _ = await Assert.That(hint.TransferIntent).IsEqualTo(Intent);
-            _ = await Assert.That((hint.SenderNodeId, hint.Term, hint.EffectiveVoting!.Index)).IsEqualTo(("n1", 2UL, 1UL));
-        }
+        await AssertHintAsync(closeDuringRetirement, hint);
 
         // The preferred peer did not win. The former leader can win an ordinary election in a later term.
         scope.Time.Advance(election.NextDelay());
@@ -79,8 +81,11 @@ public sealed class RangeVoluntaryTransferTests
         _ = await Assert.That(votes.TransferTargets.Count).IsEqualTo(closeDuringRetirement ? 0 : 1);
     }
 
+    /// <summary>Checks that refuses joint voting even when target is in both majorities.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task RefusesJointVotingEvenWhenTargetIsInBothMajorities(CancellationToken token)
+    public async Task RefusesJointVotingDespiteOverlap(CancellationToken token)
     {
         string[] members = ["n1", "n2", "n3"];
         var votes = new ScriptedVotes(static call => new FollowerLogVoteResult(true, string.Empty, call.PreVote ? call.Term - 1 : call.Term));
@@ -93,11 +98,28 @@ public sealed class RangeVoluntaryTransferTests
         _ = await Assert.That(appended.Success).IsTrue();
         scope.Leadership.MatchIndexes[2] = 3;
         _ = scope.State.RecordFollowerContact(2, 2, canStand: true);
-        bool queued = RangeVoluntaryTransfer.TryRequest(scope.State, "range", "n1", "n3", 2, 3, Intent, static (_, _, _, _, _) => true);
+        var queued = RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n3", 2, 3, Intent, static (_, _, _, _, _) => true));
         _ = await Assert.That(queued).IsTrue();
         _ = await election.StepAsync(token);
         _ = await Assert.That(scope.State.HasAuthority).IsTrue();
         _ = await Assert.That(votes.TransferTargets).IsEmpty();
+    }
+
+    private static void SetFollowerProgress(ElectionScope scope)
+    {
+        _ = scope.State.RecordFollowerContact(1, 2, canStand: true);
+        _ = scope.State.RecordFollowerContact(2, 2, canStand: true);
+        scope.Leadership.MatchIndexes[1] = 2;
+        scope.Leadership.MatchIndexes[2] = 1;
+    }
+
+    private static async Task AssertHintAsync(bool closeDuringRetirement, ReplicaRpcHeader hint)
+    {
+        if (!closeDuringRetirement)
+        {
+            _ = await Assert.That(hint.TransferIntent).IsEqualTo(Intent);
+            _ = await Assert.That((hint.SenderNodeId, hint.Term, hint.EffectiveVoting!.Index)).IsEqualTo(("n1", 2UL, 1UL));
+        }
     }
 
     private static async Task<ReplicaGroupElection> ElectAsync(ElectionScope scope, string[] members, CancellationToken token)

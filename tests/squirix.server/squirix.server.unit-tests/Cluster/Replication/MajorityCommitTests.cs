@@ -169,8 +169,8 @@ public sealed class MajorityCommitTests
         var quorum = new ReplicaCommitQuorum(replicas, 3);
         var replacement = CreateMutation(4, [2]);
         var proof = CreateAcknowledgement(replacement);
-        int decisive = replicas / 2;
-        for (int i = 0; i < decisive; i++)
+        var decisive = replicas / 2;
+        for (var i = 0; i < decisive; i++)
             _ = await Assert.That(quorum.TryRecord(i, in proof, replacement)).IsTrue();
 
         var other = CreateAcknowledgement(CreateMutation(4, [1]));

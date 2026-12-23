@@ -2,9 +2,9 @@ using System;
 using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Testing;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
@@ -38,20 +38,22 @@ public sealed class RangeBatchSchedulerTests
 
     /// <summary>Admission stops immediately while the first bounded frozen turn still has dedicated capacity.</summary>
     [Test]
-    public async Task EveryPressureSignalLimitsNewAndInflightWork()
+    public async Task PressureLimitsNewAndInflightWork()
     {
         var state = Catalog();
         var first = Candidate(state, 0, 1);
         var second = Candidate(state, 3, 4);
         var pending = Reserve(Reserve(state, first), second);
         var clock = new FakeTimeProvider();
+        Work[] frozenFirst = [first with { Phase = Phase.Frozen }];
+        Work[] frozenSecond = [second with { Phase = Phase.Frozen }];
         foreach (var signal in Enum.GetValues<HandoffPressure>())
         {
             if (signal == HandoffPressure.None)
                 continue;
 
             var scheduler = new RangeBatchScheduler(clock, 4);
-            for (int i = 0; i < 3; i++)
+            for (var i = 0; i < 3; i++)
             {
                 clock.Advance(TimeSpan.FromSeconds(1));
                 scheduler.Observe(true, HandoffPressure.None);
@@ -59,55 +61,55 @@ public sealed class RangeBatchSchedulerTests
 
             scheduler.Observe(true, signal);
             _ = await Assert.That(scheduler.TryAcquire(state, [first], "a", out _)).IsFalse();
-            using (var drain = Take(scheduler, pending, first with { Phase = Phase.Frozen }))
+            using (var drain = Take(scheduler, pending, frozenFirst))
             {
                 _ = await Assert.That(drain.ReadAhead).IsEqualTo(1);
                 _ = await Assert.That(drain.AllowPrecopy).IsFalse();
                 _ = await Assert.That(scheduler.TryAcquire(pending, [second with { Phase = Phase.Frozen }], "a", out _)).IsFalse();
             }
 
-            using var next = Take(scheduler, pending, second with { Phase = Phase.Frozen });
+            using var next = Take(scheduler, pending, frozenSecond);
             _ = await Assert.That(next.Work.Identity).IsEqualTo(second.Identity);
         }
     }
 
     /// <summary>Reaching the foreground budget stops planning and elective snapshots without blocking restore or voter repair.</summary>
     [Test]
-    public async Task RecoveryKeepsIndependentCapacityAtSaturation()
+    public async Task RecoveryKeepsCapacityAtSaturation()
     {
         var pressure = HandoffPressure.None;
         var host = new RangeHostWork(() => pressure);
-        using var first = host.TryStage();
-        using var second = host.TryStage();
+        using var first = host.AcquireStage();
+        using var second = host.AcquireStage();
         _ = await Assert.That(first).IsNotNull();
         _ = await Assert.That(second).IsNotNull();
         pressure = HandoffPressure.Foreground | HandoffPressure.Memory | HandoffPressure.Cpu | HandoffPressure.Storage;
-        _ = await Assert.That(host.TryPlan()).IsNull();
-        _ = await Assert.That(host.TrySnapshot(required: false)).IsNull();
-        _ = await Assert.That(host.TryStage()).IsNull();
+        _ = await Assert.That(host.AcquirePlan()).IsNull();
+        _ = await Assert.That(host.AcquireSnapshot(false)).IsNull();
+        _ = await Assert.That(host.AcquireStage()).IsNull();
         first!.Dispose();
-        _ = await Assert.That(host.TryStage()).IsNull();
+        _ = await Assert.That(host.AcquireStage()).IsNull();
         second!.Dispose();
-        using var stage = host.TryStage();
-        using var learner = host.TryCatchUp(learner: true);
-        using var voter = host.TryCatchUp(learner: false);
-        using var capture = host.TrySnapshot(required: true);
-        using var restore = host.Rebuild.TryEnter();
+        using var stage = host.AcquireStage();
+        using var learner = host.AcquireCatchUp(true);
+        using var voter = host.AcquireCatchUp(false);
+        using var capture = host.AcquireSnapshot(true);
+        using var restore = host.Rebuild.Acquire();
         _ = await Assert.That(stage).IsNotNull();
         _ = await Assert.That(learner).IsNotNull();
         _ = await Assert.That(voter).IsNotNull();
         _ = await Assert.That(capture).IsNotNull();
         _ = await Assert.That(restore).IsNotNull();
-        _ = await Assert.That(host.TryCatchUp(learner: false)).IsNull();
-        _ = await Assert.That(host.TrySnapshot(required: true)).IsNull();
+        _ = await Assert.That(host.AcquireCatchUp(false)).IsNull();
+        _ = await Assert.That(host.AcquireSnapshot(true)).IsNull();
         pressure = HandoffPressure.None;
-        using var plan = host.TryPlan();
+        using var plan = host.AcquirePlan();
         _ = await Assert.That(plan).IsNotNull();
     }
 
     /// <summary>AR34: every shared voter stores both the source spool and target stage until cleanup.</summary>
     [Test]
-    public async Task ReservesBothCopiesUntilCleanupAcrossTenures()
+    public async Task BothCopiesStayReservedUntilCleanup()
     {
         var state = Catalog();
         var ranges = state.Ranges!;
@@ -119,7 +121,7 @@ public sealed class RangeBatchSchedulerTests
         var reverse = Candidate(state, 1, 0);
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var scheduler = new RangeBatchScheduler(clock, 4);
-        for (int i = 0; i < 3; i++)
+        for (var i = 0; i < 3; i++)
         {
             clock.Advance(TimeSpan.FromSeconds(1));
             scheduler.Observe(true, HandoffPressure.None);
@@ -149,43 +151,47 @@ public sealed class RangeBatchSchedulerTests
         using (Take(successor, aborted, first with { Phase = Phase.Decided }))
             _ = await Assert.That(budget.FitsExisting(aborted)).IsTrue();
 
-        var cleaned = RangeDecisionLedger.Apply(aborted,
-            new(RangeCatalogAction.Release, aborted.Revision, change, Decision: aborted.Revision, Cleanup: new(4, 2)), aborted.Revision + 1, 3);
+        var cleaned = RangeDecisionLedger.Apply(
+            aborted,
+            new(RangeCatalogAction.Release, aborted.Revision, change, Decision: aborted.Revision, Cleanup: new(4, 2)),
+            aborted.Revision + 1,
+            3);
         _ = await Assert.That(Reserve(cleaned, reverse).Revision).IsEqualTo(cleaned.Revision + 1);
     }
 
     /// <summary>AR34: peer rebuild remains available under speculative and outbound snapshot pressure.</summary>
+    /// <exception cref="InvalidOperationException">The initial snapshot permit is unavailable.</exception>
     [Test]
-    public async Task SnapshotAndRepairReservationsAreIndependent()
+    public async Task SnapshotAndRepairReserveSeparately()
     {
         var host = new RangeHostWork();
-        using var snapshot = host.Snapshot.TryEnter() ?? throw new InvalidOperationException();
-        _ = await Assert.That(host.Snapshot.TryEnter()).IsNull();
-        using var first = host.Precopy.TryEnter();
-        using var second = host.Precopy.TryEnter();
-        using var third = host.Precopy.TryEnter();
-        using var fourth = host.Precopy.TryEnter();
-        _ = await Assert.That(host.Precopy.TryEnter()).IsNull();
-        using var mandatory = host.Export.TryEnter();
+        using var snapshot = Squirix.Server.Utils.ThrowHelper.Required(host.Snapshot.Acquire(), "The initial snapshot permit is unavailable.");
+        _ = await Assert.That(host.Snapshot.Acquire()).IsNull();
+        using var first = host.Precopy.Acquire();
+        using var second = host.Precopy.Acquire();
+        using var third = host.Precopy.Acquire();
+        using var fourth = host.Precopy.Acquire();
+        _ = await Assert.That(host.Precopy.Acquire()).IsNull();
+        using var mandatory = host.Export.Acquire();
         _ = await Assert.That(mandatory).IsNotNull();
-        using var inbound = host.Rebuild.TryEnter();
+        using var inbound = host.Rebuild.Acquire();
         _ = await Assert.That(inbound).IsNotNull();
-        _ = await Assert.That(host.Rebuild.TryEnter()).IsNull();
+        _ = await Assert.That(host.Rebuild.Acquire()).IsNull();
         snapshot.Dispose();
-        using var repair = host.Snapshot.TryEnter();
+        using var repair = host.Snapshot.Acquire();
         _ = await Assert.That(repair).IsNotNull();
         snapshot.Dispose();
-        _ = await Assert.That(host.Snapshot.TryEnter()).IsNull();
+        _ = await Assert.That(host.Snapshot.Acquire()).IsNull();
     }
 
     /// <summary>A blocked sender cannot consume the next group's permit or release somebody else's work.</summary>
     [Test]
-    public async Task ReverseAndIndependentPermitsSurviveStalledSender()
+    public async Task StalledSenderKeepsOtherPermitsFree()
     {
         var state = Catalog();
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var scheduler = new RangeBatchScheduler(clock, 4);
-        for (int i = 0; i < 3; i++)
+        for (var i = 0; i < 3; i++)
         {
             clock.Advance(TimeSpan.FromSeconds(1));
             scheduler.Observe(true, HandoffPressure.None);
@@ -211,7 +217,7 @@ public sealed class RangeBatchSchedulerTests
 
     /// <summary>Default concurrency is one. Pressure pauses new work, while a frozen generation can still drain.</summary>
     [Test]
-    public async Task DefaultIsSerialAndDrainsOnlyExactPendingReservations()
+    public async Task SerialDefaultDrainsExactReservations()
     {
         var state = Catalog();
         var scheduler = new RangeBatchScheduler(TimeProvider.System);
@@ -240,7 +246,7 @@ public sealed class RangeBatchSchedulerTests
         var second = Candidate(state, 1, 0);
         state = Reserve(Reserve(state, first), second);
         Work[] pending = [first with { Phase = Phase.Frozen }, second with { Phase = Phase.Frozen }];
-        for (int i = 0; i < 8; i++)
+        for (var i = 0; i < 8; i++)
         {
             using var next = Take(scheduler, state, pending);
             _ = await Assert.That(next.Work).IsEqualTo(pending[i % 2]);
@@ -249,18 +255,19 @@ public sealed class RangeBatchSchedulerTests
     }
 
     /// <summary>A pressure change during planning must veto the reservation itself on both first and later pages.</summary>
+    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task RechecksAfterPlanningBeforeReserving(CancellationToken token)
     {
         var state = Catalog();
         var first = Candidate(state, 4, 0);
-        bool healthy = true;
-        int plans = 0;
+        var healthy = true;
+        var plans = 0;
         var peers = new RangeHandoffDriver.Peers(
-            (_, _, _) => throw new InvalidOperationException(),
-            (_, _, _) => throw new InvalidOperationException(),
-            (_, _) => throw new InvalidOperationException("Reservation must not be submitted."),
-            (_, _) => throw new InvalidOperationException())
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _) => throw new InvalidOperationException("Reservation must not be submitted."),
+            static (_, _) => throw new InvalidOperationException())
         {
             CanReserve = (_, _) => healthy,
             PlanAsync = (_, _, _, _) =>
@@ -276,45 +283,29 @@ public sealed class RangeBatchSchedulerTests
         _ = await Assert.That(plans).IsEqualTo(1);
     }
 
+    /// <summary>Checks that published cursor uses current host load without requiring parent storage.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task PublishedCursorUsesCurrentHostLoadWithoutRequiringParentStorage(CancellationToken token)
+    public async Task PublishedCursorUsesLiveHostLoad(CancellationToken token)
     {
         var clock = new FakeTimeProvider();
         var load = new RangeReservationLoad(clock);
-        var state = Catalog();
-        var ranges = state.Ranges!;
-        var budget = ranges.Metadata.Budget!;
-        var hosts = budget.Hosts.ToBuilder();
-        for (int i = 0; i < hosts.Count; i++)
-            hosts[i] = hosts[i] with { Foreground = new(100, 1, 200, 1) };
-        var policy = ranges.Metadata.Policy with { Execution = new(false, false, true, false, false) };
-        var metadata = ranges.Metadata with { Policy = policy, Budget = budget with { Hosts = hosts.ToImmutable() } };
-        state = state with { Ranges = ranges with { Metadata = metadata } };
-        var first = Candidate(state, 4, 0);
-        var id = first.Identity;
-        var intent = new RangePlacementIntent(id.Plan, policy.Revision, ranges.Revision, RangePlacementKind.Transfer,
-            id.Parent.Owner, id.Parent.Id, id.Target.ToString("N"), 0, Guid.Empty, string.Empty, 8000, 9000, 4000, 1000, 1, 30);
-        state = new RangePlacementIntentCommand(state.Revision, intent).Apply(state, state.Revision + 1);
-        var next = id.Parent with { Id = Guid.NewGuid(), Owner = id.Target, Epoch = 2 };
-        var change = new RangeChange(id.Plan, id.Attempt, 1, 1, [id.Parent], [next]) { Through = HandoffBoundary.FromKey("cache", "first"u8) };
-        Apply(new(RangeCatalogAction.Reserve, state.Revision, change));
-        Apply(new(RangeCatalogAction.Commit, state.Revision, change, new(3, 2), new(5, 2), new string('a', 64)));
-        var decision = state.Revision;
-        Apply(new(RangeCatalogAction.Publish, state.Revision, change, Decision: decision, Applied: new(6, 2)));
-        Apply(new(RangeCatalogAction.Release, state.Revision, change, Decision: decision, Cleanup: new(4, 2)));
+        var initial = Catalog();
+        var state = PublishCursor(initial, out var intent);
         _ = await Assert.That(intent.Eligible(state)).IsFalse();
         var work = RangeHandoffWorker.Pending(state);
         _ = await Assert.That(work[0].Phase).IsEqualTo(Phase.Continuation);
-        var samples = Windows();
+        var samples = Windows(initial, state, clock);
         _ = load.Observe(state, 3, samples);
-        _ = await Assert.That(load.Allows(state, 3, id.Plan)).IsTrue();
-        _ = await Assert.That(load.Allows(state, 4, id.Plan)).IsFalse();
-        _ = await Assert.That(load.Allows(state with { Revision = state.Revision + 1 }, 3, id.Plan)).IsFalse();
+        _ = await Assert.That(load.Allows(state, 3, intent.Id)).IsTrue();
+        _ = await Assert.That(load.Allows(state, 4, intent.Id)).IsFalse();
+        _ = await Assert.That(load.Allows(state with { Revision = state.Revision + 1 }, 3, intent.Id)).IsFalse();
         var peers = new RangeHandoffDriver.Peers(
-            (_, _, _) => throw new InvalidOperationException(),
-            (_, _, _) => throw new InvalidOperationException(),
-            (_, _) => throw new InvalidOperationException("Remote disk is saturated."),
-            (_, _) => throw new InvalidOperationException())
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _) => throw new InvalidOperationException("Remote disk is saturated."),
+            static (_, _) => throw new InvalidOperationException())
         {
             CanReserve = (current, plan) => load.Allows(current, 3, plan),
             PlanAsync = (_, _, _, _) =>
@@ -327,41 +318,15 @@ public sealed class RangeBatchSchedulerTests
         };
         var driver = new RangeHandoffDriver(new RangeBatchScheduler(clock), "a", peers);
         _ = await Assert.That(await driver.AdvanceAsync(state, work, token)).IsFalse();
-        _ = await Assert.That(load.Allows(state, 3, id.Plan)).IsFalse();
-        _ = load.Observe(state, 3, Windows());
-        _ = await Assert.That(load.Allows(state, 3, id.Plan)).IsTrue();
+        _ = await Assert.That(load.Allows(state, 3, intent.Id)).IsFalse();
+        _ = load.Observe(state, 3, Windows(initial, state, clock));
+        _ = await Assert.That(load.Allows(state, 3, intent.Id)).IsTrue();
         clock.Advance(RangeSamplingPolicy.MaximumAge + TimeSpan.FromSeconds(1));
-        _ = await Assert.That(load.Allows(state, 3, id.Plan)).IsFalse();
-
-        void Apply(RangeCatalogCommand command) => state = RangeDecisionLedger.Apply(state, command, state.Revision + 1, 3);
-
-        RangeObservation[] Windows()
-        {
-            long start = clock.GetTimestamp();
-            clock.Advance(RangeSamplingPolicy.Duration);
-            var window = new RangeDemandWindow(RangeSamplingPolicy.From(policy), 1, start, clock.GetTimestamp(), true, []);
-            var result = new RangeObservation[hosts.Count];
-            for (int i = 0; i < hosts.Count; i++)
-            {
-                var groups = ImmutableArray.CreateBuilder<RangeGroupResources>();
-                foreach (var group in state.Groups!.Placements)
-                {
-                    if (group.EffectiveVoters.Contains(hosts[i].NodeId))
-                        groups.Add(new RangeGroupResources(group.Plan.GroupId, group.PreferredVoter, 2, 0, 0, 0, 0, 0, true) { TransferBytes = 0 });
-                }
-
-                var resources = new RangeHostResources(RangeSamplingPolicy.Duration.Ticks, 1, 1, 1, 0, 0, 0, [.. groups], true)
-                {
-                    TransferBytes = 0, CatalogDiskBytes = 0, CatalogNetworkBytes = 0, CatalogFlushTicks = 0,
-                };
-                result[i] = new RangeObservation(hosts[i].NodeId, state.ClusterId, state.Revision, ranges.Revision, window, resources);
-            }
-
-            return result;
-        }
+        _ = await Assert.That(load.Allows(state, 3, intent.Id)).IsFalse();
     }
 
     /// <summary>A replacement worker plans only the immediate successor of a released, nonterminal batch.</summary>
+    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task RebuildNextBatchFromDurableCursor(CancellationToken token)
     {
@@ -369,10 +334,10 @@ public sealed class RangeBatchSchedulerTests
         var first = Candidate(state, 4, 0);
         var cursor = HandoffBoundary.FromKey("cache", "first"u8);
         var peers = new RangeHandoffDriver.Peers(
-            (_, _, _) => throw new InvalidOperationException(),
-            (_, _, _) => throw new InvalidOperationException(),
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _, _) => throw new InvalidOperationException(),
             (command, _) => Task.FromResult(Apply(command.Range!)),
-            (_, _) => throw new InvalidOperationException())
+            static (_, _) => throw new InvalidOperationException())
         {
             PlanAsync = (id, _, _, _) => Task.FromResult(id.After == null
                 ? new RangeBatchFrontier(cursor, 1, 200, true)
@@ -394,15 +359,97 @@ public sealed class RangeBatchSchedulerTests
         _ = await Assert.That(new RangeReservationLoad(TimeProvider.System).Allows(state, 3, change.Plan)).IsTrue();
         _ = await Assert.That(await Driver().AdvanceAsync(state, work, token)).IsTrue();
         _ = await Assert.That(await Driver().AdvanceAsync(state, work, token)).IsFalse();
-        var final = state.Ranges!.Metadata.Decisions[1].Change;
+        var final = state.Ranges.Metadata.Decisions[1].Change;
         _ = await Assert.That(final.After).IsEqualTo(cursor);
         _ = await Assert.That(final.Through).IsNull();
         _ = await Assert.That(final.Plan).IsEqualTo(change.Plan);
         _ = await Assert.That(final.Attempt).IsNotEqualTo(change.Attempt);
 
-        RangeHandoffDriver Driver() => new(new RangeBatchScheduler(TimeProvider.System), "a", peers);
-        CatalogCheckpoint Apply(RangeCatalogCommand command) =>
+        RangeHandoffDriver Driver()
+        {
+            return new(new RangeBatchScheduler(TimeProvider.System), "a", peers);
+        }
+
+        CatalogCheckpoint Apply(RangeCatalogCommand command)
+        {
+            return state = RangeDecisionLedger.Apply(state, command, state.Revision + 1, 3);
+        }
+    }
+
+    private static CatalogCheckpoint PublishCursor(CatalogCheckpoint state, out RangePlacementIntent intent)
+    {
+        var ranges = state.Ranges!;
+        var budget = ranges.Metadata.Budget!;
+        var hosts = budget.Hosts.ToBuilder();
+        for (var i = 0; i < hosts.Count; i++)
+            hosts[i] = hosts[i] with { Foreground = new(100, 1, 200, 1) };
+        var policy = ranges.Metadata.Policy with { Execution = new(false, false, true, false, false) };
+        var metadata = ranges.Metadata with { Policy = policy, Budget = budget with { Hosts = hosts.ToImmutable() } };
+        state = state with { Ranges = ranges with { Metadata = metadata } };
+        var first = Candidate(state, 4, 0);
+        var id = first.Identity;
+        intent = new RangePlacementIntent(
+            id.Plan,
+            policy.Revision,
+            ranges.Revision,
+            RangePlacementKind.Transfer,
+            id.Parent.Owner,
+            id.Parent.Id,
+            id.Target.ToString("N"),
+            0,
+            Guid.Empty,
+            string.Empty,
+            8000,
+            9000,
+            4000,
+            1000,
+            1,
+            30);
+        state = new RangePlacementIntentCommand(state.Revision, intent).Apply(state, state.Revision + 1);
+        var next = id.Parent with { Id = Guid.NewGuid(), Owner = id.Target, Epoch = 2 };
+        var change = new RangeChange(id.Plan, id.Attempt, 1, 1, [id.Parent], [next]) { Through = HandoffBoundary.FromKey("cache", "first"u8) };
+        Apply(new(RangeCatalogAction.Reserve, state.Revision, change));
+        Apply(new(RangeCatalogAction.Commit, state.Revision, change, new(3, 2), new(5, 2), new string('a', 64)));
+        var decision = state.Revision;
+        Apply(new(RangeCatalogAction.Publish, state.Revision, change, Decision: decision, Applied: new(6, 2)));
+        Apply(new(RangeCatalogAction.Release, state.Revision, change, Decision: decision, Cleanup: new(4, 2)));
+        return state;
+
+        void Apply(RangeCatalogCommand command)
+        {
             state = RangeDecisionLedger.Apply(state, command, state.Revision + 1, 3);
+        }
+    }
+
+    private static RangeObservation[] Windows(CatalogCheckpoint initial, CatalogCheckpoint state, FakeTimeProvider clock)
+    {
+        var ranges = state.Ranges!;
+        var policy = ranges.Metadata.Policy;
+        var hosts = ranges.Metadata.Budget!.Hosts;
+        var start = clock.GetTimestamp();
+        clock.Advance(RangeSamplingPolicy.Duration);
+        var window = new RangeDemandWindow(RangeSamplingPolicy.From(in policy), 1, start, clock.GetTimestamp(), true, []);
+        var result = new RangeObservation[hosts.Length];
+        for (var i = 0; i < hosts.Length; i++)
+        {
+            var groups = ImmutableArray.CreateBuilder<RangeGroupResources>();
+            foreach (var group in state.Groups!.Placements)
+            {
+                if (group.EffectiveVoters.Contains(hosts[i].NodeId, StringComparer.Ordinal))
+                    groups.Add(new RangeGroupResources(group.Plan.GroupId, group.PreferredVoter, 2, 0, 0, 0, 0, 0, true) { TransferBytes = 0 });
+            }
+
+            var resources = new RangeHostResources(RangeSamplingPolicy.Duration.Ticks, 1, 1, 1, 0, 0, 0, [.. groups], true)
+            {
+                TransferBytes = 0,
+                CatalogDiskBytes = 0,
+                CatalogNetworkBytes = 0,
+                CatalogFlushTicks = 0,
+            };
+            result[i] = new RangeObservation(hosts[i].NodeId, state.ClusterId, state.Revision, initial.Ranges!.Revision, window, resources);
+        }
+
+        return result;
     }
 
     private static Lease Take(RangeBatchScheduler scheduler, CatalogCheckpoint state, params Work[] candidates) =>
@@ -412,8 +459,20 @@ public sealed class RangeBatchSchedulerTests
     {
         var routes = state.Ranges!.Routes;
         var parent = routes[source];
-        return new Work(new(state.ClusterId, Guid.NewGuid(), Guid.NewGuid(), parent, parent.Start, parent.End,
-            routes[target].Owner, 1, 1, null, null), Phase.Fresh);
+        return new Work(
+            new(
+                state.ClusterId,
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                parent,
+                parent.Start,
+                parent.End,
+                routes[target].Owner,
+                1,
+                1,
+                null,
+                null),
+            Phase.Fresh);
     }
 
     private static CatalogCheckpoint Reserve(CatalogCheckpoint state, Work work)
@@ -431,22 +490,26 @@ public sealed class RangeBatchSchedulerTests
         var members = ImmutableArray.CreateBuilder<CatalogAdmission>();
         foreach (var name in new[] { "a", "b", "c", "d", "e", "f" })
         {
-            var node = new CatalogNodeIdentity(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"),
-                new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
-            members.Add(new(node, members.Count < 3 ? Guid.Empty : Guid.NewGuid(), members.Count < 3 ? 1UL : (ulong)members.Count));
+            var node = new CatalogNodeIdentity(
+                name,
+                Guid.NewGuid(),
+                new Uri($"https://{name}.example:5100"),
+                new Uri($"https://{name}.example:6100"),
+                new Uri($"rediss://{name}.example:7100"));
+            members.Add(new(node, members.Count < 3 ? Guid.Empty : Guid.NewGuid(), members.Count < 3 ? 1UL : ulong.CreateChecked(members.Count)));
             hosts.Add(new(name, node.Incarnation, name, name, true, 64, 32, new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1)));
         }
 
-        var membership = new CatalogMembership(cluster, 5, members.ToImmutable(), rangeFormat: true);
+        var membership = new CatalogMembership(cluster, 5, members.ToImmutable(), true);
         var groups = ImmutableArray.CreateBuilder<CatalogGroupPlacement>();
         var routes = ImmutableArray.CreateBuilder<RangeRoute>();
-        for (int i = 0; i < 5; i++)
+        for (var i = 0; i < 5; i++)
         {
             ImmutableArray<string> voters = i < 3 ? ["a", "b", "c"] : ["d", "e", "f"];
             var plan = new CatalogGroupPlan(Guid.NewGuid(), Guid.NewGuid(), voters[0], voters);
-            ulong revision = (ulong)(6 + (i * 2));
+            var revision = ulong.CreateChecked(6 + (i * 2));
             groups.Add(new(plan, revision, new(plan.GroupId, plan.OperationId, 2, 2, 1), revision + 1));
-            routes.Add(new(Guid.NewGuid(), (ulong)i, i == 4 ? RangeBoundaryCodec.EndOfSpace : (ulong)(i + 1), plan.GroupId, 1));
+            routes.Add(new(Guid.NewGuid(), ulong.CreateChecked(i), i == 4 ? RangeBoundaryCodec.EndOfSpace : ulong.CreateChecked(i + 1), plan.GroupId, 1));
         }
 
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 4), [], [], [])

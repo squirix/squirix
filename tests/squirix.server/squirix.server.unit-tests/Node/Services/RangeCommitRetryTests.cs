@@ -4,6 +4,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -15,27 +16,54 @@ public sealed class RangeCommitRetryTests
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
     private static readonly string Operation = Guid.CreateVersion7(Now).ToString("N");
-    private static readonly byte[] Fingerprint = "request"u8.ToArray();
+    private static readonly byte[] Fingerprint = [.. "request"u8];
     private static readonly Guid Target = Guid.NewGuid();
     private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
-    private static readonly RangeTransferIdentity Identity = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Parent,
-        0, Parent.End, Target, 1, 1, null, null);
+    private static readonly RangeTransferIdentity Identity = new(
+        Guid.NewGuid(),
+        Guid.NewGuid(),
+        Guid.NewGuid(),
+        Parent,
+        0,
+        Parent.End,
+        Target,
+        1,
+        1,
+        null,
+        null);
 
     /// <summary>A transferred receipt beats the floor even when the original log index exceeds the destination tail.</summary>
     [Test]
     public async Task ImportedOutcomeIsExactAfterRestart()
     {
-        var seal = new RangeTransferRecord(Identity, new(1, 1), RangeTransferStep.Seal, new(90, 8), 0,
-            ReplicaTargetStageDigest.Empty, Seal: new(1, 1));
+        var seal = new RangeTransferRecord(
+            Identity,
+            new(1, 1),
+            RangeTransferStep.Seal,
+            new(90, 8),
+            0,
+            ReplicaTargetStageDigest.Empty,
+            Seal: new(1, 1));
         var activation = seal with { Position = new(2, 1), Step = RangeTransferStep.Activate, Decision = new(80, 4) };
         var image = Image() with
         {
             History = [seal.Encode(), activation.Encode()],
             Grants = [new("cache", 1, 20, 2, 2, 1, [])],
         };
-        var receipt = new GroupIdempotencyRecord("cache", Operation, Fingerprint, "outcome"u8.ToArray(),
-            GroupRecordKind.UserMutation, Now.UtcDateTime, Now.UtcDateTime, 89, 8) { RoutingKey = "same"u8.ToArray() };
-        var payload = new RangeTransferPayloadResult([receipt], [new(0, Parent.End, Now.ToUnixTimeMilliseconds())],
+        var receipt = new GroupIdempotencyRecord(
+            "cache",
+            Operation,
+            Fingerprint,
+            System.Text.Encoding.UTF8.GetBytes("outcome"),
+            GroupRecordKind.UserMutation,
+            Now.UtcDateTime,
+            Now.UtcDateTime,
+            89,
+            8)
+        { RoutingKey = System.Text.Encoding.UTF8.GetBytes("same") };
+        var payload = new RangeTransferPayloadResult(
+            [receipt],
+            [new(0, Parent.End, Now.ToUnixTimeMilliseconds())],
             [new("cache", 1, 20, 0)]);
         var imported = RangePayloadEffects.Import(image, activation, payload);
         var recovered = RangeGroupImage.Unpack(imported.Pack());
@@ -70,7 +98,10 @@ public sealed class RangeCommitRetryTests
 
     private static RangeGroupImage Image() => new(Identity.Cluster, Target, 1, new(2, 1), [], [new(0, Parent.End, -1)], [], []);
 
-    private static ReplicaCommitRequestBase Request(string key, byte[] fingerprint) =>
-        new ReplicaStateCommitRequest<byte[]>(("cache", Operation, key), fingerprint, static value => value,
+    private static ReplicaStateCommitRequest<byte[]> Request(string key, byte[] fingerprint) =>
+        new(
+            ("cache", Operation, key),
+            fingerprint,
+            static value => value,
             static (_, _, _, _) => throw new InvalidOperationException("Receipt replay must not prepare a mutation."));
 }

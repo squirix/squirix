@@ -9,6 +9,7 @@ using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Transport.Wire;
@@ -31,8 +32,8 @@ public sealed class RangeRetirementFrameTests
     [Test]
     public async Task ReplyCannotCrossAnAuthorityBoundary()
     {
-        var request = RoundTrip(Request);
-        var reply = RoundTrip(Proof);
+        var request = RoundTrip(in Request);
+        var reply = RoundTrip(in Proof);
         _ = await Assert.That(request.Matches(reply)).IsTrue();
         _ = await Assert.That(reply.Value).IsEqualTo(Proof);
         _ = await Assert.That(reply.IsRequest).IsFalse();
@@ -42,7 +43,7 @@ public sealed class RangeRetirementFrameTests
             Proof with { Cluster = Id(4) }, Proof with { Group = Owner },
             Proof with { Revision = 8 }, Proof with { Configuration = 2 },
         })
-            _ = await Assert.That(request.Matches(RoundTrip(stale))).IsFalse();
+            _ = await Assert.That(request.Matches(RoundTrip(in stale))).IsFalse();
 
         foreach (var invalid in new[]
         {
@@ -50,14 +51,14 @@ public sealed class RangeRetirementFrameTests
             Proof with { BarrierTerm = 0 }, Proof with { BarrierIndex = 1 },
             Request with { Group = Guid.AllBitsSet }, Request with { Revision = 0 },
         })
-            _ = await Assert.That(() => Frame(invalid).ToByteArray()).Throws<InvalidDataException>();
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static input => _ = Frame(in input).ToByteArray());
 
         var bytes = reply.ToByteArray();
-        _ = await Assert.That(() => RangeRetirementFrame.Parser.ParseFrom(bytes.AsSpan(0, bytes.Length - 1))).Throws<InvalidDataException>();
-        _ = await Assert.That(() => RangeRetirementFrame.Parser.ParseFrom([.. bytes, 0])).Throws<InvalidDataException>();
-        _ = await Assert.That(() => RangeGeometryFrame.Parser.ParseFrom(bytes)).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeRetirementFrame.Parser.ParseFrom(input.AsSpan(0, input.Length - 1)));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeRetirementFrame.Parser.ParseFrom([.. input, 0]));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeGeometryFrame.Parser.ParseFrom(input));
         bytes[6] = 0;
-        _ = await Assert.That(() => RangeRetirementFrame.Parser.ParseFrom(bytes)).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeRetirementFrame.Parser.ParseFrom(input));
     }
 
     /// <summary>Revision equality alone does not permit an active, referenced or already retired group.</summary>
@@ -65,7 +66,7 @@ public sealed class RangeRetirementFrameTests
     public async Task RequiresCurrentUnreferencedDrain()
     {
         var manifest = Manifest();
-        var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
+        var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
         var state = new CatalogCheckpoint(Cluster, 6, membership)
         {
@@ -74,9 +75,9 @@ public sealed class RangeRetirementFrameTests
         };
         var draining = RangeGroupLifecycle.Drain(state, Spare, 6, 7);
         var live = RangeGroupLifecycle.Drain(state, Owner, 6, 7);
-        var retired = RangeGroupLifecycle.Retire(draining, Proof, 8);
-        _ = await Assert.That(Frame(Request).Find(draining)).IsNotNull();
-        _ = await Assert.That(Frame(Proof).Find(draining)).IsNull();
+        var retired = RangeGroupLifecycle.Retire(draining, in Proof, 8);
+        _ = await Assert.That(Frame(in Request).Find(draining)).IsNotNull();
+        _ = await Assert.That(Frame(in Proof).Find(draining)).IsNull();
         _ = await Assert.That(Frame(Request with { Revision = 6 }).Find(state)).IsNull();
         _ = await Assert.That(Frame(Request with { Group = Owner }).Find(live)).IsNull();
         _ = await Assert.That(Frame(Request with { Revision = 8 }).Find(retired)).IsNull();
@@ -87,15 +88,16 @@ public sealed class RangeRetirementFrameTests
     /// <summary>Reject unauthorized principals before dispatching to any Raft group.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task OnlyCurrentMetadataVotersCanRequestRetirement(CancellationToken token)
+    public async Task RetirementRequiresMetadataVoter(CancellationToken token)
     {
         using var root = new TempDirectory("retirement-rpc");
         var catalog = new CatalogHostState(root, Manifest(), "a", null);
-        using var participant = new CatalogHandoffParticipant(catalog, null!);
-        var exception = await Assert.That(async () => await participant.ExecuteRetirementAsync("other", Frame(Request), token))
-            .Throws<ServerCallException>();
-        _ = await Assert.That(exception!.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
-        _ = await Assert.That(await participant.ExecuteRetirementAsync("a", Frame(Request), token)).IsNull();
+        await using var leaders = new ReplicaGroupCommitters([], "a", new FixtureRangeLocator(["a", "b", "c"]), TimeProvider.System);
+        using var participant = new CatalogHandoffParticipant(catalog, leaders);
+        var exception = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            participant.ExecuteRetirementAsync("other", Frame(in Request), token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(exception.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
+        _ = await Assert.That(await participant.ExecuteRetirementAsync("a", Frame(in Request), token)).IsNull();
     }
 
     /// <summary>Use the authenticated replication channel with a dedicated opcode.</summary>
@@ -110,20 +112,20 @@ public sealed class RangeRetirementFrameTests
         using var remote = new NativePeerFixture();
         await using var pool = remote.CreatePool();
         using var channel = pool.LeaseChannel(NativePeerFixture.Node, token);
-        var request = Frame(Request);
+        var request = Frame(in Request);
         var call = channel.Client.SendAsync(PeerOperation.RangeRetirement, request, RangeRetirementFrame.Parser, channel.Token);
         await using var stream = await remote.AcceptTlsAsync(token);
         _ = await Assert.That((await NativePeerFixture.ReadAsync(stream, token)).Operation).IsEqualTo(PeerOperation.RangeRetirement);
-        await NativePeerFixture.ReplyAsync(stream, Frame(Proof).ToByteArray(), token);
+        await NativePeerFixture.ReplyAsync(stream, Frame(in Proof).ToByteArray(), token);
         _ = await Assert.That(request.Matches(await call.WaitAsync(token))).IsTrue();
     }
 
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 
-    private static RangeRetirementFrame Frame(RangeGroupLifecycleProof value) => new() { Value = value };
+    private static RangeRetirementFrame Frame(in RangeGroupLifecycleProof value) => new() { Value = value };
 
-    private static RangeRetirementFrame RoundTrip(RangeGroupLifecycleProof value) =>
-        RangeRetirementFrame.Parser.ParseFrom(Frame(value).ToByteArray());
+    private static RangeRetirementFrame RoundTrip(in RangeGroupLifecycleProof value) =>
+        RangeRetirementFrame.Parser.ParseFrom(Frame(in value).ToByteArray());
 
     private static GenesisManifest Manifest() =>
         new(GenesisManifest.RangeVersion, Cluster, [Node("a"), Node("b"), Node("c")])
@@ -133,15 +135,24 @@ public sealed class RangeRetirementFrameTests
         };
 
     private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
-        new(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32,
-            new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+        new(
+            node.NodeId,
+            node.Incarnation,
+            node.NodeId,
+            node.NodeId,
+            true,
+            64,
+            32,
+            new(100, 100, 100, 100, 100),
+            default,
+            new(1, 1, 1, 1, 1));
 
     private static CatalogNodeIdentity Node(string name) =>
         new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
 
     private static CatalogGroupPlacement Placement(Guid group, ulong revision)
     {
-        var plan = new CatalogGroupPlan(Id(10 + (int)revision), group, "a", ["a", "b", "c"]);
+        var plan = new CatalogGroupPlan(Id(10 + int.CreateChecked(revision)), group, "a", ["a", "b", "c"]);
         return new CatalogGroupPlacement(plan, revision, new CatalogGroupProof(group, plan.OperationId, 2, 2, 1), revision + 1);
     }
 }

@@ -3,7 +3,7 @@ using System.Text;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 
-namespace Squirix.Server.UnitTests.Persistence.Replication;
+namespace Squirix.Server.UnitTests.Support;
 
 /// <summary>Canonical append-request builder shared by replica persistence tests.</summary>
 internal static class FollowerFoundationScenario

@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 
 namespace Squirix.Server.Runtime.Contracts;
 
@@ -19,8 +20,10 @@ internal sealed record RangeGrantDecision(
     HandoffLogPosition? Credit = null,
     HandoffLogPosition? Released = null)
 {
+    [JsonInclude]
     internal ulong CreditedAt { get; init; }
 
+    [JsonInclude]
     internal ulong ClosedAt { get; init; }
 
     internal Guid NextGroup => Decision == null || Aborted || Credit != null ? Intent.Donor : Intent.Recipient;

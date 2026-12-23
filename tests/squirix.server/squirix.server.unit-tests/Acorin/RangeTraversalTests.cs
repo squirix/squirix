@@ -1,5 +1,4 @@
 using System;
-using Squirix.Transport.Wire;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -10,7 +9,9 @@ using Squirix.Server.Acorin.Cache;
 using Squirix.Server.Acorin.Disk;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Logging;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -26,21 +27,31 @@ public sealed class RangeTraversalTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task RejectedWritesLeaveCapacityAndInventoryIntact(bool backed, CancellationToken token)
+    public async Task RejectionPreservesCapacityAndInventory(bool backed, CancellationToken token)
     {
         using var payloads = backed ? PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance)) : null;
-        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, (payloads, true),
+        var cache = new NodeCache<SlotValue>(
+            TimeProvider.System,
+            null,
+            (payloads, true),
             new AdmissionBounds { Capacity = 1, Policy = ReplacementPolicy.Fifo });
         var kept = SlotKey.Default("existing");
         var entry = new SlotEntry<SlotValue>(SlotValue.FromText("value"));
         cache.Set(kept, entry, token);
         var invalid = SlotKey.Default("invalid\u0001");
-        _ = await Assert.That(() => cache.Set(invalid, entry, token)).Throws<ArgumentException>();
-        _ = await Assert.That(async () => await cache.InsertRecoveryAsync(invalid, entry, token)).Throws<ArgumentException>();
+        _ = NodeExceptionAssert.For<ArgumentException>().Throws((cache, invalid, entry, token), static state => state.cache.Set(state.invalid, state.entry, state.token));
+        _ = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(RecoverAsync(), TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(cache.EntryCount).IsEqualTo(1);
         _ = await Assert.That(cache.GetValue(kept, token).Found).IsTrue();
         _ = await Assert.That(cache.SelectCapacityVictim(invalid)).IsEqualTo(kept);
-        _ = await Assert.That(await ReadAsync(cache.Inventory, token)).IsEquivalentTo(new[] { kept });
+        var inventory = await ReadAsync(cache.Inventory, token);
+        _ = await Assert.That(inventory.Count).IsEqualTo(1);
+        _ = await Assert.That(inventory[0]).IsEqualTo(kept);
+
+        async Task RecoverAsync()
+        {
+            await cache.InsertRecoveryAsync(invalid, entry, token);
+        }
     }
 
     /// <summary>Moving a co-located entry preserves direct reads and exactly one capacity charge.</summary>
@@ -56,9 +67,13 @@ public sealed class RangeTraversalTests
         var target = new EntryOrigin(Guid.NewGuid(), 2);
         var key = SlotKey.Default("moved🍒");
         var next = SlotKey.Default("next");
-        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, (payloads, true),
+        var cache = new NodeCache<SlotValue>(
+            TimeProvider.System,
+            null,
+            (payloads, true),
             new AdmissionBounds { Capacity = 1, Policy = ReplacementPolicy.Fifo },
-            DeadlineAuthority.CommittedRecords, (_, name) => (name == next.Key ? target : source).Group.ToString("N"));
+            DeadlineAuthority.CommittedRecords,
+            (_, name) => (string.Equals(name, next.Key, StringComparison.Ordinal) ? target : source).Group.ToString("N"));
         var entry = new SlotEntry<SlotValue>(SlotValue.FromText("value")) { ReplicaOrigin = source };
         cache.Set(key, entry, token);
         var moved = new SlotEntry<SlotValue>(entry.Value, entry.Version, entry.ExpiresUtc, entry.Expiration, entry.Tags)
@@ -69,12 +84,14 @@ public sealed class RangeTraversalTests
         cache.Set(key, moved, token);
         cache.Set(key, moved, token);
         var utf8 = new SlotUtf8Key(Encoding.UTF8.GetBytes(key.Key), key.GetHashCode());
-        var read = cache.GetValueUtf8(key.Namespace, utf8, token);
+        var read = cache.GetValueUtf8(key.Namespace, in utf8, token);
         _ = await Assert.That(read.Found).IsTrue();
         _ = await Assert.That(Encoding.UTF8.GetString(read.Value.Memory.Span)).IsEqualTo("value");
         _ = await Assert.That(cache.SelectCapacityVictim(key)).IsNull();
         _ = await Assert.That(cache.SelectCapacityVictim(next)).IsEqualTo(key);
-        _ = await Assert.That(await ReadAsync(cache.Inventory, token)).IsEquivalentTo(new[] { key });
+        var inventory = await ReadAsync(cache.Inventory, token);
+        _ = await Assert.That(inventory.Count).IsEqualTo(1);
+        _ = await Assert.That(inventory[0]).IsEqualTo(key);
     }
 
     /// <summary>Checks bounded pages across table growth and removal during traversal.</summary>
@@ -85,7 +102,7 @@ public sealed class RangeTraversalTests
         var cache = new NodeCache<SlotValue>(TimeProvider.System, null, (null, true));
         var entry = new SlotEntry<SlotValue>(SlotValue.FromText("value"));
         var keys = new List<SlotKey>();
-        for (int i = 0; i < 521; i++)
+        for (var i = 0; i < 521; i++)
         {
             var key = SlotKey.Default(i.ToString(CultureInfo.InvariantCulture));
             keys.Add(key);
@@ -93,7 +110,7 @@ public sealed class RangeTraversalTests
         }
 
         keys.Sort(static (a, b) => RangePartitioner.Hash(a.Key).CompareTo(RangePartitioner.Hash(b.Key)));
-        int position = 0;
+        var position = 0;
         await foreach (var key in cache.Inventory.EnumerateRangeKeysAsync(0, (UInt128)1 << 64, true, token))
         {
             _ = await Assert.That(key).IsEqualTo(keys[position++]);

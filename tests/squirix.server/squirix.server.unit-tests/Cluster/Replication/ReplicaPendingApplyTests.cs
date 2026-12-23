@@ -58,7 +58,7 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task AppliedControlReleasesPinsBeforeResponseFailure(bool responseReady, CancellationToken cancellationToken)
+    public async Task AppliedControlUnpinsBeforeReplyFailure(bool responseReady, CancellationToken cancellationToken)
     {
         var state = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
         var pipeline = new ScriptedPipeline(false);
@@ -91,7 +91,7 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
     /// <summary>A foreign commit finishes the earlier control before resolving only the new client's outcome.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task FailedControlStaysPinnedUntilForeignApply(CancellationToken cancellationToken)
+    public async Task FailedControlPinsUntilForeignApply(CancellationToken cancellationToken)
     {
         var state = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
         var pipeline = new ReplicaCommitTestKit.FailFirstApplyPipeline();

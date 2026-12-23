@@ -18,7 +18,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
 
-namespace Squirix.Server.UnitTests.Persistence.Replication;
+namespace Squirix.Server.UnitTests.Node.Services;
 
 /// <summary>Checks exact recovery of a range participant from a verified checkpoint and committed suffix.</summary>
 public sealed class RangeTransferReplayTests
@@ -27,8 +27,19 @@ public sealed class RangeTransferReplayTests
     private static readonly Guid Source = Guid.NewGuid();
     private static readonly Guid Target = Guid.NewGuid();
     private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Source, 1);
-    private static readonly RangeTransferIdentity Intent = new(Cluster, Guid.NewGuid(), Guid.NewGuid(), Parent,
-        0, Parent.End, Target, 1, 1, null, HandoffBoundary.FromKey("cache", "abc"u8));
+    private static readonly RangeTransferIdentity Intent = new(
+        Cluster,
+        Guid.NewGuid(),
+        Guid.NewGuid(),
+        Parent,
+        0,
+        Parent.End,
+        Target,
+        1,
+        1,
+        null,
+        HandoffBoundary.FromKey("cache", "abc"u8));
+
     private static readonly HandoffLogPosition Freeze = new(45, 10);
     private static readonly RangeTransferRecord First = Chunk(1, 0, [1, 2]);
     private static readonly RangeTransferRecord Second = Chunk(6, 1, [3, 4]);
@@ -41,7 +52,9 @@ public sealed class RangeTransferReplayTests
         var prefix = new RangeServingPrefix(image);
         var duplicate = First with { Position = new(6, 3) };
         var next = Second with { Position = duplicate.Position };
-        var refusal = NodeExceptionAssert.For<ServerCallException>().Throws(prefix, duplicate,
+        var refusal = NodeExceptionAssert.For<ServerCallException>().Throws(
+            prefix,
+            duplicate,
             static (current, retry) => _ = ReplicaGroupCommitterCommits.PreviewRangeProposal(current, retry.Encode(), retry.Position));
         _ = await Assert.That(refusal.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         Reject(prefix.ForkReplay(), duplicate);
@@ -56,7 +69,7 @@ public sealed class RangeTransferReplayTests
     [Test]
     [Arguments(6)]
     [Arguments(12)]
-    public async Task IncompatibleGenerationCannotSelectOlderMirror(int version, CancellationToken token)
+    public async Task WrongGenerationRejectsOlderMirror(int version, CancellationToken token)
     {
         using var directory = new TempDirectory("range-incompatible-mirror");
         var snapshot = Snapshot();
@@ -72,22 +85,23 @@ public sealed class RangeTransferReplayTests
         _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(previous, limit, Cluster, out _, out _)).IsTrue();
 
         var foreign = new GroupSnapshot(snapshot.GroupId, ReadOnlyMemory<byte>.Empty, 0, 1, 1, 1, [], DateTime.UnixEpoch);
-        var bytes = new byte[GroupSnapshotStore.ComputePublishedLength(foreign, limit)];
-        GroupSnapshotStore.EncodePublished(bytes, foreign);
+        var bytes = new byte[GroupSnapshotStore.ComputePublishedLength(in foreign, limit)];
+        GroupSnapshotStore.EncodePublished(bytes, in foreign);
         if (version == 12)
         {
             // Historical fixture only: zero routing keys, one ten-byte fence and two empty reserved fields.
             const int header = sizeof(uint) + sizeof(byte) + sizeof(int);
-            int offset = bytes.Length - sizeof(uint);
+            var offset = bytes.Length - sizeof(uint);
             Array.Resize(ref bytes, bytes.Length + (4 * sizeof(int)) + 10);
             bytes[sizeof(uint)] = 12;
             bytes.AsSpan(offset).Clear();
             BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(offset + sizeof(int)), 10);
-            int length = bytes.Length - header - sizeof(uint);
+            var length = bytes.Length - header - sizeof(uint);
             BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(header - sizeof(int)), length);
             BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(header + length), Crc32C.Compute(bytes.AsSpan(header, length)));
         }
-        _ = await Assert.That((int)bytes[sizeof(uint)]).IsEqualTo(version);
+
+        _ = await Assert.That(int.CreateChecked(bytes[sizeof(uint)])).IsEqualTo(version);
         await File.WriteAllBytesAsync(path, bytes, token);
 
         var reopened = new GroupSnapshotStore(directory, snapshot.GroupId, rangeCluster: Cluster);
@@ -106,7 +120,7 @@ public sealed class RangeTransferReplayTests
     /// <summary>A restored cursor cannot accept an old suffix, missing chunk or unconfirmed activation.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task InstallPartialStageAndReplayUntilPublication(CancellationToken token)
+    public async Task PartialStageReplaysUntilPublication(CancellationToken token)
     {
         var directory = Directory.CreateTempSubdirectory();
         try
@@ -115,35 +129,27 @@ public sealed class RangeTransferReplayTests
             var storage = new GroupSnapshotStore(directory.FullName, snapshot.GroupId, rangeCluster: Cluster);
             await storage.PublishAsync(snapshot, token);
             var reopened = new GroupSnapshotStore(directory.FullName, snapshot.GroupId, rangeCluster: Cluster);
-            var restored = await reopened.ReadPublishedAsync(token) ?? throw new InvalidDataException();
-            var image = RangeGroupImage.Unpack(restored.RangeImage.Span);
-            var replay = image.Restore();
-            _ = await Assert.That(replay.Pins(1)).IsTrue();
-            _ = await Assert.That(replay.Last).IsEqualTo(image.Applied);
-            Reject(replay, Second with { Position = new(4, 2) });
-            Reject(replay, Second with { Position = new(6, 1) });
-            Reject(replay, Second with { Sequence = 2 });
-            Reject(replay, Second with { Identity = Intent with { Attempt = Guid.NewGuid() }, Sequence = 0 });
-            Append(replay, Second);
-            var digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, First.Digest), Second.Digest);
-            var seal = new RangeTransferRecord(Intent, new(7, 3), RangeTransferStep.Seal, Freeze, 2, digest, Seal: new(7, 3));
-            Reject(replay, seal with { Digest = First.Digest });
-            Append(replay, seal);
-            var activation = seal with { Step = RangeTransferStep.Activate, Position = new(8, 3), Decision = new(92, 12) };
-            Reject(replay, activation with { Seal = new(7, 2) });
-            Append(replay, activation);
-            _ = await Assert.That(replay.Pins(8)).IsTrue();
-            var publish = activation with { Step = RangeTransferStep.Publish, Position = new(9, 3), Publication = new(93, 12) };
-            Reject(replay, publish with { Decision = new(91, 12) });
-            Append(replay, publish);
-            _ = await Assert.That(replay.Pins(9)).IsFalse();
-            Reject(replay, Second with { Position = new(10, 4) });
+            var restored = await reopened.ReadPublishedAsync(token);
+            _ = await Assert.That(restored).IsNotNull();
+            var image = RangeGroupImage.Unpack(restored!.Value.RangeImage.Span);
+            var (seal, activation, publish) = await ReplayToPublicationAsync(image);
             var complete = image with
             {
                 Applied = publish.Position,
-                Receipts = [new GroupIdempotencyRecord("scope", "00000000000a70008000000000000000", "identity"u8.ToArray(),
-                    "removed"u8.ToArray(), GroupRecordKind.UserMutation, DateTime.UnixEpoch, DateTime.UnixEpoch, 44, 10)
-                    { RoutingKey = "abc"u8.ToArray() }],
+                Receipts =
+                [
+                    new GroupIdempotencyRecord(
+                    "scope",
+                    "00000000000a70008000000000000000",
+                    System.Text.Encoding.UTF8.GetBytes("identity"),
+                    System.Text.Encoding.UTF8.GetBytes("removed"),
+                    GroupRecordKind.UserMutation,
+                    DateTime.UnixEpoch,
+                    DateTime.UnixEpoch,
+                    44,
+                    10)
+                    { RoutingKey = System.Text.Encoding.UTF8.GetBytes("abc") },
+                ],
                 Imports = [new(0, Intent.Attempt, Source, activation.Position)],
                 History = [First.Encode(), Second.Encode(), seal.Encode(), activation.Encode(), publish.Encode()],
             };
@@ -157,14 +163,15 @@ public sealed class RangeTransferReplayTests
             _ = await Assert.That(target.Covers(Cluster, 9, 1, 3, "cache", "abc")).IsTrue();
             _ = await Assert.That(target.Covers(Cluster, 9, 1, 3, "other", "abc")).IsFalse();
             var broad = serving with { Owned = [Parent with { Owner = Target }] };
-            _ = await Assert.That(() => broad.Pack()).Throws<InvalidDataException>();
-            _ = await Assert.That(() => (complete with { Imports = [] }).Pack()).Throws<InvalidDataException>();
-            _ = await Assert.That(() => (complete with { Imports = [new(0, Intent.Attempt, Target, activation.Position)] }).Pack()).Throws<InvalidDataException>();
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(broad, static input => input.Pack());
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(complete, static input => (input with { Imports = [] }).Pack());
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((complete, activation), static input => (input.complete with { Imports = [new(0, Intent.Attempt, Target, input.activation.Position)] }).Pack());
             IFollowerLogSnapshotStore compact = reopened;
             var replacement = snapshot with { LastIncludedIndex = 9, CommitIndex = 9, LastIncludedTerm = 3, RangeImage = complete.Pack() };
             _ = await compact.PublishVerifiedAsync(replacement, token, 5);
-            var installed = await storage.ReadPublishedAsync(token) ?? throw new InvalidDataException();
-            var afterCompaction = RangeGroupImage.Unpack(installed.RangeImage.Span).Restore();
+            var installed = await storage.ReadPublishedAsync(token);
+            _ = await Assert.That(installed).IsNotNull();
+            var afterCompaction = RangeGroupImage.Unpack(installed!.Value.RangeImage.Span).Restore();
             _ = await Assert.That(afterCompaction.Last).IsEqualTo(publish.Position);
             _ = await Assert.That(afterCompaction.Pins(9)).IsFalse();
             _ = await Assert.That(terminal.Latest(Intent.Attempt)?.Step).IsEqualTo(RangeTransferStep.Publish);
@@ -178,14 +185,14 @@ public sealed class RangeTransferReplayTests
 
     /// <summary>Rejects format confusion, corrupted records and incomplete retry coverage.</summary>
     [Test]
-    public async Task SnapshotRequiresExactFormatClusterAndCoverage()
+    public async Task SnapshotRequiresExactCoverage()
     {
         var snapshot = Snapshot();
         const int Limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
-        byte[] file = new byte[GroupSnapshotStore.ComputePublishedLength(snapshot, Limit)];
-        GroupSnapshotStore.EncodePublished(file, snapshot);
+        var file = new byte[GroupSnapshotStore.ComputePublishedLength(in snapshot, Limit)];
+        GroupSnapshotStore.EncodePublished(file, in snapshot);
         _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, Limit, Cluster, out _, out var version)).IsTrue();
-        _ = await Assert.That(version).IsEqualTo((byte)13);
+        _ = await Assert.That(version).IsEqualTo(byte.CreateChecked(13));
         _ = await Assert.That(GroupSnapshotStore.TryDecodePublished(file, Limit, out _)).IsFalse();
         _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, Limit, Source, out _, out _)).IsFalse();
         file[4] = 11;
@@ -193,12 +200,12 @@ public sealed class RangeTransferReplayTests
         _ = await Assert.That(GroupSnapshotStore.TryDecodePublished(file, Limit, out _)).IsFalse();
         var image = RangeGroupImage.Unpack(snapshot.RangeImage.Span);
         var invalid = image with { Owned = [Parent with { Owner = Target }], Floors = [new(0, ulong.MaxValue, -1)] };
-        _ = await Assert.That(() => invalid.Pack()).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static input => input.Pack());
         var missing = image with { Applied = Second.Position, History = [Second.Encode()] };
-        _ = await Assert.That(() => missing.Pack()).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(missing, static input => input.Pack());
         var frame = First.Encode();
         frame[5] = 9;
-        _ = await Assert.That(() => RangeTransferRecord.Decode(frame)).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(frame, static input => RangeTransferRecord.Decode(input));
     }
 
     /// <summary>Only the exact release can unpin the source or allow another overlapping attempt.</summary>
@@ -219,7 +226,7 @@ public sealed class RangeTransferReplayTests
 
     /// <summary>A restored fence refuses the transferred prefix without disabling the rest of the owner.</summary>
     [Test]
-    public async Task RecoveryRequiresMatchingStateAndCurrentBarrier()
+    public async Task RecoveryNeedsMatchingStateAndBarrier()
     {
         var fence = new RangeTransferRecord(Intent, Freeze, RangeTransferStep.Freeze, Freeze, 0, ReplicaTargetStageDigest.Empty);
         var image = new RangeGroupImage(Cluster, Source, 1, Freeze, [Parent], [new(0, Parent.End, -1)], [], [fence.Encode()])
@@ -227,7 +234,7 @@ public sealed class RangeTransferReplayTests
             Grants = [new("cache", 1, 10, 10, 10, 1, []), new("other", 1, 10, 10, 10, 0, [])],
         };
         var changed = image with { Owned = [Parent with { Epoch = 2 }] };
-        _ = await Assert.That(() => changed.Pack()).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(changed, static input => input.Pack());
         var bytes = image.Pack();
         var applier = new ReplicaGroupApplier(new StubCache(), NullLogger.Instance, Source.ToString("N"));
         applier.ResetTo(45);
@@ -239,7 +246,7 @@ public sealed class RangeTransferReplayTests
         _ = await Assert.That(live.Covers(Cluster, 45, 1, 11, "other", "abc")).IsFalse();
         _ = await Assert.That(live.Covers(Cluster, 45, 2, 10, "other", "abc")).IsFalse();
         _ = await Assert.That(live.Covers(Cluster, 46, 1, 10, "other", "abc")).IsFalse();
-        _ = await Assert.That(() => applier.RecoverRangePrefix(Target, 1, Freeze, bytes)).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((applier, bytes), static input => input.applier.RecoverRangePrefix(Target, 1, Freeze, input.bytes));
         _ = await Assert.That(applier.RangePrefix).IsNull();
         applier.RecoverRangePrefix(Cluster, 1, Freeze, bytes);
         applier.ResetTo(45);
@@ -258,13 +265,13 @@ public sealed class RangeTransferReplayTests
             RangeImage = image.Pack(),
         };
         const int Limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
-        var file = new byte[GroupSnapshotStore.ComputePublishedLength(current, Limit)];
-        GroupSnapshotStore.EncodePublished(file, current);
+        var file = new byte[GroupSnapshotStore.ComputePublishedLength(in current, Limit)];
+        GroupSnapshotStore.EncodePublished(file, in current);
         _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, Limit, Cluster, out var recovered, out _)).IsTrue();
         _ = await Assert.That(recovered.ConfigurationGeneration).IsEqualTo(1UL);
         _ = await Assert.That(recovered.VotingConfiguration!.Index).IsEqualTo(4UL);
         var stale = current with { RangeImage = old.RangeImage };
-        _ = await Assert.That(() => GroupSnapshotStore.ComputePublishedLength(stale, Limit)).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(stale, static input => GroupSnapshotStore.ComputePublishedLength(in input, Limit));
     }
 
     /// <summary>Only a bounded suffix may be reused. A committed abort never reopens for late bytes.</summary>
@@ -286,6 +293,32 @@ public sealed class RangeTransferReplayTests
         _ = await Assert.That(state.Pins(7)).IsFalse();
     }
 
+    private static async Task<(RangeTransferRecord Seal, RangeTransferRecord Activation, RangeTransferRecord Publish)> ReplayToPublicationAsync(RangeGroupImage image)
+    {
+        var replay = image.Restore();
+        _ = await Assert.That(replay.Pins(1)).IsTrue();
+        _ = await Assert.That(replay.Last).IsEqualTo(image.Applied);
+        Reject(replay, Second with { Position = new(4, 2) });
+        Reject(replay, Second with { Position = new(6, 1) });
+        Reject(replay, Second with { Sequence = 2 });
+        Reject(replay, Second with { Identity = Intent with { Attempt = Guid.NewGuid() }, Sequence = 0 });
+        Append(replay, Second);
+        var digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, First.Digest), Second.Digest);
+        var seal = new RangeTransferRecord(Intent, new(7, 3), RangeTransferStep.Seal, Freeze, 2, digest, Seal: new(7, 3));
+        Reject(replay, seal with { Digest = First.Digest });
+        Append(replay, seal);
+        var activation = seal with { Step = RangeTransferStep.Activate, Position = new(8, 3), Decision = new(92, 12) };
+        Reject(replay, activation with { Seal = new(7, 2) });
+        Append(replay, activation);
+        _ = await Assert.That(replay.Pins(8)).IsTrue();
+        var publish = activation with { Step = RangeTransferStep.Publish, Position = new(9, 3), Publication = new(93, 12) };
+        Reject(replay, publish with { Decision = new(91, 12) });
+        Append(replay, publish);
+        _ = await Assert.That(replay.Pins(9)).IsFalse();
+        Reject(replay, Second with { Position = new(10, 4) });
+        return (seal, activation, publish);
+    }
+
     private static GroupSnapshot Snapshot()
     {
         var image = new RangeGroupImage(Cluster, Target, 1, new(5, 2), [], [], [], [First.Encode()]);
@@ -303,7 +336,7 @@ public sealed class RangeTransferReplayTests
 
     private static void Reject(RangeTransferReplay replay, RangeTransferRecord record)
     {
-        byte[] frame = record.Encode();
+        var frame = record.Encode();
         try
         {
             replay.Append(frame, record.Position);

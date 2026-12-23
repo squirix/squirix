@@ -6,9 +6,9 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Transport.Wire;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -267,12 +267,31 @@ public sealed class ReplicaLogCodecTests : ServerUnitTestBase
         }
 
         _ = await Assert.That(disagreements).IsEqualTo(0);
+
+        static bool Disagrees(ReadOnlyMemory<byte> payload, ulong logIndex, ulong term)
+        {
+            var expected = ReplicaLogCodec.DecodeBorrowed(payload) is { } record && record.LogIndex == logIndex && record.Term == term;
+            return ReplicaLogCodec.IsWellFormed(payload.Span, logIndex, term) != expected;
+        }
     }
 
-    private static bool Disagrees(ReadOnlyMemory<byte> payload, ulong logIndex, ulong term)
+    /// <summary>A range mutation cannot be replayed as a preview entry or under another ownership epoch.</summary>
+    [Test]
+    public async Task MutationRequiresDescriptorAndPosition()
     {
-        var expected = ReplicaLogCodec.DecodeBorrowed(payload) is { } record && record.LogIndex == logIndex && record.Term == term;
-        return ReplicaLogCodec.IsWellFormed(payload.Span, logIndex, term) != expected;
+        var mutation = CreateRecord() with { KeyPayload = System.Text.Encoding.UTF8.GetBytes("abc") };
+        var route = new RangeRoute(Guid.NewGuid(), 0, (UInt128)1 << 64, Guid.NewGuid(), 1);
+        var codec = new RangeMutationCodec(Guid.NewGuid(), route, 1);
+        var position = new HandoffLogPosition(mutation.LogIndex, mutation.Term);
+        var bytes = codec.Encode(in mutation);
+        _ = await Assert.That(codec.Decode(bytes, position).OperationId).IsEqualTo(mutation.OperationId);
+        _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(bytes)).IsNull();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((codec, mutation, position), static state => _ = state.codec.Decode(ReplicaLogCodec.Encode(in state.mutation), state.position));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((codec, bytes), static state => _ = state.codec.Decode(state.bytes, new(1, 3)));
+        var next = codec with { Route = route with { Epoch = 2 } };
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((next, bytes, position), static state => _ = state.next.Decode(state.bytes, state.position));
+        var outside = codec with { Route = route with { End = 1 } };
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((outside, mutation), static state => _ = state.outside.Encode(in state.mutation));
     }
 
     /// <summary>Walks a valid encoding and returns the offset of each of the nine length prefixes.</summary>
@@ -354,25 +373,6 @@ public sealed class ReplicaLogCodecTests : ServerUnitTestBase
 
     /// <summary>Creates a valid record for codec tests.</summary>
     /// <returns>The record to encode.</returns>
-    /// <summary>A range mutation cannot be replayed as a preview entry or under another ownership epoch.</summary>
-    [Test]
-    public async Task RangeMutationRequiresExactDescriptorAndPosition()
-    {
-        var mutation = CreateRecord() with { KeyPayload = "abc"u8.ToArray() };
-        var route = new RangeRoute(Guid.NewGuid(), 0, (UInt128)1 << 64, Guid.NewGuid(), 1);
-        var codec = new RangeMutationCodec(Guid.NewGuid(), route, 1);
-        var position = new HandoffLogPosition(mutation.LogIndex, mutation.Term);
-        var bytes = codec.Encode(mutation);
-        _ = await Assert.That(codec.Decode(bytes, position).OperationId).IsEqualTo(mutation.OperationId);
-        _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(bytes)).IsNull();
-        _ = await Assert.That(() => codec.Decode(ReplicaLogCodec.Encode(mutation), position)).Throws<InvalidDataException>();
-        _ = await Assert.That(() => codec.Decode(bytes, new(1, 3))).Throws<InvalidDataException>();
-        var next = codec with { Route = route with { Epoch = 2 } };
-        _ = await Assert.That(() => next.Decode(bytes, position)).Throws<InvalidDataException>();
-        var outside = codec with { Route = route with { End = 1 } };
-        _ = await Assert.That(() => outside.Encode(mutation)).Throws<InvalidDataException>();
-    }
-
     private static ReplicaLogRecord CreateRecord() => new(
         1,
         2,

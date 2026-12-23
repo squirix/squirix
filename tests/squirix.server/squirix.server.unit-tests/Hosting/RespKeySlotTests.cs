@@ -77,7 +77,7 @@ public sealed class RespKeySlotTests
     public async Task InvalidKeysNeverReachRangeAuthority(CancellationToken cancellationToken)
     {
         var authority = IRespRangeAuthority.Mock(MockBehavior.Strict);
-        _ = authority.ResolveRangeAsync(Arg.Is<string[]>(static keys => keys.Length == 1 && keys[0] == "valid"), Arg.Any<CancellationToken>())
+        _ = authority.ResolveRangeAsync(Arg.Is<string[]>(static keys => keys.Length == 1 && string.Equals(keys[0], "valid", StringComparison.Ordinal)), Arg.Any<CancellationToken>())
             .ReturnsAsync(ValueTask.FromResult<RespRangeRoute?>(null));
         await using var host = await RespTestHost.StartAsync(
             cancellationToken,
@@ -107,7 +107,7 @@ public sealed class RespKeySlotTests
         const string key = "private{bar}";
         var log = new EventRecordingLogger();
         var authority = IRespRangeAuthority.Mock(MockBehavior.Strict);
-        _ = authority.ResolveRangeAsync(Arg.Is<string[]>(static keys => keys.Length == 1 && keys[0] == key), Arg.Any<CancellationToken>())
+        _ = authority.ResolveRangeAsync(Arg.Is<string[]>(static keys => keys.Length == 1 && string.Equals(keys[0], key, StringComparison.Ordinal)), Arg.Any<CancellationToken>())
             .ReturnsAsync(ValueTask.FromException<RespRangeRoute?>(StaleOwnerFailure.Create("next", "previous", 3)));
         await using var host = await RespTestHost.StartAsync(
             cancellationToken,

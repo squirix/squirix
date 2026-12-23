@@ -1,6 +1,6 @@
 using Squirix.Server.Storage.Replication;
 
-namespace Squirix.Server.UnitTests.Persistence.Replication;
+namespace Squirix.Server.UnitTests.Support;
 
 /// <summary>Builds the leader of a state transfer for the group log tests.</summary>
 internal static class StateInstallLeaders

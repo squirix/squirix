@@ -1,13 +1,11 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
-using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -28,7 +26,7 @@ public sealed class RangeDecisionLedgerTests
 
     /// <summary>A decision alone cannot publish an owner or erase another attempt's fence.</summary>
     [Test]
-    public async Task TransferWaitsForActivationAndRetainsTerminalEvidence()
+    public async Task TransferKeepsActivationEvidence()
     {
         var before = Create();
         var reserved = Apply(before, new(RangeCatalogAction.Reserve, 13, Transfer));
@@ -58,7 +56,7 @@ public sealed class RangeDecisionLedgerTests
 
     /// <summary>Abort remains exclusive until the participant acknowledges cleanup.</summary>
     [Test]
-    public async Task AbortPreventsDelayedCommitAndAttemptReuse()
+    public async Task AbortBlocksLateCommitAndAttemptReuse()
     {
         var reserved = Apply(Create(), new(RangeCatalogAction.Reserve, 13, Transfer));
         var aborted = Apply(reserved, new(RangeCatalogAction.Abort, 14, Transfer));
@@ -75,7 +73,7 @@ public sealed class RangeDecisionLedgerTests
 
     /// <summary>A split and subsequent merge replace whole parent sets and never reuse retired identities.</summary>
     [Test]
-    public async Task GeometryPublishesAtomicallyAcrossRecovery()
+    public async Task GeometryPublicationIsAtomicOnRecovery()
     {
         var opened = Apply(Create(), new(RangeCatalogAction.Reserve, 13, Split));
         var fence = new RangeGeometryRecord(Id(1), Split, 14, RangeGeometryStep.Fence, new(100, 4), new(100, 4));
@@ -100,10 +98,6 @@ public sealed class RangeDecisionLedgerTests
         _ = await Assert.That(merged.Ranges.Routes[0]).IsEqualTo(successor);
         _ = await Assert.That(merged.Ranges.Metadata.Retired.Length).IsEqualTo(3);
     }
-
-    private static RangeCatalogCommand Commit(ulong revision, RangeChange change) =>
-        new(RangeCatalogAction.Commit, revision, change, new HandoffLogPosition(100, 4),
-            change.IsTransfer ? new HandoffLogPosition(80, 5) : null, new string('a', 64));
 
     /// <summary>A prefix moves only once and keeps both voter sets pinned through final cleanup.</summary>
     [Test]
@@ -139,10 +133,13 @@ public sealed class RangeDecisionLedgerTests
         active.ValidateSuccessor(returned);
     }
 
+    /// <summary>Checks that grant reservations fence reconfiguration and duplicate credit.</summary>
+    /// <param name="refused">Whether the request was refused.</param>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task GrantReservationsFenceReconfigurationAndDuplicateCredit(bool refused)
+    public async Task GrantsFenceReconfigureAndDoubleCredit(bool refused)
     {
         var before = Create();
         var ranges = before.Ranges!;
@@ -181,8 +178,10 @@ public sealed class RangeDecisionLedgerTests
         _ = Apply(closed, proposal);
     }
 
+    /// <summary>Checks that grant driver recovers from stale replies across tenures.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task GrantDriverRecoversFromStaleRepliesAcrossTenures()
+    public async Task GrantDriverRejectsStaleTenureReplies()
     {
         var before = Create();
         var ranges = before.Ranges!;
@@ -191,48 +190,81 @@ public sealed class RangeDecisionLedgerTests
         var state = Apply(before, RangeGrantLedger.Propose(before, "orders", Source, Target, 1, attempt)!);
         var reply = new RangeGrantResult(Id(76), Source, new(71, 4), false);
         var peers = new RangeHandoffDriver.Peers(
-            (_, _, _) => throw new InvalidOperationException(),
-            (_, _, _) => throw new InvalidOperationException(),
-            (command, _) => Task.FromResult(state = Apply(state, command.Range!)),
-            (_, _) => throw new InvalidOperationException())
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _, _) => throw new InvalidOperationException(),
+            (command, _) =>
+            {
+                state = Apply(state, command.Range!);
+                return Task.FromResult(state);
+            },
+            static (_, _) => throw new InvalidOperationException())
         {
             GrantAsync = (_, _) => Task.FromResult(reply),
         };
 
-        Task<bool> Advance(RangeGrantDecision proof) => RangeGrantDriver.AdvanceAsync(state, proof, peers, default);
-        RangeGrantDecision Current() => RangeGrantLedger.Find(state.Ranges!.Metadata, attempt)!;
-        var reserved = Current();
-        var request = new RangeGrantFrame
+        Task<bool> AdvanceAsync(RangeGrantDecision proof)
         {
-            Cluster = state.ClusterId, Group = Source, Attempt = attempt,
-            Reservation = reserved.Reservation.Index, Decision = 0, CreditedAt = 0,
-        };
+            return RangeGrantDriver.AdvanceAsync(state, proof, peers, default);
+        }
+
+        RangeGrantDecision Current()
+        {
+            return RangeGrantLedger.Find(state.Ranges!.Metadata, attempt)!;
+        }
+
+        var reserved = Current();
+        var request = CreateGrantRequest(state.ClusterId, attempt, reserved);
         var original = RangeGrantFrame.Parser.ParseFrom(request.ToByteArray());
         _ = await Assert.That(original.Find(state)).IsEqualTo(reserved);
-        _ = await Assert.That(await Advance(reserved)).IsFalse();
+        _ = await Assert.That(await AdvanceAsync(reserved)).IsFalse();
         reply = reply with { Attempt = attempt };
-        var response = new RangeGrantFrame
-        {
-            Cluster = state.ClusterId, Group = Source, Attempt = attempt, Reservation = reserved.Reservation.Index,
-            Decision = 0, CreditedAt = 0, Term = 5, Record = reply,
-        };
+        var response = CreateGrantResponse(state.ClusterId, attempt, reserved, in reply);
         _ = await Assert.That(RangeGrantFrame.Parser.ParseFrom(response.ToByteArray()).Record).IsEqualTo(reply);
-        _ = await Assert.That(await Advance(reserved)).IsTrue();
+        _ = await Assert.That(await AdvanceAsync(reserved)).IsTrue();
         _ = await Assert.That(original.Find(state)).IsNull();
-        _ = await Assert.That(await Advance(reserved)).IsFalse();
-        _ = await Assert.That(await Advance(Current())).IsFalse();
+        _ = await Assert.That(await AdvanceAsync(reserved)).IsFalse();
+        _ = await Assert.That(await AdvanceAsync(Current())).IsFalse();
         reply = new(attempt, Target, new(53, 6), false);
-        _ = await Assert.That(await Advance(Current())).IsTrue();
+        _ = await Assert.That(await AdvanceAsync(Current())).IsTrue();
+
         // The donor is the expected group again, but the original debit request must stay stale.
         _ = await Assert.That(original.Find(state)).IsNull();
         reply = new(attempt, Source, new(71, 4), false);
-        _ = await Assert.That(await Advance(Current())).IsFalse();
+        _ = await Assert.That(await AdvanceAsync(Current())).IsFalse();
         reply = reply with { Position = new(72, 5) };
-        _ = await Assert.That(await Advance(Current())).IsTrue();
-        _ = await Assert.That(await Advance(Current())).IsFalse();
+        _ = await Assert.That(await AdvanceAsync(Current())).IsTrue();
+        _ = await Assert.That(await AdvanceAsync(Current())).IsFalse();
         _ = await Assert.That(state.Revision).IsEqualTo(17UL);
         before.ValidateSuccessor(state);
     }
+
+    /// <summary>Checks that drain preserves capacity for unseen namespaces.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task DrainPreservesUnseenNamespaceCapacity()
+    {
+        var founder = RangeGroupAllocation.InitialGroupId(Id(1), 0);
+        var empty = RangeGroupAllocation.InitialGroupId(Id(1), 1);
+        var before = Create(founder);
+        var ranges = before.Ranges!;
+        var metadata = ranges.Metadata with { NamespaceQuota = new(1, 3) };
+        before = before with { Ranges = ranges with { Metadata = metadata } };
+        before.Validate();
+        Reject(before, new(RangeCatalogAction.Drain, before.Revision, Group: founder));
+        _ = await Assert.That(RangeGroupLifecycle.Referenced(before, founder)).IsTrue();
+        var other = Create(empty) with { Ranges = before.Ranges };
+        var next = Apply(other, new(RangeCatalogAction.Drain, other.Revision, Group: empty));
+        _ = await Assert.That(RangeGroupLifecycle.IsDraining(next, empty)).IsTrue();
+    }
+
+    private static RangeCatalogCommand Commit(ulong revision, RangeChange change) =>
+        new(
+            RangeCatalogAction.Commit,
+            revision,
+            change,
+            new HandoffLogPosition(100, 4),
+            change.IsTransfer ? new HandoffLogPosition(80, 5) : null,
+            new string('a', 64));
 
     private static CatalogCheckpoint Apply(CatalogCheckpoint before, RangeCatalogCommand command)
     {
@@ -253,27 +285,34 @@ public sealed class RangeDecisionLedgerTests
             throw new InvalidDataException($"Rejected {command.Action} changed the durable catalog at {state.Revision}.");
     }
 
-    [Test]
-    public async Task DrainPreservesCapacityForUnseenNamespaces()
-    {
-        var founder = RangeGroupAllocation.InitialGroupId(Id(1), 0);
-        var empty = RangeGroupAllocation.InitialGroupId(Id(1), 1);
-        var before = Create(founder);
-        var ranges = before.Ranges!;
-        var metadata = ranges.Metadata with { NamespaceQuota = new(1, 3) };
-        before = before with { Ranges = ranges with { Metadata = metadata } };
-        before.Validate();
-        Reject(before, new(RangeCatalogAction.Drain, before.Revision, Group: founder));
-        _ = await Assert.That(RangeGroupLifecycle.Referenced(before, founder)).IsTrue();
-        var other = Create(empty) with { Ranges = before.Ranges };
-        var next = Apply(other, new(RangeCatalogAction.Drain, other.Revision, Group: empty));
-        _ = await Assert.That(RangeGroupLifecycle.IsDraining(next, empty)).IsTrue();
-    }
+    private static RangeGrantFrame CreateGrantRequest(Guid cluster, Guid attempt, RangeGrantDecision reserved) =>
+        new()
+        {
+            Cluster = cluster,
+            Group = Source,
+            Attempt = attempt,
+            Reservation = reserved.Reservation.Index,
+            Decision = 0,
+            CreditedAt = 0,
+        };
+
+    private static RangeGrantFrame CreateGrantResponse(Guid cluster, Guid attempt, RangeGrantDecision reserved, in RangeGrantResult reply) =>
+        new()
+        {
+            Cluster = cluster,
+            Group = Source,
+            Attempt = attempt,
+            Reservation = reserved.Reservation.Index,
+            Decision = 0,
+            CreditedAt = 0,
+            Term = 5,
+            Record = reply,
+        };
 
     private static CatalogCheckpoint Create(Guid? second = null)
     {
         var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Id(1), [Node("alpha", 31), Node("bravo", 32), Node("charlie", 33)]);
-        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
+        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
         var groups = new CatalogGroupDirectory([Placement(Source, Id(8), 2), Placement(second ?? Target, Id(9), 4)], membership, 13);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
         return new CatalogCheckpoint(Id(1), 13, membership)
@@ -284,8 +323,11 @@ public sealed class RangeDecisionLedgerTests
     }
 
     private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>
-        new(new CatalogGroupPlan(operation, group, "alpha", ["alpha", "bravo", "charlie"]), revision,
-            new CatalogGroupProof(group, operation, 2, 2, 1), revision + 1);
+        new(
+            new CatalogGroupPlan(operation, group, "alpha", ["alpha", "bravo", "charlie"]),
+            revision,
+            new CatalogGroupProof(group, operation, 2, 2, 1),
+            revision + 1);
 
     private static CatalogNodeIdentity Node(string name, int incarnation) =>
         new(name, Id(incarnation), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));

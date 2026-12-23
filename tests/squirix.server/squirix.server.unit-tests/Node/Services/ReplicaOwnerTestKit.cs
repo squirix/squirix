@@ -467,7 +467,7 @@ internal static class ReplicaOwnerTestKit
         public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
             var key = cacheKey.Key;
-            _entries.TryGetValue(key, out var entry);
+            _ = _entries.TryGetValue(key, out var entry);
             OnLookup?.Invoke();
             return ValueTask.FromResult(entry);
         }

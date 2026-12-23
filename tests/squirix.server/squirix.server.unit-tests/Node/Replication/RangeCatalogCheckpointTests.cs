@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.Utils;
@@ -40,7 +41,7 @@ public sealed class RangeCatalogCheckpointTests
         _ = await Assert.That(restored.Ranges.Metadata.Retired[0]).IsEqualTo(Id(9));
         _ = await Assert.That(restored.Ranges.Metadata.Policy).IsEqualTo(checkpoint.Ranges.Metadata.Policy);
         var bytes = CatalogCheckpointStore.Pack(checkpoint);
-        _ = await Assert.That(() => CatalogCheckpointStore.Decode(bytes)).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static item => CatalogCheckpointStore.Decode(item));
         var preview = CatalogCheckpointStore.Pack(checkpoint with { Ranges = null });
         Reject(preview);
     }
@@ -54,7 +55,7 @@ public sealed class RangeCatalogCheckpointTests
         const int Routes = 50 + 10;
         foreach (var offset in new[] { 4, 38, 50, 54, 55, Routes + 40, Routes + 50, Routes + 58 + 49 })
         {
-            var damaged = (byte[])bytes.Clone();
+            var damaged = bytes[..];
             damaged[offset] ^= 0x40;
             BinaryPrimitives.WriteUInt32LittleEndian(damaged.AsSpan(damaged.Length - 4), Crc32C.Compute(damaged.AsSpan(0, damaged.Length - 4)));
             Reject(damaged);
@@ -98,8 +99,17 @@ public sealed class RangeCatalogCheckpointTests
         {
             After = state.Metadata.Decisions[0].Change.Through,
         };
-        var proof = new RangeDecision(change, 14, new(7, 2), new(8, 2), new string('b', 64), 15,
-            Applied: new(9, 2), Published: 16, DecisionTerm: 2, PublicationTerm: 2);
+        var proof = new RangeDecision(
+            change,
+            14,
+            new(7, 2),
+            new(8, 2),
+            new string('b', 64),
+            15,
+            Applied: new(9, 2),
+            Published: 16,
+            DecisionTerm: 2,
+            PublicationTerm: 2);
         var proven = published with { Revision = 16, Metadata = published.Metadata with { Decisions = state.Metadata.Decisions.Add(proof) } };
         var after = checkpoint with { Revision = 16, Ranges = proven };
         after.Validate();
@@ -115,7 +125,7 @@ public sealed class RangeCatalogCheckpointTests
 
     /// <summary>Conserved totals alone cannot authorize reservation loss or misdirect a terminal credit.</summary>
     [Test]
-    public void RequiresExactReservationTerminalAndRecipient()
+    public void RequiresExactReservationAndRecipient()
     {
         var checkpoint = Create();
         var state = checkpoint.Ranges!;
@@ -133,7 +143,10 @@ public sealed class RangeCatalogCheckpointTests
         var refund = lost with { Terminals = [terminal with { Refunded = true }] };
         checkpoint.ValidateSuccessor(checkpoint with { Revision = 14, Ranges = WithCapacity(refund) });
 
-        RangeCatalogState WithCapacity(RangeCatalogCapacity scope) => state with { Metadata = state.Metadata with { Capacity = [scope] } };
+        RangeCatalogState WithCapacity(RangeCatalogCapacity scope)
+        {
+            return state with { Metadata = state.Metadata with { Capacity = [scope] } };
+        }
     }
 
     private static void RejectSuccessor(CatalogCheckpoint before, RangeCatalogState state)
@@ -154,7 +167,7 @@ public sealed class RangeCatalogCheckpointTests
     private static CatalogCheckpoint Create()
     {
         var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Cluster, [Node("alpha"), Node("bravo"), Node("charlie")]);
-        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
+        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
         var groups = new CatalogGroupDirectory([Placement(Source, Id(6), 2), Placement(Target, Id(7), 4)], membership, 13);
         const ulong Mid = 1UL << 63;
         var parent = new RangeRoute(Id(4), 0, Mid, Source, 1);
@@ -166,23 +179,48 @@ public sealed class RangeCatalogCheckpointTests
             new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1),
             [Id(9)],
             [new RangeCatalogOverlay(Id(4), 1, Source, Target, Id(10), Id(11), 1, 1, 10, 4, 5, 6, new string('a', 64), "default", "abc")],
-            [new RangeCatalogCapacity("default", 3, [new RangeCatalogGrant(Source, 1, 1), new RangeCatalogGrant(Target, 0, 0)],
-                [new RangeCatalogReservation(Id(12), Source, Target, 4, 1)], [])])
+            [
+                new RangeCatalogCapacity(
+                    "default",
+                    3,
+                    [new RangeCatalogGrant(Source, 1, 1), new RangeCatalogGrant(Target, 0, 0)],
+                    [new RangeCatalogReservation(Id(12), Source, Target, 4, 1)],
+                    []),
+            ])
         {
-            Decisions = [new RangeDecision(change, 9, new(4, 2), new(5, 2), new string('a', 64), 10,
-                Applied: new(6, 2), Published: 11, Cleanup: new(6, 2), Released: 12, DecisionTerm: 2, PublicationTerm: 2)],
+            Decisions =
+            [
+                new RangeDecision(
+                    change,
+                    9,
+                    new(4, 2),
+                    new(5, 2),
+                    new string('a', 64),
+                    10,
+                    Applied: new(6, 2),
+                    Published: 11,
+                    Cleanup: new(6, 2),
+                    Released: 12,
+                    DecisionTerm: 2,
+                    PublicationTerm: 2),
+            ],
         };
         return new CatalogCheckpoint(Cluster, 13, membership)
         {
             Groups = groups,
-            Ranges = new RangeCatalogState(8,
-                [new RangeRoute(Id(4), 0, Mid, Source, 1), new RangeRoute(Id(5), Mid, RangeBoundaryCodec.EndOfSpace, Target, 1)], metadata),
+            Ranges = new RangeCatalogState(
+                8,
+                [new RangeRoute(Id(4), 0, Mid, Source, 1), new RangeRoute(Id(5), Mid, RangeBoundaryCodec.EndOfSpace, Target, 1)],
+                metadata),
         };
     }
 
     private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>
-        new(new CatalogGroupPlan(operation, group, "alpha", ["alpha", "bravo", "charlie"]), revision,
-            new CatalogGroupProof(group, operation, 2, 2, 1), revision + 1);
+        new(
+            new CatalogGroupPlan(operation, group, "alpha", ["alpha", "bravo", "charlie"]),
+            revision,
+            new CatalogGroupProof(group, operation, 2, 2, 1),
+            revision + 1);
 
     private static CatalogNodeIdentity Node(string name) =>
         new(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));

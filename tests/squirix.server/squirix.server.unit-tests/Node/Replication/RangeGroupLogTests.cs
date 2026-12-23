@@ -23,20 +23,20 @@ public sealed class RangeGroupLogTests
     /// <summary>Distinct terms at the same index survive repeated assignment and reverse-order recovery.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task FourGroupsOnThreeVotersRetainIndependentHistories(CancellationToken token)
+    public async Task FourGroupsKeepIndependentHistories(CancellationToken token)
     {
         using var root = new TempDirectory("range-group-logs");
         await using (var registry = Registry(root))
         {
-            await registry.OpenAsync(token, omitMetadata: true);
-            for (int i = 0; i < 4; i++)
+            await registry.OpenAsync(token, true);
+            for (var i = 0; i < 4; i++)
             {
                 var plan = Plan(i);
                 var log = await AttachAsync(registry, plan, token);
                 var initial = await log.GetStatusAsync(token);
                 _ = await Assert.That(initial.LastLogIndex).IsEqualTo(1UL);
                 _ = await log.AdvanceCommitAsync(1, token);
-                ulong term = (ulong)i + 2;
+                var term = ulong.CreateChecked(i) + 2;
                 var factory = new ReplicaMutationFactory(new StubCache(), plan.StorageId, term, TimeProvider.System, NullLogger.Instance);
                 var entry = new FollowerLogEntry(2, term, factory.PrepareLeaderTerm(2).CanonicalPayload);
                 var request = new FollowerLogAppendRequest(plan.PreferredLeader, term, 1, 1, 1, new[] { entry });
@@ -50,13 +50,13 @@ public sealed class RangeGroupLogTests
         }
 
         await using var reopened = Registry(root);
-        await reopened.OpenAsync(token, omitMetadata: true);
-        for (int i = 3; i >= 0; i--)
+        await reopened.OpenAsync(token, true);
+        for (var i = 3; i >= 0; i--)
         {
             var plan = Plan(i);
             var log = await AttachAsync(reopened, plan, token);
             var status = await log.GetStatusAsync(token);
-            ulong term = (ulong)i + 2;
+            var term = ulong.CreateChecked(i) + 2;
             _ = await Assert.That(status.LastLogIndex).IsEqualTo(2UL);
             _ = await Assert.That(status.CommitIndex).IsEqualTo(2UL);
             _ = await Assert.That(await log.GetTermAtAsync(2, token)).IsEqualTo(term);
@@ -76,15 +76,15 @@ public sealed class RangeGroupLogTests
         var plan = Plan(0);
         await using (var registry = Registry(root))
         {
-            await registry.OpenAsync(token, omitMetadata: true);
+            await registry.OpenAsync(token, true);
             var log = await AttachAsync(registry, plan, token);
             _ = await log.AdvanceCommitAsync(1, token);
         }
 
         await using var reopened = Registry(root);
-        await reopened.OpenAsync(token, omitMetadata: true);
+        await reopened.OpenAsync(token, true);
         var other = plan with { Voters = ["a", "b", "d"] };
-        _ = await Assert.That(async () => await AttachAsync(reopened, other, token)).Throws<System.IO.InvalidDataException>();
+        _ = await NodeAsyncAssert.ThrowsAsync<System.IO.InvalidDataException>(AttachAsync(reopened, other, token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
         _ = await Assert.That(reopened.TryGetLog(plan.StorageId, out _)).IsFalse();
     }
 
@@ -101,7 +101,7 @@ public sealed class RangeGroupLogTests
         var image = new RangeGroupImage(cluster, plan.GroupId, 1, new(1, 1), [route], [new(0, 7, 42), new(7, end, 99)], [], []);
         await using (var registry = Registry(root, cluster))
         {
-            await registry.OpenAsync(token, omitMetadata: true);
+            await registry.OpenAsync(token, true);
             var log = await AttachAsync(registry, plan, token);
             _ = await log.AdvanceCommitAsync(1, token);
             _ = await log.AdvanceAppliedAsync(1, token);
@@ -116,7 +116,7 @@ public sealed class RangeGroupLogTests
         }
 
         await using var reopened = Registry(root, cluster);
-        await reopened.OpenAsync(token, omitMetadata: true);
+        await reopened.OpenAsync(token, true);
         var restored = await (await AttachAsync(reopened, plan, token)).ReadRangeImageAsync(token);
         _ = await Assert.That(restored!.Floors.AsSpan().SequenceEqual(image.Floors)).IsTrue();
         _ = await Assert.That(restored.Owned.AsSpan().SequenceEqual(image.Owned)).IsTrue();
@@ -128,14 +128,23 @@ public sealed class RangeGroupLogTests
         return registry.TryGetLog(plan.StorageId, out var log) ? log : throw new InvalidOperationException("Assigned group missing.");
     }
 
-    private static CatalogGroupPlan Plan(int i) => new(new Guid(11 + i, 0, 0, new byte[8]), new Guid(21 + i, 0, 0, new byte[8]),
-        "b", ["a", "b", "c"]);
+    private static CatalogGroupPlan Plan(int i) => new(
+        new Guid(11 + i, 0, 0, new byte[8]),
+        new Guid(21 + i, 0, 0, new byte[8]),
+        "b",
+        ["a", "b", "c"]);
 
     private static ReplicaGroupRegistry Registry(string root, Guid? cluster = null) =>
-        new(root, [CatalogLogCommand.GroupId], 3, ReadOnlyMemory<byte>.Of(9), 1, NullLoggerFactory.Instance,
+        new(
+            root,
+            [CatalogLogCommand.GroupId],
+            3,
+            ReadOnlyMemory<byte>.Of(9),
+            1,
+            NullLoggerFactory.Instance,
             new FollowerLogOptions { LocalNodeId = "a", TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
         {
-            EntryPolicy = cluster.HasValue ? new ReplicaEntryPolicy(cluster.Value, true, 3) : default,
+            EntryPolicy = cluster is { } identity ? new ReplicaEntryPolicy(identity, true, 3) : default,
             ExplicitMetadataGenesis = true,
             ElectionClock = TimeProvider.System,
             QuorumReads = true,

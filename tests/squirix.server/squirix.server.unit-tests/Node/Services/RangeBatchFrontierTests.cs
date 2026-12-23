@@ -4,10 +4,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -19,11 +21,27 @@ public sealed class RangeBatchFrontierTests
 {
     private static readonly Guid Source = Guid.NewGuid();
     private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Source, 1);
-    private static readonly RangeTransferIdentity Interval = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Parent,
-        0, Parent.End, Guid.NewGuid(), 1, 1, null, null);
-    private static readonly HandoffLogPosition Position = new(7, 2);
-    private static readonly RangeTransferRecord Freeze = new(Interval, Position, RangeTransferStep.Freeze,
-        Position, 0, ReplicaTargetStageDigest.Empty);
+    private static readonly RangeTransferIdentity Interval = new(
+        Guid.NewGuid(),
+        Guid.NewGuid(),
+        Guid.NewGuid(),
+        Parent,
+        0,
+        Parent.End,
+        Guid.NewGuid(),
+        1,
+        1,
+        null,
+        null);
+
+    private static readonly HandoffLogPosition FreezeStamp = new(7, 2);
+    private static readonly RangeTransferRecord Freeze = new(
+        Interval,
+        FreezeStamp,
+        RangeTransferStep.Freeze,
+        FreezeStamp,
+        0,
+        ReplicaTargetStageDigest.Empty);
 
     /// <summary>A receipt-only tuple leads the page. A duplicate value and receipt count as one tuple.</summary>
     /// <param name="token">Test cancellation.</param>
@@ -34,16 +52,27 @@ public sealed class RangeBatchFrontierTests
         cache.Set(new SlotKey("b", "same"), new SlotEntry<int>(1), token);
         cache.Set(new SlotKey("c", "same"), new SlotEntry<int>(2), token);
         var receipts = new[] { Receipt("b"), Receipt("a") };
-        var first = await RangeBatchFrontier.PlanAsync(cache.Inventory, Interval, receipts, static _ => 1, token, 1);
+        var first = await RangeBatchFrontier.PlanAsync(cache.RangeKeys(), Interval, receipts, static _ => 1, token, 1);
         _ = await Assert.That(first.More).IsTrue();
         _ = await Assert.That(first.Through).IsEqualTo(HandoffBoundary.FromKey("a", "same"u8));
-        var second = await RangeBatchFrontier.PlanAsync(cache.Inventory, Interval with { After = first.Through },
-            receipts, static _ => HandoffFields.ImageChunkBytes + 1, token, 2, HandoffFields.ImageChunkBytes);
+        var second = await RangeBatchFrontier.PlanAsync(
+            cache.RangeKeys(),
+            Interval with { After = first.Through },
+            receipts,
+            static _ => HandoffFields.ImageChunkBytes + 1,
+            token,
+            2,
+            HandoffFields.ImageChunkBytes);
         _ = await Assert.That(second.Count).IsEqualTo(1);
-        _ = await Assert.That(second.Bytes).IsGreaterThan((long)HandoffFields.ImageChunkBytes);
+        _ = await Assert.That(second.Bytes).IsGreaterThan(long.CreateChecked(HandoffFields.ImageChunkBytes));
         _ = await Assert.That(second.Through).IsEqualTo(HandoffBoundary.FromKey("b", "same"u8));
-        var last = await RangeBatchFrontier.PlanAsync(cache.Inventory, Interval with { After = second.Through },
-            receipts, static _ => 1, token, 1);
+        var last = await RangeBatchFrontier.PlanAsync(
+            cache.RangeKeys(),
+            Interval with { After = second.Through },
+            receipts,
+            static _ => 1,
+            token,
+            1);
         _ = await Assert.That(last.More).IsFalse();
         _ = await Assert.That(last.Count).IsEqualTo(1);
         _ = await Assert.That(last.Through).IsNull();
@@ -58,9 +87,9 @@ public sealed class RangeBatchFrontierTests
         var (left, right) = RangePartitioner.Hash("left") < RangePartitioner.Hash("right") ? ("left", "right") : ("right", "left");
         cache.Set(new SlotKey("z", left), new SlotEntry<int>(1), token);
         cache.Set(new SlotKey("a", right), new SlotEntry<int>(1), token);
-        var first = await RangeBatchFrontier.PlanAsync(cache.Inventory, Interval, [], static _ => 1, token, 1);
+        var first = await RangeBatchFrontier.PlanAsync(cache.RangeKeys(), Interval, [], static _ => 1, token, 1);
         _ = await Assert.That(first.Through).IsEqualTo(HandoffBoundary.FromKey("z", Encoding.UTF8.GetBytes(left)));
-        var tail = await RangeBatchFrontier.PlanAsync(cache.Inventory, Interval with { After = first.Through }, [], static _ => 1, token);
+        var tail = await RangeBatchFrontier.PlanAsync(cache.RangeKeys(), Interval with { After = first.Through }, [], static _ => 1, token);
         _ = await Assert.That(tail.Count).IsEqualTo(1);
     }
 
@@ -70,33 +99,54 @@ public sealed class RangeBatchFrontierTests
     public async Task EmptyRequiresExactPinAndNoMetadata(CancellationToken token)
     {
         var cache = new NodeCache<int>(TimeProvider.System, null, (null, true));
-        var image = new RangeGroupImage(Interval.Cluster, Source, 1, Position, [Parent], [new(0, Parent.End, -1)], [], [Freeze.Encode()]);
-        var status = new FollowerLogStatus(Source.ToString("N"), default, 1, 2, "a", 7, 2, 7, 7,
-            FollowerLogReadiness.Ready, GroupMemberState.Complete)
+        var image = new RangeGroupImage(Interval.Cluster, Source, 1, FreezeStamp, [Parent], [new(0, Parent.End, -1)], [], [Freeze.Encode()]);
+        var status = new FollowerLogStatus(
+            Source.ToString("N"),
+            default,
+            1,
+            2,
+            "a",
+            7,
+            2,
+            7,
+            7,
+            FollowerLogReadiness.Ready,
+            GroupMemberState.Complete)
         {
             VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
         };
-        var valid = new RangeBatchPin(image, status, Position, true, false);
-        _ = await Assert.That(await Check(valid)).IsTrue();
-        _ = await Assert.That(await Check(valid with { InventoryThrough = new(6, 2) })).IsFalse();
-        _ = await Assert.That(await Check(valid with { Status = status with { CommitIndex = 6 } })).IsFalse();
-        _ = await Assert.That(await Check(valid with { Status = status with { LastAppliedIndex = 6 } })).IsFalse();
-        _ = await Assert.That(await Check(valid with { HasPendingEffects = true })).IsFalse();
-        _ = await Assert.That(await Check(valid with { OutcomesRebuilt = false })).IsFalse();
-        _ = await Assert.That(await Check(valid with { Image = image with { History = [] } })).IsFalse();
-        _ = await Assert.That(await Check(valid with { Image = image with { Receipts = [Receipt("a")] } })).IsFalse();
-        _ = await Assert.That(await Check(valid with { Image = image with { Floors = [new(0, Parent.End, 12)] } })).IsFalse();
-        _ = await Assert.That(await RangeBatchFrontier.CanSealEmptyAsync(cache.Inventory, Freeze, () => valid with { }, token)).IsFalse();
+        var valid = new RangeBatchPin(image, status, FreezeStamp, true, false);
+        _ = await Assert.That(await CheckAsync(valid)).IsTrue();
+        _ = await Assert.That(await CheckAsync(valid with { InventoryThrough = new(6, 2) })).IsFalse();
+        _ = await Assert.That(await CheckAsync(valid with { Status = status with { CommitIndex = 6 } })).IsFalse();
+        _ = await Assert.That(await CheckAsync(valid with { Status = status with { LastAppliedIndex = 6 } })).IsFalse();
+        _ = await Assert.That(await CheckAsync(valid with { HasPendingEffects = true })).IsFalse();
+        _ = await Assert.That(await CheckAsync(valid with { OutcomesRebuilt = false })).IsFalse();
+        _ = await Assert.That(await CheckAsync(valid with { Image = image with { History = [] } })).IsFalse();
+        _ = await Assert.That(await CheckAsync(valid with { Image = image with { Receipts = [Receipt("a")] } })).IsFalse();
+        _ = await Assert.That(await CheckAsync(valid with { Image = image with { Floors = [new(0, Parent.End, 12)] } })).IsFalse();
+        _ = await Assert.That(await RangeBatchFrontier.CanSealEmptyAsync(cache.RangeKeys(), Freeze, () => valid with { }, token)).IsFalse();
         cache.Set(new SlotKey("a", "same"), new SlotEntry<int>(1), token);
-        _ = await Assert.That(await Check(valid)).IsFalse();
+        _ = await Assert.That(await CheckAsync(valid)).IsFalse();
 
-        Task<bool> Check(RangeBatchPin pin) => RangeBatchFrontier.CanSealEmptyAsync(cache.Inventory, Freeze, () => pin, token);
+        Task<bool> CheckAsync(RangeBatchPin pin)
+        {
+            return RangeBatchFrontier.CanSealEmptyAsync(cache.RangeKeys(), Freeze, () => pin, token);
+        }
     }
 
     private static GroupIdempotencyRecord Receipt(string cache) =>
-        new(cache, "00000000000a70008000000000000000", "identity"u8.ToArray(), "removed"u8.ToArray(),
-            GroupRecordKind.UserMutation, DateTime.UnixEpoch, DateTime.UnixEpoch, 4, 1)
+        new(
+            cache,
+            "00000000000a70008000000000000000",
+            System.Text.Encoding.UTF8.GetBytes("identity"),
+            System.Text.Encoding.UTF8.GetBytes("removed"),
+            GroupRecordKind.UserMutation,
+            DateTime.UnixEpoch,
+            DateTime.UnixEpoch,
+            4,
+            1)
         {
-            RoutingKey = "same"u8.ToArray(),
+            RoutingKey = System.Text.Encoding.UTF8.GetBytes("same"),
         };
 }

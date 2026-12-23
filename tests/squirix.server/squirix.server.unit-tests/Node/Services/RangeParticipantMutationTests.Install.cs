@@ -9,10 +9,11 @@ using Squirix.Server.TestKit.IO;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
-public sealed partial class RangeParticipantTests
+public sealed partial class RangeParticipantMutationTests
 {
     /// <summary>A compacted range snapshot can reseed an independent WAL, including the operation outcome, before and after restart.</summary>
     /// <param name="token">Test cancellation.</param>
@@ -23,24 +24,7 @@ public sealed partial class RangeParticipantTests
         var mutation = Removal(2) with { DecidedUtcTicks = TimeProvider.System.GetUtcNow().UtcTicks };
         var receipt = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true);
         var image = Image(Source) with { Applied = Cut, Receipts = [receipt] };
-        GroupSnapshot snapshot;
-        using (var sender = new TempDirectory("range-compacted"))
-        await using (var registry = Registry(sender))
-        {
-            var log = await OpenAsync(registry, Source, token);
-            await SeedAsync(log, Source, token);
-            _ = await Assert.That(await TryAppendAsync(registry, new RangeMutationCodec(Cluster, Parent, 1), mutation, token)).IsTrue();
-            _ = await log.AdvanceCommitAsync(2, token);
-            _ = await log.AdvanceAppliedAsync(2, token);
-            log.BindRangeCapture(Cluster, _ => (image with { History = [Freeze.Encode()], Receipts = [] }).Pack());
-            _ = await Assert.That((await log.CaptureSnapshotAsync(token)).Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.NotReady);
-            log.BindRangeCapture(Cluster, _ => image.Pack());
-            _ = await Assert.That(await log.CompactThroughAsync(2, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
-            var capture = await log.CaptureSnapshotAsync(token);
-            _ = await Assert.That(capture.Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.Captured);
-            _ = await Assert.That(capture.Snapshot.CommittedOutcomes.Count).IsEqualTo(0);
-            snapshot = await DecodeAsync(capture.Snapshot);
-        }
+        var snapshot = await CompactAsync(mutation, image, token);
 
         await using (var registry = Registry(root))
         {
@@ -68,8 +52,10 @@ public sealed partial class RangeParticipantTests
             _ = await Assert.That((await log.CompleteStateInstallAsync(snapshot, leader, token)).Success).IsTrue();
             await CheckAsync(log);
 
-            Task<string?> BeginAsync(GroupSnapshot item) =>
-                log.BeginStateInstallAsync(leader, item.LastIncludedIndex, item.TopologyFingerprint, item.ConfigurationGeneration, item, token);
+            Task<string?> BeginAsync(GroupSnapshot item)
+            {
+                return log.BeginStateInstallAsync(leader, item.LastIncludedIndex, item.TopologyFingerprint, item.ConfigurationGeneration, item, token);
+            }
         }
 
         await using var reopened = Registry(root);
@@ -92,20 +78,43 @@ public sealed partial class RangeParticipantTests
     private static async Task<GroupSnapshot> DecodeAsync(GroupSnapshot snapshot)
     {
         const int Limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
-        byte[] buffer = new byte[GroupSnapshotStore.ComputePublishedLength(in snapshot, Limit)];
+        var buffer = new byte[GroupSnapshotStore.ComputePublishedLength(in snapshot, Limit)];
         GroupSnapshotStore.EncodePublished(buffer, in snapshot);
         var header = new ReplicaTransferHeader(Source.StorageId, Guid.NewGuid().ToString("N"), "b", 3);
-        var baseline = new ReplicaTransferBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, buffer.Length,
+        var baseline = new ReplicaTransferBaseline(
+            snapshot.LastIncludedIndex,
+            snapshot.LastIncludedTerm,
+            buffer.Length,
             BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(buffer.Length - sizeof(uint))),
-            snapshot.TopologyFingerprint, snapshot.ConfigurationGeneration);
-        var foreign = new ReplicaTransferTicket(header with { LeaderNodeId = "retired" }, baseline, 0);
+            snapshot.TopologyFingerprint,
+            snapshot.ConfigurationGeneration);
+        var foreign = new ReplicaTransferTicket(header with { LeaderNodeId = "retired" }, in baseline, 0);
         _ = await Assert.That(foreign.TryReceive(0, buffer, out _)).IsTrue();
-        _ = await Assert.That(foreign.TryDecode(Limit, out _, Cluster)).IsFalse();
-        var ticket = new ReplicaTransferTicket(header, baseline, 0);
+        _ = await Assert.That(foreign.TryDecode(Limit, out _, ClusterId)).IsFalse();
+        var ticket = new ReplicaTransferTicket(in header, in baseline, 0);
         _ = await Assert.That(ticket.TryReceive(0, buffer, out _)).IsTrue();
         _ = await Assert.That(ticket.TryDecode(Limit, out _)).IsFalse();
         _ = await Assert.That(ticket.TryDecode(Limit, out _, Guid.NewGuid())).IsFalse();
-        _ = await Assert.That(ticket.TryDecode(Limit, out _, Cluster)).IsTrue();
+        _ = await Assert.That(ticket.TryDecode(Limit, out _, ClusterId)).IsTrue();
         return ticket.Snapshot;
+    }
+
+    private static async Task<GroupSnapshot> CompactAsync(ReplicaLogRecord mutation, RangeGroupImage image, CancellationToken token)
+    {
+        using var sender = new TempDirectory("range-compacted");
+        await using var registry = Registry(sender);
+        var log = await OpenAsync(registry, Source, token);
+        await SeedAsync(log, Source, token);
+        _ = await Assert.That(await TryAppendAsync(registry, new RangeMutationCodec(ClusterId, Parent, 1), mutation, token)).IsTrue();
+        _ = await log.AdvanceCommitAsync(2, token);
+        _ = await log.AdvanceAppliedAsync(2, token);
+        log.BindRangeCapture(ClusterId, _ => (image with { History = [Freeze.Encode()], Receipts = [] }).Pack());
+        _ = await Assert.That((await log.CaptureSnapshotAsync(token)).Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.NotReady);
+        log.BindRangeCapture(ClusterId, _ => image.Pack());
+        _ = await Assert.That(await log.CompactThroughAsync(2, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+        var capture = await log.CaptureSnapshotAsync(token);
+        _ = await Assert.That(capture.Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.Captured);
+        _ = await Assert.That(capture.Snapshot.CommittedOutcomes.Count).IsEqualTo(0);
+        return await DecodeAsync(capture.Snapshot);
     }
 }

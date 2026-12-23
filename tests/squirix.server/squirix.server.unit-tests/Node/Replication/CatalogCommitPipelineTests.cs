@@ -75,8 +75,9 @@ public sealed class CatalogCommitPipelineTests
     }
 
     /// <summary>A decision delayed at the coordinator's last pre-append boundary cannot consume the next log index.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
     [Test]
-    public async Task PlacementExpiresAfterPreparationBeforeEitherLog(CancellationToken cancellationToken)
+    public async Task PlacementExpiresBeforeLogging(CancellationToken cancellationToken)
     {
         using var root = new TempDirectory("catalog-expired-placement");
         var clock = new FakeTimeProvider();
@@ -97,34 +98,35 @@ public sealed class CatalogCommitPipelineTests
         var pipeline = await CreatePipelineAsync(leader, follower, applier, profile, cancellationToken, tenure);
         try
         {
-            await using var coordinator = new ReplicaCommitCoordinator(new ReplicaCommitCoordinatorOptions(3, 0, 0, 2),
-                pipeline, new DelayPlacement(clock), leader.Idempotency)
+            await using var coordinator = new ReplicaCommitCoordinator(
+                new ReplicaCommitCoordinatorOptions(3, 0, 0, 2),
+                pipeline,
+                new DelayPlacement(clock),
+                leader.Idempotency)
             {
                 BudgetTimeProvider = TimeProvider.System,
                 ObserveTimeProvider = TimeProvider.System,
             };
+
             // Write the current term barrier and replicate the identical entry under the fixed clock.
             _ = await tenure.AppendNoopAsync(leader, await leader.GetLeaderTailAsync(cancellationToken), factory, "n1", cancellationToken);
             _ = await coordinator.CommitAsync(factory.PrepareLeaderTerm(1), Budget, cancellationToken);
             _ = await Assert.That(await tenure.IsAuthorizedAsync(coordinator, leader, null, cancellationToken)).IsTrue();
-            var intent = new RangePlacementIntent(Id(16), 1, 1, RangePlacementKind.Leader, Id(17), Guid.Empty,
-                "n2", 0, Guid.Empty, "n1", 9000, 9000, 5500, 0, 0, 120, 2);
-            var proposal = new CatalogLogCommand(CatalogLogCommand.RangeVersion, Cluster, 2, 2, CatalogOperation.PlacementIntent,
-                null, null, null, Intent: new(1, intent));
+            var proposal = PlacementProposal();
             var mutation = factory.PrepareCatalog(proposal);
             var fence = new RangePlacementFence(tenure, catalog.Current!, clock, clock.GetTimestamp());
-            using (pipeline.BindPlacement(mutation, fence))
+            using (pipeline.BindPlacement(mutation, in fence))
             {
                 _ = await Assert.That(fence.Current(tenure, catalog.Current)).IsTrue();
                 _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(
                     coordinator.CommitAsync(mutation, Budget, CancellationToken.None).AsTask(), Budget, TimeProvider.System, cancellationToken);
             }
+
             _ = await Assert.That(fence.Current(tenure, catalog.Current)).IsFalse();
             _ = await Assert.That((await leader.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(1UL);
             _ = await Assert.That((await follower.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(1UL);
             _ = await Assert.That(pipeline.NextLogIndex).IsEqualTo(2UL);
-            var mandatory = new CatalogLogCommand(CatalogLogCommand.RangeVersion, Cluster, 2, 2,
-                CatalogOperation.Genesis, file.Digest, null, null);
+            var mandatory = MandatoryGenesis(file);
             _ = await coordinator.CommitAsync(factory.PrepareCatalog(mandatory), Budget, cancellationToken);
             _ = await Assert.That(catalog.Current!.Membership!.Admissions.Length).IsEqualTo(3);
         }
@@ -132,9 +134,6 @@ public sealed class CatalogCommitPipelineTests
         {
             _ = await pipeline.CloseAsync();
         }
-
-        static RangePlacementBudgetHost Host(string node, int incarnation) =>
-            new(node, Id(incarnation), node, node, true, 32, 16, new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
     }
 
     /// <summary>The metadata applier refuses a local command whose index is occupied by different committed bytes.</summary>
@@ -158,8 +157,58 @@ public sealed class CatalogCommitPipelineTests
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastAppliedIndex).IsEqualTo(0UL);
     }
 
+    private static RangePlacementBudgetHost Host(string node, int incarnation) =>
+        new(node, Id(incarnation), node, node, true, 32, 16, new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+
+    private static CatalogLogCommand PlacementProposal()
+    {
+        var intent = new RangePlacementIntent(
+            Id(16),
+            1,
+            1,
+            RangePlacementKind.Leader,
+            Id(17),
+            Guid.Empty,
+            "n2",
+            0,
+            Guid.Empty,
+            "n1",
+            9000,
+            9000,
+            5500,
+            0,
+            0,
+            120,
+            2);
+        return new CatalogLogCommand(
+            CatalogLogCommand.RangeVersion,
+            Cluster,
+            2,
+            2,
+            CatalogOperation.PlacementIntent,
+            null,
+            null,
+            null,
+            Intent: new(1, intent));
+    }
+
+    private static CatalogLogCommand MandatoryGenesis(CatalogGenesisFile file) =>
+        new(
+            CatalogLogCommand.RangeVersion,
+            Cluster,
+            2,
+            2,
+            CatalogOperation.Genesis,
+            file.Digest,
+            null,
+            null);
+
     private static async Task<ReplicaGroupCommitPipeline> CreatePipelineAsync(
-        FollowerLog leader, FollowerLog follower, ReplicaGroupApplier applier, ReplicaEntryPolicy profile, CancellationToken cancellationToken,
+        FollowerLog leader,
+        FollowerLog follower,
+        ReplicaGroupApplier applier,
+        ReplicaEntryPolicy profile,
+        CancellationToken cancellationToken,
         ReplicaLeaderTenure? tenure = null)
     {
         byte[] fingerprint = [1, 2, 3];

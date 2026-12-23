@@ -45,8 +45,8 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     }
 
     /// <summary>A snapshot with an unsupported format version is refused even when a valid current generation could be used as a fallback.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     /// <param name="version">The prior release or retired slot snapshot format.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Arguments(5)]
     [Arguments(8)]

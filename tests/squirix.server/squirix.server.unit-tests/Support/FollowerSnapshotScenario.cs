@@ -6,9 +6,9 @@ using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Server.Utils;
-using static Squirix.Server.UnitTests.Persistence.Replication.StateInstallLeaders;
+using static Squirix.Server.UnitTests.Support.StateInstallLeaders;
 
-namespace Squirix.Server.UnitTests.Persistence.Replication;
+namespace Squirix.Server.UnitTests.Support;
 
 /// <summary>Publishes follower-log snapshots through the production compaction path, as the replica compaction step does.</summary>
 internal static class FollowerSnapshotScenario

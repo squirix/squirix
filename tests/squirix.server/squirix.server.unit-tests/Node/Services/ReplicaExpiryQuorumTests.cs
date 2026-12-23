@@ -152,7 +152,7 @@ public sealed class ReplicaExpiryQuorumTests : ServerUnitTestBase
     [Test]
     [Arguments(3)]
     [Arguments(5)]
-    public async Task MovedDeadlineRequiresFreshMajorityAfterElection(int replicas)
+    public async Task MovedDeadlineNeedsNewMajority(int replicas)
     {
         var source = new ReplicaEntryOrigin(Guid.NewGuid(), 7);
         var target = new ReplicaEntryOrigin(Guid.NewGuid(), 11);

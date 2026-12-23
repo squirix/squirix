@@ -15,24 +15,31 @@ internal sealed record RangeCatalogMetadata(
     ImmutableArray<RangeCatalogOverlay> Overlays,
     ImmutableArray<RangeCatalogCapacity> Capacity)
 {
+    [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal RangePlacementBudget? Budget { get; init; }
 
+    [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal RangeNamespaceQuota? NamespaceQuota { get; init; }
 
+    [JsonInclude]
     [JsonRequired]
     internal ImmutableArray<RangeGroupLifecycle> Lifecycle { get; init; } = [];
 
+    [JsonInclude]
     [JsonRequired]
     internal ImmutableArray<RangeDecision> Decisions { get; init; } = [];
 
+    [JsonInclude]
     [JsonRequired]
     internal ImmutableArray<RangeGrantDecision> GrantDecisions { get; init; } = [];
 
+    [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal RangeExpansion? Expansion { get; init; }
 
+    [JsonInclude]
     [JsonRequired]
     internal RangePlacementQueue Placement { get; init; }
 

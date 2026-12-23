@@ -15,8 +15,10 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Verifies the stored distributed expiration policy and the owner's initial upsert decision.</summary>
 public sealed class DistributedCachePolicyTests : ServerUnitTestBase
 {
+    /// <summary>Checks that compact receipt proves refresh but cannot prove get bytes.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task CompactReceiptProvesRefreshButCannotProveGetBytes()
+    public async Task ReceiptProvesRefreshOnly()
     {
         var id = Guid.NewGuid().ToString("N");
         var get = new ReplicaDistributedAccessRequest(id, "cache", "key", false);

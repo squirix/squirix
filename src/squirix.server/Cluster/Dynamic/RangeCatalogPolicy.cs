@@ -8,6 +8,7 @@ internal readonly record struct RangeCatalogPolicy(int Version, ulong Revision, 
 {
     internal const int MaximumObservedRanges = 4096;
 
+    [JsonInclude]
     [JsonRequired]
     internal RangePlacementExecution Execution { get; init; }
 

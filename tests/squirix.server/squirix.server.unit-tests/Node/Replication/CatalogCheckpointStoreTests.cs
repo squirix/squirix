@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using TUnit.Assertions;
@@ -88,8 +89,12 @@ public sealed class CatalogCheckpointStoreTests
     private static CatalogCheckpoint Initial(Guid cluster) =>
         RangeHostingManifest.CreateReady(RangeHostingManifest.Create(cluster, [Node(1), Node(2), Node(3)])) with { Revision = 18 };
 
-    private static CatalogNodeIdentity Node(int index) => new($"node-{index}", Id(30 + index),
-        new Uri($"https://node-{index}:5100"), new Uri($"https://node-{index}:6100"), new Uri($"rediss://node-{index}:7100"));
+    private static CatalogNodeIdentity Node(int index) => new(
+        $"node-{index}",
+        Id(30 + index),
+        new Uri($"https://node-{index}:5100"),
+        new Uri($"https://node-{index}:6100"),
+        new Uri($"rediss://node-{index}:7100"));
 
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 }

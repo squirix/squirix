@@ -7,6 +7,7 @@ using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -50,13 +51,62 @@ public sealed partial class RangeTransferPayloadTests
         await using var journal = await StallableJournal.CreateAsync(root, false, token);
         var harness = new FusedWriteHarness(root, journal);
         var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
-        var payload = new RangeTransferPayload(inventory.Inventory, harness.Physical.RawReader, harness.Cache);
+        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
         var source = Guid.NewGuid();
         var target = Guid.NewGuid();
         var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
         var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, target, 1, 1, null, null);
         var position = new HandoffLogPosition(7, 2);
         var freeze = new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
+        var pin = ReplayPin(freeze, present);
+        var key = new CacheKey("cache", "key");
+        if (present)
+            await PutAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("old"), 11).WithReplicaOrigin(new(source, 5)));
+
+        await using var stream = new MemoryStream();
+        var length = await payload.ExportAsync(freeze, () => pin, stream, token);
+        stream.Position = 0;
+        var manifest = await RangeTransferChunks.SendAsync(freeze, stream, length, static (_, _, _, _) => ValueTask.CompletedTask, token);
+        _ = await Assert.That(manifest.Count).IsEqualTo(1);
+        var bytes = stream.ToArray();
+        var chunk = new RangeTransferRecord(
+            interval,
+            new(1, 2),
+            RangeTransferStep.Chunk,
+            position,
+            0,
+            ReplicaTargetStageDigest.Hash(bytes),
+            bytes);
+        var seal = new RangeTransferRecord(interval, new(2, 2), RangeTransferStep.Seal, position, manifest.Count, manifest.Digest, Seal: new(2, 2));
+        var activation = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(16, 3) };
+        var latest = new NodeCacheEntry<StoredValue>(StoredValue.FromText("latest"), 12);
+        var group = target.ToString("N");
+        await AppendWritesAsync(root, group, (chunk, seal, activation), latest, key.Key, proof, token);
+
+        var origin = new ReplicaEntryOrigin(string.Equals(proof, "foreign-origin", StringComparison.Ordinal) ? Guid.NewGuid() : target, string.Equals(proof, "wrong-index", StringComparison.Ordinal) ? 5UL : 4UL);
+        var physical = latest.WithReplicaOrigin(in origin);
+        await PutAsync(physical);
+        await using var reopened = Open(root, group);
+        await reopened.OpenSeededAsync(token);
+        await VerifyReplayAsync(payload, manifest, activation, stream, reopened, proof, token);
+
+        var kept = harness.Physical.RawReader.GetEntryRaw(key, token)!;
+        _ = await Assert.That(kept.ReplicaOrigin).IsEqualTo(origin);
+        _ = await Assert.That(ReplicaCacheApplier.EncodeEntry(kept).AsSpan().SequenceEqual(ReplicaCacheApplier.EncodeEntry(physical))).IsTrue();
+
+        async Task PutAsync(NodeCacheEntry<StoredValue> entry)
+        {
+            inventory.Set(new SlotKey(key.Namespace, key.Key), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
+            await harness.Cache.SetEntryAsync(NewOperationId(), key, entry, null, (true, null), token);
+        }
+    }
+
+    private static RangeBatchPin ReplayPin(RangeTransferRecord freeze, bool present)
+    {
+        var interval = freeze.Identity;
+        var route = interval.Parent;
+        var source = route.Owner;
+        var position = freeze.Position;
         var grant = new RangeGrantState("cache", 1, 10, 5, 5, present ? 1 : 0, []);
         var image = new RangeGroupImage(interval.Cluster, source, 1, position, [route], [new(0, route.End, 4)], [], [freeze.Encode()])
         {
@@ -64,77 +114,93 @@ public sealed partial class RangeTransferPayloadTests
             Grants = [present ? grant with { Keys = grant.Keys.Add("key") } : grant],
         };
         image = RangeOccupiedCharges.Source(image, freeze);
-        var status = new FollowerLogStatus(source.ToString("N"), default, 1, 2, "a", 7, 2, 7, 7,
-            FollowerLogReadiness.Ready, GroupMemberState.Complete)
+        var status = new FollowerLogStatus(
+            source.ToString("N"),
+            default,
+            1,
+            2,
+            "a",
+            7,
+            2,
+            7,
+            7,
+            FollowerLogReadiness.Ready,
+            GroupMemberState.Complete)
         {
             VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
         };
-        var pin = new RangeBatchPin(image, status, position, true, false);
-        var key = new CacheKey("cache", "key");
-        if (present)
-            await PutAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("old"), 11).WithReplicaOrigin(new(source, 5)));
+        return new RangeBatchPin(image, status, position, true, false);
+    }
 
-        using var stream = new MemoryStream();
-        var length = await payload.ExportAsync(freeze, () => pin, stream, token);
-        stream.Position = 0;
-        var manifest = await RangeTransferChunks.SendAsync(freeze, stream, length, static (_, _, _, _) => ValueTask.CompletedTask, token);
-        _ = await Assert.That(manifest.Count).IsEqualTo(1);
-        var bytes = stream.ToArray();
-        var chunk = new RangeTransferRecord(interval, new(1, 2), RangeTransferStep.Chunk, position, 0,
-            ReplicaTargetStageDigest.Hash(bytes), bytes);
-        var seal = new RangeTransferRecord(interval, new(2, 2), RangeTransferStep.Seal, position, manifest.Count, manifest.Digest, Seal: new(2, 2));
-        var activation = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(16, 3) };
-        var latest = new NodeCacheEntry<StoredValue>(StoredValue.FromText("latest"), 12);
-        var group = target.ToString("N");
-        var authority = new RangeMutationCodec(interval.Cluster, route with { Owner = proof == "foreign-owner" ? source : target, Epoch = 2 }, 1);
-        await using (var log = Open())
-        {
-            await log.OpenSeededAsync(token);
-            FollowerLogEntry[] entries =
-            [
-                new(1, 2, chunk.Encode()),
-                new(2, 2, seal.Encode()),
-                new(3, 2, activation.Encode()),
-                Write(4, proof == "wrong-key" ? "other" : key.Key),
-                Write(5, "another"),
-            ];
-            var request = new FollowerLogAppendRequest("n1", 2, 0, 0, 0, entries);
-            _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
-            _ = await Assert.That((await log.AdvanceCommitAsync(proof == "uncommitted" ? 3UL : 5UL, token)).Success).IsTrue();
-        }
+    private static FollowerLog Open(string root, string group) =>
+        new(Path.Join(root, "target"), group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
 
-        var origin = new ReplicaEntryOrigin(proof == "foreign-origin" ? Guid.NewGuid() : target, proof == "wrong-index" ? 5UL : 4UL);
-        var physical = latest.WithReplicaOrigin(origin);
-        await PutAsync(physical);
-        await using var reopened = Open();
-        await reopened.OpenSeededAsync(token);
-        var through = proof == "beyond-replay" ? 3UL : 5UL;
-        var replay = payload.ActivateAsync(manifest, activation, stream, current => current == activation, token, (reopened, through));
-        if (proof == "committed")
-            _ = await replay;
-        else
-            _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(replay, TimeSpan.FromSeconds(5), TimeProvider.System, token);
-
-        var kept = harness.Physical.RawReader.GetEntryRaw(key, token)!;
-        _ = await Assert.That(kept.ReplicaOrigin).IsEqualTo(origin);
-        _ = await Assert.That(ReplicaCacheApplier.EncodeEntry(kept).AsSpan().SequenceEqual(ReplicaCacheApplier.EncodeEntry(physical))).IsTrue();
-
-        FollowerLog Open() => new(Path.Join(root, "target"), group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+    private static async Task AppendWritesAsync(
+        string root,
+        string group,
+        (RangeTransferRecord Chunk, RangeTransferRecord Seal, RangeTransferRecord Activation) records,
+        NodeCacheEntry<StoredValue> latest,
+        string key,
+        string proof,
+        CancellationToken token)
+    {
+        var (chunk, seal, activation) = records;
+        var interval = activation.Identity;
+        var route = interval.Parent;
+        var source = route.Owner;
+        var target = interval.Target;
+        var authority = new RangeMutationCodec(interval.Cluster, route with { Owner = string.Equals(proof, "foreign-owner", StringComparison.Ordinal) ? source : target, Epoch = 2 }, 1);
+        await using var log = Open(root, group);
+        await log.OpenSeededAsync(token);
+        FollowerLogEntry[] entries =
+        [
+            new(1, 2, chunk.Encode()),
+            new(2, 2, seal.Encode()),
+            new(3, 2, activation.Encode()),
+            Write(4, string.Equals(proof, "wrong-key", StringComparison.Ordinal) ? "other" : key),
+            Write(5, "another"),
+        ];
+        var request = new FollowerLogAppendRequest("n1", 2, 0, 0, 0, entries);
+        _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
+        _ = await Assert.That((await log.AdvanceCommitAsync(string.Equals(proof, "uncommitted", StringComparison.Ordinal) ? 3UL : 5UL, token)).Success).IsTrue();
 
         FollowerLogEntry Write(ulong index, string name)
         {
             var time = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
             var operation = Guid.CreateVersion7(time).ToString("N");
-            var record = new ReplicaLogRecord(index, 2, operation, "cache", ReplicaOperationFingerprints.Set(operation, "cache", name, latest),
-                GroupRecordKinds.UserMutation, "cache", Encoding.UTF8.GetBytes(name), ReplicaMutationKinds.Set, ReplicaCacheApplier.EncodeEntry(latest),
-                ReplicaOutcomeCodec.Applied, 0, time.UtcTicks, 0);
-            return new FollowerLogEntry(index, 2, authority.Encode(record));
+            var record = new ReplicaLogRecord(
+                index,
+                2,
+                operation,
+                "cache",
+                ReplicaOperationFingerprints.Set(operation, "cache", name, latest),
+                GroupRecordKinds.UserMutation,
+                "cache",
+                Encoding.UTF8.GetBytes(name),
+                ReplicaMutationKinds.Set,
+                ReplicaCacheApplier.EncodeEntry(latest),
+                ReplicaOutcomeCodec.Applied,
+                0,
+                time.UtcTicks,
+                0);
+            return new FollowerLogEntry(index, 2, authority.Encode(in record));
         }
+    }
 
-        async Task PutAsync(NodeCacheEntry<StoredValue> entry)
-        {
-            inventory.Set(new SlotKey(key.Namespace, key.Key), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
-            await harness.Cache.SetEntryAsync(NewOperationId(), key, entry, null, (true, null), token);
-        }
+    private static async Task VerifyReplayAsync(
+        RangeTransferPayload payload,
+        RangeTransferManifest manifest,
+        RangeTransferRecord activation,
+        MemoryStream stream,
+        FollowerLog reopened,
+        string proof,
+        CancellationToken token)
+    {
+        var through = string.Equals(proof, "beyond-replay", StringComparison.Ordinal) ? 3UL : 5UL;
+        var replay = payload.ActivateAsync(manifest, activation, stream, current => current == activation, token, (reopened, through));
+        if (string.Equals(proof, "committed", StringComparison.Ordinal))
+            _ = await replay;
+        else
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(replay, TimeSpan.FromSeconds(5), TimeProvider.System, token);
     }
 }

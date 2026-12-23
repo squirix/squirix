@@ -11,7 +11,7 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Persistence.Replication.StateInstallLeaders;
+using static Squirix.Server.UnitTests.Support.StateInstallLeaders;
 
 namespace Squirix.Server.UnitTests.Persistence.Replication;
 

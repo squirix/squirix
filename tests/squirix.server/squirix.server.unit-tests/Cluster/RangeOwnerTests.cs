@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
@@ -26,7 +27,7 @@ public sealed class RangeOwnerTests : ServerUnitTestBase
         string[] nodes = ["n1", "n2", "n3"];
         var locator = new FixtureRangeLocator(nodes);
         var reference = new ReferenceRanges(nodes);
-        _ = await Assert.That(() => locator.GetOwner("cache", string.Empty)).Throws<ArgumentException>();
+        _ = NodeExceptionAssert.For<ArgumentException>().Throws(locator, static input => _ = input.GetOwner("cache", string.Empty));
         var keys = SampleKeys();
         for (var i = 0; i < keys.Count * 2; i++)
         {
@@ -158,11 +159,11 @@ public sealed class RangeOwnerTests : ServerUnitTestBase
         return keys;
     }
 
-    // Independent System.IO.Hashing.XxHash3 vectors. Each digit is floor(hash * owners / 2^64)
-    // for SampleKeys in order, extending the numbered keys through key-199 for four owners.
+    /// <summary>Independent System.IO.Hashing.XxHash3 vectors. Each digit is floor(hash * owners / 2^64)
+    /// for SampleKeys in order, extending the numbered keys through key-199 for four owners.</summary>
     private sealed class ReferenceRanges
     {
-        private readonly Dictionary<string, string> _owners = new(StringComparer.Ordinal);
+        private readonly FrozenDictionary<string, string> _owners;
 
         internal ReferenceRanges(string[] nodes)
         {
@@ -173,11 +174,14 @@ public sealed class RangeOwnerTests : ServerUnitTestBase
                      "2113130220103000302322321321110113322200023300202321133122023201233302302310230120301111223032212321",
                 _ => throw new ArgumentOutOfRangeException(nameof(nodes)),
             };
+            var owners = new Dictionary<string, string>(StringComparer.Ordinal);
             var keys = SampleKeys();
-            for (int i = keys.Count; i < expected.Length; i++)
+            for (var i = keys.Count; i < expected.Length; i++)
                 keys.Add(("cache", "key-" + (i - 8).ToString(CultureInfo.InvariantCulture)));
-            for (int i = 0; i < keys.Count; i++)
-                _owners.Add(keys[i].Key, nodes[expected[i] - '0']);
+            for (var i = 0; i < keys.Count; i++)
+                owners.Add(keys[i].Key, nodes[expected[i] - '0']);
+
+            _owners = owners.ToFrozenDictionary(StringComparer.Ordinal);
         }
 
         internal string OwnerOf(string key) => _owners[key];

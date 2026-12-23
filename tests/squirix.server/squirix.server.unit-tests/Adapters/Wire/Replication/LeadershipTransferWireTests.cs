@@ -22,11 +22,14 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
     public async Task VoluntaryHintRequiresItsOwnAuthorization(bool graceful, CancellationToken token)
     {
         var intent = Guid.NewGuid();
-        bool active = false;
-        bool Authorized(string group, string source, string target, ulong term, Guid id) =>
-            active && group == "group" && source == "node-a" && target == "node" && term == 7 && id == intent;
+        var active = false;
+        bool Authorized(string group, string source, string target, ulong term, Guid id)
+        {
+            return active && string.Equals(group, "group", StringComparison.Ordinal) && string.Equals(source, "node-a", StringComparison.Ordinal) && string.Equals(target, "node", StringComparison.Ordinal) && term == 7 && id == intent;
+        }
+
         await using var follower = await SquirixReplicationFollowerAdapterTests.CreateFollowerScopeAsync(
-            "group", true, null, null, token, graceful, dynamic: true, voluntary: Authorized);
+            "group", true, null, null, token, graceful, (true, Authorized));
         var h = follower.Header;
         _ = await Assert.That(follower.Registry.TryGetLog(h.GroupId, out var log)).IsTrue();
         var voting = ReplicaVotingConfiguration.Stable(3);

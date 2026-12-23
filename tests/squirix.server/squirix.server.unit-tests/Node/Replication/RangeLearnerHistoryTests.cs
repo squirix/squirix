@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Immutable;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -18,7 +20,7 @@ public sealed class RangeLearnerHistoryTests
 {
     /// <summary>Only the current, enabled operator request may enroll a nonvoting replacement.</summary>
     [Test]
-    public async Task AssignmentRequiresCurrentPolicyAndAvailableCapacity()
+    public async Task AssignmentChecksPolicyAndCapacity()
     {
         var (beforeMap, budget, first) = Create();
         var metadata = beforeMap.Ranges!.Metadata;
@@ -29,7 +31,7 @@ public sealed class RangeLearnerHistoryTests
         var learner = new CatalogLearnerPlan(Guid.NewGuid(), first.GroupId, "e", "d");
         var command = new RangeCatalogCommand(RangeCatalogAction.AssignReplica, state.Revision, Learner: learner);
         _ = await Assert.That(budget.AllowsLearner(state, learner)).IsTrue();
-        await RefuseAsync(beforeMap with { Ranges = beforeMap.Ranges! with { Metadata = enabled } }, command with { ExpectedRevision = beforeMap.Revision });
+        await RefuseAsync(beforeMap with { Ranges = beforeMap.Ranges with { Metadata = enabled } }, command with { ExpectedRevision = beforeMap.Revision });
         await RefuseAsync(state, command with { ExpectedRevision = state.Revision - 1 });
         await RefuseAsync(state, command with { Learner = learner with { ReplacedNodeId = "c" } });
         await RefuseAsync(state, command with { Learner = learner with { CandidateNodeId = "a" } });
@@ -38,18 +40,27 @@ public sealed class RangeLearnerHistoryTests
         await RefuseAsync(With(enabled with { Policy = policy with { Execution = default } }), command);
         await RefuseAsync(With(enabled with { Budget = budget with { Hosts = budget.Hosts.RemoveAt(4) } }), command);
 
-        var intent = new RangePlacementIntent(Guid.NewGuid(), policy.Revision, 10, RangePlacementKind.Replica,
-            first.GroupId, Guid.Empty, "f", 0, Guid.Empty, "b", 8400, 9000, 6900, 100, 1024, 120);
+        var intent = new RangePlacementIntent(
+            Guid.NewGuid(),
+            policy.Revision,
+            10,
+            RangePlacementKind.Replica,
+            first.GroupId,
+            Guid.Empty,
+            "f",
+            0,
+            Guid.Empty,
+            "b",
+            8400,
+            9000,
+            6900,
+            100,
+            1024,
+            120);
         var busy = With(enabled with { Placement = new(intent, 11, null, 0, 0) }) with { Revision = 11 };
         await RefuseAsync(busy, command with { ExpectedRevision = busy.Revision });
 
-        var log = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 11, 3,
-            CatalogOperation.Range, null, null, null, Range: command);
-        var entry = new FollowerLogEntry(log.Index, log.Term, CatalogLogCodec.Encode(log));
-        var decoded = CatalogLogCodec.Decode(in entry);
-        var assigned = RangeDecisionLedger.Apply(state, decoded.Range!, decoded.Index, decoded.Term);
-        var recovered = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(assigned));
-        state.ValidateSuccessor(recovered);
+        var recovered = ReplayAssignment(state, command);
         _ = await Assert.That(recovered.Revision).IsEqualTo(11UL);
         var placement = recovered.Groups!.FindPlacement(first.GroupId)!;
         _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 11));
@@ -60,7 +71,10 @@ public sealed class RangeLearnerHistoryTests
         await RefuseAsync(recovered, command with { ExpectedRevision = recovered.Revision });
         await RefuseAsync(recovered, command with { ExpectedRevision = recovered.Revision, Learner = learner with { CandidateNodeId = "f" } });
 
-        CatalogCheckpoint With(RangeCatalogMetadata value) => state with { Ranges = state.Ranges! with { Metadata = value } };
+        CatalogCheckpoint With(RangeCatalogMetadata value)
+        {
+            return state with { Ranges = state.Ranges with { Metadata = value } };
+        }
 
         static async Task RefuseAsync(CatalogCheckpoint current, RangeCatalogCommand request)
         {
@@ -80,7 +94,7 @@ public sealed class RangeLearnerHistoryTests
         _ = await Assert.That(budget.AllowsLearner(state, departed)).IsFalse();
         _ = await Assert.That(state.Groups!.AssignLearner(departed, membership, 10) == state.Groups).IsTrue();
         _ = await Assert.That(budget.AllowsLearner(state, next)).IsTrue();
-        var pending = state with { Groups = state.Groups!.AssignLearner(next, membership, 10), Revision = 10 };
+        var pending = state with { Groups = state.Groups.AssignLearner(next, membership, 10), Revision = 10 };
         var restored = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(pending));
         state.ValidateSuccessor(restored);
         var groups = restored.Groups!;
@@ -94,21 +108,9 @@ public sealed class RangeLearnerHistoryTests
         _ = await Assert.That(groups.RecordLearnerProof(new(first.GroupId, next.OperationId, 3, 3), membership, 11) == groups).IsTrue();
         _ = await Assert.That(groups.RecordLearnerProof(new(first.GroupId, next.OperationId, 2, 5), membership, 11) == groups).IsTrue();
         var proven = groups.RecordLearnerProof(new(first.GroupId, next.OperationId, 3, 4), membership, 11);
-        _ = await Assert.That(proven.FindPlacement(first.GroupId)!.EffectiveVoters.Contains("e")).IsFalse();
+        _ = await Assert.That(proven.FindPlacement(first.GroupId)!.EffectiveVoters.Contains("e", StringComparer.Ordinal)).IsFalse();
         var assignment = proven.FindPlacement(first.GroupId)!.Learner!;
-        var stable = new ReplicaVotingConfiguration(4, 0b1011, 0b1011);
-        var status = new FollowerLogStatus(placement.StorageId, default, 1, 3, "a", 4, 3, 4, 4, FollowerLogReadiness.Ready, GroupMemberState.Complete)
-        {
-            VotingConfiguration = new ReplicaVotingRecord(4, 3, ["a", "b", "c", "d"], in stable),
-        };
-        var joint = ReplicaVotingChange.Next(assignment, in status, "a")!;
-        _ = await Assert.That(joint.Members.AsSpan().SequenceEqual(["a", "b", "e", "d"])).IsTrue();
-        _ = await Assert.That(joint.Voting.HasQuorum(0b1001)).IsFalse();
-        _ = await Assert.That(joint.Voting.HasQuorum(0b0101)).IsFalse();
-        _ = await Assert.That(joint.Voting.HasQuorum(0b1101)).IsTrue();
-        var committed = status with { VotingConfiguration = joint, LastLogIndex = joint.Index, CommitIndex = joint.Index };
-        var record = ReplicaVotingChange.Next(assignment, in committed, "a")!;
-        _ = await Assert.That(record.IsJoint).IsFalse();
+        var record = await VerifyQuorumAsync(assignment, placement.StorageId);
         var final = proven.RecordLearnerPromotion(new(first.GroupId, next.OperationId, record.Index, record.Term), membership, 12);
         var recovered = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(restored with { Revision = 12, Groups = final }));
         state.ValidateSuccessor(recovered);
@@ -140,9 +142,46 @@ public sealed class RangeLearnerHistoryTests
         var prior = placement.PriorLearners[0];
         var rewritten = prior with { Promotion = prior.Promotion! with { ConfigurationIndex = 5 } };
         var changed = new CatalogGroupDirectory([placement with { PriorLearners = [rewritten] }], membership, 11);
-        _ = await Assert.That(() => pending.ValidateSuccessor(changed, 10)).Throws<InvalidDataException>();
-        _ = await Assert.That(() => new CatalogGroupDirectory([placement with { PriorLearners = [] }], membership, 11))
-            .Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((pending, changed), static item => item.pending.ValidateSuccessor(item.changed, 10));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((placement, membership), static item => _ = new CatalogGroupDirectory([item.placement with { PriorLearners = [] }], item.membership, 11));
+    }
+
+    private static CatalogCheckpoint ReplayAssignment(CatalogCheckpoint state, RangeCatalogCommand command)
+    {
+        var log = new CatalogLogCommand(
+            CatalogLogCommand.RangeVersion,
+            state.ClusterId,
+            11,
+            3,
+            CatalogOperation.Range,
+            null,
+            null,
+            null,
+            Range: command);
+        var entry = new FollowerLogEntry(log.Index, log.Term, CatalogLogCodec.Encode(log));
+        var decoded = CatalogLogCodec.Decode(in entry);
+        var assigned = RangeDecisionLedger.Apply(state, decoded.Range!, decoded.Index, decoded.Term);
+        var recovered = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(assigned));
+        state.ValidateSuccessor(recovered);
+        return recovered;
+    }
+
+    private static async Task<ReplicaVotingRecord> VerifyQuorumAsync(CatalogLearnerAssignment assignment, string storageId)
+    {
+        var stable = new ReplicaVotingConfiguration(4, 0b1011, 0b1011);
+        var status = new FollowerLogStatus(storageId, default, 1, 3, "a", 4, 3, 4, 4, FollowerLogReadiness.Ready, GroupMemberState.Complete)
+        {
+            VotingConfiguration = new ReplicaVotingRecord(4, 3, ["a", "b", "c", "d"], in stable),
+        };
+        var joint = ReplicaVotingChange.Next(assignment, in status, "a")!;
+        _ = await Assert.That(joint.Members.AsSpan().SequenceEqual(["a", "b", "e", "d"])).IsTrue();
+        _ = await Assert.That(joint.Voting.HasQuorum(0b1001)).IsFalse();
+        _ = await Assert.That(joint.Voting.HasQuorum(0b0101)).IsFalse();
+        _ = await Assert.That(joint.Voting.HasQuorum(0b1101)).IsTrue();
+        var committed = status with { VotingConfiguration = joint, LastLogIndex = joint.Index, CommitIndex = joint.Index };
+        var record = ReplicaVotingChange.Next(assignment, in committed, "a")!;
+        _ = await Assert.That(record.IsJoint).IsFalse();
+        return record;
     }
 
     private static (CatalogCheckpoint State, RangePlacementBudget Budget, CatalogLearnerPlan First) Create()
@@ -150,17 +189,36 @@ public sealed class RangeLearnerHistoryTests
         var cluster = Guid.NewGuid();
         var admissions = ImmutableArray.CreateBuilder<CatalogAdmission>();
         var hosts = ImmutableArray.CreateBuilder<RangePlacementBudgetHost>();
-        foreach (string id in new[] { "a", "b", "c", "d", "e", "f" })
+        foreach (var id in new[] { "a", "b", "c", "d", "e", "f" })
         {
-            var node = new CatalogNodeIdentity(id, Guid.NewGuid(), new Uri($"https://{id}.example:5100"),
-                new Uri($"https://{id}.example:6100"), new Uri($"rediss://{id}.example:7100"));
-            var revision = id switch { "d" => 2UL, "e" => 3UL, "f" => 4UL, _ => 1UL };
-            admissions.Add(new CatalogAdmission(node, revision == 1 ? Guid.Empty : Guid.NewGuid(), revision));
-            hosts.Add(new RangePlacementBudgetHost(id, node.Incarnation, id, id, true, 64, 32,
-                new(100, 100, 100, 100, 100), default, new(10, 10, 10, 10, 10)));
+            var node = new CatalogNodeIdentity(
+                id,
+                Guid.NewGuid(),
+                new Uri($"https://{id}.example:5100"),
+                new Uri($"https://{id}.example:6100"),
+                new Uri($"rediss://{id}.example:7100"));
+            var (revision, operation) = id switch
+            {
+                "d" => (2UL, Guid.NewGuid()),
+                "e" => (3UL, Guid.NewGuid()),
+                "f" => (4UL, Guid.NewGuid()),
+                _ => (1UL, Guid.Empty),
+            };
+            admissions.Add(new CatalogAdmission(node, operation, revision));
+            hosts.Add(new RangePlacementBudgetHost(
+                id,
+                node.Incarnation,
+                id,
+                id,
+                true,
+                64,
+                32,
+                new(100, 100, 100, 100, 100),
+                default,
+                new(10, 10, 10, 10, 10)));
         }
 
-        var membership = new CatalogMembership(cluster, 4, admissions.ToImmutable(), rangeFormat: true);
+        var membership = new CatalogMembership(cluster, 4, admissions.ToImmutable(), true);
         var plan = new CatalogGroupPlan(Guid.NewGuid(), Guid.NewGuid(), "c", ["a", "b", "c"]);
         var first = new CatalogLearnerPlan(Guid.NewGuid(), plan.GroupId, "d", "c");
         var groups = new CatalogGroupDirectory([new CatalogGroupPlacement(plan, 5, null, 0)], membership, 5)

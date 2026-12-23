@@ -17,8 +17,10 @@ public sealed class RangeAdaptivePlannerTests
     private static readonly Guid Range = Id(3);
     private static readonly Guid Neighbor = Id(6);
 
+    /// <summary>Checks that administrative snapshot binds cluster revision and one policy class.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task AdministrativeSnapshotBindsClusterRevisionAndOnePolicyClass()
+    public async Task SnapshotBindsRevisionAndPolicy()
     {
         var state = new Trace().State;
         var edit = new SquirixPlacementPolicy(state, "Unknown") { ObserveOnly = false, Leader = true };
@@ -37,13 +39,15 @@ public sealed class RangeAdaptivePlannerTests
             _ = await Assert.That(next.Ranges!.Metadata.Policy.Execution.Allows(kind)).IsEqualTo(kind == RangePlacementKind.Leader);
     }
 
+    /// <summary>Checks that pause wins over delayed plan and requires fresh evidence after resume.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task PauseWinsOverDelayedPlanAndRequiresFreshEvidenceAfterResume()
+    public async Task ResumeNeedsFreshEvidenceAfterPause()
     {
         var trace = new Trace(observeOnly: false, leader: true);
         var state = trace.State;
         var policy = state.Ranges!.Metadata.Policy;
-        for (int i = 0; i < 2; i++)
+        for (var i = 0; i < 2; i++)
             _ = await Assert.That(trace.Observe(trace.Next())).IsNull();
         var samples = trace.Next();
         var report = trace.Report(samples);
@@ -67,15 +71,17 @@ public sealed class RangeAdaptivePlannerTests
         var resumed = RangeDecisionLedger.Apply(paused, resume, 8, 3);
         _ = await Assert.That(resumed.Ranges!.Metadata.Policy.Paused).IsFalse();
         trace.State = resumed;
-        for (int i = 0; i < 2; i++)
+        for (var i = 0; i < 2; i++)
             _ = await Assert.That(trace.Observe(trace.Next(), 3)).IsNull();
         var fresh = trace.Report(trace.Next(), 3);
         _ = await Assert.That(RangePlacementWorker.Proposal(resumed, 3, fresh)?.Intent).IsNotNull();
         _ = await Assert.That(RangePlacementFence.Fresh(trace.Clock, RangePlacementFence.OldestSample(samples))).IsFalse();
     }
 
+    /// <summary>Checks that rejects invalid and concurrent policy edits atomically.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task RejectsInvalidAndConcurrentPolicyEditsAtomically()
+    public async Task RejectConcurrentOrInvalidPolicyEdit()
     {
         var state = new Trace().State;
         var policy = state.Ranges!.Metadata.Policy;
@@ -100,33 +106,34 @@ public sealed class RangeAdaptivePlannerTests
 
     /// <summary>A new RF3 leader sends two copies instead of receiving one. Include client traffic on its new host.</summary>
     [Test]
-    public async Task CountsFanoutAndClientTrafficBeforeRelocatingLeadership()
+    public async Task LeaderMoveCountsFanoutAndClients()
     {
         var trace = new Trace();
-        for (int i = 0; i < 3; i++)
+        for (var i = 0; i < 3; i++)
         {
-            var report = trace.Report(trace.NetworkWindow(catalogBusy: true));
+            var report = trace.Report(trace.NetworkWindow(true));
             _ = await Assert.That(report.Status).IsEqualTo(RangePlacementHistory.Result.Accepted);
             _ = await Assert.That(report.Choice).IsNull();
         }
 
         // Removing only the catalog load leaves 60% fanout plus 10% client demand on the new leader.
-        var choice = trace.Observe(trace.NetworkWindow(catalogBusy: false));
+        var choice = trace.Observe(trace.NetworkWindow(false));
         _ = await Assert.That(choice).IsNotNull();
         _ = await Assert.That(choice!.Kind).IsEqualTo(RangePlacementKind.Leader);
         _ = await Assert.That(choice.Target).IsEqualTo("b");
         _ = await Assert.That(choice.Before).IsEqualTo(9000);
+
         // At 2^24 B/s the two rates round up to 10066330 + 1677722 B/s, then to 7001 bp.
         _ = await Assert.That(choice.Settled).IsEqualTo(7001);
     }
 
     /// <summary>Outside observation mode a disabled leadership action must not win even if it would reduce CPU pressure.</summary>
     [Test]
-    public async Task HonorsLeadershipSwitchOutsideObservationMode()
+    public async Task HonorsLeadershipOutsideObserveMode()
     {
         var disabled = new Trace(observeOnly: false);
         var enabled = new Trace(observeOnly: false, leader: true);
-        for (int i = 0; i < 3; i++)
+        for (var i = 0; i < 3; i++)
         {
             _ = await Assert.That(disabled.Observe(disabled.Next())).IsNull();
             var choice = enabled.Observe(enabled.Next());
@@ -141,7 +148,7 @@ public sealed class RangeAdaptivePlannerTests
     {
         var trace = new Trace();
         var reversed = new RangeAdaptivePlanner(trace.Clock);
-        for (int i = 1; i <= 3; i++)
+        for (var i = 1; i <= 3; i++)
         {
             var windows = trace.Next();
             var choice = trace.Observe(windows);
@@ -172,7 +179,7 @@ public sealed class RangeAdaptivePlannerTests
 
     /// <summary>The third cut is unusable once stale. A coordinator term change also starts a fresh streak.</summary>
     [Test]
-    public async Task RequiresFreshEvidenceAfterStalenessAndElection()
+    public async Task ElectionAndStalenessRequireNewEvidence()
     {
         var trace = new Trace();
         _ = await Assert.That(trace.Observe(trace.Next())).IsNull();
@@ -189,12 +196,12 @@ public sealed class RangeAdaptivePlannerTests
 
     /// <summary>A single hot key cannot be divided. Do not shift it onto equally busy hosts.</summary>
     [Test]
-    public async Task IndivisibleHotKeyWithoutHeadroomDoesNotMove()
+    public async Task IndivisibleHotKeyStaysWithoutRoom()
     {
         var trace = new Trace();
-        for (int i = 0; i < 12; i++)
+        for (var i = 0; i < 12; i++)
         {
-            var windows = trace.Next(saturated: true);
+            var windows = trace.Next(true);
             _ = await Assert.That(RangeObservationSet.Valid(trace.State, windows, trace.Clock)).IsTrue();
             var report = trace.Report(windows);
             _ = await Assert.That(report.Choice).IsNull();
@@ -208,10 +215,10 @@ public sealed class RangeAdaptivePlannerTests
 
     /// <summary>Cold neighbors need twelve complete windows before a consolidation recommendation.</summary>
     [Test]
-    public async Task RecommendsSameOwnerMergeOnlyAfterLongQuietPeriod()
+    public async Task QuietPeriodAllowsLocalMerge()
     {
-        var trace = new Trace(coldPair: true);
-        for (int i = 0; i < 11; i++)
+        var trace = new Trace(true);
+        for (var i = 0; i < 11; i++)
             _ = await Assert.That(trace.Observe(trace.Next())).IsNull();
         var choice = trace.Observe(trace.Next());
         _ = await Assert.That(choice).IsNotNull();
@@ -223,7 +230,7 @@ public sealed class RangeAdaptivePlannerTests
 
     /// <summary>A learner absorbs future growth only. The removed copy and catch-up writes stay charged.</summary>
     [Test]
-    public async Task ProjectsGrowthOnlyBeyondCatchUpOnAFreeHost()
+    public async Task OnlyFreeHostsProjectPostCatchUpGrowth()
     {
         var trace = new Trace(spare: true);
         _ = await Assert.That(trace.Observe(trace.MemoryWindow())).IsNull();
@@ -236,6 +243,7 @@ public sealed class RangeAdaptivePlannerTests
         _ = await Assert.That(choice.ReplicatedBytes).IsEqualTo(24L << 20);
         _ = await Assert.That(choice.Before).IsEqualTo(9083);
         _ = await Assert.That(choice.Peak).IsGreaterThan(choice.Before);
+
         // 672 MiB of measured RSS / (80% of 1 GiB), plus ongoing writes until promotion.
         _ = await Assert.That(choice.Settled).IsGreaterThan(8203);
         _ = await Assert.That(choice.Settled).IsLessThan(choice.Before - 500);
@@ -243,6 +251,9 @@ public sealed class RangeAdaptivePlannerTests
     }
 
     /// <summary>No spare voter, insufficient overlapping space or no proven growth means no memory relief.</summary>
+    /// <param name="spare">Whether spare capacity is available.</param>
+    /// <param name="tight">Whether to use a constrained budget.</param>
+    /// <param name="growing">Whether demand increases.</param>
     [Test]
     [Arguments(false, false, true)]
     [Arguments(true, true, true)]
@@ -250,7 +261,7 @@ public sealed class RangeAdaptivePlannerTests
     public async Task RejectsFutileMemoryMoves(bool spare, bool tight, bool growing)
     {
         var trace = new Trace(spare: spare);
-        for (int i = 0; i < 4; i++)
+        for (var i = 0; i < 4; i++)
         {
             var report = trace.Report(trace.MemoryWindow(tight, growing));
             _ = await Assert.That(report.Status).IsEqualTo(RangePlacementHistory.Result.Accepted);
@@ -261,13 +272,14 @@ public sealed class RangeAdaptivePlannerTests
     }
 
     /// <summary>A flat voter or catch-up beyond the horizon removes the apparent gain.</summary>
+    /// <param name="slow">Whether to simulate a slow participant.</param>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task RequiresCorroboratedGrowthBeyondCatchUp(bool slow)
     {
         var trace = new Trace(spare: true);
-        for (int i = 0; i < 3; i++)
+        for (var i = 0; i < 3; i++)
         {
             var windows = trace.MemoryWindow();
             var sample = windows[2];
@@ -298,9 +310,11 @@ public sealed class RangeAdaptivePlannerTests
             var b = Node("b", 11);
             var c = Node("c", 12);
             var d = Node("d", 13);
-            var membership = new CatalogMembership(Id(1), spare ? 4UL : 1UL, spare
-                ? [new(a, Guid.Empty, 1), new(b, Guid.Empty, 1), new(c, Guid.Empty, 1), new(d, Id(14), 4)]
-                : [new(a, Guid.Empty, 1), new(b, Guid.Empty, 1), new(c, Guid.Empty, 1)], rangeFormat: true);
+            var membership = new CatalogMembership(
+                Id(1),
+                spare ? 4UL : 1UL,
+                spare ? [new(a, Guid.Empty, 1), new(b, Guid.Empty, 1), new(c, Guid.Empty, 1), new(d, Id(14), 4)] : [new(a, Guid.Empty, 1), new(b, Guid.Empty, 1), new(c, Guid.Empty, 1)],
+                true);
             var plan = new CatalogGroupPlan(Id(4), Group, "a", ["a", "b", "c"]);
             var placement = new CatalogGroupPlacement(plan, 2, new CatalogGroupProof(Group, plan.OperationId, 2, 2, 1), 3);
             var policy = new RangeCatalogPolicy(1, 1, observeOnly, false, 4000, 8000, 1)
@@ -309,16 +323,16 @@ public sealed class RangeAdaptivePlannerTests
             };
             var metadata = new RangeCatalogMetadata(policy, [], [], [])
             {
-                Budget = new RangePlacementBudget(1, 3, 32, 3, 2, spare
-                    ? [Host(a), Host(b), Host(c), Host(d)] : [Host(a), Host(b), Host(c)]),
+                Budget = new RangePlacementBudget(1, 3, 32, 3, 2, spare ? [Host(a), Host(b), Host(c), Host(d)] : [Host(a), Host(b), Host(c)]),
             };
             const ulong Midpoint = 1UL << 63;
             State = new CatalogCheckpoint(Id(1), 4, membership)
             {
                 Groups = new CatalogGroupDirectory([placement], membership, 4),
-                Ranges = new RangeCatalogState(4, coldPair
-                    ? [new(Range, 0, Midpoint, Group, 1), new(Neighbor, Midpoint, RangeBoundaryCodec.EndOfSpace, Group, 1)]
-                    : [new(Range, 0, RangeBoundaryCodec.EndOfSpace, Group, 1)], metadata),
+                Ranges = new RangeCatalogState(
+                    4,
+                    coldPair ? [new(Range, 0, Midpoint, Group, 1), new(Neighbor, Midpoint, RangeBoundaryCodec.EndOfSpace, Group, 1)] : [new(Range, 0, RangeBoundaryCodec.EndOfSpace, Group, 1)],
+                    metadata),
             };
             State.Validate();
             _planner = new RangeAdaptivePlanner(Clock);
@@ -337,8 +351,8 @@ public sealed class RangeAdaptivePlannerTests
         internal RangeObservation[] MemoryWindow(bool tight = false, bool growing = true)
         {
             var windows = Next();
-            long delta = growing ? (_sequence - 1) * 6 : 0;
-            for (int i = 0; i < windows.Length; i++)
+            var delta = growing ? (_sequence - 1) * 6 : 0;
+            for (var i = 0; i < windows.Length; i++)
             {
                 var sample = windows[i];
                 var host = sample.Resources with
@@ -359,6 +373,7 @@ public sealed class RangeAdaptivePlannerTests
                     };
                     demand = demand with { Rows = [writes] };
                 }
+
                 windows[i] = sample with
                 {
                     Resources = host,
@@ -366,6 +381,7 @@ public sealed class RangeAdaptivePlannerTests
                     Storage = [new(Group, Range, 100, (12 + delta) << 20, 0) { Started = demand.Started }],
                 };
             }
+
             if (State.Membership!.Contains("d"))
             {
                 var learner = windows[2] with
@@ -376,18 +392,20 @@ public sealed class RangeAdaptivePlannerTests
                 };
                 return [.. windows, learner];
             }
+
             return windows;
         }
 
         internal RangeObservation[] NetworkWindow(bool catalogBusy)
         {
             var samples = Next();
-            for (int i = 0; i < samples.Length; i++)
+            for (var i = 0; i < samples.Length; i++)
             {
                 var sample = samples[i];
+
                 // In a ten-second window, one second's capacity corresponds to 10% utilization.
-                long fanout = i == 0 ? 6 * NetworkCapacity : 3 * NetworkCapacity;
-                long catalog = catalogBusy && i != 0 ? 3 * NetworkCapacity : 0;
+                var fanout = i == 0 ? 6 * NetworkCapacity : 3 * NetworkCapacity;
+                var catalog = catalogBusy && i != 0 ? 3 * NetworkCapacity : 0;
                 var replica = sample.Resources.Groups[0] with { NetworkBytes = fanout };
                 var resources = sample.Resources with
                 {
@@ -414,17 +432,22 @@ public sealed class RangeAdaptivePlannerTests
 
         internal RangeObservation[] Next(bool saturated = false)
         {
-            long start = Clock.GetTimestamp();
+            var start = Clock.GetTimestamp();
             Clock.Advance(RangeSamplingPolicy.Duration);
             _sequence++;
             return [Sample("a"), Sample("b"), Sample("c")];
 
             RangeObservation Sample(string node)
             {
-                bool cold = State.Ranges!.Routes.Length == 2;
-                var window = new RangeDemandWindow(RangeSamplingPolicy.From(State.Ranges.Metadata.Policy), _sequence,
-                    start, Clock.GetTimestamp(), true, !cold && node == "a" ? [HotKey()] : []);
-                long cpu = (!cold && (node == "a" || saturated) ? 9L : 1L) * TimeSpan.TicksPerSecond;
+                var cold = State.Ranges!.Routes.Length == 2;
+                var window = new RangeDemandWindow(
+                    RangeSamplingPolicy.From(State.Ranges.Metadata.Policy),
+                    _sequence,
+                    start,
+                    Clock.GetTimestamp(),
+                    true,
+                    !cold && string.Equals(node, "a", StringComparison.Ordinal) ? [HotKey()] : []);
+                var cpu = (!cold && (string.Equals(node, "a", StringComparison.Ordinal) || saturated) ? 9L : 1L) * TimeSpan.TicksPerSecond;
                 var replica = new RangeGroupResources(Group, "a", 7, 0, 0, 0, 0, 0, true) { TransferBytes = 0 };
                 var resources = new RangeHostResources(RangeSamplingPolicy.Duration.Ticks, cpu, 1024, 0, 0, 0, 0, [replica], true)
                 {
@@ -454,8 +477,17 @@ public sealed class RangeAdaptivePlannerTests
         }
 
         private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
-            new(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 32, 16,
-                new(1L << 30, 2L << 30, TimeSpan.TicksPerSecond, NetworkCapacity, 10000), default, new(1024, 1024, 1000, 1024, 10));
+            new(
+                node.NodeId,
+                node.Incarnation,
+                node.NodeId,
+                node.NodeId,
+                true,
+                32,
+                16,
+                new(1L << 30, 2L << 30, TimeSpan.TicksPerSecond, NetworkCapacity, 10000),
+                default,
+                new(1024, 1024, 1000, 1024, 10));
 
         private static CatalogNodeIdentity Node(string name, int id) =>
             new(name, Id(id), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));

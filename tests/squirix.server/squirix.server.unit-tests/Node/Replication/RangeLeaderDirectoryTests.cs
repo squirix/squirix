@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.TestKit;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -23,9 +24,9 @@ public sealed class RangeLeaderDirectoryTests
         _ = await Assert.That(routes[2].Start).IsEqualTo(0xAAAAAAAAAAAAAAAAUL);
         _ = await Assert.That(routes[2].End).IsEqualTo(RangeBoundaryCodec.EndOfSpace);
         _ = await Assert.That(RangeRouteMap.TryCreate(state.ClusterId, 9, routes.AsSpan(), out _)).IsTrue();
-        _ = await Assert.That(() => RangeInitialPlacement.Create(state, 9, [Id(1), Id(1)], [Id(4), Id(5)])).Throws<InvalidDataException>();
-        _ = await Assert.That(() => RangeInitialPlacement.Create(state, 9, [Id(1), Id(2)], [Id(4), Id(4)])).Throws<InvalidDataException>();
-        _ = await Assert.That(() => RangeInitialPlacement.Create(state, 9, [Id(8)], [Id(4)])).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(state, static item => RangeInitialPlacement.Create(item, 9, [Id(1), Id(1)], [Id(4), Id(5)]));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(state, static item => RangeInitialPlacement.Create(item, 9, [Id(1), Id(2)], [Id(4), Id(4)]));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(state, static item => RangeInitialPlacement.Create(item, 9, [Id(8)], [Id(4)]));
     }
 
     /// <summary>Stale terms, conflicting leaders and malformed hints cannot reintroduce a stale next hop.</summary>
@@ -33,8 +34,8 @@ public sealed class RangeLeaderDirectoryTests
     public async Task TermChangesLeaveTheEarlierSnapshotAlone()
     {
         var state = Create();
-        var hint = new RangeLeaderHint(state.ClusterId, Id(1), 1, 4, state.Membership!.FindNode("alpha")!);
-        var original = RangeLeaderDirectory.Create(state).Observe(hint);
+        var hint = new ReferenceLeaderHint(state.ClusterId, Id(1), 1, 4, state.Membership!.FindNode("alpha")!);
+        var original = ReferenceLeaderDirectory.Create(state).Observe(hint);
         var next = original.ObserveTerm(Id(1), 5).Observe(hint);
         _ = await Assert.That(next.TryGet(Id(1), out _)).IsFalse();
         _ = await Assert.That(original.TryGet(Id(1), out var retained)).IsTrue();
@@ -57,13 +58,18 @@ public sealed class RangeLeaderDirectoryTests
     public async Task PromotionReplacesTheEffectiveVoterSet()
     {
         var state = Create();
-        var hint = new RangeLeaderHint(state.ClusterId, Id(1), 1, 4, state.Membership!.FindNode("alpha")!);
+        var hint = new ReferenceLeaderHint(state.ClusterId, Id(1), 1, 4, state.Membership!.FindNode("alpha")!);
         var learner = hint with { Node = state.Membership.FindNode("delta")! };
-        var original = RangeLeaderDirectory.Create(state);
+        var original = ReferenceLeaderDirectory.Create(state);
         _ = await Assert.That(original.Observe(learner).TryGet(Id(1), out _)).IsFalse();
         var placements = state.Groups!.Placements;
-        var promotion = new CatalogLearnerAssignment(new CatalogLearnerPlan(Id(30), Id(1), "delta", "alpha"), 9,
-            new CatalogLearnerProof(Id(1), Id(30), 4, 8), 10, new CatalogLearnerPromotion(Id(1), Id(30), 10, 5), 11);
+        var promotion = new CatalogLearnerAssignment(
+            new CatalogLearnerPlan(Id(30), Id(1), "delta", "alpha"),
+            9,
+            new CatalogLearnerProof(Id(1), Id(30), 4, 8),
+            10,
+            new CatalogLearnerPromotion(Id(1), Id(30), 10, 5),
+            11);
         var updated = placements.SetItem(0, placements[0] with { Learner = promotion });
         var next = original.Observe(hint).Refresh(state with
         {
@@ -82,7 +88,7 @@ public sealed class RangeLeaderDirectoryTests
         {
             DataMembers = [Node("delta")],
         };
-        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
+        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
         var pending = Placement(8, 8) with { Proof = null, ReadyRevision = 0 };
         return new CatalogCheckpoint(manifest.ClusterId, 8, membership)
         {
@@ -91,8 +97,11 @@ public sealed class RangeLeaderDirectoryTests
     }
 
     private static CatalogGroupPlacement Placement(int group, ulong revision) =>
-        new(new CatalogGroupPlan(Id(group + 10), Id(group), "alpha", ["alpha", "bravo", "charlie"]), revision,
-            new CatalogGroupProof(Id(group), Id(group + 10), 2, 2, 1), revision + 1);
+        new(
+            new CatalogGroupPlan(Id(group + 10), Id(group), "alpha", ["alpha", "bravo", "charlie"]),
+            revision,
+            new CatalogGroupProof(Id(group), Id(group + 10), 2, 2, 1),
+            revision + 1);
 
     private static CatalogNodeIdentity Node(string name) =>
         new(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));

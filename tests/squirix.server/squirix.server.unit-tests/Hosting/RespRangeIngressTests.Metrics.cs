@@ -39,6 +39,8 @@ public sealed partial class RespRangeIngressTests
                 case "squirix_resp_cluster_asking_requests_total":
                     asking += count;
                     break;
+                default:
+                    return;
             }
         });
         listener.InstrumentPublished = (instrument, target) =>

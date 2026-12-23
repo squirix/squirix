@@ -40,6 +40,7 @@ public sealed class CatalogCheckpointSuccessorTests
     }
 
     /// <summary>Activation can advance a cursor or publish a new owner, including across skipped snapshots.</summary>
+    /// <exception cref="InvalidDataException">Reverse publication failed to restore the source.</exception>
     [Test]
     public void AcceptsCommittedTransferProgress()
     {
@@ -79,7 +80,7 @@ public sealed class CatalogCheckpointSuccessorTests
     {
         var original = CatalogMembership.Bootstrap(Manifest(), 1);
         var candidate = new CatalogAdmission(Node("delta"), Other, 4);
-        var expanded = new CatalogMembership(Cluster, 4, original.Admissions.Add(candidate), rangeFormat: true);
+        var expanded = new CatalogMembership(Cluster, 4, original.Admissions.Add(candidate), true);
         var plan = new CatalogGroupPlan(Target, Source, "alpha", ["alpha", "bravo", "delta"]);
         var groups = new CatalogGroupDirectory([new CatalogGroupPlacement(plan, 6, null, 0)], expanded, 8);
 
@@ -96,8 +97,8 @@ public sealed class CatalogCheckpointSuccessorTests
         var original = CatalogMembership.Bootstrap(Manifest(), 1);
         var current = new CatalogCheckpoint(Cluster, 3, original);
         var joined = new CatalogAdmission(Node("delta"), Other, 4);
-        var valid = new CatalogMembership(Cluster, 4, original.Admissions.Add(joined), rangeFormat: true);
-        var invalid = new CatalogMembership(Cluster, 4, original.Admissions.Add(joined with { OperationId = Guid.Empty }), rangeFormat: true);
+        var valid = new CatalogMembership(Cluster, 4, original.Admissions.Add(joined), true);
+        var invalid = new CatalogMembership(Cluster, 4, original.Admissions.Add(joined with { OperationId = Guid.Empty }), true);
 
         current.ValidateSuccessor(current with { Revision = 4, Membership = valid });
         Reject(current, current with { Revision = 4, Membership = invalid });
@@ -120,7 +121,7 @@ public sealed class CatalogCheckpointSuccessorTests
     public void RejectsRetiredMetadataIdentity()
     {
         var original = CatalogMembership.Bootstrap(Manifest(), 1);
-        var members = new CatalogMembership(Cluster, 3, original.Admissions.Add(new CatalogAdmission(Node("delta"), Source, 2)).Add(new CatalogAdmission(Node("echo"), Target, 3)), rangeFormat: true);
+        var members = new CatalogMembership(Cluster, 3, original.Admissions.Add(new CatalogAdmission(Node("delta"), Source, 2)).Add(new CatalogAdmission(Node("echo"), Target, 3)), true);
         var plan = new CatalogLearnerPlan(Source, Cluster, "delta", "alpha");
         var first = new CatalogLearnerAssignment(plan, 4, new CatalogLearnerProof(Cluster, Source, 2, 4), 5, new CatalogLearnerPromotion(Cluster, Source, 6, 2), 6);
         var voting = new CatalogMetadataVoting(6, 2, ["delta", "bravo", "charlie"], new string('A', 64));

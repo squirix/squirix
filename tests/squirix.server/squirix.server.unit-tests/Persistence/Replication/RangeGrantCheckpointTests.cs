@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading.Tasks;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -26,7 +27,7 @@ public sealed class RangeGrantCheckpointTests
         var move = Occupied() with { Aborted = aborted };
         foreach (var group in new[] { Donor, Recipient })
         {
-            int balance = (group == Donor) == aborted ? 1 : 0;
+            var balance = (group == Donor) == aborted ? 1 : 0;
             var state = new RangeGrantState("cache", 1, 1, group == Donor ? 1 : 0, balance, balance, [move]);
             var bytes = RangeGrantCheckpoint.Pack(group, Prefix, [state]);
             var recovered = RangeGrantCheckpoint.Unpack(group, Prefix, bytes);
@@ -42,13 +43,13 @@ public sealed class RangeGrantCheckpointTests
                 Aborted = !aborted,
             };
             var invalid = state with { History = [move, duplicate], Effective = 1 - balance, Charged = 0 };
-            _ = await Assert.That(() => RangeGrantCheckpoint.Pack(group, Prefix, [invalid])).Throws<InvalidDataException>();
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((group, invalid), static state => _ = RangeGrantCheckpoint.Pack(state.group, Prefix, [state.invalid]));
         }
     }
 
     /// <summary>Units remain unavailable after a debit without terminal proof.</summary>
     [Test]
-    public async Task DebitRequiresFreezeAndDecisionBeforeCredit()
+    public async Task DebitNeedsFreezeAndDecisionBeforeCredit()
     {
         var move = Occupied() with { Decision = null, Settlement = null };
         var state = new RangeGrantState("cache", 1, 1, 1, 0, 0, [move]);
@@ -66,7 +67,7 @@ public sealed class RangeGrantCheckpointTests
             state with { History = [move with { Decision = new(12, 3), Seal = null }] },
         ];
         foreach (var item in invalid)
-            _ = await Assert.That(() => RangeGrantCheckpoint.Pack(Donor, Prefix, [item])).Throws<InvalidDataException>();
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(item, static input => _ = RangeGrantCheckpoint.Pack(Donor, Prefix, [input]));
     }
 
     /// <summary>Rejects replacement, truncation and stale prefixes even for unlimited caches.</summary>
@@ -76,17 +77,31 @@ public sealed class RangeGrantCheckpointTests
         var full = new RangeGrantState("cache", 7, 101, 101, 101, 101, []);
         var bytes = RangeGrantCheckpoint.Pack(Donor, Prefix, [full]);
         _ = await Assert.That(RangeGrantCheckpoint.Unpack(Donor, Prefix, bytes)[0].Effective).IsEqualTo(101);
-        _ = await Assert.That(() => RangeGrantCheckpoint.Unpack(Recipient, Prefix, bytes)).Throws<InvalidDataException>();
-        _ = await Assert.That(() => RangeGrantCheckpoint.Unpack(Donor, new(9, 4), bytes)).Throws<InvalidDataException>();
-        _ = await Assert.That(() => RangeGrantCheckpoint.Unpack(Donor, Prefix, [.. bytes, 0])).Throws<InvalidDataException>();
-        for (int length = 0; length < bytes.Length; length++)
-            _ = await Assert.That(() => RangeGrantCheckpoint.Unpack(Donor, Prefix, bytes.AsSpan(0, length))).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeGrantCheckpoint.Unpack(Recipient, Prefix, input));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeGrantCheckpoint.Unpack(Donor, new(9, 4), input));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeGrantCheckpoint.Unpack(Donor, Prefix, [.. input, 0]));
+        for (var length = 0; length < bytes.Length; length++)
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((bytes, length), static state => _ = RangeGrantCheckpoint.Unpack(Donor, Prefix, state.bytes.AsSpan(0, state.length)));
 
         var unlimited = RangeGrantCheckpoint.Pack(Donor, Prefix, []);
         _ = await Assert.That(RangeGrantCheckpoint.Unpack(Donor, Prefix, unlimited)).IsEmpty();
     }
 
     private static RangeGrantOperation Occupied() =>
-        new(new Guid(3, 0, 0, new byte[8]), Donor, 0, Recipient, 0, 1, "key",
-            new(10, 2), new(1, 1), new(2, 1), new(3, 1), new(11, 2), false, new(4, 2), new(8, 3));
+        new(
+            new Guid(3, 0, 0, new byte[8]),
+            Donor,
+            0,
+            Recipient,
+            0,
+            1,
+            "key",
+            new(10, 2),
+            new(1, 1),
+            new(2, 1),
+            new(3, 1),
+            new(11, 2),
+            false,
+            new(4, 2),
+            new(8, 3));
 }

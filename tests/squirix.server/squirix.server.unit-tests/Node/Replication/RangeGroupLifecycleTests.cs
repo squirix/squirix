@@ -2,10 +2,11 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Node.Services;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.TestKit;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -22,8 +23,9 @@ public sealed class RangeGroupLifecycleTests
     private static readonly RangeGroupLifecycleProof Proof = new(Cluster, Spare, 7, 1, 3, 2, 0, 0);
 
     /// <summary>A stale reply cannot enqueue a decision and a lost catalog race cannot report success.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task RetirementChecksBothSidesOfTheCatalogWrite(CancellationToken token)
+    public async Task RetirementChecksBothSidesOfWrite(CancellationToken token)
     {
         var draining = RangeGroupLifecycle.Drain(Create(), Spare, 6, 7);
         var reply = Proof with { Revision = 6 };
@@ -57,27 +59,27 @@ public sealed class RangeGroupLifecycleTests
     {
         var before = Create();
         var draining = RangeGroupLifecycle.Drain(before, Spare, 6, 7);
-        var retired = RangeGroupLifecycle.Retire(draining, Proof, 8);
+        var retired = RangeGroupLifecycle.Retire(draining, in Proof, 8);
         var restored = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(retired));
         before.ValidateSuccessor(restored);
         _ = await Assert.That(RangeGroupLifecycle.IsRetired(restored, Spare)).IsTrue();
         _ = await Assert.That(RangeGroupLifecycle.IsDraining(restored, Owner)).IsFalse();
-        _ = await Assert.That(ReferenceEquals(restored, RangeGroupLifecycle.Retire(restored, Proof, 8))).IsTrue();
-        _ = await Assert.That(() => RangeGroupLifecycle.Drain(restored, Spare, 8, 9)).Throws<InvalidDataException>();
-        _ = await Assert.That(() => restored.ValidateSuccessor(before with { Revision = 9 })).Throws<InvalidDataException>();
+        _ = await Assert.That(ReferenceEquals(restored, RangeGroupLifecycle.Retire(restored, in Proof, 8))).IsTrue();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(restored, static item => RangeGroupLifecycle.Drain(item, Spare, 8, 9));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((restored, before), static item => item.restored.ValidateSuccessor(item.before with { Revision = 9 }));
         var ranges = restored.Ranges!;
         var revived = ranges with { Routes = [ranges.Routes[0] with { Owner = Spare }] };
-        _ = await Assert.That(() => (restored with { Ranges = revived }).Validate()).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((restored, revived), static item => (item.restored with { Ranges = item.revived }).Validate());
     }
 
     /// <summary>A current owner, grant balance or retained proof prevents retirement.</summary>
     [Test]
-    public async Task RetireRequiresOneExactZeroReferenceCut()
+    public void RetireRequiresOneExactZeroReferenceCut()
     {
         var state = Create();
         var owner = RangeGroupLifecycle.Drain(state, Owner, 6, 7);
-        _ = await Assert.That(() => RangeGroupLifecycle.Retire(owner, Proof with { Group = Owner }, 8)).Throws<InvalidDataException>();
-        _ = await Assert.That(() => RangeGroupLifecycle.Drain(state, Spare, 5, 7)).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(owner, static item => RangeGroupLifecycle.Retire(item, Proof with { Group = Owner }, 8));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(state, static item => RangeGroupLifecycle.Drain(item, Spare, 5, 7));
         var draining = RangeGroupLifecycle.Drain(state, Spare, 6, 7);
         RangeGroupLifecycleProof[] bad =
         [
@@ -90,18 +92,18 @@ public sealed class RangeGroupLifecycleTests
             Proof with { Revision = 6 },
         ];
         foreach (var proof in bad)
-            _ = await Assert.That(() => RangeGroupLifecycle.Retire(draining, proof, 8)).Throws<InvalidDataException>();
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((draining, proof), static item => RangeGroupLifecycle.Retire(item.draining, in item.proof, 8));
 
         var ranges = state.Ranges!;
         var capacity = new RangeCatalogCapacity("default", 1, [new RangeCatalogGrant(Spare, 1, 0)], [], []);
         var withGrant = state with { Ranges = ranges with { Metadata = ranges.Metadata with { Capacity = [capacity] } } };
         var blocked = RangeGroupLifecycle.Drain(withGrant, Spare, 6, 7);
-        _ = await Assert.That(() => RangeGroupLifecycle.Retire(blocked, Proof, 8)).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(blocked, static item => RangeGroupLifecycle.Retire(item, in Proof, 8));
     }
 
     /// <summary>The source cleanup log is independent of the target's larger activation position and term.</summary>
     [Test]
-    public async Task RetirementFollowsLocalCleanupAndExactCatalogCut()
+    public async Task RetirementRequiresCleanupAndExactCut()
     {
         var moved = Transfer(Create(), Spare, new(100, 4), new(800, 50));
         var draining = RangeGroupLifecycle.Drain(moved, Owner, 10, 11);
@@ -113,12 +115,12 @@ public sealed class RangeGroupLifecycleTests
             proof with { BarrierTerm = 3 },
             proof with { Revision = 10 },
         })
-            _ = await Assert.That(() => RangeGroupLifecycle.Retire(draining, invalid, 12)).Throws<InvalidDataException>();
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((draining, invalid), static item => RangeGroupLifecycle.Retire(item.draining, in item.invalid, 12));
 
         var command = new RangeCatalogCommand(RangeCatalogAction.Retire, 11, Retirement: proof);
         var advanced = draining with { Revision = 12 };
         _ = await Assert.That(ReferenceEquals(advanced, RangeDecisionLedger.Apply(advanced, command, 13, 3))).IsTrue();
-        _ = await Assert.That(() => RangeGroupLifecycle.Retire(advanced, proof, 13)).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((advanced, proof), static item => RangeGroupLifecycle.Retire(item.advanced, in item.proof, 13));
         var retired = RangeDecisionLedger.Apply(draining, command, 12, 3);
         var recovered = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(retired));
         _ = await Assert.That(RangeGroupLifecycle.IsRetired(recovered, Owner)).IsTrue();
@@ -127,7 +129,7 @@ public sealed class RangeGroupLifecycleTests
 
     /// <summary>Revalidating a tombstone must include earlier target history, even after the range was moved back.</summary>
     [Test]
-    public async Task RestoredTombstoneCannotPrecedeAnEarlierActivation()
+    public void TombstoneFollowsPriorActivation()
     {
         var moved = Transfer(Create(), Spare, new(100, 4), new(800, 50));
         var returned = Transfer(moved, Owner, new(805, 51), new(104, 5));
@@ -144,15 +146,14 @@ public sealed class RangeGroupLifecycleTests
         {
             var history = ranges.Metadata with { Decisions = ranges.Metadata.Decisions.SetItem(0, corrupt) };
             var snapshot = retired with { Ranges = ranges with { Metadata = history } };
-            _ = await Assert.That(() => RangeGroupLifecycle.Validate(snapshot)).Throws<InvalidDataException>();
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(snapshot, static item => RangeGroupLifecycle.Validate(item));
         }
 
         // A release after the asserted zero-dependency cut cannot be hidden by a later tombstone.
         var stale = ranges.Metadata.Lifecycle[0];
         var early = stale with { ExpectedRevision = 10, DrainRevision = 11, Proof = stale.Proof!.Value with { Revision = 12 } };
         var changed = ranges.Metadata with { Lifecycle = [early] };
-        _ = await Assert.That(() => RangeGroupLifecycle.Validate(retired with { Ranges = ranges with { Metadata = changed } }))
-            .Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((retired, ranges, changed), static item => RangeGroupLifecycle.Validate(item.retired with { Ranges = item.ranges with { Metadata = item.changed } }));
     }
 
     /// <summary>Terminal debit and credit indices belong to separate logs. A refund applies on the original donor.</summary>
@@ -173,9 +174,9 @@ public sealed class RangeGroupLifecycleTests
         var capacity = new RangeCatalogCapacity("cache", 1, [new(Owner, 1, 0)], [], [terminal]);
         var recorded = state with { Ranges = ranges with { Metadata = ranges.Metadata with { Capacity = [capacity] } } };
         var draining = RangeGroupLifecycle.Drain(recorded, Spare, 6, 7);
-        var at = Proof with { BarrierIndex = (ulong)last };
-        _ = await Assert.That(() => RangeGroupLifecycle.Retire(draining, at, 8)).Throws<InvalidDataException>();
-        var retired = RangeGroupLifecycle.Retire(draining, at with { BarrierIndex = (ulong)last + 1 }, 8);
+        var at = Proof with { BarrierIndex = ulong.CreateChecked(last) };
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((draining, at), static item => RangeGroupLifecycle.Retire(item.draining, in item.at, 8));
+        var retired = RangeGroupLifecycle.Retire(draining, at with { BarrierIndex = ulong.CreateChecked(last) + 1 }, 8);
         _ = await Assert.That(RangeGroupLifecycle.IsRetired(retired, Spare)).IsTrue();
     }
 
@@ -184,20 +185,45 @@ public sealed class RangeGroupLifecycleTests
         var parent = state.Ranges!.Routes[0];
         var child = parent with { Id = Guid.NewGuid(), Owner = destination, Epoch = parent.Epoch + 1 };
         var change = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), 1, 1, [parent], [child]);
-        ulong start = state.Revision;
+        var start = state.Revision;
         var held = RangeDecisionLedger.Apply(state, new(RangeCatalogAction.Reserve, start, change), start + 1, 3);
-        var decided = RangeDecisionLedger.Apply(held, new(RangeCatalogAction.Commit, start + 1, change, source, target,
-            new string('a', 64)), start + 2, 3);
-        var published = RangeDecisionLedger.Apply(decided, new(RangeCatalogAction.Publish, start + 2, change, Decision: start + 2,
-            Applied: target with { Index = target.Index + 2 }), start + 3, 3);
-        return RangeDecisionLedger.Apply(published, new(RangeCatalogAction.Release, start + 3, change, Decision: start + 2,
-            Cleanup: source with { Index = source.Index + 2 }), start + 4, 3);
+        var decided = RangeDecisionLedger.Apply(
+            held,
+            new(
+                RangeCatalogAction.Commit,
+                start + 1,
+                change,
+                source,
+                target,
+                new string('a', 64)),
+            start + 2,
+            3);
+        var published = RangeDecisionLedger.Apply(
+            decided,
+            new(
+                RangeCatalogAction.Publish,
+                start + 2,
+                change,
+                Decision: start + 2,
+                Applied: target with { Index = target.Index + 2 }),
+            start + 3,
+            3);
+        return RangeDecisionLedger.Apply(
+            published,
+            new(
+                RangeCatalogAction.Release,
+                start + 3,
+                change,
+                Decision: start + 2,
+                Cleanup: source with { Index = source.Index + 2 }),
+            start + 4,
+            3);
     }
 
     private static CatalogCheckpoint Create()
     {
         var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Cluster, [Node("alpha"), Node("bravo"), Node("charlie")]);
-        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
+        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
         var directory = new CatalogGroupDirectory([Placement(Owner, 2), Placement(Spare, 4)], membership, 6);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
         return new CatalogCheckpoint(Cluster, 6, membership)

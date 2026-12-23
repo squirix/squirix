@@ -20,34 +20,41 @@ public sealed class RespRangeMetadataTests
     private const string Cluster = "# Cluster\r\ncluster_enabled:0\r\n";
 
     /// <summary>Both protocol versions report only local capabilities and leave later pipeline items intact.</summary>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
-    public async Task RangeIngressRejectsDiscoveryInBothFramings(CancellationToken token)
+    public async Task RejectsDiscoveryInBothRespVersions(CancellationToken token)
     {
         await using var host = await RespTestHost.StartAsync(token, register: RegisterRange);
         await using var stream = await host.ConnectAsync(token);
+        var invalid = RespTestHost.Command("ASKING", "unexpected") + RespTestHost.Command("CLUSTER") +
+            RespTestHost.Command("CLUSTER", "SLOTS", "unexpected") + RespTestHost.Command("PING");
         foreach (var protocol in new[] { 2, 3 })
         {
-            var commands = RespTestHost.Command("hElLo", protocol.ToString(CultureInfo.InvariantCulture)) +
+            var commands = Commands(protocol);
+            var expected = Hello(protocol) + Bulk(Server + "\r\n" + Replication + "\r\n" + Cluster) +
+                Bulk(Server) + Bulk(Replication) + Bulk(Cluster) + Bulk(string.Empty) +
+                Refused + Refused + Refused + Refused + Refused + Refused + (protocol == 3 ? "_\r\n" : "$-1\r\n") + "+PONG\r\n";
+            await RespCacheTests.ExchangeAsync(stream, commands, expected, token);
+            await RespCacheTests.ExchangeAsync(stream, invalid, Refused + Refused + Refused + "+PONG\r\n", token);
+        }
+
+        static string Commands(int protocol)
+        {
+            return RespTestHost.Command("hElLo", protocol.ToString(CultureInfo.InvariantCulture)) +
                 RespTestHost.Command("INFO") + RespTestHost.Command("INFO", "server") + RespTestHost.Command("INFO", "replication") +
                 RespTestHost.Command("INFO", "cluster") + RespTestHost.Command("INFO", "unknown") +
                 RespTestHost.Command("cLuStEr", "kEySlOt", "one{shared}") + RespTestHost.Command("CLUSTER", "SLOTS") +
                 RespTestHost.Command("CLUSTER", "SHARDS") + RespTestHost.Command("CLUSTER", "NODES") + RespTestHost.Command("CLUSTER", "INFO") +
                 RespTestHost.Command("aSkInG") + RespTestHost.Command("CLIENT", "GETNAME") + RespTestHost.Command("PING");
-            var expected = Hello(protocol) + Bulk(Server + "\r\n" + Replication + "\r\n" + Cluster) +
-                Bulk(Server) + Bulk(Replication) + Bulk(Cluster) + Bulk(string.Empty) +
-                Refused + Refused + Refused + Refused + Refused + Refused + (protocol == 3 ? "_\r\n" : "$-1\r\n") + "+PONG\r\n";
-            await RespCacheTests.ExchangeAsync(stream, commands, expected, token);
-            var invalid = RespTestHost.Command("ASKING", "unexpected") + RespTestHost.Command("CLUSTER") +
-                RespTestHost.Command("CLUSTER", "SLOTS", "unexpected") + RespTestHost.Command("PING");
-            await RespCacheTests.ExchangeAsync(stream, invalid, Refused + Refused + Refused + "+PONG\r\n", token);
         }
     }
 
     /// <summary>Refusals require credentials. Failed negotiation cannot switch protocol, principal or client name.</summary>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
-    public async Task AuthenticatedRangeSessionRetainsNegotiatedState(CancellationToken token)
+    public async Task AuthenticatedSessionRetainsNegotiation(CancellationToken token)
     {
         var credentials = TestJwtHelper.CreateRandomCredentials();
         var password = TestJwtHelper.CreateBearerToken(credentials);
@@ -67,6 +74,7 @@ public sealed class RespRangeMetadataTests
     }
 
     /// <summary>Only standalone supports the diagnostic byte calculation. It cannot acquire an ASKING permission.</summary>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
     public async Task StandaloneRetainsOnlyKeySlotDiagnostic(CancellationToken token)

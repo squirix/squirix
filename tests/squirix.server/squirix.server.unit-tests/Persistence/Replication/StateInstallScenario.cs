@@ -6,6 +6,7 @@ using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
+using Squirix.Server.UnitTests.Support;
 
 namespace Squirix.Server.UnitTests.Persistence.Replication;
 

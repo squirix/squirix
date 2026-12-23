@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Runtime.Contracts;
@@ -14,8 +15,10 @@ internal sealed record RangeChange(
 {
     internal bool IsTransfer => Parents.Length == 1 && Successors.Length == 1;
 
+    [JsonInclude]
     internal HandoffBoundary? After { get; init; }
 
+    [JsonInclude]
     internal HandoffBoundary? Through { get; init; }
 
     internal bool SameAs(RangeChange other) =>

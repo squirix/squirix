@@ -1,4 +1,5 @@
 using System;
+using System.Net.Security;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -9,25 +10,32 @@ using Squirix.Server.Networking.Peer;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Hosting;
 
+/// <summary>Checks RESP peer transport.</summary>
 public sealed class RespPeerTransportTests : ServerUnitTestBase
 {
     private static readonly Guid Cluster = Guid.NewGuid();
 
+    /// <summary>Checks that only admitted ingress can delegate.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task OnlyAdmittedIngressCanDelegate()
     {
-        var members = new CatalogMembership(Cluster, 1, [Member("a"), Member("b"), Member("c")], rangeFormat: true);
+        var members = new CatalogMembership(Cluster, 1, [Member("a"), Member("b"), Member("c")], true);
         var view = new CatalogCheckpoint(Cluster, 1, members)
         {
-            Ranges = new RangeCatalogState(1, [new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1)],
+            Ranges = new RangeCatalogState(
+                1,
+                [new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1)],
                 new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])),
         };
         var frame = Frame(Cluster);
@@ -38,51 +46,68 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
         await DeniedAsync(view, "a", "b", Frame(Guid.NewGuid()));
         await DeniedAsync(view with { Ranges = null }, "a", "b", frame);
 
-        static CatalogAdmission Member(string id) => new(
-            new CatalogNodeIdentity(id, Guid.NewGuid(), new Uri($"https://{id}.example:5100"),
-                new Uri($"https://{id}.example:6000"), new Uri($"rediss://{id}.example:7200")), Guid.Empty, 1);
+        static CatalogAdmission Member(string id)
+        {
+            return new(
+            new CatalogNodeIdentity(
+                id,
+                Guid.NewGuid(),
+                new Uri($"https://{id}.example:5100"),
+                new Uri($"https://{id}.example:6000"),
+                new Uri($"rediss://{id}.example:7200")),
+            Guid.Empty,
+            1);
+        }
 
         static async Task DeniedAsync(CatalogCheckpoint view, string self, string peer, RespForwardFrame request)
         {
-            var failure = await Assert.That(() => RespPeerTransport.RequireAdmission(view, self, peer, request)).Throws<ServerCallException>();
-            _ = await Assert.That(failure!.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
+            var failure = NodeExceptionAssert.For<ServerCallException>().Throws((view, self, peer, request), static state => RespPeerTransport.RequireAdmission(state.view, state.self, state.peer, state.request));
+            _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
         }
     }
 
+    /// <summary>Checks that expired or cancelled command cannot enter dispatcher.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task ExpiredOrCancelledCommandCannotEnterDispatcher(CancellationToken token)
+    public async Task ExpiredOrCancelledCallsSkipDispatch(CancellationToken token)
     {
         using var cancelled = new CancellationTokenSource();
         await cancelled.CancelAsync();
         var count = 0;
         var expired = Frame(Cluster, DateTime.UnixEpoch.Ticks);
-        var failure = await Assert.That(async () => await RespPeerTransport.ReceiveAsync(expired, TimeProvider.System, Execute, token))
-            .Throws<ServerCallException>();
-        _ = await Assert.That(failure!.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
-        _ = await Assert.That(async () => await RespPeerTransport.ReceiveAsync(Frame(Cluster), TimeProvider.System, Execute, cancelled.Token))
-            .Throws<OperationCanceledException>();
+        var expiredCall = RespPeerTransport.ReceiveAsync(expired, TimeProvider.System, (_, _) => ExecuteAsync(), token);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            expiredCall, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
+        var cancelledCall = RespPeerTransport.ReceiveAsync(Frame(Cluster), TimeProvider.System, (_, _) => ExecuteAsync(), cancelled.Token);
+        _ = await NodeAsyncAssert.ThrowsAsync<OperationCanceledException>(
+            cancelledCall, TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(count).IsEqualTo(0);
 
-        Task<RespForwardReply> Execute(RespForwardFrame frame, CancellationToken cancellation)
+        Task<RespForwardReply> ExecuteAsync()
         {
             count++;
-            return Task.FromResult(new RespForwardReply { Payload = "+OK\r\n"u8.ToArray() });
+            return Task.FromResult(new RespForwardReply { Payload = [.. "+OK\r\n"u8] });
         }
     }
 
+    /// <summary>Checks that peer carries remaining budget and original identity.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     [Timeout(10_000)]
-    public async Task PeerCarriesRemainingBudgetAndOriginalIdentity(CancellationToken token)
+    public async Task PreservesPeerBudgetAndIdentity(CancellationToken token)
     {
-        var route = PeerProtocol.Route(PeerOperation.RespForward);
-        _ = await Assert.That(route.Path).IsEqualTo(PeerProtocol.Prefix + "owner/RespForward");
-        _ = await Assert.That(route.OwnerOperation).IsNull();
+        var (path, ownerOperation) = PeerProtocol.Route(PeerOperation.RespForward);
+        _ = await Assert.That(path).IsEqualTo(PeerProtocol.Prefix + "owner/RespForward");
+        _ = await Assert.That(ownerOperation).IsNull();
         using var remote = new NativePeerFixture();
         await using var pool = remote.CreatePool();
         var request = Frame(Cluster);
         var call = RespPeerTransport.SendAsync(pool, TimeProvider.System, NativePeerFixture.Node, request, token);
         await using var stream = await remote.AcceptTlsAsync(token);
-        var header = new byte[PeerFrames.RequestBytes];
+        var header = GC.AllocateUninitializedArray<byte>(PeerFrames.RequestBytes);
         await stream.ReadExactlyAsync(header, token);
         var frame = PeerFrames.ReadRequest(header);
         _ = await Assert.That(frame.Operation).IsEqualTo(PeerOperation.RespForward);
@@ -94,15 +119,18 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
         _ = await Assert.That(received.OperationId).IsEqualTo(request.OperationId);
         _ = await Assert.That(received.DeadlineUtcTicks).IsEqualTo(request.DeadlineUtcTicks);
         _ = await Assert.That(received.Command.AsSpan().SequenceEqual(request.Command)).IsTrue();
-        var reply = new RespForwardReply { Payload = ":1\r\n"u8.ToArray() };
+        var reply = new RespForwardReply { Payload = [.. ":1\r\n"u8] };
         await NativePeerFixture.ReplyAsync(stream, reply.ToByteArray(), token);
         var result = await call.WaitAsync(token);
         _ = await Assert.That(result.Payload.AsSpan().SequenceEqual(reply.Payload)).IsTrue();
     }
 
+    /// <summary>Checks that lost mutation reply is unknown without another attempt.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     [Timeout(10_000)]
-    public async Task LostMutationReplyIsUnknownWithoutAnotherAttempt(CancellationToken token)
+    public async Task LostMutationReplyIsUnknownWithoutRetry(CancellationToken token)
     {
         using var remote = new NativePeerFixture();
         await using var pool = remote.CreatePool();
@@ -124,13 +152,16 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
         }
 
         _ = await Assert.That(retry.IsCanceled).IsTrue();
-        var failure = await Assert.That(async () => await call.WaitAsync(token)).Throws<ServerCallException>();
-        _ = await Assert.That(failure!.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
     }
 
+    /// <summary>Checks that disconnect while authorizing cancels before admission.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     [Timeout(10_000)]
-    public async Task DisconnectWhileAuthorizingCancelsBeforeAdmission(CancellationToken token)
+    public async Task DisconnectCancelsPendingAdmission(CancellationToken token)
     {
         using var remote = new NativePeerFixture();
         await using var pool = remote.CreatePool();
@@ -140,36 +171,15 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
         await using var stream = await remote.AcceptTlsAsync(token);
         _ = await NativePeerFixture.ReadAsync(stream, token);
 
-        var authorizing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var admitted = false;
-        var received = RespPeerRequest.ExecuteAsync(stream, "node-a", frame, AuthorizeAsync, token);
-        try
-        {
-            await authorizing.Task.WaitAsync(token);
-            await caller.CancelAsync();
-            var failure = await Assert.That(async () => await call.WaitAsync(token)).Throws<ServerCallException>();
-            _ = await Assert.That(failure!.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
-            _ = await Assert.That(await received.WaitAsync(TimeSpan.FromSeconds(4), token)).IsNull();
-            _ = await Assert.That(admitted).IsFalse();
-        }
-        finally
-        {
-            release.TrySetResult();
-        }
-
-        async Task<RespForwardReply> AuthorizeAsync(string peer, RespForwardFrame input, CancellationToken cancellation)
-        {
-            authorizing.SetResult();
-            await release.Task.WaitAsync(cancellation);
-            admitted = true;
-            return new RespForwardReply { Payload = ":1\r\n"u8.ToArray() };
-        }
+        await AssertDisconnectAsync(stream, caller, call, frame, token);
     }
 
+    /// <summary>Checks that forward watcher stops before same tls stream is reused.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     [Timeout(10_000)]
-    public async Task ForwardWatcherStopsBeforeSameTlsStreamIsReused(CancellationToken token)
+    public async Task StopsWatcherBeforeTlsReuse(CancellationToken token)
     {
         using var remote = new NativePeerFixture();
         await using var pool = remote.CreatePool();
@@ -182,14 +192,49 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
 
         async Task ExchangeAsync(Task<RespForwardReply> pending, RespForwardFrame command)
         {
-            var request = await NativePeerFixture.ReadAsync(stream, token);
-            _ = await Assert.That(request.Operation).IsEqualTo(PeerOperation.RespForward);
-            var reply = await RespPeerRequest.ExecuteAsync(stream, "node-a", command,
-                static (_, _, _) => Task.FromResult(new RespForwardReply { Payload = ":1\r\n"u8.ToArray() }), token);
+            var (operation, _, _) = await NativePeerFixture.ReadAsync(stream, token);
+            _ = await Assert.That(operation).IsEqualTo(PeerOperation.RespForward);
+            var reply = await RespPeerRequest.ExecuteAsync(
+                stream,
+                "node-a",
+                command,
+                static (_, _, _) => Task.FromResult(new RespForwardReply { Payload = [.. ":1\r\n"u8] }),
+                token);
             _ = await Assert.That(reply).IsNotNull();
             await NativePeerFixture.ReplyAsync(stream, reply!.ToByteArray(), token);
             var result = await pending.WaitAsync(token);
             _ = await Assert.That(result.Payload.AsSpan().SequenceEqual(reply.Payload)).IsTrue();
+        }
+    }
+
+    private static async Task AssertDisconnectAsync(
+        SslStream stream, CancellationTokenSource caller, Task<RespForwardReply> call, RespForwardFrame frame, CancellationToken token)
+    {
+        var authorizing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var admitted = false;
+        var received = RespPeerRequest.ExecuteAsync(stream, "node-a", frame, (_, _, cancellation) => AuthorizeAsync(cancellation), token);
+        try
+        {
+            await authorizing.Task.WaitAsync(token);
+            await caller.CancelAsync();
+            var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
+            _ = await Assert.That(await received.WaitAsync(TimeSpan.FromSeconds(4), TimeProvider.System, token)).IsNull();
+            _ = await Assert.That(admitted).IsFalse();
+        }
+        finally
+        {
+            _ = release.TrySetResult();
+            _ = await received;
+        }
+
+        async Task<RespForwardReply> AuthorizeAsync(CancellationToken cancellation)
+        {
+            authorizing.SetResult();
+            await release.Task.WaitAsync(cancellation);
+            admitted = true;
+            return new RespForwardReply { Payload = [.. ":1\r\n"u8] };
         }
     }
 
@@ -203,6 +248,6 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
         ConnectionId = "origin",
         Credential = null,
         DeadlineUtcTicks = deadline ?? DateTime.UtcNow.AddSeconds(8).Ticks,
-        Command = "*2\r\n$3\r\nDEL\r\n$1\r\nk\r\n"u8.ToArray(),
+        Command = [.. "*2\r\n$3\r\nDEL\r\n$1\r\nk\r\n"u8],
     };
 }

@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
-using Squirix.Server.Storage.Replication;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Testing;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
@@ -27,23 +27,28 @@ public sealed class RangeHandoffWorkerTests
 
     /// <summary>A transient read failure must never be treated as an absent participant record.</summary>
     /// <param name="token">Test cancellation.</param>
+    /// <exception cref="InvalidOperationException">The worker reads the participants out of order.</exception>
+    /// <exception cref="IOException">The simulated source fails its first read to exercise the retry path.</exception>
     [Test]
-    public async Task RetriesUnavailableAndJoinsSenderOnTenureLoss(CancellationToken token)
+    public async Task TenureLossJoinsRetryingSender(CancellationToken token)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var catalog = Reserve();
         using var term = CancellationTokenSource.CreateLinkedTokenSource(token);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int targetReads = 0;
-        int reads = 0;
-        bool stopped = false;
-        var peers = new RangeHandoffDriver.Peers(ReadAsync, (_, _, _) => throw new InvalidOperationException(),
-            (_, _) => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException());
+        var targetReads = 0;
+        var reads = 0;
+        var stopped = false;
+        var peers = new RangeHandoffDriver.Peers(
+            ReadAsync,
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _) => throw new InvalidOperationException(),
+            static (_, _) => throw new InvalidOperationException());
         var worker = new RangeHandoffWorker(clock, "a", 0, peers);
-        var running = worker.RunAsync(() => catalog, () => HandoffPressure.Foreground, term.Token);
+        var running = worker.RunAsync(() => catalog, static () => HandoffPressure.Foreground, term.Token);
         _ = await Assert.That(reads).IsEqualTo(1);
         clock.Advance(TimeSpan.FromSeconds(1));
-        await Task.WhenAny(entered.Task, running).WaitAsync(token);
+        _ = await Task.WhenAny(entered.Task, running).WaitAsync(token);
         await term.CancelAsync();
         await running;
         _ = await Assert.That(targetReads).IsEqualTo(2);
@@ -94,32 +99,36 @@ public sealed class RangeHandoffWorkerTests
         _ = await Assert.That(RangeHandoffWorker.Pending(reserved with { Ranges = null }).Count).IsEqualTo(0);
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
-
     /// <summary>A replacement metadata leader resumes from the applied owner record at every lost reply.</summary>
     /// <param name="token">Test cancellation.</param>
+    /// <exception cref="InvalidOperationException">A split decision leaves the revision unchanged.</exception>
+    /// <exception cref="TimeoutException">The simulated catalog loses its reply after committing the decision.</exception>
     [Test]
-    public async Task ResumesGeometryWithoutReissuingAnOwnerEffect(CancellationToken token)
+    public async Task ResumeDoesNotRepeatGeometryEffect(CancellationToken token)
     {
-        var split = Change with
-        {
-            Successors = [Parent with { Id = Id(101), Epoch = 2, End = 1UL << 63 },
-                Parent with { Id = Id(102), Epoch = 2, Start = 1UL << 63 }],
-        };
-        int calls = 0;
+        var split = Split();
+        var calls = 0;
         var catalog = Reserve(split);
-        var peers = new RangeHandoffDriver.Peers((_, _, _) => throw new InvalidOperationException(),
-            (_, _, _) => throw new InvalidOperationException(), DecideAsync, (_, _) => throw new InvalidOperationException())
+        var peers = new RangeHandoffDriver.Peers(
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _, _) => throw new InvalidOperationException(),
+            DecideAsync,
+            static (_, _) => throw new InvalidOperationException())
         {
             GeometryAsync = AdvanceAsync,
         };
 
-        for (int i = 0; i < 3; i++)
+        Task RunToAsync(RangeHandoffWorker worker, ulong expected)
+        {
+            return worker.RunAsync(() => catalog.Revision < expected ? catalog : null, static () => HandoffPressure.None, token);
+        }
+
+        for (var i = 0; i < 3; i++)
         {
             var clock = new FakeTimeProvider();
             var worker = new RangeHandoffWorker(clock, "a", 1, peers);
             var expected = catalog.Revision + 1;
-            await worker.RunAsync(() => catalog.Revision < expected ? catalog : null, () => HandoffPressure.None, token);
+            await RunToAsync(worker, expected);
             _ = await Assert.That(catalog.Revision).IsEqualTo(expected);
             catalog = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(catalog));
         }
@@ -132,15 +141,22 @@ public sealed class RangeHandoffWorkerTests
         {
             cancellation.ThrowIfCancellationRequested();
             var step = RangeGeometryDriver.Expected(proof);
-            var item = new RangeGeometryRecord(Cluster, split, 9, step, new((ulong)(10 + calls++), 3),
-                new(10, 3), new(proof.Decision, proof.DecisionTerm), new(proof.Published, proof.PublicationTerm));
+            var item = new RangeGeometryRecord(
+                Cluster,
+                split,
+                9,
+                step,
+                new(ulong.CreateChecked(10 + calls++), 3),
+                new(10, 3),
+                new(proof.Decision, proof.DecisionTerm),
+                new(proof.Published, proof.PublicationTerm));
             return Task.FromResult(RangeGeometryRecord.Decode(item.Encode()));
         }
 
         Task<CatalogCheckpoint> DecideAsync(CatalogLogCommand command, CancellationToken cancellation)
         {
             cancellation.ThrowIfCancellationRequested();
-            var updated = RangeDecisionLedger.Apply(catalog, command.Range!, catalog.Revision + 1, (ulong)(calls + 1));
+            var updated = RangeDecisionLedger.Apply(catalog, command.Range!, catalog.Revision + 1, ulong.CreateChecked(calls + 1));
             if (updated.Revision == catalog.Revision)
                 throw new InvalidOperationException("Split failed to advance.");
 
@@ -149,10 +165,22 @@ public sealed class RangeHandoffWorkerTests
         }
     }
 
+    private static RangeChange Split() =>
+        Change with
+        {
+            Successors =
+            [
+                Parent with { Id = Id(101), Epoch = 2, End = 1UL << 63 },
+                Parent with { Id = Id(102), Epoch = 2, Start = 1UL << 63 },
+            ],
+        };
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
     private static CatalogCheckpoint Reserve(RangeChange? change = null)
     {
         var manifest = new GenesisManifest(1, Cluster, [Node("a"), Node("b"), Node("c")]);
-        var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
+        var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
         var groups = new CatalogGroupDirectory([Placement(Source, Id(15), 2), Placement(Target, Id(16), 4)], membership, 8);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
         var state = new CatalogCheckpoint(Cluster, 8, membership) { Groups = groups, Ranges = new RangeCatalogState(8, [Parent], metadata) };
@@ -160,8 +188,11 @@ public sealed class RangeHandoffWorkerTests
     }
 
     private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>
-        new(new CatalogGroupPlan(operation, group, "a", ["a", "b", "c"]), revision,
-            new CatalogGroupProof(group, operation, 2, 2, 1), revision + 1);
+        new(
+            new CatalogGroupPlan(operation, group, "a", ["a", "b", "c"]),
+            revision,
+            new CatalogGroupProof(group, operation, 2, 2, 1),
+            revision + 1);
 
     private static CatalogNodeIdentity Node(string name) =>
         new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));

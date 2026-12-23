@@ -3,7 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
 
-namespace Squirix.Server.UnitTests.Cluster.Replication;
+namespace Squirix.Server.UnitTests.Support;
 
 /// <summary>Entries and envelopes shared by the follower sender tests.</summary>
 internal static class ReplicaSenderTestKit

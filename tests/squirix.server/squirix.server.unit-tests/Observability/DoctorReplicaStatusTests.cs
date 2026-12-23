@@ -61,15 +61,18 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
         var groups = new CatalogGroupDirectory([new CatalogGroupPlacement(plan, 2, null, 0)], members, 2);
         var view = new CatalogCheckpoint(manifest.ClusterId, 2, members) { Groups = groups, Ranges = Ranges(manifest) };
         var store = new CatalogCheckpointStore(data, rangeFormat: true);
-        if (fault == "foreign-budget")
+        if (string.Equals(fault, "foreign-budget", StringComparison.Ordinal))
             view = view with { Ranges = Ranges(manifest, manifest.PlacementBudget! with { GroupLimit = 255 }) };
-        if (fault == "conflicting-learner")
-            await new CatalogCheckpointStore(data, CatalogCheckpointStore.LearnerName, rangeFormat: true)
+        if (string.Equals(fault, "conflicting-learner", StringComparison.Ordinal))
+        {
+            await new CatalogCheckpointStore(data, CatalogCheckpointStore.LearnerName, true)
                 .WriteAsync(view with { Groups = null }, token);
+        }
+
         if (string.Equals(fault, "learner", StringComparison.Ordinal))
         {
             await store.WriteAsync(view with { Revision = 1, Groups = null }, token);
-            store = new CatalogCheckpointStore(data, CatalogCheckpointStore.LearnerName, rangeFormat: true);
+            store = new CatalogCheckpointStore(data, CatalogCheckpointStore.LearnerName, true);
         }
 
         await store.WriteAsync(view, token);
@@ -81,35 +84,15 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
             await WriteGroupMetadataAsync(data, plan.StorageId, digest, string.Equals(fault, "generation", StringComparison.Ordinal) ? 2UL : 1UL, token);
 
         var path = GroupStoragePaths.GetMetadataPath(data, plan.StorageId);
-        if (string.Equals(fault, "swapped", StringComparison.Ordinal))
-            File.Copy(GroupStoragePaths.GetMetadataPath(data, CatalogLogCommand.GroupId), path, true);
-        if (string.Equals(fault, "corrupt", StringComparison.Ordinal))
-            await File.WriteAllBytesAsync(path, [0, 1], token);
+        await DamageMetadataAsync(path, data, fault, token);
 
         volume.Dispose();
-        var marker = Path.Join(dir, RangeVolume.DescriptorName);
-        if (fault == "missing-descriptor")
-            File.Delete(marker);
-        if (fault == "foreign-descriptor")
-            await File.WriteAllBytesAsync(marker, RangeVolume.Agreement(Guid.NewGuid()), token);
-        if (fault == "unknown-format")
-        {
-            var descriptor = RangeVolume.Agreement(manifest.ClusterId);
-            descriptor[4] = byte.MaxValue;
-            await File.WriteAllBytesAsync(marker, descriptor, token);
-        }
-
-        if (fault == "unknown-checkpoint")
-        {
-            var bytes = CatalogCheckpointStore.Pack(view);
-            bytes[4] = byte.MaxValue;
-            await File.WriteAllBytesAsync(Path.Join(data, CatalogCheckpointStore.FirstName), bytes, token);
-        }
+        await DamageVolumeAsync(dir, data, fault, manifest, view, token);
 
         var options = Options(fault, manifest);
-        var before = Snapshot(dir);
+        var before = await SnapshotAsync(dir, token);
         var report = await ReplicaDoctor.BuildReportAsync(options, dir, token);
-        _ = await Assert.That(Snapshot(dir)).IsEqualTo(before);
+        _ = await Assert.That(await SnapshotAsync(dir, token)).IsEqualTo(before);
         _ = await Assert.That(report.HasMismatch).IsEqualTo(fault is not ("none" or "learner"));
         if (!report.HasMismatch)
         {
@@ -119,13 +102,7 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
             _ = await Assert.That(text).DoesNotContain("group 'n1'", StringComparison.Ordinal);
         }
 
-        if (string.Equals(fault, "missing", StringComparison.Ordinal))
-            _ = await Assert.That(File.Exists(path)).IsFalse();
-        if (string.Equals(fault, "corrupt", StringComparison.Ordinal))
-        {
-            var bytes = await File.ReadAllBytesAsync(path, token);
-            _ = await Assert.That(bytes.AsSpan().SequenceEqual(new byte[] { 0, 1 })).IsTrue();
-        }
+        await AssertMetadataAsync(path, fault, token);
     }
 
     /// <summary>A joined node checks only groups assigned to it by the current catalog.</summary>
@@ -136,7 +113,7 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
         using var dir = new TempDirectory("doctor-joined");
         var manifest = Manifest();
         using var volume = await RangeVolume.OpenAsync(dir, manifest.ClusterId, token);
-        var store = new CatalogJoinStore(volume.DataDirectory, rangeFormat: true);
+        var store = new CatalogJoinStore(volume.DataDirectory, true);
         var request = await store.PrepareAsync(manifest.ClusterId, Node("n4") with { Incarnation = Guid.Empty }, token, 3);
         var (members, admission) = CatalogMembership.Bootstrap(manifest, 1).ApplyAdmission(request, "n4", 2);
         var local = RangeGroupAllocation.CreateOnline(manifest.ClusterId, Guid.NewGuid(), "n4", ["n2", "n3", "n4"]);
@@ -145,10 +122,12 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
         var budget = manifest.PlacementBudget!;
         var extended = budget with { Hosts = budget.Hosts.Add(Host(request.Node) with { EnrolledAt = 3, Foreground = new(100, 0, 100, 10) }) };
         var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 5, members) { Groups = groups, Ranges = Ranges(manifest, extended) };
-        _ = await store.CompleteAsync(new CatalogJoinReply(CatalogJoinStatus.Accepted, admission, manifest, CatalogCheckpointStore.Pack(checkpoint))
-        {
-            Agreement = request.Agreement,
-        }, token);
+        _ = await store.CompleteAsync(
+            new CatalogJoinReply(CatalogJoinStatus.Accepted, admission, manifest, CatalogCheckpointStore.Pack(checkpoint))
+            {
+                Agreement = request.Agreement,
+            },
+            token);
         await WriteGroupMetadataAsync(volume.DataDirectory, local.StorageId, Convert.FromHexString(CatalogGenesisStore.ComputeDigest(manifest)), 1, token);
 
         var options = Options("none", manifest);
@@ -178,27 +157,69 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
         if (corrupt)
             await File.WriteAllBytesAsync(store.StampPath, [1], token);
 
-        var before = Snapshot(dir);
+        var before = await SnapshotAsync(dir, token);
         var report = await ReplicaDoctor.BuildReportAsync(new SquirixServerOptions(), dir, token);
         _ = await Assert.That(report.HasMismatch).IsTrue();
         _ = await Assert.That((await ReplicaDoctor.BuildReportAsync(Options("none", Manifest()), dir, token)).HasMismatch).IsTrue();
-        _ = await Assert.That(Snapshot(dir)).IsEqualTo(before);
+        _ = await Assert.That(await SnapshotAsync(dir, token)).IsEqualTo(before);
     }
 
     /// <summary>A root-level catalog is never a range volume, even with compatible genesis bytes.</summary>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
-    public async Task RejectsUnmarkedCatalogWithoutCreatingDescriptor(CancellationToken token)
+    public async Task RejectsUnmarkedCatalogWithoutWrites(CancellationToken token)
     {
         using var root = new TempDirectory("doctor-unmarked");
         var manifest = Manifest();
         _ = await new CatalogGenesisStore(root).AuthorizeAsync("n1", manifest, token);
-        var before = Snapshot(root);
+        var before = await SnapshotAsync(root, token);
         _ = await Assert.That((await ReplicaDoctor.BuildReportAsync(Options("none", manifest), root, token)).HasMismatch).IsTrue();
         _ = await Assert.That((await ReplicaDoctor.BuildReportAsync(new SquirixServerOptions(), root, token)).HasMismatch).IsTrue();
-        _ = await Assert.That(Snapshot(root)).IsEqualTo(before);
+        _ = await Assert.That(await SnapshotAsync(root, token)).IsEqualTo(before);
     }
 
-    private static string Snapshot(string directory)
+    private static async Task DamageMetadataAsync(string path, string data, string fault, CancellationToken token)
+    {
+        if (string.Equals(fault, "swapped", StringComparison.Ordinal))
+            File.Copy(GroupStoragePaths.GetMetadataPath(data, CatalogLogCommand.GroupId), path, true);
+        if (string.Equals(fault, "corrupt", StringComparison.Ordinal))
+            await File.WriteAllBytesAsync(path, [0, 1], token);
+    }
+
+    private static async Task AssertMetadataAsync(string path, string fault, CancellationToken token)
+    {
+        if (string.Equals(fault, "missing", StringComparison.Ordinal))
+            _ = await Assert.That(File.Exists(path)).IsFalse();
+        if (string.Equals(fault, "corrupt", StringComparison.Ordinal))
+        {
+            var bytes = await File.ReadAllBytesAsync(path, token);
+            _ = await Assert.That(bytes.AsSpan().SequenceEqual(new byte[] { 0, 1 })).IsTrue();
+        }
+    }
+
+    private static async Task DamageVolumeAsync(string dir, string data, string fault, GenesisManifest manifest, CatalogCheckpoint view, CancellationToken token)
+    {
+        var marker = Path.Join(dir, RangeVolume.DescriptorName);
+        if (string.Equals(fault, "missing-descriptor", StringComparison.Ordinal))
+            File.Delete(marker);
+        if (string.Equals(fault, "foreign-descriptor", StringComparison.Ordinal))
+            await File.WriteAllBytesAsync(marker, RangeVolume.Agreement(Guid.NewGuid()), token);
+        if (string.Equals(fault, "unknown-format", StringComparison.Ordinal))
+        {
+            var descriptor = RangeVolume.Agreement(manifest.ClusterId);
+            descriptor[4] = byte.MaxValue;
+            await File.WriteAllBytesAsync(marker, descriptor, token);
+        }
+
+        if (string.Equals(fault, "unknown-checkpoint", StringComparison.Ordinal))
+        {
+            var bytes = CatalogCheckpointStore.Pack(view);
+            bytes[4] = byte.MaxValue;
+            await File.WriteAllBytesAsync(Path.Join(data, CatalogCheckpointStore.FirstName), bytes, token);
+        }
+    }
+
+    private static async Task<string> SnapshotAsync(string directory, CancellationToken token)
     {
         var entries = Directory.GetFileSystemEntries(directory, "*", SearchOption.AllDirectories);
         Array.Sort(entries, StringComparer.Ordinal);
@@ -207,7 +228,7 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
         {
             _ = contents.Append(entry).Append(':');
             if (File.Exists(entry))
-                _ = contents.Append(Convert.ToHexString(File.ReadAllBytes(entry)));
+                _ = contents.Append(Convert.ToHexString(await File.ReadAllBytesAsync(entry, token)));
             _ = contents.AppendLine();
         }
 
@@ -225,8 +246,17 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
     }
 
     private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
-        new(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32,
-            new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+        new(
+            node.NodeId,
+            node.Incarnation,
+            node.NodeId,
+            node.NodeId,
+            true,
+            64,
+            32,
+            new(100, 100, 100, 100, 100),
+            default,
+            new(1, 1, 1, 1, 1));
 
     private static RangeCatalogState Ranges(GenesisManifest manifest, RangePlacementBudget? budget = null) =>
         new(0, [], new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])

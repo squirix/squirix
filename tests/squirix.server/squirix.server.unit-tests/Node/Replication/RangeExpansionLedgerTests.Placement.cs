@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -10,6 +11,8 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 
 public sealed partial class RangeExpansionLedgerTests
 {
+    /// <summary>Checks that fourth group receives exactly one quarter.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task FourthGroupReceivesExactlyOneQuarter()
     {
@@ -20,7 +23,7 @@ public sealed partial class RangeExpansionLedgerTests
         _ = await Assert.That(moves.Length).IsEqualTo(3);
         var quarter = RangeBoundaryCodec.EndOfSpace / 4U;
         UInt128 received = 0;
-        for (int i = 0; i < original.Length; i++)
+        for (var i = 0; i < original.Length; i++)
         {
             var move = moves[i];
             _ = await Assert.That(move.Parent).IsEqualTo(original[i]);
@@ -32,6 +35,8 @@ public sealed partial class RangeExpansionLedgerTests
         _ = await Assert.That(received).IsEqualTo(quarter);
     }
 
+    /// <summary>Checks that subsequent batch skips claimed ranges.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task SubsequentBatchSkipsClaimedRanges()
     {
@@ -46,13 +51,20 @@ public sealed partial class RangeExpansionLedgerTests
         var transfer = Expansion(ready).Transfer(ready)!;
         _ = await Assert.That(transfer.Parent).IsEqualTo(split.Change!.Successors[1]);
         var moved = transfer.Parent with { Id = Id(80), Owner = target.GroupId, Epoch = transfer.Parent.Epoch + 1 };
-        var change = new RangeChange(transfer.Plan, transfer.Attempt, transfer.SourceConfiguration, transfer.TargetConfiguration,
-            [transfer.Parent], [moved]);
+        var change = new RangeChange(
+            transfer.Plan,
+            transfer.Attempt,
+            transfer.SourceConfiguration,
+            transfer.TargetConfiguration,
+            [transfer.Parent],
+            [moved]);
         var released = await CompleteAsync(ready, new(RangeCatalogAction.Reserve, ready.Revision, change));
         _ = await Assert.That(Expansion(released).Split(released)!.Change!.Parents[0]).IsEqualTo(initial.Ranges!.Routes[1]);
         _ = await Assert.That(released.Ranges!.Routes[1]).IsEqualTo(moved);
     }
 
+    /// <summary>Checks that balanced map does not churn.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task BalancedMapDoesNotChurn()
     {
@@ -65,6 +77,8 @@ public sealed partial class RangeExpansionLedgerTests
         }
     }
 
+    /// <summary>Checks that refuses pending for stale epoch.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task RefusesPendingForStaleEpoch()
     {
@@ -74,8 +88,13 @@ public sealed partial class RangeExpansionLedgerTests
         var transfer = Expansion(state).Transfer(state)!;
         var stale = transfer.Parent with { Epoch = transfer.Parent.Epoch - 1 };
         var moved = stale with { Id = Id(80), Owner = target.GroupId, Epoch = stale.Epoch + 1 };
-        var change = new RangeChange(transfer.Plan, transfer.Attempt, transfer.SourceConfiguration, transfer.TargetConfiguration,
-            [stale], [moved]);
+        var change = new RangeChange(
+            transfer.Plan,
+            transfer.Attempt,
+            transfer.SourceConfiguration,
+            transfer.TargetConfiguration,
+            [stale],
+            [moved]);
         Reject(state, new(RangeCatalogAction.Reserve, state.Revision, change));
         _ = await Assert.That(Expansion(state).Transfer(state)!.Parent).IsEqualTo(transfer.Parent);
     }

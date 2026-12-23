@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using Squirix.Server.Node.Services;
+using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -10,8 +11,10 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>AR38. Only bounded, reproducible estimates may reach the placement planner.</summary>
 public sealed class RangeDemandSketchTests
 {
+    /// <summary>Checks that hot hashes survive churn and replay has stable bounds.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task HotHashesSurviveChurnAndReplayHasStableBounds()
+    public async Task HotHashesSurviveChurnAndReplay()
     {
         var sketch = Replay();
         var keys = sketch.Keys();
@@ -43,7 +46,7 @@ public sealed class RangeDemandSketchTests
             for (ulong i = 1; i <= 100; i++)
             {
                 window.Observe(i, 3);
-                for (int j = 0; j < 40; j++)
+                for (var j = 0; j < 40; j++)
                 {
                     window.Observe(0, 7);
                     window.Observe(ulong.MaxValue, 13);
@@ -54,8 +57,10 @@ public sealed class RangeDemandSketchTests
         }
     }
 
+    /// <summary>Checks that uncertain or incomplete demand cannot justify split.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task UncertainOrIncompleteDemandCannotJustifySplit()
+    public async Task UncertainDemandCannotJustifySplit()
     {
         var window = new RangeDemandSketch();
         for (ulong i = 0; i < 1000; i++)
@@ -75,19 +80,21 @@ public sealed class RangeDemandSketchTests
         _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 151, out _)).IsFalse();
     }
 
+    /// <summary>Checks that recompute nearest rank from merged counts without averaging percentiles.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task RecomputeNearestRankFromMergedCountsWithoutAveragingPercentiles()
+    public async Task MergedCountsDetermineNearestRank()
     {
         var bulk = new RangeDemandSketch();
         var tail = new RangeDemandSketch();
-        for (int i = 0; i < 99; i++)
+        for (var i = 0; i < 99; i++)
             bulk.Observe(0, 5);
         tail.Observe(1, long.MaxValue);
 
         var histogram = bulk.Histogram();
         _ = await Assert.That(histogram.Length).IsEqualTo(256);
         _ = await Assert.That(RangeDemandSketch.TryMergeHistogram(histogram, tail.Histogram())).IsTrue();
-        _ = await Assert.That(RangeDemandSketch.TryP99(histogram, out long ticks)).IsTrue();
+        _ = await Assert.That(RangeDemandSketch.TryP99(histogram, out var ticks)).IsTrue();
         _ = await Assert.That(ticks).IsEqualTo(5L);
         _ = await Assert.That(RangeDemandSketch.TryMergeHistogram(histogram, tail.Histogram())).IsTrue();
         _ = await Assert.That(RangeDemandSketch.TryP99(histogram, out ticks)).IsTrue();
@@ -96,26 +103,34 @@ public sealed class RangeDemandSketchTests
         _ = await Assert.That(tail.P99Ticks).IsEqualTo(long.MaxValue);
     }
 
+    /// <summary>Checks that every histogram bucket includes its upper edge.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task EveryHistogramBucketIncludesItsUpperEdge()
     {
         var sketch = new RangeDemandSketch();
-        for (int bin = 0; bin < 256; bin++)
+        for (var bin = 0; bin < 256; bin++)
         {
-            long upper = bin < 16 ? bin : bin < 24 ? 17 + ((bin - 16) * 2) :
-                (long)(((5UL + (uint)(bin % 4)) << (3 + ((bin - 24) / 4))) - 1);
+            var upper = bin switch
+            {
+                < 16 => long.CreateChecked(bin),
+                < 24 => 17L + ((bin - 16) * 2),
+                _ => long.CreateChecked(((5UL + uint.CreateChecked(bin % 4)) << (3 + ((bin - 24) / 4))) - 1),
+            };
             sketch.Observe(0, upper);
         }
 
-        foreach (long count in sketch.Histogram())
+        foreach (var count in sketch.Histogram())
             _ = await Assert.That(count).IsEqualTo(1L);
     }
 
+    /// <summary>Checks that reject invalid or overflowing windows before changing counts.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task RejectInvalidOrOverflowingWindowsBeforeChangingCounts()
+    public async Task RejectBadWindowsBeforeCounting()
     {
         var sketch = new RangeDemandSketch();
-        _ = await Assert.That(() => sketch.Observe(0, -1)).Throws<ArgumentOutOfRangeException>();
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(sketch, static input => input.Observe(0, -1));
         _ = await Assert.That(sketch.Count).IsEqualTo(0L);
         var target = sketch.Histogram();
         _ = await Assert.That(RangeDemandSketch.TryP99(target, out _)).IsFalse();

@@ -18,7 +18,7 @@ using TUnit.Core;
 using TUnit.Mocks;
 using TUnit.Mocks.Arguments;
 using TUnit.Mocks.Generated;
-using static Squirix.Server.UnitTests.Cluster.Replication.ReplicaSenderTestKit;
+using static Squirix.Server.UnitTests.Support.ReplicaSenderTestKit;
 
 namespace Squirix.Server.UnitTests.Cluster.Replication;
 
@@ -36,8 +36,8 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task ReusedIndexCannotCreditPausedSender(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-reused");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await AppendAsync(leader, 1, 1, 1, cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, 1, 1, cancellationToken);
         var gateway = IReplicaRpcGateway.Mock(MockBehavior.Strict);
         _ = gateway.AppendEntriesAsync(Arg.Any<string>(), Arg.Any<ReplicaRpcHeader>(), Arg.Any<FollowerBatch>(), Arg.Any<CancellationToken>())
             .ReturnsAsync(static (_, _, batch, _) => Task.FromResult(batch.Entries.Count == 0
@@ -76,11 +76,11 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task MissingSuffixIsSentThenConfirmed(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-suffix");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await using var follower = await OpenAsync(Path.Join(dir, "follower"), cancellationToken);
-        await AppendAsync(leader, 1, 6, 1, cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await using var follower = await Logs.OpenAsync(Path.Join(dir, "follower"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, 6, 1, cancellationToken);
         _ = await leader.AdvanceCommitAsync(4, cancellationToken);
-        await AppendAsync(follower, 1, 2, 1, cancellationToken);
+        await Logs.AppendAsync(follower, 1, 2, 1, cancellationToken);
         var gateway = Route(follower);
 
         var result = await RunAsync(leader, gateway, 1, cancellationToken);
@@ -98,10 +98,10 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task JumpsToFollowerLastIndex(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-jump");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await using var follower = await OpenAsync(Path.Join(dir, "follower"), cancellationToken);
-        await AppendAsync(leader, 1, 40, 1, cancellationToken);
-        await AppendAsync(follower, 1, 2, 1, cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await using var follower = await Logs.OpenAsync(Path.Join(dir, "follower"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, 40, 1, cancellationToken);
+        await Logs.AppendAsync(follower, 1, 2, 1, cancellationToken);
         var gateway = Route(follower);
 
         var result = await RunAsync(leader, gateway, 1, cancellationToken, 16);
@@ -124,12 +124,12 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task DivergentTailIsReplaced(ulong lastIndex, ulong followerLast, int rounds, CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-divergent");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await using var follower = await OpenAsync(Path.Join(dir, "follower"), cancellationToken);
-        await AppendAsync(leader, 1, 1, 1, cancellationToken);
-        await AppendAsync(leader, 2, lastIndex, 2, cancellationToken);
-        await AppendAsync(follower, 1, 1, 1, cancellationToken);
-        await AppendAsync(follower, 2, followerLast, 1, cancellationToken, "divergent");
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await using var follower = await Logs.OpenAsync(Path.Join(dir, "follower"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, 1, 1, cancellationToken);
+        await Logs.AppendAsync(leader, 2, lastIndex, 2, cancellationToken);
+        await Logs.AppendAsync(follower, 1, 1, 1, cancellationToken);
+        await Logs.AppendAsync(follower, 2, followerLast, 1, cancellationToken, "divergent");
         var gateway = Route(follower);
 
         var result = await RunAsync(leader, gateway, 2, cancellationToken);
@@ -147,11 +147,11 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task UncommittedLeaderTailIsSent(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-tail");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await using var follower = await OpenAsync(Path.Join(dir, "follower"), cancellationToken);
-        await AppendAsync(leader, 1, 3, 1, cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await using var follower = await Logs.OpenAsync(Path.Join(dir, "follower"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, 3, 1, cancellationToken);
         _ = await leader.AdvanceCommitAsync(1, cancellationToken);
-        await AppendAsync(follower, 1, 1, 1, cancellationToken);
+        await Logs.AppendAsync(follower, 1, 1, 1, cancellationToken);
         var gateway = Route(follower);
 
         var result = await RunAsync(leader, gateway, 1, cancellationToken);
@@ -167,16 +167,16 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task CompactedPrefixFailsClosed(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-compacted");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await using var follower = await OpenAsync(Path.Join(dir, "follower"), cancellationToken);
-        await AppendAsync(leader, 1, 6, 1, cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await using var follower = await Logs.OpenAsync(Path.Join(dir, "follower"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, 6, 1, cancellationToken);
         _ = await leader.AdvanceCommitAsync(5, cancellationToken);
         _ = await leader.AdvanceAppliedAsync(5, cancellationToken);
         _ = await Assert.That(await leader.GetTermStartAsync(6UL, cancellationToken)).IsEqualTo(1UL);
         _ = await Assert.That(await leader.CompactThroughAsync(5, cancellationToken)).IsEqualTo(GroupCompactionOutcome.Compacted);
         _ = await Assert.That(await leader.GetTermStartAsync(6UL, cancellationToken)).IsEqualTo(6UL);
         _ = await Assert.That(await leader.GetTermStartAsync(5UL, cancellationToken)).IsEqualTo(5UL);
-        await AppendAsync(follower, 1, 2, 1, cancellationToken);
+        await Logs.AppendAsync(follower, 1, 2, 1, cancellationToken);
         var gateway = Route(follower);
 
         var result = await RunAsync(leader, gateway, 1, cancellationToken);
@@ -192,9 +192,9 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task ByteCapSplitsRequests(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-bytes");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await using var follower = await OpenAsync(Path.Join(dir, "follower"), cancellationToken);
-        await AppendAsync(leader, 1, 3, 1, cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await using var follower = await Logs.OpenAsync(Path.Join(dir, "follower"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, 3, 1, cancellationToken);
         var gateway = Route(follower);
 
         var result = await RunAsync(leader, gateway, 1, cancellationToken, maxBatchBytes: 1);
@@ -210,10 +210,10 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task StaleTermAborts(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-stale");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await using var follower = await OpenAsync(Path.Join(dir, "follower"), cancellationToken);
-        await AppendAsync(leader, 1, 2, 1, cancellationToken);
-        await AppendAsync(follower, 1, 1, 5, cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await using var follower = await Logs.OpenAsync(Path.Join(dir, "follower"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, 2, 1, cancellationToken);
+        await Logs.AppendAsync(follower, 1, 1, 5, cancellationToken);
         var gateway = Route(follower);
 
         var result = await RunAsync(leader, gateway, 1, cancellationToken);
@@ -228,9 +228,9 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task NotReadyIsRefused(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-not-ready");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
         await using var follower = new FollowerLog(Path.Join(dir, "follower"), GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await AppendAsync(leader, 1, 2, 1, cancellationToken);
+        await Logs.AppendAsync(leader, 1, 2, 1, cancellationToken);
         var gateway = Route(follower);
 
         var result = await RunAsync(leader, gateway, 1, cancellationToken);
@@ -245,8 +245,8 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task TransportFailureIsUnreachable(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-transport");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await AppendAsync(leader, 1, 2, 1, cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, 2, 1, cancellationToken);
         var gateway = new ParkingFollowerGateway();
         var sender = CreateSender(gateway);
         try
@@ -302,8 +302,8 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task BackUpsAreCapped(ulong lastIndex, int expectedRounds, CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-back-ups");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await AppendAsync(leader, 1, lastIndex, 1, cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, lastIndex, 1, cancellationToken);
         var expectations = IReplicaRpcGateway.Mock(MockBehavior.Strict);
         _ = expectations.AppendEntriesAsync(Arg.Any<string>(), Arg.Any<ReplicaRpcHeader>(), Arg.Any<FollowerBatch>(), Arg.Any<CancellationToken>())
                         .ReturnsAsync(static (_, _, batch, _) => Task.FromResult(new FollowerLogAppendResult(false, RefusalCodes.LogMismatch, 1, batch.PrevLogIndex == 0UL ? 0UL : batch.PrevLogIndex - 1UL)));
@@ -328,10 +328,10 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task FollowerAheadIsDiverged(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-ahead");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await using var follower = await OpenAsync(Path.Join(dir, "follower"), cancellationToken);
-        await AppendAsync(leader, 1, 2, 1, cancellationToken);
-        await AppendAsync(follower, 1, 3, 1, cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await using var follower = await Logs.OpenAsync(Path.Join(dir, "follower"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, 2, 1, cancellationToken);
+        await Logs.AppendAsync(follower, 1, 3, 1, cancellationToken);
         var gateway = Route(follower);
 
         var result = await RunAsync(leader, gateway, 1, cancellationToken);
@@ -346,8 +346,8 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task SenderClosedAborts(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-closed");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await AppendAsync(leader, 1, 2, 1, cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, 2, 1, cancellationToken);
         var gateway = new ParkingFollowerGateway();
         var sender = CreateSender(gateway);
         using var lease = await sender.BeginCatchUpAsync(cancellationToken);
@@ -365,8 +365,8 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
     public async Task CancellationPropagates(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-catch-up-cancel");
-        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
-        await AppendAsync(leader, 1, 2, 1, cancellationToken);
+        await using var leader = await Logs.OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await Logs.AppendAsync(leader, 1, 2, 1, cancellationToken);
         var gateway = new ParkingFollowerGateway { ObservesCancellation = true };
         var sender = CreateSender(gateway);
         try
@@ -384,60 +384,6 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
             gateway.ReleaseAll();
             await sender.DisposeAsync();
         }
-    }
-
-    /// <summary>Appends entries <paramref name="from" /> through <paramref name="to" /> of one term to a log, each after the entry before it.</summary>
-    /// <param name="log">The log.</param>
-    /// <param name="from">The first index.</param>
-    /// <param name="to">The last index.</param>
-    /// <param name="term">The term of the entries and of the request.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <param name="value">The mutation payload of every entry.</param>
-    /// <returns>A task that completes once every entry is durable.</returns>
-    private static async Task AppendAsync(FollowerLog log, ulong from, ulong to, ulong term, CancellationToken cancellationToken, string value = "v")
-    {
-        for (var index = from; index <= to; index++)
-        {
-            var prevTerm = index == 1UL ? 0UL : await log.GetTermAtAsync(index - 1UL, cancellationToken);
-            var request = new FollowerLogAppendRequest("n1", term, index - 1UL, prevTerm, 0UL, new ReadOnlyMemory<FollowerLogEntry>([Entry(index, term, value)]));
-            _ = await Assert.That((await log.AppendAsync(request, cancellationToken)).Success).IsTrue();
-        }
-    }
-
-    private static FollowerLogEntry Entry(ulong logIndex, ulong term, string value)
-    {
-        var record = new ReplicaLogRecord(
-            logIndex,
-            term,
-            $"op-{logIndex}",
-            "cache",
-            new byte[] { 1 },
-            "user-mutation",
-            "cache",
-            Encoding.UTF8.GetBytes("k"),
-            "set",
-            Encoding.UTF8.GetBytes(value),
-            ReadOnlyMemory<byte>.Empty,
-            0,
-            0,
-            0);
-        return new FollowerLogEntry(logIndex, term, ReplicaLogCodec.Encode(in record));
-    }
-
-    private static async Task<FollowerLog> OpenAsync(string dir, CancellationToken cancellationToken)
-    {
-        var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        try
-        {
-            await log.OpenSeededAsync(cancellationToken);
-        }
-        catch
-        {
-            await log.DisposeAsync();
-            throw;
-        }
-
-        return log;
     }
 
     /// <summary>Routes the appends sent to n2 into <paramref name="follower" />.</summary>
@@ -481,6 +427,63 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
             using var lease = await sender.BeginCatchUpAsync(cancellationToken);
             var session = new ReplicaEntryCatchUpSession(leader, "n1", term, maxBatchEntries, maxBatchBytes);
             return await BoundedAsync(session.RunAsync(lease, cancellationToken), cancellationToken);
+        }
+    }
+
+    private static class Logs
+    {
+        /// <summary>Appends entries <paramref name="from" /> through <paramref name="to" /> of one term to a log, each after the entry before it.</summary>
+        /// <param name="log">The log.</param>
+        /// <param name="from">The first index.</param>
+        /// <param name="to">The last index.</param>
+        /// <param name="term">The term of the entries and of the request.</param>
+        /// <param name="cancellationToken">The test cancellation token.</param>
+        /// <param name="value">The mutation payload of every entry.</param>
+        /// <returns>A task that completes once every entry is durable.</returns>
+        internal static async Task AppendAsync(FollowerLog log, ulong from, ulong to, ulong term, CancellationToken cancellationToken, string value = "v")
+        {
+            for (var index = from; index <= to; index++)
+            {
+                var prevTerm = index == 1UL ? 0UL : await log.GetTermAtAsync(index - 1UL, cancellationToken);
+                var request = new FollowerLogAppendRequest("n1", term, index - 1UL, prevTerm, 0UL, new ReadOnlyMemory<FollowerLogEntry>([Entry(index, term, value)]));
+                _ = await Assert.That((await log.AppendAsync(request, cancellationToken)).Success).IsTrue();
+            }
+        }
+
+        internal static async Task<FollowerLog> OpenAsync(string dir, CancellationToken cancellationToken)
+        {
+            var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+            try
+            {
+                await log.OpenSeededAsync(cancellationToken);
+            }
+            catch
+            {
+                await log.DisposeAsync();
+                throw;
+            }
+
+            return log;
+        }
+
+        private static FollowerLogEntry Entry(ulong logIndex, ulong term, string value)
+        {
+            var record = new ReplicaLogRecord(
+                logIndex,
+                term,
+                $"op-{logIndex}",
+                "cache",
+                new byte[] { 1 },
+                "user-mutation",
+                "cache",
+                Encoding.UTF8.GetBytes("k"),
+                "set",
+                Encoding.UTF8.GetBytes(value),
+                ReadOnlyMemory<byte>.Empty,
+                0,
+                0,
+                0);
+            return new FollowerLogEntry(logIndex, term, ReplicaLogCodec.Encode(in record));
         }
     }
 }

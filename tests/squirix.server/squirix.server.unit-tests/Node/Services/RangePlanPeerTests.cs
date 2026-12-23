@@ -6,9 +6,11 @@ using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Transport.Wire;
@@ -23,8 +25,18 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class RangePlanPeerTests
 {
     private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
-    private static readonly RangeTransferIdentity Interval = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-        Parent, 0, Parent.End, Guid.NewGuid(), 1, 1, null, null);
+    private static readonly RangeTransferIdentity Interval = new(
+        Guid.NewGuid(),
+        Guid.NewGuid(),
+        Guid.NewGuid(),
+        Parent,
+        0,
+        Parent.End,
+        Guid.NewGuid(),
+        1,
+        1,
+        null,
+        null);
 
     /// <summary>A receipt without a physical key must sort before the neighboring cache entry with the same hash.</summary>
     /// <param name="token">Test cancellation.</param>
@@ -35,15 +47,23 @@ public sealed class RangePlanPeerTests
         await using var journal = await StallableJournal.CreateAsync(root, false, token);
         var harness = new FusedWriteHarness(root, journal);
         var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
-        var payload = new RangeTransferPayload(inventory.Inventory, harness.Physical.RawReader, harness.Cache);
+        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
         var key = new CacheKey("b", "shared");
         inventory.Set(new SlotKey(key.Namespace, key.Key), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
         var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("value")).WithReplicaOrigin(new(Parent.Owner, 5));
         await harness.Cache.SetEntryAsync(NewOperationId(), key, entry, null, (true, null), token);
-        var receipt = new GroupIdempotencyRecord("a", "00000000000a70008000000000000000", "identity"u8.ToArray(),
-            "gone"u8.ToArray(), GroupRecordKind.Expiration, DateTime.UnixEpoch, DateTime.UnixEpoch, 4, 1)
+        var receipt = new GroupIdempotencyRecord(
+            "a",
+            "00000000000a70008000000000000000",
+            System.Text.Encoding.UTF8.GetBytes("identity"),
+            System.Text.Encoding.UTF8.GetBytes("gone"),
+            GroupRecordKind.Expiration,
+            DateTime.UnixEpoch,
+            DateTime.UnixEpoch,
+            4,
+            1)
         {
-            RoutingKey = "shared"u8.ToArray(),
+            RoutingKey = System.Text.Encoding.UTF8.GetBytes("shared"),
         };
         var image = new RangeGroupImage(Interval.Cluster, Parent.Owner, 1, new(5, 1), [Parent], [new(0, Parent.End, -1)], [receipt], []);
         var request = Wire(Frame(Interval));
@@ -61,10 +81,12 @@ public sealed class RangePlanPeerTests
         _ = await Assert.That(last.More).IsFalse();
         _ = await Assert.That(last.Through).IsNull();
         _ = await Assert.That(CatalogHandoffPeerClient.Planned(next, Wire(Frame(next.Identity, 2, null, 1, last.Bytes)))).IsEqualTo(last);
-        _ = await Assert.That(async () =>
+        async Task PlanInvalidBatchAsync()
         {
             _ = await payload.PlanBatchAsync(next.Identity, image with { Applied = new(4, 1) }, 1, next.ByteBudget, token);
-        }).Throws<ServerCallException>();
+        }
+
+        _ = await Assert.That(PlanInvalidBatchAsync()).Throws<ServerCallException>();
     }
 
     /// <summary>Wrong group, recycled attempt, backwards cursor and forged budgets cannot advance the reservation.</summary>
@@ -89,16 +111,29 @@ public sealed class RangePlanPeerTests
 
         async Task RejectAsync(RangePeerFrame reply)
         {
-            _ = await Assert.That(() => CatalogHandoffPeerClient.Planned(request, reply)).Throws<ServerCallException>();
+            _ = NodeExceptionAssert.For<ServerCallException>().Throws((request, reply), static input => CatalogHandoffPeerClient.Planned(input.request, input.reply));
         }
     }
 
     private static RangePeerFrame Wire(RangePeerFrame frame) => RangePeerFrame.Parser.ParseFrom(frame.ToByteArray());
 
-    private static RangePeerFrame Frame(RangeTransferIdentity id, ulong term = 0, HandoffBoundary? through = null,
-        int count = 0, long bytes = 0, int keys = 1, Guid? group = null) => new()
-    {
-        Action = RangePeerAction.Plan, Group = group ?? id.Parent.Owner, Identity = id, MaximumKeys = keys,
-        ByteBudget = HandoffFields.ImageChunkBytes, Term = term, Through = through, PlannedKeys = count, Length = bytes,
-    };
+    private static RangePeerFrame Frame(
+        RangeTransferIdentity id,
+        ulong term = 0,
+        HandoffBoundary? through = null,
+        int count = 0,
+        long bytes = 0,
+        int keys = 1,
+        Guid? group = null) => new()
+        {
+            Action = RangePeerAction.Plan,
+            Group = group ?? id.Parent.Owner,
+            Identity = id,
+            MaximumKeys = keys,
+            ByteBudget = HandoffFields.ImageChunkBytes,
+            Term = term,
+            Through = through,
+            PlannedKeys = count,
+            Length = bytes,
+        };
 }

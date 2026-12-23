@@ -1,11 +1,13 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -30,13 +32,13 @@ public sealed class RangeSuccessorPayloadTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task FrozenDeletionWinsAndLateRetirementSparesRecreation(bool ahead, CancellationToken token)
+    public async Task LateRetireSparesRecreatedKey(bool ahead, CancellationToken token)
     {
         using var root = new TempDirectory("range-successor");
         await using var journal = await StallableJournal.CreateAsync(root, false, token);
         var harness = new FusedWriteHarness(root, journal);
         var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
-        var payload = new RangeTransferPayload(inventory.Inventory, harness.Physical.RawReader, harness.Cache);
+        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
         var source = Guid.NewGuid();
         var target = Guid.NewGuid();
         var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
@@ -54,27 +56,20 @@ public sealed class RangeSuccessorPayloadTests
         // The source no longer enumerates the expired key. The physical cache still holds the old target copy.
         _ = await Assert.That(inventory.Remove(new SlotKey(removed.Namespace, removed.Key), token)).IsTrue();
         await PutAsync(kept, new ReplicaEntryOrigin(source, 5), deadline);
-        var expiration = new GroupIdempotencyRecord("cache", "00000000000a70008000000000000000", "expired"u8.ToArray(),
-            "gone"u8.ToArray(), GroupRecordKind.Expiration, DateTime.UnixEpoch, DateTime.UnixEpoch, 6, 2)
-        {
-            RoutingKey = "expired"u8.ToArray(),
-        };
-        var image = new RangeGroupImage(id.Cluster, source, 1, position, [route], [new(0, route.End, 4)], [expiration], [freeze.Encode()])
-        {
-            Grants = [new("cache", 1, 10, 5, 5, 1, [])],
-        };
-        var status = new FollowerLogStatus(source.ToString("N"), default, 1, 2, "a", 7, 2, 7, 7,
-            FollowerLogReadiness.Ready, GroupMemberState.Complete)
-        {
-            VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
-        };
-        var pin = new RangeBatchPin(RangeGroupImage.Unpack(image.Pack()), status, position, true, false);
-        using var stream = new MemoryStream();
+        var pin = ExpirationPin(freeze);
+        await using var stream = new MemoryStream();
         var length = await payload.ExportAsync(freeze, () => pin, stream, token, speculative);
         stream.Position = 0;
         var manifest = await RangeTransferChunks.SendAsync(freeze, stream, length, static (_, _, _, _) => ValueTask.CompletedTask, token);
-        var activate = new RangeTransferRecord(id, new(3, 3), RangeTransferStep.Activate, position, manifest.Count,
-            manifest.Digest, Seal: new(2, 2), Decision: new(16, 3));
+        var activate = new RangeTransferRecord(
+            id,
+            new(3, 3),
+            RangeTransferStep.Activate,
+            position,
+            manifest.Count,
+            manifest.Digest,
+            Seal: new(2, 2),
+            Decision: new(16, 3));
         await PutAsync(removed, new ReplicaEntryOrigin(target, 1), deadline);
         var result = await payload.ActivateAsync(manifest, activate, stream, current => current == activate, token);
         _ = await Assert.That(result.Receipts[0].Kind).IsEqualTo(GroupRecordKind.Expiration);
@@ -83,6 +78,81 @@ public sealed class RangeSuccessorPayloadTests
         _ = await Assert.That(restored.ExpiresUtc).IsEqualTo(deadline);
         _ = await Assert.That(restored.CurrentVersion).IsEqualTo(new ReplicaEntryOrigin(source, 5));
 
+        await VerifyExpiryAsync(ahead, deadline, restored);
+
+        await VerifyDelayedRetirementAsync(harness, payload, activate, (removed, kept), deadline, PutAsync, token);
+
+        async Task PutAsync(CacheKey key, ReplicaEntryOrigin origin, DateTime expires)
+        {
+            inventory.Set(new SlotKey(key.Namespace, key.Key), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
+            var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("stored"), 11, expires).WithReplicaOrigin(in origin);
+            await harness.Cache.SetEntryAsync(NewOperationId(), key, entry, null, (true, null), token);
+        }
+    }
+
+    private static async Task VerifyDelayedRetirementAsync(
+        FusedWriteHarness harness,
+        RangeTransferPayload payload,
+        RangeTransferRecord activate,
+        (CacheKey Removed, CacheKey Kept) keys,
+        DateTime deadline,
+        Func<CacheKey, ReplicaEntryOrigin, DateTime, Task> put,
+        CancellationToken token)
+    {
+        var (removed, kept) = keys;
+        var source = activate.Identity.Parent.Owner;
+        var target = activate.Identity.Target;
+        var returned = new ReplicaEntryOrigin(source, 10);
+        await put(removed, returned, deadline.AddHours(2));
+        var retire = activate with { Position = new(8, 3), Step = RangeTransferStep.Retire, Publication = new(17, 3) };
+        await payload.RetireAsync(retire, current => current == retire, token);
+        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(removed, token)!.ReplicaOrigin).IsEqualTo(returned);
+        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(kept, token)!.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(target, 3));
+    }
+
+    private static RangeBatchPin ExpirationPin(RangeTransferRecord freeze)
+    {
+        var id = freeze.Identity;
+        var route = id.Parent;
+        var source = route.Owner;
+        var position = freeze.Position;
+        var expiration = new GroupIdempotencyRecord(
+            "cache",
+            "00000000000a70008000000000000000",
+            Encoding.UTF8.GetBytes("expired"),
+            Encoding.UTF8.GetBytes("gone"),
+            GroupRecordKind.Expiration,
+            DateTime.UnixEpoch,
+            DateTime.UnixEpoch,
+            6,
+            2)
+        {
+            RoutingKey = Encoding.UTF8.GetBytes("expired"),
+        };
+        var image = new RangeGroupImage(id.Cluster, source, 1, position, [route], [new(0, route.End, 4)], [expiration], [freeze.Encode()])
+        {
+            Grants = [new("cache", 1, 10, 5, 5, 1, [])],
+        };
+        var status = new FollowerLogStatus(
+            source.ToString("N"),
+            default,
+            1,
+            2,
+            "a",
+            7,
+            2,
+            7,
+            7,
+            FollowerLogReadiness.Ready,
+            GroupMemberState.Complete)
+        {
+            VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
+        };
+        return new RangeBatchPin(RangeGroupImage.Unpack(image.Pack()), status, position, true, false);
+    }
+
+    private static async Task VerifyExpiryAsync(bool ahead, DateTime deadline, NodeCacheEntry<StoredValue> restored)
+    {
         var timer = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         timer.Advance(TimeSpan.FromSeconds(1));
         var guard = new ReplicaExpiryQuorum(4, ReplicaVotingConfiguration.Stable(3), 0, timer, TimeSpan.FromSeconds(2));
@@ -93,26 +163,13 @@ public sealed class RangeSuccessorPayloadTests
             ObservedUtcTicks = peer.Ticks,
             SentTimestamp = timer.GetTimestamp(),
         };
-        guard.Observe(1, reply);
+        guard.Observe(1, in reply);
         guard.Observe(2, reply with { CurrentTerm = 3, ObservedUtcTicks = now.Ticks });
-        var error = NodeExceptionAssert.For<ServerCallException>().Throws((guard, restored, now),
+        var error = NodeExceptionAssert.For<ServerCallException>().Throws(
+            (guard, restored, now),
             static state => state.guard.RequireAgreement(state.restored.ExpiresUtc, state.now));
         _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         guard.Observe(2, reply with { ObservedUtcTicks = now.Ticks });
         guard.RequireAgreement(restored.ExpiresUtc, now);
-
-        var returned = new ReplicaEntryOrigin(source, 10);
-        await PutAsync(removed, returned, deadline.AddHours(2));
-        var retire = activate with { Position = new(8, 3), Step = RangeTransferStep.Retire, Publication = new(17, 3) };
-        await payload.RetireAsync(retire, current => current == retire, token);
-        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(removed, token)!.ReplicaOrigin).IsEqualTo(returned);
-        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(kept, token)!.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(target, 3));
-
-        async Task PutAsync(CacheKey key, ReplicaEntryOrigin origin, DateTime expires)
-        {
-            inventory.Set(new SlotKey(key.Namespace, key.Key), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
-            var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("stored"), 11, expires).WithReplicaOrigin(origin);
-            await harness.Cache.SetEntryAsync(NewOperationId(), key, entry, null, (true, null), token);
-        }
     }
 }

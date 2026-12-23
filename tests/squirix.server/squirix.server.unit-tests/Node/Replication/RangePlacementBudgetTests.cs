@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.IO;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -14,7 +15,7 @@ public sealed class RangePlacementBudgetTests
 {
     /// <summary>AR34: peak use includes a compaction snapshot and an independent incoming repair.</summary>
     [Test]
-    public async Task ReservesPeakCompactionAndRepairBeforeGrowth()
+    public async Task GrowthReservesCompactionAndRepair()
     {
         var (state, budget, _) = Create();
         var host = budget.Hosts[0] with { PerReplica = new(15, 15, 1, 1, 1), Reserved = new(41, 0, 0, 0, 0) };
@@ -77,7 +78,7 @@ public sealed class RangePlacementBudgetTests
         var (state, budget, _) = Create();
         var host = budget.Hosts[1];
         var candidate = Plan();
-        _ = await Assert.That(() => (budget with { Version = 2 }).Validate()).Throws<InvalidDataException>();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(budget, static item => (item with { Version = 2 }).Validate());
         _ = await Assert.That((budget with { GroupLimit = 257 }).Allows(state, candidate)).IsFalse();
         _ = await Assert.That(Replace(budget, 1, host with { Host = "A" }).Allows(state, candidate)).IsFalse();
         _ = await Assert.That(Replace(budget, 1, host with { Domain = "A" }).Allows(state, candidate)).IsFalse();
@@ -96,17 +97,18 @@ public sealed class RangePlacementBudgetTests
         state = state with { Groups = ready };
         var learner = new CatalogLearnerPlan(Guid.NewGuid(), existing.GroupId, "d", "c");
         _ = await Assert.That(budget.AllowsLearner(state, learner)).IsTrue();
-        foreach (int i in new[] { 0, 1, 2, 3 })
+        foreach (var i in new[] { 0, 1, 2, 3 })
         {
             var constrained = Replace(budget, i, budget.Hosts[i] with { Reserved = new(60, 0, 0, 0, 0) });
             _ = await Assert.That(constrained.FitsExisting(state)).IsTrue();
             _ = await Assert.That(constrained.AllowsLearner(state, learner)).IsFalse();
         }
+
         var invalid = Replace(budget, 3, budget.Hosts[3] with { Domain = "b" });
         _ = await Assert.That(invalid.AllowsLearner(state, learner)).IsFalse();
         state = state with { Groups = ready.AssignLearner(learner, state.Membership!, 5) };
         _ = await Assert.That(budget.AllowsLearner(state, learner)).IsFalse();
-        foreach (int i in new[] { 2, 3 })
+        foreach (var i in new[] { 2, 3 })
         {
             var limit = Replace(budget, i, budget.Hosts[i] with { ReplicaLimit = 1, LeaderLimit = 1 });
             var candidate = Plan() with { Voters = ["a", "b", budget.Hosts[i].NodeId] };
@@ -131,7 +133,7 @@ public sealed class RangePlacementBudgetTests
 
     /// <summary>Authority loss alone cannot free physical memory or disk for another replica.</summary>
     [Test]
-    public async Task RetainsChargesAfterPromotionAndRetirement()
+    public async Task ChargesSurvivePromotionAndRetirement()
     {
         var (state, budget, plan) = Create();
         var membership = state.Membership!;
@@ -164,16 +166,29 @@ public sealed class RangePlacementBudgetTests
         var cluster = Guid.NewGuid();
         var admissions = ImmutableArray.CreateBuilder<CatalogAdmission>();
         var hosts = ImmutableArray.CreateBuilder<RangePlacementBudgetHost>();
-        foreach (string id in new[] { "a", "b", "c", "d" })
+        foreach (var id in new[] { "a", "b", "c", "d" })
         {
-            var node = new CatalogNodeIdentity(id, Guid.NewGuid(), new Uri($"https://{id}.example:5100"),
-                new Uri($"https://{id}.example:6100"), new Uri($"rediss://{id}.example:7100"));
-            admissions.Add(new CatalogAdmission(node, id == "d" ? Guid.NewGuid() : Guid.Empty, id == "d" ? 2UL : 1UL));
-            hosts.Add(new RangePlacementBudgetHost(id, node.Incarnation, id, id, true, 64, 32,
-                new(100, 100, 100, 100, 100), default, new(10, 10, 10, 10, 10)));
+            var node = new CatalogNodeIdentity(
+                id,
+                Guid.NewGuid(),
+                new Uri($"https://{id}.example:5100"),
+                new Uri($"https://{id}.example:6100"),
+                new Uri($"rediss://{id}.example:7100"));
+            admissions.Add(new CatalogAdmission(node, string.Equals(id, "d", StringComparison.Ordinal) ? Guid.NewGuid() : Guid.Empty, string.Equals(id, "d", StringComparison.Ordinal) ? 2UL : 1UL));
+            hosts.Add(new RangePlacementBudgetHost(
+                id,
+                node.Incarnation,
+                id,
+                id,
+                true,
+                64,
+                32,
+                new(100, 100, 100, 100, 100),
+                default,
+                new(10, 10, 10, 10, 10)));
         }
 
-        var membership = new CatalogMembership(cluster, 2, admissions.ToImmutable(), rangeFormat: true);
+        var membership = new CatalogMembership(cluster, 2, admissions.ToImmutable(), true);
         var plan = Plan();
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
         var state = new CatalogCheckpoint(cluster, 5, membership)

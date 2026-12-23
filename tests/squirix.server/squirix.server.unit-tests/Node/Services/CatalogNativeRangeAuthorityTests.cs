@@ -2,16 +2,17 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin.Index;
-using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -97,7 +98,12 @@ public sealed class CatalogNativeRangeAuthorityTests
         var ranges = prior.Ranges!;
         var parent = ranges.Routes[0];
         var first = ranges.Metadata.Overlays[0];
-        var change = new RangeChange(first.Plan, Id(34), 1, 1, [parent],
+        var change = new RangeChange(
+            first.Plan,
+            Id(34),
+            1,
+            1,
+            [parent],
             [parent with { Id = Id(35), Owner = Target.GroupId, Epoch = 2 }])
         {
             After = HandoffBoundary.FromKey("default", "a{moving}"u8),
@@ -105,8 +111,11 @@ public sealed class CatalogNativeRangeAuthorityTests
         };
         var decided = new RangeDecision(change, 10)
         {
-            Decision = 11, DecisionTerm = 3, Barrier = new HandoffLogPosition(6, 3),
-            Ready = new HandoffLogPosition(7, 3), Digest = new string('b', 64),
+            Decision = 11,
+            DecisionTerm = 3,
+            Barrier = new HandoffLogPosition(6, 3),
+            Ready = new HandoffLogPosition(7, 3),
+            Digest = new string('b', 64),
         };
         var before = prior with { Revision = 11, Ranges = ranges with { Metadata = ranges.Metadata with { Decisions = [decided] } } };
         _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(before, "m", Key)).IsEqualTo(Source.StorageId);
@@ -121,43 +130,22 @@ public sealed class CatalogNativeRangeAuthorityTests
         _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key, Hint(prior, true, 7))).IsTrue();
         _ = await Assert.That(NativeRangeAuthority.Matches(view, "m", Key, Hint(prior, true, 7))).IsFalse();
         var bounds = new RangeBatchFrontier.Bounds(RangeHandoffProof.Identity(view.ClusterId, pending.Change));
-        _ = await Assert.That(bounds.Contains(RangeKeyInventory.Position.For(new SlotKey("default", Key)))).IsFalse();
-        _ = await Assert.That(bounds.Contains(RangeKeyInventory.Position.For(new SlotKey("m", Key)))).IsTrue();
-        _ = await Assert.That(bounds.Contains(RangeKeyInventory.Position.For(new SlotKey("p", Key)))).IsTrue();
-        _ = await Assert.That(bounds.Contains(RangeKeyInventory.Position.For(new SlotKey("q", Key)))).IsFalse();
+        _ = await Assert.That(bounds.Contains(AcorinRangePosition.For(new CacheKey("default", Key)))).IsFalse();
+        _ = await Assert.That(bounds.Contains(AcorinRangePosition.For(new CacheKey("m", Key)))).IsTrue();
+        _ = await Assert.That(bounds.Contains(AcorinRangePosition.For(new CacheKey("p", Key)))).IsTrue();
+        _ = await Assert.That(bounds.Contains(AcorinRangePosition.For(new CacheKey("q", Key)))).IsFalse();
         var final = PublishSuccessor(view);
         _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(final, "z", Key)).IsEqualTo(Target.StorageId);
         _ = await Assert.That(NativeRangeAuthority.Matches(final, "default", Key, Hint(prior, true, 7))).IsFalse();
     }
 
-    private static CatalogCheckpoint PublishSuccessor(CatalogCheckpoint view)
-    {
-        var ranges = view.Ranges!;
-        var successor = ranges.Routes[0] with { Id = Id(36), Owner = Target.GroupId, Epoch = 2 };
-        return view with
-        {
-            Revision = view.Revision + 1,
-            Ranges = new RangeCatalogState(view.Revision + 1, [successor], ranges.Metadata with { Overlays = [], Decisions = [] }),
-        };
-    }
-
-    private static ClusterDirectHint Hint(CatalogCheckpoint state, bool moved, ulong term) =>
-        new(moved ? Target.StorageId : Source.StorageId, 1, term, moved)
-        {
-            Range = new(state.ClusterId, Id(31), 1, moved ? Id(33) : Guid.Empty, RangePartitioner.Hash(Key)),
-        };
-
-    private static Task<ServerCallException> RefusalAsync(CatalogNativeRangeAuthority authority, in ClusterDirectHint hint, CancellationToken token) =>
-        NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            authority.EnsureLocalAsync("default", Key, Target.StorageId, hint, token), TimeSpan.FromSeconds(2), TimeProvider.System, token);
-
     /// <summary>Equal hashes use the exact namespace boundary, with the final decision made at the owner.</summary>
+    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task RedirectRechecksPublishedRangeTuple(CancellationToken token)
     {
         var route = new RangeRoute(Id(41), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 5);
-        var overlay = new RangeCatalogOverlay(route.Id, route.Epoch, Source.GroupId, Target.GroupId, Id(42), Id(43),
-            1, 1, 8, 3, 4, 5, new string('a', 64), "default", Key);
+        var overlay = Overlay(in route);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [overlay], []);
         var view = CreateView() with { Ranges = new RangeCatalogState(7, [route], metadata) };
         _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "default", Key)).IsEqualTo(Target.StorageId);
@@ -167,38 +155,46 @@ public sealed class CatalogNativeRangeAuthorityTests
         {
             Range = new(view.ClusterId, route.Id, 1, Guid.Empty, RangePartitioner.Hash(Key)),
         };
-        bool change = false;
+        var change = false;
         var authority = new CatalogNativeRangeAuthority(
             () => view,
             new FakeLeaderTable("n1", default) { Served = false },
             (_, _) =>
             {
                 if (change)
-                    view = view with { Revision = 10, Ranges = view.Ranges! with { Metadata = metadata with { Overlays = [] } } };
+                    view = view with { Revision = 10, Ranges = view.Ranges with { Metadata = metadata with { Overlays = [] } } };
                 return Task.FromResult<LeaderRoute?>(new LeaderRoute("n4", 7));
             });
-        var error = await RefusalAsync(authority, fallback, token);
+        var error = await RefusalAsync(authority, in fallback, token);
         _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
         var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(error.Error.Trailers[0].Binary);
         var hint = redirect.Hint;
         _ = await Assert.That(hint.Range!.Attempt).IsEqualTo(overlay.Attempt);
-        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key, hint)).IsTrue();
-        _ = await Assert.That(NativeRangeAuthority.Matches(view, "z", Key, hint)).IsFalse();
-        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key,
+        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key, in hint)).IsTrue();
+        _ = await Assert.That(NativeRangeAuthority.Matches(view, "z", Key, in hint)).IsFalse();
+        _ = await Assert.That(NativeRangeAuthority.Matches(
+            view,
+            "default",
+            Key,
             hint with { Range = hint.Range with { Configuration = 2 } })).IsFalse();
-        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key,
+        _ = await Assert.That(NativeRangeAuthority.Matches(
+            view,
+            "default",
+            Key,
             hint with { Range = hint.Range with { Attempt = Id(44) } })).IsFalse();
         change = true;
-        var stale = await RefusalAsync(authority, fallback, token);
+        var stale = await RefusalAsync(authority, in fallback, token);
         _ = await Assert.That(stale.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key, hint)).IsFalse();
+        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key, in hint)).IsFalse();
         var clear = fallback with { Range = fallback.Range with { ClearRevision = view.Revision } };
-        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key, clear)).IsTrue();
-        _ = await Assert.That(NativeRangeAuthority.Matches(view with { Revision = 11 }, "default", Key, clear)).IsFalse();
+        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key, in clear)).IsTrue();
+        _ = await Assert.That(NativeRangeAuthority.Matches(view with { Revision = 11 }, "default", Key, in clear)).IsFalse();
     }
 
+    /// <summary>Checks that atomic proof checks wire anchor and one published descriptor.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task AtomicProofChecksWireAnchorAndOnePublishedDescriptor()
+    public async Task AtomicProofBindsPublishedDescriptor()
     {
         var parent = new RangeRoute(Id(51), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 5);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
@@ -207,23 +203,23 @@ public sealed class CatalogNativeRangeAuthorityTests
         var hash = RangePartitioner.Hash("omega");
         var stamp = new NativeRangeStamp(view.ClusterId, parent.Id, 1, Guid.Empty, hash);
         var hint = new ClusterDirectHint(Source.StorageId, 5, 6) { Range = stamp };
-        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(view, "default", keys, "omega", hint)).IsTrue();
-        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(view, "default", keys, "alpha", hint)).IsFalse();
-        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(view, "default", keys, "absent", hint)).IsFalse();
+        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(view, "default", keys, "omega", in hint)).IsTrue();
+        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(view, "default", keys, "alpha", in hint)).IsFalse();
+        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(view, "default", keys, "absent", in hint)).IsFalse();
 
         var boundary = Math.Max(hash, RangePartitioner.Hash("alpha"));
         var left = new RangeRoute(Id(52), 0, boundary, Source.GroupId, 6);
         var right = new RangeRoute(Id(53), boundary, parent.End, Source.GroupId, 6);
         var split = view with { Ranges = new RangeCatalogState(8, [left, right], metadata) };
         var current = hint with { Epoch = 6, Range = stamp with { RangeId = hash == boundary ? right.Id : left.Id } };
-        _ = await Assert.That(NativeRangeAuthority.Matches(split, "default", "omega", current)).IsTrue();
-        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(split, "default", keys, "omega", current)).IsFalse();
-        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(split, "default", keys, "omega", hint)).IsFalse();
+        _ = await Assert.That(NativeRangeAuthority.Matches(split, "default", "omega", in current)).IsTrue();
+        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(split, "default", keys, "omega", in current)).IsFalse();
+        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(split, "default", keys, "omega", in hint)).IsFalse();
     }
 
     /// <summary>A stale client cannot submit a suffix-only atomic removal during a parent transfer.</summary>
     [Test]
-    public async Task AtomicSuffixRefusedFromReservationUntilFinalPublication()
+    public async Task AtomicSuffixWaitsForPublication()
     {
         var keys = ReplicaAtomicRemove.ValidateKeys(["alpha", "omega"]);
         var hash = RangePartitioner.Hash("omega");
@@ -247,71 +243,110 @@ public sealed class CatalogNativeRangeAuthorityTests
 
         var released = reservation with
         {
-            Decision = 9, DecisionTerm = 3, Barrier = new HandoffLogPosition(3, 3), Ready = new HandoffLogPosition(4, 3),
-            Digest = new string('a', 64), Applied = new HandoffLogPosition(5, 3), Published = 10, PublicationTerm = 3,
-            Cleanup = new HandoffLogPosition(6, 3), Released = 11,
+            Decision = 9,
+            DecisionTerm = 3,
+            Barrier = new HandoffLogPosition(3, 3),
+            Ready = new HandoffLogPosition(4, 3),
+            Digest = new string('a', 64),
+            Applied = new HandoffLogPosition(5, 3),
+            Published = 10,
+            PublicationTerm = 3,
+            Cleanup = new HandoffLogPosition(6, 3),
+            Released = 11,
         };
         var partial = metadata with { Decisions = [released], Overlays = [RangeBatchLedger.Overlay(released)] };
-        var published = view with { Ranges = view.Ranges! with { Metadata = partial } };
+        var published = view with { Ranges = view.Ranges with { Metadata = partial } };
         foreach (var key in keys)
             _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(published, "default", key)).IsEqualTo(Source.StorageId);
         _ = await Assert.That(Allowed(partial)).IsFalse();
 
         var independent = change with
         {
-            Parents = [sibling], Successors = [sibling with { Id = Id(65), Owner = Target.GroupId, Epoch = 6 }], Through = null,
+            Parents = [sibling],
+            Successors = [sibling with { Id = Id(65), Owner = Target.GroupId, Epoch = 6 }],
+            Through = null,
         };
         _ = await Assert.That(Allowed(metadata with { Decisions = [new RangeDecision(independent, 8)] })).IsTrue();
         var aborted = reservation with { Decision = 9, DecisionTerm = 3, Aborted = true, Released = 10, Cleanup = new HandoffLogPosition(6, 3) };
         _ = await Assert.That(Allowed(metadata with { Decisions = [aborted] })).IsTrue();
 
-        bool Allowed(RangeCatalogMetadata current) => ReplicaAtomicRemove.MatchesNative(
-            view with { Ranges = view.Ranges! with { Metadata = current } }, "default", keys, "omega", hint);
+        bool Allowed(RangeCatalogMetadata current)
+        {
+            return ReplicaAtomicRemove.MatchesNative(
+            view with { Ranges = view.Ranges with { Metadata = current } }, "default", keys, "omega", in hint);
+        }
     }
 
+    /// <summary>Checks that RESP and native follow the same published tuple and term.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task RespAndNativeFollowTheSamePublishedTupleAndTerm(CancellationToken token)
+    public async Task RespAndNativeAgreeOnTupleAndTerm(CancellationToken token)
     {
         const string sibling = "b{moving}";
         var parent = new RangeRoute(Id(81), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 5);
-        var overlay = new RangeCatalogOverlay(parent.Id, parent.Epoch, Source.GroupId, Target.GroupId, Id(82), Id(83),
-            1, 1, 8, 3, 4, 5, new string('a', 64), "resp", Key);
+        var overlay = new RangeCatalogOverlay(
+            parent.Id,
+            parent.Epoch,
+            Source.GroupId,
+            Target.GroupId,
+            Id(82),
+            Id(83),
+            1,
+            1,
+            8,
+            3,
+            4,
+            5,
+            new string('a', 64),
+            "resp",
+            Key);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
         var state = CreateView() with { Ranges = new RangeCatalogState(7, [parent], metadata) };
         var leaders = new FakeLeaderTable("n1", default) { Served = false };
         ulong term = 6;
-        bool switchOwner = false;
-        ValueTask<RespRangeRoute?> Resolve(params string[] keys) => CatalogRespRangeAuthority.ResolveRangeAsync(
-            keys, () => state, leaders, (placement, _) =>
+        var switchOwner = false;
+        ValueTask<RespRangeRoute?> ResolveAsync(params string[] keys)
+        {
+            return CatalogRespRangeAuthority.ResolveRangeAsync(
+            keys,
+            () => state,
+            leaders,
+            (placement, _) =>
             {
                 if (switchOwner)
                     state = state with { Revision = state.Revision + 1, Ranges = new RangeCatalogState(8, [parent], metadata with { Overlays = [overlay] }) };
                 return Task.FromResult<LeaderRoute?>(new LeaderRoute(placement.Plan == Target ? "n4" : "n1", term));
-            }, token);
+            },
+            token);
+        }
 
-        var initial = (await Resolve(Key))!.Value;
-        var other = (await Resolve(sibling))!.Value;
+        var initial = (await ResolveAsync(Key))!.Value;
+        var other = (await ResolveAsync(sibling))!.Value;
         _ = await Assert.That(initial.Hint.Range!.Hash).IsNotEqualTo(other.Hint.Range!.Hash);
         _ = await Assert.That(initial.Hint.Range.Hash).IsEqualTo(RangePartitioner.Hash(Key));
-        _ = await Assert.That((await Resolve(Key, sibling))!.Value.Hint).IsEqualTo(initial.Hint);
+        _ = await Assert.That((await ResolveAsync(Key, sibling))!.Value.Hint).IsEqualTo(initial.Hint);
         _ = await Assert.That(NativeRangeAuthority.Matches(state, "resp", Key, initial.Hint)).IsTrue();
 
         switchOwner = true;
-        _ = await Assert.That(await Resolve(Key)).IsNull();
+        _ = await Assert.That(await ResolveAsync(Key)).IsNull();
         switchOwner = false;
         term++;
-        var moved = (await Resolve(Key))!.Value;
+        var moved = (await ResolveAsync(Key))!.Value;
         _ = await Assert.That(moved.Destination).IsEqualTo("n4");
         _ = await Assert.That(moved.Hint.Term).IsEqualTo(term);
         _ = await Assert.That(moved.Hint.GroupId).IsEqualTo(CatalogOwnerLocator.ResolveOwner(state, "resp", Key));
         _ = await Assert.That(NativeRangeAuthority.Matches(state, "resp", Key, moved.Hint)).IsTrue();
         _ = await Assert.That(NativeRangeAuthority.Matches(state, "z", Key, moved.Hint)).IsFalse();
         _ = await Assert.That(NativeRangeAuthority.Matches(state, "resp", Key, initial.Hint)).IsFalse();
-        _ = await Assert.That(await Resolve(Key, sibling)).IsNull();
+        _ = await Assert.That(await ResolveAsync(Key, sibling)).IsNull();
     }
 
+    /// <summary>Checks that RESP uses eligible leader and refuses cross range delete before discovery.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task RespUsesEligibleLeaderAndRefusesCrossRangeDeleteBeforeDiscovery(CancellationToken token)
+    public async Task RespRejectsCrossRangeBeforeDiscovery(CancellationToken token)
     {
         var cut = Math.Max(RangePartitioner.Hash(Key), RangePartitioner.Hash("b{moving}"));
         var left = new RangeRoute(Id(91), 0, cut, Source.GroupId, 6);
@@ -319,35 +354,95 @@ public sealed class CatalogNativeRangeAuthorityTests
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
         var state = CreateView() with { Ranges = new RangeCatalogState(8, [left, right], metadata) };
         var leaders = new FakeLeaderTable("n1", new LeaderRoute("n2", 7));
-        int probes = 0;
-        ValueTask<RespRangeRoute?> Resolve(params string[] keys) => CatalogRespRangeAuthority.ResolveRangeAsync(
-            keys, () => state, leaders, (_, _) =>
+        var probes = 0;
+        ValueTask<RespRangeRoute?> ResolveAsync(params string[] keys)
+        {
+            return CatalogRespRangeAuthority.ResolveRangeAsync(
+            keys,
+            () => state,
+            leaders,
+            (_, _) =>
             {
                 probes++;
                 return Task.FromResult<LeaderRoute?>(new LeaderRoute("n3", 8));
-            }, token);
+            },
+            token);
+        }
 
-        var remote = (await Resolve(Key))!.Value;
+        var remote = (await ResolveAsync(Key))!.Value;
         _ = await Assert.That(remote.Destination).IsEqualTo("n2");
         _ = await Assert.That(remote.Hint.Term).IsEqualTo(7UL);
         var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            Resolve(Key, "b{moving}").AsTask(), TimeSpan.FromSeconds(2), TimeProvider.System, token);
+            ResolveAsync(Key, "b{moving}").AsTask(), TimeSpan.FromSeconds(2), TimeProvider.System, token);
         _ = await Assert.That(error.Error.Detail).IsEqualTo(AtomicSlotContract.CrossSlotDetail);
         _ = await Assert.That(probes).IsEqualTo(0);
 
         leaders.Refute(Source.StorageId, new LeaderRoute("n2", 7));
-        var refreshed = (await Resolve(Key))!.Value;
+        var refreshed = (await ResolveAsync(Key))!.Value;
         _ = await Assert.That(probes).IsEqualTo(1);
         _ = await Assert.That(refreshed.Destination).IsEqualTo("n3");
         _ = await Assert.That(refreshed.Hint.Term).IsEqualTo(8UL);
     }
 
+    private static RangeCatalogOverlay Overlay(in RangeRoute route) =>
+        new(
+            route.Id,
+            route.Epoch,
+            Source.GroupId,
+            Target.GroupId,
+            Id(42),
+            Id(43),
+            1,
+            1,
+            8,
+            3,
+            4,
+            5,
+            new string('a', 64),
+            "default",
+            Key);
+
+    private static CatalogCheckpoint PublishSuccessor(CatalogCheckpoint view)
+    {
+        var ranges = view.Ranges!;
+        var successor = ranges.Routes[0] with { Id = Id(36), Owner = Target.GroupId, Epoch = 2 };
+        return view with
+        {
+            Revision = view.Revision + 1,
+            Ranges = new RangeCatalogState(view.Revision + 1, [successor], ranges.Metadata with { Overlays = [], Decisions = [] }),
+        };
+    }
+
+    private static ClusterDirectHint Hint(CatalogCheckpoint state, bool moved, ulong term) =>
+        new(moved ? Target.StorageId : Source.StorageId, 1, term, moved)
+        {
+            Range = new(state.ClusterId, Id(31), 1, moved ? Id(33) : Guid.Empty, RangePartitioner.Hash(Key)),
+        };
+
+    private static Task<ServerCallException> RefusalAsync(CatalogNativeRangeAuthority authority, in ClusterDirectHint hint, CancellationToken token) =>
+        NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            authority.EnsureLocalAsync("default", Key, Target.StorageId, hint, token), TimeSpan.FromSeconds(2), TimeProvider.System, token);
+
     private static CatalogCheckpoint CreateView()
     {
         var members = new CatalogMembership(Id(20), 2, [Member("n1", 1), Member("n2", 2), Member("n3", 3), Member("n4", 4)]);
         var parent = new RangeRoute(Id(31), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 1);
-        var overlay = new RangeCatalogOverlay(parent.Id, parent.Epoch, Source.GroupId, Target.GroupId, Id(32), Id(33),
-            1, 1, 8, 3, 4, 5, new string('a', 64), "default", Key);
+        var overlay = new RangeCatalogOverlay(
+            parent.Id,
+            parent.Epoch,
+            Source.GroupId,
+            Target.GroupId,
+            Id(32),
+            Id(33),
+            1,
+            1,
+            8,
+            3,
+            4,
+            5,
+            new string('a', 64),
+            "default",
+            Key);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [overlay], []);
         return new CatalogCheckpoint(members.ClusterId, 9, members)
         {

@@ -7,6 +7,7 @@ using Squirix.Server.Errors;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -26,15 +27,16 @@ public sealed class RangeHandoffDriverTests
     private static readonly RangeTransferIdentity Identity = RangeHandoffProof.Identity(Cluster, Change);
 
     /// <summary>A frozen two-chunk export and the published ownership decision finish under continuous pressure.</summary>
+    /// <param name="token">Cancels the scenario.</param>
     [Test]
-    public async Task PressuredRecoveryDrainsAcrossCoordinatorChanges(CancellationToken token)
+    public async Task RecoveryDrainsAcrossCoordinatorChange(CancellationToken token)
     {
         var run = new Run
         {
             Pressure = HandoffPressure.Foreground | HandoffPressure.Cpu | HandoffPressure.Storage |
                 HandoffPressure.Memory | HandoffPressure.Quorum,
         };
-        for (int step = 0; step < 8 && run.Decision.Released == 0; step++)
+        for (var step = 0; step < 8 && run.Decision.Released == 0; step++)
             _ = await Assert.That(await run.StepAsync(token)).IsTrue();
 
         _ = await Assert.That(run.Chunks).IsEqualTo(2);
@@ -45,6 +47,8 @@ public sealed class RangeHandoffDriverTests
     }
 
     /// <summary>A frozen copy that outgrew its reservation reopens only after a catalog abort and participant cleanup.</summary>
+    /// <param name="target">Target of the operation.</param>
+    /// <param name="token">Cancels the scenario.</param>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -56,7 +60,7 @@ public sealed class RangeHandoffDriverTests
         _ = await Assert.That(run.Decision.Aborted).IsTrue();
         _ = await Assert.That(run.Decision.Released).IsEqualTo(0UL);
         _ = await Assert.That(run.Chunks).IsEqualTo(0);
-        for (int step = 0; step < 3; step++)
+        for (var step = 0; step < 3; step++)
             _ = await Assert.That(await run.StepAsync(token)).IsTrue();
 
         _ = await Assert.That(run.Decision.Released).IsGreaterThan(0UL);
@@ -66,15 +70,25 @@ public sealed class RangeHandoffDriverTests
 
     /// <summary>A late target can rely on a completed local retirement only for the same committed transfer.</summary>
     [Test]
-    public async Task LaggingTargetAcceptsOnlyMatchingAppliedRetirement()
+    public async Task LaggingTargetNeedsAppliedRetirement()
     {
         var freeze = new RangeTransferRecord(Identity, new(2, 1), RangeTransferStep.Freeze, new(2, 1), 0, ReplicaTargetStageDigest.Empty);
-        var activation = new RangeTransferRecord(Identity, new(5, 2), RangeTransferStep.Activate, freeze.Position,
-            1, new string('A', 64), Seal: new(4, 2), Decision: new(8, 3));
+        var activation = new RangeTransferRecord(
+            Identity,
+            new(5, 2),
+            RangeTransferStep.Activate,
+            freeze.Position,
+            1,
+            new string('A', 64),
+            Seal: new(4, 2),
+            Decision: new(8, 3));
         var retired = freeze with
         {
-            Step = RangeTransferStep.Retire, Position = new(7, 3), Decision = activation.Decision,
-            Seal = activation.Seal, Publication = new(10, 3),
+            Step = RangeTransferStep.Retire,
+            Position = new(7, 3),
+            Decision = activation.Decision,
+            Seal = activation.Seal,
+            Publication = new(10, 3),
         };
         _ = await Assert.That(RangeHandoffProof.CoversActivation(freeze, activation, 2)).IsTrue();
         _ = await Assert.That(RangeHandoffProof.CoversActivation(retired, activation, 7)).IsTrue();
@@ -95,7 +109,7 @@ public sealed class RangeHandoffDriverTests
         var run = new Run();
         _ = await Assert.That(await run.StepAsync(token)).IsTrue();
         run.Drop = seal ? RangeTransferStep.Seal : RangeTransferStep.Chunk;
-        _ = await Assert.That(async () => await run.StepAsync(token)).Throws<IOException>();
+        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(run.StepAsync(token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
         run.DivergentExports = 1;
         _ = await Assert.That(await run.StepAsync(token)).IsFalse();
         _ = await Assert.That(run.DivergentExports).IsEqualTo(0);
@@ -103,11 +117,11 @@ public sealed class RangeHandoffDriverTests
 
         _ = await Assert.That(run.Decision.Decision).IsEqualTo(0UL);
         _ = await Assert.That(run.Catalog.Ranges!.Routes[0]).IsEqualTo(Parent);
-        for (int step = 0; step < 8 && run.Decision.Released == 0; step++)
+        for (var step = 0; step < 8 && run.Decision.Released == 0; step++)
             _ = await Assert.That(await run.StepAsync(token)).IsTrue();
 
         _ = await Assert.That(run.Decision.Released).IsGreaterThan(0UL);
-        _ = await Assert.That(run.Catalog.Ranges!.Routes[0]).IsEqualTo(Successor);
+        _ = await Assert.That(run.Catalog.Ranges.Routes[0]).IsEqualTo(Successor);
         _ = await Assert.That(run.Chunks).IsEqualTo(2);
         _ = await Assert.That(await run.StepAsync(token)).IsFalse();
     }
@@ -127,7 +141,7 @@ public sealed class RangeHandoffDriverTests
         run.AbortFirst = true;
         _ = await Assert.That(await run.StepAsync(token)).IsFalse();
         _ = await Assert.That(run.Decision.Aborted).IsTrue();
-        for (int step = 0; step < 3; step++)
+        for (var step = 0; step < 3; step++)
             _ = await Assert.That(await run.StepAsync(token)).IsTrue();
 
         _ = await Assert.That(run.Decision.Released).IsGreaterThan(0UL);
@@ -135,38 +149,20 @@ public sealed class RangeHandoffDriverTests
         _ = await Assert.That(run.Decision.Published).IsEqualTo(0UL);
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
-
-    private static CatalogCheckpoint Reserve()
-    {
-        var manifest = new GenesisManifest(1, Cluster, [Node("a"), Node("b"), Node("c")]);
-        var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
-        var groups = new CatalogGroupDirectory([Placement(Source, Id(15), 2), Placement(Target, Id(16), 4)], membership, 8);
-        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
-        var state = new CatalogCheckpoint(Cluster, 8, membership) { Groups = groups, Ranges = new RangeCatalogState(8, [Parent], metadata) };
-        return RangeDecisionLedger.Apply(state, new(RangeCatalogAction.Reserve, 8, Change), 9, 2);
-    }
-
-    private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>
-        new(new CatalogGroupPlan(operation, group, "a", ["a", "b", "c"]), revision,
-            new CatalogGroupProof(group, operation, 2, 2, 1), revision + 1);
-
-    private static CatalogNodeIdentity Node(string name) =>
-        new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
-
     /// <summary>A second divergent export must abort without appending a suffix or publishing the target.</summary>
+    /// <param name="token">Cancels the scenario.</param>
     [Test]
     public async Task RepeatedMismatchReleasesOnlyAfterAbort(CancellationToken token)
     {
         var run = new Run { Drop = RangeTransferStep.Chunk };
         _ = await Assert.That(await run.StepAsync(token)).IsTrue();
-        _ = await Assert.That(async () => await run.StepAsync(token)).Throws<IOException>();
+        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(run.StepAsync(token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
         run.DivergentExports = 2;
         _ = await Assert.That(await run.StepAsync(token)).IsTrue();
         _ = await Assert.That(run.DivergentExports).IsEqualTo(0);
         _ = await Assert.That(run.Decision.Aborted).IsTrue();
         _ = await Assert.That(run.Decision.Released).IsEqualTo(0UL);
-        for (int step = 0; step < 4 && run.Decision.Released == 0; step++)
+        for (var step = 0; step < 4 && run.Decision.Released == 0; step++)
             _ = await Assert.That(await run.StepAsync(token)).IsTrue();
 
         _ = await Assert.That(run.Decision.Released).IsGreaterThan(run.Decision.Decision);
@@ -176,22 +172,24 @@ public sealed class RangeHandoffDriverTests
     }
 
     /// <summary>A different fence in the second receipt must stop the window before any subsequent append.</summary>
+    /// <param name="badProof">Whether to provide inconsistent evidence.</param>
+    /// <param name="token">Cancels the scenario.</param>
     [Test]
     [Arguments(true)]
     [Arguments(false)]
     public async Task BoundedReadsAndDurablePrefix(bool badProof, CancellationToken token)
     {
-        var run = new Run { Bytes = new byte[4 * HandoffFields.ImageChunkBytes + 1], Drop = RangeTransferStep.Chunk };
-        for (int i = 0; i < 5; i++)
-            run.Bytes[i * HandoffFields.ImageChunkBytes] = (byte)(i + 1);
+        var run = new Run { Bytes = new byte[(4 * HandoffFields.ImageChunkBytes) + 1], Drop = RangeTransferStep.Chunk };
+        for (var i = 0; i < 5; i++)
+            run.Bytes[i * HandoffFields.ImageChunkBytes] = byte.CreateTruncating(i + 1);
         _ = await Assert.That(await run.StepAsync(token)).IsTrue();
-        _ = await Assert.That(async () => await run.StepAsync(token)).Throws<IOException>();
+        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(run.StepAsync(token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
         _ = await Assert.That(run.Chunks).IsEqualTo(1);
         if (badProof)
         {
             run.WrongBarrier = true;
-            var error = await Assert.That(async () => await run.StepAsync(token)).Throws<SquirixException>();
-            _ = await Assert.That(error!.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+            var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(run.StepAsync(token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
             _ = await Assert.That(run.Chunks).IsEqualTo(2);
             _ = await Assert.That(run.Decision.Decision).IsEqualTo(0UL);
             _ = await Assert.That(run.Catalog.Ranges!.Routes[0]).IsEqualTo(Parent);
@@ -205,6 +203,8 @@ public sealed class RangeHandoffDriverTests
         _ = await Assert.That(run.Decision.Decision).IsGreaterThan(0UL);
         _ = await Assert.That(run.Decision.Aborted).IsFalse();
     }
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 
     private sealed class Run
     {
@@ -237,7 +237,10 @@ public sealed class RangeHandoffDriverTests
 
         internal Task<bool> StepAsync(CancellationToken token)
         {
-            var peers = new RangeHandoffDriver.Peers(ReadAsync, AppendAsync, DecideAsync,
+            var peers = new RangeHandoffDriver.Peers(
+                ReadAsync,
+                AppendAsync,
+                DecideAsync,
                 (_, _) =>
                 {
                     if (OverLimit)
@@ -246,11 +249,11 @@ public sealed class RangeHandoffDriverTests
                     if (DivergentExports > 0)
                     {
                         DivergentExports--;
-                        bytes = (byte[])Bytes.Clone();
+                        bytes = [.. Bytes];
                         bytes[0] = 15;
                     }
 
-                    return Task.FromResult<Stream>(new MemoryStream(bytes, writable: false));
+                    return Task.FromResult<Stream>(new MemoryStream(bytes, false));
                 });
             var scheduler = new RangeBatchScheduler(TimeProvider.System);
             scheduler.Observe(false, Pressure);
@@ -258,6 +261,26 @@ public sealed class RangeHandoffDriverTests
             var phase = Decision.Decision == 0 ? RangeBatchScheduler.Phase.Frozen : RangeBatchScheduler.Phase.Decided;
             return driver.AdvanceAsync(Catalog, [new(Identity, phase)], token);
         }
+
+        private static CatalogCheckpoint Reserve()
+        {
+            var manifest = new GenesisManifest(1, Cluster, [Node("a"), Node("b"), Node("c")]);
+            var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
+            var groups = new CatalogGroupDirectory([Placement(Source, Id(15), 2), Placement(Target, Id(16), 4)], membership, 8);
+            var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
+            var state = new CatalogCheckpoint(Cluster, 8, membership) { Groups = groups, Ranges = new RangeCatalogState(8, [Parent], metadata) };
+            return RangeDecisionLedger.Apply(state, new(RangeCatalogAction.Reserve, 8, Change), 9, 2);
+        }
+
+        private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>
+            new(
+                new CatalogGroupPlan(operation, group, "a", ["a", "b", "c"]),
+                revision,
+                new CatalogGroupProof(group, operation, 2, 2, 1),
+                revision + 1);
+
+        private static CatalogNodeIdentity Node(string name) =>
+            new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
 
         private Task<RangeTransferRecord?> ReadAsync(Guid group, RangeTransferIdentity id, CancellationToken token)
         {
@@ -293,10 +316,9 @@ public sealed class RangeHandoffDriverTests
                 throw new IOException("Lost response after apply.");
             }
 
-            if (WrongBarrier && committed.Step == RangeTransferStep.Chunk)
-                return Task.FromResult(committed with { Freeze = committed.Freeze with { Term = committed.Freeze.Term + 1 } });
-
-            return Task.FromResult(committed);
+            return WrongBarrier && committed.Step == RangeTransferStep.Chunk
+                ? Task.FromResult(committed with { Freeze = committed.Freeze with { Term = committed.Freeze.Term + 1 } })
+                : Task.FromResult(committed);
         }
 
         private Task<CatalogCheckpoint> DecideAsync(CatalogLogCommand command, CancellationToken token)

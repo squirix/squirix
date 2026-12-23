@@ -12,12 +12,14 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>AR23–25, AR38. A detached window is usable only with complete, fresh counters for its policy.</summary>
 public sealed class RangeTelemetryTests
 {
-    private static readonly Guid Group = new("00000000-0000-0000-0000-000000000001");
-    private static readonly Guid Range = new("00000000-0000-0000-0000-000000000002");
+    private static readonly Guid Group = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+    private static readonly Guid Range = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2);
     private static readonly RangeSamplingPolicy Policy = new(1, 7, 2);
 
+    /// <summary>Checks that replay client trace separates transfer churn and uncertain attempts.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task ReplayClientTraceSeparatesTransferChurnAndUncertainAttempts()
+    public async Task TraceSeparatesChurnFromUncertainty()
     {
         // Frozen replay with an ambiguous write and a retry. Only successful completions carry demand.
         (ulong Hash, bool Write, int Latency, RangeClientOutcome Outcome)[] trace =
@@ -30,9 +32,9 @@ public sealed class RangeTelemetryTests
             (5, true, 20, RangeClientOutcome.Refused),
             (4, false, 21, RangeClientOutcome.Failed),
         ];
-        var first = Replay();
+        var first = Replay(trace);
         Array.Reverse(trace);
-        var second = Replay();
+        var second = Replay(trace);
         _ = await Assert.That(first.Rows.Length).IsEqualTo(2);
         _ = await Assert.That(first.Rows[0].Group).IsEqualTo(Group);
         _ = await Assert.That(first.Rows[1].Group).IsEqualTo(Range);
@@ -65,23 +67,12 @@ public sealed class RangeTelemetryTests
         _ = await Assert.That(row.P99Ticks).IsEqualTo(9L);
         RangeDemandKey[] expected = [new(8, 1, 0), new(9, 1, 0)];
         _ = await Assert.That(row.Keys.AsSpan().SequenceEqual(expected)).IsTrue();
-
-        RangeDemandWindow Replay()
-        {
-            var clock = new FakeTimeProvider();
-            var meter = Start(clock);
-            meter.Transfer(Range, Range, 300);
-            foreach (var attempt in trace)
-                meter.Client(Group, Range, attempt.Hash, attempt.Write, 10, attempt.Latency, 2, attempt.Outcome);
-            meter.Applied(Group, Range, 60, true, null, 10);
-            meter.Applied(Group, Range, 70, false, Range, 11);
-            meter.Transfer(Group, Range, 500, 120);
-            return Finish(meter, clock);
-        }
     }
 
+    /// <summary>Checks that only complete zero demand is idle and fresh thresholds are inclusive.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task OnlyCompleteZeroDemandIsIdleAndFreshThresholdsAreInclusive()
+    public async Task IdleNeedsCompleteZeroDemand()
     {
         var clock = new FakeTimeProvider();
         var meter = new RangeTelemetry(clock);
@@ -90,14 +81,14 @@ public sealed class RangeTelemetryTests
         var idle = Finish(meter, clock);
         _ = await Assert.That(idle.Confidence(null, clock, clock.GetTimestamp())).IsEqualTo(RangeConfidence.Idle);
 
-        meter.Client(Group, Range, 0, true, 1, 3, 0, RangeClientOutcome.Refused);
+        meter.Client(Group, Range, 0, true, 1, (3, 0), RangeClientOutcome.Refused);
         var refused = Finish(meter, clock);
         _ = await Assert.That(refused.Confidence(refused.Rows[0], clock, clock.GetTimestamp())).IsEqualTo(RangeConfidence.Sparse);
-        for (int i = 0; i < 100; i++)
+        for (var i = 0; i < 100; i++)
         {
             Success(meter);
             if (i < 99)
-                meter.Client(Group, Group, 0, false, 1, 3, 0, RangeClientOutcome.Success);
+                meter.Client(Group, Group, 0, false, 1, (3, 0), RangeClientOutcome.Success);
         }
 
         var window = Finish(meter, clock);
@@ -112,8 +103,10 @@ public sealed class RangeTelemetryTests
         _ = await Assert.That(meter.Rotate(Policy).Complete).IsFalse();
     }
 
+    /// <summary>Checks that policy change or skipped interval breaks continuity.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task PolicyChangeOrSkippedIntervalBreaksContinuity()
+    public async Task PolicyOrGapResetsContinuity()
     {
         var clock = new FakeTimeProvider();
         var meter = Start(clock);
@@ -135,8 +128,10 @@ public sealed class RangeTelemetryTests
         _ = await Assert.That(meter.Rotate(revised).Complete).IsFalse();
     }
 
+    /// <summary>Checks that cardinality overflow invalidates whole window but not its successor.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task CardinalityOverflowInvalidatesWholeWindowButNotItsSuccessor()
+    public async Task OverflowOnlyInvalidatesCurrentWindow()
     {
         _ = await Assert.That(new RangeSamplingPolicy(1, 1, 4096).Valid).IsTrue();
         _ = await Assert.That(new RangeSamplingPolicy(1, 1, 4097).Valid).IsFalse();
@@ -159,17 +154,18 @@ public sealed class RangeTelemetryTests
         _ = await Assert.That(recovered.Rows.Length).IsEqualTo(2);
     }
 
+    /// <summary>Checks that bad samples invalidate window without interrupting client or replication.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task BadSamplesInvalidateWindowWithoutInterruptingClientOrReplication()
+    public async Task BadSamplesDoNotBlockTraffic()
     {
         var clock = new FakeTimeProvider();
         var meter = Start(clock);
-        IRangeDemandMeter client = meter;
-        client.Client(Group, Range, 0, false, 1, 10, -1, RangeClientOutcome.Success);
+        meter.Client(Group, Range, 0, false, 1, (10, -1), RangeClientOutcome.Success);
         _ = await Assert.That(Finish(meter, clock).Complete).IsFalse();
-        client.Client(Group, Range, 0, false, 1, 10, 11, RangeClientOutcome.Success);
+        meter.Client(Group, Range, 0, false, 1, (10, 11), RangeClientOutcome.Success);
         _ = await Assert.That(Finish(meter, clock).Complete).IsFalse();
-        client.Client(Group, Range, 0, false, 1, long.MaxValue, long.MaxValue, RangeClientOutcome.Success);
+        meter.Client(Group, Range, 0, false, 1, (long.MaxValue, long.MaxValue), RangeClientOutcome.Success);
         Success(meter);
         _ = await Assert.That(Finish(meter, clock).Complete).IsFalse();
         meter.Applied(Group, Range, -1, false, null);
@@ -180,8 +176,10 @@ public sealed class RangeTelemetryTests
         _ = await Assert.That(Finish(meter, clock).Complete).IsFalse();
     }
 
+    /// <summary>Checks that rotation racing publishers never duplicates or loses an observation.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task RotationRacingPublishersNeverDuplicatesOrLosesAnObservation()
+    public async Task RotationPreservesEachObservationOnce()
     {
         var clock = new FakeTimeProvider();
         var meter = Start(clock);
@@ -209,7 +207,7 @@ public sealed class RangeTelemetryTests
         async Task PublishAsync()
         {
             await start.Task;
-            for (int i = 0; i < 256; i++)
+            for (var i = 0; i < 256; i++)
                 Success(meter);
         }
 
@@ -220,12 +218,14 @@ public sealed class RangeTelemetryTests
         }
     }
 
+    /// <summary>Checks that eviction follows the victim when two ranges share one group.</summary>
+    /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task EvictionFollowsTheVictimWhenTwoRangesShareOneGroup()
+    public async Task SharedGroupEvictsFromVictimRange()
     {
         var clock = new FakeTimeProvider();
         var meter = Start(clock);
-        var victim = new Guid("00000000-0000-0000-0000-000000000003");
+        var victim = new Guid(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3);
         meter.Applied(Group, Range, 50, false, victim);
         var rows = Finish(meter, clock).Rows;
         _ = await Assert.That(rows.Length).IsEqualTo(2);
@@ -237,10 +237,23 @@ public sealed class RangeTelemetryTests
         _ = await Assert.That(rows[1].Evictions).IsEqualTo(1L);
     }
 
+    private static RangeDemandWindow Replay((ulong Hash, bool Write, int Latency, RangeClientOutcome Outcome)[] trace)
+    {
+        var clock = new FakeTimeProvider();
+        var meter = Start(clock);
+        meter.Transfer(Range, Range, 300);
+        foreach (var (hash, write, latency, outcome) in trace)
+            meter.Client(Group, Range, hash, write, 10, (latency, 2), outcome);
+        meter.Applied(Group, Range, 60, true, null, 10);
+        meter.Applied(Group, Range, 70, false, Range, 11);
+        meter.Transfer(Group, Range, 500, 120);
+        return Finish(meter, clock);
+    }
+
     private static RangeTelemetry Start(FakeTimeProvider clock)
     {
         var meter = new RangeTelemetry(clock);
-        meter.Rotate(Policy);
+        _ = meter.Rotate(Policy);
         return meter;
     }
 
@@ -251,5 +264,5 @@ public sealed class RangeTelemetryTests
     }
 
     private static void Success(RangeTelemetry meter) =>
-        meter.Client(Group, Range, 1, false, 10, 3, 1, RangeClientOutcome.Success);
+        meter.Client(Group, Range, 1, false, 10, (3, 1), RangeClientOutcome.Success);
 }
