@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Primitives;
 
 var output = Console.Out;
 var argv = Environment.GetCommandLineArgs()[1..];
@@ -80,7 +81,7 @@ try
     var distribution = new Dictionary<Guid, int>(groups.Length);
     for (var ordinal = 0; ordinal < groups.Length; ordinal++)
     {
-        if (groups[ordinal].Length == 0 || (ordinal > 0 && groups[ordinal] == groups[ordinal - 1]))
+        if (groups[ordinal].Length == 0 || (ordinal > 0 && string.Equals(groups[ordinal], groups[ordinal - 1], StringComparison.Ordinal)))
             return await UsageAsync("--groups requires distinct, nonempty group labels").ConfigureAwait(false);
 
         var owner = RangeGroupAllocation.InitialGroupId(cluster, ordinal);

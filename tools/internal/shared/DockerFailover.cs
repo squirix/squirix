@@ -118,7 +118,7 @@ internal sealed class DockerFailover
                     [.. this.compose, "port", $"node-{node}", ManagementPort.ToString(CultureInfo.InvariantCulture)],
                     30,
                     cancellationToken).ConfigureAwait(false);
-                ports.Add(node, int.Parse(address.AsSpan()[(address.LastIndexOf(':') + 1)..].Trim(), CultureInfo.InvariantCulture));
+                ports.Add(node, int.Parse(address.AsSpan()[(address.AsSpan().LastIndexOf(':') + 1)..].Trim(), CultureInfo.InvariantCulture));
             }
 
             // Only loopback management probes use the self-signed development certificate.
