@@ -220,7 +220,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await OpenNodeAsync(index, token, true);
         }
 
-        private async Task OpenNodeAsync(int slot, CancellationToken token, bool recovering = false)
+        internal async Task OpenNodeAsync(int slot, CancellationToken token, bool recovering = false)
         {
             var node = _network.Nodes[slot];
             var disk = Path.Join(_paths.Directory, node.NodeId);

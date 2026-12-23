@@ -698,10 +698,17 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             string directory,
             CancellationToken cancellationToken,
             (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency) configuration = default)
+            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency) configuration = default,
+            MtlsOptions? childTls = null)
         {
             var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = members.Replicas };
-            var (_, mtls, certificate, _, _) = await ClusterIdentity.ResolveForBindAsync(identity, topology, null, cancellationToken);
+            MtlsOptions? mtls = childTls;
+            MtlsCertificate? certificate;
+            if (childTls == null)
+                (_, mtls, certificate, _, _) = await ClusterIdentity.ResolveForBindAsync(identity, topology, null, cancellationToken);
+            else
+                certificate = MtlsCertificate.Load(childTls, members.Node.Uri.Port, true, members.Node.NodeId);
+
             var services = TestNodeBuilder.CreateServices();
             _ = await services.ConfigureNodeAsync(
                 options =>

@@ -1,0 +1,193 @@
+using System;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Composition;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Replication;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Mtls;
+using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
+
+namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+
+public sealed partial class CatalogHandoffElectionHostingTests
+{
+    /// <summary>Kills only the sealing leader while four RF5 voters stay online.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(120_000)]
+    public Task CrashSealingVoterAlone(CancellationToken token) => FullRestart.RangeRestart.RunSingleAsync(false, token);
+
+    /// <summary>Kills the target leader after its first key and recovers its own journal after failover.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(120_000)]
+    public Task CrashApplyingVoterAlone(CancellationToken token) => FullRestart.RangeRestart.RunSingleAsync(true, token);
+
+    private static partial class FullRestart
+    {
+        internal static partial class RangeRestart
+        {
+            // Choose a data-only voter whose preferred group does not own the test key.
+            private static int Victim => RangePartitioner.Hash(Primary) >= RangeBoundaryCodec.EndOfSpace * 4 / Width ? 3 : 4;
+
+            internal static async Task RunSingleAsync(bool applying, CancellationToken token)
+            {
+                if (Environment.GetEnvironmentVariable(ChildRoot) is { Length: > 0 } root)
+                {
+                    await RunSealerAsync(root, applying, token);
+                    return;
+                }
+
+                using var directory = new TempDirectory("single-sealer");
+                var nodes = new ClusterNode[Width];
+                for (var i = 0; i < Width; i++)
+                    nodes[i] = new ClusterNode($"n{i + 1}", GetNextHttpUri());
+
+                ClusterIdentity? identity = null;
+                var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
+                using var owned = identity!;
+                var voters = new CatalogNodeIdentity[Width];
+                for (var i = 0; i < Width; i++)
+                    voters[i] = Voter(peers[i], i + 1);
+
+                var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, 3)], Width, [.. voters.AsSpan(3)]);
+                var path = Path.Join(directory, "genesis.json");
+                await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+                var victim = nodes[Victim];
+                using var anchor = SharedClusterCertificates.CreateTrustAnchor();
+                await File.WriteAllTextAsync(Path.Join(directory, "ca.pem"), anchor.ExportCertificatePem(), token);
+                await File.WriteAllBytesAsync(Path.Join(directory, "voter.pfx"), SharedClusterCertificates.GetNodePfx(victim.NodeId), token);
+                var hosts = new (ServerApplication App, Uri Address)[Width];
+                var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, null, false));
+                var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                DelayWorkers(control, resume.Task, null);
+                try
+                {
+                    for (var i = 0; i < Width; i++)
+                    {
+                        if (i != Victim)
+                            await control.OpenNodeAsync(i, token);
+                    }
+
+                    var live = Array.FindAll(hosts, host => host.App != null);
+                    _ = await Assert.That(live.Length).IsEqualTo(Width - 1);
+                    owned.ReleaseHeldInternalPort(victim.NodeId);
+                    ListenPortPool.IntegrationTests.ReleasePort(victim.Uri.Port);
+                    var target = RangeGroupAllocation.InitialGroupId(manifest.ClusterId, Victim);
+                    var scenario = applying ? nameof(CrashApplyingVoterAlone) : nameof(CrashSealingVoterAlone);
+                    var observed = await KillAfterAckAsync(directory, scenario, token, async () =>
+                    {
+                        var metadata = await FindLeaderAsync(live, CatalogLogCommand.GroupId, null, token);
+                        var catalog = metadata.App.Services.Require<CatalogHostState>();
+                        await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, token);
+                        var before = catalog.Current!;
+                        var parent = Resolve(before, Primary).Parent;
+                        _ = await Assert.That(parent.Owner).IsNotEqualTo(target);
+                        var source = await FindLeaderAsync(live, parent.Owner.ToString("N"), null, token);
+                        await WaitForCatalogAsync(source, before.Revision, token);
+                        await PutAsync(source, Primary, "catalog-ready", token);
+                        await PutAsync(source, KeyInRange(parent, "second"), "second-confirmed", token);
+                        var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
+                        await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Decided, token);
+                    }, applying ? resume.SetResult : null);
+                    _ = await Assert.That(observed.Loss!.Voter).IsEqualTo(victim.NodeId);
+                    _ = await Assert.That(Decision(observed.View).Change.Successors[0].Owner).IsEqualTo(target);
+                    if (!applying)
+                    {
+                        LargeStage.ParkVolume(directory, nodes, victim.Uri);
+                        DamageParkedJournal(RangeVolume.Preflight(Path.Join(directory, "unavailable-target"), manifest.ClusterId), target.ToString("N"));
+                        resume.SetResult();
+                    }
+
+                    await VerifyRecoveryAsync(live, observed, token, catalogStayedOnline: true);
+                    if (applying)
+                    {
+                        File.Delete(path);
+                        await control.OpenNodeAsync(Victim, token, recovering: true);
+                        var claim = RangeHandoffProof.Identity(manifest.ClusterId, Decision(observed.View).Change);
+                        var app = hosts[Victim].App;
+                        var catalog = app.Services.Require<CatalogHostState>();
+                        var registry = app.Services.Require<ReplicaGroupRegistry>();
+                        await (catalog, registry, claim).WaitUntilAsync(
+                            static state => state.catalog.Current is { } view &&
+                                RangeHandoffProof.Find(view, state.claim) is { Released: > 0, Aborted: false } &&
+                                state.registry.TryGetLog(state.claim.Target.ToString("N"), out _),
+                            TimeSpan.FromSeconds(15), TimeProvider.System, token);
+                        await VerifyRestartedAsync(app, claim, observed.Loss.Interrupted!.Value, token, Primary);
+                    }
+                }
+                finally
+                {
+                    await CloseAsync(hosts);
+                }
+            }
+
+            private static async Task RunSealerAsync(string root, bool applying, CancellationToken token)
+            {
+                var path = Path.Join(root, "genesis.json");
+                var manifest = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(path, token), CatalogGenesisJsonContext.Default.GenesisManifest)!;
+                var members = manifest.Members;
+                var peers = new ServerPeer[Width];
+                for (var i = 0; i < Width; i++)
+                    peers[i] = new ServerPeer { NodeId = members[i].NodeId, Uri = members[i].NativeAddress, InterNodeUri = members[i].PeerAddress };
+
+                var self = members[Victim];
+                var node = new ClusterNode(self.NodeId, self.NativeAddress);
+                var tls = new MtlsOptions
+                {
+                    InternalListenPort = self.PeerAddress.Port,
+                    CaPath = Path.Join(root, "ca.pem"),
+                    CertPfxPath = Path.Join(root, "voter.pfx"),
+                };
+                using var identity = new ClusterIdentity();
+                await using var app = await VoterHost.StartBoundVoterAsync(identity, (node, peers, Width, null), path,
+                    Path.Join(root, node.NodeId), token, childTls: tls);
+                var group = RangeGroupAllocation.InitialGroupId(manifest.ClusterId, Victim);
+                var leader = await FindLeaderAsync([(app, node.Uri)], group.ToString("N"), null, token, TimeSpan.FromSeconds(25));
+                await using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+                await output.WriteLineAsync((Marker + "ready").AsMemory(), token);
+                var catalog = app.Services.Require<CatalogHostState>();
+                await catalog.WaitUntilAsync(static host => host.Current?.Ranges?.Metadata.Decisions is [{ Decision: > 0 }], token);
+                var view = catalog.Current!;
+                var decision = Decision(view);
+                _ = await Assert.That(decision.Ready!.Value.Term).IsEqualTo(leader.Term);
+                _ = await Assert.That(decision.Applied).IsNull();
+                _ = await Assert.That(decision.Published).IsEqualTo(0UL);
+                var claim = RangeHandoffProof.Identity(manifest.ClusterId, decision.Change);
+                var image = await ReadSealedAsync(leader, claim, token, Primary);
+                var evidence = node.NodeId + "," + Convert.ToBase64String(image.Bytes.Span);
+                if (applying)
+                {
+                    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var participant = (RangeParticipant)leader.Committer.Applier.RangeParticipant!;
+                    participant.ItemApplied = async stopping =>
+                    {
+                        entered.SetResult();
+                        await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, stopping);
+                    };
+                    await output.WriteLineAsync((Marker + "armed").AsMemory(), token);
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
+                    evidence += "," + await VerifyStoppedPrefixAsync(leader, claim, token);
+                    _ = await Assert.That(Decision(catalog.Current!)).IsEqualTo(decision);
+                }
+
+                await SignalAsync(decision.DecisionTerm, evidence, view, token);
+                await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, token);
+            }
+        }
+    }
+}

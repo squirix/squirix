@@ -296,7 +296,7 @@ public sealed class ClusterIdentity : IDisposable
     private X509Certificate2 GetOrCreateUntrustedCertificateAuthority() =>
         _untrustedCertificateAuthority ??= TrackCertificate(TestCertificates.CreateStandaloneCertificateAuthority());
 
-    private void ReleaseHeldInternalPort(string nodeId)
+    internal void ReleaseHeldInternalPort(string nodeId)
     {
         if (_internalPorts.TryGetValue(nodeId, out var held))
             held.Dispose();

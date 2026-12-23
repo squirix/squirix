@@ -283,13 +283,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 token);
         }
 
-        private static async Task VerifyRestartedAsync(ServerApplication app, RangeTransferIdentity claim, HandoffLogPosition position, CancellationToken token)
+        private static async Task VerifyRestartedAsync(ServerApplication app, RangeTransferIdentity claim, HandoffLogPosition position, CancellationToken token, string firstKey = Key)
         {
             var group = claim.Target.ToString("N");
             var applier = app.Services.Require<ReplicaGroupAppliers>().For(group);
             await applier.WaitAppliedAsync(position.Index, token).WaitAsync(TimeSpan.FromSeconds(8), TimeProvider.System, token);
             var cache = app.Services.Require<ICacheRawReader<StoredValue>>();
-            foreach (var key in new[] { Key, Second(claim) })
+            foreach (var key in new[] { firstKey, Second(claim) })
             {
                 var entry = cache.GetEntryRaw(new CacheKey("default", key), token);
                 _ = await Assert.That(entry?.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(claim.Target, position.Index));

@@ -188,7 +188,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await output.WriteLineAsync(marker.AsMemory(), token);
             }
 
-            private static async Task<Observation> KillAfterAckAsync(string directory, string scenario, CancellationToken token)
+            private static async Task<Observation> KillAfterAckAsync(string directory, string scenario, CancellationToken token, Func<Task>? onReady = null, Action? onArmed = null)
             {
                 var info = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
                 {
@@ -207,6 +207,18 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var errors = child.StandardError.ReadToEndAsync(token);
                 try
                 {
+                    if (onReady != null)
+                    {
+                        _ = await Assert.That(await ReadAckAsync(child, errors, token)).IsEqualTo(Marker + "ready");
+                        await onReady();
+                    }
+
+                    if (onArmed != null)
+                    {
+                        _ = await Assert.That(await ReadAckAsync(child, errors, token)).IsEqualTo(Marker + "armed");
+                        onArmed();
+                    }
+
                     var line = await ReadAckAsync(child, errors, token);
                     child.Kill(true);
                     await child.WaitForExitAsync(token);
@@ -215,11 +227,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     var fields = line[Marker.Length..].Split('|');
                     var before = CatalogCheckpointStore.DecodeRange(Convert.FromBase64String(fields[2]));
                     var term = ulong.Parse(fields[0], CultureInfo.InvariantCulture);
-                    if (scenario != nameof(CrashWithoutSealingVolume))
+                    if (scenario is not (nameof(CrashWithoutSealingVolume) or nameof(CrashSealingVoterAlone) or nameof(CrashApplyingVoterAlone)))
                         return new Observation(before, term, fields[1]);
 
-                    var seal = fields[1].Split(',', 2);
-                    return new Observation(before, term, string.Empty, new LostSeal(seal[0], Convert.FromBase64String(seal[1])));
+                    var seal = fields[1].Split(',');
+                    HandoffLogPosition? applied = scenario == nameof(CrashApplyingVoterAlone)
+                        ? new HandoffLogPosition(ulong.Parse(seal[2], CultureInfo.InvariantCulture), ulong.Parse(seal[3], CultureInfo.InvariantCulture))
+                        : null;
+                    return new Observation(before, term, string.Empty, new LostSeal(seal[0], Convert.FromBase64String(seal[1]), applied));
                 }
                 finally
                 {
@@ -296,13 +311,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
 
             private static async Task VerifyRecoveryAsync(
-                (ServerApplication App, Uri Address)[] hosts, Observation observed, CancellationToken token)
+                (ServerApplication App, Uri Address)[] hosts, Observation observed, CancellationToken token, bool catalogStayedOnline = false)
             {
                 var before = observed.View;
                 var prior = Decision(before);
                 var id = RangeHandoffProof.Identity(before.ClusterId, prior.Change);
                 var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token, TimeSpan.FromSeconds(40));
-                _ = await Assert.That(metadata.Term).IsGreaterThan(observed.Term);
+                if (catalogStayedOnline)
+                    _ = await Assert.That(metadata.Term).IsGreaterThanOrEqualTo(observed.Term);
+                else
+                    _ = await Assert.That(metadata.Term).IsGreaterThan(observed.Term);
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
                 await (catalog, id).WaitUntilAsync(
                     static state => RangeHandoffProof.Find(state.catalog.Current, state.id) is { Released: > 0, Aborted: false },
@@ -342,6 +360,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     var survivors = Array.ConvertAll(hosts, host => host.App.Services.Require<CatalogHostState>().LocalNodeId);
                     foreach (var leader in new[] { metadata, pair.Source, pair.Target })
                         await VerifySurvivorsAsync(leader, survivors, settled.Revision, token);
+                    if (observed.Loss.Interrupted is { } position)
+                        _ = await Assert.That(proof.Applied).IsEqualTo(position);
                     var bytes = observed.Loss.Image;
                     _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(bytes, out _, out int offset, out int size)).IsTrue();
                     _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(bytes.AsSpan(offset, size), out _, out var receipts)).IsTrue();
@@ -436,7 +456,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 }
             }
 
-            private sealed record LostSeal(string Voter, byte[] Image);
+            private sealed record LostSeal(string Voter, byte[] Image, HandoffLogPosition? Interrupted);
 
             private sealed record Observation(CatalogCheckpoint View, ulong Term, string Expected, LostSeal? Loss = null);
         }
