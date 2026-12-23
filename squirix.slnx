@@ -12,6 +12,7 @@
         <Project Path="src/squirix/Squirix.csproj"/>
     </Folder>
     <Folder Name="/tests/squirix/">
+        <Project Path="tests/squirix/squirix.register.testkit/Squirix.RegisterTestKit.csproj"/>
         <Project Path="tests/squirix/squirix.testkit/Squirix.TestKit.csproj"/>
         <Project Path="tests/squirix/squirix.integration-tests/Squirix.IntegrationTests.csproj"/>
         <Project Path="tests/squirix/squirix.unit-tests/Squirix.UnitTests.csproj"/>

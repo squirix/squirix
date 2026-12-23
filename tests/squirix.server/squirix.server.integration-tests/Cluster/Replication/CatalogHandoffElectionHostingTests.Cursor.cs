@@ -180,6 +180,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _settings = settings;
         }
 
+        internal string StorageDirectory => _paths.Directory;
+
         internal TimeProvider? Clock { get; set; }
 
         internal void EnableWorker(Action<TestServiceCollection> configure, int concurrency = 2)
@@ -197,14 +199,22 @@ public sealed partial class CatalogHandoffElectionHostingTests
         internal Task RestartAsync(Uri endpoint, CancellationToken token) =>
             OpenNodeAsync(Array.FindIndex(_network.Nodes, node => node.Uri == endpoint), token);
 
-        internal async Task RestartWithoutGenesisAsync(CancellationToken token)
+        internal async Task<string[]> StopVotersAsync()
         {
+            var volumes = new string[_settings.Hosts.Length];
             for (var index = 0; index < _settings.Hosts.Length; index++)
             {
                 await _settings.Hosts[index].App.DisposeAsync();
                 _settings.Hosts[index] = default;
+                volumes[index] = Path.Join(_paths.Directory, _network.Nodes[index].NodeId);
             }
 
+            return volumes;
+        }
+
+        internal async Task RestartWithoutGenesisAsync(CancellationToken token)
+        {
+            _ = await StopVotersAsync();
             File.Delete(_paths.Manifest);
             for (var index = 0; index < _network.Nodes.Length; index++)
                 await OpenNodeAsync(index, token, true);

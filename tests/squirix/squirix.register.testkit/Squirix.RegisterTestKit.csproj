@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>$(SquirixTargetFramework)</TargetFramework>
+        <Nullable>enable</Nullable>
+        <IsPackable>false</IsPackable>
+    </PropertyGroup>
+    <ItemGroup>
+        <ProjectReference Include="../../../src/squirix/Squirix.csproj" PrivateAssets="compile"/>
+        <InternalsVisibleTo Include="Squirix.Server.IntegrationTests"/>
+        <Compile Include="../../squirix.e2e.tests/Fixtures/Register*.cs"
+                 Exclude="../../squirix.e2e.tests/Fixtures/RegisterEffects.cs"
+                 Link="Fixtures/%(Filename)%(Extension)"/>
+    </ItemGroup>
+</Project>

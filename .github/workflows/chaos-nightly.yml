@@ -407,6 +407,22 @@ jobs:
               shell: pwsh
               run: ./tools/ci/verify-atomic-history.ps1 -Trx TestResults/dynamic-hosting.trx
 
+            - name: Replay geometry histories
+              shell: pwsh
+              run: |
+                  $classpath = Join-Path $env:RUNNER_TEMP 'geometry.cp'
+                  mvn -B -q -f tools/ci/knossos/pom.xml dependency:build-classpath "-Dmdep.outputFile=$classpath" -DincludeScope=runtime
+                  if ($LASTEXITCODE) { throw 'Cannot resolve Knossos dependencies.' }
+                  python -B tools/ci/knossos/run_batch.py --root TestResults/dynamic-histories --geometry `
+                    --revision (git rev-parse HEAD) --classpath-file $classpath
+                  if ($LASTEXITCODE) { throw 'Geometry history replay failed.' }
+                  $env:SQUIRIX_REGISTER_REPLAY = Join-Path $PWD 'TestResults/dynamic-histories/knossos'
+                  dotnet test --project tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj `
+                    -c Release --no-build --treenode-filter '/*/*/JointRegisterReplayTests/ReplayCapturedBatch' `
+                    --minimum-expected-tests 1 --zero-tests-policy strict --results-directory $env:SQUIRIX_REGISTER_REPLAY `
+                    --report-trx --report-trx-filename internal.trx
+                  if ($LASTEXITCODE) { throw 'Internal geometry replay failed.' }
+
             - name: Upload cluster results
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -418,6 +434,7 @@ jobs:
                       TestResults/revision.json
                       TestResults/dynamic-*.trx
                       TestResults/dynamic-histories/*.json
+                      TestResults/dynamic-histories/knossos/**
                       test-output-dynamic-*.log
 
     parallel-handoff-cp:

@@ -6,7 +6,7 @@ import unittest
 from uuid import UUID
 
 from replay import digest, new_report, run_checker
-from run_batch import check_committed_order, check_contenders, collect, EXITS, FAULTS, SCENARIOS
+from run_batch import check_committed_order, check_contenders, collect, geometry, EXITS, FAULTS, SCENARIOS
 
 SHA = "a" * 40
 
@@ -108,6 +108,49 @@ def fixture(root, replicas):
 
 
 class BatchTests(unittest.TestCase):
+    def test_geometry_requires_both_boundaries_and_exact_effects(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            prefix = root / "geometry-rf3"
+            keys = ["left", "right"]
+            history = register(keys, "geometry-history")
+            for value in range(1, 6):
+                for key in keys:
+                    add(history, key, 3, 1, write=True, value=value)
+                    add(history, key, 3, 2, value=value)
+            save(prefix.with_suffix(".history.json"), history)
+            owner = UUID(int=42)
+            attempts = prefix.with_suffix(".history.json.attempts.json")
+            calls = json.loads(attempts.read_bytes())
+            for row in calls:
+                row["Attempts"][0]["Group"] = owner.hex
+            save(attempts, calls)
+            indices = [1, 2, 6, 7, 8, 9, 13, 14, 15, 16]
+            effects = [dict(Group=owner.hex, Index=i, Term=1, Operation=row[-1][1], Key=row[0],
+                            Value=row[1], Receipt="0100000000") for i, row in zip(indices, history["writes"])]
+            split = dict(operation="split", replicas=3, Owner=str(owner), boundary=11, keys=keys,
+                         Attempt="a", parents=["p"], successors=["l", "r"], active=8, releasing=16, completed=16,
+                         verified=24, Reservation=1, Decision=2, Published=3, Released=4,
+                         fence=dict(Index=3), applied=dict(Index=4), cleanup=dict(Index=5))
+            merge = dict(split, operation="merge", Attempt="b", parents=["l", "r"], successors=["m"],
+                         active=24, releasing=32, completed=32, verified=40,
+                         Reservation=5, Decision=6, Published=7, Released=8,
+                         fence=dict(Index=10), applied=dict(Index=11), cleanup=dict(Index=12))
+            save(prefix.with_suffix(".split.json"), split)
+            save(prefix.with_suffix(".merge.json"), merge)
+            save(prefix.with_suffix(".effects.json"), effects)
+            self.assertEqual("geometry-rf3.history.json", geometry(root, 3)[0])
+            for invalid in (dict(merge, parents=["r", "l"]), dict(merge, releasing=26),
+                            dict(merge, verified=38), dict(merge, Attempt="a")):
+                save(prefix.with_suffix(".merge.json"), invalid)
+                with self.assertRaises(ValueError):
+                    geometry(root, 3)
+            save(prefix.with_suffix(".merge.json"), merge)
+            effects[2]["Index"] = 4
+            save(prefix.with_suffix(".effects.json"), effects)
+            with self.assertRaisesRegex(ValueError, "inside geometry fence"):
+                geometry(root, 3)
+
     def test_observed_winner_must_match_committed_order(self):
         history = register(["k"], "process-chaos")
         add(history, "k", 1, 1, write=True, value=1)

@@ -13,6 +13,9 @@
     </ItemGroup>
 
     <ItemGroup>
+        <Compile Include="../../squirix.e2e.tests/Cache/MultiNode/Failover/JointRegisterReplayTests.cs" Link="Fixtures/JointRegisterReplayTests.cs"/>
+        <Compile Include="../../squirix.e2e.tests/Fixtures/RegisterEffects.cs" Link="Fixtures/RegisterEffects.cs"/>
+        <ProjectReference Include="../../squirix/squirix.register.testkit/Squirix.RegisterTestKit.csproj"/>
         <ProjectReference Include="..\squirix.server.testkit\Squirix.Server.TestKit.csproj"/>
         <ProjectReference Include="..\..\..\src\squirix.protocol-model\Squirix.ProtocolModel.csproj"/>
         <ProjectReference Include="..\..\..\src\squirix.server\Squirix.Server.csproj"/>

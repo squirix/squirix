@@ -293,10 +293,59 @@ def collect(root, replicas, revision, report):
     return inputs
 
 
+def geometry(root, replicas):
+    prefix = root / f"geometry-rf{replicas}"
+    path = prefix.with_suffix(".history.json")
+    raw = path.read_bytes()
+    history = parse(raw)
+    records = attempts(path, history)
+    effects = parse(prefix.with_suffix(".effects.json").read_bytes())
+    check_effects(history, records, effects)
+    positions = {effect["Operation"]: effect["Index"] for effect in effects}
+    check_committed_order(history, positions)
+    keys = history["keys"]
+    require(history["namespace"] == "geometry-history" and history["scope"] == "complete"
+            and len(keys) == len(set(keys)) == 2, "wrong geometry registers")
+    split, merge = [parse(prefix.with_suffix(f".{action}.json").read_bytes()) for action in ("split", "merge")]
+    owner = UUID(split["Owner"]).hex
+    require(split["Owner"] == merge["Owner"] and split["boundary"] == merge["boundary"]
+            and split["Attempt"] != merge["Attempt"] and split["successors"] == merge["parents"]
+            and len(set(split["successors"])) == 2 and len(split["parents"]) == len(merge["successors"]) == 1
+            and len(set(split["parents"] + split["successors"] + merge["successors"])) == 4
+            and split["Released"] < merge["Reservation"] and split["cleanup"]["Index"] < merge["fence"]["Index"]
+            and split["verified"] == merge["active"] and merge["verified"] == history["eventCount"]
+            and all(effect["Group"] == owner for effect in effects), "disconnected geometry transitions")
+    for action, step in (("split", split), ("merge", merge)):
+        active, completed, verified = step["active"], step["completed"], step["verified"]
+        fence, applied, cleanup = (step[k]["Index"] for k in ("fence", "applied", "cleanup"))
+        require(step["operation"] == action and step["replicas"] == replicas and step["keys"] == keys
+                and 0 < step["Reservation"] < step["Decision"] < step["Published"] < step["Released"]
+                and 0 < fence < applied < cleanup and 0 < active < step["releasing"] <= completed < verified,
+                "wrong geometry schedule")
+        require(all(not fence <= index <= cleanup for index in positions.values()), "SET committed inside geometry fence")
+        for key in keys:
+            writes = [row for row in history["writes"] if row[0] == key]
+            reads = [row for row in history["reads"] if row[0] == key]
+            require(any(row[4] and row[-1][3] <= active and positions[row[-1][1]] < fence for row in writes),
+                    "missing pre-fence acknowledgement")
+            for calls in (writes, reads + [row for row in history["failedReadCalls"] if row[0] == key]):
+                require(any(active < row[-1][2] <= step["releasing"] and row[-1][3] <= completed for row in calls),
+                        "missing call during geometry fence")
+            for row in writes:
+                if row[-1][2] > active and row[-1][1] in positions:
+                    require(positions[row[-1][1]] > cleanup, "late SET before geometry release")
+            require(any(row[4] and completed < row[-1][2] and row[-1][3] < read[-1][2] and
+                        read[-1][3] <= verified and read[3] == row[1] for row in writes for read in reads),
+                    "missing acknowledged geometry recovery and readback")
+    return path.name, raw
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--replicas", type=int, choices=(3, 5), required=True)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--replicas", type=int, choices=(3, 5))
+    selection.add_argument("--geometry", action="store_true")
     parser.add_argument("--revision", required=True)
     parser.add_argument("--classpath-file", type=Path, required=True)
     parser.add_argument("--timeout", type=int, default=120)
@@ -306,7 +355,12 @@ def main():
     report = new_report()
     try:
         require(args.timeout > 0, "timeout must be positive")
-        inputs = collect(args.root, args.replicas, args.revision, report)
+        if args.geometry:
+            require(re.fullmatch("[0-9a-f]{40}", args.revision), "expected full revision SHA")
+            report.update(revision=args.revision, workload="geometry")
+            inputs = [geometry(args.root, rf) for rf in (3, 5)]
+        else:
+            inputs = collect(args.root, args.replicas, args.revision, report)
         run_checker(args, report, inputs)
     except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError) as failure:
         report["error"] = str(failure)

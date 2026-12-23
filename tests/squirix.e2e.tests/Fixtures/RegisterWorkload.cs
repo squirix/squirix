@@ -182,7 +182,7 @@ internal sealed class RegisterWorkload
         }
     }
 
-    private static bool ExpectedFailure(SquirixTransportException error) =>
+    internal static bool ExpectedFailure(SquirixTransportException error) =>
         error.Status.IsRouteRefusal || error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded or
             CacheTransportStatusCode.ResourceExhausted;
 }

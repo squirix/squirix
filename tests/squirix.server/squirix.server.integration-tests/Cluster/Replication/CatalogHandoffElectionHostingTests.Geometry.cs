@@ -4,7 +4,9 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.E2ETests.Fixtures;
 using Squirix.Networking.Scurry;
+using Squirix.RegisterTestKit;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
@@ -50,15 +52,24 @@ public sealed partial class CatalogHandoffElectionHostingTests
         var peers = ConnectParticipants(services).RangePeers(catalog, services.Require<ReplicaGroupCommitters>(), null);
         await using var writer = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(source.App), token);
         await using var reader = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(source.App), token);
-        await RoundAsync([parent], [left, right], "before-split");
-        await RoundAsync([left, right], [merged], "before-merge");
+        var output = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? control.StorageDirectory;
+        _ = Directory.CreateDirectory(output);
+        var prefix = Path.Join(output, $"geometry-rf{nodes.Length}");
+        var history = await GeometryRegisters.RunAsync(source.Address, keys, prefix + ".history.json", async registers =>
+        {
+            await RoundAsync([parent], [left, right], "before-split", registers);
+            await RoundAsync([left, right], [merged], "before-merge", registers);
+        }, token);
         foreach (var key in keys)
         {
             _ = await Assert.That(await writer.SendAsync(token, "SET", key, "after-merge")).IsEqualTo("+OK");
             _ = await Assert.That(await reader.SendAsync(token, "GET", key)).IsEqualTo("after-merge");
         }
 
-        async Task RoundAsync(RangeRoute[] parents, RangeRoute[] successors, string value)
+        var volumes = await control.StopVotersAsync();
+        await RegisterEffects.VerifyAsync(prefix + ".effects.json", volumes, history, token);
+
+        async Task RoundAsync(RangeRoute[] parents, RangeRoute[] successors, string value, GeometryRegisters registers)
         {
             foreach (var key in keys)
                 _ = await Assert.That(await writer.SendAsync(token, "SET", key, value + key)).IsEqualTo("+OK");
@@ -73,7 +84,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await WaitForCatalogAsync(source, catalog.Current!.Revision, token);
             await CursorWire.VerifyRefusedAsync(source, parents[0].Epoch, keys, false, null, token);
             await CursorWire.VerifyRespRefusedAsync(source.App, keys, (null, source, parents[0].Epoch), token);
-            await AdvanceAsync(true);
+            var active = registers.Position;
+            long releasing = 0;
+            await registers.ExerciseFenceAsync(
+                () =>
+                {
+                    releasing = registers.Position;
+                    return AdvanceAsync(true);
+                },
+                token);
+            var released = registers.Position;
             var published = catalog.Current!;
             await WaitForCatalogAsync(source, published.Revision, token);
             foreach (var route in successors)
@@ -98,8 +118,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(await reader.SendAsync(token, "GET", key)).IsEqualTo(value + key);
             }
 
+            await registers.VerifyAsync(token);
             var witness = new
             {
+                active,
+                releasing,
+                completed = released,
+                verified = registers.Position,
                 operation = parents.Length == 1 ? "split" : "merge",
                 replicas = nodes.Length,
                 change.Attempt,
@@ -117,6 +142,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 keys,
                 values = keys.Select(key => value + key),
             };
+            await File.WriteAllTextAsync(prefix + "." + witness.operation + ".json", JsonSerializer.Serialize(witness), token);
             await Console.Out.WriteLineAsync(("geometry-history " + JsonSerializer.Serialize(witness)).AsMemory(), token);
 
             async Task AdvanceAsync(bool release)
