@@ -108,7 +108,7 @@ internal static class ServerHostingComposition
         if (services.Find<RangeVolume>() is { } volume)
         {
             await volume.InitializeAsync(cancellationToken).ConfigureAwait(false);
-            _ = RestrictDirectory(services, volume.DataDirectory);
+            RestrictDirectory(services, volume.DataDirectory, warnAboutLock: false);
         }
         else
         {
@@ -348,9 +348,7 @@ internal static class ServerHostingComposition
         var directoryLock = RangeVolume.AcquireLegacyLock(dataDir);
         try
         {
-            var logger = RestrictDirectory(sp, directoryLock.Directory);
-            if (!directoryLock.IsEnforced)
-                StorageLog.DataDirectoryLockNotEnforced(logger, directoryLock.Directory);
+            RestrictDirectory(sp, directoryLock.Directory, warnAboutLock: !directoryLock.IsEnforced);
 
             return directoryLock;
         }
@@ -361,7 +359,7 @@ internal static class ServerHostingComposition
         }
     }
 
-    private static IServerLogger<DataDirectoryLock> RestrictDirectory(IServiceProvider sp, string directory)
+    private static void RestrictDirectory(IServiceProvider sp, string directory, bool warnAboutLock)
     {
         var logger = sp.Require<IServerLoggerFactory>().CreateLogger<DataDirectoryLock>();
         var tightened = DataDirectoryPermissions.TightenExisting(directory);
@@ -371,7 +369,8 @@ internal static class ServerHostingComposition
         if (tightened.RootRefused)
             StorageLog.DataDirectoryRootNotRestricted(logger, directory);
 
-        return logger;
+        if (warnAboutLock)
+            StorageLog.DataDirectoryLockNotEnforced(logger, directory);
     }
 
     /// <summary>Registers persistence, follower-group storage, and the replica group registry on the service collection.</summary>

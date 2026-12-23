@@ -88,6 +88,7 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         var scope = Correlation.CreateScopeState(null, "node-a", "/cache/SetEntry");
         var request = ICacheRequestContext.Mock(MockBehavior.Strict);
         _ = request.LogScope.Returns(scope);
+        _ = request.ClusterDirectHint.Returns((ClusterDirectHint?)null);
 
         var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k1"), Entry(), cancellationToken, request.Object), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
         var transport = error.ToServerCallException();
