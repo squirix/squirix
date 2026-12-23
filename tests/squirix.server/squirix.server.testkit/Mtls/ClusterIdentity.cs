@@ -22,6 +22,7 @@ public sealed class ClusterIdentity : IDisposable
 {
     private const string FabricWithoutMtlsMessage = "A partition fabric needs a topology with internode mTLS: the node would otherwise dial its peers directly.";
 
+    private readonly SemaphoreSlim _bindGate = new(1, 1);
     private readonly Dictionary<string, HeldPort> _internalPorts = [with(StringComparer.Ordinal)];
     private readonly List<X509Certificate2> _ownedCertificates = [];
     private TestBundle? _bundle;
@@ -62,6 +63,7 @@ public sealed class ClusterIdentity : IDisposable
         _bundle?.Dispose();
         _bundle = null;
         _internalPorts.Clear();
+        _bindGate.Dispose();
     }
 
     /// <summary>Builds peer entries for a multi-node topology, including dedicated internode URLs.</summary>
@@ -152,9 +154,18 @@ public sealed class ClusterIdentity : IDisposable
         PartitionFabric? fabric,
         CancellationToken cancellationToken = default)
     {
-        var result = await ResolveNodeStartupAsync(cluster, profile, fabric, cancellationToken).ConfigureAwait(false);
-        ReleaseHeldInternalPort(cluster.NodeId);
-        return result;
+        // Concurrent hosts share this identity's certificate bundle and port reservations.
+        await _bindGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var result = await ResolveNodeStartupAsync(cluster, profile, fabric, cancellationToken).ConfigureAwait(false);
+            ReleaseHeldInternalPort(cluster.NodeId);
+            return result;
+        }
+        finally
+        {
+            _ = _bindGate.Release();
+        }
     }
 
     internal void ReleaseHeldInternalPort(string nodeId)

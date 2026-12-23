@@ -31,7 +31,7 @@ public sealed class ProtocolSafetyModelTests
     [Test]
     public async Task MembershipElectsAtMostOneLeaderPerTerm()
     {
-        var result = ExploreRunner.Run(ExploreProfile.SmallElection(), BrokenMode.None);
+        var result = SmallElectionResults.Sound;
         _ = await Assert.That(result.FixedPointReached).IsTrue();
         _ = await Assert.That(result.Violation).IsNull();
         _ = await Assert.That(result.StatesVisited > 1).IsTrue();

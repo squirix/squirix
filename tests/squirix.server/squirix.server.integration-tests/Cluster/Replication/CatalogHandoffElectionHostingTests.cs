@@ -145,11 +145,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             using var owned = identity!;
             using var directory = scenario.LoseVolume ? TempDirectory.CreateShortPath() : new TempDirectory("catalog-handoff-election");
             var voters = CreateVoters(peers, replicas);
-            var manifest = RangeHostingManifest.Create(
-                Guid.NewGuid(),
-                [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
-                replicas,
-                [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
+            var manifest = CreateManifest(voters, replicas);
             var hosts = new (ServerApplication App, Uri Address)[replicas];
             var path = Path.Join(directory, "genesis.json");
             try
@@ -157,7 +153,10 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
                 var cursorHandoff = cursor != CursorSchedule.None;
                 var setup = network ?? (scenario.LoseBoth || cursorHandoff ? new ReplicaNetworkFaults() : null);
-                var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, probe != null || cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader));
+                var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, probe != null || cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader))
+                {
+                    UseFastElections = restart == RestartPoint.None && apply == null && probe == null && !scenario.LoseVolume && !scenario.LargeAfter,
+                };
                 var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (restart == RestartPoint.SealingLeader || apply != null)
                     FullRestart.DelayWorkers(control, handoff.Task, apply?.Ballots);
@@ -297,6 +296,13 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             await WaitForCatalogAsync(receiver, completed.Revision, token);
             return receiver;
         }
+
+        private static GenesisManifest CreateManifest(CatalogNodeIdentity[] voters, int replicas) =>
+            RangeHostingManifest.Create(
+                Guid.NewGuid(),
+                [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
+                replicas,
+                [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
 
         private static async Task DisposeHostsAsync((ServerApplication App, Uri Address)[] hosts, ClusterNode[] nodes, GenesisManifest manifest)
         {

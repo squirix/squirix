@@ -27,7 +27,7 @@ public sealed class ProtocolModelEngineTests
     [Test]
     public async Task ExplorerRejectsBrokenVoteRule()
     {
-        var result = ExploreRunner.Run(ExploreProfile.SmallElection(), BrokenMode.Vote);
+        var result = SmallElectionResults.BrokenVote;
         _ = await Assert.That(result.Violation).IsNotNull();
         _ = await Assert.That(result.Violation.Invariant).IsEqualTo("ElectionSafety");
     }
@@ -90,7 +90,7 @@ public sealed class ProtocolModelEngineTests
     [Test]
     public async Task ReducedAndUnreducedSearchAgree()
     {
-        var reduced = ExploreRunner.Run(ExploreProfile.SmallElection(), BrokenMode.None);
+        var reduced = SmallElectionResults.Sound;
         var unreduced = ExploreRunner.Run(ExploreProfile.SmallElection(false), BrokenMode.None);
 
         _ = await Assert.That(reduced.Violation).IsNull();
@@ -99,7 +99,7 @@ public sealed class ProtocolModelEngineTests
         _ = await Assert.That(unreduced.FixedPointReached).IsTrue();
         _ = await Assert.That(unreduced.StatesVisited >= reduced.StatesVisited).IsTrue();
 
-        var brokenReduced = ExploreRunner.Run(ExploreProfile.SmallElection(), BrokenMode.Vote);
+        var brokenReduced = SmallElectionResults.BrokenVote;
         var brokenUnreduced = ExploreRunner.Run(ExploreProfile.SmallElection(false), BrokenMode.Vote);
         _ = await Assert.That(brokenReduced.Violation).IsNotNull();
         _ = await Assert.That(brokenUnreduced.Violation).IsNotNull();

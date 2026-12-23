@@ -4,10 +4,10 @@ using TUnit.Core.Interfaces;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
-/// <summary>Runs at most two isolated catalog clusters at once across all hosting fixtures.</summary>
+/// <summary>Shares a four-cluster budget across catalog and partition fixtures.</summary>
 [Immutable]
 public sealed class CatalogHostingLimit : IParallelLimit
 {
     /// <inheritdoc />
-    public int Limit => Math.Min(2, Environment.ProcessorCount);
+    public int Limit => Math.Min(4, Environment.ProcessorCount);
 }

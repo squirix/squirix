@@ -4,11 +4,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
@@ -185,16 +187,22 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         internal TimeProvider? Clock { get; set; }
 
+        internal bool UseFastElections { get; init; }
+
         internal void EnableWorker(Action<TestServiceCollection> configure, int concurrency = 2)
         {
             _concurrency = concurrency;
             _schedule = configure;
         }
 
-        internal async Task StartAllAsync(CancellationToken token)
+        internal Task StartAllAsync(CancellationToken token, bool recovering = false)
         {
-            for (var index = 0; index < _network.Nodes.Length; index++)
-                await OpenNodeAsync(index, token);
+            // Await every startup, including on failure, before the fixture disposes any hosts.
+            var starts = new Task[_network.Nodes.Length];
+            for (var index = 0; index < starts.Length; index++)
+                starts[index] = OpenNodeAsync(index, token, recovering);
+
+            return Task.WhenAll(starts);
         }
 
         internal Task RestartAsync(Uri endpoint, CancellationToken token) =>
@@ -217,8 +225,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         {
             _ = await StopVotersAsync();
             File.Delete(_paths.Manifest);
-            for (var index = 0; index < _network.Nodes.Length; index++)
-                await OpenNodeAsync(index, token, true);
+            await StartAllAsync(token, true);
         }
 
         internal async Task OpenNodeAsync(int slot, CancellationToken token, bool recovering = false)
@@ -232,8 +239,24 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 recovering ? null : _paths.Manifest,
                 disk,
                 token,
-                configuration: (resp, null, Clock, _settings.Faults?.Bind(node.NodeId, _schedule) ?? _schedule, _concurrency));
+                configuration: (resp, null, Clock, Configure, _concurrency));
             _settings.Hosts[slot] = (app, node.Uri);
+
+            void Configure(TestServiceCollection services)
+            {
+                if (UseFastElections && Clock == null)
+                {
+                    var timing = TestElectionTiming.ProductDefaults with
+                    {
+                        ElectionTimeout = TimeSpan.FromMilliseconds(700),
+                        MaxJitter = TimeSpan.FromMilliseconds(500),
+                        LeaderWaitTimeout = TestElectionTiming.ProductDefaults.Round,
+                    };
+                    _ = services.RemoveAll<ElectionTimerOptions>().AddSingleton(timing.ToOptions(node.NodeId));
+                }
+
+                (_settings.Faults?.Bind(node.NodeId, _schedule) ?? _schedule)(services);
+            }
         }
     }
 }
