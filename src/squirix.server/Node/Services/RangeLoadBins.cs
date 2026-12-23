@@ -32,12 +32,12 @@ internal sealed class RangeLoadBins
         ref var bin = ref _bins[index];
         if (bin.Reads == 0 && bin.Writes == 0)
         {
-            bin = new(hash, hash, write ? 0 : 1, write ? 1 : 0, bytes, bytes);
+            bin = new RangeLoadBin(hash, hash, write ? 0 : 1, write ? 1 : 0, bytes, bytes);
             _occupied++;
             return;
         }
 
-        bin = new(
+        bin = new RangeLoadBin(
             Math.Min(bin.Hash, hash),
             Math.Max(bin.Last, hash),
             checked(bin.Reads + (write ? 0 : 1)),

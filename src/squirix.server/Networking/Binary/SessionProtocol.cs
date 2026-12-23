@@ -39,7 +39,14 @@ internal static class SessionProtocol
         var writer = connection.Transport.Output;
         writer.GetSpan(1)[0] = allowed ? accepted : Frames.Rejected;
         writer.Advance(1);
+#if SQUIRIX_RPC_TRACE
+        var trace = AppContext.GetData("Squirix.RpcTrace") as Action<string, int, int, long>;
+        trace?.Invoke("accept", connection.RemoteEndPoint?.Port ?? 0, -1, connection.LocalEndPoint?.Port ?? 0);
+#endif
         _ = await writer.FlushAsync(timeout.Token).ConfigureAwait(false);
+#if SQUIRIX_RPC_TRACE
+        trace?.Invoke("flushed", connection.RemoteEndPoint?.Port ?? 0, -1, connection.LocalEndPoint?.Port ?? 0);
+#endif
         if (!allowed)
             return;
         connection.SupportsExtendedFrames = (mode & Frames.ExtendedMode) != 0;
@@ -100,12 +107,20 @@ internal static class SessionProtocol
             TimeProvider.System,
             connection.ConnectionClosed,
             connection.SupportsExtendedFrames ? services.Require<LargeCacheRequests>() : null);
+#if SQUIRIX_RPC_TRACE
+        pump.TracePort = connection.RemoteEndPoint?.Port ?? 0;
+#endif
         await pump.RunAsync(lifetime.Token).ConfigureAwait(false);
     }
 
     private static async ValueTask<BinaryResponse> ProcessAsync(CallState state, ConnectionPump.RequestFrame frame, ReadOnlyMemory<byte> body, TimeSpan elapsed, Task predecessor)
     {
         var timeout = TimeSpan.FromMilliseconds(Math.Min(frame.Control & 0xffff, RpcAttemptTimeout.OperationDeadline.TotalMilliseconds)) - elapsed;
+#if SQUIRIX_RPC_TRACE
+        var trace = AppContext.GetData("Squirix.RpcTrace") as Action<string, int, int, long>;
+        var port = state.Connection.RemoteEndPoint?.Port ?? 0;
+        trace?.Invoke("dispatch", port, frame.Id, timeout.Ticks / TimeSpan.TicksPerMillisecond);
+#endif
         if (timeout <= TimeSpan.Zero)
             return new BinaryResponse(FrameStatus.DeadlineExceeded);
         var operationId = Frames.ReadOperationId(frame.Control);
@@ -127,7 +142,14 @@ internal static class SessionProtocol
                 return new BinaryResponse(FrameStatus.InvalidArgument);
 
             var callContext = new CacheRequestDispatcher.Request(call, budget, predecessor, ValueBytes: frame.ValueBytes, ReportUnknownMutationOutcome: call.ClusterDirectHint != null, Names: state.Connection.Names);
-            return await state.Operations.ExecuteAsync(Unsafe.BitCast<int, BinaryOperation>(operationId), body, in callContext).ConfigureAwait(false);
+#if SQUIRIX_RPC_TRACE
+            trace?.Invoke("execute", port, frame.Id, operationId);
+#endif
+            var response = await state.Operations.ExecuteAsync(Unsafe.BitCast<int, BinaryOperation>(operationId), body, in callContext).ConfigureAwait(false);
+#if SQUIRIX_RPC_TRACE
+            trace?.Invoke("result", port, frame.Id, Unsafe.BitCast<FrameStatus, int>(response.Status));
+#endif
+            return response;
         }
         catch (ServerCallException error)
         {
@@ -143,6 +165,9 @@ internal static class SessionProtocol
         }
         finally
         {
+#if SQUIRIX_RPC_TRACE
+            trace?.Invoke("finished", port, frame.Id, deadline.IsCancellationRequested ? 1 : 0);
+#endif
             if (scope is { } requestScope)
                 await requestScope.DisposeAsync().ConfigureAwait(false);
         }

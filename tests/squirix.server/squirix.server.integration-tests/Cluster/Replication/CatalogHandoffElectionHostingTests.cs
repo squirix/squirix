@@ -128,10 +128,16 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             token);
     }
 
+    private readonly record struct HandoffScenario(
+        bool LoseSource = false, bool LoseBoth = false, bool LargeAfter = false, bool LoseVolume = false, bool FunctionalTransfer = false)
+    {
+        internal bool UseFastElections(bool hasProbe) => (!hasProbe || FunctionalTransfer) && !LoseVolume && !LargeAfter;
+    }
+
     private static class Handoff
     {
         internal static async Task RunHandoffAsync(
-            (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario,
+            HandoffScenario scenario,
             CancellationToken token,
             ReplicaNetworkFaults? network = null,
             int replicas = 3,
@@ -156,7 +162,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                 var setup = network ?? (scenario.LoseBoth || cursorHandoff ? new ReplicaNetworkFaults() : null);
                 var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, probe != null || cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader))
                 {
-                    UseFastElections = restart == RestartPoint.None && apply == null && probe == null && !scenario.LoseVolume && !scenario.LargeAfter,
+                    UseFastElections = restart == RestartPoint.None && apply == null && scenario.UseFastElections(probe != null),
                 };
                 var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (restart == RestartPoint.SealingLeader || apply != null)
@@ -1014,9 +1020,10 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         internal static async Task<(Authority Source, Authority Target)> FindAsync(
             (ServerApplication App, Uri Address)[] hosts, (string Source, string Target) groups, ServerApplication? removed, CancellationToken token)
         {
-            var source = await FindLeaderAsync(hosts, groups.Source, removed, token);
-            var target = await FindLeaderAsync(hosts, groups.Target, removed, token);
-            return (source, target);
+            var leaders = await Task.WhenAll(
+                FindLeaderAsync(hosts, groups.Source, removed, token),
+                FindLeaderAsync(hosts, groups.Target, removed, token));
+            return (leaders[0], leaders[1]);
         }
 
         internal static Task WaitForViewsAsync((Authority Source, Authority Target) pair, ulong revision, CancellationToken token) =>

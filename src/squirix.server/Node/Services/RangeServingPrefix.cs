@@ -76,14 +76,14 @@ internal sealed class RangeServingPrefix
     }
 
     internal RangeServingPrefix AfterTransfer(RangeGroupImage image, RangeTransferReplay replay) =>
-        ReferenceEquals(image.Receipts, Image.Receipts) ? new(image, replay, Retained) : new(image, replay);
+        ReferenceEquals(image.Receipts, Image.Receipts) ? new RangeServingPrefix(image, replay, Retained) : new RangeServingPrefix(image, replay);
 
     internal RangeServingPrefix AfterMutation(RangeGroupImage image, RangeTransferReplay replay)
     {
         var retained = Retained;
         if (image.Receipts.Length > Image.Receipts.Length)
-            retained = retained.Add(new(1, RangeRetryCheckpoint.Measure(in image.Receipts[^1])));
-        return new RangeServingPrefix(image, replay, retained) { ControlPrefix = this.ControlPrefix };
+            retained = retained.Add(new RangeReceiptBudget(1, RangeRetryCheckpoint.Measure(in image.Receipts[^1])));
+        return new RangeServingPrefix(image, replay, retained) { ControlPrefix = ControlPrefix };
     }
 
     internal bool Matches(Guid cluster, Guid group, ulong configuration, HandoffLogPosition applied) =>

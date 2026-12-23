@@ -36,7 +36,7 @@ public sealed class RangePartitionerTests
             _ = await Assert.That(RangePartitioner.HashUtf8(Encoding.UTF8.GetBytes(key))).IsEqualTo(expected);
             _ = await Assert.That(RangeBoundaryCodec.TryWrite(field, expected, false, out var size)).IsTrue();
             _ = await Assert.That(size).IsEqualTo(9);
-            _ = await Assert.That(RangeBoundaryCodec.TryRead(field, false, out UInt128 stored)).IsTrue();
+            _ = await Assert.That(RangeBoundaryCodec.TryRead(field, false, out var stored)).IsTrue();
             _ = await Assert.That(stored).IsEqualTo((UInt128)expected);
         }
     }

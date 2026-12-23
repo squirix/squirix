@@ -235,6 +235,9 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
         private Connection(TcpClient socket, Stream stream, bool supportsMutationReplay, bool supportsExtendedFrames)
         {
             _socket = socket;
+#if SQUIRIX_RPC_TRACE
+            RpcTraceSink.Record(socket, "connected", (socket.Client.LocalEndPoint as System.Net.IPEndPoint)?.Port ?? 0, (socket.Client.RemoteEndPoint as System.Net.IPEndPoint)?.Port ?? 0);
+#endif
             _stream = stream;
             SupportsMutationReplay = supportsMutationReplay;
             SupportsExtendedFrames = supportsExtendedFrames;
@@ -411,6 +414,9 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             if (preventReplay && request.Size < 0)
                 pending.UnmeasuredMutation = request.Message;
             var operation = pending.Operation;
+#if SQUIRIX_RPC_TRACE
+            RpcTraceSink.Record(_socket, "enqueue", id, options.Expires);
+#endif
             Volatile.Write(ref _pending[id], pending);
             if (!_outgoing.Writer.TryWrite(new Outgoing(pending, request)))
             {
@@ -463,6 +469,9 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             for (var count = 0; count < PendingCapacity && _outgoing.Reader.TryRead(out var outgoing); count++)
             {
                 var item = outgoing.Call;
+#if SQUIRIX_RPC_TRACE
+                RpcTraceSink.Record(_socket, "dequeue", item.Id, item.Expires);
+#endif
                 if (!PrepareFrame(in outgoing, buffer.AsSpan(size), out var request, out var filled))
                     continue;
 
@@ -480,6 +489,9 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
                 }
 
                 var timeout = RemainingMilliseconds(item, now);
+#if SQUIRIX_RPC_TRACE
+                RpcTraceSink.Record(_socket, "frame", item.Id, timeout);
+#endif
                 if (filled)
                     request.WriteHeader(buffer.AsSpan(size), item.Id, timeout);
                 else
@@ -489,7 +501,15 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             }
 
             if (size > 0)
+            {
+#if SQUIRIX_RPC_TRACE
+                RpcTraceSink.Record(_socket, "write", -1, size);
+#endif
                 await _stream.WriteAsync(buffer.AsMemory(0, size), _stopToken).ConfigureAwait(false);
+#if SQUIRIX_RPC_TRACE
+                RpcTraceSink.Record(_socket, "written", -1, size);
+#endif
+            }
         }
 
         private bool PrepareFrame(in Outgoing outgoing, Span<byte> target, out BinaryClientRequest request, out bool filled)
@@ -598,6 +618,9 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
         private void PublishReply(int id, IPendingCall pending, in BinaryClientReply reply)
         {
+#if SQUIRIX_RPC_TRACE
+            RpcTraceSink.Record(_socket, "reply", id, reply.Failure?.StatusCode.GetHashCode() ?? 0);
+#endif
             if (Interlocked.Exchange(ref _pending[id], null) == null)
                 return;
 
@@ -769,6 +792,9 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             private void CancelClaimed()
             {
                 var timedOut = !_options.CallerToken.IsCancellationRequested;
+#if SQUIRIX_RPC_TRACE
+                RpcTraceSink.Record(_connection._socket, timedOut ? "deadline" : "cancel", Id, _options.Expires);
+#endif
                 var token = timedOut && _options.Expires != 0 ? new CancellationToken(true) : CancellationToken;
                 ReleaseRegistration();
                 var validationError = timedOut ? ValidateUnsentMutation() : null;

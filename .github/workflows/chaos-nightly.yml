@@ -139,7 +139,7 @@ jobs:
                   SQUIRIX_RESP_JOIN_PACE_MS: '0'
               with:
                   os: windows-latest
-                  suite: dynamic-process
+                  suite: dynamic-correctness
                   build: 'true'
 
             - name: Check test counts
@@ -149,10 +149,11 @@ jobs:
                     'dynamic-process' = @(
                       'ClientRecoversAfterSeedAndLeaderExit(3)', 'ClientRecoversAfterSeedAndLeaderExit(4)', 'ClientRecoversAfterSeedAndLeaderExit(5)',
                       'CandidateRestoresMovedRangeRf3', 'CandidateRestoresMovedRangeRf5', 'CatalogQuorumLossFencesAdmission',
-                      'DataQuorumLossKeepsCatalogAdmission', 'ReplacedMetadataVoterKeepsAdmission',
+                      'DataQuorumLossKeepsCatalogAdmission',
                       'RegisterHandoffKeepsLegalHistoryRf3', 'RegisterHandoffKeepsLegalHistoryRf5',
                       'RespClientRecoversAfterRangeMoveRf3', 'RespClientRecoversAfterRangeMoveRf5'
                     )
+                    'dynamic-metadata' = @('ReplacedMetadataVoterKeepsAdmission')
                   }
                   foreach ($suite in $expected.Keys) {
                     [xml]$report = Get-Content -Raw "TestResults/$suite.trx"

@@ -325,13 +325,13 @@ public sealed class RangeAdaptivePlannerTests
             {
                 Budget = new RangePlacementBudget(1, 3, 32, 3, 2, spare ? [Host(a), Host(b), Host(c), Host(d)] : [Host(a), Host(b), Host(c)]),
             };
-            const ulong Midpoint = 1UL << 63;
+            const ulong midpoint = 1UL << 63;
             State = new CatalogCheckpoint(Id(1), 4, membership)
             {
                 Groups = new CatalogGroupDirectory([placement], membership, 4),
                 Ranges = new RangeCatalogState(
                     4,
-                    coldPair ? [new(Range, 0, Midpoint, Group, 1), new(Neighbor, Midpoint, RangeBoundaryCodec.EndOfSpace, Group, 1)] : [new(Range, 0, RangeBoundaryCodec.EndOfSpace, Group, 1)],
+                    coldPair ? [new(Range, 0, midpoint, Group, 1), new(Neighbor, midpoint, RangeBoundaryCodec.EndOfSpace, Group, 1)] : [new(Range, 0, RangeBoundaryCodec.EndOfSpace, Group, 1)],
                     metadata),
             };
             State.Validate();

@@ -6,6 +6,7 @@ using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Disk;
 using Squirix.Server.Acorin.Staging;
 using Squirix.Server.Logging;
+using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -20,7 +21,8 @@ public sealed class ReadCacheTests
     [Test]
     public async Task RepeatedReadKeepsDirtySlots()
     {
-        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
+        using var scratchRoot = new TempDirectory("scratch");
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), scratchRoot);
         using var store = CreateFullStore(folder);
         var before = store.BackingBytes;
         for (var i = 0; i < 3; i++)
@@ -45,7 +47,8 @@ public sealed class ReadCacheTests
     [Test]
     public async Task OwnedCopySurvivesReplacementAndRemoval()
     {
-        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
+        using var scratchRoot = new TempDirectory("scratch");
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), scratchRoot);
         using var store = CreateFullStore(folder);
         var reads = 0;
         store.ColdReadCompleted = () => reads++;
@@ -69,7 +72,8 @@ public sealed class ReadCacheTests
     [Test]
     public async Task ExpiringRecordRespectsDeadline()
     {
-        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
+        using var scratchRoot = new TempDirectory("scratch");
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), scratchRoot);
         using var store = CreateFullStore(folder, 12);
         for (var i = 0; i < 3; i++)
             _ = await Assert.That(ReadValue(store, 11, out _)).IsTrue();
@@ -80,7 +84,8 @@ public sealed class ReadCacheTests
     [Test]
     public async Task OverwriteWinsDuringAdmission()
     {
-        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
+        using var scratchRoot = new TempDirectory("scratch");
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), scratchRoot);
         using var store = CreateFullStore(folder);
         _ = ReadValue(store, 0, out _);
         using var release = new ManualResetEventSlim();

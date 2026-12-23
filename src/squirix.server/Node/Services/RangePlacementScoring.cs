@@ -112,7 +112,7 @@ internal static class RangePlacementScoring
         if (rejection != Rejection.None)
             return rejection;
 
-        score = new(before, peak, settled, milliseconds);
+        score = new Score(before, peak, settled, milliseconds);
         if (candidate.Action is RangePlacementKind.Merge or RangePlacementKind.Colocate)
         {
             var acceptable = candidate.ReclaimedBytes > 0 && before < policy.Low && settled < policy.Low &&

@@ -82,7 +82,7 @@ public sealed class NativeRangeWireTests
     [Arguments(true)]
     public async Task RoundTripsRangeCoordinates(bool asking)
     {
-        const byte Version = 2;
+        const byte version = 2;
         var hint = new ClusterDirectHint(Group, 3, 4, asking)
         {
             Range = new NativeRangeStamp(Guid.NewGuid(), Guid.NewGuid(), 5, asking ? Guid.NewGuid() : Guid.Empty, RangePartitioner.Hash(Key))
@@ -93,7 +93,7 @@ public sealed class NativeRangeWireTests
         var request = Request();
         var call = new ClusterDirectCall { Operation = BinaryOperation.GetDistributed, Hint = hint, PayloadMessage = request };
         var encoded = call.ToByteArray();
-        _ = await Assert.That(encoded[0]).IsEqualTo(Version);
+        _ = await Assert.That(encoded[0]).IsEqualTo(version);
         var parsed = ClusterDirectCall.Parser.ParseFrom(encoded);
         _ = await Assert.That(parsed.Operation).IsEqualTo(call.Operation);
         _ = await Assert.That(parsed.Hint).IsEqualTo(hint);
@@ -101,7 +101,7 @@ public sealed class NativeRangeWireTests
 
         var redirect = new ClusterNativeRedirect { Hint = hint, Address = Address };
         var frame = redirect.ToByteArray();
-        _ = await Assert.That(frame[0]).IsEqualTo(Version);
+        _ = await Assert.That(frame[0]).IsEqualTo(version);
         var failure = DecodeFailure(frame);
         _ = await Assert.That(failure.StatusCode).IsEqualTo(CacheTransportStatusCode.FailedPrecondition);
         _ = await Assert.That(failure.Status.Redirect!.Hint).IsEqualTo(hint);

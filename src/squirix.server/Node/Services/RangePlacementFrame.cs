@@ -66,7 +66,7 @@ internal sealed class RangePlacementFrame
                 common = Math.Min(common, growth);
                 maximum = Math.Max(maximum, growth);
                 var host = _hosts[voter];
-                var demand = Add(host.Before, new(growth, 0, 0, 0, 0));
+                var demand = Add(host.Before, new RangePlacementResources(growth, 0, 0, 0, 0));
                 _hosts[voter] = host with { Before = demand, Peak = demand, Settled = demand };
             }
 
@@ -103,7 +103,7 @@ internal sealed class RangePlacementFrame
 
         // Apportion measured CPU by occupied execution time. Idle time is never credited to a move.
         var share = Scale(sample.Resources.CpuTicks, service, Math.Max(sample.Resources.WindowTicks, _work[source]));
-        return new(0, 0, Rate(share, sample.Resources.WindowTicks), Rate(bytes, sample.Resources.WindowTicks), 0);
+        return new RangePlacementResources(0, 0, Rate(share, sample.Resources.WindowTicks), Rate(bytes, sample.Resources.WindowTicks), 0);
     }
 
     internal RangePlacementResources LeaderShift(string leader, string target, Guid group)
@@ -132,7 +132,7 @@ internal sealed class RangePlacementFrame
         }
 
         var share = Scale(sample.Resources.CpuTicks, apply, Math.Max(sample.Resources.WindowTicks, _work[node]));
-        return new(0, 0, Rate(share, sample.Resources.WindowTicks), Rate(bytes, sample.Resources.WindowTicks), 0);
+        return new RangePlacementResources(0, 0, Rate(share, sample.Resources.WindowTicks), Rate(bytes, sample.Resources.WindowTicks), 0);
     }
 
     internal bool TrySize(string source, Guid group, Guid? range, TimeProvider clock, out long bytes)
@@ -174,26 +174,26 @@ internal sealed class RangePlacementFrame
         out Cost cost)
     {
         var (source, destination) = nodes;
-        const long Horizon = RangePlacementHistory.HorizonSeconds;
+        const long horizon = RangePlacementHistory.HorizonSeconds;
         var (common, growth) = _growth.GetValueOrDefault(group);
         var hosts = Project(
             nodes,
             in shift,
             voters,
             [destination],
-            (bytes, Math.Max(mutations, Divide(growth, Horizon))),
+            (bytes, Math.Max(mutations, Divide(growth, horizon))),
             out cost);
         if (Movement(RangePlacementKind.Replica, in cost, out var elapsed) != Rejection.None)
             return hosts;
 
         // The removed voter still receives writes through catch-up. Only growth after
         // that point can be avoided. The learner needs a full copy plus all growth.
-        var avoided = Scale(common, Math.Max(0, (Horizon * 1000) - elapsed), Horizon * 1000);
+        var avoided = Scale(common, Math.Max(0, (horizon * 1000) - elapsed), horizon * 1000);
         for (var i = 0; i < hosts.Length; i++)
         {
             var host = hosts[i];
             if (string.Equals(host.Node, source, StringComparison.Ordinal))
-                hosts[i] = host with { Settled = Subtract(host.Settled, new(avoided, 0, 0, 0, 0)) };
+                hosts[i] = host with { Settled = Subtract(host.Settled, new RangePlacementResources(avoided, 0, 0, 0, 0)) };
             if (string.Equals(host.Node, destination, StringComparison.Ordinal))
             {
                 var unit = _limits[destination].PerReplica;
@@ -250,10 +250,10 @@ internal sealed class RangePlacementFrame
 
                 spare = Math.Min(spare, rate);
                 lag = Math.Max(lag, host.LagMilliseconds);
-                background = new(0, 0, limit.PerReplica.Cpu, rate, limit.PerReplica.Flush);
+                background = new RangePlacementResources(0, 0, limit.PerReplica.Cpu, rate, limit.PerReplica.Flush);
                 var staging = new RangePlacementResources(Math.Min(32L << 20, bytes), bytes, 0, 0, 0);
                 if (receives && !sends)
-                    settled = Add(in settled, new(bytes, bytes, 0, 0, 0));
+                    settled = Add(in settled, new RangePlacementResources(bytes, bytes, 0, 0, 0));
 
                 // No credit for retained copies before proven cleanup.
                 peak = Add(Add(Max(in peak, in settled), in staging), in background);

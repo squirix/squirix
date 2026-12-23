@@ -119,7 +119,7 @@ internal sealed class RangeResourceSampler
                 !registry.TryGetState(snapshot.GroupId, out var state))
                 return false;
 
-            inputs.Add(new(id, snapshot, state.ReadRoute(), local.Resources));
+            inputs.Add(new RangeResourceWindow.Input(id, snapshot, state.ReadRoute(), local.Resources));
         }
 
         return true;

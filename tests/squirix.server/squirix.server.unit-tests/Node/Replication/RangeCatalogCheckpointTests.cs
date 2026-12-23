@@ -52,8 +52,8 @@ public sealed class RangeCatalogCheckpointTests
     {
         var bytes = CatalogCheckpointStore.Pack(Create());
         Reject(bytes[..^1]);
-        const int Routes = 50 + 10;
-        foreach (var offset in new[] { 4, 38, 50, 54, 55, Routes + 40, Routes + 50, Routes + 58 + 49 })
+        const int routes = 50 + 10;
+        foreach (var offset in new[] { 4, 38, 50, 54, 55, routes + 40, routes + 50, routes + 58 + 49 })
         {
             var damaged = bytes[..];
             damaged[offset] ^= 0x40;
@@ -169,8 +169,8 @@ public sealed class RangeCatalogCheckpointTests
         var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Cluster, [Node("alpha"), Node("bravo"), Node("charlie")]);
         var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
         var groups = new CatalogGroupDirectory([Placement(Source, Id(6), 2), Placement(Target, Id(7), 4)], membership, 13);
-        const ulong Mid = 1UL << 63;
-        var parent = new RangeRoute(Id(4), 0, Mid, Source, 1);
+        const ulong mid = 1UL << 63;
+        var parent = new RangeRoute(Id(4), 0, mid, Source, 1);
         var change = new RangeChange(Id(10), Id(11), 1, 1, [parent], [parent with { Id = Id(75), Owner = Target, Epoch = 2 }])
         {
             Through = Squirix.Server.Runtime.Contracts.HandoffBoundary.FromKey("default", "abc"u8),
@@ -210,7 +210,7 @@ public sealed class RangeCatalogCheckpointTests
             Groups = groups,
             Ranges = new RangeCatalogState(
                 8,
-                [new RangeRoute(Id(4), 0, Mid, Source, 1), new RangeRoute(Id(5), Mid, RangeBoundaryCodec.EndOfSpace, Target, 1)],
+                [new RangeRoute(Id(4), 0, mid, Source, 1), new RangeRoute(Id(5), mid, RangeBoundaryCodec.EndOfSpace, Target, 1)],
                 metadata),
         };
     }

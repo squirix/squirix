@@ -73,7 +73,11 @@ internal static class BinaryClientProtocol
     internal static BinaryClientRequest Capture(BinaryOperation operation, WireMessage request, bool supportsMutationReplay, ClusterDirectHint? direct = null)
     {
         // Freeze call-specific trace and mutation identity before handing the immutable request to the writer.
-        var mutationOperationId = PrepareMutationIdentity(request, supportsMutationReplay);
+        // A new gateway attempt reads the current value. A renewal receipt cannot replay the original bytes.
+        // Direct redirects and explicitly identified requests must retain their original identity.
+        var mutationOperationId = direct == null && supportsMutationReplay && request is GetDistributedAsyncRequest { OperationId.Length: 0 }
+            ? RpcOperationIdentity.New()
+            : PrepareMutationIdentity(request, supportsMutationReplay);
         if (direct is { } hint)
         {
             request = new ClusterDirectCall { Operation = operation, Hint = hint, PayloadMessage = request };

@@ -44,7 +44,7 @@ internal sealed class RangeHandoffWorker
 
             var id = RangeHandoffProof.Identity(catalog.ClusterId, decision.Change);
             var phase = RangeBatchScheduler.Classify(decision.Decision, id.After != null);
-            work.Add(new(id, phase));
+            work.Add(new RangeBatchScheduler.Work(id, phase));
         }
 
         // Only a published, released prefix authorizes planning its immediate successor.
@@ -52,10 +52,10 @@ internal sealed class RangeHandoffWorker
         if (catalog.Ranges.Metadata.Policy is { Paused: false, ObserveOnly: false })
         {
             if (catalog.Ranges.Metadata.Expansion?.Transfer(catalog) is { } transfer && RangeParticipant.Planning.CanPlan(catalog, transfer))
-                work.Add(new(transfer, RangeBatchScheduler.Classify(null, transfer.After != null)));
+                work.Add(new RangeBatchScheduler.Work(transfer, RangeBatchScheduler.Classify(null, transfer.After != null)));
 
             if (RangePlacementRangeDriver.Fresh(catalog) is { } first)
-                work.Add(new(first, RangeBatchScheduler.Classify(null, first.After != null)));
+                work.Add(new RangeBatchScheduler.Work(first, RangeBatchScheduler.Classify(null, first.After != null)));
 
             AddSuccessors(catalog, work);
         }
@@ -127,7 +127,7 @@ internal sealed class RangeHandoffWorker
                 Through = null,
             };
             if (RangeParticipant.Planning.CanPlan(catalog, id))
-                work.Add(new(id, RangeBatchScheduler.Classify(null, id.After != null)));
+                work.Add(new RangeBatchScheduler.Work(id, RangeBatchScheduler.Classify(null, id.After != null)));
         }
     }
 

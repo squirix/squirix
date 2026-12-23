@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Logging;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -19,26 +20,19 @@ public sealed class DiskStorePublicationTests
     [Test]
     public async Task FailedOverflowWritebackKeepsOldHead()
     {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            using var store = new DiskStore(
-                new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance),
-                Path.Join(folder.FullName, "cache"),
-                new DiskStore.Options(64, 0, false, true, 0, 0, 317),
-                null);
-            const long previous = 1L << 32;
-            DiskStore.HeadTable.PublishHead(store, 0, previous);
-            _ = NodeExceptionAssert.For<IOException>().Throws(
-                store,
-                static disk => DiskStore.HeadTable.PublishHead(disk, 0, previous + 40, static () => throw new IOException("Injected directory writeback failure.")));
+        using var folder = new TempDirectory("acorin");
+        using var store = new DiskStore(
+            new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance),
+            Path.Join(folder, "cache"),
+            new DiskStore.Options(64, 0, false, true, 0, 0, 317),
+            null);
+        const long previous = 1L << 32;
+        DiskStore.HeadTable.PublishHead(store, 0, previous);
+        _ = NodeExceptionAssert.For<IOException>().Throws(
+            store,
+            static disk => DiskStore.HeadTable.PublishHead(disk, 0, previous + 40, static () => throw new IOException("Injected directory writeback failure.")));
 
-            _ = await Assert.That(DiskStore.HeadTable.ReadHead(store, 0)).IsEqualTo(previous);
-        }
-        finally
-        {
-            folder.Delete(true);
-        }
+        _ = await Assert.That(DiskStore.HeadTable.ReadHead(store, 0)).IsEqualTo(previous);
     }
 
     /// <summary>Store names cannot claim another store's publication files.</summary>
@@ -48,77 +42,56 @@ public sealed class DiskStorePublicationTests
     [Arguments(".GENERATION")]
     public void RejectsSidecarNames(string suffix)
     {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            var path = Path.Join(folder.FullName, "cache" + suffix);
-            _ = NodeExceptionAssert.For<ArgumentException>().Throws(
-                path,
-                static stem =>
-                {
-                    using var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), stem, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
-                });
-        }
-        finally
-        {
-            folder.Delete(true);
-        }
+        using var folder = new TempDirectory("acorin");
+        var path = Path.Join(folder, "cache" + suffix);
+        _ = NodeExceptionAssert.For<ArgumentException>().Throws(
+            path,
+            static stem =>
+            {
+                using var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), stem, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
+            });
     }
 
     /// <summary>A legacy sibling with a sidecar-like name keeps its files on recovery and publication.</summary>
     [Test]
     public async Task LegacySiblingKeepsItsIndex()
     {
-        var folder = Directory.CreateTempSubdirectory();
-        try
+        using var folder = new TempDirectory("acorin");
+        var location = Path.Join(folder, "cache");
+        var options = new DiskStore.Options(64, 0, false, false, 0, 0, 317);
+        using (var first = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), location, in options, null))
         {
-            var location = Path.Join(folder.FullName, "cache");
-            var options = new DiskStore.Options(64, 0, false, false, 0, 0, 317);
-            using (var first = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), location, in options, null))
-            {
-                first.Set(7, "key"u8, "value"u8, 0);
-                first.CheckpointHeads();
-            }
-
-            var sibling = location + ".generation.pending";
-            await File.WriteAllTextAsync(sibling, "other store", CancellationToken.None);
-            await File.WriteAllTextAsync(sibling + ".lock", string.Empty, CancellationToken.None);
-            using var reopened = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), location, options with { Reopen = true }, null);
-            _ = await Assert.That(File.Exists(sibling)).IsTrue();
-            _ = reopened.Compact(0);
-            _ = NodeExceptionAssert.For<IOException>().Throws(reopened, static store => store.CheckpointHeads());
-
-            _ = await Assert.That(await File.ReadAllTextAsync(sibling, CancellationToken.None)).IsEqualTo("other store");
+            first.Set(7, "key"u8, "value"u8, 0);
+            first.CheckpointHeads();
         }
-        finally
-        {
-            folder.Delete(true);
-        }
+
+        var sibling = location + ".generation.pending";
+        await File.WriteAllTextAsync(sibling, "other store", CancellationToken.None);
+        await File.WriteAllTextAsync(sibling + ".lock", string.Empty, CancellationToken.None);
+        using var reopened = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), location, options with { Reopen = true }, null);
+        _ = await Assert.That(File.Exists(sibling)).IsTrue();
+        _ = reopened.Compact(0);
+        _ = NodeExceptionAssert.For<IOException>().Throws(reopened, static store => store.CheckpointHeads());
+
+        _ = await Assert.That(await File.ReadAllTextAsync(sibling, CancellationToken.None)).IsEqualTo("other store");
     }
 
     /// <summary>Unreclaimed files stop the next durable compaction before it publishes.</summary>
     [Test]
     public async Task DeferredCompactionReportsNoPublication()
     {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            var path = Path.Join(folder.FullName, "cache");
-            using var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), path, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
-            store.Set(7, "key"u8, "value"u8, 0);
-            store.CheckpointHeads();
-            _ = store.Compact(0);
-            File.Delete(path + ".commit");
-            _ = Directory.CreateDirectory(path + ".commit");
-            store.CheckpointHeads();
+        using var folder = new TempDirectory("acorin");
+        var path = Path.Join(folder, "cache");
+        using var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), path, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
+        store.Set(7, "key"u8, "value"u8, 0);
+        store.CheckpointHeads();
+        _ = store.Compact(0);
+        File.Delete(path + ".commit");
+        _ = Directory.CreateDirectory(path + ".commit");
+        store.CheckpointHeads();
 
-            var result = store.Compact(0);
-            _ = await Assert.That(result.Published).IsFalse();
-            _ = await Assert.That(store.GetUnderResidentStripe(7, "key"u8, [], 0, out _)).IsEqualTo(5);
-        }
-        finally
-        {
-            folder.Delete(true);
-        }
+        var result = store.Compact(0);
+        _ = await Assert.That(result.Published).IsFalse();
+        _ = await Assert.That(store.GetUnderResidentStripe(7, "key"u8, [], 0, out _)).IsEqualTo(5);
     }
 }

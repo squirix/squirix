@@ -81,7 +81,7 @@ internal static class RangeObservationCodec
             storage = new RangeStorageEstimate[reader.ItemCount(policy.MaximumRanges)];
             for (var i = 0; i < storage.Length; i++)
             {
-                storage[i] = new(ReadGuid(ref reader), ReadGuid(ref reader), Read(ref reader), Read(ref reader), Read(ref reader))
+                storage[i] = new RangeStorageEstimate(ReadGuid(ref reader), ReadGuid(ref reader), Read(ref reader), Read(ref reader), Read(ref reader))
                 {
                     MembershipChanges = Read(ref reader),
                     Started = LocalTime(clock, now, Read(ref reader), rtt),
@@ -96,7 +96,7 @@ internal static class RangeObservationCodec
                 frame.Scope.Cluster,
                 frame.Scope.Revision,
                 frame.Scope.MapRevision,
-                new(policy, sequence, started, ended, true, rows),
+                new RangeDemandWindow(policy, sequence, started, ended, true, rows),
                 host)
             { Storage = storage };
     }
@@ -159,7 +159,7 @@ internal static class RangeObservationCodec
             if (length is 0 or > 512)
                 throw Invalid();
             var name = reader.ReadBytes(length, out _);
-            groups[i] = new(
+            groups[i] = new RangeGroupResources(
                 group,
                 WireReader.Utf8.GetString(name.Span),
                 reader.Unsigned(),
@@ -250,10 +250,10 @@ internal static class RangeObservationCodec
             histogram[i] = Read(ref reader);
         var keys = new RangeDemandKey[reader.ItemCount(64)];
         for (var i = 0; i < keys.Length; i++)
-            keys[i] = new(reader.Unsigned(), Read(ref reader), Read(ref reader));
+            keys[i] = new RangeDemandKey(reader.Unsigned(), Read(ref reader), Read(ref reader));
         var bins = new RangeLoadBin[reader.ItemCount(256)];
         for (var i = 0; i < bins.Length; i++)
-            bins[i] = new(reader.Unsigned(), reader.Unsigned(), Read(ref reader), Read(ref reader), Read(ref reader), Read(ref reader));
+            bins[i] = new RangeLoadBin(reader.Unsigned(), reader.Unsigned(), Read(ref reader), Read(ref reader), Read(ref reader), Read(ref reader));
         return row with { Histogram = histogram, Keys = keys, Bins = bins };
     }
 

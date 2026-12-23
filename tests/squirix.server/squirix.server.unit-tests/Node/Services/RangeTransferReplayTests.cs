@@ -122,65 +122,58 @@ public sealed class RangeTransferReplayTests
     [Test]
     public async Task PartialStageReplaysUntilPublication(CancellationToken token)
     {
-        var directory = Directory.CreateTempSubdirectory();
-        try
+        using var directory = new TempDirectory("range-replay");
+        var snapshot = Snapshot();
+        var storage = new GroupSnapshotStore(directory, snapshot.GroupId, rangeCluster: Cluster);
+        await storage.PublishAsync(snapshot, token);
+        var reopened = new GroupSnapshotStore(directory, snapshot.GroupId, rangeCluster: Cluster);
+        var restored = await reopened.ReadPublishedAsync(token);
+        _ = await Assert.That(restored).IsNotNull();
+        var image = RangeGroupImage.Unpack(restored!.Value.RangeImage.Span);
+        var (seal, activation, publish) = await ReplayToPublicationAsync(image);
+        var complete = image with
         {
-            var snapshot = Snapshot();
-            var storage = new GroupSnapshotStore(directory.FullName, snapshot.GroupId, rangeCluster: Cluster);
-            await storage.PublishAsync(snapshot, token);
-            var reopened = new GroupSnapshotStore(directory.FullName, snapshot.GroupId, rangeCluster: Cluster);
-            var restored = await reopened.ReadPublishedAsync(token);
-            _ = await Assert.That(restored).IsNotNull();
-            var image = RangeGroupImage.Unpack(restored!.Value.RangeImage.Span);
-            var (seal, activation, publish) = await ReplayToPublicationAsync(image);
-            var complete = image with
-            {
-                Applied = publish.Position,
-                Receipts =
-                [
-                    new GroupIdempotencyRecord(
-                    "scope",
-                    "00000000000a70008000000000000000",
-                    System.Text.Encoding.UTF8.GetBytes("identity"),
-                    System.Text.Encoding.UTF8.GetBytes("removed"),
-                    GroupRecordKind.UserMutation,
-                    DateTime.UnixEpoch,
-                    DateTime.UnixEpoch,
-                    44,
-                    10)
-                    { RoutingKey = System.Text.Encoding.UTF8.GetBytes("abc") },
-                ],
-                Imports = [new(0, Intent.Attempt, Source, activation.Position)],
-                History = [First.Encode(), Second.Encode(), seal.Encode(), activation.Encode(), publish.Encode()],
-            };
-            var terminal = RangeGroupImage.Unpack(complete.Pack()).Restore();
-            var serving = complete with
-            {
-                Grants = [new("cache", 1, 10, 10, 10, 1, []), new("other", 1, 10, 10, 10, 0, [])],
-                Floors = [new(0, Parent.End, -1)],
-            };
-            var target = RangeServingPrefix.Recover(Cluster, Target.ToString("N"), 1, publish.Position, serving.Pack());
-            _ = await Assert.That(target.Covers(Cluster, 9, 1, 3, "cache", "abc")).IsTrue();
-            _ = await Assert.That(target.Covers(Cluster, 9, 1, 3, "other", "abc")).IsFalse();
-            var broad = serving with { Owned = [Parent with { Owner = Target }] };
-            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(broad, static input => input.Pack());
-            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(complete, static input => (input with { Imports = [] }).Pack());
-            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((complete, activation), static input => (input.complete with { Imports = [new(0, Intent.Attempt, Target, input.activation.Position)] }).Pack());
-            IFollowerLogSnapshotStore compact = reopened;
-            var replacement = snapshot with { LastIncludedIndex = 9, CommitIndex = 9, LastIncludedTerm = 3, RangeImage = complete.Pack() };
-            _ = await compact.PublishVerifiedAsync(replacement, token, 5);
-            var installed = await storage.ReadPublishedAsync(token);
-            _ = await Assert.That(installed).IsNotNull();
-            var afterCompaction = RangeGroupImage.Unpack(installed!.Value.RangeImage.Span).Restore();
-            _ = await Assert.That(afterCompaction.Last).IsEqualTo(publish.Position);
-            _ = await Assert.That(afterCompaction.Pins(9)).IsFalse();
-            _ = await Assert.That(terminal.Latest(Intent.Attempt)?.Step).IsEqualTo(RangeTransferStep.Publish);
-            _ = await Assert.That(terminal.Pins(9)).IsFalse();
-        }
-        finally
+            Applied = publish.Position,
+            Receipts =
+            [
+                new GroupIdempotencyRecord(
+                "scope",
+                "00000000000a70008000000000000000",
+                System.Text.Encoding.UTF8.GetBytes("identity"),
+                System.Text.Encoding.UTF8.GetBytes("removed"),
+                GroupRecordKind.UserMutation,
+                DateTime.UnixEpoch,
+                DateTime.UnixEpoch,
+                44,
+                10)
+                { RoutingKey = System.Text.Encoding.UTF8.GetBytes("abc") },
+            ],
+            Imports = [new(0, Intent.Attempt, Source, activation.Position)],
+            History = [First.Encode(), Second.Encode(), seal.Encode(), activation.Encode(), publish.Encode()],
+        };
+        var terminal = RangeGroupImage.Unpack(complete.Pack()).Restore();
+        var serving = complete with
         {
-            directory.Delete(true);
-        }
+            Grants = [new("cache", 1, 10, 10, 10, 1, []), new("other", 1, 10, 10, 10, 0, [])],
+            Floors = [new(0, Parent.End, -1)],
+        };
+        var target = RangeServingPrefix.Recover(Cluster, Target.ToString("N"), 1, publish.Position, serving.Pack());
+        _ = await Assert.That(target.Covers(Cluster, 9, 1, 3, "cache", "abc")).IsTrue();
+        _ = await Assert.That(target.Covers(Cluster, 9, 1, 3, "other", "abc")).IsFalse();
+        var broad = serving with { Owned = [Parent with { Owner = Target }] };
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(broad, static input => input.Pack());
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(complete, static input => (input with { Imports = [] }).Pack());
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((complete, activation), static input => (input.complete with { Imports = [new(0, Intent.Attempt, Target, input.activation.Position)] }).Pack());
+        IFollowerLogSnapshotStore compact = reopened;
+        var replacement = snapshot with { LastIncludedIndex = 9, CommitIndex = 9, LastIncludedTerm = 3, RangeImage = complete.Pack() };
+        _ = await compact.PublishVerifiedAsync(replacement, token, 5);
+        var installed = await storage.ReadPublishedAsync(token);
+        _ = await Assert.That(installed).IsNotNull();
+        var afterCompaction = RangeGroupImage.Unpack(installed!.Value.RangeImage.Span).Restore();
+        _ = await Assert.That(afterCompaction.Last).IsEqualTo(publish.Position);
+        _ = await Assert.That(afterCompaction.Pins(9)).IsFalse();
+        _ = await Assert.That(terminal.Latest(Intent.Attempt)?.Step).IsEqualTo(RangeTransferStep.Publish);
+        _ = await Assert.That(terminal.Pins(9)).IsFalse();
     }
 
     /// <summary>Rejects format confusion, corrupted records and incomplete retry coverage.</summary>
@@ -188,16 +181,16 @@ public sealed class RangeTransferReplayTests
     public async Task SnapshotRequiresExactCoverage()
     {
         var snapshot = Snapshot();
-        const int Limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
-        var file = new byte[GroupSnapshotStore.ComputePublishedLength(in snapshot, Limit)];
+        const int limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
+        var file = new byte[GroupSnapshotStore.ComputePublishedLength(in snapshot, limit)];
         GroupSnapshotStore.EncodePublished(file, in snapshot);
-        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, Limit, Cluster, out _, out var version)).IsTrue();
+        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, limit, Cluster, out _, out var version)).IsTrue();
         _ = await Assert.That(version).IsEqualTo(byte.CreateChecked(13));
-        _ = await Assert.That(GroupSnapshotStore.TryDecodePublished(file, Limit, out _)).IsFalse();
-        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, Limit, Source, out _, out _)).IsFalse();
+        _ = await Assert.That(GroupSnapshotStore.TryDecodePublished(file, limit, out _)).IsFalse();
+        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, limit, Source, out _, out _)).IsFalse();
         file[4] = 11;
-        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, Limit, Cluster, out _, out _)).IsFalse();
-        _ = await Assert.That(GroupSnapshotStore.TryDecodePublished(file, Limit, out _)).IsFalse();
+        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, limit, Cluster, out _, out _)).IsFalse();
+        _ = await Assert.That(GroupSnapshotStore.TryDecodePublished(file, limit, out _)).IsFalse();
         var image = RangeGroupImage.Unpack(snapshot.RangeImage.Span);
         var invalid = image with { Owned = [Parent with { Owner = Target }], Floors = [new(0, ulong.MaxValue, -1)] };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static input => input.Pack());
@@ -264,14 +257,14 @@ public sealed class RangeTransferReplayTests
             VotingConfiguration = new ReplicaVotingRecord(4, 2, ["a", "b", "d"], new ReplicaVotingConfiguration(3, 7, 7)),
             RangeImage = image.Pack(),
         };
-        const int Limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
-        var file = new byte[GroupSnapshotStore.ComputePublishedLength(in current, Limit)];
+        const int limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
+        var file = new byte[GroupSnapshotStore.ComputePublishedLength(in current, limit)];
         GroupSnapshotStore.EncodePublished(file, in current);
-        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, Limit, Cluster, out var recovered, out _)).IsTrue();
+        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, limit, Cluster, out var recovered, out _)).IsTrue();
         _ = await Assert.That(recovered.ConfigurationGeneration).IsEqualTo(1UL);
         _ = await Assert.That(recovered.VotingConfiguration!.Index).IsEqualTo(4UL);
         var stale = current with { RangeImage = old.RangeImage };
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(stale, static input => GroupSnapshotStore.ComputePublishedLength(in input, Limit));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(stale, static input => GroupSnapshotStore.ComputePublishedLength(in input, limit));
     }
 
     /// <summary>Only a bounded suffix may be reused. A committed abort never reopens for late bytes.</summary>

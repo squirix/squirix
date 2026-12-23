@@ -87,9 +87,9 @@ internal static class RangeHandoffProgress
         var item = RangeHandoffProof.Find(state, identity) ?? Utils.ThrowHelper.Throw<RangeDecision>(new InvalidDataException("Missing catalog reservation."));
         return Next(state, identity, source, target, export) switch
         {
-            Action.Commit => new(RangeCatalogAction.Commit, state.Revision, item.Change, source!.Position, target.Position, target.Digest),
-            Action.Publish => new(RangeCatalogAction.Publish, state.Revision, item.Change, Decision: item.Decision, Applied: target.Position),
-            Action.Release => new(RangeCatalogAction.Release, state.Revision, item.Change, Decision: item.Decision, Cleanup: source!.Position),
+            Action.Commit => new RangeCatalogCommand(RangeCatalogAction.Commit, state.Revision, item.Change, source!.Position, target.Position, target.Digest),
+            Action.Publish => new RangeCatalogCommand(RangeCatalogAction.Publish, state.Revision, item.Change, Decision: item.Decision, Applied: target.Position),
+            Action.Release => new RangeCatalogCommand(RangeCatalogAction.Release, state.Revision, item.Change, Decision: item.Decision, Cleanup: source!.Position),
             _ => throw new InvalidDataException("Incompatible range participant proofs."),
         };
     }

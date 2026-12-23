@@ -54,22 +54,14 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            var starts = new Task<ServerApplication>[hosts.Length];
             for (var index = 0; index < hosts.Length; index++)
-                starts[index] = StartAsync(index, null);
-            var started = await VoterHost.StartVotersAsync(starts);
-            for (var index = 0; index < hosts.Length; index++)
-                hosts[index] = (started[index], nodes[index].Uri);
+                hosts[index].Address = nodes[index].Uri;
+            await StartAllAsync(hosts, StartAsync);
             await ExerciseAsync(hosts, (nodes[^2], applicant), peers, StartAsync, token);
         }
         finally
         {
-            foreach (var (app, _) in hosts)
-            {
-                if (app != null)
-                    await app.DisposeAsync();
-            }
-
+            await StopAllAsync(hosts);
             CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, voters, applicant);
         }
 
@@ -92,6 +84,36 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
             {
                 await app.DisposeAsync();
                 throw;
+            }
+        }
+    }
+
+    private static async Task StartAllAsync(
+        (ServerApplication App, Uri Address)[] hosts, Func<int, SquirixServerJoinOptions?, Task<ServerApplication>> start)
+    {
+        var starts = new Task<ServerApplication>[hosts.Length];
+        for (var index = 0; index < hosts.Length; index++)
+            starts[index] = start(index, null);
+        var started = await VoterHost.StartVotersAsync(starts);
+        for (var index = 0; index < hosts.Length; index++)
+            hosts[index].App = started[index];
+    }
+
+    private static async Task StopAllAsync((ServerApplication App, Uri Address)[] hosts)
+    {
+        var stops = new Task[hosts.Length];
+        for (var index = 0; index < hosts.Length; index++)
+            stops[index] = StopAsync(index);
+        await Task.WhenAll(stops);
+
+        async Task StopAsync(int index)
+        {
+            if (hosts[index].App is { } app)
+            {
+                await app.DisposeAsync();
+                var address = hosts[index].Address;
+                hosts[index] = default;
+                hosts[index].Address = address;
             }
         }
     }
@@ -122,10 +144,8 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         var stale = await CatalogHandoffElectionHostingTests.RecycledRange.ReturnAsync(hosts, range, key, token);
 
         // Force the receivers to rebuild their fences from disk before the duplicate is delivered.
-        foreach (var (app, _) in hosts)
-            await app.DisposeAsync();
-        for (var index = 0; index < hosts.Length; index++)
-            hosts[index] = (await start(index, null), hosts[index].Address);
+        await StopAllAsync(hosts);
+        await StartAllAsync(hosts, start);
         first = hosts[0].App;
         catalog = first.Services.Require<CatalogHostState>();
         await CheckDeletionAsync(hosts, group, key, false, token);

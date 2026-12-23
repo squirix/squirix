@@ -8,6 +8,7 @@ using Squirix.Server.Acorin.Disk;
 using Squirix.Server.Acorin.Staging;
 using Squirix.Server.Logging;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -142,25 +143,18 @@ public sealed class SegmentedScratchTests
     [Test]
     public async Task LayoutChargesMirrorsOnce()
     {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            using var legacy = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder.FullName, "legacy"), 8192, 128L << 20, 1024);
-            using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), scratchRoot: folder.FullName);
-            var segmented = payloads.BackingStore!.LayoutBudget;
-            var original = legacy.LayoutBudget;
-            _ = await Assert.That(original.ScratchMirrorBytes).IsEqualTo(0L);
-            _ = await Assert.That(segmented.ScratchMirrorBytes).IsEqualTo(64L << 20);
-            _ = await Assert.That(segmented.HotCapacityCharge).IsEqualTo(original.HotCapacityCharge);
-            _ = await Assert.That(segmented.Slots).IsEqualTo(original.Slots);
-            _ = await Assert.That(segmented.SlotSize).IsEqualTo(original.SlotSize);
-            _ = await Assert.That(segmented.Total).IsEqualTo(segmented.RuntimeReserve + segmented.FileCacheReserve + segmented.FixedState + segmented.HotCapacityCharge);
-            _ = await Assert.That(segmented.Total - original.Total).IsEqualTo(segmented.FixedState - original.FixedState);
-        }
-        finally
-        {
-            folder.Delete(true);
-        }
+        using var folder = new TempDirectory("acorin");
+        using var legacy = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder, "legacy"), 8192, 128L << 20, 1024);
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), scratchRoot: folder);
+        var segmented = payloads.BackingStore!.LayoutBudget;
+        var original = legacy.LayoutBudget;
+        _ = await Assert.That(original.ScratchMirrorBytes).IsEqualTo(0L);
+        _ = await Assert.That(segmented.ScratchMirrorBytes).IsEqualTo(64L << 20);
+        _ = await Assert.That(segmented.HotCapacityCharge).IsEqualTo(original.HotCapacityCharge);
+        _ = await Assert.That(segmented.Slots).IsEqualTo(original.Slots);
+        _ = await Assert.That(segmented.SlotSize).IsEqualTo(original.SlotSize);
+        _ = await Assert.That(segmented.Total).IsEqualTo(segmented.RuntimeReserve + segmented.FileCacheReserve + segmented.FixedState + segmented.HotCapacityCharge);
+        _ = await Assert.That(segmented.Total - original.Total).IsEqualTo(segmented.FixedState - original.FixedState);
     }
 
     /// <summary>Hashes map to the segment selected by their resident lock group for small and large layouts.</summary>
@@ -172,7 +166,8 @@ public sealed class SegmentedScratchTests
     [Arguments(128, 8)]
     public async Task RoutesMatchResidentGroups(int maxSets, int expectedSegments)
     {
-        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
+        using var scratchRoot = new TempDirectory("scratch");
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), scratchRoot);
         using var store = MemoryStore.CreateScratch(
             new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance),
             Path.Join(folder.Path, "routing"),

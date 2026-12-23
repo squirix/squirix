@@ -202,9 +202,9 @@ public sealed class DynamicDocumentationTests
         await using var observer = OpenAdapter(candidate);
 
         // Bind the synchronous adapter contract explicitly, then confirm the write through the asynchronous API.
-        Action<string> refresh = observer.Refresh;
-        Func<string, byte[]?> get = observer.Get;
-        Action<string, byte[], DistributedCacheEntryOptions> set = observer.Set;
+        var refresh = observer.Refresh;
+        var get = observer.Get;
+        var set = observer.Set;
         refresh(NativeKey);
         var transferred = get(NativeKey);
         _ = await Assert.That(transferred.AsSpan().SequenceEqual(new byte[] { 0, 255, 128 })).IsTrue();
@@ -215,8 +215,8 @@ public sealed class DynamicDocumentationTests
 
     private static async Task VerifyRecreatedAdapterAsync(SquirixDistributedCache original)
     {
-        Func<string, byte[]?> get = original.Get;
-        Action<string> remove = original.Remove;
+        var get = original.Get;
+        var remove = original.Remove;
         var recreated = get(NativeKey);
         _ = await Assert.That(recreated.AsSpan().SequenceEqual(new byte[] { 42 })).IsTrue();
         remove(NativeKey);

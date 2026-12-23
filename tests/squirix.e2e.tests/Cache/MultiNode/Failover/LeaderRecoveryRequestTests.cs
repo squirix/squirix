@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures;
@@ -18,6 +19,7 @@ public sealed class LeaderRecoveryRequestTests
     /// <summary>A burst during the election keeps every request successful and commits each mutation only once.</summary>
     /// <param name="productTiming">Whether elections use product timing rather than the slower CI tier.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <exception cref="InvalidOperationException">A write failed during recovery. Includes the election timeline.</exception>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -34,14 +36,30 @@ public sealed class LeaderRecoveryRequestTests
         var keys = FailoverSteps.KeysOf(CacheName, Group, "recovery", Writes);
         await cache.SetAsync(keys[0], 0L, cancellationToken: cancellationToken);
 
+        await using var timeline = FailoverTimeline<ClusterStartOptions>.Start(cluster.Cluster, Group);
+        timeline.Mark($"Stopping {former} in term {formerTerm}, productTiming={productTiming}");
         await cluster.AbruptShutdownNodeAsync(former);
         await cluster.StopNodeAsync(former);
+        timeline.Mark($"Sending {Writes} writes through {survivors[0]}");
         var requests = new Task[Writes];
         for (var i = 0; i < requests.Length; i++)
             requests[i] = cache.SetAsync(keys[i], i + 1L, cancellationToken: cancellationToken);
 
         // There is no application retry or Eventually wrapper around these operations: any failed SDK call fails the test.
-        await Task.WhenAll(requests);
+        try
+        {
+            await Task.WhenAll(requests);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            timeline.MarkRoutes();
+            var failed = Array.FindAll(requests, static task => task.IsFaulted);
+            var canceled = Array.FindAll(requests, static task => task.IsCanceled);
+            throw new InvalidOperationException(
+                $"Leader recovery failed for {failed.Length}/{Writes} writes ({canceled.Length} canceled): {error.Message}{Environment.NewLine}{timeline.Dump()}",
+                error);
+        }
+
         var (leader, term) = await probe.WaitForStableLeaderAsync(Group, survivors, FailoverSteps.Bound, cancellationToken);
         for (var i = 0; i < keys.Length; i++)
             _ = await Assert.That(await cache.GetValueAsync(keys[i], cancellationToken)).IsEqualTo(new CacheValueResult<long>(true, i + 1L));

@@ -17,6 +17,7 @@
         <ProjectReference Include="..\..\src\squirix\Squirix.csproj"/>
         <ProjectReference Include="..\..\src\squirix.extensions.caching\Squirix.Extensions.Caching.csproj"/>
         <ProjectReference Include="..\..\src\squirix.server.host\Squirix.Server.Host.csproj" ReferenceOutputAssembly="false"/>
+        <ProjectReference Include="..\squirix.processwatch\Squirix.ProcessWatch.csproj"/>
         <ProjectReference Include="..\squirix.server\squirix.server.testkit\Squirix.Server.TestKit.csproj"/>
         <ProjectReference Include="..\squirix\squirix.register.testkit\Squirix.RegisterTestKit.csproj"/>
     </ItemGroup>

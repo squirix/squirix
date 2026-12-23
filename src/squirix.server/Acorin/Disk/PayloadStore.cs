@@ -41,7 +41,7 @@ internal sealed class PayloadStore : IDisposable
         AllowsResidentFallback = allowResidentFallback;
         if (scratch == null)
             return;
-        BackingStore = MemoryStore.CreateScratch(logger, Path.Join(scratch.Path, "payloads"), 8192, ResidentBudget, 1024, backingWriteBudget);
+        BackingStore = MemoryStore.CreateScratch(logger, scratch.PayloadPath, 8192, ResidentBudget, 1024, backingWriteBudget);
         Compaction = new BackingCompaction(BackingStore, backingWriteBudget, logger);
     }
 

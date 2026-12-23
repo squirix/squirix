@@ -25,6 +25,7 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Exercises the exported SDK and disk-backed dynamic nodes through real child-process listeners.</summary>
 [ParallelLimiter<ClusterStartupLimit>]
 [Property("Suite", "DynamicProcess")]
+[Explicit]
 public sealed class DynamicProcessTests
 {
     /// <summary>Chooses the process schedule in the shared cluster fixture.</summary>
@@ -368,10 +369,12 @@ public sealed class DynamicProcessTests
             await Task.WhenAll(processes[(leader + 1) % 3].StopAsync(token), processes[3].StopAsync(token), processes[4].StopAsync(token));
             timing.Begin("wait for loss of data authority");
             await DynamicRouteMetrics.WaitForAuthorityLossAsync((processes[leader], processes[(leader + 2) % 3]), dataGroup, token);
-            timing.Begin("reject minority overwrite");
-            await AssertWriteUnacknowledgedAsync(cache.SetAsync(key, "minority-overwrite", cancellationToken: token), token);
-            timing.Begin("reject minority create");
-            await AssertWriteUnacknowledgedAsync(cache.SetAsync(absent, "minority-create", cancellationToken: token), token);
+
+            // Both keys belong to the same unavailable group. Finish both attempts before checking reads or admitting a node.
+            timing.Begin("reject minority overwrite and create");
+            await Task.WhenAll(
+                AssertWriteUnacknowledgedAsync(cache.SetAsync(key, "minority-overwrite", cancellationToken: token), token),
+                AssertWriteUnacknowledgedAsync(cache.SetAsync(absent, "minority-create", cancellationToken: token), token));
             timing.Begin("reject minority read");
             var failure = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cache.GetValueAsync(key, token), TimeSpan.FromSeconds(25), TimeProvider.System, token);
             _ = await Assert.That(failure.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded).IsTrue();

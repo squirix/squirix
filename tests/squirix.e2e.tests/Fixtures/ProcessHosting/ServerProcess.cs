@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.IdentityModel.Tokens;
+using Squirix.Server.TestKit.IO;
 using Squirix.Testing;
 
 namespace Squirix.E2ETests.Fixtures.ProcessHosting;
@@ -17,14 +18,14 @@ namespace Squirix.E2ETests.Fixtures.ProcessHosting;
 internal sealed class ServerProcess : IAsyncDisposable
 {
     private readonly Process _process;
-    private readonly DirectoryInfo _directory;
+    private readonly TempDirectory _directory;
     private readonly Task<string> _output;
     private readonly Task<string> _errors;
     private readonly SocketsHttpHandler _handler;
     private readonly ProcessPortReservation? _ownedPort;
     private readonly ProcessPortReservation _management;
 
-    private ServerProcess(Process process, DirectoryInfo directory, ProcessPortReservation port, bool ownsPort, ProcessPortReservation management, string? bearerToken, SslClientAuthenticationOptions? tls)
+    private ServerProcess(Process process, TempDirectory directory, ProcessPortReservation port, bool ownsPort, ProcessPortReservation management, string? bearerToken, SslClientAuthenticationOptions? tls)
     {
         _process = process;
         _directory = directory;
@@ -79,7 +80,7 @@ internal sealed class ServerProcess : IAsyncDisposable
             _process.Dispose();
             HttpClient.Dispose();
             _handler.Dispose();
-            _directory.Delete(true);
+            _directory.Dispose();
         }
     }
 
@@ -106,19 +107,19 @@ internal sealed class ServerProcess : IAsyncDisposable
 
         // A dynamic node reuses its advertised endpoint across restarts, including failed starts.
         var port = clientPort ?? ProcessPortReservation.Reserve();
-        DirectoryInfo? directory = null;
+        TempDirectory? directory = null;
         ProcessPortReservation? management = null;
         Process? process = null;
         ServerProcess? server = null;
         try
         {
-            directory = Directory.CreateTempSubdirectory("squirix-process-smoke-");
+            directory = TempDirectory.CreateShortPath();
             var uri = port.Uri;
-            var settingsPath = Path.Join(directory.FullName, "appsettings.json");
+            var settingsPath = Path.Join(directory, "appsettings.json");
             var settings = $$$$"""{"Squirix":{"Cluster":{"ClusterId":"process-smoke","NodeId":"node-a","Uri":"{{{{uri}}}}","PersistenceEnabled":false}}}""";
             await File.WriteAllTextAsync(settingsPath, settings, cancellationToken).ConfigureAwait(false);
             management = ProcessPortReservation.Reserve();
-            var start = CreateStartInfo(hostPath, directory.FullName, settingsPath);
+            var start = CreateStartInfo(hostPath, directory, settingsPath);
             start.Environment["SQUIRIX_MANAGEMENT_URI"] = management.Uri.AbsoluteUri;
             if (configure != null)
                 await configure(start, cancellationToken).ConfigureAwait(false);
@@ -145,11 +146,28 @@ internal sealed class ServerProcess : IAsyncDisposable
                 management?.Dispose();
                 if (clientPort == null)
                     port.Dispose();
-                directory?.Delete(true);
+                directory?.Dispose();
             }
 
             throw;
         }
+    }
+
+    internal static string FindHostPath()
+    {
+        if (Environment.GetEnvironmentVariable("SQUIRIX_TEST_SERVER_HOST") is { } published)
+            return File.Exists(published) ? published : throw new FileNotFoundException("The published server host was not found.", published);
+
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory != null && !File.Exists(Path.Join(directory.FullName, "squirix.slnx")))
+            directory = directory.Parent;
+
+        if (directory == null)
+            throw new InvalidOperationException("The repository root was not found.");
+
+        var configuration = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ? "Release" : "Debug";
+        var path = Path.Join(directory.FullName, "src", "squirix.server.host", "bin", configuration, PathKit.GetTargetFrameworkDirectory(), "Squirix.Server.Host.dll");
+        return File.Exists(path) ? path : throw new FileNotFoundException("Build the server host before running process tests.", path);
     }
 
     /// <summary>Gets all captured standard output after the process has stopped.</summary>
@@ -210,6 +228,7 @@ internal sealed class ServerProcess : IAsyncDisposable
             WorkingDirectory = workingDirectory,
             UseShellExecute = false,
             CreateNoWindow = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
@@ -226,28 +245,22 @@ internal sealed class ServerProcess : IAsyncDisposable
                 _ = start.Environment.Remove(name);
         }
 
+        // The OS closes the runner's stdin writer even when Rider terminates it without running DisposeAsync.
+        const string hooks = "DOTNET_STARTUP_HOOKS";
+        var watcher = Path.Join(AppContext.BaseDirectory, "Squirix.ProcessWatch.dll");
+        start.Environment[hooks] = start.Environment.TryGetValue(hooks, out var existing) && !string.IsNullOrEmpty(existing)
+            ? watcher + Path.PathSeparator + existing
+            : watcher;
         start.Environment["SQUIRIX_TEST_ROOT"] = workingDirectory;
+
+        // Keep scratch files inside the host lifetime even when the test kills it. The parent owns port locks.
+        start.Environment["TEMP"] = workingDirectory;
+        start.Environment["TMP"] = workingDirectory;
+        start.Environment["TMPDIR"] = workingDirectory;
         start.Environment["SQUIRIX_RESP_PORT"] = "0";
         start.Environment["DOTNET_PROCESSOR_COUNT"] = "2";
         start.Environment["Logging__LogLevel__Default"] = "Warning";
         return start;
-    }
-
-    private static string FindHostPath()
-    {
-        if (Environment.GetEnvironmentVariable("SQUIRIX_TEST_SERVER_HOST") is { } published)
-            return File.Exists(published) ? published : throw new FileNotFoundException("The published server host was not found.", published);
-
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory != null && !File.Exists(Path.Join(directory.FullName, "squirix.slnx")))
-            directory = directory.Parent;
-
-        if (directory == null)
-            throw new InvalidOperationException("The repository root was not found.");
-
-        var configuration = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ? "Release" : "Debug";
-        var path = Path.Join(directory.FullName, "src", "squirix.server.host", "bin", configuration, PathKit.GetTargetFrameworkDirectory(), "Squirix.Server.Host.dll");
-        return File.Exists(path) ? path : throw new FileNotFoundException("Build the server host before running process tests.", path);
     }
 
     private static string Tail(string output)

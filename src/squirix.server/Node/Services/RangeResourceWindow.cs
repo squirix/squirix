@@ -70,7 +70,7 @@ internal sealed class RangeResourceWindow
         if (!complete)
             network = transfers = written = flush = -1;
         complete &= Valid(consumed, resident, backed, network, written, flush, groups);
-        return new(elapsed, consumed, resident, backed, network, written, flush, groups, complete)
+        return new RangeHostResources(elapsed, consumed, resident, backed, network, written, flush, groups, complete)
         {
             TransferBytes = traffic ? transfers : -1,
             CatalogNetworkBytes = catalogNetwork,
@@ -169,7 +169,7 @@ internal sealed class RangeResourceWindow
         var lag = leader == null ? -1 : Lag(in status);
         var clean = LastCaughtUp(lag, now, continuous, in last, view.Term, leader);
         var lagTicks = clean != null ? clock.GetElapsedTime(clean.Value, now).Ticks : -1;
-        if (!next.TryAdd(input.Id, new(input.Counters, leader, view.Term, clean)))
+        if (!next.TryAdd(input.Id, new Previous(input.Counters, leader, view.Term, clean)))
             return false;
 
         var bytes = continuous && traffic ? Add(io.AppendBytes, io.TransferBytes) : -1;
@@ -177,7 +177,7 @@ internal sealed class RangeResourceWindow
         var disk = continuous ? io.DiskBytes : -1;
         var peak = continuous ? io.FlushTicks : -1;
         var valid = bytes >= 0 && disk >= 0 && peak >= 0 && lagTicks >= 0 && last.Term == view.Term && string.Equals(last.Leader, leader, StringComparison.Ordinal);
-        group = new(input.Id, leader, view.Term, lag, lagTicks, peak, bytes, disk, valid) { TransferBytes = transfer };
+        group = new RangeGroupResources(input.Id, leader, view.Term, lag, lagTicks, peak, bytes, disk, valid) { TransferBytes = transfer };
         return true;
     }
 

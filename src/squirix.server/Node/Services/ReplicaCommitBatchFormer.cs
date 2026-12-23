@@ -183,7 +183,7 @@ internal sealed class ReplicaCommitBatchFormer
         if (mutation.RangeReceiptBytes <= 0)
             return true;
 
-        var total = _rangeReceipts.Add(new(1, mutation.RangeReceiptBytes));
+        var total = _rangeReceipts.Add(new RangeReceiptBudget(1, mutation.RangeReceiptBytes));
         if (total.Fits())
         {
             _rangeReceipts = total;

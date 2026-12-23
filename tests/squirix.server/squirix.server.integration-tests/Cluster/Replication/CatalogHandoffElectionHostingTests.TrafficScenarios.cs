@@ -8,7 +8,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
     internal static class TrafficScenarios
     {
         internal static Task FrozenIntervalAsync(CancellationToken token) =>
-            Handoff.RunHandoffAsync(default, token, probe: CursorHandoff.IntervalsAsync);
+            Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, probe: CursorHandoff.IntervalsAsync);
 
         internal static Task AtomicRetryAsync(int replicas, CancellationToken token) =>
             Handoff.RunHandoffAsync(default, token, replicas: replicas, probe: static (nodes, _, cancellation) => AtomicRetry.VerifyAtomicRetryAsync(nodes, cancellation));
@@ -21,19 +21,19 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 CursorHandoff.QueueBehindFreezeAsync(hosts, true, stopping, control));
 
         internal static Task NeighborReceiptsAsync(bool reverse, CancellationToken token) =>
-            Handoff.RunHandoffAsync(default, token, probe: (nodes, control, stopping) => Publication.PublishNeighborsAsync(nodes, control, reverse, stopping));
+            Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, probe: (nodes, control, stopping) => Publication.PublishNeighborsAsync(nodes, control, reverse, stopping));
 
         internal static Task StaleMirrorAsync(CancellationToken token) =>
-            Handoff.RunHandoffAsync(default, token, probe: Publication.RetirementAsync);
+            Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, probe: Publication.RetirementAsync);
 
         internal static Task FrozenRangeAsync(CancellationToken token) =>
-            Handoff.RunHandoffAsync(default, token, probe: CursorHandoff.LiveTrafficAsync);
+            Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, probe: CursorHandoff.LiveTrafficAsync);
 
         internal static Task GeometryAsync(int replicas, CancellationToken token) =>
-            Handoff.RunHandoffAsync(default, token, replicas: replicas, probe: GeometryRound.VerifyGeometryAsync);
+            Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, replicas: replicas, probe: GeometryRound.VerifyGeometryAsync);
 
         internal static Task RoundTripAsync(CancellationToken token) =>
-            Handoff.RunHandoffAsync(default, token, probe: static (nodes, control, stopping) => Traffic.VerifyAsync(nodes, control, stopping));
+            Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, probe: static (nodes, control, stopping) => Traffic.VerifyAsync(nodes, control, stopping));
 
         internal static Task LaggingScanAsync(CancellationToken token)
         {
@@ -48,6 +48,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         internal static Task PlanAsync(int payloadKiB, int expected, CancellationToken token) =>
-            Handoff.RunHandoffAsync(default, token, probe: (nodes, _, stopping) => Traffic.PlanAsync(nodes, payloadKiB, expected, stopping));
+            Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, probe: (nodes, _, stopping) => Traffic.PlanAsync(nodes, payloadKiB, expected, stopping));
     }
 }

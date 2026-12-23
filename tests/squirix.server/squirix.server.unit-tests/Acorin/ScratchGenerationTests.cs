@@ -7,6 +7,7 @@ using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Staging;
 using Squirix.Server.Logging;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -25,7 +26,8 @@ public sealed class ScratchGenerationTests
     [Test]
     public async Task ReaderAndFlushKeepOldGeneration()
     {
-        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
+        using var root = new TempDirectory("scratch-generation");
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
         using var store = CreateStore(folder);
         var hash = MemoryStore.OwnedRecords.Hash(store, Key);
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
@@ -36,7 +38,7 @@ public sealed class ScratchGenerationTests
         store.ColdReadCompleted = read.SignalAndWait;
         var oldValue = CreateValue(1, 2);
         store.Set(Key, oldValue);
-        var oldExtent = Directory.GetFiles(folder.Path, "engine-segment-*.ext-*")[0];
+        var oldExtent = Directory.GetFiles(folder.Path, "payloads-segment-*.ext-*")[0];
         var snapshot = new byte[ExtentBytes];
         var reading = Task.FromResult(-1);
         var compaction = RunAsync(() => store.Compact(0, (path, options) => OpenCandidate(path, options, copy), false, true));
@@ -75,7 +77,8 @@ public sealed class ScratchGenerationTests
     [Test]
     public async Task FailedCandidateWriteReturnsQuota()
     {
-        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
+        using var root = new TempDirectory("scratch-generation");
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
         using var store = CreateStore(folder);
         var hash = MemoryStore.OwnedRecords.Hash(store, Key);
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
@@ -101,7 +104,8 @@ public sealed class ScratchGenerationTests
     public async Task RetiredFlushFailureKeepsNewGeneration()
     {
         const string failure = "Injected retired extent flush failure.";
-        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
+        using var root = new TempDirectory("scratch-generation");
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
         using var store = CreateStore(folder);
         var hash = MemoryStore.OwnedRecords.Hash(store, Key);
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
@@ -136,9 +140,28 @@ public sealed class ScratchGenerationTests
         _ = await Assert.That(disposeError.Message).IsEqualTo(failure);
     }
 
+    /// <summary>The actual generation fixture leaves neither compaction subdirectories nor a lease after disposal.</summary>
+    [Test]
+    public async Task GenerationStoreReleasesScratch()
+    {
+        using var root = new TempDirectory("scratch-generation");
+        string path;
+        using (var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root))
+        {
+            path = folder.Path;
+            using var store = CreateStore(folder);
+            store.Set(Key, CreateValue(1));
+            _ = await Assert.That(store.Compact(0, flushResidents: false).Published).IsTrue();
+            _ = await Assert.That(Directory.GetDirectories(path, "*-segment-*.compactions").Length).IsGreaterThan(0);
+        }
+
+        _ = await Assert.That(Directory.Exists(path)).IsFalse();
+        _ = await Assert.That(File.Exists(path + ".lease")).IsFalse();
+    }
+
     private static MemoryStore CreateStore(ScratchDirectory folder) => MemoryStore.CreateScratch(
         new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance),
-        Path.Join(folder.Path, "engine"),
+        folder.PayloadPath,
         8192,
         68L << 20,
         1,

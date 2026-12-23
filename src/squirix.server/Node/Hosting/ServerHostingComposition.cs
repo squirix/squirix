@@ -102,7 +102,11 @@ internal static class ServerHostingComposition
     {
         var persistence = services.Find<PersistenceOptions>();
         if (persistence == null)
+        {
+            // Scratch reclamation must finish before a client can start its first RPC deadline.
+            _ = services.Require<PayloadStore>();
             return;
+        }
 
         // Resolved first so the container disposes the lock last, and so no other process touches the directory from here on.
         if (services.Find<RangeVolume>() is { } volume)
@@ -135,6 +139,7 @@ internal static class ServerHostingComposition
 
     internal static async Task OpenAuthorizedStorageAsync(IServiceProvider services, ReplicaGroupRegistry? registry, CatalogHostState? catalog, CancellationToken cancellationToken)
     {
+        _ = services.Require<PayloadStore>();
         await PersistenceServiceRegistration.OpenPersistenceAsync(services, cancellationToken).ConfigureAwait(false);
         if (registry == null)
             return;

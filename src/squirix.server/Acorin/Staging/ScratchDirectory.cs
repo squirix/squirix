@@ -10,6 +10,7 @@ internal sealed class ScratchDirectory : IDisposable
 {
     private const string Prefix = "squirix-acorin-v2-";
     private const string LeaseSuffix = ".lease";
+    private const string PayloadName = "payloads";
     private const int MaxRootLinks = 40;
 
     private readonly SafeFileHandle _lease;
@@ -23,6 +24,8 @@ internal sealed class ScratchDirectory : IDisposable
     }
 
     internal string Path { get; }
+
+    internal string PayloadPath => System.IO.Path.Join(Path, PayloadName);
 
     /// <summary>Gets the exclusive lease sharing mode, allowing deletion of the locked file on Windows.</summary>
     private static FileShare LeaseShare => OperatingSystem.IsWindows() ? FileShare.Delete : FileShare.None;
@@ -144,7 +147,7 @@ internal sealed class ScratchDirectory : IDisposable
                 // Probe the existing file so cleanup can start even when no new entry fits on disk.
                 if (LockIsEnforced(marker) && File.Exists(marker) &&
                     !ScratchDirectorySymlinkGuard.IsSymlink(new FileInfo(marker)))
-                    DeleteScratch(logger, directory);
+                    DeleteScratch(logger, directory, true);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
@@ -157,7 +160,7 @@ internal sealed class ScratchDirectory : IDisposable
     {
         try
         {
-            DeleteScratch(logger, path);
+            DeleteScratch(logger, path, false);
         }
         finally
         {
@@ -165,7 +168,7 @@ internal sealed class ScratchDirectory : IDisposable
         }
     }
 
-    private static void DeleteScratch(IDiagnosticSink logger, string path)
+    private static void DeleteScratch(IDiagnosticSink logger, string path, bool reclaiming)
     {
         try
         {
@@ -173,10 +176,15 @@ internal sealed class ScratchDirectory : IDisposable
             if (ScratchDirectorySymlinkGuard.IsSymlink(new DirectoryInfo(path), static entry => entry.LinkTarget, static entry => File.GetAttributes(entry.FullName)))
                 throw new IOException("Target directory is a symlink/junction.");
 
-            var stem = System.IO.Path.Join(path, "payloads");
+            var stem = System.IO.Path.Join(path, PayloadName);
             DeleteFiles(stem + ".compactions");
-            for (var segment = 0; segment < BackingStores.SegmentCount; segment++)
-                DeleteFiles(BackingStores.SegmentStem(stem, segment) + ".compactions");
+            DeleteSegmentCompactions(stem);
+
+            // Earlier generation tests used a different stem. Only reclaim these known
+            // directories after acquiring and verifying the abandoned lease.
+            if (reclaiming)
+                DeleteSegmentCompactions(System.IO.Path.Join(path, "engine"));
+
             DeleteFiles(path);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -193,6 +201,12 @@ internal sealed class ScratchDirectory : IDisposable
         {
             ScratchDiagnostics.ScratchLeaseDeleteFailed(logger, path, error);
         }
+    }
+
+    private static void DeleteSegmentCompactions(string stem)
+    {
+        for (var segment = 0; segment < BackingStores.SegmentCount; segment++)
+            DeleteFiles(BackingStores.SegmentStem(stem, segment) + ".compactions");
     }
 
     private static void DeleteFiles(string path)

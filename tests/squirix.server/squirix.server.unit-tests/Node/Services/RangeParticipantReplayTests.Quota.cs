@@ -101,7 +101,7 @@ public sealed partial class RangeParticipantReplayTests
         var applied = await fixture.CommitAsync(log, fixture.Set(factory, first, 2), token);
         await CheckChargeAsync(applied, first);
         await VerifyCapacityAsync(applied, incoming, fixture);
-        foreach (CacheKey? candidate in new CacheKey?[] { null, new("other", first.Key), new("cache", "unknown") })
+        foreach (var candidate in new CacheKey?[] { null, new("other", first.Key), new("cache", "unknown") })
             RejectVictim(fixture, incoming, candidate);
 
         _ = NodeExceptionAssert.For<ServerCallException>().Throws((fixture, incoming), static input => input.fixture.Set(input.fixture.Factory(null), input.incoming, 3));

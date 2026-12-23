@@ -7,6 +7,7 @@
     </PropertyGroup>
 
     <PropertyGroup Label="Build">
+        <DefineConstants Condition="'$(SquirixRpcTrace)' == 'true' and '$(Configuration)' == 'Debug'">$(DefineConstants);SQUIRIX_RPC_TRACE</DefineConstants>
         <SquirixTargetFramework Condition="'$(SquirixTargetFramework)' == ''">net10.0</SquirixTargetFramework>
         <Nullable>enable</Nullable>
         <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

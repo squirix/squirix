@@ -43,19 +43,19 @@ public sealed class RangeKeyInventoryTests
         var index = new SlotStore<int>.KeyInventory();
         var first = new SlotKey("alpha", "a");
         var next = new SlotKey("beta", "a");
-        const ulong Hash = 0xE6C632B61E964E1FUL;
+        const ulong hash = 0xE6C632B61E964E1FUL;
         index.Add(RangeKeyInventory.Position.For(next));
         index.Add(RangeKeyInventory.Position.For(first));
         index.Add(RangeKeyInventory.Position.For(first));
         var page = new SlotKey[1];
-        _ = await Assert.That(index.CopyRangeKeys(2, Hash, Hash + 1, null, page)).IsEqualTo(1);
+        _ = await Assert.That(index.CopyRangeKeys(2, hash, hash + 1, null, page)).IsEqualTo(1);
         _ = await Assert.That(page[0]).IsEqualTo(first);
         index.Remove(first);
-        _ = await Assert.That(index.CopyRangeKeys(1, Hash, Hash + 1, first, page)).IsEqualTo(1);
+        _ = await Assert.That(index.CopyRangeKeys(1, hash, hash + 1, first, page)).IsEqualTo(1);
         _ = await Assert.That(page[0]).IsEqualTo(next);
-        _ = await Assert.That(index.CopyRangeKeys(1, Hash, Hash + 1, next, page)).IsEqualTo(0);
+        _ = await Assert.That(index.CopyRangeKeys(1, hash, hash + 1, next, page)).IsEqualTo(0);
         index.Remove(next);
-        _ = await Assert.That(index.CopyRangeKeys(0, Hash, Hash + 1, null, page)).IsEqualTo(0);
+        _ = await Assert.That(index.CopyRangeKeys(0, hash, hash + 1, null, page)).IsEqualTo(0);
     }
 
     /// <summary>Checks invalid bounds even when no data is present.</summary>

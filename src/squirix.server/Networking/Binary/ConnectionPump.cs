@@ -61,6 +61,10 @@ internal sealed class ConnectionPump
         _largeRequests = largeRequests;
     }
 
+#if SQUIRIX_RPC_TRACE
+    internal int TracePort { get; set; }
+#endif
+
     /// <summary>Gets the queues initialized by the reader before it starts concurrent dispatch.</summary>
     private MultiplexedQueues Queues => _queues!;
 
@@ -518,7 +522,14 @@ internal sealed class ConnectionPump
             {
                 while (!stop.IsCancellationRequested)
                 {
+#if SQUIRIX_RPC_TRACE
+                    var trace = AppContext.GetData("Squirix.RpcTrace") as Action<string, int, int, long>;
+                    trace?.Invoke("reading", pump.TracePort, -1, 0);
+#endif
                     var read = await pump._transport.Input.ReadAsync(stop).ConfigureAwait(false);
+#if SQUIRIX_RPC_TRACE
+                    trace?.Invoke("received", pump.TracePort, -1, read.Buffer.Length);
+#endif
                     var (transfer, eof, bytes) = await ConsumeAsync(pump, read, stop).ConfigureAwait(false);
                     if (bytes != 0 && !await FlushAsync(pump, output).ConfigureAwait(false))
                         return false;

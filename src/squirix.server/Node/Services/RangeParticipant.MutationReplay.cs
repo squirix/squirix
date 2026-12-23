@@ -67,7 +67,7 @@ internal sealed partial class RangeParticipant
                         continue;
 
                     var id = RangeHandoffProof.Identity(owner._cluster, decision.Change);
-                    if (!new RangeBatchFrontier.Bounds(id).Contains(AcorinRangePosition.For(new(key.Namespace, key.Key))))
+                    if (!new RangeBatchFrontier.Bounds(id).Contains(AcorinRangePosition.For(new CacheKey(key.Namespace, key.Key))))
                         continue;
 
                     if (!MatchesTarget(owner, key, decision, id))

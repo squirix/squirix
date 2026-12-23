@@ -57,7 +57,7 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
                         counter.Writes++;
                     else
                         counter.Reads++;
-                    (counter.Sketch ??= new()).Observe(hash, timing.LatencyTicks);
+                    (counter.Sketch ??= new RangeDemandSketch()).Observe(hash, timing.LatencyTicks);
                     break;
                 case RangeClientOutcome.Failed:
                     counter.Failures++;
@@ -169,7 +169,7 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
         foreach (var (id, value) in frozen)
             rows[i++] = value.Snapshot(id.Group, id.Range);
         Array.Sort(rows, static (a, b) => a.Group == b.Group ? a.Range.CompareTo(b.Range) : a.Group.CompareTo(b.Group));
-        return new(previous, sequence, start, end, complete, rows);
+        return new RangeDemandWindow(previous, sequence, start, end, complete, rows);
     }
 
     private bool RecordLoad(Counter counter, Guid group, Guid range, ulong hash, bool write, long bytes)
@@ -184,7 +184,7 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
                 return false;
             }
 
-            (counter.Load ??= new(route.Start, route.End)).Observe(hash, write, bytes);
+            (counter.Load ??= new RangeLoadBins(route.Start, route.End)).Observe(hash, write, bytes);
         }
 
         return true;

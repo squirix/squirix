@@ -8,8 +8,8 @@ namespace Squirix.Transport.Wire;
 internal sealed class RangeRouteMap
 {
     private static readonly UInt128 EndOfSpace = (UInt128)ulong.MaxValue + 1;
-    private readonly RangeRoute[] ranges;
-    private readonly ImmutableHashSet<Guid> identities;
+    private readonly RangeRoute[] _ranges;
+    private readonly ImmutableHashSet<Guid> _identities;
 
     private RangeRouteMap(
         Guid cluster,
@@ -20,8 +20,8 @@ internal sealed class RangeRouteMap
     {
         Cluster = cluster;
         Revision = revision;
-        this.ranges = ranges;
-        this.identities = identities;
+        _ranges = ranges;
+        _identities = identities;
         Lineage = lineage;
     }
 
@@ -29,11 +29,11 @@ internal sealed class RangeRouteMap
 
     internal ulong Revision { get; }
 
-    internal int Count => ranges.Length;
+    internal int Count => _ranges.Length;
 
     internal ImmutableList<RangeRouteEdge> Lineage { get; }
 
-    internal RangeRoute this[int index] => ranges[index];
+    internal RangeRoute this[int index] => _ranges[index];
 
     internal static bool TryCreate(
         Guid cluster,
@@ -90,7 +90,7 @@ internal sealed class RangeRouteMap
         if (!before.TryAppendLineage(snapshot, revision, lineage))
             return false;
 
-        ids.UnionWith(before.identities);
+        ids.UnionWith(before._identities);
         var after = new RangeRouteMap(cluster, revision, snapshot, ids.ToImmutable(), lineage.ToImmutable());
         return ReferenceEquals(Interlocked.CompareExchange(ref current, after, before), before);
     }
@@ -111,14 +111,14 @@ internal sealed class RangeRouteMap
         var first = parents[0];
         var last = parents.Length == 1 ? first : parents[1];
         var index = before.Find(first.Start);
-        if (before.ranges.Length - index < parents.Length || before.ranges[index] != first ||
-            before.ranges[index + parents.Length - 1] != last || first.Owner != last.Owner)
+        if (before._ranges.Length - index < parents.Length || before._ranges[index] != first ||
+            before._ranges[index + parents.Length - 1] != last || first.Owner != last.Owner)
             return false;
 
-        RangeRoute[] next = new RangeRoute[before.Count - parents.Length + replacements.Length];
+        var next = new RangeRoute[before.Count - parents.Length + replacements.Length];
         var changed = next.AsSpan(index, replacements.Length);
         replacements.CopyTo(changed);
-        var ids = before.identities.ToBuilder();
+        var ids = before._identities.ToBuilder();
         if (!Validate(changed, first.Start, last.End, Math.Max(first.Epoch, last.Epoch), ids))
             return false;
 
@@ -129,10 +129,10 @@ internal sealed class RangeRouteMap
                 return false;
         }
 
-        before.ranges.AsSpan(0, index).CopyTo(next);
-        before.ranges.AsSpan(index + parents.Length).CopyTo(next.AsSpan(index + changed.Length));
+        before._ranges.AsSpan(0, index).CopyTo(next);
+        before._ranges.AsSpan(index + parents.Length).CopyTo(next.AsSpan(index + changed.Length));
         var lineage = before.Lineage.ToBuilder();
-        foreach (var parent in before.ranges.AsSpan(index, parents.Length))
+        foreach (var parent in before._ranges.AsSpan(index, parents.Length))
             foreach (var successor in changed)
                 lineage.Add(new RangeRouteEdge(parent, successor, baseRevision, revision, true));
 
@@ -140,7 +140,7 @@ internal sealed class RangeRouteMap
         return ReferenceEquals(Interlocked.CompareExchange(ref current, after, before), before);
     }
 
-    internal RangeRoute Lookup(ulong hash) => ranges[Find(hash)];
+    internal RangeRoute Lookup(ulong hash) => _ranges[Find(hash)];
 
     private static bool Validate(
         ReadOnlySpan<RangeRoute> routes,
@@ -170,7 +170,7 @@ internal sealed class RangeRouteMap
         var index = 0;
         foreach (var successor in snapshot)
         {
-            if (identities.Contains(successor.Id) && successor != this[index])
+            if (_identities.Contains(successor.Id) && successor != this[index])
                 return false;
 
             if (!TryAppendParents(in successor, revision, lineage, ref index))
@@ -208,11 +208,11 @@ internal sealed class RangeRouteMap
     private int Find(ulong hash)
     {
         var low = 0;
-        var high = ranges.Length;
+        var high = _ranges.Length;
         while (high - low > 1)
         {
             var middle = low + ((high - low) / 2);
-            if (ranges[middle].Start <= hash)
+            if (_ranges[middle].Start <= hash)
                 low = middle;
             else
                 high = middle;

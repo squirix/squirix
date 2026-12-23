@@ -14,22 +14,22 @@ public sealed partial class CatalogHandoffElectionHostingTests
             Handoff.RunHandoffAsync(default, token, replicas: 5, interruption: (RestartPoint.Published, null));
 
         internal static Task LeaderLossAsync(bool loseSource, bool loseBoth, bool large, CancellationToken token) =>
-            Handoff.RunHandoffAsync((loseSource, loseBoth, large, false), token);
+            Handoff.RunHandoffAsync(new HandoffScenario(loseSource, loseBoth, large), token);
 
         internal static Task TargetDiskLossAsync(CancellationToken token) =>
-            Handoff.RunHandoffAsync((false, false, false, true), token);
+            Handoff.RunHandoffAsync(new HandoffScenario(LoseVolume: true), token);
 
         internal static Task MetadataOutageAsync(CancellationToken token) => MetadataOutage.VerifyAsync(token);
 
         internal static Task SeedlessAsync(bool decided, CancellationToken token) => FullRestart.VerifyAsync(decided, token);
 
         internal static Task LatePeerRepliesAsync(int replicas, CancellationToken token) =>
-            Handoff.RunHandoffAsync((false, true, false, false), token, new ReplicaNetworkFaults(), replicas);
+            Handoff.RunHandoffAsync(new HandoffScenario(LoseBoth: true), token, new ReplicaNetworkFaults(), replicas);
 
         internal static Task SnapshotReplayAsync(CancellationToken token) => FullRestart.VerifyAsync(true, token, true);
 
         internal static Task CompetingCreatesAsync(bool both, CancellationToken token) =>
-            Handoff.RunHandoffAsync((!both, both, false, false), token, replicas: 5);
+            Handoff.RunHandoffAsync(new HandoffScenario(!both, both), token, replicas: 5);
 
         internal static Task TargetApplyAsync(int prefix, CancellationToken token) =>
             FullRestart.RunInterruptedApplyAsync(3, prefix, token);

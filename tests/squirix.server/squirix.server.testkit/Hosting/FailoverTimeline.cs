@@ -158,6 +158,17 @@ internal sealed class FailoverTimeline<TOptions> : IAsyncDisposable
             _events.Add((at, what));
     }
 
+    /// <summary>Records each running replica's current term, authority and forwarding target.</summary>
+    internal void MarkRoutes()
+    {
+        for (var i = 0; i < _cluster.Topology.Count; i++)
+        {
+            var node = _cluster.Topology[i].NodeId;
+            if (LeaderTableReads.TryRead(_cluster, node, _groupId, out var view))
+                Mark($"{node}: {view}");
+        }
+    }
+
     private static string Name(FailoverPhase phase) => phase switch
     {
         FailoverPhase.LeaderLost => nameof(FailoverPhase.LeaderLost),

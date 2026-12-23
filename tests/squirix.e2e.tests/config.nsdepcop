@@ -4,7 +4,8 @@
 
   End-to-end tests exercise the exported v0.1 client surface. Most suites use in-process
   TestKit hosts; the Smoke suite starts the built host in a separate process and has no
-  access to server internals. Its process fixture uses only TestKit networking for shared port ownership.
+  access to server internals. Smoke and its fixture share TempDirectory, and the fixture uses
+  TestKit networking for shared port ownership.
 
   Internal layout (child → parent is implicit, so the rules below also cut edges to the root):
 
@@ -56,12 +57,21 @@
       From="Squirix.E2ETests"
       To="/^Squirix\.E2ETests\.(?!Fixtures(?:\.|$)).+$/" />
 
-  <!-- Process smoke scenarios use only the exported SDK and their process fixture.
-       The fixture shares test-only port coordination; server hosting and internals stay inaccessible. -->
-  <Disallowed From="Squirix.E2ETests.Smoke.*" To="Squirix.Server.*" />
+  <!-- Only the temporary directory helper is shared from TestKit.IO. -->
+  <Allowed From="Squirix.E2ETests.Smoke.*" To="Squirix.Server.TestKit.IO">
+    <VisibleMembers>
+      <Type Name="TempDirectory" />
+    </VisibleMembers>
+  </Allowed>
+  <Allowed From="Squirix.E2ETests.Fixtures.ProcessHosting.*" To="Squirix.Server.TestKit.IO">
+    <VisibleMembers>
+      <Type Name="TempDirectory" />
+    </VisibleMembers>
+  </Allowed>
+  <Disallowed From="Squirix.E2ETests.Smoke.*" To="/^Squirix\.Server(?:\.(?!TestKit\.IO$).*)?$/" />
   <Disallowed From="Squirix.E2ETests.Smoke.*" To="/^Squirix\.Transport\./" />
   <Disallowed From="Squirix.E2ETests.Fixtures.ProcessHosting.*"
-              To="/^Squirix\.Server(?:\.(?!TestKit\.Networking(?:\.|$)).*)?$/" />
+              To="/^Squirix\.Server(?:\.(?!TestKit\.(?:Networking(?:\.|$)|IO$)).*)?$/" />
   <Disallowed From="Squirix.E2ETests.Fixtures.ProcessHosting.*" To="/^Squirix\.Transport\./" />
   <Disallowed From="Squirix.E2ETests.Smoke.*"
               To="/^Squirix\.E2ETests(?:$|\.(?!(?:Smoke|Fixtures\.ProcessHosting)(?:\.|$)).*)$/" />

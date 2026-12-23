@@ -20,7 +20,7 @@ internal sealed partial class CatalogHandoffPeerClient
             throw ServerOpContract.SlotTransferInProgress();
 
         var configuration = placement.EffectivePromotion?.ConfigurationIndex ?? proof.ConfigurationIndex;
-        var request = new RangeRetirementFrame { Value = new(catalog.Manifest.ClusterId, group, revision, configuration, 0, 0, 0, 0) };
+        var request = new RangeRetirementFrame { Value = new RangeGroupLifecycleProof(catalog.Manifest.ClusterId, group, revision, configuration, 0, 0, 0, 0) };
         if (request.Find(state) == null)
             throw ServerOpContract.SlotTransferInProgress();
 

@@ -86,7 +86,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
             return RebuildControl(in entry);
 
         var record = RangeMutationCodec.HasMarker(entry.PayloadSpan)
-            ? RangeMutationCodec.Read(entry.Payload, new(entry.LogIndex, entry.Term), out _)
+            ? RangeMutationCodec.Read(entry.Payload, new HandoffLogPosition(entry.LogIndex, entry.Term), out _)
             : DecodeRecord(entry.Payload, entry.LogIndex);
         if (record.LogIndex != entry.LogIndex || record.Term != entry.Term)
             throw new InvalidDataException($"Replica log entry {entry.LogIndex} carries the record of another position.");

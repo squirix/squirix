@@ -133,13 +133,13 @@ internal static class RangePlacementRangeDriver
                 return null;
             var (left, right) = parent.Start < neighbor[i].Start ? (parent, neighbor[i]) : (neighbor[i], parent);
             var merged = left with { Id = Guid.NewGuid(), Epoch = Math.Max(left.Epoch, right.Epoch) + 1, End = right.End };
-            change = new(intent.Id, Guid.NewGuid(), configuration, configuration, [left, right], [merged]);
+            change = new RangeChange(intent.Id, Guid.NewGuid(), configuration, configuration, [left, right], [merged]);
         }
         else
         {
             var left = parent with { Id = Guid.NewGuid(), Epoch = parent.Epoch + 1, End = intent.Boundary };
             var right = parent with { Id = Guid.NewGuid(), Epoch = parent.Epoch + 1, Start = intent.Boundary };
-            change = new(intent.Id, Guid.NewGuid(), configuration, configuration, [parent], [left, right]);
+            change = new RangeChange(intent.Id, Guid.NewGuid(), configuration, configuration, [parent], [left, right]);
         }
 
         return new CatalogLogCommand(

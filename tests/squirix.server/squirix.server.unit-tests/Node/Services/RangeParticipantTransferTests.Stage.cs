@@ -26,15 +26,15 @@ public sealed partial class RangeParticipantTransferTests
     [Test]
     public async Task LargeSealedStageSurvivesRestart(CancellationToken token)
     {
-        const int Limit = 8 * 1024;
+        const int limit = 8 * 1024;
         using var directory = new TempDirectory("range-large-stage");
         var bytes = await ExportValuesAsync(token, 400 * 1024);
-        _ = await Assert.That(bytes.Length).IsGreaterThan(Limit);
+        _ = await Assert.That(bytes.Length).IsGreaterThan(limit);
         var decision = new RangeDecision(Change, 6);
         var digest = ReplicaTargetStageDigest.Empty;
         var count = 0;
         RangeTransferRecord seal;
-        await using (var registry = Registry(directory, Limit))
+        await using (var registry = Registry(directory, limit))
         {
             var log = await OpenAsync(registry, Target, token);
             await SeedAsync(log, Target, token);
@@ -65,7 +65,7 @@ public sealed partial class RangeParticipantTransferTests
             _ = await Assert.That((await log.CaptureSnapshotAsync(token)).Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.NotReady);
         }
 
-        await using var recovered = Registry(directory, Limit);
+        await using var recovered = Registry(directory, limit);
         var durable = await OpenAsync(recovered, Target, token);
         var prefix = (await Staging(() => Catalog(decision)).RestoreAsync(durable, seal.Position.Index, token))!;
         _ = await Assert.That(prefix.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(seal);

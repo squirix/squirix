@@ -21,7 +21,7 @@ public sealed class RangeRouteMapTests
     public async Task UnsignedBoundariesUsePrivateSnapshot()
     {
         RangeRoute[] routes = [Left, Right];
-        RangeRouteMap map = Create(routes);
+        var map = Create(routes);
         routes[0] = default;
         _ = await Assert.That(map.Lookup(0)).IsEqualTo(Left);
         _ = await Assert.That(map.Lookup(99)).IsEqualTo(Left);
@@ -33,26 +33,26 @@ public sealed class RangeRouteMapTests
     [Test]
     public async Task EqualCutsCoverBothSidesOfEachBoundary()
     {
-        const ulong Midpoint = 1UL << 63;
+        const ulong midpoint = 1UL << 63;
         foreach (var count in new[] { 1, 2, 3, 5, 16, 255, 256 })
         {
             var routes = new RangeRoute[count];
             for (var i = 0; i < count; i++)
             {
                 var start = (ulong)(End * uint.CreateChecked(i) / uint.CreateChecked(count));
-                UInt128 end = End * uint.CreateChecked(i + 1) / uint.CreateChecked(count);
+                var end = End * uint.CreateChecked(i + 1) / uint.CreateChecked(count);
                 routes[i] = new RangeRoute(Id(i + 1), start, end, Owner, 1);
             }
 
-            RangeRouteMap map = Create(routes);
-            foreach (RangeRoute route in routes)
+            var map = Create(routes);
+            foreach (var route in routes)
             {
                 _ = await Assert.That(map.Lookup(route.Start)).IsEqualTo(route);
                 _ = await Assert.That(map.Lookup((ulong)(route.End - 1))).IsEqualTo(route);
             }
 
-            _ = await Assert.That(map.Lookup(Midpoint)).IsEqualTo(routes[count / 2]);
-            _ = await Assert.That(map.Lookup(Midpoint - 1)).IsEqualTo(routes[(count - 1) / 2]);
+            _ = await Assert.That(map.Lookup(midpoint)).IsEqualTo(routes[count / 2]);
+            _ = await Assert.That(map.Lookup(midpoint - 1)).IsEqualTo(routes[(count - 1) / 2]);
         }
     }
 
@@ -77,7 +77,7 @@ public sealed class RangeRouteMapTests
             [Left, Right with { Epoch = 0 }],
             [Left with { End = 0 }, Right with { Start = 0 }],
         ];
-        foreach (RangeRoute[] routes in invalid)
+        foreach (var routes in invalid)
             _ = await Assert.That(RangeRouteMap.TryCreate(Cluster, 1, routes, out _)).IsFalse();
     }
 
@@ -85,12 +85,12 @@ public sealed class RangeRouteMapTests
     [Test]
     public async Task ChangesKeepSiblingAndRetireParents()
     {
-        RangeRouteMap current = Create([Left, Right]);
-        RangeRouteMap original = current;
-        RangeRoute a = Left with { Id = Id(3), Epoch = 2, End = 30 };
-        RangeRoute b = Left with { Id = Id(4), Epoch = 3, Start = 30 };
-        RangeRoute merged = Left with { Id = Id(5), Epoch = 4 };
-        RangeRoute moved = merged with { Id = Id(6), Epoch = 5, Owner = Id(102) };
+        var current = Create([Left, Right]);
+        var original = current;
+        var a = Left with { Id = Id(3), Epoch = 2, End = 30 };
+        var b = Left with { Id = Id(4), Epoch = 3, Start = 30 };
+        var merged = Left with { Id = Id(5), Epoch = 4 };
+        var moved = merged with { Id = Id(6), Epoch = 5, Owner = Id(102) };
         RangeRoute[] children = [a, b];
         _ = await Assert.That(RangeRouteMap.TryInstall(ref current, Cluster, 1, 2, [Left], children)).IsTrue();
         children[0] = default;
@@ -118,11 +118,11 @@ public sealed class RangeRouteMapTests
     [Test]
     public async Task RefreshRetainsIdsAndSkippedLineage()
     {
-        RangeRouteMap current = Create([Left, Right]);
-        RangeRoute moved = Left with { Id = Id(3), Epoch = 2, Owner = Id(102) };
+        var current = Create([Left, Right]);
+        var moved = Left with { Id = Id(3), Epoch = 2, Owner = Id(102) };
         _ = await Assert.That(RangeRouteMap.TryInstall(ref current, Cluster, 1, 2, [Left], [moved])).IsTrue();
-        RangeRoute first = Left with { Id = Id(4), Epoch = 6, End = 150 };
-        RangeRoute second = Right with { Id = Id(5), Epoch = 7, Start = 150 };
+        var first = Left with { Id = Id(4), Epoch = 6, End = 150 };
+        var second = Right with { Id = Id(5), Epoch = 7, Start = 150 };
         RangeRoute[] complete = [first, second];
         _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Owner, 9, complete, [])).IsFalse();
         _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 2, complete, [])).IsFalse();
@@ -138,9 +138,9 @@ public sealed class RangeRouteMapTests
         _ = await Assert.That(current.Lineage[2]).IsEqualTo(new RangeRouteEdge(Right, first, 2, 9, false));
         _ = await Assert.That(current.Lineage[3]).IsEqualTo(new RangeRouteEdge(Right, second, 2, 9, false));
         _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 10, [first, second], [])).IsTrue();
-        foreach (Guid retired in new[] { Left.Id, moved.Id, Right.Id, Id(6) })
+        foreach (var retired in new[] { Left.Id, moved.Id, Right.Id, Id(6) })
         {
-            RangeRoute reused = first with { Id = retired, Owner = Id(102), Epoch = 8 };
+            var reused = first with { Id = retired, Owner = Id(102), Epoch = 8 };
             _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 11, [reused, second], [])).IsFalse();
             _ = await Assert.That(RangeRouteMap.TryInstall(ref current, Cluster, 10, 11, [first], [reused])).IsFalse();
         }
@@ -153,10 +153,10 @@ public sealed class RangeRouteMapTests
     [Test]
     public async Task InvalidDeltasLeavePublishedViewIntact()
     {
-        RangeRouteMap current = Create([Left, Right]);
-        RangeRouteMap original = current;
-        RangeRoute a = Left with { Id = Id(3), Epoch = 2, End = 30 };
-        RangeRoute b = Left with { Id = Id(4), Epoch = 2, Start = 30 };
+        var current = Create([Left, Right]);
+        var original = current;
+        var a = Left with { Id = Id(3), Epoch = 2, End = 30 };
+        var b = Left with { Id = Id(4), Epoch = 2, Start = 30 };
         _ = await Assert.That(RangeRouteMap.TryInstall(ref current, Owner, 1, 2, [Left], [a, b])).IsFalse();
         _ = await Assert.That(RangeRouteMap.TryInstall(ref current, Cluster, 2, 3, [Left], [a, b])).IsFalse();
         _ = await Assert.That(RangeRouteMap.TryInstall(ref current, Cluster, 1, 1, [Left], [a, b])).IsFalse();
@@ -186,18 +186,18 @@ public sealed class RangeRouteMapTests
             for (var i = 0; i < cuts.Length; i++)
                 routes[i] = new RangeRoute(Id(i + 1), cuts[i], i + 1 == cuts.Length ? End : cuts[i + 1], Owner, 1);
 
-            RangeRouteMap map = Create(routes);
-            foreach (RangeRoute route in routes)
+            var map = Create(routes);
+            foreach (var route in routes)
             {
                 _ = await Assert.That(map.Lookup(route.Start)).IsEqualTo(route);
                 _ = await Assert.That(map.Lookup((ulong)(route.End - 1))).IsEqualTo(route);
             }
 
-            RangeRoute parent = routes[int.CreateChecked(NextUInt64(ref state) % ulong.CreateChecked(routes.Length))];
+            var parent = routes[int.CreateChecked(NextUInt64(ref state) % ulong.CreateChecked(routes.Length))];
             var pivot = (ulong)((parent.Start + parent.End) / 2);
-            RangeRoute a = parent with { Id = Id(201), Epoch = 2, End = pivot };
-            RangeRoute b = parent with { Id = Id(202), Epoch = 2, Start = pivot };
-            RangeRouteMap original = map;
+            var a = parent with { Id = Id(201), Epoch = 2, End = pivot };
+            var b = parent with { Id = Id(202), Epoch = 2, Start = pivot };
+            var original = map;
             foreach (var start in new[] { pivot - 1, pivot + 1 })
                 _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 1, 2, [parent], [a, b with { Start = start }])).IsFalse();
 
@@ -224,7 +224,7 @@ public sealed class RangeRouteMapTests
 
     private static RangeRouteMap Create(RangeRoute[] routes)
     {
-        return RangeRouteMap.TryCreate(Cluster, 1, routes, out RangeRouteMap? map)
+        return RangeRouteMap.TryCreate(Cluster, 1, routes, out var map)
             ? map
             : throw new InvalidOperationException();
     }

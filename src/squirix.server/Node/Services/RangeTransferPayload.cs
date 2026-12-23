@@ -228,7 +228,7 @@ internal sealed partial class RangeTransferPayload
             if (activation.Sequence != 0 || !StringComparer.Ordinal.Equals(activation.Digest, ReplicaTargetStageDigest.Empty))
                 throw new InvalidDataException("Invalid range absence proof.");
 
-            var empty = new RangeTransferPayloadResult([], [new(interval.Start, interval.End, -1)], []);
+            var empty = new RangeTransferPayloadResult([], [new RangeRejectionFloor(interval.Start, interval.End, -1)], []);
             var fence = new RangeTransferRecord(
                 interval,
                 activation.Freeze,
@@ -523,7 +523,7 @@ internal sealed partial class RangeTransferPayload
                 return false;
 
             var entry = entries[0];
-            var mutation = RangeMutationCodec.Read(entry.Payload, new(entry.LogIndex, entry.Term), out var authority);
+            var mutation = RangeMutationCodec.Read(entry.Payload, new HandoffLogPosition(entry.LogIndex, entry.Term), out var authority);
             return authority.Cluster == interval.Cluster && authority.Route.Owner == interval.Target &&
                 string.Equals(mutation.CacheName, key.Namespace, StringComparison.Ordinal) && string.Equals(WireReader.Utf8.GetString(mutation.KeyPayload.Span), key.Key, StringComparison.Ordinal) &&
                 ReplicaCacheApplier.ResolveEffect(in mutation) == ReplicaEffectKind.Upsert;

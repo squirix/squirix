@@ -30,6 +30,7 @@
     </Folder>
     <Folder Name="/tests/">
         <Project Path="tests/squirix.e2e.tests/Squirix.E2ETests.csproj"/>
+        <Project Path="tests/squirix.processwatch/Squirix.ProcessWatch.csproj"/>
     </Folder>
     <Folder Name="/tests/squirix.server/">
         <Project Path="tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj"/>

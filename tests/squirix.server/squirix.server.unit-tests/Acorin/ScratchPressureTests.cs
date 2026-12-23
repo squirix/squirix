@@ -8,6 +8,7 @@ using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Acorin.Staging;
 using Squirix.Server.Logging;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -22,47 +23,41 @@ public sealed class ScratchPressureTests
     [Test]
     public async Task MaintenanceSkipsOverQuotaCandidate()
     {
-        var root = Directory.CreateTempSubdirectory();
-        try
-        {
-            const long budget = 48L << 20;
-            using var store = MemoryStore.CreateScratch(
-                new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance),
-                Path.Join(root.FullName, "payloads"),
-                8192,
-                128L << 20,
-                128,
-                budget);
-            var largeHash = MemoryStore.OwnedRecords.Hash(store, [0]);
-            var large = MemoryStore.ScratchMaintenance.Segment(store, largeHash);
-            var (smallKey, smallHash, small) = FindAnotherSegment(store, large);
-            large.Set(largeHash, [0], new byte[24 << 20], 0);
-            var overwritten = new byte[2 << 20];
-            small.Set(smallHash, [smallKey], overwritten, 0);
-            small.Set(smallHash, [smallKey], overwritten, 0);
-            var largeBefore = large.BackingBytes;
-            var smallBefore = small.BackingBytes;
+        using var root = new TempDirectory("acorin");
+        const long budget = 48L << 20;
+        using var store = MemoryStore.CreateScratch(
+            new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance),
+            Path.Join(root, "payloads"),
+            8192,
+            128L << 20,
+            128,
+            budget);
+        var largeHash = MemoryStore.OwnedRecords.Hash(store, [0]);
+        var large = MemoryStore.ScratchMaintenance.Segment(store, largeHash);
+        var (smallKey, smallHash, small) = FindAnotherSegment(store, large);
+        large.Set(largeHash, [0], new byte[24 << 20], 0);
+        var overwritten = new byte[2 << 20];
+        small.Set(smallHash, [smallKey], overwritten, 0);
+        small.Set(smallHash, [smallKey], overwritten, 0);
+        var largeBefore = large.BackingBytes;
+        var smallBefore = small.BackingBytes;
 
-            var result = MemoryStore.ScratchMaintenance.Run(store, 0);
+        var result = MemoryStore.ScratchMaintenance.Run(store, 0);
 
-            _ = await Assert.That(result.Published).IsTrue();
-            _ = await Assert.That(large.BackingBytes).IsEqualTo(largeBefore);
-            _ = await Assert.That(small.BackingBytes).IsLessThan(smallBefore);
-            _ = await Assert.That(store.AllocatedBackingBytes).IsLessThan(budget);
-            _ = await Assert.That(store.Get([0], [], 0, out _)).IsEqualTo(24 << 20);
-            _ = await Assert.That(store.Get([smallKey], [], 0, out _)).IsEqualTo(overwritten.Length);
-        }
-        finally
-        {
-            root.Delete(true);
-        }
+        _ = await Assert.That(result.Published).IsTrue();
+        _ = await Assert.That(large.BackingBytes).IsEqualTo(largeBefore);
+        _ = await Assert.That(small.BackingBytes).IsLessThan(smallBefore);
+        _ = await Assert.That(store.AllocatedBackingBytes).IsLessThan(budget);
+        _ = await Assert.That(store.Get([0], [], 0, out _)).IsEqualTo(24 << 20);
+        _ = await Assert.That(store.Get([smallKey], [], 0, out _)).IsEqualTo(overwritten.Length);
     }
 
     /// <summary>Pressure maintenance examines another segment when a larger candidate contains only live records.</summary>
     [Test]
     public async Task PressureSearchesPastLiveSegment()
     {
-        using var root = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
+        using var scratchRoot = new TempDirectory("scratch");
+        using var root = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), scratchRoot);
         using var store = MemoryStore.CreateScratch(
             new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance),
             Path.Join(root.Path, "payloads"),
@@ -218,59 +213,52 @@ public sealed class ScratchPressureTests
     [Arguments(true)]
     public async Task StalledWriterDoesNotHoldMaintenance(bool groupAlreadyHeld)
     {
-        var root = Directory.CreateTempSubdirectory();
+        using var root = new TempDirectory("acorin");
+        var diagnosticSinkAdapter = new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance);
+        using var store = MemoryStore.CreateScratch(diagnosticSinkAdapter, Path.Join(root, "payloads"), 8192, 128L << 20, 128, 1L << 30);
+        var firstHash = MemoryStore.OwnedRecords.Hash(store, [0]);
+        var first = MemoryStore.ScratchMaintenance.Segment(store, firstHash);
+        var (secondKey, secondHash, second) = FindAnotherSegment(store, first);
+        first.Set(firstHash, [0], "first"u8, 0);
+        second.Set(secondHash, [secondKey], "second"u8, 0);
+
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        first.BeforeHeadPublication = Stall;
+        var writer = Task.Factory.StartNew(Remove, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
-            var diagnosticSinkAdapter = new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance);
-            using var store = MemoryStore.CreateScratch(diagnosticSinkAdapter, Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, 1L << 30);
-            var firstHash = MemoryStore.OwnedRecords.Hash(store, [0]);
-            var first = MemoryStore.ScratchMaintenance.Segment(store, firstHash);
-            var (secondKey, secondHash, second) = FindAnotherSegment(store, first);
-            first.Set(firstHash, [0], "first"u8, 0);
-            second.Set(secondHash, [secondKey], "second"u8, 0);
-
-            using var release = new ManualResetEventSlim();
-            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var timeout = TimeSpan.FromSeconds(5);
-            first.BeforeHeadPublication = Stall;
-            var writer = Task.Factory.StartNew(Remove, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            try
-            {
-                await entered.Task.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
-                await AssertMaintenancePublishesAsync(store, secondKey, timeout);
-            }
-            finally
-            {
-                release.Set();
-                await writer.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
-            }
-
-            _ = await Assert.That(MemoryStore.ScratchMaintenance.Run(store, 0).Published).IsTrue();
-
-            void Remove()
-            {
-                if (groupAlreadyHeld)
-                {
-                    var group = MemoryStore.OwnedRecords.GroupFor(store, firstHash);
-                    using var held = MemoryStore.OwnedRecords.GroupLock(store, group)!.EnterScope();
-                    store.Remove([0], firstHash);
-                }
-                else
-                {
-                    store.Remove([0], firstHash);
-                }
-            }
-
-            void Stall()
-            {
-                entered.SetResult();
-                if (!release.Wait(TimeSpan.FromSeconds(15), CancellationToken.None))
-                    throw new TimeoutException("The blocked scratch writer was not released.");
-            }
+            await entered.Task.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+            await AssertMaintenancePublishesAsync(store, secondKey, timeout);
         }
         finally
         {
-            root.Delete(true);
+            release.Set();
+            await writer.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+        }
+
+        _ = await Assert.That(MemoryStore.ScratchMaintenance.Run(store, 0).Published).IsTrue();
+
+        void Remove()
+        {
+            if (groupAlreadyHeld)
+            {
+                var group = MemoryStore.OwnedRecords.GroupFor(store, firstHash);
+                using var held = MemoryStore.OwnedRecords.GroupLock(store, group)!.EnterScope();
+                store.Remove([0], firstHash);
+            }
+            else
+            {
+                store.Remove([0], firstHash);
+            }
+        }
+
+        void Stall()
+        {
+            entered.SetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(15), CancellationToken.None))
+                throw new TimeoutException("The blocked scratch writer was not released.");
         }
     }
 
@@ -279,57 +267,50 @@ public sealed class ScratchPressureTests
     [Test]
     public async Task DeltaWriteDoesNotHoldOtherSegments()
     {
-        var root = Directory.CreateTempSubdirectory();
+        using var root = new TempDirectory("acorin");
+        var diagnosticSinkAdapter = new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance);
+        using var store = MemoryStore.CreateScratch(diagnosticSinkAdapter, Path.Join(root, "payloads"), 8192, 128L << 20, 128, 1L << 30);
+        var firstHash = MemoryStore.OwnedRecords.Hash(store, [0]);
+        var first = MemoryStore.ScratchMaintenance.Segment(store, firstHash);
+        var (secondKey, secondHash, second) = FindAnotherSegment(store, first);
+        first.Set(firstHash, [0], "first"u8, 0);
+        first.Set(firstHash, [0], "latest"u8, 0);
+        second.Set(secondHash, [secondKey], "second"u8, 0);
+
+        using var release = new ManualResetEventSlim();
+        var writingDelta = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        var applyingDelta = false;
+        first.BeforeScratchCandidateWrite = OnCandidateWrite;
+        var worker = Task.Factory.StartNew(() => MemoryStore.ScratchMaintenance.Run(store, 0), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
-            var diagnosticSinkAdapter = new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance);
-            using var store = MemoryStore.CreateScratch(diagnosticSinkAdapter, Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, 1L << 30);
-            var firstHash = MemoryStore.OwnedRecords.Hash(store, [0]);
-            var first = MemoryStore.ScratchMaintenance.Segment(store, firstHash);
-            var (secondKey, secondHash, second) = FindAnotherSegment(store, first);
-            first.Set(firstHash, [0], "first"u8, 0);
-            first.Set(firstHash, [0], "latest"u8, 0);
-            second.Set(secondHash, [secondKey], "second"u8, 0);
-
-            using var release = new ManualResetEventSlim();
-            var writingDelta = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var timeout = TimeSpan.FromSeconds(5);
-            var applyingDelta = false;
-            first.BeforeScratchCandidateWrite = OnCandidateWrite;
-            var worker = Task.Factory.StartNew(() => MemoryStore.ScratchMaintenance.Run(store, 0), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            try
-            {
-                await writingDelta.Task.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
-                var read = Task.Factory.StartNew(() => store.Get([secondKey], [], 0, out _), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-                var size = await read.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
-                _ = await Assert.That(size).IsEqualTo("second"u8.Length);
-            }
-            finally
-            {
-                release.Set();
-                var completed = await worker.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
-                _ = await Assert.That(completed.Published).IsTrue();
-            }
-
-            _ = await Assert.That(store.Get([0], [], 0, out _)).IsEqualTo(-1);
-
-            void OnCandidateWrite()
-            {
-                if (!applyingDelta)
-                {
-                    applyingDelta = true;
-                    store.Remove([0], firstHash);
-                    return;
-                }
-
-                writingDelta.SetResult();
-                if (!release.Wait(TimeSpan.FromSeconds(15), CancellationToken.None))
-                    throw new TimeoutException("The scratch delta write was not released.");
-            }
+            await writingDelta.Task.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+            var read = Task.Factory.StartNew(() => store.Get([secondKey], [], 0, out _), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var size = await read.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+            _ = await Assert.That(size).IsEqualTo("second"u8.Length);
         }
         finally
         {
-            root.Delete(true);
+            release.Set();
+            var completed = await worker.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+            _ = await Assert.That(completed.Published).IsTrue();
+        }
+
+        _ = await Assert.That(store.Get([0], [], 0, out _)).IsEqualTo(-1);
+
+        void OnCandidateWrite()
+        {
+            if (!applyingDelta)
+            {
+                applyingDelta = true;
+                store.Remove([0], firstHash);
+                return;
+            }
+
+            writingDelta.SetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(15), CancellationToken.None))
+                throw new TimeoutException("The scratch delta write was not released.");
         }
     }
 

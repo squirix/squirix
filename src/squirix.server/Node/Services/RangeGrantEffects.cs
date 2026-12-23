@@ -137,7 +137,7 @@ internal static class RangeGrantEffects
             throw Invalid();
 
         if (proof.Decision == null)
-            return new(move.Attempt, image.Group, move.Debit ?? move.Refusal ?? Utils.ThrowHelper.Throw<HandoffLogPosition>(Invalid()), move.Refusal != null);
+            return new RangeGrantResult(move.Attempt, image.Group, move.Debit ?? move.Refusal ?? Utils.ThrowHelper.Throw<HandoffLogPosition>(Invalid()), move.Refusal != null);
 
         if (proof.DonorResult != (move.Debit ?? move.Refusal) || proof.Aborted != (move.Refusal != null))
             throw Invalid();
@@ -145,7 +145,7 @@ internal static class RangeGrantEffects
             return null;
         var inconsistent = move.Decision != proof.Decision || move.Aborted != proof.Aborted ||
             move.Settlement != (image.Group == proof.Intent.Donor ? proof.Credit : move.Applied);
-        return inconsistent ? throw Invalid() : new(move.Attempt, image.Group, move.Applied, move.Refusal != null);
+        return inconsistent ? throw Invalid() : new RangeGrantResult(move.Attempt, image.Group, move.Applied, move.Refusal != null);
     }
 
     private static RangeGrantOperation[] Settle(RangeGrantOperation[] history, RangeGrantRecord item)

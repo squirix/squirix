@@ -80,16 +80,16 @@ public sealed class RangeCommitRetryTests
     [Test]
     public async Task MissingOutcomeUsesExactHashInterval()
     {
-        const string First = "{tag}one";
-        const string Second = "{tag}two";
-        _ = await Assert.That(RedisHashSlot.GetSlot(First)).IsEqualTo(RedisHashSlot.GetSlot(Second));
-        var a = RangePartitioner.Hash(First);
-        var b = RangePartitioner.Hash(Second);
+        const string first = "{tag}one";
+        const string second = "{tag}two";
+        _ = await Assert.That(RedisHashSlot.GetSlot(first)).IsEqualTo(RedisHashSlot.GetSlot(second));
+        var a = RangePartitioner.Hash(first);
+        var b = RangePartitioner.Hash(second);
         _ = await Assert.That(a == b).IsFalse();
         var boundary = Math.Max(a, b);
         var image = Image() with { Floors = [new(0, boundary, Now.ToUnixTimeMilliseconds()), new(boundary, Parent.End, -1)] };
-        var blocked = Request(a < b ? First : Second, Fingerprint);
-        var fresh = Request(a < b ? Second : First, Fingerprint);
+        var blocked = Request(a < b ? first : second, Fingerprint);
+        var fresh = Request(a < b ? second : first, Fingerprint);
         _ = await Assert.That(blocked.LookupRange(image, Now, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
         _ = await Assert.That(fresh.LookupRange(image, Now, out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
         _ = await Assert.That(fresh.LookupRange(image with { Floors = [] }, Now, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);

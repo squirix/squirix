@@ -247,6 +247,9 @@ internal sealed class HostedCluster : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         startOptions?.EnsureElectionClocks(nodeIds);
+#if SQUIRIX_RPC_TRACE
+        RpcTrace.Start();
+#endif
 
         // Cap concurrent cluster startups process-wide: cold Debug host builds and certificate
         // setup are CPU-heavy, and a thundering herd at session start pushes single
@@ -255,7 +258,12 @@ internal sealed class HostedCluster : IAsyncDisposable
         await StartupGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            return await StartCoreAsync(nodeIds, startOptions, testName, usePersistence, cancellationToken).ConfigureAwait(false);
+            var hosted = await StartCoreAsync(nodeIds, startOptions, testName, usePersistence, cancellationToken).ConfigureAwait(false);
+#if SQUIRIX_RPC_TRACE
+            foreach (var node in nodeIds)
+                RpcTrace.Record(testName ?? "fixture", hosted.GetUri(node).Port, -1, 0);
+#endif
+            return hosted;
         }
         finally
         {

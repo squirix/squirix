@@ -61,7 +61,7 @@ internal sealed class RangeDemandSketch
                 return false;
             remaining -= key.Count;
             uncertainty += key.Error;
-            sorted[i] = new(key.Hash, key.Count - key.Error);
+            sorted[i] = new RangeSplitPlanner.Sample(key.Hash, key.Count - key.Error);
         }
 
         // Every untracked hash is bounded by the missing mass. Use only witnessed weights.
@@ -111,7 +111,7 @@ internal sealed class RangeDemandSketch
             // The new hash could have contributed at most the evicted minimum before this observation.
             // Restore the dictionary size first so Sink traverses all occupied heap slots.
             _positions.Add(hash, 0);
-            Sink(0, new(hash, minimum.Count + 1, minimum.Count));
+            Sink(0, new RangeDemandKey(hash, minimum.Count + 1, minimum.Count));
         }
     }
 

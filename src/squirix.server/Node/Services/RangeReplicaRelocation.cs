@@ -24,9 +24,9 @@ internal static class RangeReplicaRelocation
         switch (step)
         {
             case Step.Assign:
-                return Proposal(new(state.Revision, intent, AssignReplica: true));
+                return Proposal(new RangePlacementIntentCommand(state.Revision, intent, AssignReplica: true));
             case Step.Withdraw:
-                return Proposal(new(state.Revision, intent, true));
+                return Proposal(new RangePlacementIntentCommand(state.Revision, intent, true));
             case Step.Publish:
             case Step.Confirm:
                 var placement = state.Groups!.FindPlacement(intent.Group)!;
@@ -52,7 +52,7 @@ internal static class RangeReplicaRelocation
                 }
 
                 return CanClose(state, intent, observed)
-                    ? Proposal(new(state.Revision, intent, true, Promoted: observed))
+                    ? Proposal(new RangePlacementIntentCommand(state.Revision, intent, true, Promoted: observed))
                     : null;
             case Step.Wait:
             default:
@@ -61,7 +61,7 @@ internal static class RangeReplicaRelocation
 
         CatalogLogCommand Proposal(RangePlacementIntentCommand command)
         {
-            return new(
+            return new CatalogLogCommand(
                 CatalogLogCommand.RangeVersion,
                 state.ClusterId,
                 0,

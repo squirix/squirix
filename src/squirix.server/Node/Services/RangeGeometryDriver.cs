@@ -43,8 +43,8 @@ internal static class RangeGeometryDriver
             step,
             default,
             previous?.Barrier ?? default,
-            new(proof.Decision, proof.DecisionTerm),
-            new(proof.Published, proof.PublicationTerm));
+            new HandoffLogPosition(proof.Decision, proof.DecisionTerm),
+            new HandoffLogPosition(proof.Published, proof.PublicationTerm));
         return await leader.CommitGeometryAsync(command, pipeline.Term, token).ConfigureAwait(false);
     }
 

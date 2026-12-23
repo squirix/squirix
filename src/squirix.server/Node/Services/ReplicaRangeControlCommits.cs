@@ -15,7 +15,7 @@ internal static class ReplicaRangeControlCommits
         {
             var charge = HandoffCommitBounds.Charge(command.Identity.After, command.Identity.Through);
             return await committer.RangeControls.SubmitAsync(
-                new(command, term),
+                new RangeControlRun.Request(command, term),
                 charge,
                 committer.CommitControlsAsync,
                 committer.CommitBudget,
@@ -38,7 +38,7 @@ internal static class ReplicaRangeControlCommits
                 committer.Applier.RangeParticipant is not { } participant ||
                 committer.RunningPipeline?.VotingConfiguration is not { IsJoint: false } voting ||
                 committer.Applier.RangePrefix is not { } prefix || first.Index != committer.Applier.AppliedIndex + 1 ||
-                !prefix.Matches(cluster, group, voting.Index, new(first.Index - 1, first.Term)) ||
+                !prefix.Matches(cluster, group, voting.Index, new HandoffLogPosition(first.Index - 1, first.Term)) ||
                 committer.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != first.Term)
                 throw ServerOpContract.SlotTransferInProgress();
 
@@ -61,7 +61,7 @@ internal static class ReplicaRangeControlCommits
 
             var through = committer.Applier.AppliedIndex;
             var applied = committer.Applier.RangePrefix ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(ServerOpContract.CommitOutcomeUnknown());
-            var invalid = !applied.Matches(cluster, group, voting.Index, new(through, first.Term)) ||
+            var invalid = !applied.Matches(cluster, group, voting.Index, new HandoffLogPosition(through, first.Term)) ||
                 committer.Election.ReadRoute() is not { HasAuthority: true } current || current.Term != first.Term;
             return invalid
                 ? throw ServerOpContract.CommitOutcomeUnknown()

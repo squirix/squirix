@@ -77,14 +77,14 @@ internal readonly record struct NativeRangeAuthority(
             state.Groups.FindPlacement(group) is not { Proof: { } proof } placement)
             return false;
 
-        owner = new(parent, placement, placement.EffectivePromotion?.ConfigurationIndex ?? proof.ConfigurationIndex, attempt, hash);
+        owner = new NativeRangeAuthority(parent, placement, placement.EffectivePromotion?.ConfigurationIndex ?? proof.ConfigurationIndex, attempt, hash);
         return true;
     }
 
     internal ClusterDirectHint Hint(Guid cluster, ulong term) =>
         new(Placement.StorageId, Parent.Epoch, term, Attempt != Guid.Empty)
         {
-            Range = new(cluster, Parent.Id, Configuration, Attempt, Hash),
+            Range = new NativeRangeStamp(cluster, Parent.Id, Configuration, Attempt, Hash),
         };
 
     private static RangeRoute? FindParent(ReadOnlySpan<RangeRoute> routes, ulong hash)

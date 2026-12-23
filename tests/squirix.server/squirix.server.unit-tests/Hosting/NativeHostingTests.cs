@@ -4,11 +4,14 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Acorin.Disk;
 using Squirix.Server.Attributes;
+using Squirix.Server.Logging;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Storage;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -54,6 +57,35 @@ public sealed class NativeHostingTests : IsolatedStorageTestBase
         {
             await host.StopAsync(cancellationToken);
         }
+    }
+
+    /// <summary>Scratch initialization completes while the public port is still reserved, before any session is accepted.</summary>
+    /// <param name="persistent">Whether to open the durable volume.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OpensPayloadStoreBeforeListening(bool persistent, CancellationToken cancellationToken)
+    {
+        using var held = ListenPortPool.ServerUnitTests.HoldPort();
+        var services = TestNodeBuilder.CreateServices();
+        Action<SquirixServerOptions> configure = persistent
+            ? new PersistenceOptionsConfigurator(held.Port, Dir).Apply
+            : options => options.Uri = new Uri(NodeInvariantIndexStrings.FormatHttpsOrigin("localhost", held.Port));
+        _ = await services.ConfigureNodeAsync(configure, loadDiscoveredSettings: false, cancellationToken: cancellationToken);
+        var opens = 0;
+        _ = services.RemoveAll<PayloadStore>().AddSingleton<PayloadStore>(provider =>
+        {
+            _ = provider;
+            _ = Interlocked.Increment(ref opens);
+            return PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        });
+        await using var host = services.BuildNode();
+        _ = await Assert.That(opens).IsEqualTo(0);
+        await ServerHostingComposition.OpenStorageAsync(host.Services, cancellationToken);
+        _ = await Assert.That(opens).IsEqualTo(1);
+        _ = host.Services.GetRequiredService<PayloadStore>();
+        _ = await Assert.That(opens).IsEqualTo(1);
     }
 
     /// <summary>A configured directory retains the strict fsync persistence configuration.</summary>

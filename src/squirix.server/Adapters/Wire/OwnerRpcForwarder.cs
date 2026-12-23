@@ -170,9 +170,14 @@ internal sealed class OwnerRpcForwarder
 
     private static ServerCallException CreatePoolDisposedUnavailable() => new(FrameStatus.Unavailable, "ServerPeer client pool is disposed.");
 
-    private bool PreventsReplay<TRequest>(TRequest request, ICacheRequestContext? context) =>
-        (!_mutationReplay || context is { Forwarded: false, ReportUnknownMutationOutcome: true }) &&
-        request is not (GetEntryAsyncRequest or GetExpirationAsyncRequest or GetValueAsyncRequest);
+    private bool PreventsReplay<TRequest>(TRequest request, ICacheRequestContext? context) => request switch
+    {
+        GetEntryAsyncRequest or GetExpirationAsyncRequest or GetValueAsyncRequest => false,
+
+        // Ordinary adapter reads can fetch the current value again. Direct calls fence ambiguous renewals.
+        GetDistributedAsyncRequest => context?.ClusterDirectHint != null || context is { ReportUnknownMutationOutcome: true },
+        _ => !_mutationReplay || context is { Forwarded: false, ReportUnknownMutationOutcome: true },
+    };
 
     private async Task<TResponse> ForwardAsync<TRequest, TResponse>(
         string owner,

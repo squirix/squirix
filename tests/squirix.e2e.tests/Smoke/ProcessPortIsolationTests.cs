@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Server.TestKit.IO;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -20,6 +21,7 @@ public sealed class ProcessPortIsolationTests
 {
     private const string ChildMode = "SQUIRIX_PORT_ISOLATION_CHILD";
     private const string PortPrefix = "SQUIRIX_RESERVED_PORT=";
+    private const string ServerPrefix = "SQUIRIX_HOST_PID=";
 
     /// <summary>Cancellation waits for every started worker to exit before removing its temporary directory.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -78,24 +80,23 @@ public sealed class ProcessPortIsolationTests
     [Timeout(60_000)]
     public async Task OccupiedSharedSlicesDoNotBlockIsolation(CancellationToken cancellationToken)
     {
-        var directory = Directory.CreateTempSubdirectory("squirix-port-isolation-busy-");
+        using var directory = TempDirectory.CreateShortPath();
         List<SafeFileHandle> claims = [];
         try
         {
-            var locks = Path.Join(directory.FullName, "squirix-testkit-port-slices");
+            var locks = Path.Join(directory, "squirix-testkit-port-slices");
             _ = Directory.CreateDirectory(locks);
             for (var index = 0; index < 8; index++)
                 claims.Add(File.OpenHandle(Path.Join(locks, $"squirix-test-port-slice-{index}.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
 
-            await RunIsolatedAsync(cancellationToken, directory.FullName);
+            await RunIsolatedAsync(cancellationToken, directory);
             _ = await Assert.That(Directory.GetFiles(locks).Length).IsEqualTo(8);
-            _ = await Assert.That(Directory.GetDirectories(directory.FullName).Length).IsEqualTo(1);
+            _ = await Assert.That(Directory.GetDirectories(directory).Length).IsEqualTo(1);
         }
         finally
         {
             for (var index = 0; index < claims.Count; index++)
                 claims[index].Dispose();
-            directory.Delete(true);
         }
     }
 
@@ -118,12 +119,70 @@ public sealed class ProcessPortIsolationTests
         await RunIsolatedAsync(cancellationToken);
     }
 
-    private static async Task<int> ReadPortAsync(Process child, string tempRoot, Task<string> errors, CancellationToken cancellationToken)
+    /// <summary>Killing only the runner must release both server assemblies without a call to DisposeAsync.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(60_000)]
+    public async Task ServerExitsWithKilledRunner(CancellationToken cancellationToken)
+    {
+        if (Environment.GetEnvironmentVariable(ChildMode) != null)
+        {
+            // Claim a slice in the parent's lock directory before isolating this worker's disposable server files.
+            using var port = ProcessPortReservation.Reserve();
+            var rootPath = Path.GetDirectoryName(ServerProcess.FindHostPath())!;
+            Environment.SetEnvironmentVariable(OperatingSystem.IsWindows() ? "TMP" : "TMPDIR", rootPath);
+            await using var host = await ServerProcess.StartAsync(false, cancellationToken, clientPort: port);
+            await using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+            await output.WriteLineAsync((ServerPrefix + host.Id.ToString(CultureInfo.InvariantCulture) + "|" + Path.GetTempPath()).AsMemory(), cancellationToken);
+            _ = await Console.In.ReadLineAsync(cancellationToken);
+            return;
+        }
+
+        using var root = TempDirectory.CreateShortPath();
+        using var pipes = TempDirectory.CreateShortPath();
+        var source = Path.GetDirectoryName(ServerProcess.FindHostPath())!;
+        string[] files = ["Squirix.Server.Host.dll", "Squirix.Server.dll", "Squirix.Server.Host.deps.json", "Squirix.Server.Host.runtimeconfig.json"];
+        foreach (var file in files)
+            File.Copy(Path.Join(source, file), Path.Join(root, file));
+
+        using var runner = StartChild(root, pipes, Path.Join(root, files[0]));
+        var errors = runner.StandardError.ReadToEndAsync(CancellationToken.None);
+        try
+        {
+            var pid = await ReadWorkerValueAsync(runner, root, errors, cancellationToken, ServerPrefix);
+            using var server = Process.GetProcessById(pid);
+            try
+            {
+                _ = await Assert.That(server.HasExited).IsFalse();
+                await StopChildAsync(runner);
+                await server.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+                foreach (var file in files)
+                {
+                    if (!file.EndsWith(".dll", StringComparison.Ordinal))
+                        continue;
+
+                    using var handle = File.OpenHandle(Path.Join(root, file), FileMode.Open, FileAccess.Write, FileShare.None);
+                    _ = await Assert.That(handle.IsInvalid).IsFalse();
+                }
+            }
+            finally
+            {
+                await StopChildAsync(server);
+            }
+        }
+        finally
+        {
+            await StopChildAsync(runner);
+            _ = await errors;
+        }
+    }
+
+    private static async Task<int> ReadWorkerValueAsync(Process child, string tempRoot, Task<string> errors, CancellationToken cancellationToken, string prefix = PortPrefix)
     {
         var output = new StringBuilder();
         while (await child.StandardOutput.ReadLineAsync(cancellationToken) is { } line)
         {
-            if (!line.StartsWith(PortPrefix, StringComparison.Ordinal))
+            if (!line.StartsWith(prefix, StringComparison.Ordinal))
             {
                 _ = output.AppendLine(line);
                 continue;
@@ -132,10 +191,10 @@ public sealed class ProcessPortIsolationTests
             var separator = line.IndexOf('|', StringComparison.Ordinal);
             var actualRoot = Path.TrimEndingDirectorySeparator(line[(separator + 1)..]);
             _ = await Assert.That(actualRoot).IsEqualTo(Path.TrimEndingDirectorySeparator(tempRoot));
-            return int.Parse(line.AsSpan(PortPrefix.Length, separator - PortPrefix.Length), CultureInfo.InvariantCulture);
+            return int.Parse(line.AsSpan(prefix.Length, separator - prefix.Length), CultureInfo.InvariantCulture);
         }
 
-        throw new InvalidOperationException("Child did not reserve a port: " + output + await errors.WaitAsync(cancellationToken));
+        throw new InvalidOperationException($"Child did not report {prefix}: " + output + await errors.WaitAsync(cancellationToken));
     }
 
     private static async Task RunIsolatedAsync(
@@ -144,20 +203,20 @@ public sealed class ProcessPortIsolationTests
         Func<IReadOnlyList<Process>, string, CancellationToken, Task>? whenReady = null)
     {
         var directory = Directory.CreateDirectory(Path.Join(tempParent ?? Path.GetTempPath(), "squirix-port-isolation-" + Guid.NewGuid().ToString("N")));
-        DirectoryInfo? pipes = null;
+        TempDirectory? pipes = null;
         List<Process> children = [];
         List<Task<string>> errors = [];
         try
         {
             // Keep MTP socket paths short even when the test data root is deeply nested.
-            pipes = Directory.CreateTempSubdirectory("sqi-");
+            pipes = TempDirectory.CreateShortPath();
             var slices = new int[3];
             for (var index = 0; index < slices.Length; index++)
             {
-                var child = StartChild(directory.FullName, pipes.FullName);
+                var child = StartChild(directory.FullName, pipes);
                 children.Add(child);
                 errors.Add(child.StandardError.ReadToEndAsync(CancellationToken.None));
-                var port = await ReadPortAsync(child, directory.FullName, errors[index], cancellationToken);
+                var port = await ReadWorkerValueAsync(child, directory.FullName, errors[index], cancellationToken);
                 _ = await Assert.That(port is >= 14_000 and < 17_000).IsTrue();
                 slices[index] = (port - 14_000) / 375;
                 for (var previous = 0; previous < index; previous++)
@@ -190,15 +249,15 @@ public sealed class ProcessPortIsolationTests
             }
             finally
             {
-                pipes?.Delete(true);
+                pipes?.Dispose();
             }
         }
 
         _ = await Assert.That(Directory.Exists(directory.FullName)).IsFalse();
-        _ = await Assert.That(Directory.Exists(pipes.FullName)).IsFalse();
+        _ = await Assert.That(Directory.Exists(pipes)).IsFalse();
     }
 
-    private static Process StartChild(string tempRoot, string pipeRoot)
+    private static Process StartChild(string tempRoot, string pipeRoot, string? host = null)
     {
         var info = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
@@ -211,14 +270,21 @@ public sealed class ProcessPortIsolationTests
         info.ArgumentList.Add("exec");
         info.ArgumentList.Add(Path.Join(AppContext.BaseDirectory, "Squirix.E2ETests.dll"));
         info.ArgumentList.Add("--treenode-filter");
-        info.ArgumentList.Add("/*/*/ProcessPortIsolationTests/ProcessesReserveDisjointSmokeSlices");
+        var test = host == null ? nameof(ProcessesReserveDisjointSmokeSlices) : nameof(ServerExitsWithKilledRunner);
+        info.ArgumentList.Add("/*/*/ProcessPortIsolationTests/" + test);
+        if (host != null)
+            info.Environment["SQUIRIX_TEST_SERVER_HOST"] = host;
         info.ArgumentList.Add("--results-directory");
         info.ArgumentList.Add(Path.Join(tempRoot, "results"));
         info.Environment["TESTINGPLATFORM_PIPE_DIRECTORY"] = pipeRoot;
         info.Environment[ChildMode] = "worker";
-        info.Environment["TEMP"] = tempRoot;
-        info.Environment["TMP"] = tempRoot;
-        info.Environment["TMPDIR"] = tempRoot;
+        if (host == null)
+        {
+            info.Environment["TEMP"] = tempRoot;
+            info.Environment["TMP"] = tempRoot;
+            info.Environment["TMPDIR"] = tempRoot;
+        }
+
         return Process.Start(info) ?? ThrowStartFailed();
     }
 

@@ -28,7 +28,7 @@ internal sealed class RangeAdaptivePlanner
 
             var status = _history.Advance(state, coordinatorTerm, windows, frame.Pressure, _clock);
             if (status != RangePlacementHistory.Result.Accepted)
-                return new(state.Revision, coordinatorTerm, status, null, 0, 0, rejects);
+                return new Report(state.Revision, coordinatorTerm, status, null, 0, 0, rejects);
 
             if (forExecution && state.Ranges?.Metadata is { Policy.ObserveOnly: false, Budget: { } budget })
             {
@@ -53,7 +53,7 @@ internal sealed class RangeAdaptivePlanner
                     cut.Cold(in routes[i - 1], in route);
             }
 
-            return new(state.Revision, coordinatorTerm, status, cut.Best(), cut.Examined, cut.Indivisible, rejects);
+            return new Report(state.Revision, coordinatorTerm, status, cut.Best(), cut.Examined, cut.Indivisible, rejects);
         }
         catch (OverflowException)
         {
@@ -63,7 +63,7 @@ internal sealed class RangeAdaptivePlanner
 
         Report Missing()
         {
-            return new(state.Revision, coordinatorTerm, _history.Reset(), null, 0, 0, rejects);
+            return new Report(state.Revision, coordinatorTerm, _history.Reset(), null, 0, 0, rejects);
         }
     }
 
@@ -152,7 +152,7 @@ internal sealed class RangeAdaptivePlanner
                     if (string.Equals(voter, leader, StringComparison.Ordinal) || !_frame.CanLead(voter, id))
                         continue;
                     var hosts = _frame.Project((leader, voter), _frame.LeaderShift(leader, voter, id), [], [], (0, 0), out var cost);
-                    Consider(new(RangePlacementKind.Leader, id, Guid.Empty, voter, 0, hosts, cost, 0, true), noise, leader);
+                    Consider(new Candidate(RangePlacementKind.Leader, id, Guid.Empty, voter, 0, hosts, cost, 0, true), noise, leader);
                 }
 
                 Replicas(id, leader, from.AsSpan(), noise);
@@ -169,7 +169,7 @@ internal sealed class RangeAdaptivePlanner
             {
                 var hosts = _frame.Project((string.Empty, string.Empty), default, [], [], (0, 0), out var cost);
                 Consider(
-                    new(
+                    new Candidate(
                         RangePlacementKind.Merge,
                         left.Owner,
                         left.Id,
@@ -290,7 +290,7 @@ internal sealed class RangeAdaptivePlanner
                         group,
                         out var cost);
                     Consider(
-                        new(
+                        new Candidate(
                             RangePlacementKind.Replica,
                             group,
                             Guid.Empty,
@@ -330,7 +330,7 @@ internal sealed class RangeAdaptivePlanner
             if (neighbor != Guid.Empty)
                 kind = RangePlacementKind.Colocate;
             Consider(
-                new(
+                new Candidate(
                     kind,
                     group,
                     route.Id,

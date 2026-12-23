@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 using Squirix.Server.Acorin.Staging;
 using Squirix.Server.Logging;
+using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.Utils;
 using TUnit.Assertions;
@@ -22,24 +23,17 @@ public sealed class ScratchDirectoryTests
     [Test]
     public async Task StartupReclaimsAbandonedLeaseOnly()
     {
-        var root = Directory.CreateTempSubdirectory();
-        try
-        {
-            var abandoned = NewScratchPath(root.FullName) + ".lease";
-            using (CreateLease(abandoned))
-                RequireExclusiveLease(abandoned);
+        using var root = new TempDirectory("scratch");
+        var abandoned = NewScratchPath(root) + ".lease";
+        using (CreateLease(abandoned))
+            RequireExclusiveLease(abandoned);
 
-            var creating = NewScratchPath(root.FullName) + ".lease";
-            using var owner = CreateLease(creating);
-            using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root.FullName);
+        var creating = NewScratchPath(root) + ".lease";
+        using var owner = CreateLease(creating);
+        using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
 
-            _ = await Assert.That(File.Exists(abandoned)).IsFalse();
-            _ = await Assert.That(File.Exists(creating)).IsTrue();
-        }
-        finally
-        {
-            root.Delete(true);
-        }
+        _ = await Assert.That(File.Exists(abandoned)).IsFalse();
+        _ = await Assert.That(File.Exists(creating)).IsTrue();
     }
 
     /// <summary>Startup frees abandoned files before making its first lease allocation.</summary>
@@ -47,54 +41,72 @@ public sealed class ScratchDirectoryTests
     [Test]
     public async Task StartupReclaimsBeforeLeaseAllocation()
     {
-        var root = Directory.CreateTempSubdirectory();
-        try
-        {
-            var abandoned = NewScratchPath(root.FullName);
-            _ = Directory.CreateDirectory(abandoned);
-            var marker = abandoned + ".lease";
-            using (CreateLease(marker))
-                RequireExclusiveLease(marker);
+        using var root = new TempDirectory("scratch");
+        var abandoned = NewScratchPath(root);
+        _ = Directory.CreateDirectory(abandoned);
+        var marker = abandoned + ".lease";
+        using (CreateLease(marker))
+            RequireExclusiveLease(marker);
 
-            await WriteGenerationFilesAsync(abandoned);
-            var allocationAttempts = 0;
-            using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root.FullName, AllocateLease);
-            _ = await Assert.That(allocationAttempts).IsEqualTo(1);
-            _ = await Assert.That(Directory.Exists(next.Path)).IsTrue();
+        await WriteGenerationFilesAsync(abandoned);
+        var allocationAttempts = 0;
+        using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root, AllocateLease);
+        _ = await Assert.That(allocationAttempts).IsEqualTo(1);
+        _ = await Assert.That(Directory.Exists(next.Path)).IsTrue();
 
-            SafeFileHandle AllocateLease(string path)
-            {
-                allocationAttempts++;
-                return AllocateAfterReclaim(path, abandoned);
-            }
-        }
-        finally
+        SafeFileHandle AllocateLease(string path)
         {
-            root.Delete(true);
+            allocationAttempts++;
+            return AllocateAfterReclaim(path, abandoned);
         }
+    }
+
+    /// <summary>Only orphaned generation-test segments can be reclaimed, even when several owners share a root.</summary>
+    /// <exception cref="SkipTestException">Thrown when the platform does not enforce lease sharing.</exception>
+    [Test]
+    public async Task ReclaimsOnlyAbandonedEngineSegments()
+    {
+        using var root = new TempDirectory("scratch");
+        var logger = new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance);
+        var active = NewScratchPath(root);
+        using var owner = CreateLease(active + ".lease");
+        RequireExclusiveLease(active + ".lease");
+        var held = Directory.CreateDirectory(Path.Join(active, "engine-segment-0.compactions"));
+        var live = Path.Join(held.FullName, "index");
+        await File.WriteAllTextAsync(live, "active", CancellationToken.None);
+        var abandoned = NewScratchPath(root);
+        CreateLease(abandoned + ".lease").Dispose();
+        var stale = Directory.CreateDirectory(Path.Join(abandoned, "engine-segment-2.compactions"));
+        await File.WriteAllTextAsync(Path.Join(stale.FullName, "index"), "old", CancellationToken.None);
+        var unrelated = NewScratchPath(root);
+        CreateLease(unrelated + ".lease").Dispose();
+        var other = Directory.CreateDirectory(Path.Join(unrelated, "unknown.compactions"));
+        var sentinel = Path.Join(other.FullName, "keep");
+        await File.WriteAllTextAsync(sentinel, "keep", CancellationToken.None);
+
+        using var next = ScratchDirectory.Create(logger, root);
+        _ = await Assert.That(Directory.Exists(abandoned)).IsFalse();
+        _ = await Assert.That(File.Exists(abandoned + ".lease")).IsFalse();
+        _ = await Assert.That(File.Exists(active + ".lease")).IsTrue();
+        _ = await Assert.That(await File.ReadAllTextAsync(live, CancellationToken.None)).IsEqualTo("active");
+        _ = await Assert.That(await File.ReadAllTextAsync(sentinel, CancellationToken.None)).IsEqualTo("keep");
+        _ = await Assert.That(File.Exists(unrelated + ".lease")).IsTrue();
     }
 
     /// <summary>Disposal removes legacy and segmented generations before releasing the scratch lease.</summary>
     [Test]
     public async Task DisposeRemovesSegmentCompactions()
     {
-        var root = Directory.CreateTempSubdirectory();
-        try
+        using var root = new TempDirectory("scratch");
+        string path;
+        using (var scratch = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root))
         {
-            string path;
-            using (var scratch = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root.FullName))
-            {
-                path = scratch.Path;
-                await WriteGenerationFilesAsync(path);
-            }
+            path = scratch.Path;
+            await WriteGenerationFilesAsync(path);
+        }
 
-            _ = await Assert.That(Directory.Exists(path)).IsFalse();
-            _ = await Assert.That(File.Exists(path + ".lease")).IsFalse();
-        }
-        finally
-        {
-            root.Delete(true);
-        }
+        _ = await Assert.That(Directory.Exists(path)).IsFalse();
+        _ = await Assert.That(File.Exists(path + ".lease")).IsFalse();
     }
 
     /// <summary>A creator retries when the file it locked has already been unlinked.</summary>
@@ -105,38 +117,31 @@ public sealed class ScratchDirectoryTests
         if (OperatingSystem.IsWindows())
             throw new SkipTestException("The test requires Unix unlink semantics.");
 
-        var root = Directory.CreateTempSubdirectory();
-        try
-        {
-            string? unlinked = null;
-            using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root.FullName, AllocateLease);
-            _ = await Assert.That(unlinked).IsNotNull();
-            _ = await Assert.That(Directory.Exists(unlinked![..^".lease".Length])).IsFalse();
-            _ = await Assert.That(Directory.Exists(next.Path)).IsTrue();
-            _ = await Assert.That(File.Exists(next.Path + ".lease")).IsTrue();
+        using var root = new TempDirectory("scratch");
+        string? unlinked = null;
+        using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root, AllocateLease);
+        _ = await Assert.That(unlinked).IsNotNull();
+        _ = await Assert.That(Directory.Exists(unlinked![..^".lease".Length])).IsFalse();
+        _ = await Assert.That(Directory.Exists(next.Path)).IsTrue();
+        _ = await Assert.That(File.Exists(next.Path + ".lease")).IsTrue();
 
-            SafeFileHandle AllocateLease(string path)
+        SafeFileHandle AllocateLease(string path)
+        {
+            var lease = CreateLease(path);
+            if (unlinked != null)
+                return lease;
+
+            try
             {
-                var lease = CreateLease(path);
-                if (unlinked != null)
-                    return lease;
-
-                try
-                {
-                    File.Delete(path);
-                    unlinked = path;
-                    return lease;
-                }
-                catch
-                {
-                    lease.Dispose();
-                    throw;
-                }
+                File.Delete(path);
+                unlinked = path;
+                return lease;
             }
-        }
-        finally
-        {
-            root.Delete(true);
+            catch
+            {
+                lease.Dispose();
+                throw;
+            }
         }
     }
 
@@ -148,23 +153,16 @@ public sealed class ScratchDirectoryTests
         if (OperatingSystem.IsWindows())
             throw new SkipTestException("The test uses Unix symbolic links.");
 
-        var root = Directory.CreateTempSubdirectory();
-        try
-        {
-            var target = Directory.CreateDirectory(Path.Join(root.FullName, "target"));
-            _ = Directory.CreateDirectory(Path.Join(target.FullName, "scratch"));
-            var alias = Path.Join(root.FullName, "alias");
-            _ = Directory.CreateSymbolicLink(alias, target.FullName);
-            using var scratch = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.Join(alias, "scratch"));
+        using var root = new TempDirectory("scratch");
+        var target = Directory.CreateDirectory(Path.Join(root, "target"));
+        _ = Directory.CreateDirectory(Path.Join(target.FullName, "scratch"));
+        var alias = Path.Join(root, "alias");
+        _ = Directory.CreateSymbolicLink(alias, target.FullName);
+        using var scratch = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.Join(alias, "scratch"));
 
-            var expected = Path.Join(target.FullName, "scratch", Path.GetFileName(scratch.Path));
-            _ = await Assert.That(Directory.Exists(expected)).IsTrue();
-            _ = await Assert.That(File.Exists(expected + ".lease")).IsTrue();
-        }
-        finally
-        {
-            root.Delete(true);
-        }
+        var expected = Path.Join(target.FullName, "scratch", Path.GetFileName(scratch.Path));
+        _ = await Assert.That(Directory.Exists(expected)).IsTrue();
+        _ = await Assert.That(File.Exists(expected + ".lease")).IsTrue();
     }
 
     internal static void RequireExclusiveLease(string path)

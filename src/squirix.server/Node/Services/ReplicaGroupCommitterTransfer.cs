@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
 
@@ -98,7 +99,7 @@ internal static class ReplicaGroupCommitterTransfer
             if (prefix == null || frozen == null || snapshot.RangeImage.IsEmpty ||
                 snapshot.LastIncludedIndex != snapshot.CommitIndex || snapshot.LastIncludedTerm > target.Term ||
                 snapshot.VotingConfiguration is not { } voting || !string.Equals(prefix.Image.Group.ToString("N"), snapshot.GroupId, StringComparison.Ordinal) ||
-                !prefix.Matches(cluster, prefix.Image.Group, voting.Index, new(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm)) ||
+                !prefix.Matches(cluster, prefix.Image.Group, voting.Index, new HandoffLogPosition(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm)) ||
                 !await frozen.CaptureAsync(prefix, snapshot.RangeImage, cancellationToken).ConfigureAwait(false))
                 return ReplicaTransferOutcome.NotReady;
 

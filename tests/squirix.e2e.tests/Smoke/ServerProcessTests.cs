@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Server.TestKit.IO;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -135,39 +136,32 @@ public sealed class ServerProcessTests
     [Timeout(60_000)]
     public async Task CapacityEvictionSurvivesCrash(bool tryAdd, bool removeEvictedKey, CancellationToken cancellationToken)
     {
-        var directory = Directory.CreateTempSubdirectory("squirix-capacity-recovery-");
-        try
+        using var directory = new TempDirectory("capacity");
+        await using (var server = await ServerProcess.StartAsync(false, cancellationToken, ConfigurePersistenceAsync))
         {
-            await using (var server = await ServerProcess.StartAsync(false, cancellationToken, ConfigurePersistenceAsync))
-            {
-                await using var client = await SquirixClient.ConnectAsync(server.Uri, cancellationToken);
-                var cache = await client.GetCacheAsync<string>("limited", cancellationToken);
-                await cache.SetAsync("alpha", "first", cancellationToken: cancellationToken);
-                await cache.SetAsync("beta", "second", cancellationToken: cancellationToken);
-                _ = await Assert.That((await cache.GetValueAsync("alpha", cancellationToken)).Value).IsEqualTo("first");
-                if (tryAdd)
-                    _ = await Assert.That(await cache.TryAddAsync("gamma", "third", cancellationToken: cancellationToken)).IsTrue();
-                else
-                    await cache.SetAsync("gamma", "third", cancellationToken: cancellationToken);
+            await using var client = await SquirixClient.ConnectAsync(server.Uri, cancellationToken);
+            var cache = await client.GetCacheAsync<string>("limited", cancellationToken);
+            await cache.SetAsync("alpha", "first", cancellationToken: cancellationToken);
+            await cache.SetAsync("beta", "second", cancellationToken: cancellationToken);
+            _ = await Assert.That((await cache.GetValueAsync("alpha", cancellationToken)).Value).IsEqualTo("first");
+            if (tryAdd)
+                _ = await Assert.That(await cache.TryAddAsync("gamma", "third", cancellationToken: cancellationToken)).IsTrue();
+            else
+                await cache.SetAsync("gamma", "third", cancellationToken: cancellationToken);
 
-                _ = await Assert.That((await cache.GetValueAsync("beta", cancellationToken)).Found).IsFalse();
-                if (removeEvictedKey)
-                    _ = await Assert.That(await cache.RemoveAsync("beta", cancellationToken)).IsFalse();
+            _ = await Assert.That((await cache.GetValueAsync("beta", cancellationToken)).Found).IsFalse();
+            if (removeEvictedKey)
+                _ = await Assert.That(await cache.RemoveAsync("beta", cancellationToken)).IsFalse();
 
-                await server.StopAsync(cancellationToken);
-            }
-
-            await using var restarted = await ServerProcess.StartAsync(false, cancellationToken, ConfigurePersistenceAsync);
-            await using var restartedClient = await SquirixClient.ConnectAsync(restarted.Uri, cancellationToken);
-            var recovered = await restartedClient.GetCacheAsync<string>("limited", cancellationToken);
-            _ = await Assert.That((await recovered.GetValueAsync("beta", cancellationToken)).Found).IsFalse();
-            _ = await Assert.That((await recovered.GetValueAsync("alpha", cancellationToken)).Value).IsEqualTo("first");
-            _ = await Assert.That((await recovered.GetValueAsync("gamma", cancellationToken)).Value).IsEqualTo("third");
+            await server.StopAsync(cancellationToken);
         }
-        finally
-        {
-            directory.Delete(true);
-        }
+
+        await using var restarted = await ServerProcess.StartAsync(false, cancellationToken, ConfigurePersistenceAsync);
+        await using var restartedClient = await SquirixClient.ConnectAsync(restarted.Uri, cancellationToken);
+        var recovered = await restartedClient.GetCacheAsync<string>("limited", cancellationToken);
+        _ = await Assert.That((await recovered.GetValueAsync("beta", cancellationToken)).Found).IsFalse();
+        _ = await Assert.That((await recovered.GetValueAsync("alpha", cancellationToken)).Value).IsEqualTo("first");
+        _ = await Assert.That((await recovered.GetValueAsync("gamma", cancellationToken)).Value).IsEqualTo("third");
 
         return;
 
@@ -176,7 +170,7 @@ public sealed class ServerProcessTests
             token.ThrowIfCancellationRequested();
             start.ArgumentList.Add("--persist");
             start.ArgumentList.Add("--data-dir");
-            start.ArgumentList.Add(directory.FullName);
+            start.ArgumentList.Add(directory);
             start.ArgumentList.Add("--cache-eviction");
             start.ArgumentList.Add("keyCount");
             start.ArgumentList.Add("--max-keys");

@@ -77,8 +77,8 @@ public sealed partial class RangeParticipantMutationTests
 
     private static async Task<GroupSnapshot> DecodeAsync(GroupSnapshot snapshot)
     {
-        const int Limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
-        var buffer = new byte[GroupSnapshotStore.ComputePublishedLength(in snapshot, Limit)];
+        const int limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
+        var buffer = new byte[GroupSnapshotStore.ComputePublishedLength(in snapshot, limit)];
         GroupSnapshotStore.EncodePublished(buffer, in snapshot);
         var header = new ReplicaTransferHeader(Source.StorageId, Guid.NewGuid().ToString("N"), "b", 3);
         var baseline = new ReplicaTransferBaseline(
@@ -90,12 +90,12 @@ public sealed partial class RangeParticipantMutationTests
             snapshot.ConfigurationGeneration);
         var foreign = new ReplicaTransferTicket(header with { LeaderNodeId = "retired" }, in baseline, 0);
         _ = await Assert.That(foreign.TryReceive(0, buffer, out _)).IsTrue();
-        _ = await Assert.That(foreign.TryDecode(Limit, out _, ClusterId)).IsFalse();
+        _ = await Assert.That(foreign.TryDecode(limit, out _, ClusterId)).IsFalse();
         var ticket = new ReplicaTransferTicket(in header, in baseline, 0);
         _ = await Assert.That(ticket.TryReceive(0, buffer, out _)).IsTrue();
-        _ = await Assert.That(ticket.TryDecode(Limit, out _)).IsFalse();
-        _ = await Assert.That(ticket.TryDecode(Limit, out _, Guid.NewGuid())).IsFalse();
-        _ = await Assert.That(ticket.TryDecode(Limit, out _, ClusterId)).IsTrue();
+        _ = await Assert.That(ticket.TryDecode(limit, out _)).IsFalse();
+        _ = await Assert.That(ticket.TryDecode(limit, out _, Guid.NewGuid())).IsFalse();
+        _ = await Assert.That(ticket.TryDecode(limit, out _, ClusterId)).IsTrue();
         return ticket.Snapshot;
     }
 

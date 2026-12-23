@@ -13,6 +13,7 @@ using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Acorin.Staging;
 using Squirix.Server.Logging;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -28,41 +29,34 @@ public sealed class StorageCompactionTests
     [Test]
     public async Task RecoveryKeepsIndependentStore()
     {
-        var directory = Directory.CreateTempSubdirectory();
-        try
+        using var directory = new TempDirectory("acorin");
+        var primary = Path.Join(directory, "cache");
+        var sibling = primary + ".compact-0123456789abcdef0123456789abcdef";
+        SaveValue(primary);
+        SaveValue(sibling);
+        using (var recovered = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), primary, 64, 128L << 20, 1))
         {
-            var primary = Path.Join(directory.FullName, "cache");
-            var sibling = primary + ".compact-0123456789abcdef0123456789abcdef";
-            SaveValue(primary);
-            SaveValue(sibling);
-            using (var recovered = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), primary, 64, 128L << 20, 1))
-            {
-                _ = recovered.Compact(0);
-                _ = recovered.CreateRecoveryPoint();
-            }
+            _ = recovered.Compact(0);
+            _ = recovered.CreateRecoveryPoint();
+        }
 
-            using var other = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), sibling, 64, 128L << 20, 1);
-            var value = new byte["data"u8.Length];
-            _ = await Assert.That(other.Get("key"u8, value, 0, out _)).IsEqualTo(value.Length);
-            _ = await Assert.That(value.AsSpan().SequenceEqual("data"u8)).IsTrue();
-        }
-        finally
-        {
-            directory.Delete(true);
-        }
+        using var other = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), sibling, 64, 128L << 20, 1);
+        var value = new byte["data"u8.Length];
+        _ = await Assert.That(other.Get("key"u8, value, 0, out _)).IsEqualTo(value.Length);
+        _ = await Assert.That(value.AsSpan().SequenceEqual("data"u8)).IsTrue();
     }
 
     /// <summary>A failed copy closes its candidate index and leaves the active generation readable.</summary>
     [Test]
     public async Task FailedCopyClosesCandidateIndex()
     {
-        var directory = Directory.CreateTempSubdirectory();
+        using var directory = new TempDirectory("acorin");
         var candidates = new List<SafeFileHandle>(1);
         try
         {
             using var store = new DiskStore(
                 new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance),
-                Path.Join(directory.FullName, "cache"),
+                Path.Join(directory, "cache"),
                 new DiskStore.Options(64, 0, false, false, 0, 0, 317),
                 null);
             store.Set(7, "key"u8, "value"u8, 0);
@@ -85,7 +79,6 @@ public sealed class StorageCompactionTests
         {
             if (candidates.Count != 0)
                 candidates[0].Dispose();
-            directory.Delete(true);
         }
 
         return;
@@ -103,46 +96,32 @@ public sealed class StorageCompactionTests
     [Test]
     public async Task TombstoneUsesZeroValueOffset()
     {
-        var directory = Directory.CreateTempSubdirectory();
-        try
+        using var directory = new TempDirectory("acorin");
+        var path = Path.Join(directory, "cache");
+        using (var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), path, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null))
         {
-            var path = Path.Join(directory.FullName, "cache");
-            using (var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), path, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null))
-            {
-                store.Set(7, "external"u8, new byte[2048], 0);
-                store.Remove(7, "external"u8);
-            }
+            store.Set(7, "external"u8, new byte[2048], 0);
+            store.Remove(7, "external"u8);
+        }
 
-            const long offset = (64 * sizeof(long)) + 40 + 8 + 32;
-            _ = await Assert.That(ReadOffset(path, offset)).IsEqualTo(0L);
-        }
-        finally
-        {
-            directory.Delete(true);
-        }
+        const long offset = (64 * sizeof(long)) + 40 + 8 + 32;
+        _ = await Assert.That(ReadOffset(path, offset)).IsEqualTo(0L);
     }
 
     /// <summary>Churning resident-only values leaves the on-disk directory unchanged.</summary>
     [Test]
     public async Task ResidentRemovalsLeaveNoTombstones()
     {
-        var directory = Directory.CreateTempSubdirectory();
-        try
+        using var directory = new TempDirectory("acorin");
+        using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "cache"), 64, 128L << 20, maxSets: 1);
+        var size = store.BackingBytes;
+        for (var i = 0; i < 128; i++)
         {
-            using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory.FullName, "cache"), 64, 128L << 20, maxSets: 1);
-            var size = store.BackingBytes;
-            for (var i = 0; i < 128; i++)
-            {
-                store.Set("key"u8, "value"u8);
-                store.Remove("key"u8);
-            }
+            store.Set("key"u8, "value"u8);
+            store.Remove("key"u8);
+        }
 
-            _ = await Assert.That(store.BackingBytes).IsEqualTo(size);
-        }
-        finally
-        {
-            directory.Delete(true);
-        }
+        _ = await Assert.That(store.BackingBytes).IsEqualTo(size);
     }
 
     /// <summary>When the backing write budget is exhausted the write fails before publishing a value.</summary>
@@ -179,21 +158,14 @@ public sealed class StorageCompactionTests
     [Test]
     public async Task ResidentOnlyExpirySkipsBackingWrite()
     {
-        var directory = Directory.CreateTempSubdirectory();
-        try
-        {
-            using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory.FullName, "cache"), 64, 128L << 20, maxSets: 1);
-            store.Set("key"u8, "value"u8, 5);
-            store.BeforeHeadPublication = static () => throw new IOException("Unexpected tombstone.");
-            var bytes = store.BackingBytes;
-            _ = await Assert.That(store.Get("key"u8, [], 5, out var resident)).IsEqualTo(-1);
-            _ = await Assert.That(resident).IsFalse();
-            _ = await Assert.That(store.BackingBytes).IsEqualTo(bytes);
-        }
-        finally
-        {
-            directory.Delete(true);
-        }
+        using var directory = new TempDirectory("acorin");
+        using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "cache"), 64, 128L << 20, maxSets: 1);
+        store.Set("key"u8, "value"u8, 5);
+        store.BeforeHeadPublication = static () => throw new IOException("Unexpected tombstone.");
+        var bytes = store.BackingBytes;
+        _ = await Assert.That(store.Get("key"u8, [], 5, out var resident)).IsEqualTo(-1);
+        _ = await Assert.That(resident).IsFalse();
+        _ = await Assert.That(store.BackingBytes).IsEqualTo(bytes);
     }
 
     /// <summary>Scratch cleanup removes abandoned data and preserves another active instance.</summary>
@@ -201,26 +173,19 @@ public sealed class StorageCompactionTests
     [Test]
     public async Task ReclaimKeepsOwnedScratchDirectory()
     {
-        var root = Directory.CreateTempSubdirectory();
-        try
-        {
-            using var active = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root.FullName);
-            ScratchDirectoryTests.RequireExclusiveLease(active.Path + ".lease");
-            var abandoned = Path.Join(root.FullName, "squirix-acorin-v2-" + Guid.NewGuid().ToString("N"));
-            _ = Directory.CreateDirectory(abandoned);
-            await File.WriteAllBytesAsync(abandoned + ".lease", [], CancellationToken.None);
-            await File.WriteAllBytesAsync(Path.Join(abandoned, "payloads"), [], CancellationToken.None);
-            await File.WriteAllBytesAsync(Path.Join(active.Path, "payloads"), [], CancellationToken.None);
+        using var root = new TempDirectory("acorin");
+        using var active = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
+        ScratchDirectoryTests.RequireExclusiveLease(active.Path + ".lease");
+        var abandoned = Path.Join(root, "squirix-acorin-v2-" + Guid.NewGuid().ToString("N"));
+        _ = Directory.CreateDirectory(abandoned);
+        await File.WriteAllBytesAsync(abandoned + ".lease", [], CancellationToken.None);
+        await File.WriteAllBytesAsync(Path.Join(abandoned, "payloads"), [], CancellationToken.None);
+        await File.WriteAllBytesAsync(Path.Join(active.Path, "payloads"), [], CancellationToken.None);
 
-            using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root.FullName);
-            _ = await Assert.That(Directory.Exists(abandoned)).IsFalse();
-            _ = await Assert.That(File.Exists(abandoned + ".lease")).IsFalse();
-            _ = await Assert.That(File.Exists(Path.Join(active.Path, "payloads"))).IsTrue();
-        }
-        finally
-        {
-            root.Delete(true);
-        }
+        using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
+        _ = await Assert.That(Directory.Exists(abandoned)).IsFalse();
+        _ = await Assert.That(File.Exists(abandoned + ".lease")).IsFalse();
+        _ = await Assert.That(File.Exists(Path.Join(active.Path, "payloads"))).IsTrue();
     }
 
     /// <summary>LFU can decline an insertion without attempting to write an oversized value.</summary>
@@ -274,27 +239,20 @@ public sealed class StorageCompactionTests
     [Test]
     public async Task FullCompactionKeepsActiveGeneration()
     {
-        var directory = Directory.CreateTempSubdirectory();
-        try
-        {
-            using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory.FullName, "cache"), 64, 128L << 20, maxSets: 1);
-            store.Set("key"u8, "backing"u8);
-            store.Flush();
-            _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws(
-                store,
-                static candidate => _ = candidate.Compact(
-                    0,
-                    static (_, _) => throw new IOException(
-                        "Scratch exhausted.",
-                        OperatingSystem.IsWindows() ? ScratchCapacityException.WindowsDiskFull : ScratchCapacityException.UnixNoSpace)));
-            _ = await Assert.That(ReadsExpectedBackingValue(store)).IsTrue();
-            _ = store.Compact(0);
-            _ = await Assert.That(store.Get("key"u8, [], 0, out _)).IsEqualTo(7);
-        }
-        finally
-        {
-            directory.Delete(true);
-        }
+        using var directory = new TempDirectory("acorin");
+        using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "cache"), 64, 128L << 20, maxSets: 1);
+        store.Set("key"u8, "backing"u8);
+        store.Flush();
+        _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws(
+            store,
+            static candidate => _ = candidate.Compact(
+                0,
+                static (_, _) => throw new IOException(
+                    "Scratch exhausted.",
+                    OperatingSystem.IsWindows() ? ScratchCapacityException.WindowsDiskFull : ScratchCapacityException.UnixNoSpace)));
+        _ = await Assert.That(ReadsExpectedBackingValue(store)).IsTrue();
+        _ = store.Compact(0);
+        _ = await Assert.That(store.Get("key"u8, [], 0, out _)).IsEqualTo(7);
     }
 
     /// <summary>Recovery can restore a value when ordinary writes would exceed the backing quota.</summary>
@@ -314,25 +272,18 @@ public sealed class StorageCompactionTests
     [Test]
     public async Task ExpiredReplacementMasksBackingValue()
     {
-        var directory = Directory.CreateTempSubdirectory();
-        try
-        {
-            using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory.FullName, "cache"), 64, 128L << 20, maxSets: 1);
-            store.Set("key"u8, "old"u8);
-            store.Flush();
-            store.Set("key"u8, "new"u8, 5);
-            _ = store.Compact(5, flushResidents: false);
-            _ = await Assert.That(store.Get("key"u8, [], 4, out var fromRam)).IsEqualTo(3);
-            _ = await Assert.That(fromRam).IsTrue();
+        using var directory = new TempDirectory("acorin");
+        using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "cache"), 64, 128L << 20, maxSets: 1);
+        store.Set("key"u8, "old"u8);
+        store.Flush();
+        store.Set("key"u8, "new"u8, 5);
+        _ = store.Compact(5, flushResidents: false);
+        _ = await Assert.That(store.Get("key"u8, [], 4, out var fromRam)).IsEqualTo(3);
+        _ = await Assert.That(fromRam).IsTrue();
 
-            _ = await Assert.That(store.Get("key"u8, [], 5, out fromRam)).IsEqualTo(-1);
-            _ = await Assert.That(fromRam).IsFalse();
-            _ = await Assert.That(store.Get("key"u8, [], 5, out _)).IsEqualTo(-1);
-        }
-        finally
-        {
-            directory.Delete(true);
-        }
+        _ = await Assert.That(store.Get("key"u8, [], 5, out fromRam)).IsEqualTo(-1);
+        _ = await Assert.That(fromRam).IsFalse();
+        _ = await Assert.That(store.Get("key"u8, [], 5, out _)).IsEqualTo(-1);
     }
 
     /// <summary>A locked obsolete checkpoint neither fails a new checkpoint nor prevents reopening.</summary>
@@ -343,32 +294,25 @@ public sealed class StorageCompactionTests
         if (!OperatingSystem.IsWindows())
             throw new SkipTestException("The test requires Windows delete sharing.");
 
-        var directory = Directory.CreateTempSubdirectory();
-        try
+        using var directory = new TempDirectory("acorin");
+        var path = Path.Join(directory, "cache");
+        SaveValue(path);
+        var oldCheckpoint = path + ".commit";
+        using (File.OpenHandle(oldCheckpoint))
         {
-            var path = Path.Join(directory.FullName, "cache");
-            SaveValue(path);
-            var oldCheckpoint = path + ".commit";
-            using (File.OpenHandle(oldCheckpoint))
+            using (var store = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1))
             {
-                using (var store = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1))
-                {
-                    _ = store.Compact(0);
-                    _ = store.CreateRecoveryPoint();
-                }
-
-                _ = await Assert.That(File.Exists(oldCheckpoint)).IsTrue();
-                using var restored = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
-                _ = await Assert.That(restored.Get("key"u8, [], 0, out _)).IsEqualTo(4);
+                _ = store.Compact(0);
+                _ = store.CreateRecoveryPoint();
             }
 
-            using var reopened = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
-            _ = await Assert.That(File.Exists(oldCheckpoint)).IsFalse();
+            _ = await Assert.That(File.Exists(oldCheckpoint)).IsTrue();
+            using var restored = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
+            _ = await Assert.That(restored.Get("key"u8, [], 0, out _)).IsEqualTo(4);
         }
-        finally
-        {
-            directory.Delete(true);
-        }
+
+        using var reopened = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
+        _ = await Assert.That(File.Exists(oldCheckpoint)).IsFalse();
     }
 
     /// <summary>A store rejects an unsupported ancestor link before creating its backing files.</summary>
@@ -376,32 +320,25 @@ public sealed class StorageCompactionTests
     [Test]
     public async Task RejectsSymlinkBeforeOpeningStore()
     {
-        var directory = Directory.CreateTempSubdirectory();
+        using var directory = new TempDirectory("acorin");
+        var real = Directory.CreateDirectory(Path.Join(directory, "real")).FullName;
+        var alias = Path.Join(directory, "alias");
         try
         {
-            var real = Directory.CreateDirectory(Path.Join(directory.FullName, "real")).FullName;
-            var alias = Path.Join(directory.FullName, "alias");
-            try
-            {
-                _ = Directory.CreateSymbolicLink(alias, real);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                throw new SkipTestException("The environment cannot create directory symlinks.");
-            }
-
-            _ = NodeExceptionAssert.For<IOException>().Throws(
-                Path.Join(alias, "cache"),
-                static path =>
-                {
-                    using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1);
-                });
-            _ = await Assert.That(File.Exists(Path.Join(real, "cache"))).IsFalse();
+            _ = Directory.CreateSymbolicLink(alias, real);
         }
-        finally
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            directory.Delete(true);
+            throw new SkipTestException("The environment cannot create directory symlinks.");
         }
+
+        _ = NodeExceptionAssert.For<IOException>().Throws(
+            Path.Join(alias, "cache"),
+            static path =>
+            {
+                using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1);
+            });
+        _ = await Assert.That(File.Exists(Path.Join(real, "cache"))).IsFalse();
     }
 
     /// <summary>Checkpoint publication accepts Windows paths beyond the legacy Win32 limit.</summary>
@@ -412,19 +349,12 @@ public sealed class StorageCompactionTests
         if (!OperatingSystem.IsWindows())
             throw new SkipTestException("The legacy path limit applies only to Windows.");
 
-        var directory = Directory.CreateTempSubdirectory();
-        try
-        {
-            var nested = Directory.CreateDirectory(Path.Join(directory.FullName, new string('a', 130), new string('b', 130)));
-            var path = Path.Join(nested.FullName, "cache");
-            SaveValue(path);
-            using var restored = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
-            _ = await Assert.That(restored.Get("key"u8, [], 0, out _)).IsEqualTo(4);
-        }
-        finally
-        {
-            directory.Delete(true);
-        }
+        using var directory = new TempDirectory("acorin");
+        var nested = Directory.CreateDirectory(Path.Join(directory, new string('a', 130), new string('b', 130)));
+        var path = Path.Join(nested.FullName, "cache");
+        SaveValue(path);
+        using var restored = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
+        _ = await Assert.That(restored.Get("key"u8, [], 0, out _)).IsEqualTo(4);
     }
 
     private static byte[]? FindKeyRecord(PayloadStore store, SlotKey key)

@@ -84,7 +84,7 @@ internal static class RangeGroupAllocation
             throw new InvalidDataException("Missing cluster identity.");
 
         // The input domain and network byte order are part of the range catalog contract.
-        ReadOnlySpan<byte> domain = "squirix:range-group:v1"u8;
+        var domain = "squirix:range-group:v1"u8;
         Span<byte> input = stackalloc byte[domain.Length + 17 + identity.Length];
         domain.CopyTo(input);
         input[domain.Length] = purpose;
