@@ -342,7 +342,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         {
             const string key = "survives-handoff-election";
             var initial = hosts[0].App.Services.Require<CatalogHostState>();
-            await initial.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
+            await CatalogElectionDiagnostics.WaitForInitialRangesAsync(hosts, initial, token);
             var view = initial.Current!;
             _ = await Assert.That(NativeRangeAuthority.TryResolve(view, "default", key, out var route)).IsTrue();
             var original = route.Parent;
@@ -637,7 +637,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         {
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             var state = metadata.App.Services.Require<CatalogHostState>();
-            await state.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
+            await CatalogElectionDiagnostics.WaitForInitialRangesAsync(hosts, state, token);
             var initial = state.Current!;
             _ = await Assert.That(NativeRangeAuthority.TryResolve(initial, "default", Key, out var route)).IsTrue();
             var parent = route.Parent;

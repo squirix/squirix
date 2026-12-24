@@ -9,6 +9,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
+using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -135,7 +136,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 // A preflight check can reject a duplicate without producing a committed receipt.
                 source = await FindLeaderAsync(hosts, parent.Owner.ToString("N"), null, token);
                 var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(DeclinedValue), Version = 1 };
-                _ = await Assert.That(await source.Committer.CommitTryAddAsync(declined.OperationId, declined.CacheName, declined.Key, entry, token)).IsFalse();
+                try
+                {
+                    _ = await Assert.That(await source.Committer.CommitTryAddAsync(declined.OperationId, declined.CacheName, declined.Key, entry, token)).IsFalse();
+                }
+                catch (SquirixException error) when (error.Code == SquirixErrorCode.CommitOutcomeUnknown)
+                {
+                    var details = await CatalogElectionDiagnostics.DescribeAsync(hosts, source.Committer.GroupId, null, token);
+                    Console.WriteLine($"Declined receipt before voter interruption: {declined.OperationId} leader={source.Address} term={source.Term} {details}");
+                    throw;
+                }
             }
 
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);

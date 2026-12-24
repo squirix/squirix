@@ -121,8 +121,11 @@ runs:
 
           # Each Windows dynamic fault schedule needs the runner for its own real cluster.
           schedule_args=()
-          if [ "$RUNNER_OS" = "Windows" ] && { [ "$name" = "dynamic-process" ] || [ "$name" = "dynamic-hosting" ]; }; then
-            schedule_args=(--maximum-parallel-tests 1)
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            case "$name" in
+              windows-other) schedule_args=(--maximum-parallel-tests 2) ;;
+              dynamic-process|dynamic-hosting|windows-*) schedule_args=(--maximum-parallel-tests 1) ;;
+            esac
           fi
 
           # Server unit tests must observe failures of every task they start, including work released during teardown.
@@ -134,7 +137,7 @@ runs:
           # Short, sequential cluster tests can finish for minutes without triggering a long-running test notice.
           # Print their names and durations without repeating successful hosts' captured server logs.
           progress_args=()
-          if [ "$name" = "server-integration" ] || [ "$name" = "dynamic-hosting" ]; then
+          if [[ "$name" == server-integration || "$name" == dynamic-hosting || "$name" == windows-* ]]; then
             progress_args=(--show-test-results all --show-stdout Failed --show-stderr Failed --show-slowest-tests 5)
           fi
 

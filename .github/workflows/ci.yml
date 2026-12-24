@@ -596,7 +596,11 @@ jobs:
     test-windows:
         name: >-
             Test (Windows / net10.0 / ${{
-            fromJSON('{"desktop-integration":"desktop integration",
+            fromJSON('{"windows-desktop":"desktop integration",
+            "windows-recovery":"recovery",
+            "windows-traffic":"handoff",
+            "windows-election":"elections",
+            "windows-storage":"storage",
             "server-unit-e2e":"server unit and E2E"}')[matrix.suite] || matrix.suite }})
         runs-on: windows-latest
         timeout-minutes: 20
@@ -606,11 +610,10 @@ jobs:
         needs: [ build-ubuntu, build-windows ]
         if: needs.build-ubuntu.outputs.built == 'true'
         strategy:
-            fail-fast: ${{ github.event_name == 'pull_request' }}
+            fail-fast: false
             max-parallel: 6
             matrix:
-                # Two jobs of similar length; see test-ubuntu.
-                suite: [ desktop-integration, server-unit-e2e ]
+                suite: [ windows-desktop, windows-recovery, windows-traffic, windows-election, windows-storage, server-unit-e2e ]
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"

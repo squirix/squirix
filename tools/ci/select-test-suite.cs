@@ -28,6 +28,25 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
     ["protocol-model"] = ("tests/squirix.protocol-model/squirix.protocol-model.tests/Squirix.ProtocolModel.Tests.csproj", string.Empty, false),
 };
 
+// Each Windows runner hosts one disk-intensive cluster at a time. Derive the remainder from
+// the same fixture lists so a new fixture always runs, even before it gets a dedicated runner.
+var windows = new Dictionary<string, string[]>(StringComparer.Ordinal)
+{
+    ["windows-recovery"] = ["CatalogHandoffRecoveryHostingTests", "CatalogHandoffElectionHostingTests"],
+    ["windows-traffic"] = ["CatalogHandoffRaceHostingTests", "CatalogHandoffTrafficHostingTests"],
+    ["windows-election"] = ["RangeHandoffElectionTests", "CatalogElectionHostingTests", "CatalogPreferredLeaderHostingTests", "BinaryTransportTests", "ReplicatedEntrySizeTests"],
+    ["windows-storage"] = ["StateTransferTests", "LeaderLogLimitTests", "GroupLogCompactionTests", "FollowerLogCompactionTests", "WipedNodeTests"],
+};
+var excluded = new List<string>();
+var (serverProject, _, serverHttps) = suites["server-integration"];
+foreach (var (shard, fixtures) in windows)
+{
+    foreach (var fixture in fixtures)
+        excluded.Add($"(!{fixture})");
+    suites.Add(shard, (serverProject, $"/*/*/({string.Join(")|(", fixtures)})/*", serverHttps));
+}
+
+suites.Add("windows-other", (serverProject, $"/*/*/{string.Join('&', excluded)}/*", serverHttps));
 string[] light = ["unit", "caching-unit", "client-integration", "protocol-model", "smoke", "e2e-single-node"];
 
 // TUnit excludes explicit tests when a filter also matches ordinary tests. Run them in a separate host.
@@ -44,6 +63,7 @@ var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
     ["server-unit-e2e"] = ["server-unit", .. multiNode, "e2e-failover"],
     ["e2e-cluster"] = [.. multiNode, "e2e-failover"],
     ["desktop-integration"] = ["unit", "caching-unit", "client-integration", "e2e-single-node", "server-integration"],
+    ["windows-desktop"] = ["unit", "caching-unit", "client-integration", "e2e-single-node", "windows-other"],
     ["arm-client"] = ["unit", "caching-unit", "client-integration", "protocol-model", "e2e-single-node", .. multiNode, "e2e-failover"],
     ["arm-server"] = ["server-unit", "server-integration"],
 };

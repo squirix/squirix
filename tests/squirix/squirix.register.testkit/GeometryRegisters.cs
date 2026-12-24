@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net.Security;
 using System.Threading;
 using System.Threading.Tasks;
 using JetBrains.Annotations;
@@ -27,12 +28,18 @@ internal sealed class GeometryRegisters
 
     internal long Position => _history.EventCount;
 
-    internal static async Task<RegisterHistory> RunAsync(Uri seed, string[] keys, string path, Func<GeometryRegisters, Task> scenario, CancellationToken token)
+    internal static async Task<RegisterHistory> RunAsync(
+        Uri seed,
+        SslClientAuthenticationOptions tls,
+        string[] keys,
+        string path,
+        Func<GeometryRegisters, Task> scenario,
+        CancellationToken token)
     {
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(seed);
-        await using var first = await SquirixClient.ConnectAsync(options, null, token);
-        await using var second = await SquirixClient.ConnectAsync(options, null, token);
+        await using var first = await SquirixClient.ConnectAsync(options, tls, token);
+        await using var second = await SquirixClient.ConnectAsync(options, tls, token);
         const string cache = "geometry-history";
         var registers = new GeometryRegisters(await first.GetCacheAsync<long>(cache, token), await second.GetCacheAsync<long>(cache, token), keys);
         Exception? failure = null;

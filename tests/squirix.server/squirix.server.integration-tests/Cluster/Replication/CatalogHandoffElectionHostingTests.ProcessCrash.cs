@@ -150,7 +150,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             {
                 var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token, TimeSpan.FromSeconds(35));
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
-                await catalog.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
+                await CatalogElectionDiagnostics.WaitForInitialRangesAsync(hosts, catalog, token);
                 var initial = catalog.Current!;
                 var parent = Resolve(initial, Primary).Parent;
                 var target = Other(initial.Groups!, parent.Owner);

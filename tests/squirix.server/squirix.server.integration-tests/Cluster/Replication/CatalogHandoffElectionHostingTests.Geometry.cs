@@ -41,7 +41,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
             var services = metadata.App.Services;
             var catalog = services.Require<CatalogHostState>();
-            await catalog.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
+            await CatalogElectionDiagnostics.WaitForInitialRangesAsync(nodes, catalog, token);
             var parent = catalog.Current!.Ranges!.Routes[0];
             var source = await FindLeaderAsync(nodes, parent.Owner.ToString("N"), null, token);
             await WaitForCatalogAsync(source, catalog.Current.Revision, token);
@@ -58,6 +58,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var round = new GeometryRound(nodes, source, election, writer, reader, keys, nodes.Length, prefix, parent.Owner, boundary);
             var history = await GeometryRegisters.RunAsync(
                 source.Address,
+                LoopbackHttp.CreateTlsOptions(),
                 keys,
                 prefix + ".history.json",
                 async registers =>

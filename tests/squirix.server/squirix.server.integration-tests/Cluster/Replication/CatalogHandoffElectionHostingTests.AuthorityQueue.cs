@@ -27,7 +27,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         {
             var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
             var catalog = metadata.App.Services.Require<CatalogHostState>();
-            await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, token);
+            await CatalogElectionDiagnostics.WaitForInitialRangesAsync(nodes, catalog, token);
             var view = catalog.Current!;
             var parent = view.Ranges!.Routes[0];
             var source = await FindLeaderAsync(nodes, parent.Owner.ToString("N"), null, token);
