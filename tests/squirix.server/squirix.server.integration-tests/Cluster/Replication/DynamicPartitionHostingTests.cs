@@ -75,6 +75,8 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
 
             using var directory = new TempDirectory("dynamic-quorum-partition");
             await using var fabric = new PartitionFabric();
+            var ballots = new PartitionBallots();
+            var rounds = new ElectionRoundCounter { BeginBallot = ballots.Begin };
             await using var cluster = TestCluster<ClusterStartOptions>.CreateDynamic(nodes, resp);
             _ = await cluster.StartAllAsync(
                 node => new ClusterStartOptions
@@ -83,11 +85,12 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
                     AutomaticFailoverEnabled = true,
                     QuorumReadsEnabled = true,
                     PartitionFabric = fabric,
+                    ServicesConfigure = rounds.Register,
                     DataDir = Path.Join(directory, node),
                 },
                 cancellationToken: token);
             var map = await DynamicTopologyProbe.ReadInitialMapAsync(nodes[0].Uri, replicas, token);
-            await ExerciseAsync(cluster, (nodes, resp, map.Companion(Present)), fabric, token);
+            await ExerciseAsync(cluster, (nodes, resp, map.Companion(Present)), fabric, ballots, token);
         }
         finally
         {
@@ -97,7 +100,7 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
     }
 
     private static async Task ExerciseAsync(
-        TestCluster<ClusterStartOptions> cluster, (ClusterNode[] Nodes, Uri[] Resp, string Absent) endpoints, PartitionFabric fabric, CancellationToken token)
+        TestCluster<ClusterStartOptions> cluster, (ClusterNode[] Nodes, Uri[] Resp, string Absent) endpoints, PartitionFabric fabric, PartitionBallots ballots, CancellationToken token)
     {
         var nodes = endpoints.Nodes;
         var (group, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Present, 1, token);
@@ -139,6 +142,7 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
 
         async Task<LeaderEndpoints> HealAndVerifyAsync(string phase)
         {
+            ballots.MarkHeal();
             fabric.HealAll();
             try
             {
@@ -146,11 +150,12 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
             }
             catch (Exception error) when (error is TimeoutException or OperationCanceledException && !token.IsCancellationRequested)
             {
+                var calls = ballots.Describe(group, CatalogLogCommand.GroupId);
                 var hosts = Array.ConvertAll(nodes, node => (cluster[node.NodeId].Services, node.Uri));
                 var summaries = await Task.WhenAll(
                     CatalogElectionDiagnostics.DescribeServicesAsync(hosts, group, token),
                     CatalogElectionDiagnostics.DescribeServicesAsync(hosts, CatalogLogCommand.GroupId, token));
-                throw new TimeoutException($"Recovery after {phase} failed. Seed={live} epoch={epoch} {fabric.DescribeLinks()} {string.Join(Environment.NewLine, summaries)}", error);
+                throw new TimeoutException($"Recovery after {phase} failed. Seed={live} epoch={epoch} {calls}{Environment.NewLine}{fabric.DescribeLinks()} {string.Join(Environment.NewLine, summaries)}", error);
             }
         }
     }

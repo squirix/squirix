@@ -25,6 +25,8 @@ internal sealed class ElectionRoundCounter
 
     internal Action<string>? ObserveBallot { get; init; }
 
+    internal Func<string, string, CancellationToken, Action<string>>? BeginBallot { get; init; }
+
     internal bool DropHints { get; init; }
 
     internal string[]? BroadcastMembers { get; init; }
@@ -128,29 +130,34 @@ internal sealed class ElectionRoundCounter
                 return PreVoteCoreAsync(nodeId, header, last, replyBudget, cancellationToken);
 
             ObserveVote(nodeId, in header);
-            return _counter.ObserveBallot is { } report
-                ? TraceBallotAsync(nodeId, header, last, replyBudget, report, cancellationToken)
+            return _counter.ObserveBallot != null || _counter.BeginBallot != null
+                ? TraceBallotAsync(false, nodeId, header, last, replyBudget, cancellationToken)
                 : _inner.AskVoteAsync(false, nodeId, header, last, replyBudget, cancellationToken);
         }
 
         private async Task<FollowerLogVoteResult> TraceBallotAsync(
+            bool preVote,
             string nodeId,
             ReplicaRpcHeader header,
             (ulong Index, ulong Term) last,
             (TimeSpan Timeout, TimeProvider Clock) replyBudget,
-            Action<string> report,
             CancellationToken cancellationToken)
         {
             var start = Stopwatch.GetTimestamp();
+            var path = $"{(preVote ? "PreVote" : "Vote")} {header.SenderNodeId}->{nodeId}";
+            var complete = _counter.BeginBallot?.Invoke(header.GroupId, path, cancellationToken);
             try
             {
-                var result = await _inner.AskVoteAsync(false, nodeId, header, last, replyBudget, cancellationToken);
-                report($"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} granted={result.Granted} term={result.CurrentTerm} refusal={result.RefusalCode}");
+                var result = await _inner.AskVoteAsync(preVote, nodeId, header, last, replyBudget, cancellationToken);
+                var outcome = $"granted={result.Granted} replyTerm={result.CurrentTerm} refusal={result.RefusalCode}";
+                complete?.Invoke($"term={header.Term} last={last} {outcome}");
+                _counter.ObserveBallot?.Invoke($"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} {outcome}");
                 return result;
             }
             catch (Exception error)
             {
-                report($"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} roundCancelled={cancellationToken.IsCancellationRequested} {error}");
+                complete?.Invoke($"term={header.Term} last={last} {error.GetType().Name}: {error.GetBaseException().Message}");
+                _counter.ObserveBallot?.Invoke($"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} roundCancelled={cancellationToken.IsCancellationRequested} {error}");
                 throw;
             }
         }
@@ -165,9 +172,13 @@ internal sealed class ElectionRoundCounter
             _counter.Observe?.Invoke(header.GroupId, header.SenderNodeId, nodeId, header.TransferSource == null ? "pre-vote" : "transfer-pre-vote", header.Term);
             try
             {
-                return replyBudget is { } budget
-                    ? await _inner.AskVoteAsync(true, nodeId, header, last, budget, cancellationToken)
-                    : await _inner.PreVoteAsync(nodeId, header, last.Index, last.Term, cancellationToken);
+                var call = replyBudget switch
+                {
+                    null => _inner.PreVoteAsync(nodeId, header, last.Index, last.Term, cancellationToken),
+                    { } budget when _counter.BeginBallot != null => TraceBallotAsync(true, nodeId, header, last, budget, cancellationToken),
+                    { } budget => _inner.AskVoteAsync(true, nodeId, header, last, budget, cancellationToken),
+                };
+                return await call;
             }
             finally
             {
