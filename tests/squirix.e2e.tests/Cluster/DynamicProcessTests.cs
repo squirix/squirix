@@ -25,6 +25,7 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Exercises the exported SDK and disk-backed dynamic nodes through real child-process listeners.</summary>
 [Property("Suite", "DynamicProcess")]
 [Explicit]
+[ParallelLimiter<ProcessClusterLimit>]
 public sealed class DynamicProcessTests
 {
     /// <summary>Chooses the process schedule in the shared cluster fixture.</summary>
@@ -186,7 +187,7 @@ public sealed class DynamicProcessTests
         {
             for (var index = 0; index < nodes.Length; index++)
             {
-                var node = new DynamicProcessNode(string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"), observeHandoff: scenario is Scenario.RegisterHandoff or Scenario.RespHandoff)
+                var node = new DynamicProcessNode(string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"), observeHandoff: scenario is Scenario.RegisterHandoff or Scenario.RespHandoff or Scenario.JoinAndTargetLoss)
                 {
                     AcceptExpansion = index < 3 && scenario is Scenario.WholeBalance or Scenario.PopulatedWholeBalance or Scenario.OperatorExpansion or Scenario.ActiveDiskLoss
                         or Scenario.RespHandoff or Scenario.Documentation or Scenario.LargeTransfer or Scenario.JoinAndTargetLoss or Scenario.RegisterHandoff

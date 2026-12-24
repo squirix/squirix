@@ -1,4 +1,3 @@
-using Squirix.Server.TestKit;
-using TUnit.Core;
+using Squirix.E2ETests.Fixtures;
 
-[assembly: ParallelLimiter<ServerProcessorCountLimit>]
+[assembly: DefaultE2EConcurrency]
