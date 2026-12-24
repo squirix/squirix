@@ -362,11 +362,14 @@ internal static class DynamicRespHandoff
             stage.Timing.Begin($"{stage.Phase} discover routes");
             var keys = await DynamicTopologyProbe.ReadGroupKeysAsync(seed.Uri, members.Length, token);
             var evidence = new JsonArray();
+
+            // Share connections only within this topology phase. Keep requests serial for the cluster-wide counters.
+            await using var connections = new PhaseConnections();
             foreach (var (group, key) in keys)
             {
                 stage.Timing.Begin($"{stage.Phase} group {group} Native");
                 var target = await LeaderNodeAsync(clients.Nodes, seed.Uri, key, token);
-                await using var directClient = await ConnectAsync([target], false, token);
+                var directClient = await connections.GetAsync(target, token);
                 var resp = directClient.GetDatabase();
                 var value = Guid.NewGuid().ToString("N");
                 _ = await Eventually.SucceedsAsync(
@@ -394,7 +397,7 @@ internal static class DynamicRespHandoff
                 var readTraffic = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)).Since(in ready);
                 _ = await Assert.That(readTraffic).IsEqualTo(direct);
                 var other = OtherNode(clients.Nodes, target, offline);
-                await using var ingress = await ConnectAsync([other], false, token);
+                var ingress = await connections.GetAsync(other, token);
                 var (readForwards, writeForwards) = await VerifyForwardingAsync((ingress, resp), members, offline, key, value, token);
                 JsonNode observation = new JsonObject
                 {
@@ -456,6 +459,28 @@ internal static class DynamicRespHandoff
             var (servedDirect, servedForwards) = await DynamicRouteMetrics.SumAsync(members, offline, token);
             _ = await Assert.That((servedDirect - writtenDirect, servedForwards - writtenForwards)).IsEqualTo((1L, 0L));
             return (servedDirect - nativeDirect, servedForwards - nativeForwards);
+        }
+
+        private sealed class PhaseConnections : IAsyncDisposable
+        {
+            private readonly Dictionary<DynamicProcessNode, ConnectionMultiplexer> _clients = [];
+
+            public async ValueTask DisposeAsync()
+            {
+                foreach (var client in _clients.Values)
+                    await client.DisposeAsync();
+            }
+
+            internal async ValueTask<ConnectionMultiplexer> GetAsync(DynamicProcessNode node, CancellationToken token)
+            {
+                if (!_clients.TryGetValue(node, out var client))
+                {
+                    client = await ConnectAsync([node], false, token);
+                    _clients.Add(node, client);
+                }
+
+                return client;
+            }
         }
     }
 
