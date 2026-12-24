@@ -57,6 +57,13 @@ public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
     public Task DelayedActivationKeepsNeighborReceipts(bool reverse, CancellationToken token) =>
         TrafficScenarios.NeighborReceiptsAsync(reverse, token);
 
+    /// <summary>Change the catalog leader after both writes and verify neighboring receipts through restart.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Timeout(120_000)]
+    public Task NeighborReceiptsSurviveCatalogElection(CancellationToken token) =>
+        TrafficScenarios.NeighborElectionAsync(token);
+
     /// <summary>Retirement survives snapshot recovery and a previously valid stamp cannot serve hits or misses.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]

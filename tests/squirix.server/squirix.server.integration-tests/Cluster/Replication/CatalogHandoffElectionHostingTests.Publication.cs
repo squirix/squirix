@@ -22,12 +22,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
 {
     private static class Publication
     {
-        internal static async Task PublishNeighborsAsync((ServerApplication App, Uri Address)[] nodes, CursorHosts control, bool reverse, CancellationToken token)
+        internal static async Task PublishNeighborsAsync(
+            (ServerApplication App, Uri Address)[] nodes, CursorHosts control, bool reverse, CancellationToken token, ReplicaNetworkFaults? election = null)
         {
             var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
             var catalog = metadata.App.Services.Require<CatalogHostState>();
             await catalog.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
-            var routes = NeighborReceipts.FirstOwners(catalog.Current!.Ranges!.Routes.AsSpan());
+            var initial = catalog.Current!;
+            var routes = NeighborReceipts.FirstOwners(initial.Ranges!.Routes.AsSpan());
             _ = await Assert.That(routes.Length).IsEqualTo(3);
             var late = routes[reverse ? 1 : 0];
             var early = routes[reverse ? 0 : 1];
@@ -38,22 +40,30 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var group = local.Owner.ToString("N");
             await SeedNeighborsAsync(metadata, lateKey, earlyKey, token);
 
-            var first = await CursorHandoff.ReserveRangeAsync(metadata, late, local.Owner, Guid.NewGuid(), null, null, token);
-            await CursorHandoff.AdvanceToAsync(metadata, first, CursorHandoff.CursorCut.Sealed, token);
-            var second = await CursorHandoff.ReserveRangeAsync(metadata, early, local.Owner, Guid.NewGuid(), null, null, token);
-            var target = await Handoff.ResumeRangeAsync(nodes, null, second, catalog.Current.Revision, earlyKey, token);
+            if (election != null)
+                await FullRestart.RangeRestart.ElectSuccessorAsync(nodes, metadata, election, token);
+
+            var (owner, first) = await NeighborReceipts.ReserveAsync(nodes, initial, local.Owner, late, lateKey, initial.Revision, token);
+            await CursorHandoff.AdvanceToAsync(owner, first, CursorHandoff.CursorCut.Sealed, token);
+            var (next, second) = await NeighborReceipts.ReserveAsync(nodes, initial, local.Owner, early, earlyKey, Revision(owner), token);
+            var target = await Handoff.ResumeRangeAsync(nodes, null, second, Revision(next), earlyKey, token);
             var (sibling, unrelated) = await WriteNeighborsAsync(target, earlyKey, neighbor, token);
             var receipts = Receipts(target);
             _ = await Assert.That(receipts.Item1).IsGreaterThan(0UL);
             _ = await Assert.That(receipts.Item2).IsGreaterThan(receipts.Item1);
             await VerifyAsync(target, false);
-            target = await Handoff.ResumeRangeAsync(nodes, null, first, catalog.Current.Revision, lateKey, token);
+            target = await Handoff.ResumeRangeAsync(nodes, null, first, Revision(target), lateKey, token);
             await VerifyAsync(target, true);
-            var revision = catalog.Current.Revision;
+            var revision = Revision(target);
             await control.RestartWithoutGenesisAsync(token);
             var restored = await FindLeaderAsync(nodes, group, null, token);
             await WaitForCatalogAsync(restored, revision, token);
             await VerifyAsync(restored, true);
+
+            static ulong Revision(Authority node)
+            {
+                return node.App.Services.Require<CatalogHostState>().Current!.Revision;
+            }
 
             (ulong, ulong) Receipts(Authority leader)
             {
@@ -238,6 +248,32 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
     private static class NeighborReceipts
     {
+        internal static async Task<(Authority Leader, RangeTransferIdentity Transfer)> ReserveAsync(
+            (ServerApplication App, Uri Address)[] nodes,
+            CatalogCheckpoint initial,
+            Guid target,
+            RangeRoute parent,
+            string key,
+            ulong minimum,
+            CancellationToken token)
+        {
+            // Data writes and sealing can span a catalog election. Check the original plan before submitting it once.
+            var leader = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
+            await WaitForCatalogAsync(leader, minimum, token);
+            var current = leader.App.Services.Require<CatalogHostState>().Current!;
+            _ = await Assert.That(NativeRangeAuthority.TryResolve(current, "default", key, out var route)).IsTrue();
+            _ = await Assert.That(route.Parent).IsEqualTo(parent);
+            foreach (var id in new[] { parent.Owner, target })
+            {
+                var configuration = RangeDecisionLedger.Configuration(initial, id);
+                _ = await Assert.That(configuration).IsGreaterThan(0UL);
+                _ = await Assert.That(RangeDecisionLedger.Configuration(current, id)).IsEqualTo(configuration);
+            }
+
+            var transfer = await CursorHandoff.ReserveRangeAsync(leader, parent, target, Guid.NewGuid(), null, null, token);
+            return (leader, transfer);
+        }
+
         internal static RangeRoute[] FirstOwners(ReadOnlySpan<RangeRoute> routes)
         {
             var result = new RangeRoute[3];

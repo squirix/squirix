@@ -76,6 +76,25 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await VerifyValueAsync(leader.Address, Primary, "catalog-ready", token);
             }
 
+            internal static async Task ElectSuccessorAsync(
+                (ServerApplication App, Uri Address)[] hosts, Authority incumbent, ReplicaNetworkFaults network, CancellationToken token)
+            {
+                var (successor, address) = Array.Find(hosts, host => host.App != incumbent.App);
+                var candidate = successor.Services.Require<CatalogHostState>().LocalNodeId;
+                network.AdmitOnlyCandidate(CatalogLogCommand.GroupId, candidate);
+                try
+                {
+                    incumbent.Committer.Election!.Voting.YieldLeadership(incumbent.Term);
+                    var elected = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, incumbent.App, token);
+                    _ = await Assert.That(elected.Address).IsEqualTo(address);
+                    _ = await Assert.That(elected.Term).IsGreaterThan(incumbent.Term);
+                }
+                finally
+                {
+                    network.RestoreCandidates();
+                }
+            }
+
             private static async Task RunChildAsync(string root, string scenario, CancellationToken token)
             {
                 var nodes = new ClusterNode[Width];
@@ -174,25 +193,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(Decision(decided).Published).IsEqualTo(0UL);
                 await CreateRace.WaitForViewsAsync(pair, decided.Revision, token);
                 return (metadata, pair.Target, id);
-            }
-
-            private static async Task ElectSuccessorAsync(
-                (ServerApplication App, Uri Address)[] hosts, Authority incumbent, ReplicaNetworkFaults network, CancellationToken token)
-            {
-                var (successor, address) = Array.Find(hosts, host => host.App != incumbent.App);
-                var candidate = successor.Services.Require<CatalogHostState>().LocalNodeId;
-                network.AdmitOnlyCandidate(CatalogLogCommand.GroupId, candidate);
-                try
-                {
-                    incumbent.Committer.Election!.Voting.YieldLeadership(incumbent.Term);
-                    var elected = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, incumbent.App, token);
-                    _ = await Assert.That(elected.Address).IsEqualTo(address);
-                    _ = await Assert.That(elected.Term).IsGreaterThan(incumbent.Term);
-                }
-                finally
-                {
-                    network.RestoreCandidates();
-                }
             }
 
             private static async Task PutAsync(Authority endpoint, string key, string value, CancellationToken token)

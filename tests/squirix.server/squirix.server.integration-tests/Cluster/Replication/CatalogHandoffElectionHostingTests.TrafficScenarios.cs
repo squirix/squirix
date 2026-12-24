@@ -23,6 +23,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
         internal static Task NeighborReceiptsAsync(bool reverse, CancellationToken token) =>
             Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, probe: (nodes, control, stopping) => Publication.PublishNeighborsAsync(nodes, control, reverse, stopping));
 
+        internal static Task NeighborElectionAsync(CancellationToken token)
+        {
+            var network = new ReplicaNetworkFaults();
+            return Handoff.RunHandoffAsync(
+                new HandoffScenario(FunctionalTransfer: true),
+                token,
+                network,
+                probe: (nodes, control, stopping) => Publication.PublishNeighborsAsync(nodes, control, false, stopping, network));
+        }
+
         internal static Task StaleMirrorAsync(CancellationToken token) =>
             Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, probe: Publication.RetirementAsync);
 
