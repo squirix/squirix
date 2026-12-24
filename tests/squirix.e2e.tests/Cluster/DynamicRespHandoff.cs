@@ -514,7 +514,7 @@ internal static class DynamicRespHandoff
             IDatabase cache, ServerProcess inspection, ulong epoch, CancellationToken token)
         {
             var pace = ReadJoinPace();
-            var placement = DynamicTopologyProbe.ReadOwnershipAsync(inspection.Uri, Moving, epoch + 2, token);
+            var placement = DynamicTopologyProbe.ReadOwnershipAsync(inspection.Uri, Moving, epoch + 2, token, Console.WriteLine);
             var reads = new List<double>();
             var writes = new List<double>();
             var stationaryPairs = 0;

@@ -10,6 +10,7 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Drains applied range reservations during one metadata tenure. Placement is a separate decision.</summary>
 internal sealed class RangeHandoffWorker
 {
+    private static readonly TimeSpan ReportInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan Idle = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan Retry = TimeSpan.FromMilliseconds(25);
     private readonly TimeProvider _clock;
@@ -162,7 +163,7 @@ internal sealed class RangeHandoffWorker
             return;
 
         var now = _clock.GetTimestamp();
-        if (_lastReport is { } last && _clock.GetElapsedTime(last, now) < TimeSpan.FromSeconds(2))
+        if (_lastReport is { } last && _clock.GetElapsedTime(last, now) < ReportInterval)
             return;
 
         _lastReport = now;
@@ -360,7 +361,19 @@ internal sealed class RangeHandoffWorker
         catch (Exception error) when (CatalogHandoffWorker.Retryable(error) ||
             error is TimeoutException || (error is OperationCanceledException && !token.IsCancellationRequested))
         {
-            _ = Interlocked.Exchange(ref _lastError, error.GetType().Name);
+            if (_events != null)
+            {
+                var operation = (split, geometry, retirement, grant) switch
+                {
+                    (not null, _, _, _) => "split",
+                    (_, not null, _, _) => "geometry",
+                    (_, _, not null, _) => "retirement",
+                    (_, _, _, not null) => "grant",
+                    _ => "transfer",
+                };
+                _ = Interlocked.Exchange(ref _lastError, RangeHandoffEvents.DescribeRetry(operation, catalog.Revision, error));
+            }
+
             return false;
         }
     }

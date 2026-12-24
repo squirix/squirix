@@ -1,5 +1,8 @@
+using System;
 using System.Diagnostics;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Errors;
 using Squirix.Server.Logging;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Threading;
@@ -27,6 +30,16 @@ internal sealed class RangeHandoffEvents
         _logger = logger;
     }
 
+    internal static string DescribeRetry(string operation, ulong revision, Exception error)
+    {
+        return error switch
+        {
+            ServerCallException call => $"{operation}@{revision}:{call.StatusCode} beforeAppend={call.RefusedBeforeAppend}",
+            SquirixException failure => $"{operation}@{revision}:{failure.Code}",
+            _ => $"{operation}@{revision}:{error.GetType().Name}",
+        };
+    }
+
     internal void Report(CatalogCheckpoint catalog, (int Active, int Pending, bool CanStart) work, HandoffPressure pressure, bool retry, string? error)
     {
         _ = Isolated.Run((Logger: _logger, catalog, work, pressure, retry, error), static state =>
@@ -42,7 +55,7 @@ internal sealed class RangeHandoffEvents
 
                 _ = transitions.Append(
                     System.Globalization.CultureInfo.InvariantCulture,
-                    $"[{item.Change.Attempt:N} transfer={item.Change.IsTransfer} reserved={item.Reservation} barrier={item.Barrier?.Index} ready={item.Ready?.Index} decision={item.Decision} aborted={item.Aborted} applied={item.Applied?.Index} published={item.Published} cleanup={item.Cleanup?.Index}]");
+                    $"[{item.Change.Attempt:N} transfer={item.Change.IsTransfer} reserved={item.Reservation} barrier={item.Barrier?.Index} ready={item.Ready?.Index} decision={item.Decision} aborted={item.Aborted} applied={item.Applied?.Index} published={item.Published} cleanup={item.Cleanup?.Index} source={item.Change.Parents[0].Owner:N}]");
             }
 
             Scheduler.Write(

@@ -63,9 +63,14 @@ internal sealed partial class RangeParticipant
         {
             if (record.Group != owner._group || record.Identity.Cluster != owner._cluster)
                 throw new InvalidDataException("Participant belongs to another group.");
-            var proof = RangeHandoffProof.Find(owner._catalog(), record.Identity);
+            var catalog = owner._catalog();
+            var proof = RangeHandoffProof.Find(catalog, record.Identity);
             var missing = proof == null || record.Decision?.Index > proof.Decision || record.Publication?.Index > proof.Published;
-            return missing ? throw new ReplicaUnseededException("Waiting for committed transfer evidence.") : ConfirmProof(proof!, record);
+            return missing
+                ? throw new ReplicaUnseededException(
+                    $"Waiting for committed transfer evidence. attempt={record.Identity.Attempt:N} step={record.Step} index={record.Position.Index} catalog={catalog?.Revision} " +
+                    $"reservation={proof?.Reservation} decision={proof?.Decision} requiredDecision={record.Decision?.Index} published={proof?.Published} requiredPublication={record.Publication?.Index}")
+                : ConfirmProof(proof!, record);
         }
 
         private static RangeDecision ConfirmProof(RangeDecision proof, RangeTransferRecord record) =>

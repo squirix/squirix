@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -15,6 +16,9 @@ namespace Squirix.Server.TestKit.Networking;
 /// <summary>Finds a key for the physical serving node by reading its public versioned native topology.</summary>
 internal static class DynamicTopologyProbe
 {
+    private static readonly TimeSpan OwnershipTimeout = TimeSpan.FromSeconds(50);
+    private static readonly TimeSpan OwnershipPollInterval = TimeSpan.FromMilliseconds(100);
+
     internal static async Task<string> DescribeAsync(Uri endpoint, string key, CancellationToken token)
     {
         using var channel = new PublicBinaryChannel(endpoint);
@@ -83,20 +87,51 @@ internal static class DynamicTopologyProbe
     }
 
     internal static async Task<(string GroupId, ulong Epoch, string[] Voters)> ReadOwnershipAsync(
-        Uri endpoint, string key, ulong minimumEpoch, CancellationToken token)
+        Uri endpoint, string key, ulong minimumEpoch, CancellationToken token, Action<string>? progress = null)
     {
         using var channel = new PublicBinaryChannel(endpoint);
         var client = new CacheWireClient(channel);
         var hash = RangePartitioner.Hash(key);
-        using var deadline = new TimedCancellation(TimeSpan.FromSeconds(50), TimeProvider.System, token);
-        while (true)
+        using var deadline = new TimedCancellation(OwnershipTimeout, TimeProvider.System, token);
+        var started = Stopwatch.GetTimestamp();
+        var lastChange = started;
+        ulong? revision = null;
+        var polls = 0;
+        var unavailable = 0;
+        var completed = 0;
+        try
         {
-            deadline.Token.ThrowIfCancellationRequested();
-            var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
-            if (view != null && FindOwnership(view, hash, minimumEpoch) is { } owned)
-                return owned;
+            while (true)
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                polls++;
+                var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
+                completed++;
+                if (view == null)
+                {
+                    unavailable++;
+                }
+                else
+                {
+                    if (progress != null && revision != view.Revision)
+                    {
+                        var route = FindOwnership(view, hash, 0);
+                        lastChange = Stopwatch.GetTimestamp();
+                        revision = view.Revision;
+                        progress($"ownership elapsedMs={Stopwatch.GetElapsedTime(started, lastChange).TotalMilliseconds:F0} revision={revision} ranges={view.Ranges.Count} owner={route?.GroupId} epoch={route?.Epoch} expected={minimumEpoch}");
+                    }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+                    if (FindOwnership(view, hash, minimumEpoch) is { } owned)
+                        return owned;
+                }
+
+                await Task.Delay(OwnershipPollInterval, TimeProvider.System, deadline.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            progress?.Invoke($"ownership cancelled revision={revision} expected={minimumEpoch} polls={polls} unavailable={unavailable} reading={polls > completed} unchangedMs={Stopwatch.GetElapsedTime(lastChange).TotalMilliseconds:F0} callerCancelled={token.IsCancellationRequested}");
+            throw;
         }
     }
 

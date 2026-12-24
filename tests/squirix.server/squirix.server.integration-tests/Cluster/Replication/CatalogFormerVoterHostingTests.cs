@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -36,6 +37,12 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
     [Timeout(40_000)]
     public async Task FormerVoterCannotServeOrCampaign(int replicas, CancellationToken token)
     {
+        var started = Stopwatch.GetTimestamp();
+        void Stage(string name)
+        {
+            Console.WriteLine($"former-voter RF{replicas} stage={name} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} queued={ThreadPool.PendingWorkItemCount} threads={ThreadPool.ThreadCount}");
+        }
+
         var nodes = new ClusterNode[replicas + 1];
         for (var index = 0; index < nodes.Length; index++)
             nodes[index] = new ClusterNode($"n{index + 1}", GetNextHttpUri());
@@ -55,12 +62,16 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.GenesisManifest), token);
             for (var index = 0; index < hosts.Length; index++)
                 hosts[index].Address = nodes[index].Uri;
+            Stage("start");
             await StartAllAsync(hosts, StartAsync);
-            await ExerciseAsync(hosts, (nodes[^2], applicant), peers, StartAsync, token);
+            await ExerciseAsync(hosts, (nodes[^2], applicant), peers, StartAsync, Stage, token);
+            Stage("verified");
         }
         finally
         {
+            Stage("cleanup");
             await StopAllAsync(hosts);
+            Stage("stopped");
             CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, voters, applicant);
         }
 
@@ -122,11 +133,14 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         (ClusterNode Victim, CatalogNodeIdentity Applicant) change,
         ServerPeer[] peers,
         Func<int, SquirixServerJoinOptions?, Task<ServerApplication>> start,
+        Action<string> stage,
         CancellationToken token)
     {
         var first = hosts[0].App;
         var catalog = first.Services.Require<CatalogHostState>();
+        stage("bootstrap");
         await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(15), TimeProvider.System, token);
+        stage("write");
         var range = catalog.Current!.Ranges!.Routes[0];
         var key = KeyInRange(in range, "former");
         _ = await Assert.That(NativeRangeAuthority.TryResolve(catalog.Current, "default", key, out var owner)).IsTrue();
@@ -136,17 +150,20 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
             await VerifyWriteAsync(new CacheWireClient(channel), key, token);
 
         (ReplicaRpcHeader Header, ulong Index, ulong Term) delayed;
+        stage("capture-voter");
         await using (var victim = await start(hosts.Length, null))
             delayed = await CaptureAsync(victim, group, key, token);
 
+        stage("delete");
         await CheckDeletionAsync(hosts, group, key, true, token);
+        stage("return-range");
         var stale = await CatalogHandoffElectionHostingTests.RecycledRange.ReturnAsync(hosts, range, key, token);
 
         // Force the receivers to rebuild their fences from disk before the duplicate is delivered.
-        await StopAllAsync(hosts);
-        await StartAllAsync(hosts, start);
+        await RestartAsync(hosts, start, stage);
         first = hosts[0].App;
         catalog = first.Services.Require<CatalogHostState>();
+        stage("verify-recovery");
         await CheckDeletionAsync(hosts, group, key, false, token);
         var settings = new SquirixServerJoinOptions
         {
@@ -155,24 +172,52 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
             RespAddress = change.Applicant.RespAddress,
             Seeds = [JoinSeed(peers[0]), JoinSeed(peers[1])],
         };
+        stage("join");
         await using var replacement = await start(hosts.Length + 1, settings);
+        await PromoteAsync(hosts, change, range.Owner, stage, token);
+        stage("restart-former");
+        await using var former = await start(hosts.Length, null);
+        var staleHint = owner.Hint(catalog.Manifest.ClusterId, delayed.Header.Term - 1);
+        stage("check-fences");
+        await VerifyFencedAsync((former, first), delayed, (change.Victim.Uri, staleHint, key), token);
+        (ServerApplication App, Uri Address)[] current = [.. hosts, (replacement, change.Applicant.NativeAddress)];
+        stage("verify-deletion");
+        await CheckDeletionAsync(current, group, key, false, token);
+        stage("replay");
+        await CatalogHandoffElectionHostingTests.RecycledRange.ReplayAsync(current, former, stale, key, stage, token);
+    }
+
+    private static async Task RestartAsync(
+        (ServerApplication App, Uri Address)[] hosts, Func<int, SquirixServerJoinOptions?, Task<ServerApplication>> start, Action<string> stage)
+    {
+        stage("cold-stop");
+        await StopAllAsync(hosts);
+        stage("cold-start");
+        await StartAllAsync(hosts, start);
+    }
+
+    private static async Task PromoteAsync(
+        (ServerApplication App, Uri Address)[] hosts,
+        (ClusterNode Victim, CatalogNodeIdentity Applicant) change,
+        Guid group,
+        Action<string> stage,
+        CancellationToken token)
+    {
+        var catalog = hosts[0].App.Services.Require<CatalogHostState>();
+        stage("enroll");
         var seeds = await CatalogHandoffElectionHostingTests.RecycledRange.MetadataPairAsync(hosts, token);
         await EnrollHostAsync(seeds, change.Applicant.NodeId, token);
-        await AssignLearnerAsync(seeds, range.Owner, change.Applicant.NodeId, change.Victim.NodeId, token);
-        await (catalog, GroupId: range.Owner).WaitUntilAsync(
+        stage("assign-learner");
+        await AssignLearnerAsync(seeds, group, change.Applicant.NodeId, change.Victim.NodeId, token);
+        stage("promotion");
+        await (catalog, GroupId: group).WaitUntilAsync(
             static state => state.catalog.Current?.Groups?.FindPlacement(state.GroupId)?.Learner?.Promotion != null,
             TimeSpan.FromSeconds(18),
             TimeProvider.System,
             token);
-        var placement = catalog.Current!.Groups!.FindPlacement(range.Owner)!;
+        var placement = catalog.Current!.Groups!.FindPlacement(group)!;
         _ = await Assert.That(placement.IsAssigned(change.Victim.NodeId)).IsFalse();
         _ = await Assert.That(placement.IsAssigned(change.Applicant.NodeId)).IsTrue();
-        await using var former = await start(hosts.Length, null);
-        var staleHint = owner.Hint(catalog.Manifest.ClusterId, delayed.Header.Term - 1);
-        await VerifyFencedAsync((former, first), delayed, (change.Victim.Uri, staleHint, key), token);
-        (ServerApplication App, Uri Address)[] current = [.. hosts, (replacement, change.Applicant.NativeAddress)];
-        await CheckDeletionAsync(current, group, key, false, token);
-        await CatalogHandoffElectionHostingTests.RecycledRange.ReplayAsync(current, former, stale, key, token);
     }
 
     private static async Task CheckDeletionAsync(

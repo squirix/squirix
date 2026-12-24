@@ -58,20 +58,23 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         internal static async Task ReplayAsync(
-            (ServerApplication App, Uri Address)[] hosts, ServerApplication former, RangePeerFrame request, string key, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts, ServerApplication former, RangePeerFrame request, string key, Action<string> stage, CancellationToken token)
         {
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             var old = request.Identity;
             var state = metadata.App.Services.Require<CatalogHostState>().Current!;
             var previous = RangeHandoffProof.Find(state, old)!;
             _ = await Assert.That(previous.Released).IsGreaterThan(0UL);
+            stage("replay-reserve");
             var pending = await ReserveAsync(metadata, Resolve(state, key), old.Target, token);
             var active = RangeHandoffWorker.Pending(pending)[0].Identity;
             _ = await Assert.That(RangeHandoffProof.Find(pending, active)!.Reservation).IsGreaterThan(previous.Reservation);
             _ = await Assert.That(active.Attempt).IsNotEqualTo(old.Attempt);
             var current = await FindLeaderAsync(hosts, old.Parent.Owner.ToString("N"), null, token);
             await WaitForCatalogAsync(current, pending.Revision, token);
+            stage("replay-refuse-old-freeze");
             await RefuseOldFreezeAsync(current, former, request, token);
+            stage("replay-check-value");
             using var channel = CreateBinaryChannel(current.Address);
             var client = new CacheWireClient(channel);
             var read = new GetValueAsyncRequest { CacheName = "default", Key = key };
@@ -81,9 +84,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
             write.Entry = new NodeCacheEntry<object?> { Value = updated, Version = 2 }.MapToWire();
             _ = await client.SetEntryAsync(write, cancellationToken: token);
             await VerifyValueAsync(current.Address, key, updated, token);
+            stage("replay-complete-transfer");
             var published = await CompleteAsync(metadata, active, token);
             var owner = Resolve(published, key);
             _ = await Assert.That((owner.Owner, owner.Epoch)).IsEqualTo((old.Target, old.Parent.Epoch + 3));
+            stage("replay-verify-target");
             var target = await FindLeaderAsync(hosts, old.Target.ToString("N"), null, token);
             await WaitForCatalogAsync(target, published.Revision, token);
             await VerifyValueAsync(target.Address, key, updated, token);
@@ -180,6 +185,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     },
                     TimeSpan.FromSeconds(10),
                     token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                var current = catalog.Current!;
+                var proof = RangeHandoffProof.Find(current, identity);
+                Console.WriteLine($"Cancelled attempt={identity.Attempt:N} catalog={current.Revision} decision={proof?.Decision} published={proof?.Published} released={proof?.Released} advances={advances} idle={idle} lastFailure={lastFailure?.GetType().Name}");
+                throw;
             }
             catch (TimeoutException timeout)
             {

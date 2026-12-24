@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
@@ -35,6 +36,15 @@ public sealed class RangeHandoffWorkerTests
         events.Report(Reserve(), (0, 1, false), HandoffPressure.Storage, true, nameof(TimeoutException));
         _ = await Assert.That(logger.Count(4103, "pressure=Storage retry=True lastError=TimeoutException")).IsEqualTo(1);
         _ = await Assert.That(logger.Count(4103, $"[{Change.Attempt:N} transfer=True reserved=9")).IsEqualTo(1);
+    }
+
+    /// <summary>Retry diagnostics distinguish the failing phase and status without copying request details.</summary>
+    [Test]
+    public async Task RetryReportsPhaseWithoutPayload()
+    {
+        var failure = new ServerCallException(FrameStatus.Unavailable, "private key name") { RefusedBeforeAppend = true };
+        var report = RangeHandoffEvents.DescribeRetry("transfer", 53, failure);
+        _ = await Assert.That(report).IsEqualTo("transfer@53:Unavailable beforeAppend=True");
     }
 
     /// <summary>Only new journal samples renew a latency pause. High water remains blocking until cleared.</summary>
