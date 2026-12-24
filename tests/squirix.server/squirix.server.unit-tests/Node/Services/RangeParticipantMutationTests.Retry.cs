@@ -115,6 +115,38 @@ public sealed partial class RangeParticipantMutationTests
         }
     }
 
+    /// <summary>Small collections share a round without advancing a floor before the replicated cutoff.</summary>
+    [Test]
+    public async Task OrdinaryWritesBatchOnlyEligibleReceipts()
+    {
+        var receipts = new GroupIdempotencyRecord[8];
+        for (var i = 0; i < receipts.Length; i++)
+        {
+            var mutation = Removal(ulong.CreateChecked(i) + 2);
+            receipts[i] = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true);
+        }
+
+        var receipt = receipts[0];
+        var cutoff = receipt.ResolvedUtc!.Value.Ticks;
+
+        var later = receipts[^1] with { ResolvedUtc = receipt.ResolvedUtc.Value.AddTicks(1) };
+        var image = Image(Source) with { Applied = new(9, 2), Receipts = [.. receipts[..^1], later] };
+        var replay = image.Restore();
+        var used = RangeReceiptBudget.Of(image.Receipts);
+        _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, cutoff, ordinaryWrite: used)).IsFalse();
+        _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, cutoff + 1, ordinaryWrite: used)).IsTrue();
+        _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, cutoff)).IsTrue();
+        _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, cutoff, ordinaryWrite: used with { Bytes = RangeReceiptBudget.MaximumBytes })).IsTrue();
+        _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, cutoff, ordinaryWrite: used with { Count = RangeReceiptBudget.MaximumCount })).IsTrue();
+
+        var single = image with { Receipts = [receipt] };
+        var one = single.Restore();
+        var due = cutoff + (5 * TimeSpan.TicksPerSecond);
+        _ = await Assert.That(RangeRetryCollection.HasEligible(single, one, due - 1, ordinaryWrite: used)).IsFalse();
+        _ = await Assert.That(RangeRetryCollection.HasEligible(single, one, due, ordinaryWrite: used)).IsTrue();
+        _ = await Assert.That(RangeRetryCollection.HasEligible(single, one, cutoff - 1)).IsFalse();
+    }
+
     /// <summary>AR17. A canonical multi-key anchor retains its exact result until collection, even across a clock rollback.</summary>
     [Test]
     public async Task MultiKeyRetryRespectsMergedFloor()

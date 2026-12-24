@@ -55,7 +55,9 @@ internal sealed partial class RangeParticipant
             var replay = prefix.ForkReplay();
             var previous = PreviousAttempt(owner, continuation, replay);
 
-            if (cutoff < DateTime.UnixEpoch.Ticks || !RangeRetryCollection.HasEligible(prefix.Image, replay, cutoff, previous))
+            // A transfer may need capacity immediately, including for its first chunk.
+            RangeReceiptBudget? ordinaryWrite = continuation is null ? prefix.Used : null;
+            if (cutoff < DateTime.UnixEpoch.Ticks || !RangeRetryCollection.HasEligible(prefix.Image, replay, cutoff, previous, ordinaryWrite))
                 return;
 
             try

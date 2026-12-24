@@ -11,16 +11,27 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Collects anchored receipts and advances only their original rejection intervals.</summary>
 internal static class RangeRetryCollection
 {
-    internal static bool HasEligible(RangeGroupImage image, RangeTransferReplay replay, long cutoff, Guid previousBatch = default)
+    /// <summary>Proposal scheduling only. Replicas always apply the full committed cutoff.</summary>
+    private const int BatchSize = 8;
+    private const long MaxDelay = 5 * TimeSpan.TicksPerSecond;
+
+    internal static bool HasEligible(
+        RangeGroupImage image, RangeTransferReplay replay, long cutoff, Guid previousBatch = default, RangeReceiptBudget? ordinaryWrite = null)
     {
         if (!replay.Matches(image) || replay.Pins(image.Applied.Index))
             return false;
 
         var cut = Boundary(image, replay, previousBatch);
         var floors = BoundFloors(image, cut);
+        var batch = ordinaryWrite is { } used && previousBatch == Guid.Empty &&
+            used.Fits(RangeReceiptBudget.MaximumBytes / 2, RangeReceiptBudget.MaximumCount / 2);
+        var count = 0;
         foreach (var receipt in image.Receipts)
         {
-            if (EligibleFloor(image, replay, in receipt, cutoff, cut, floors, out _) >= 0)
+            if (EligibleFloor(image, replay, in receipt, cutoff, cut, floors, out _) < 0)
+                continue;
+
+            if (!batch || ++count >= BatchSize || receipt.ResolvedUtc!.Value.Ticks <= cutoff - MaxDelay)
                 return true;
         }
 
