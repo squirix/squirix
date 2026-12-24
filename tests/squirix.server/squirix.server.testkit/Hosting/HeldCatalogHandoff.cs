@@ -7,12 +7,14 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
+using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -166,11 +168,12 @@ internal sealed class HeldCatalogHandoff
 
         await FinishAsync(true, token);
         var aborted = Decision(_catalog.Current!);
-        var target = await _peers.ReadAsync(_target, original, token);
-        var reopened = await _peers.ReadAsync(_parent.Owner, original, token);
-        if (aborted.Published != 0 || aborted.Decision <= reservation || aborted.Released <= aborted.Decision ||
-            target is not { Step: RangeTransferStep.Abort, Seal: null } || target.Decision?.Index != aborted.Decision ||
-            reopened?.Step != RangeTransferStep.ReleaseFence || reopened.Decision?.Index != aborted.Decision ||
+        var target = await ReadReleasedAsync(_target, original, token);
+        var reopened = await ReadReleasedAsync(_parent.Owner, original, token);
+        var decision = new HandoffLogPosition(aborted.Decision, aborted.DecisionTerm);
+        if (!aborted.Aborted || aborted.Published != 0 || aborted.Decision <= reservation || aborted.Released <= aborted.Decision ||
+            target is not { Step: RangeTransferStep.Abort, Seal: null } || target.Decision != decision ||
+            reopened.Step != RangeTransferStep.ReleaseFence || reopened.Decision != decision || reopened.Position != aborted.Cleanup ||
             !_catalog.Current!.Ranges!.Routes.AsSpan().Contains(_parent))
             throw new InvalidOperationException("An aborted prefix must release both participants without changing ownership.");
 
@@ -342,6 +345,27 @@ internal sealed class HeldCatalogHandoff
         await SquirixServer.ApplicationHandle.StartWithRollbackAsync(
             application, static (host, stopping) => ServerHostingComposition.OpenStorageAsync(host.Services, stopping), token);
         return application;
+    }
+
+    private async Task<RangeTransferRecord> ReadReleasedAsync(Guid group, RangeTransferIdentity original, CancellationToken token)
+    {
+        // Peer discovery is restricted to live reservations. Verify that fence before inspecting the applied log.
+        try
+        {
+            _ = await _peers.ReadAsync(group, original, token);
+            throw new InvalidOperationException("Peer discovery accepted a released transfer.");
+        }
+        catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable &&
+            string.Equals(error.Message, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal))
+        {
+            // The catalog has closed this attempt on every host.
+        }
+
+        var (_, leader) = await FindLeaderAsync(_hosts, group.ToString("N"), token);
+        var record = await RangeHandoffDriver.ReadLocalAsync(leader, group, original, token);
+        return record?.Identity == original
+            ? record
+            : throw new InvalidDataException($"Group {group:N} has no matching record for released attempt {original.Attempt:N}.");
     }
 
     private RangeDecision Decision(CatalogCheckpoint view) =>
