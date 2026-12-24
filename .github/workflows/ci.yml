@@ -596,11 +596,11 @@ jobs:
     test-windows:
         name: >-
             Test (Windows / net10.0 / ${{
-            fromJSON('{"windows-desktop":"desktop integration",
-            "windows-recovery":"recovery",
-            "windows-traffic":"handoff",
-            "windows-election":"elections",
-            "windows-storage":"storage",
+            fromJSON('{"desktop-integration":"desktop integration",
+            "desktop-recovery":"recovery",
+            "desktop-traffic":"handoff",
+            "desktop-election":"elections",
+            "desktop-storage":"storage",
             "server-unit-e2e":"server unit and E2E"}')[matrix.suite] || matrix.suite }})
         runs-on: windows-latest
         timeout-minutes: 20
@@ -613,7 +613,7 @@ jobs:
             fail-fast: false
             max-parallel: 6
             matrix:
-                suite: [ windows-desktop, windows-recovery, windows-traffic, windows-election, windows-storage, server-unit-e2e ]
+                suite: [ desktop-integration, desktop-recovery, desktop-traffic, desktop-election, desktop-storage, server-unit-e2e ]
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -664,6 +664,10 @@ jobs:
         name: >-
             Test (macOS / net10.0 / ${{
             fromJSON('{"desktop-integration":"desktop integration",
+            "desktop-recovery":"recovery",
+            "desktop-traffic":"handoff",
+            "desktop-election":"elections",
+            "desktop-storage":"storage",
             "server-unit":"server unit",
             "e2e-cluster":"cluster E2E"}')[matrix.suite] || matrix.suite }})
         runs-on: macos-latest
@@ -672,13 +676,11 @@ jobs:
         needs: [ build-ubuntu, build-macos ]
         if: needs.build-ubuntu.outputs.built == 'true'
         strategy:
-            fail-fast: ${{ github.event_name == 'pull_request' }}
+            fail-fast: false
             max-parallel: 6
             matrix:
-                # The server unit tests and the multi-node and failover end-to-end tests run in jobs of their own: on macOS they
-                # ended the push run as one job. Three jobs start together after the build, which stays within the 20 job limit;
-                # see test-ubuntu.
-                suite: [ desktop-integration, server-unit, e2e-cluster ]
+                # Use the Windows integration partitions. Keep server unit and cluster E2E independent on macOS.
+                suite: [ desktop-integration, desktop-recovery, desktop-traffic, desktop-election, desktop-storage, server-unit, e2e-cluster ]
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"

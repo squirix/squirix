@@ -180,7 +180,7 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
                 var episodes = state.ApplyBlock.Episodes;
                 if (blocked ? episodes != blockLogged : outcome != reported && outcome.Event != ElectionEvent.None)
                 {
-                    Report(election.GroupId, in outcome);
+                    Report(election, in outcome);
                     reported = outcome;
                     blockLogged = blocked ? episodes : blockLogged;
                 }
@@ -202,11 +202,12 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
     }
 
     /// <summary>Logs what a step of the election driver did.</summary>
-    /// <param name="groupId">The replica group.</param>
+    /// <param name="election">The group driver that completed the step.</param>
     /// <param name="outcome">The outcome of the step.</param>
     /// <exception cref="ArgumentOutOfRangeException">The event is not one of the election events.</exception>
-    private void Report(string groupId, in ElectionOutcome outcome)
+    private void Report(ReplicaGroupElection election, in ElectionOutcome outcome)
     {
+        var groupId = election.GroupId;
         if (outcome.TransferSourceTerm != 0)
             ReplicaElectionLog.TransferProcessed(_log, groupId, outcome.TransferSourceTerm);
 
@@ -219,7 +220,7 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
         if (outcome.Event == ElectionEvent.Denied)
             ReportDenied(groupId, in outcome);
         else if (outcome.Event == ElectionEvent.SteppedDown)
-            ReportSteppedDown(groupId, in outcome);
+            ReportSteppedDown(election, in outcome);
         else if (outcome.Event == ElectionEvent.ApplyTimedOut)
             ReplicaElectionLog.ReplicaElectionApplyTimedOut(_log, groupId, outcome.Term, outcome.Waited);
         else if (outcome.Event == ElectionEvent.AppendTimedOut)
@@ -241,13 +242,13 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
     }
 
     /// <summary>Logs a step-down: a leadership that got no authority within its deadline names how long it waited.</summary>
-    /// <param name="groupId">The replica group.</param>
+    /// <param name="election">The group driver that retired the term.</param>
     /// <param name="outcome">The outcome of the step.</param>
-    private void ReportSteppedDown(string groupId, in ElectionOutcome outcome)
+    private void ReportSteppedDown(ReplicaGroupElection election, in ElectionOutcome outcome)
     {
         if (outcome.Waited > TimeSpan.Zero)
-            ReplicaElectionLog.ReplicaElectionAuthorityTimedOut(_log, groupId, outcome.Term, outcome.Waited);
+            ReplicaElectionLog.ReplicaElectionAuthorityTimedOut(_log, election.GroupId, outcome.Term, outcome.Waited);
         else
-            ReplicaElectionLog.ReplicaElectionSteppedDown(_log, groupId, outcome.Term);
+            ReplicaElectionLog.ReplicaElectionSteppedDown(_log, election.GroupId, outcome.Term, Enum.GetName(election.LastExit) ?? "Unknown");
     }
 }

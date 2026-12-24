@@ -119,12 +119,12 @@ runs:
             fi
           fi
 
-          # Each Windows dynamic fault schedule needs the runner for its own real cluster.
+          # Each desktop dynamic fault schedule needs the runner for its own real cluster.
           schedule_args=()
-          if [ "$RUNNER_OS" = "Windows" ]; then
+          if [[ "$RUNNER_OS" == Windows || "$RUNNER_OS" == macOS ]]; then
             case "$name" in
-              windows-other) schedule_args=(--maximum-parallel-tests 2) ;;
-              dynamic-process|dynamic-hosting|windows-*) schedule_args=(--maximum-parallel-tests 1) ;;
+              desktop-other) schedule_args=(--maximum-parallel-tests 2) ;;
+              dynamic-process|dynamic-hosting|desktop-*) schedule_args=(--maximum-parallel-tests 1) ;;
             esac
           fi
 
@@ -137,7 +137,7 @@ runs:
           # Short, sequential cluster tests can finish for minutes without triggering a long-running test notice.
           # Print their names and durations without repeating successful hosts' captured server logs.
           progress_args=()
-          if [[ "$name" == server-integration || "$name" == dynamic-hosting || "$name" == windows-* ]]; then
+          if [[ "$name" == server-integration || "$name" == dynamic-hosting || "$name" == desktop-* ]]; then
             progress_args=(--show-test-results all --show-stdout Failed --show-stderr Failed --show-slowest-tests 5)
           fi
 

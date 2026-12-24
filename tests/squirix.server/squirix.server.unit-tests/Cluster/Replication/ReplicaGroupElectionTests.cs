@@ -175,6 +175,7 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
         var outcome = await election.StepAsync(cancellationToken);
 
         _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.SteppedDown, 2UL));
+        _ = await Assert.That(election.LastExit).IsEqualTo(ReplicaGroupElection.LeaderExit.QuorumContactLost);
         _ = await Assert.That(scope.Leadership.Calls).EndsWith("retire:False");
         _ = await Assert.That((scope.State.Role, scope.State.HasAuthority)).IsEqualTo((ReplicaGroupRole.Follower, false));
     }
@@ -267,6 +268,7 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
 
         _ = await Assert.That(kept.Event).IsEqualTo(ElectionEvent.None);
         _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.SteppedDown, 7UL));
+        _ = await Assert.That(election.LastExit).IsEqualTo(ReplicaGroupElection.LeaderExit.HigherTerm);
         _ = await Assert.That((await scope.Log.GetStatusAsync(cancellationToken)).CurrentTerm).IsEqualTo(7UL);
         _ = await Assert.That(scope.Leadership.Calls).EndsWith("retire:False");
     }

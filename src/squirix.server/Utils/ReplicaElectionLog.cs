@@ -78,10 +78,10 @@ internal static class ReplicaElectionLog
             Events.ReplicaElectionRetirePendingEvent.Write(logger, ServerLogLevel.Warning, null, (groupId, term));
     }
 
-    internal static void ReplicaElectionSteppedDown(IServerLogger logger, string groupId, ulong term)
+    internal static void ReplicaElectionSteppedDown(IServerLogger logger, string groupId, ulong term, string reason)
     {
         if (logger.IsEnabled(ServerLogLevel.Information))
-            Events.ReplicaElectionSteppedDownEvent.Write(logger, ServerLogLevel.Information, null, (groupId, term));
+            Events.ReplicaElectionSteppedDownEvent.Write(logger, ServerLogLevel.Information, null, (groupId, term, reason));
     }
 
     internal static void ReplicaElectionStopped(IServerLogger logger)
@@ -133,7 +133,7 @@ internal static class ReplicaElectionLog
 
         internal static readonly LogEvent ReplicaElectionRetirePendingEvent = new(4043, nameof(ReplicaElectionRetirePending), "Replica group {GroupId} stepped down in term {Term} but cannot retire while committed entries stay unapplied; retried");
 
-        internal static readonly LogEvent ReplicaElectionSteppedDownEvent = new(4042, nameof(ReplicaElectionSteppedDown), "Replica group {GroupId} leader stepped down and follows term {Term}");
+        internal static readonly LogEvent ReplicaElectionSteppedDownEvent = new(4042, nameof(ReplicaElectionSteppedDown), "Replica group {GroupId} leader stepped down and follows term {Term}, reason={Reason}");
 
         internal static readonly LogEvent ReplicaElectionStoppedEvent = new(4046, nameof(ReplicaElectionStopped), "Replica group elections stopped because the host is shutting down; every group is left a follower without authority");
 

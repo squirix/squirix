@@ -84,8 +84,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 network.AdmitOnlyCandidate(CatalogLogCommand.GroupId, candidate);
                 try
                 {
+                    var before = incumbent.Committer.Tenure;
+                    var authorized = before?.Authorized;
                     incumbent.Committer.Election!.Voting.YieldLeadership(incumbent.Term);
                     var elected = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, incumbent.App, token);
+                    await Console.Out.WriteLineAsync(
+                        $"catalog yield incumbent={incumbent.Address} expectedTerm={incumbent.Term} observedTerm={before?.Term} authorizedBeforeYield={authorized} candidate={candidate} expected={address} elected={elected.Address} term={elected.Term}".AsMemory(),
+                        token);
                     _ = await Assert.That(elected.Address).IsEqualTo(address);
                     _ = await Assert.That(elected.Term).IsGreaterThan(incumbent.Term);
                 }

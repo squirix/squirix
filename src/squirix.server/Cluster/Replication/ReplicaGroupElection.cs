@@ -100,13 +100,13 @@ internal sealed class ReplicaGroupElection
     }
 
     /// <summary>Why the leader of a term leaves it.</summary>
-    private enum LeaderExit
+    internal enum LeaderExit
     {
         /// <summary>It stays.</summary>
         None = 0,
 
-        /// <summary>A higher term was observed, or no majority of followers answered within the election timeout.</summary>
-        Deposed = 1,
+        /// <summary>A higher term was observed.</summary>
+        HigherTerm = 1,
 
         /// <summary>It got no authority within its deadline.</summary>
         AuthorityTimedOut = 2,
@@ -116,10 +116,22 @@ internal sealed class ReplicaGroupElection
 
         /// <summary>It has authority but its appends to its own group log failed within the append deadline, and the followers can elect another leader.</summary>
         AppendTimedOut = 4,
+
+        /// <summary>The leader lost contact with a majority.</summary>
+        QuorumContactLost = 5,
+
+        /// <summary>Voting requested that the leader yield.</summary>
+        YieldRequested = 6,
+
+        /// <summary>The leader fenced its term for a targeted transfer.</summary>
+        TargetedTransfer = 7,
     }
 
     /// <summary>Gets the replica group identifier.</summary>
     internal string GroupId => _header.GroupId;
+
+    /// <summary>Gets the decision that started retirement, including while retirement is pending.</summary>
+    internal LeaderExit LastExit { get; private set; }
 
     /// <summary>Gets how long the caller waits before the next step unless the group state wakes it first.</summary>
     /// <returns>The heartbeat interval while leading, retiring, or not started; otherwise the time left until this node may campaign.</returns>
@@ -267,7 +279,10 @@ internal sealed class ReplicaGroupElection
     {
         var term = _state.Term;
         if (_state.Voting.MustYield(term))
+        {
+            LastExit = LeaderExit.YieldRequested;
             return await StepDownAsync(term, true, cancellationToken).ConfigureAwait(false);
+        }
 
         var exit = LeaderVerdict(term);
         if (exit != LeaderExit.None)
@@ -290,7 +305,7 @@ internal sealed class ReplicaGroupElection
     /// <summary>Decides whether the leader of a term must leave it.</summary>
     /// <param name="term">The term led.</param>
     /// <returns>
-    /// <see cref="LeaderExit.Deposed" /> on a higher term or a silent majority; otherwise <see cref="LeaderExit.AuthorityTimedOut" />
+    /// <see cref="LeaderExit.HigherTerm" /> or <see cref="LeaderExit.QuorumContactLost" /> on loss of leadership, otherwise <see cref="LeaderExit.AuthorityTimedOut" />
     /// when the leader got no authority within its deadline; otherwise <see cref="LeaderExit.ApplyTimedOut" /> when the leader with authority
     /// applied no committed entry within its apply deadline, or otherwise <see cref="LeaderExit.AppendTimedOut" /> when the leader with authority
     /// failed to append to its own log within its append deadline while the followers form a majority; both checked after the first;
@@ -299,20 +314,15 @@ internal sealed class ReplicaGroupElection
     /// <remarks>The apply and append progress are read only by a leader with authority that no higher term or silent majority deposes.</remarks>
     private LeaderExit LeaderVerdict(ulong term)
     {
-        var deposed = _state.HighestObservedTerm > term || !_state.HasQuorumContact(_selfSlot, _state.Options.ElectionTimeout);
+        if (_state.HighestObservedTerm > term)
+            return LeaderExit.HigherTerm;
+        if (!_state.HasQuorumContact(_selfSlot, _state.Options.ElectionTimeout))
+            return LeaderExit.QuorumContactLost;
 
         // The apply and append windows are judged only in the tick that observed the progress: a higher term seen meanwhile revokes the
         // authority, and the next tick then deposes the leader instead of timing it out.
-        var observed = !deposed && _state.HasAuthority;
-        if (!observed)
-        {
-            return true switch
-            {
-                _ when deposed => LeaderExit.Deposed,
-                _ when _deadline.IsOverdue(_state.TransferProgress.IsRecent(_state.Options.ElectionTimeout)) => LeaderExit.AuthorityTimedOut,
-                _ => LeaderExit.None,
-            };
-        }
+        if (!_state.HasAuthority)
+            return _deadline.IsOverdue(_state.TransferProgress.IsRecent(_state.Options.ElectionTimeout)) ? LeaderExit.AuthorityTimedOut : LeaderExit.None;
 
         _deadline.ObserveApply(_leadership.ApplyProgress(GroupId));
         _deadline.ObserveAppend(_leadership.AppendProgress(GroupId));
@@ -343,6 +353,7 @@ internal sealed class ReplicaGroupElection
     /// </remarks>
     private async Task<ElectionOutcome> LeaveAsync(ulong term, LeaderExit exit, CancellationToken cancellationToken)
     {
+        LastExit = exit;
         if (exit is not (LeaderExit.AuthorityTimedOut or LeaderExit.ApplyTimedOut or LeaderExit.AppendTimedOut))
             return await StepDownAsync(term, true, cancellationToken).ConfigureAwait(false);
 
@@ -650,6 +661,7 @@ internal sealed class ReplicaGroupElection
                 if (offer != null)
                     election._state.Transfers.CloseOffers(term);
                 election._preferStartupLeader = false;
+                election.LastExit = LeaderExit.TargetedTransfer;
                 var outcome = await election.StepDownAsync(term, true, budget.Token).ConfigureAwait(false);
                 if (outcome.Event == ElectionEvent.SteppedDown && election._state.HighestObservedTerm == term &&
                     offer?.Authorized != false)
