@@ -187,7 +187,7 @@ public sealed class DynamicProcessTests
         {
             for (var index = 0; index < nodes.Length; index++)
             {
-                var node = new DynamicProcessNode(string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"), observeHandoff: scenario == Scenario.RegisterHandoff)
+                var node = new DynamicProcessNode(string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"), observeHandoff: scenario is Scenario.RegisterHandoff or Scenario.RespHandoff)
                 {
                     AcceptExpansion = index < 3 && scenario is Scenario.WholeBalance or Scenario.PopulatedWholeBalance or Scenario.OperatorExpansion or Scenario.ActiveDiskLoss
                         or Scenario.RespHandoff or Scenario.Documentation or Scenario.LargeTransfer or Scenario.JoinAndTargetLoss or Scenario.RegisterHandoff

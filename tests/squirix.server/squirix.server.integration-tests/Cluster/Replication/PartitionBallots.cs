@@ -51,14 +51,14 @@ internal sealed class PartitionBallots
     {
         lock (_gate)
         {
-            var lines = new List<string> { $"Ballots since heal ({Stopwatch.GetElapsedTime(_heal)})" };
+            var lines = new List<string> { $"Peer RPCs since recovery ({Stopwatch.GetElapsedTime(_heal)}) threads={ThreadPool.ThreadCount} queued={ThreadPool.PendingWorkItemCount}" };
             foreach (var (key, link) in _links)
             {
                 if (!string.Equals(key.Group, dataGroup, StringComparison.Ordinal) && !string.Equals(key.Group, catalogGroup, StringComparison.Ordinal))
                     continue;
 
                 var last = link.Last == null ? "none" : $"at={Stopwatch.GetElapsedTime(_heal, link.Finished)} {link.Last}";
-                lines.Add($"{key.Group} {key.Path} startedAfterHeal={link.Started - link.AtHeal} last={last}");
+                lines.Add($"{key.Group} {key.Path} startedAfterRecovery={link.Started - link.AtHeal} last={last}");
                 foreach (var (id, call) in link.Pending)
                     lines.Add($"  pending #{id} since={Stopwatch.GetElapsedTime(_heal, call.Start)} cancelled={call.Token.IsCancellationRequested}");
             }

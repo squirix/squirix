@@ -40,7 +40,7 @@ internal static class DynamicRespHandoff
         var native = await sdk.GetCacheAsync<string>("route-probes", token);
         before["groups"] = await GroupRoutes.VerifyGroupRoutesAsync((native, nodes), processes, null, (timing, "before join"), token);
         timing.Begin("prepare candidate");
-        using var candidate = new DynamicProcessNode("resp-candidate");
+        using var candidate = new DynamicProcessNode("resp-candidate", observeHandoff: true);
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         var joinTraffic = await DynamicRouteMetrics.ReadRespTrafficAsync(processes, null, token);
         timing.Begin("join candidate");
@@ -466,6 +466,11 @@ internal static class DynamicRespHandoff
             try
             {
                 return await observation;
+            }
+            catch (Exception error) when (error is OperationCanceledException or TimeoutException)
+            {
+                Array.ForEach(members, static member => _ = member.CaptureFailure());
+                throw;
             }
             catch (RedisServerException error) when (string.Equals(error.Message, "ERR commit outcome unknown", StringComparison.Ordinal) || string.Equals(error.Message, "ERR cache operation unavailable", StringComparison.Ordinal))
             {

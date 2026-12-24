@@ -26,6 +26,17 @@ public sealed class RangeHandoffWorkerTests
     private static readonly RangeChange Change = new(Id(6), Id(7), 1, 1, [Parent], [Successor]);
     private static readonly RangeTransferIdentity Identity = RangeHandoffProof.Identity(Cluster, Change);
 
+    /// <summary>A retry reports the actual resource signal and the last durable transition separately.</summary>
+    [Test]
+    public async Task ReportSeparatesPressureFromRetry()
+    {
+        var logger = new EventRecordingLogger();
+        var events = new RangeHandoffEvents(logger);
+        events.Report(Reserve(), (0, 1, false), HandoffPressure.Storage, true, nameof(TimeoutException));
+        _ = await Assert.That(logger.Count(4103, "pressure=Storage retry=True lastError=TimeoutException")).IsEqualTo(1);
+        _ = await Assert.That(logger.Count(4103, $"[{Change.Attempt:N} transfer=True reserved=9")).IsEqualTo(1);
+    }
+
     /// <summary>Only new journal samples renew a latency pause. High water remains blocking until cleared.</summary>
     [Test]
     public async Task IdleJournalDoesNotBlockExpansion()

@@ -225,10 +225,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
             return volumes;
         }
 
-        internal async Task RestartWithoutGenesisAsync(CancellationToken token)
+        internal async Task RestartWithoutGenesisAsync(CancellationToken token, PartitionBallots? trace = null)
         {
             _ = await StopVotersAsync();
             File.Delete(_paths.Manifest);
+            if (trace != null)
+            {
+                trace.MarkHeal();
+                _settings.Faults!.Recovery = trace;
+            }
+
             await StartAllAsync(token, true);
         }
 

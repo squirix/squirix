@@ -26,6 +26,9 @@ internal static class DynamicTopologyProbe
         _ = report.AppendLine(
             CultureInfo.InvariantCulture,
             $"Topology revision {view.Revision}, nodes {view.Nodes.Count}, ranges {view.Ranges.Count}. Hash {hash}, owner {placement?.GroupId}, epoch {placement?.Epoch}, leader {leader?.Endpoint}, term {leader?.Term}.");
+        foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
+            _ = report.AppendLine(CultureInfo.InvariantCulture, $"Range {range.RangeId} start={Coverage.Boundary(range.Start)} group={range.GroupId} epoch={range.Epoch}");
+
         foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
         {
             _ = report.Append(CultureInfo.InvariantCulture, $"Group {group.GroupId}, leader {group.LeaderNodeId}, term {group.LeaderTerm}, voters:");

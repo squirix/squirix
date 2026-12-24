@@ -26,6 +26,8 @@ internal sealed partial class ReplicaNetworkFaults
 
     internal bool IncludeTransferLinks { get; init; }
 
+    internal PartitionBallots? Recovery { get; set; }
+
     internal Action<TestServiceCollection> Bind(string from, Action<TestServiceCollection>? configure = null) => services =>
     {
         _ = services.AddSingleton(sp => new Gateway(sp.Require<ReplicaRpcGateway>(), sp.Require<IServerClientPool>(), from, this));
@@ -363,7 +365,19 @@ internal sealed partial class ReplicaNetworkFaults
             }
 
             var held = _limits.CaptureRound();
-            var reply = await _inner.AppendEntriesAsync(nodeId, header, batch, cancellationToken);
+            var observe = _limits.Recovery?.Begin(header.GroupId, $"{(batch.Entries.Count == 0 ? "Heartbeat" : "Append")} {_from}->{nodeId}", cancellationToken);
+            FollowerLogAppendResult reply;
+            try
+            {
+                reply = await _inner.AppendEntriesAsync(nodeId, header, batch, cancellationToken);
+            }
+            catch (Exception error)
+            {
+                observe?.Invoke($"term={header.Term} prev={batch.PrevLogIndex} {error.GetType().Name}: {error.GetBaseException().Message}");
+                throw;
+            }
+
+            observe?.Invoke($"term={header.Term} prev={batch.PrevLogIndex} entries={batch.Entries.Count} success={reply.Success} replyTerm={reply.CurrentTerm} last={reply.LastLogIndex} refusal={reply.RefusalCode}");
             _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
             if (reply.Success && Volatile.Read(ref _limits._pendingAppend) is { } learner)
             {
@@ -397,7 +411,19 @@ internal sealed partial class ReplicaNetworkFaults
 
             _limits.RequireLink(_from, nodeId, in header);
             _limits.RequireCampaign(_from, header.GroupId);
-            var reply = await _inner.AskVoteAsync(preVote, nodeId, header, last, replyBudget, cancellationToken);
+            var observe = _limits.Recovery?.Begin(header.GroupId, $"{(preVote ? "PreVote" : "Vote")} {_from}->{nodeId}", cancellationToken);
+            FollowerLogVoteResult reply;
+            try
+            {
+                reply = await _inner.AskVoteAsync(preVote, nodeId, header, last, replyBudget, cancellationToken);
+            }
+            catch (Exception error)
+            {
+                observe?.Invoke($"term={header.Term} last={last} {error.GetType().Name}: {error.GetBaseException().Message}");
+                throw;
+            }
+
+            observe?.Invoke($"term={header.Term} last={last} granted={reply.Granted} replyTerm={reply.CurrentTerm} refusal={reply.RefusalCode}");
             _limits.RequireLink(_from, nodeId, in header);
             return reply;
         }

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Logging;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Threading;
@@ -13,11 +14,41 @@ internal sealed class RangeHandoffEvents
     private static readonly LogEvent Sample = new(
         4102, "RangeHandoffSample", "RangeHandoffSample {Phase} {Source} {Target} {Attempt} {Timestamp} {Keys} {Bytes}");
 
+    private static readonly LogEvent Scheduler = new(
+        4103, "RangeExpansionProgress", "Expansion revision={Revision} ranges={Ranges} active={Active} pending={Pending} canStart={CanStart} pressure={Pressure} retry={Retry} lastError={LastError} transitions={Transitions}");
+
     private readonly IServerLogger _logger;
 
     internal RangeHandoffEvents(IServerLogger logger)
     {
         _logger = logger;
+    }
+
+    internal void Report(CatalogCheckpoint catalog, (int Active, int Pending, bool CanStart) work, HandoffPressure pressure, bool retry, string? error)
+    {
+        _ = Isolated.Run((Logger: _logger, catalog, work, pressure, retry, error), static state =>
+        {
+            if (!state.Logger.IsEnabled(ServerLogLevel.Debug) || state.catalog.Ranges is not { } map)
+                return;
+
+            var transitions = new System.Text.StringBuilder();
+            foreach (var item in map.Metadata.Decisions)
+            {
+                if (item.Released != 0)
+                    continue;
+
+                _ = transitions.Append(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    $"[{item.Change.Attempt:N} transfer={item.Change.IsTransfer} reserved={item.Reservation} barrier={item.Barrier?.Index} ready={item.Ready?.Index} decision={item.Decision} aborted={item.Aborted} applied={item.Applied?.Index} published={item.Published} cleanup={item.Cleanup?.Index}]");
+            }
+
+            Scheduler.Write(
+                state.Logger,
+                ServerLogLevel.Debug,
+                null,
+                (state.catalog.Revision, map.Routes.Length, state.work.Active, state.work.Pending, state.work.CanStart,
+                    state.pressure, state.retry, state.error, transitions.ToString()));
+        });
     }
 
     internal void Observe(RangeTransferIdentity id, string phase, int keys = 0, long bytes = 0)

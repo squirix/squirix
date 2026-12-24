@@ -64,9 +64,23 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var trace = $"delayed slot={held.Slot} sibling={sibling.Slot} target={groups.Target} prior={prepared} ready={decision.Ready} writes={before} published={published}";
                 await Console.Out.WriteLineAsync(trace.AsMemory(), token);
                 await VerifyRecoveredAsync(cluster.Hosts, successor, (held, late.Intent.Parent.Epoch + 1, revision), writes, (scenario, keys, model), "after-election", token);
-                await cluster.Control.RestartWithoutGenesisAsync(token);
-                var restored = await FindLeaderAsync(cluster.Hosts, groups.Target, null, token, TimeSpan.FromSeconds(40));
+                var restored = await RestartAndElectAsync(cluster, groups.Target, token);
                 await VerifyRecoveredAsync(cluster.Hosts, restored, (held, late.Intent.Parent.Epoch + 1, revision), writes, (scenario, keys, model), "after-restart", token);
+            }
+
+            private static async Task<Authority> RestartAndElectAsync(
+                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, string target, CancellationToken token)
+            {
+                var calls = new PartitionBallots();
+                try
+                {
+                    await cluster.Control.RestartWithoutGenesisAsync(token, calls);
+                    return await FindLeaderAsync(cluster.Hosts, target, null, token, TimeSpan.FromSeconds(40));
+                }
+                catch (TimeoutException error)
+                {
+                    throw new TimeoutException($"{error.Message}{Environment.NewLine}{calls.Describe(target, CatalogLogCommand.GroupId)}", error);
+                }
             }
 
             private static async Task<ulong> VerifyPendingAsync(Authority leader, RangeTransferIdentity intent, HandoffLogPosition ready, Receipt[] writes, CancellationToken token)

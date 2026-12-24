@@ -17,6 +17,9 @@ internal sealed class RangeHandoffWorker
     private readonly RangeBatchScheduler _scheduler;
     private readonly RangeHandoffDriver _driver;
     private readonly RangeHandoffDriver.Peers _peers;
+    private readonly RangeHandoffEvents? _events;
+    private long? _lastReport;
+    private string? _lastError;
     private int _geometryCursor;
     private int _grantCursor;
     private int _retirementCursor;
@@ -24,6 +27,7 @@ internal sealed class RangeHandoffWorker
     internal RangeHandoffWorker(TimeProvider clock, string localNode, int concurrency, RangeHandoffDriver.Peers peers, RangeHandoffEvents? events = null)
     {
         _peers = peers;
+        _events = events;
         _clock = clock;
         var limit = concurrency switch { >= 4 => 4, >= 2 => 2, _ => concurrency };
         _maximum = Math.Max(1, limit);
@@ -74,7 +78,8 @@ internal sealed class RangeHandoffWorker
             while (!token.IsCancellationRequested && applied() is { } catalog)
             {
                 var (progress, retry) = await DrainAsync(active).ConfigureAwait(false);
-                var load = pressure() | (retry ? HandoffPressure.Quorum : HandoffPressure.None);
+                var observed = pressure();
+                var load = observed | (retry ? HandoffPressure.Quorum : HandoffPressure.None);
                 _scheduler.Observe(progress, load);
                 if (active.Count == 0 && _scheduler.CanStart && load == HandoffPressure.None &&
                     catalog.Ranges?.Metadata.Expansion?.Split(catalog) is { } split)
@@ -83,6 +88,7 @@ internal sealed class RangeHandoffWorker
                 if (!retry)
                     await ScheduleAsync(catalog, work, active, preference, token).ConfigureAwait(false);
 
+                ReportExpansion(catalog, active.Count, work.Count, observed, retry);
                 await WaitAsync(active, work.Count, token).ConfigureAwait(false);
             }
         }
@@ -148,6 +154,19 @@ internal sealed class RangeHandoffWorker
         }
 
         return (progress, retry);
+    }
+
+    private void ReportExpansion(CatalogCheckpoint catalog, int active, int pending, HandoffPressure pressure, bool retry)
+    {
+        if (_events == null || catalog.Ranges?.Metadata.Expansion is not { Completed: 0 })
+            return;
+
+        var now = _clock.GetTimestamp();
+        if (_lastReport is { } last && _clock.GetElapsedTime(last, now) < TimeSpan.FromSeconds(2))
+            return;
+
+        _lastReport = now;
+        _events.Report(catalog, (active, pending, _scheduler.CanStart), pressure, retry, Interlocked.Exchange(ref _lastError, null));
     }
 
     private Task WaitAsync(List<Task<bool>> active, int workCount, CancellationToken token)
@@ -341,6 +360,7 @@ internal sealed class RangeHandoffWorker
         catch (Exception error) when (CatalogHandoffWorker.Retryable(error) ||
             error is TimeoutException || (error is OperationCanceledException && !token.IsCancellationRequested))
         {
+            _ = Interlocked.Exchange(ref _lastError, error.GetType().Name);
             return false;
         }
     }
