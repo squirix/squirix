@@ -41,7 +41,7 @@ internal sealed class ChaosClusterSetup
             };
             var memberList = index < 3 ? voters : dataMembers;
             memberList.Insert(memberList.Count, member);
-            hosts.Add(new JsonObject
+            hosts.Insert(hosts.Count, new JsonObject
             {
                 ["NodeId"] = $"n{index}",
                 ["Incarnation"] = member["Incarnation"]!.DeepClone(),
@@ -77,14 +77,17 @@ internal sealed class ChaosClusterSetup
 
         return manifest;
 
-        static JsonObject Resources(long memory, long disk, long cpu, long network, long flush) => new()
+        static JsonObject Resources(long memory, long disk, long cpu, long network, long flush)
         {
-            ["Memory"] = memory,
-            ["Disk"] = disk,
-            ["Cpu"] = cpu,
-            ["Network"] = network,
-            ["Flush"] = flush,
-        };
+            return new JsonObject
+            {
+                ["Memory"] = memory,
+                ["Disk"] = disk,
+                ["Cpu"] = cpu,
+                ["Network"] = network,
+                ["Flush"] = flush,
+            };
+        }
     }
 
     internal static JsonObject CreateSettings(Guid clusterId, string node, int index, int replicas) => new()
@@ -102,6 +105,7 @@ internal sealed class ChaosClusterSetup
                 ["ReplicationEnabled"] = true,
                 ["AutomaticFailoverEnabled"] = true,
                 ["QuorumReadsEnabled"] = true,
+
                 // ext4 lost+found and the fault injector's fill file belong outside the range volume.
                 ["DataDirectory"] = Volume,
             },
@@ -155,7 +159,9 @@ internal sealed class ChaosClusterSetup
                 }
 
                 return true;
-            }, 90, "Range founders did not become ready").ConfigureAwait(false);
+            },
+            90,
+            "Range founders did not become ready").ConfigureAwait(false);
         await this.session.RecordAsync("founders-ready").ConfigureAwait(false);
         await this.StartClientAsync().ConfigureAwait(false);
     }

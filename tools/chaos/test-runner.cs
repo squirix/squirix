@@ -80,10 +80,12 @@ static void CheckDynamicSettings()
         var members = genesis["DataMembers"]?.AsArray();
         var budget = genesis["PlacementBudget"]!;
         var hosts = budget["Hosts"]!.AsArray();
-        Check(genesis["Version"]!.GetValue<int>() == 2 && genesis["InitialGroups"]!.GetValue<int>() == replicas
+        Check(
+            genesis["Version"]!.GetValue<int>() == 2 && genesis["InitialGroups"]!.GetValue<int>() == replicas
             && budget["Version"]!.GetValue<int>() == 1 && budget["ReplicaCount"]!.GetValue<int>() == replicas
             && budget["MinimumDomains"]!.GetValue<int>() == replicas && budget["MinimumSurvivors"]!.GetValue<int>() == (replicas / 2) + 1
-            && hosts.Count == replicas, "Range placement must admit a full voter set per founder group.");
+            && hosts.Count == replicas,
+            "Range placement must admit a full voter set per founder group.");
         Check(voters.Count == 3 && (members?.Count ?? 0) == replicas - 3, "Genesis must separate metadata voters from additional data members.");
 
         var incarnations = new HashSet<Guid>();
@@ -91,9 +93,12 @@ static void CheckDynamicSettings()
         {
             var member = index < voters.Count ? voters[index]! : members![index - voters.Count]!;
             var host = hosts[index]!;
-            Check(JsonNode.DeepEquals(host["NodeId"], member["NodeId"]) && JsonNode.DeepEquals(host["Incarnation"], member["Incarnation"])
-                && host["Host"]!.GetValue<string>() == addresses[index] && host["Domain"]!.GetValue<string>() == addresses[index]
-                && host["Eligible"]!.GetValue<bool>(), "Each budget must be bound to one admitted founder disk and failure domain.");
+            Check(
+                JsonNode.DeepEquals(host["NodeId"], member["NodeId"]) && JsonNode.DeepEquals(host["Incarnation"], member["Incarnation"])
+                && string.Equals(host["Host"]!.GetValue<string>(), addresses[index], StringComparison.Ordinal)
+                && string.Equals(host["Domain"]!.GetValue<string>(), addresses[index], StringComparison.Ordinal)
+                && host["Eligible"]!.GetValue<bool>(),
+                "Each budget must be bound to one admitted founder disk and failure domain.");
             var settings = ChaosClusterSetup.CreateSettings(clusterId, addresses[index], index, replicas)["Squirix"]!["Cluster"]!.AsObject();
             Check(
                 string.Equals(member["NodeId"]!.GetValue<string>(), settings["NodeId"]!.GetValue<string>(), StringComparison.Ordinal)
@@ -105,7 +110,7 @@ static void CheckDynamicSettings()
                 string.Equals(settings["ClusterId"]!.GetValue<string>(), genesis["ClusterId"]!.GetValue<string>(), StringComparison.Ordinal)
                 && string.Equals(settings["GenesisManifestPath"]!.GetValue<string>(), "genesis.json", StringComparison.Ordinal)
                 && settings["ReplicaCount"]!.GetValue<int>() == replicas
-                && settings["DataDirectory"]!.GetValue<string>() == "/data/cluster"
+                && string.Equals(settings["DataDirectory"]!.GetValue<string>(), "/data/cluster", StringComparison.Ordinal)
                 && settings["PersistenceEnabled"]!.GetValue<bool>()
                 && settings["ReplicationEnabled"]!.GetValue<bool>()
                 && settings["AutomaticFailoverEnabled"]!.GetValue<bool>()
@@ -124,7 +129,8 @@ static void ParseEvidence()
     Check(ChaosEvidence.ParseLeader(term, "n0") == null, "A term alone is insufficient evidence.");
     Check(ChaosEvidence.ParseLeader(authority + term, "n1") == null, "Authority for a different group cannot satisfy a probe.");
     const string eventText = """{"EventId":4006,"Category":"Squirix.Server.Node.Services.ReplicaGroupCommitter","Exception":"GroupLogAppendUnconfirmedException: COMMIT_OUTCOME_UNKNOWN: operation '0123456789abcdef0123456789abcdef'. System.IO.IOException: No space left on device /data/cluster/range-data/replication/grp-6E30/group.log.1"}""";
-    Check(ChaosEvidence.FindDiskWriteFailure(eventText.Replace("/data/cluster/range-data/", "/data/", StringComparison.Ordinal), "n0") == null,
+    Check(
+        ChaosEvidence.FindDiskWriteFailure(eventText.Replace("/data/cluster/range-data/", "/data/", StringComparison.Ordinal), "n0") == null,
         "A failure in an old-format storage tree cannot qualify the active range journal.");
     var failure = ChaosEvidence.FindDiskWriteFailure("irrelevant\n" + eventText, "n0");
     Check(
@@ -198,15 +204,21 @@ static async Task CheckStoppedVotersAsync(string scratch, string scenario, int r
     Task<(string Output, string Error)> CommandAsync(string[] args, string directory, TimeSpan timeout, bool check, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (args[1] == "inspect")
+        Check(
+            string.Equals(directory, output, StringComparison.Ordinal) && check && timeout == TimeSpan.FromSeconds(120),
+            "The offline audit must run bounded commands in the evidence directory.");
+        if (string.Equals(args[1], "inspect", StringComparison.Ordinal))
             return Task.FromResult((new string('a', 64), string.Empty));
 
-        Check(args[1] == "run" && args[Array.IndexOf(args, "--network") + 1] == "none" &&
-            Array.IndexOf(args, "/*/*/ProcessChaosTests/ReadStoppedVoters") >= 0 &&
-            Array.IndexOf(args, $"type=bind,src={control},dst=/control") >= 0, "Expected offline audit.");
+        Check(
+            string.Equals(args[1], "run", StringComparison.Ordinal)
+            && string.Equals(args[Array.IndexOf(args, "--network") + 1], "none", StringComparison.Ordinal)
+            && Array.IndexOf(args, "/*/*/ProcessChaosTests/ReadStoppedVoters") >= 0
+            && Array.IndexOf(args, $"type=bind,src={control},dst=/control") >= 0,
+            "Expected offline audit.");
         for (var i = 0; i < replicas; i++)
         {
-            var source = scenario == "chaos"
+            var source = string.Equals(scenario, "chaos", StringComparison.Ordinal)
                 ? $"type=bind,src={Path.Join(output, i.ToString(System.Globalization.CultureInfo.InvariantCulture), "data")}"
                 : $"type=volume,src={new string('a', 64)},volume-nocopy";
             Check(Array.IndexOf(args, $"{source},dst=/voter{i},readonly") >= 0, "Missing read-only voter.");
@@ -226,7 +238,8 @@ static async Task PreserveFailureAfterCleanupAsync(string scratch)
     var error = await MustFailAsync(() => cluster.RunAsync(CancellationToken.None), "start failed").ConfigureAwait(false);
     var evidence = JsonNode.Parse(await File.ReadAllTextAsync(Path.Join(output, "run.json"), CancellationToken.None).ConfigureAwait(false));
     var events = evidence!["events"]!.AsArray();
-    Check(evidence["manifest_version"]!.GetValue<int>() == 2 && evidence["initial_groups"]!.GetValue<int>() == options.Replicas,
+    Check(
+        evidence["manifest_version"]!.GetValue<int>() == 2 && evidence["initial_groups"]!.GetValue<int>() == options.Replicas,
         "Run metadata must identify the active placement format and group count.");
     Check(
         error is IOException && calls.Contains("remove container") && calls.Contains("remove network")
