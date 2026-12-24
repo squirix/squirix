@@ -7,6 +7,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
@@ -14,6 +15,8 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Collects per-node election and durable progress only after a failed cluster assertion.</summary>
 internal static class CatalogElectionDiagnostics
 {
+    private static readonly TimeSpan DiagnosticBudget = TimeSpan.FromSeconds(1);
+
     internal static async Task WaitForInitialRangesAsync(
         (ServerApplication App, Uri Address)[] hosts, CatalogHostState catalog, CancellationToken token)
     {
@@ -23,8 +26,11 @@ internal static class CatalogElectionDiagnostics
         }
         catch (TimeoutException error)
         {
-            var details = await DescribeAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            throw new TimeoutException($"Initial range map missing on {catalog.LocalNodeId}. {details}", error);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(DiagnosticBudget);
+            var bootstrap = await DescribeBootstrapAsync(hosts, catalog, limit.Token);
+            var details = await DescribeAsync(hosts, CatalogLogCommand.GroupId, null, limit.Token);
+            throw new TimeoutException($"Initial range map missing on {catalog.LocalNodeId}. {bootstrap} {details}", error);
         }
     }
 
@@ -46,7 +52,7 @@ internal static class CatalogElectionDiagnostics
     {
         var details = new List<string>();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        limit.CancelAfter(TimeSpan.FromSeconds(1));
+        limit.CancelAfter(DiagnosticBudget);
         foreach (var (services, address) in hosts)
         {
             try
@@ -76,5 +82,102 @@ internal static class CatalogElectionDiagnostics
         }
 
         return $"group={group} {string.Join(" | ", details)}";
+    }
+
+    internal static string ProofStatus(CatalogGroupPlan plan, in FollowerLogStatus status, ulong committedTerm)
+    {
+        if (!string.Equals(status.GroupId, plan.StorageId, StringComparison.Ordinal))
+            return "wrong-log";
+        if (status.CurrentTerm < 2)
+            return "awaiting-election";
+        if (status.MemberState != GroupMemberState.Complete || status.Readiness != FollowerLogReadiness.Ready)
+            return "log-not-ready";
+        if (status.VotingConfiguration is not { } config)
+            return "no-configuration";
+        if (config.Index > status.CommitIndex)
+            return "configuration-uncommitted";
+        var matches = !config.IsJoint && config.Members.AsSpan().SequenceEqual(plan.Voters.AsSpan()) &&
+            config.Voting == ReplicaVotingConfiguration.Stable(plan.Voters.Length);
+        var progress = committedTerm == status.CurrentTerm ? "proof-not-recorded" : "no-current-term-commit";
+        return matches ? progress : "configuration-mismatch";
+    }
+
+    private static async Task<string> DescribeBootstrapAsync(
+        (ServerApplication App, Uri Address)[] hosts, CatalogHostState waiting, CancellationToken token)
+    {
+        try
+        {
+            foreach (var (app, _) in hosts)
+            {
+                if (app == null)
+                    continue;
+                var registry = app.Services.Require<ReplicaGroupRegistry>();
+                if (registry.TryGetState(CatalogLogCommand.GroupId, out var election) && election.ObserveStatus().HasAuthority)
+                    return await DescribeFoundersAsync(app.Services.Require<CatalogHostState>(), registry, true, token);
+            }
+
+            foreach (var (app, _) in hosts)
+            {
+                if (app != null && ReferenceEquals(waiting, app.Services.Require<CatalogHostState>()))
+                    return await DescribeFoundersAsync(waiting, app.Services.Require<ReplicaGroupRegistry>(), false, token);
+            }
+
+            return "bootstrap: no catalog host";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or InvalidDataException or OperationCanceledException)
+        {
+            return $"bootstrap unavailable: {ex.Message}";
+        }
+    }
+
+    private static async Task<string> DescribeFoundersAsync(
+        CatalogHostState catalog, ReplicaGroupRegistry registry, bool authorized, CancellationToken token)
+    {
+        var view = catalog.Current;
+        var plans = RangeGroupAdmission.Initial(catalog.Manifest);
+        var groups = new List<string>(plans.Length);
+        var proven = 0;
+        foreach (var plan in plans)
+        {
+            var placement = view?.Groups?.FindPlacement(plan.GroupId);
+            var label = $"{groups.Count}:{plan.StorageId}";
+            if (placement == null)
+            {
+                groups.Add($"{label} undeclared");
+            }
+            else if (placement.Proof is { } proof)
+            {
+                proven++;
+                groups.Add($"{label} proven={proof.CommitIndex}/{proof.Term}");
+            }
+            else
+            {
+                groups.Add($"{label} {await DescribePendingAsync(registry, plan, token)}");
+            }
+        }
+
+        var stage = view?.Ranges is { Revision: > 0 } ? "published" : "awaiting-publication";
+        return $"bootstrap {stage} node={catalog.LocalNodeId} authority={authorized} revision={view?.Revision} proofs={proven}/{plans.Length} [{string.Join(" | ", groups)}]";
+    }
+
+    private static async Task<string> DescribePendingAsync(ReplicaGroupRegistry registry, CatalogGroupPlan plan, CancellationToken token)
+    {
+        try
+        {
+            if (!registry.TryGetLog(plan.StorageId, out var log))
+                return "log-not-open";
+
+            var status = await log.GetStatusAsync(token);
+            var term = status.CommitIndex == 0 ? 0UL : await log.GetTermAtAsync(status.CommitIndex, token);
+            var route = registry.TryGetState(plan.StorageId, out var election)
+                ? $"role={election.ObserveStatus().Role} leader={election.ReadRoute().Known.NodeId}"
+                : "election-not-open";
+            return $"{ProofStatus(plan, in status, term)} {route} term={status.CurrentTerm} commit={status.CommitIndex}/{term} applied={status.LastAppliedIndex} " +
+                $"config={status.VotingConfiguration?.Index} member={status.MemberState} readiness={status.Readiness}";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or InvalidDataException or OperationCanceledException or ArgumentOutOfRangeException)
+        {
+            return $"status-unavailable={ex.GetType().Name}";
+        }
     }
 }

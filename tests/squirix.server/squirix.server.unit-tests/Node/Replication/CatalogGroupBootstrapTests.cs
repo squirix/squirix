@@ -33,6 +33,40 @@ public sealed partial class CatalogGroupBootstrapTests
     private static readonly HandoffLogPosition Ready = new(33, 7);
     private static readonly string Digest = new('a', 64);
 
+    /// <summary>Another ready founder may advance while the first is waiting, but publication needs both committed proofs.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ReadyFounderCanPassWaitingFounder(CancellationToken token)
+    {
+        var plans = RangeGroupAdmission.Initial(Pair);
+        var members = CatalogMembership.Bootstrap(Pair, 1);
+        var groups = new CatalogGroupDirectory([], members, 1).Declare(plans[0], members, 2).Declare(plans[1], members, 3);
+        var current = new CatalogCheckpoint(Cluster, 3, members) { Groups = groups };
+        var genesis = Command(0, CatalogOperation.Genesis) with { GenesisDigest = Digest };
+        var second = new CatalogGroupProof(plans[1].GroupId, plans[1].OperationId, 2, 2, 1);
+        var command = await CatalogBootstrapService.NextPlacementAsync(genesis, current, plans, ObserveSecondAsync, token);
+        _ = await Assert.That(command!.Operation).IsEqualTo(CatalogOperation.GroupReady);
+        _ = await Assert.That(command.Proof).IsEqualTo(second);
+        var partial = current with { Revision = 4, Groups = groups.MarkReady(second, members, 4) };
+        _ = await Assert.That(CatalogBootstrapService.BootstrapAdvanced(current, partial, command)).IsTrue();
+        _ = await Assert.That(CatalogBootstrapService.BootstrapAdvanced(current, current with { Revision = 4 }, command)).IsFalse();
+        _ = await Assert.That(CatalogBootstrapService.BootstrapAdvanced(partial, partial with { Revision = 5 }, command)).IsFalse();
+        var blocked = await CatalogBootstrapService.NextPlacementAsync(genesis, partial, plans, ObserveSecondAsync, token);
+        _ = await Assert.That(blocked).IsNull();
+
+        var first = new CatalogGroupProof(plans[0].GroupId, plans[0].OperationId, 3, 4, 1);
+        var ready = partial with { Revision = 5, Groups = partial.Groups.MarkReady(first, members, 5) };
+        var publish = await CatalogBootstrapService.NextPlacementAsync(genesis, ready, plans, ObserveSecondAsync, token);
+        _ = await Assert.That(publish!.Range!.Action).IsEqualTo(RangeCatalogAction.Initial);
+        _ = await Assert.That(publish.Range.Owners.AsSpan().SequenceEqual([plans[0].GroupId, plans[1].GroupId])).IsTrue();
+
+        Task<CatalogGroupProof?> ObserveSecondAsync(CatalogGroupPlan plan, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(plan.GroupId == second.GroupId ? second : null);
+        }
+    }
+
     /// <summary>A group with an elected term and an uncommitted no-op cannot receive ranges until both logs record their decisions.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
