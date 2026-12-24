@@ -449,46 +449,6 @@ jobs:
                     # of build-ubuntu, so nothing is uploaded here.
                     upload-outputs: "false"
 
-    build-macos:
-        name: Build (macOS / net10.0)
-        runs-on: macos-latest
-        timeout-minutes: 45
-        # Heads the macOS chain, which ends push runs right after the Windows one, so like build-ubuntu it classifies the change
-        # set itself instead of waiting for the Detect Changes job.
-        env:
-            DOTNET_ENVIRONMENT: Production
-            DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
-        steps:
-            -   name: Configure Git
-                run: |
-                    git config --global core.autocrlf false
-                    git config --global core.eol lf
-
-            -   name: Check out code
-                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-                with:
-                    persist-credentials: false
-
-            -   name: Detect changes
-                id: changes
-                uses: ./.github/actions/detect-changes
-
-            -   name: Check build scope
-                id: gate
-                run: echo "build=${{ steps.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
-
-            -   name: Build release
-                if: steps.gate.outputs.build == 'true'
-                uses: ./.github/actions/build-release
-                with:
-                    artifact-os: macos-latest
-                    framework: net10.0
-                    # The analyze-ubuntu shards run the analyzers; here only compiling matters.
-                    analyzers: "false"
-                    # This job proves that the solution builds on this system. The tests of every runner kind run on the outputs
-                    # of build-ubuntu, so nothing is uploaded here.
-                    upload-outputs: "false"
-
     build-arm:
         name: Build (Ubuntu ARM64 / net10.0)
         runs-on: ubuntu-26.04-arm
@@ -624,11 +584,11 @@ jobs:
                     collect-coverage: "false"
 
     test-macos:
-        name: Test (macOS / net10.0)
+        name: Build and test (macOS / net10.0)
         runs-on: macos-latest
-        timeout-minutes: 20
-        # Waits for the build on its own runner kind as well; see test-windows.
-        needs: [ build-ubuntu, build-macos ]
+        timeout-minutes: 45
+        # Request a single macOS runner for both checks, only when code needs testing.
+        needs: [ build-ubuntu ]
         if: needs.build-ubuntu.outputs.built == 'true'
         env:
             DOTNET_ENVIRONMENT: Production
@@ -644,7 +604,26 @@ jobs:
                 with:
                     persist-credentials: false
 
+            -   name: Build release
+                uses: ./.github/actions/build-release
+                with:
+                    artifact-os: macos-latest
+                    framework: net10.0
+                    # The analyze-ubuntu shards run the analyzers; here only compiling matters.
+                    analyzers: "false"
+                    # This job proves that the solution builds on this system. The tests of every runner kind run on the outputs
+                    # of build-ubuntu, so nothing is uploaded here.
+                    upload-outputs: "false"
+
+            # Clean the local build before downloading the same portable outputs as the other test jobs.
+            -   name: Prepare clean test workspace
+                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    persist-credentials: false
+                    clean: true
+
             -   name: Run test suite
+                timeout-minutes: 20
                 uses: ./.github/actions/run-test-suite
                 with:
                     os: macos-latest
@@ -1913,7 +1892,6 @@ jobs:
             - analyze-ubuntu
             - build-arm
             - build-windows
-            - build-macos
             - test-ubuntu
             - build-ubuntu-net11
             - analyze-ubuntu-net11
@@ -1953,7 +1931,6 @@ jobs:
                     RESULT_ANALYZE_UBUNTU: ${{ needs.analyze-ubuntu.result }}
                     RESULT_BUILD_ARM: ${{ needs.build-arm.result }}
                     RESULT_BUILD_WINDOWS: ${{ needs.build-windows.result }}
-                    RESULT_BUILD_MACOS: ${{ needs.build-macos.result }}
                     RESULT_TEST_UBUNTU: ${{ needs.test-ubuntu.result }}
                     RESULT_BUILD_UBUNTU_NET11: ${{ needs.build-ubuntu-net11.result }}
                     RESULT_ANALYZE_UBUNTU_NET11: ${{ needs.analyze-ubuntu-net11.result }}
@@ -2051,7 +2028,6 @@ jobs:
                     assert_success "analyze-ubuntu" "$require_code" "$RESULT_ANALYZE_UBUNTU"
                     assert_success "build-arm" "$require_code" "$RESULT_BUILD_ARM"
                     assert_success "build-windows" "$require_code" "$RESULT_BUILD_WINDOWS"
-                    assert_success "build-macos" "$require_code" "$RESULT_BUILD_MACOS"
                     assert_success "test-ubuntu" "$require_code" "$RESULT_TEST_UBUNTU"
                     if [[ "$EVENT_NAME" == "$pull_request_event" && "$GITHUB_BASE_REF" != "main" ]]; then
                       assert_success_or_skipped "build-ubuntu-net11" "$require_code" "$RESULT_BUILD_UBUNTU_NET11"
