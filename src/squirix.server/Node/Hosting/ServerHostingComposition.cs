@@ -622,7 +622,7 @@ internal static class ServerHostingComposition
             sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupAppliers>(),
             sp.Require<ReplicationMetrics>(),
             sp.Require<INodeLocator>(),
-            (() => sp.Find<CatalogHostState>()?.Current,
+            (sp.Find<CatalogHostState>() is { } catalog ? () => catalog.Current : null,
                 sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster is not null
                     ? new RangeTransferPayload(
                         sp.Require<NodeCache<SlotValue>>().RangeKeys(),

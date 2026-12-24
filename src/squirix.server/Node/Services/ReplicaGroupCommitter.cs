@@ -234,6 +234,8 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <summary>Gets the pipeline of the running coordinator, whose senders carry the heartbeats of an elected leader.</summary>
     internal ReplicaGroupCommitPipeline? RunningPipeline => Volatile.Read(ref _pipeline);
 
+    internal bool IsStopping => Volatile.Read(ref _disposed) != 0;
+
     /// <summary>Gets or initializes the longest wait for an in-flight commit on dispose, which also caps the coordinator's own teardown wait; 30 seconds unless set.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The budget is not positive.</exception>
     internal TimeSpan ShutdownBudget
@@ -581,7 +583,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
 
     /// <summary>Throws once this committer is disposing or disposed.</summary>
     /// <exception cref="ObjectDisposedException">The committer is disposing or disposed.</exception>
-    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(IsStopping, this);
 
     /// <summary>Applies the committed entries the current coordinator still retains.</summary>
     /// <returns><see langword="true" /> when no coordinator retains an unapplied entry.</returns>

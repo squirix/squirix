@@ -69,9 +69,9 @@ internal readonly struct ReplicaReadLookup
 
     private void RequireCurrent()
     {
-        if (_leader == null || !ReferenceEquals(_range, _leader.Applier.RangePrefix) || !_leader.HasRangeAuthority(_cacheName, _key, _direct) ||
+        if (_leader is not { IsStopping: false } || !ReferenceEquals(_range, _leader.Applier.RangePrefix) || !_leader.HasRangeAuthority(_cacheName, _key, _direct) ||
             _pipeline == null || !ReferenceEquals(_pipeline, _leader.RunningPipeline) ||
-            _leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != _pipeline.Term)
+            _leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != _pipeline.Term || _leader.IsStopping)
         {
             // A freeze can land after ReadIndex. Use the latest applied fence only to classify
             // the refusal. It must never authorize a lookup bound to an older generation.
@@ -83,12 +83,13 @@ internal readonly struct ReplicaReadLookup
     }
 
     private bool HasCurrentSourceFence() =>
-        _leader != null && _pipeline?.VotingConfiguration is { } voting &&
+        _leader is { IsStopping: false } && _pipeline?.VotingConfiguration is { } voting &&
+        ReferenceEquals(_pipeline, _leader.RunningPipeline) &&
         _leader.Applier.ServingRangePrefix is { } current &&
         current.Image.Configuration == voting.Index && current.Image.Applied.Term == _pipeline.Term &&
         current.HasSourceFence(_cacheName, _key) &&
         current.Image.Applied.Index == _leader.Applier.AppliedIndex &&
         ReferenceEquals(current, _leader.Applier.ServingRangePrefix) &&
         ReferenceEquals(_pipeline, _leader.RunningPipeline) &&
-        _leader.Election?.ReadRoute() is { HasAuthority: true } route && route.Term == _pipeline.Term;
+        _leader.Election?.ReadRoute() is { HasAuthority: true } route && route.Term == _pipeline.Term && !_leader.IsStopping;
 }
