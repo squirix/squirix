@@ -14,6 +14,9 @@ internal sealed class RangeHandoffEvents
     private static readonly LogEvent Sample = new(
         4102, "RangeHandoffSample", "RangeHandoffSample {Phase} {Source} {Target} {Attempt} {Timestamp} {Keys} {Bytes}");
 
+    private static readonly LogEvent InvalidExport = new(
+        4104, "InvalidRangeExport", "Invalid range export from {Source} to {Target} for attempt {Attempt}");
+
     private static readonly LogEvent Scheduler = new(
         4103, "RangeExpansionProgress", "Expansion revision={Revision} ranges={Ranges} active={Active} pending={Pending} canStart={CanStart} pressure={Pressure} retry={Retry} lastError={LastError} transitions={Transitions}");
 
@@ -49,6 +52,12 @@ internal sealed class RangeHandoffEvents
                 (state.catalog.Revision, map.Routes.Length, state.work.Active, state.work.Pending, state.work.CanStart,
                     state.pressure, state.retry, state.error, transitions.ToString()));
         });
+    }
+
+    internal void ExportFailed(RangeTransferIdentity id, System.IO.InvalidDataException error)
+    {
+        _ = Isolated.Run((Logger: _logger, id.Parent.Owner, id.Target, id.Attempt, error), static state =>
+            InvalidExport.Write(state.Logger, ServerLogLevel.Error, state.error, (state.Owner, state.Target, state.Attempt)));
     }
 
     internal void Observe(RangeTransferIdentity id, string phase, int keys = 0, long bytes = 0)

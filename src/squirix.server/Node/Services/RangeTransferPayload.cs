@@ -99,6 +99,8 @@ internal sealed partial class RangeTransferPayload
         return count == 0 ? null : copy;
     }
 
+    internal void ReportInvalidExport(RangeTransferIdentity id, InvalidDataException error) => _events?.ExportFailed(id, error);
+
     internal async Task<long> ExportAsync(
         RangeTransferRecord freeze,
         Func<RangeBatchPin?> current,

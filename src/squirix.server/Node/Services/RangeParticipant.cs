@@ -170,6 +170,11 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         {
             throw ServerOpContract.SlotTransferInProgress();
         }
+        catch (InvalidDataException error)
+        {
+            _payload.ReportInvalidExport(freeze.Identity, error);
+            throw;
+        }
 
         RangeBatchPin? Current()
         {

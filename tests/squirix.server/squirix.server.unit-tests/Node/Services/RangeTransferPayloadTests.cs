@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Replication;
@@ -54,6 +55,50 @@ public sealed partial class RangeTransferPayloadTests
             _ = await Assert.That(fallback.ExpiresUtc).IsEqualTo(deadline);
             _ = await Assert.That(ReplicaCacheApplier.EncodeEntry(fallback).AsSpan().SequenceEqual(item.Payload.Span)).IsTrue();
         }
+    }
+
+    /// <summary>A lost source pin invalidates this spool even if an adjacent apply finishes before cleanup.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ExportRejectsTransientPinLoss(CancellationToken token)
+    {
+        using var root = new TempDirectory("export-pin");
+        await using var journal = await StallableJournal.CreateAsync(root, false, token);
+        var harness = new FusedWriteHarness(root, journal);
+        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
+        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
+        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
+        var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, Guid.NewGuid(), 1, 1, null, null);
+        var position = new HandoffLogPosition(7, 2);
+        var freeze = new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
+        var pin = ColocatedPin(freeze);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11)
+            .WithReplicaOrigin(new ReplicaEntryOrigin(route.Owner, 5));
+        inventory.Set(new SlotKey("cache", "kept"), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
+        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "kept"), entry, null, (true, null), token);
+        await using var spool = new MemoryStream();
+        var interrupted = false;
+        RangeBatchPin? Current()
+        {
+            if (interrupted || spool.Length == 0)
+                return pin;
+
+            interrupted = true;
+            return null;
+        }
+
+        var export = RangeHandoffDriver.ExportLocalAsync(payload, freeze, Current, () => spool, token);
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            export,
+            TimeSpan.FromSeconds(5),
+            TimeProvider.System,
+            token);
+        _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(interrupted).IsTrue();
+        _ = await Assert.That(spool.CanRead).IsFalse();
+        _ = await Assert.That(Current()).IsNotNull();
+        await using var retry = await RangeHandoffDriver.ExportLocalAsync(payload, freeze, Current, static () => new MemoryStream(), token);
+        _ = await Assert.That(retry.Length).IsGreaterThan(0L);
     }
 
     /// <summary>A late source cleanup cannot remove the target copy or a newer return to the source.</summary>

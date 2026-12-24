@@ -53,7 +53,7 @@ internal sealed class RangeHandoffDriver
         var stream = createPrivateSpool();
         try
         {
-            var length = await payload.ExportAsync(freeze, current, stream, token, copy, maximumBytes).ConfigureAwait(false);
+            var length = await payload.ExportAsync(freeze, RequirePin, stream, token, copy, maximumBytes).ConfigureAwait(false);
             if (!stream.CanRead || stream.Length != length)
                 throw new InvalidDataException("A range export requires a complete readable spool.");
 
@@ -65,6 +65,13 @@ internal sealed class RangeHandoffDriver
             await stream.DisposeAsync().ConfigureAwait(false);
             throw;
         }
+
+        RangeBatchPin RequirePin()
+        {
+            // An adjacent apply may finish before spool disposal. Classify loss at observation,
+            // not by sampling the participant again after unwinding an InvalidDataException.
+            return current() ?? Utils.ThrowHelper.Throw<RangeBatchPin>(ServerOpContract.SlotTransferInProgress());
+        }
     }
 
     internal static async Task<RangeTransferRecord?> ReadLocalAsync(
@@ -75,6 +82,11 @@ internal sealed class RangeHandoffDriver
     {
         var pipeline = leader.RunningPipeline;
         await leader.ConfirmReadAsync(token).ConfigureAwait(false);
+
+        // A competing delivery can advance the applier between the quorum read and the
+        // durable receipt check. Serialize the proof with local apply and recovery.
+        using var recovery = await leader.CatchUpGate.LockAsync(token).ConfigureAwait(false);
+        using var guard = await leader.Gate.LockAsync(token).ConfigureAwait(false);
         var configuration = group == id.Target ? id.TargetConfiguration : id.SourceConfiguration;
         if (pipeline?.VotingConfiguration is not { IsJoint: false } voting || voting.Index != configuration ||
             leader.Applier.RangePrefix is not { } prefix ||
@@ -93,9 +105,11 @@ internal sealed class RangeHandoffDriver
 
             await leader.Applier.FlushAsync(log, durability, token).ConfigureAwait(false);
             if (!ReferenceEquals(pipeline, leader.RunningPipeline) ||
-                leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != pipeline.Term ||
-                pipeline.VotingConfiguration is not { IsJoint: false } current || current.Index != configuration ||
-                leader.Applier.RangePrefix?.ForkReplay().Latest(id.Attempt) != record)
+                leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != pipeline.Term)
+                throw ServerOpContract.SlotTransferInProgress();
+            if (pipeline.VotingConfiguration is not { IsJoint: false } current || current.Index != configuration)
+                throw ServerOpContract.SlotTransferInProgress();
+            if (leader.Applier.RangePrefix?.ForkReplay().Latest(id.Attempt) != record)
                 throw ServerOpContract.SlotTransferInProgress();
         }
 
