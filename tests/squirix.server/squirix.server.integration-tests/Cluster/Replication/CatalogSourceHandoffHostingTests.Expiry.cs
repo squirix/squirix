@@ -34,7 +34,6 @@ public sealed partial class CatalogSourceHandoffHostingTests
     /// <summary>A slower elected owner preserves the source miss and a later create survives delayed expiry recovery.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    [ParallelLimiter<CatalogHostingLimit>]
     public async Task ExpirySurvivesElectionAndReplay(CancellationToken token)
     {
         ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];

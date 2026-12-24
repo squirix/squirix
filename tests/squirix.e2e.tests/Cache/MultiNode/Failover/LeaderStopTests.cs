@@ -28,7 +28,6 @@ public sealed class LeaderStopTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     public Task MajorityRecoversAfterLeaderStop(CancellationToken cancellationToken) => LeaderStopRecoversAsync(nameof(MajorityRecoversAfterLeaderStop), false, cancellationToken);
 
     /// <summary>An abrupt shutdown of the leader, found at run time, without a graceful drain, under a register workload.</summary>
@@ -36,7 +35,6 @@ public sealed class LeaderStopTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     public Task RfThreeLeaderStopRecovers(CancellationToken cancellationToken) => LeaderStopRecoversAsync(nameof(RfThreeLeaderStopRecovers), true, cancellationToken);
 
     /// <summary>
@@ -48,7 +46,6 @@ public sealed class LeaderStopTests
     /// <exception cref="InvalidOperationException">A step other than an assertion failed; the message carries the failover timeline.</exception>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     public async Task ReadAndWriteContinueOnRfThreeMajority(CancellationToken cancellationToken)
     {
         const string testName = nameof(ReadAndWriteContinueOnRfThreeMajority);

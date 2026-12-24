@@ -38,7 +38,6 @@ public sealed class UnaffectedGroupFailoverTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(180_000)]
-    [ParallelLimiter<FailoverLimit>]
     public async Task UnaffectedGroupsKeepServing(CancellationToken cancellationToken)
     {
         const string testName = nameof(UnaffectedGroupsKeepServing);

@@ -523,20 +523,9 @@ jobs:
                     # of build-ubuntu, so nothing is uploaded here.
                     upload-outputs: "false"
 
-    # Per-OS test matrices; ubuntu also runs the smoke suite. The ubuntu tests start with the workflow like build-ubuntu:
-    # runner, checkout, change detection and certificate are ready during the build, and the job waits for the build
-    # outputs in a step. On a pull request, which they end, they build their suite themselves instead. The other matrices
-    # start once their build has finished.
+    # One test job per platform and framework. Each host schedules its tests using the available CPUs.
     test-ubuntu:
-        name: >-
-            Test (Ubuntu / net10.0 / ${{
-            fromJSON('{"light":"light",
-            "e2e-multi-node":"multi-node E2E",
-            "e2e-failover":"failover E2E",
-            "server-unit":"server unit",
-            "server-integration":"server integration",
-            "light-e2e":"light E2E",
-            "server-unit-failover":"server unit and failover"}')[matrix.suite] || matrix.suite }})
+        name: Test (Ubuntu / net10.0)
         runs-on: ubuntu-latest
         timeout-minutes: 20
         permissions:
@@ -545,18 +534,6 @@ jobs:
             actions: read
             # The change detection lists the files of the pull request.
             pull-requests: read
-        strategy:
-            fail-fast: false
-            max-parallel: 8
-            matrix:
-                # The organization runs at most 20 jobs at a time, and a run that asks for more leaves jobs waiting for a runner.
-                # Starting a job also takes about as long as a suite runs. So outside pull requests the suites share three jobs
-                # of similar length. A pull request run stays far below the limit and runs the multi-node and the failover
-                # end-to-end tests in jobs of their own, because the ubuntu test jobs end it. The groups are defined in
-                # tools/ci/select-test-suite.cs.
-                suite: ${{ fromJSON(github.event_name == 'pull_request'
-                    && '["light", "e2e-multi-node", "e2e-failover", "server-unit", "server-integration"]'
-                    || '["light-e2e", "server-unit-failover", "server-integration"]') }}
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -586,34 +563,20 @@ jobs:
                 with:
                     os: ubuntu-latest
                     framework: net10.0
-                    suite: ${{ matrix.suite }}
+                    suite: ubuntu
                     # PR fast path: no coverage on pull_request.
                     collect-coverage: ${{ github.event_name != 'pull_request' }}
-                    # On a pull request each job builds its own suite: that ends sooner than the whole build and its upload.
+                    # Build the selected projects directly on pull requests.
                     wait-for-build: ${{ github.event_name != 'pull_request' }}
                     build: ${{ github.event_name == 'pull_request' }}
 
     test-windows:
-        name: >-
-            Test (Windows / net10.0 / ${{
-            fromJSON('{"desktop-integration":"desktop integration",
-            "desktop-recovery":"recovery",
-            "desktop-traffic":"handoff",
-            "desktop-election":"elections",
-            "desktop-storage":"storage",
-            "server-unit-e2e":"server unit and E2E"}')[matrix.suite] || matrix.suite }})
+        name: Test (Windows / net10.0)
         runs-on: windows-latest
         timeout-minutes: 20
-        # The tests run on the outputs of build-ubuntu. They also wait for the build on their own runner kind: a system that
-        # cannot build the solution is not tested, and the wait spreads the test jobs over time, so the ubuntu tests, which
-        # SonarCloud and the coverage report wait for, get their runners first under the 20 job limit of the organization.
+        # Use portable Ubuntu outputs after the platform build succeeds.
         needs: [ build-ubuntu, build-windows ]
         if: needs.build-ubuntu.outputs.built == 'true'
-        strategy:
-            fail-fast: false
-            max-parallel: 6
-            matrix:
-                suite: [ desktop-integration, desktop-recovery, desktop-traffic, desktop-election, desktop-storage, server-unit-e2e ]
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -657,30 +620,16 @@ jobs:
                 with:
                     os: windows-latest
                     framework: net10.0
-                    suite: ${{ matrix.suite }}
+                    suite: desktop
                     collect-coverage: "false"
 
     test-macos:
-        name: >-
-            Test (macOS / net10.0 / ${{
-            fromJSON('{"desktop-integration":"desktop integration",
-            "desktop-recovery":"recovery",
-            "desktop-traffic":"handoff",
-            "desktop-election":"elections",
-            "desktop-storage":"storage",
-            "server-unit":"server unit",
-            "e2e-cluster":"cluster E2E"}')[matrix.suite] || matrix.suite }})
+        name: Test (macOS / net10.0)
         runs-on: macos-latest
         timeout-minutes: 20
         # Waits for the build on its own runner kind as well; see test-windows.
         needs: [ build-ubuntu, build-macos ]
         if: needs.build-ubuntu.outputs.built == 'true'
-        strategy:
-            fail-fast: false
-            max-parallel: 6
-            matrix:
-                # Use the Windows integration partitions. Keep server unit and cluster E2E independent on macOS.
-                suite: [ desktop-integration, desktop-recovery, desktop-traffic, desktop-election, desktop-storage, server-unit, e2e-cluster ]
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -700,26 +649,16 @@ jobs:
                 with:
                     os: macos-latest
                     framework: net10.0
-                    suite: ${{ matrix.suite }}
+                    suite: desktop
                     collect-coverage: "false"
 
     test-arm:
-        name: >-
-            Test (Ubuntu ARM64 / net10.0 / ${{
-            fromJSON('{"arm-client":"client",
-            "arm-server":"server"}')[matrix.suite] || matrix.suite }})
+        name: Test (Ubuntu ARM64 / net10.0)
         runs-on: ubuntu-26.04-arm
         timeout-minutes: 30
         # Waits for the build on its own runner kind as well; see test-windows.
         needs: [ build-ubuntu, build-arm ]
         if: needs.build-ubuntu.outputs.built == 'true'
-        strategy:
-            fail-fast: ${{ github.event_name == 'pull_request' }}
-            max-parallel: 2
-            matrix:
-                # ARM repeats the ubuntu suites on a second architecture and nothing waits for it, so its suites run back to
-                # back in two jobs (the `arm-client` and `arm-server` groups) and leave the job slots to the other runners.
-                suite: [ arm-client, arm-server ]
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -739,7 +678,7 @@ jobs:
                 with:
                     os: ubuntu-arm
                     framework: net10.0
-                    suite: ${{ matrix.suite }}
+                    suite: arm
                     collect-coverage: "false"
 
     # The .NET 11 compatibility pipeline follows the .NET 10 build, analysis, and suite layout.
@@ -796,11 +735,6 @@ jobs:
             "server-tests":"server tests"}')[matrix.shard] || matrix.shard }})
         runs-on: ubuntu-latest
         timeout-minutes: 45
-        strategy:
-            fail-fast: false
-            matrix:
-                # One entry per shard in SquirixAnalysisShards (Directory.Build.props); a shard missing here is never analyzed.
-                shard: [ default, server, server-unit-tests-1, server-unit-tests-2, server-tests ]
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -865,15 +799,7 @@ jobs:
                     fi
 
     test-ubuntu-net11:
-        name: >-
-            Test (Ubuntu / net11.0 / ${{
-            fromJSON('{"light":"light",
-            "e2e-multi-node":"multi-node E2E",
-            "e2e-failover":"failover E2E",
-            "server-unit":"server unit",
-            "server-integration":"server integration",
-            "light-e2e":"light E2E",
-            "server-unit-failover":"server unit and failover"}')[matrix.suite] || matrix.suite }})
+        name: Test (Ubuntu / net11.0)
         runs-on: ubuntu-latest
         timeout-minutes: 20
         permissions:
@@ -882,15 +808,6 @@ jobs:
             actions: read
             # The change detection lists the files of the pull request.
             pull-requests: read
-        strategy:
-            fail-fast: false
-            max-parallel: 8
-            matrix:
-                # Match the .NET 10 suite groups; each framework runs in separate jobs.
-                # Group definitions live in tools/ci/select-test-suite.cs.
-                suite: ${{ fromJSON(github.event_name == 'pull_request'
-                    && '["light", "e2e-multi-node", "e2e-failover", "server-unit", "server-integration"]'
-                    || '["light-e2e", "server-unit-failover", "server-integration"]') }}
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -922,9 +839,9 @@ jobs:
                 with:
                     os: ubuntu-latest
                     framework: net11.0
-                    suite: ${{ matrix.suite }}
+                    suite: ubuntu
                     collect-coverage: "false"
-                    # On a pull request each job builds its own suite: that ends sooner than the whole build and its upload.
+                    # Build the selected projects directly on pull requests.
                     wait-for-build: ${{ github.event_name != 'pull_request' }}
                     build: ${{ github.event_name == 'pull_request' }}
 

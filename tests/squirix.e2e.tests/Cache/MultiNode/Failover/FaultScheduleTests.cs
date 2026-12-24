@@ -53,7 +53,6 @@ public sealed class FaultScheduleTests
     /// <exception cref="InvalidOperationException">A step other than an assertion failed; the message carries the seed and the steps run so far.</exception>
     [Test]
     [Timeout(900_000)]
-    [ParallelLimiter<FailoverLimit>]
     [Arguments(3)]
     [Arguments(5)]
     [Explicit]

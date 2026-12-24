@@ -37,7 +37,6 @@ public sealed class UnknownCommitFailoverTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     public async Task RetryAfterLeaderDeathTakesEffectOnce(CancellationToken cancellationToken)
     {
         const string testName = nameof(RetryAfterLeaderDeathTakesEffectOnce);

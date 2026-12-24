@@ -147,7 +147,6 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [ParallelLimiter<LargeJournalLimit>]
     public async Task StalledTransferIsRefusedJournalFull(CancellationToken cancellationToken)
     {
         const string scope = "state-transfer-journal-full";
@@ -186,7 +185,6 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [ParallelLimiter<LargeJournalLimit>]
     public async Task TightTransferInterruptedIsRepeated(CancellationToken cancellationToken)
     {
         const string scope = "state-transfer-tight-interrupted";
@@ -214,7 +212,6 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [ParallelLimiter<LargeJournalLimit>]
     public async Task TransferFitsATightJournal(CancellationToken cancellationToken)
     {
         const string scope = "state-transfer-tight";

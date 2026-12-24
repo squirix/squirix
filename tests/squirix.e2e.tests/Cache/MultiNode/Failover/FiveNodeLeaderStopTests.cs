@@ -33,7 +33,6 @@ public sealed class FiveNodeLeaderStopTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(180_000)]
-    [ParallelLimiter<FailoverLimit>]
     [ExecutionPriority(Priority.Critical)]
     public async Task RfFiveSurvivesTwoLeaderStops(CancellationToken cancellationToken)
     {

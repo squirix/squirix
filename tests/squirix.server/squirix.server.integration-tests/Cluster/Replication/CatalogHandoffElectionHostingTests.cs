@@ -27,13 +27,11 @@ using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using TUnit.Core;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Elects new serving authorities while a real three-log handoff is still pending.</summary>
-[ParallelLimiter<CatalogHostingLimit>]
 public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
 {
     private static async Task<Authority> FindLeaderAsync(

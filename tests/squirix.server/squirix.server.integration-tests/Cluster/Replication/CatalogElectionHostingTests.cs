@@ -39,7 +39,6 @@ using TUnit.Core;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Starts real mTLS listeners for the metadata voters before any data groups exist.</summary>
-[ParallelLimiter<CatalogHostingLimit>]
 public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Two configured voters commit genesis, then a returning voter reloads it without the original manifest file.</summary>

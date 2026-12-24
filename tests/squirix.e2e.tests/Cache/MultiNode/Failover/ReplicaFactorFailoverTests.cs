@@ -43,7 +43,6 @@ public sealed class ReplicaFactorFailoverTests
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     public async Task RfTwoDoesNotFailOverAfterOneMemberStops(CancellationToken cancellationToken)
     {
         var rounds = new ElectionRoundCounter();
@@ -85,7 +84,6 @@ public sealed class ReplicaFactorFailoverTests
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     public async Task RfOneHasNoElectionPath(CancellationToken cancellationToken)
     {
         var rounds = new ElectionRoundCounter();

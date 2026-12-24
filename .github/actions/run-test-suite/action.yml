@@ -10,7 +10,7 @@ inputs:
     required: false
     default: net10.0
   suite:
-    description: Suite or group id defined in tools/ci/select-test-suite.cs (for example server-integration, or the light group).
+    description: Suite or group id defined in tools/ci/select-test-suite.cs (for example server-integration or desktop).
     required: true
   collect-coverage:
     description: When true, the test hosts also write Cobertura coverage, one report per suite.
@@ -119,32 +119,23 @@ runs:
             fi
           fi
 
-          # Each desktop dynamic fault schedule needs the runner for its own real cluster.
-          schedule_args=()
-          if [[ "$RUNNER_OS" == Windows || "$RUNNER_OS" == macOS ]]; then
-            case "$name" in
-              desktop-other) schedule_args=(--maximum-parallel-tests 2) ;;
-              dynamic-process|dynamic-hosting|desktop-*) schedule_args=(--maximum-parallel-tests 1) ;;
-            esac
-          fi
-
           # Server unit tests must observe failures of every task they start, including work released during teardown.
           exception_args=()
           if [ "$name" = "server-unit" ]; then
             exception_args=(--fail-on-unobserved-task-exceptions)
           fi
 
-          # Short, sequential cluster tests can finish for minutes without triggering a long-running test notice.
+          # Short cluster tests can finish for minutes without triggering a long-running test notice.
           # Print their names and durations without repeating successful hosts' captured server logs.
           progress_args=()
-          if [[ "$name" == server-integration || "$name" == dynamic-hosting || "$name" == desktop-* ]]; then
+          if [[ "$name" == server-integration || "$name" == dynamic-hosting ]]; then
             progress_args=(--show-test-results all --show-stdout Failed --show-stderr Failed --show-slowest-tests 5)
           fi
 
           # A test host that finishes no test for 10 minutes leaves a heap dump in the results directory before it is stopped.
           status=0
           dotnet "$host" \
-            "${filter_args[@]}" "${schedule_args[@]}" \
+            "${filter_args[@]}" \
             "${exception_args[@]}" "${progress_args[@]}" \
             --detailed-stacktrace \
             --report-trx --report-trx-filename "$name.trx" \

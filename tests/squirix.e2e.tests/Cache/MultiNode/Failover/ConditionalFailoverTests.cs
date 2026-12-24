@@ -41,7 +41,6 @@ public sealed class ConditionalFailoverTests
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     public async Task ConditionalOpsApplyOnceAcrossFailover(CancellationToken cancellationToken)
     {
         const string testName = nameof(ConditionalOpsApplyOnceAcrossFailover);

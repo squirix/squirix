@@ -7,7 +7,6 @@ using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogHandoffE
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Checks competing catalog decisions and concurrent operations during a range handoff.</summary>
-[ParallelLimiter<CatalogHostingLimit>]
 public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Delivers a competing decision to a new catalog leader after the old host stops with a sealed target.</summary>

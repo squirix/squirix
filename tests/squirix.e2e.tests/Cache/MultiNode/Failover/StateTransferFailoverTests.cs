@@ -37,7 +37,6 @@ public sealed class StateTransferFailoverTests
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(180_000)]
-    [ParallelLimiter<FailoverLimit>]
     [ExecutionPriority(Priority.Critical)]
     public async Task RepairedFollowerLeadsAndServesEveryKey(CancellationToken cancellationToken)
     {

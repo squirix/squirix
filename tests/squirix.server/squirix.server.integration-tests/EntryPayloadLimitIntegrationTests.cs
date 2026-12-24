@@ -72,7 +72,6 @@ public sealed class EntryPayloadLimitIntegrationTests : NodeIntegrationTestBase
     /// <summary>A payload exactly at the limit survives the journal and recovery with its expiration envelope.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [ParallelLimiter<LargeJournalLimit>]
     public async Task RecoversMaximumSingleCopyValue(CancellationToken cancellationToken)
     {
         using var directory = new TempDirectory("maximum-single-copy");

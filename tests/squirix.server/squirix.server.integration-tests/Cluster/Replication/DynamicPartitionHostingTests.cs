@@ -21,7 +21,6 @@ using TUnit.Core;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Exercises both client protocols while the peer sockets of live dynamic voters are partitioned.</summary>
-[ParallelLimiter<CatalogHostingLimit>]
 public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
 {
     private const string Cache = "native-partition";

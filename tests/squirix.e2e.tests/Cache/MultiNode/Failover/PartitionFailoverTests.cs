@@ -49,7 +49,6 @@ public sealed class PartitionFailoverTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     [ExecutionPriority(Priority.Critical)]
     public async Task IsolatedLeaderFailsClosed(CancellationToken cancellationToken)
     {

@@ -165,7 +165,6 @@ public sealed class RespClusterTests
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(90_000)]
-    [ParallelLimiter<FailoverLimit>]
     public async Task RespReplacementSurvivesLeaderLoss(CancellationToken cancellationToken)
     {
         const string testName = nameof(RespReplacementSurvivesLeaderLoss);

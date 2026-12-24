@@ -1,3 +1,4 @@
-using Squirix.Server.IntegrationTests.Support;
+using Squirix.Server.TestKit;
+using TUnit.Core;
 
-[assembly: DefaultServerConcurrency]
+[assembly: ParallelLimiter<ServerProcessorCountLimit>]

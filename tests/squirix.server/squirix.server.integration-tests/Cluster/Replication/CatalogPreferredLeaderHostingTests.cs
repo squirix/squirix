@@ -28,7 +28,6 @@ using TUnit.Core;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Exercises the first transfer to the admitted preferred voter over real mTLS replication.</summary>
-[ParallelLimiter<CatalogHostingLimit>]
 public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
 {
     /// <summary>A late preferred voter takes the first tenure without changing ownership or losing a confirmed value.</summary>

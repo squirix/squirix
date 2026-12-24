@@ -25,7 +25,6 @@ using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElection
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Production RF3 listeners and persistent volumes, with one initial range and no simulated elections.</summary>
-[ParallelLimiter<CatalogHostingLimit>]
 public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Checks Native and RESP access after joining and restarting.</summary>

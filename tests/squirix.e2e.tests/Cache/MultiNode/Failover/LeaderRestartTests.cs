@@ -25,7 +25,6 @@ public sealed class LeaderRestartTests
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     [ExecutionPriority(Priority.Critical)]
     public async Task FormerLeaderCatchesUpBeforeEligible(CancellationToken cancellationToken)
     {

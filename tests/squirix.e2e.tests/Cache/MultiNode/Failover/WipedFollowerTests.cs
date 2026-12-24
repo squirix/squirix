@@ -29,7 +29,6 @@ public sealed class WipedFollowerTests
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     public async Task WipedFollowerIsRepaired(CancellationToken cancellationToken)
     {
         const string testName = nameof(WipedFollowerIsRepaired);

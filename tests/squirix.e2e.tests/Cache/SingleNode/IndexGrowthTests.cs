@@ -10,7 +10,6 @@ using TUnit.Core;
 namespace Squirix.E2ETests.Cache.SingleNode;
 
 /// <summary>Checks acknowledged writes and deletes from two SDK connections while the server index grows.</summary>
-[ParallelLimiter<ClusterStartupLimit>]
 public sealed class IndexGrowthTests
 {
     /// <summary>A second client observes its mutations and a stable key across repeated doublings.</summary>

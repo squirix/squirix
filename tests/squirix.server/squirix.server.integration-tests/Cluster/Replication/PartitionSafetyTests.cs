@@ -30,7 +30,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// have yet. Reads under quorum reads go through the replicated cache of a node over its local chain, fenced by a read index.
 /// </remarks>
 // Every case owns its network fabric and storage. Count its nodes against the shared cluster budget.
-[ParallelLimiter<CatalogHostingLimit>]
 [ExecutionPriority(Priority.High)]
 public sealed class PartitionSafetyTests : NodeIntegrationTestBase
 {

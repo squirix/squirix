@@ -37,7 +37,6 @@ public sealed class NonMemberEntryFailoverTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(180_000)]
-    [ParallelLimiter<FailoverLimit>]
     public async Task NonMemberEntriesReachNewLeader(CancellationToken cancellationToken)
     {
         const string testName = nameof(NonMemberEntriesReachNewLeader);

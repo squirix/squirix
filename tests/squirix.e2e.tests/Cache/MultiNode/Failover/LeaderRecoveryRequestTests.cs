@@ -24,7 +24,6 @@ public sealed class LeaderRecoveryRequestTests
     [Arguments(false)]
     [Arguments(true)]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     public async Task RequestsSurviveLeaderLoss(bool productTiming, CancellationToken cancellationToken)
     {
         var timing = productTiming ? FailoverTiming.ProductDefaults(nameof(RequestsSurviveLeaderLoss)) : FailoverTiming.For(nameof(RequestsSurviveLeaderLoss));
