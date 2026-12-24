@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -86,7 +87,7 @@ public sealed class DynamicLargeTransferTests
         await SaveAsync(directory, (source, target, epoch, movedAfter), (victim, term, replacement, replacementTerm, recoveredAfter), token);
     }
 
-    private static async Task<DateTime[]> PrepareAsync(ICache<string> cache, ServerProcess[] processes, CancellationToken token)
+    private static async Task<DeadlineWindow[]> PrepareAsync(ICache<string> cache, ServerProcess[] processes, CancellationToken token)
     {
         // Published ownership does not imply that the current leader can serve Native requests.
         var beforeSeed = await Eventually.SucceedsAsync(
@@ -96,7 +97,8 @@ public sealed class DynamicLargeTransferTests
             [],
             token);
         _ = await Assert.That(beforeSeed.Found).IsFalse();
-        var deadlines = new DateTime[Markers.Length];
+        var deadlines = new DeadlineWindow[Markers.Length];
+        Array.Fill(deadlines, new DeadlineWindow(0, long.MaxValue));
         try
         {
             await SeedAsync(cache, token);
@@ -175,21 +177,33 @@ public sealed class DynamicLargeTransferTests
         }
     }
 
-    private static async Task VerifyValuesAsync(ICache<string> cache, DateTime[] deadlines, CancellationToken token)
+    private static async Task VerifyValuesAsync(ICache<string> cache, DeadlineWindow[] deadlines, CancellationToken token)
     {
         var expected = new char[ValueBytes];
         for (var index = 0; index < Markers.Length; index++)
         {
-            var result = await cache.GetEntryAsync(Key(index), token);
+            var key = Key(index);
+            var started = DateTime.UtcNow;
+            var result = await cache.GetEntryAsync(key, token);
+            var elapsed = DateTime.UtcNow - started;
             _ = await Assert.That(result.Found).IsTrue();
             var entry = result.Entry!;
             _ = await Assert.That(entry.ExpiresUtc).IsNotNull();
             var deadline = entry.ExpiresUtc!.Value;
             _ = await Assert.That(deadline).IsGreaterThan(DateTime.UtcNow);
-            if (deadlines[index] == default)
-                deadlines[index] = deadline;
-            else
-                _ = await Assert.That(deadline).IsEqualTo(deadlines[index]).Because(Key(index));
+
+            // Native returns remaining TTL. The SDK rebases it between the server read and receipt.
+            // Relative TTL starts on the quorum clock. Use the first read as the reference,
+            // intersecting all reads on the journal's UTC millisecond grid.
+            var window = deadlines[index].Intersect(deadline - elapsed, deadline);
+            started = DateTime.UtcNow;
+            var expiration = await cache.GetExpirationAsync(key, token);
+            var finished = DateTime.UtcNow;
+            _ = await Assert.That(expiration.Found && expiration.HasExpiration).IsTrue().Because(key);
+            var remaining = expiration.Expiration!.Value;
+            window = window.Intersect(started + remaining, finished + remaining);
+            _ = await Assert.That(window.First).IsLessThanOrEqualTo(window.Last).Because(key);
+            deadlines[index] = window;
             Array.Fill(expected, Markers[index]);
             _ = await Assert.That(expected.AsSpan().SequenceEqual(entry.Value)).IsTrue().Because(Key(index));
         }
@@ -235,5 +249,15 @@ public sealed class DynamicLargeTransferTests
             ["firstSuccessfulReadSeconds"] = fault.Recovery.TotalSeconds,
         };
         return File.WriteAllTextAsync(Path.Join(results, "rf3-large-transfer.json"), summary.ToJsonString(), token);
+    }
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct DeadlineWindow(long First, long Last)
+    {
+        internal DeadlineWindow Intersect(DateTime earliest, DateTime latest) =>
+            new(Math.Max(First, CeilingMilliseconds(earliest)), Math.Min(Last, latest.Ticks / TimeSpan.TicksPerMillisecond));
+
+        private static long CeilingMilliseconds(DateTime time) =>
+            (time.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond;
     }
 }
