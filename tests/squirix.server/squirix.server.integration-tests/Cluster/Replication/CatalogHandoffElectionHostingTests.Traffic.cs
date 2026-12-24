@@ -142,6 +142,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var group = parent.Owner.ToString("N");
             if (lag != null)
             {
+                // A quorum can finish the return move before n3 applies it. Isolate only
+                // after the common restart point, so n3 misses the new catalog term.
+                await (nodes, revision).WaitUntilAsync(static state => HasAppliedCatalog(state.nodes, state.revision), token);
                 _ = lag.Connect("n1", "n2");
                 lag.AdmitOnlyCandidate(group, "n3");
             }
@@ -157,6 +160,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 try
                 {
                     await WaitForCatalogAsync(restored, revision, token);
+                    var local = restored.App.Services.Require<CatalogHostState>();
+                    _ = await Assert.That(local.LocalNodeId).IsEqualTo("n3");
+                    _ = await Assert.That(local.Current!.Revision).IsLessThan(scan.Revision);
                     var pending = ReadScanAtAsync(restored.Address, expected.Cluster, token, scan.Revision, group);
                     var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(10), TimeProvider.System, token);
                     _ = await Assert.That((refusal.StatusCode, refusal.Message)).IsEqualTo(
