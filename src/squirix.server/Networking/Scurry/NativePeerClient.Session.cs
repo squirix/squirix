@@ -79,7 +79,7 @@ internal sealed partial class NativePeerClient
             }
         }
 
-        internal async Task<T> WaitAsync(CancellationToken token)
+        internal async Task<T> WaitAsync(PeerSession? delegated, CancellationToken token)
         {
             try
             {
@@ -90,6 +90,7 @@ internal sealed partial class NativePeerClient
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
+                delegated?.RevokeAdmission(this);
                 Abandon();
                 throw;
             }
@@ -149,6 +150,16 @@ internal sealed partial class NativePeerClient
 
                 _pending.Clear();
                 Dispose();
+            }
+        }
+
+        internal void RevokeAdmission(PendingCall call)
+        {
+            // RESP delegation watches the connection for cancellation. Never close a successor's session.
+            lock (_sync)
+            {
+                if (!call.Completion.Task.IsCompleted)
+                    Close(new IOException("The forwarding client disconnected."));
             }
         }
 

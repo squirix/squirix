@@ -17,7 +17,6 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability;
-using Squirix.Server.Threading;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Networking.Scurry;
@@ -33,8 +32,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
     private readonly TrackedConnections _connections;
     private readonly (TimeSpan Timeout, TimeProvider Clock) _dial;
     private readonly (byte[] Bytes, bool IsDigest) _fingerprint;
-    private readonly PeerLane _regular = new(PeerFrames.MaxInFlight);
-    private readonly PeerLane _transfer = new(1);
+    private readonly (PeerLane Regular, PeerLane Delegated, PeerLane Transfer) _lanes = (new(PeerFrames.MaxInFlight), new(1), new(1));
     private readonly CancellationTokenSource _shutdown = new();
     private readonly string _peer;
     private readonly Func<CancellationToken, ValueTask<EndPoint>>? _resolveEndpoint;
@@ -72,8 +70,9 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
                 return;
             _closed = true;
             _idleMonitor?.Dispose();
-            _regular.Dispose();
-            _transfer.Dispose();
+            _lanes.Delegated.Dispose();
+            _lanes.Regular.Dispose();
+            _lanes.Transfer.Dispose();
         }
 
         _shutdown.Cancel();
@@ -188,44 +187,36 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         var sent = false;
         var lane = await AcquireWriterAsync(operation, replyBudget, cancellationToken).ConfigureAwait(false);
         var timing = ObserveExchange == null ? null : new PeerExchangeTiming(_peer, operation);
-        var ownsSlot = true;
+        CancellationTokenSource? replyTimeout = null;
         try
         {
             var call = new PendingCall<T>(parser);
-            CancellationTokenSource? replyTimeout = null;
+            PeerSession session;
             var token = cancellationToken;
             try
             {
-                try
-                {
-                    var session = await GetSessionAsync(lane, replyBudget?.Clock, timing, token).ConfigureAwait(false);
-                    timing?.Ready = Stopwatch.GetTimestamp();
-                    replyTimeout = StartReplyTimeout(operation, replyBudget, budget, token);
-                    token = replyTimeout?.Token ?? token;
+                session = await GetSessionAsync(lane, replyBudget?.Clock, timing, token).ConfigureAwait(false);
+                timing?.Ready = Stopwatch.GetTimestamp();
+                replyTimeout = StartReplyTimeout(operation, replyBudget, budget, token);
+                token = replyTimeout?.Token ?? token;
 
-                    var ticks = PeerDeadline.RemainingBudget(budget);
-                    token.ThrowIfCancellationRequested();
-                    var id = session.Register(call);
-                    ownsSlot = false;
-                    var frame = header with { Id = id, Budget = ticks ?? -1 };
-                    timing?.Write = Stopwatch.GetTimestamp();
-                    sent = true;
-                    await WriteFrameAsync(session, request, frame, metadata, token).ConfigureAwait(false);
-                }
-                finally
-                {
-                    lane.Writer.Release();
-                }
-
-                timing?.Read = Stopwatch.GetTimestamp();
-                var result = await call.WaitAsync(token).ConfigureAwait(false);
-                timing?.Replied = true;
-                return result;
+                var ticks = PeerDeadline.RemainingBudget(budget);
+                token.ThrowIfCancellationRequested();
+                var id = session.Register(call);
+                var frame = header with { Id = id, Budget = ticks ?? -1 };
+                timing?.Write = Stopwatch.GetTimestamp();
+                sent = true;
+                await WriteFrameAsync(session, request, frame, metadata, token).ConfigureAwait(false);
             }
             finally
             {
-                replyTimeout?.Dispose();
+                lane.Writer.Release();
             }
+
+            timing?.Read = Stopwatch.GetTimestamp();
+            var result = await call.WaitAsync(operation == PeerOperation.RespForward ? session : null, token).ConfigureAwait(false);
+            timing?.Replied = true;
+            return result;
         }
         catch (OperationCanceledException) when (sent && replyBudget == null && !cancellationToken.IsCancellationRequested)
         {
@@ -237,7 +228,8 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         }
         finally
         {
-            if (ownsSlot)
+            replyTimeout?.Dispose();
+            if (!sent)
                 lane.Capacity.Release();
             if (timing != null)
             {
@@ -326,9 +318,10 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
     {
         lock (_sync)
         {
-            _regular.Session?.Expire();
-            _transfer.Session?.Expire();
-            if (_regular.Session == null && _transfer.Session == null)
+            _lanes.Delegated.Session?.Expire();
+            _lanes.Regular.Session?.Expire();
+            _lanes.Transfer.Session?.Expire();
+            if (_lanes.Regular.Session == null && _lanes.Transfer.Session == null && _lanes.Delegated.Session == null)
             {
                 _idleMonitor?.Dispose();
                 _idleMonitor = null;
@@ -340,7 +333,12 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
     {
         using var admission = election is { } vote ? new TimedCancellation(vote.Timeout, vote.Clock, token) : null;
         var waiting = admission?.Token ?? token;
-        var lane = operation == PeerOperation.TransferReplicaState ? _transfer : _regular;
+        var lane = operation switch
+        {
+            PeerOperation.RespForward => _lanes.Delegated,
+            PeerOperation.TransferReplicaState or PeerOperation.RangeHandoff => _lanes.Transfer,
+            _ => _lanes.Regular,
+        };
         await lane.Capacity.WaitAsync(waiting).ConfigureAwait(false);
         try
         {
