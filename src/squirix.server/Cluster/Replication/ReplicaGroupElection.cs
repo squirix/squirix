@@ -55,7 +55,7 @@ internal sealed class ReplicaGroupElection
     private bool _preferStartupLeader;
     private bool _retirePending;
     private bool _started;
-    private TimeSpan _timeout;
+    private (TimeSpan Regular, TimeSpan? Startup) _timeouts;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupElection" /> class.</summary>
     /// <param name="state">The election state of the group.</param>
@@ -175,12 +175,8 @@ internal sealed class ReplicaGroupElection
     private void Arm()
     {
         _armedAt = _state.Clock.GetTimestamp();
-        _timeout = _state.Options.ElectionTimeout + _jitter.Next(_state.Options.MaxJitter);
+        _timeouts = (_state.Options.ElectionTimeout + _jitter.Next(_state.Options.MaxJitter), null);
     }
-
-    /// <summary>Gets the timestamp the election timeout runs from: the later of the arming and the last leader contact or granted vote.</summary>
-    /// <returns>The timestamp.</returns>
-    private long Baseline() => _state.ElectionResetTimestamp() is { } reset && reset > _armedAt ? reset : _armedAt;
 
     /// <summary>Campaigns for the next term once the election timeout fired: a pre-vote round, then the vote round.</summary>
     /// <param name="status">The log status read at the start of the step.</param>
@@ -219,7 +215,7 @@ internal sealed class ReplicaGroupElection
             // The apply loop decides soon after local recovery: a node waiting for it checks again after a heartbeat interval, not a
             // full election timeout, so it campaigns soon after the decision. The wait is never zero, so the driver does not spin.
             if (verdict.Denial == FailoverDenial.ApplyUnassessed)
-                _timeout = _state.Options.HeartbeatInterval;
+                _timeouts.Regular = _state.Options.HeartbeatInterval;
 
             return new ElectionOutcome(ElectionEvent.Denied, status.CurrentTerm, verdict.Denial);
         }
@@ -455,9 +451,9 @@ internal sealed class ReplicaGroupElection
                 _state.PreferredInitialLeader is { } preferred)
             {
                 // A new catalog group gives its preferred voter a head start. Each later election uses the ordinary timers.
-                _timeout = string.Equals(preferred, _header.SenderNodeId, StringComparison.Ordinal)
+                _timeouts.Startup = string.Equals(preferred, _header.SenderNodeId, StringComparison.Ordinal)
                     ? _state.Options.HeartbeatInterval
-                    : _timeout + _state.Options.ElectionTimeout;
+                    : _timeouts.Regular + _state.Options.ElectionTimeout;
             }
 
             return new ElectionOutcome(ElectionEvent.None, status.CurrentTerm);
@@ -506,7 +502,11 @@ internal sealed class ReplicaGroupElection
     /// <returns>The time left; zero once this node may campaign.</returns>
     private TimeSpan TimeLeft()
     {
-        var timer = _timeout - _state.Clock.GetElapsedTime(Baseline());
+        // A vote or leader contact ends the initial preference, even on the same clock tick as Arm.
+        // Explicit transfers are consumed before this timer is checked.
+        var reset = _state.ElectionResetTimestamp();
+        var timeout = reset == null && _timeouts.Startup is { } startup ? startup : _timeouts.Regular;
+        var timer = timeout - _state.Clock.GetElapsedTime(reset > _armedAt ? reset.Value : _armedAt);
         var abstain = _deadline.AbstainLeft();
         return timer > abstain ? timer : abstain;
     }

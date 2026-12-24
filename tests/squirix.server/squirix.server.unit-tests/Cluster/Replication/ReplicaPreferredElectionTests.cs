@@ -41,6 +41,42 @@ public sealed class ReplicaPreferredElectionTests
         _ = await Assert.That(await election.StepAsync(token)).IsEqualTo(new ElectionOutcome(ElectionEvent.Authorized, term + 1));
     }
 
+    /// <summary>Contact with an elected leader ends the preferred voter's initial head start.</summary>
+    /// <param name="hint">Whether the retiring leader's hint arrives before the ordinary election deadline.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ContactEndsPreferredHeadStart(bool hint, CancellationToken token)
+    {
+        string[] members = ["n1", "n2", "n3"];
+        var votes = new ScriptedVotes(static call => new FollowerLogVoteResult(true, string.Empty, call.PreVote ? 2UL : call.Term));
+        await using var scope = await OpenAsync("expansion", members.Length, votes, preference: ("n1", true));
+        await ReplicaGroupGenesis.SeedAsync(scope.Log, [.. members], "n1", token);
+        var election = CreateElection(scope, members);
+        _ = await election.StepAsync(token);
+        _ = await Assert.That(election.NextDelay()).IsEqualTo(Options.HeartbeatInterval);
+        _ = await scope.Log.ObserveTermAsync(2, token);
+        scope.State.ObserveLeaderContact("n2", 2);
+        scope.Time.Advance(Options.HeartbeatInterval);
+        _ = await Assert.That((await election.StepAsync(token)).Event).IsEqualTo(ElectionEvent.None);
+        _ = await Assert.That(election.NextDelay()).IsEqualTo(Options.ElectionTimeout - Options.HeartbeatInterval);
+        if (hint)
+        {
+            var status = await scope.Log.GetStatusAsync(token);
+            _ = await Assert.That(scope.State.Transfers.AcceptTransfer("n2", 2, status.VotingConfiguration)).IsTrue();
+        }
+        else
+        {
+            scope.Time.Advance(Options.ElectionTimeout - Options.HeartbeatInterval);
+        }
+
+        var outcome = await election.StepAsync(token);
+        _ = await Assert.That(outcome.TransferSourceTerm).IsEqualTo(hint ? 2UL : 0UL);
+        _ = await Assert.That(outcome.Event).IsEqualTo(ElectionEvent.Authorized);
+        _ = await Assert.That(outcome.Term).IsEqualTo(3UL);
+    }
+
     /// <summary>A failed ballot preserves initial preference, and the preferred voter has to catch up before retirement.</summary>
     /// <param name="dropHint">Whether the acceleration hint is lost after the old tenure drains.</param>
     /// <param name="token">The test cancellation token.</param>

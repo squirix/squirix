@@ -100,13 +100,22 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await VerifyValueAsync(successor.Address, Second(claim), "second-confirmed", token);
             await control.RestartAsync(target.Address, token);
             var (restarted, _) = Array.Find(hosts, host => host.Address == target.Address);
-            var catalog = restarted.Services.Require<CatalogHostState>();
-            await (catalog, state.Current!.Revision).WaitUntilAsync(static pair => pair.catalog.Current?.Revision >= pair.Revision, token);
+            await WaitForLocalGroupAsync(restarted, state.Current!.Revision, group, token);
             await VerifyRestartedAsync(restarted, claim, position, token);
             var current = await FindLeaderAsync(hosts, group, null, token);
             await VerifyReceiptsAsync(current, claim, receipts, position, token);
             await VerifyDeclineAsync(current, claim, declined, token);
             await VerifyControlAsync(hosts, stationary, claim, token);
+        }
+
+        private static Task WaitForLocalGroupAsync(ServerApplication restarted, ulong revision, string group, CancellationToken token)
+        {
+            // Catalog publication precedes local log registration. Both must be visible before looking up the applier.
+            var catalog = restarted.Services.Require<CatalogHostState>();
+            var registry = restarted.Services.Require<ReplicaGroupRegistry>();
+            return (catalog, revision, registry, group).WaitUntilAsync(
+                static item => item.catalog.Current?.Revision >= item.revision && item.registry.TryGetLog(item.group, out _),
+                token);
         }
 
         private static string Second(RangeTransferIdentity claim) => KeyInRange(claim.Parent, "second");
