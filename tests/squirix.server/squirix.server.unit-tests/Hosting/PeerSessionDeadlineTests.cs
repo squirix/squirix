@@ -118,7 +118,7 @@ public sealed class PeerSessionDeadlineTests
         using var certificate = MtlsCertificate.Create(node, bundle.Ca);
         var verifier = new PeerHandshakeVerifier(certificate.PeerChains!, TimeProvider.System, NullLogger.Instance);
         var options = new PeerSocketOptions(new SslClientAuthenticationOptions(), static _ => throw new InvalidOperationException("Expired calls cannot dial."));
-        using var client = new NativePeerClient((new Uri("https://localhost"), "node-b"), certificate, verifier, new TrackedConnections(), DialTimeout, null, options);
+        using var client = new NativePeerClient((new Uri("https://localhost"), "node-b"), certificate, verifier, new TrackedConnections(), (DialTimeout, TimeProvider.System), null, options);
         var clock = new FakeTimeProvider();
         var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddSeconds(1), clock);
         clock.Advance(DeadlineAdvance);

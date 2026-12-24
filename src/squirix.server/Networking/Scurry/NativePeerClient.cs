@@ -17,6 +17,7 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Threading;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Networking.Scurry;
@@ -30,7 +31,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
 
     private readonly PeerHostAddresses _addresses;
     private readonly TrackedConnections _connections;
-    private readonly TimeSpan _dial;
+    private readonly (TimeSpan Timeout, TimeProvider Clock) _dial;
     private readonly (byte[] Bytes, bool IsDigest) _fingerprint;
     private readonly PeerLane _regular = new(PeerFrames.MaxInFlight);
     private readonly PeerLane _transfer = new(1);
@@ -44,7 +45,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
     private ITimer? _idleMonitor;
     private long _lastDialTimeout;
 
-    internal NativePeerClient((Uri Address, string Id) target, MtlsCertificate material, PeerHandshakeVerifier verifier, TrackedConnections connections, TimeSpan dial, string? fingerprint, PeerSocketOptions? options = null)
+    internal NativePeerClient((Uri Address, string Id) target, MtlsCertificate material, PeerHandshakeVerifier verifier, TrackedConnections connections, (TimeSpan Timeout, TimeProvider Clock) dial, string? fingerprint, PeerSocketOptions? options = null)
     {
         var (address, peer) = target;
         _addresses = new PeerHostAddresses(new DnsEndPoint(address.DnsSafeHost, address.Port), Dns.GetHostAddressesAsync);
@@ -397,8 +398,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
 
     private async ValueTask<Stream> DialAsync(CancellationToken handshake, CancellationToken cancellationToken)
     {
-        using var dial = CancellationTokenSource.CreateLinkedTokenSource(handshake);
-        dial.CancelAfter(_dial);
+        using var dial = new TimedCancellation(_dial.Timeout, _dial.Clock, handshake);
         var dialToken = dial.Token;
         try
         {
@@ -411,7 +411,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             if (_fingerprint.Bytes.Length != 0)
-                _ = Interlocked.Exchange(ref _lastDialTimeout, Stopwatch.GetTimestamp());
+                _ = Interlocked.Exchange(ref _lastDialTimeout, _dial.Clock.GetTimestamp());
             throw new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.TimedOut));
         }
     }
@@ -419,7 +419,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
     private void ThrowIfRecentDialTimedOut()
     {
         var timedOut = Interlocked.Read(ref _lastDialTimeout);
-        if (timedOut != 0 && Stopwatch.GetElapsedTime(timedOut) < _dial)
+        if (timedOut != 0 && _dial.Clock.GetElapsedTime(timedOut) < _dial.Timeout)
             throw new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.TimedOut));
     }
 

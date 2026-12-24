@@ -145,7 +145,7 @@ public sealed class NativePeerTransportTests
                 return new DnsEndPoint(address.DnsSafeHost, address.Port);
             }
 
-            using var channel = new NativePeerClient((address, "nodeB"), material, verifier, new TrackedConnections(), DialTimeout, null, new PeerSocketOptions(tls, ResolveAsync));
+            using var channel = new NativePeerClient((address, "nodeB"), material, verifier, new TrackedConnections(), (DialTimeout, TimeProvider.System), null, new PeerSocketOptions(tls, ResolveAsync));
             using var transfer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var firstTransfer = channel.SendAsync(PeerOperation.TransferReplicaState, new SetAsyncResponse(), SetAsyncResponse.Parser, transfer.Token);
             await entered.Task.WaitAsync(cancellationToken);

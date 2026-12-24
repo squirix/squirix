@@ -88,6 +88,7 @@ public sealed class ScratchPressureTests
     /// <summary>A cache overwrite proceeds after overlapping scratch compaction releases quota.</summary>
     /// <exception cref="TimeoutException">The compactor did not reach the copy barrier or was not released.</exception>
     [Test]
+    [NotInParallel]
     public async Task OverwriteWaitsForQuotaReclamation()
     {
         const long budget = 160L << 20;
@@ -96,13 +97,9 @@ public sealed class ScratchPressureTests
         var store = payloads.BackingStore!;
         var key = SlotKey.Default("key");
         cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("original")), CancellationToken.None);
-        var hash = MemoryStore.OwnedRecords.Hash(store, [0]);
-        var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
-        var overwritten = new byte[4 << 20];
-        for (var i = 0; i < 10; i++)
-            segment.Set(hash, [0], overwritten, 0);
-
+        var segment = PrepareReclamation(store);
         var before = store.AllocatedBackingBytes;
+        _ = await Assert.That(before).IsEqualTo(store.BackingBytes);
         _ = await Assert.That(before).IsGreaterThan(budget - (128L << 20));
         using var release = new ManualResetEventSlim();
         using var copying = new ManualResetEventSlim();
@@ -137,7 +134,7 @@ public sealed class ScratchPressureTests
             }
             catch (PressureException error)
             {
-                Console.WriteLine($"Overwrite refused after {Environment.TickCount64 - started} ms: limit={error.BackingWriteLimit}, allocated={store.AllocatedBackingBytes}, published={store.BackingBytes}, released={release.IsSet}");
+                Console.WriteLine($"Overwrite refused after {Environment.TickCount64 - started} ms: limit={error.BackingWriteLimit}, allocated={store.AllocatedBackingBytes}, published={store.BackingBytes}, released={release.IsSet}, retiring={segment.RetirementBusy}");
                 throw;
             }
         }
@@ -312,6 +309,20 @@ public sealed class ScratchPressureTests
             if (!release.Wait(TimeSpan.FromSeconds(15), CancellationToken.None))
                 throw new TimeoutException("The scratch delta write was not released.");
         }
+    }
+
+    private static DiskStore PrepareReclamation(MemoryStore store)
+    {
+        var hash = MemoryStore.OwnedRecords.Hash(store, [0]);
+        var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
+        var overwritten = new byte[4 << 20];
+        for (var i = 0; i < 10; i++)
+            segment.Set(hash, [0], overwritten, 0);
+
+        // Drain setup writes before starting the pressure budget. Retirement must still
+        // close the old generation and release its full reservation during the overwrite.
+        segment.Sync();
+        return segment;
     }
 
     private static async Task AssertMaintenancePublishesAsync(MemoryStore store, byte secondKey, TimeSpan timeout)

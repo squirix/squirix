@@ -94,14 +94,22 @@ internal sealed class NativePeerFixture : IDisposable
         return frame;
     }
 
-    internal ServerClientPool CreatePool(TimeSpan? dial = null, Func<CancellationToken, ValueTask<EndPoint>>? resolve = null, SslClientAuthenticationOptions? tls = null, Uri? target = null)
+    internal ServerClientPool CreatePool(TimeSpan? dial = null, Func<CancellationToken, ValueTask<EndPoint>>? resolve = null, SslClientAuthenticationOptions? tls = null, Uri? target = null) =>
+        CreateTimedPool(TimeProvider.System, dial, resolve, tls, target);
+
+    internal ServerClientPool CreateTimedPool(
+        TimeProvider dialClock,
+        TimeSpan? dial = null,
+        Func<CancellationToken, ValueTask<EndPoint>>? resolve = null,
+        SslClientAuthenticationOptions? tls = null,
+        Uri? target = null)
     {
         var address = target ?? new UriBuilder("https", "127.0.0.1", Endpoint.Port).Uri;
         var peer = new ServerPeer { NodeId = Node, Uri = address, InterNodeUri = address };
         var args = new ServerClientPoolArgs
         {
-            PolicyFactory = id => ForwardingCallPolicyDefaults.Create(new ServerCallPolicyInstrumentation(new ServerCallPolicyMetrics(_meter), new ServerRpcTimeoutMetrics(_meter)), id, 64, TimeProvider.System),
-            TimeProvider = TimeProvider.System,
+            PolicyFactory = id => ForwardingCallPolicyDefaults.Create(new ServerCallPolicyInstrumentation(new ServerCallPolicyMetrics(_meter), new ServerRpcTimeoutMetrics(_meter)), id, 64, dialClock),
+            TimeProvider = dialClock,
             ForwardConnectTimeout = dial,
             RingFingerprint = Fingerprint,
             Certificate = Material,

@@ -195,19 +195,27 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     [Test]
     public async Task ConnectFailureLandsBeforeMarginDeadline(CancellationToken cancellationToken)
     {
-        var clock = TimeProvider.System;
-        var dialStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new FakeTimeProvider();
+        var dialStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var peer = new NativePeerFixture();
-        await using var pool = peer.CreatePool(TopologyOptions.DefaultForwardConnectTimeout, ct => NeverConnectsAsync(ct, dialStarted));
+        await using var pool = peer.CreateTimedPool(clock, TopologyOptions.DefaultForwardConnectTimeout, ct => NeverConnectsAsync(ct, dialStarted));
         var forwarder = CreateForwarder(pool, CreatePolicy(ForwardingCallPolicyDefaults.TimeoutPerAttempt, clock));
 
         var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ElectionTimerOptions.LeaderRefusalMargin, clock);
         var forward = forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken, false, budget);
-        await dialStarted.Task.WaitAsync(cancellationToken);
+        var dial = await dialStarted.Task.WaitAsync(cancellationToken);
+        var step = TimeSpan.FromMilliseconds(1);
+        clock.Advance(TopologyOptions.DefaultForwardConnectTimeout - step);
+        _ = await Assert.That(dial.IsCancellationRequested).IsFalse();
+        _ = await Assert.That(forward.IsCompleted).IsFalse();
+        clock.Advance(step);
+        _ = await Assert.That(dial.IsCancellationRequested).IsTrue();
+        _ = await Assert.That(budget.Remaining).IsGreaterThan(TimeSpan.Zero);
         var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forward, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue();
         _ = await Assert.That(failure.StatusCode).IsNotEqualTo(FrameStatus.DeadlineExceeded);
+        _ = await Assert.That(HasTimeoutCause(failure.InnerException)).IsTrue();
     }
 
     /// <summary>
@@ -331,9 +339,9 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     /// <param name="cancellationToken">The connect token; the connect timeout cancels it.</param>
     /// <param name="dialStarted">Completed once the dial started, so its timeout is armed; <see langword="null" /> when no test waits for it.</param>
     /// <returns>A task that only ever fails with the cancellation.</returns>
-    private static async ValueTask<EndPoint> NeverConnectsAsync(CancellationToken cancellationToken, TaskCompletionSource? dialStarted = null)
+    private static async ValueTask<EndPoint> NeverConnectsAsync(CancellationToken cancellationToken, TaskCompletionSource<CancellationToken>? dialStarted = null)
     {
-        _ = dialStarted?.TrySetResult();
+        _ = dialStarted?.TrySetResult(cancellationToken);
         var never = new TaskCompletionSource<EndPoint>(TaskCreationOptions.RunContinuationsAsynchronously);
         return await never.Task.WaitAsync(cancellationToken);
     }
