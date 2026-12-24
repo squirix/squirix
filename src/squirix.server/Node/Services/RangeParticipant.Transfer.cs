@@ -134,7 +134,7 @@ internal sealed partial class RangeParticipant
             {
                 Func<CacheKey, ulong, ulong, CancellationToken, ValueTask<bool>>? transferred = replayThrough == 0
                     ? null
-                    : (key, index, through, cancellation) => MutationReplay.WasTransferredAsync(owner, key, index, through, cancellation);
+                    : CheckReplayAsync;
                 _ = await owner._payload.ActivateAsync(
                     manifest,
                     record,
@@ -146,6 +146,15 @@ internal sealed partial class RangeParticipant
             }
 
             return image;
+
+            async ValueTask<bool> CheckReplayAsync(CacheKey key, ulong index, ulong through, CancellationToken cancellation)
+            {
+                if (await MutationReplay.WasTransferredAsync(owner, key, index, through, cancellation).ConfigureAwait(false))
+                    return true;
+
+                await RangeActivationRecovery.RequireReplayBoundaryAsync(owner._payload, key, record, owner._log!, through, cancellation).ConfigureAwait(false);
+                return false;
+            }
         }
     }
 }

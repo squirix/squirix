@@ -519,14 +519,7 @@ internal sealed partial class RangeTransferPayload
                 return false;
 
             var entries = await prefix.Log.GetCommittedEntriesAsync(origin.Index - 1, 1, _token).ConfigureAwait(false);
-            if (entries.Count != 1 || entries[0].LogIndex != origin.Index || !RangeMutationCodec.HasMarker(entries[0].PayloadSpan))
-                return false;
-
-            var entry = entries[0];
-            var mutation = RangeMutationCodec.Read(entry.Payload, new HandoffLogPosition(entry.LogIndex, entry.Term), out var authority);
-            return authority.Cluster == interval.Cluster && authority.Route.Owner == interval.Target &&
-                string.Equals(mutation.CacheName, key.Namespace, StringComparison.Ordinal) && string.Equals(WireReader.Utf8.GetString(mutation.KeyPayload.Span), key.Key, StringComparison.Ordinal) &&
-                ReplicaCacheApplier.ResolveEffect(in mutation) == ReplicaEffectKind.Upsert;
+            return RangeActivationRecovery.MatchesWrite(entries, origin.Index, key, interval.Cluster, interval.Target);
         }
 
         private async ValueTask RemoveAsync(CacheKey key)
@@ -545,7 +538,7 @@ internal sealed partial class RangeTransferPayload
             {
                 if (await IsLaterWriteAsync(key, through).ConfigureAwait(false))
                     return;
-                throw new InvalidDataException("A newer generation blocks range tombstone application.");
+                throw new InvalidDataException($"A newer generation blocks range tombstone application. Origin={through.Group:N}/{through.Index}, source={interval.Parent.Owner:N}/{_frozen.Position.Index}, target={interval.Target:N}/{_activation.Position.Index}, replay={_replay?.Through}.");
             }
 
             _ = await _owner._mutations.RemoveAsync(string.Empty, key, true, _token, null, through).ConfigureAwait(false);

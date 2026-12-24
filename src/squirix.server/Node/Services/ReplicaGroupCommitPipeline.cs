@@ -142,6 +142,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
             return true;
         }
 
+        await _applier.ActivationRecovery.CheckpointAsync(_applier.GroupId, _applier.AppliedIndex, cancellationToken).ConfigureAwait(false);
         var result = await log.AdvanceCommitInMemoryAsync(commitIndex, tenure.Term, cancellationToken).ConfigureAwait(false);
         PublishCommitIndex(in result);
         return false;

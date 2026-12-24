@@ -62,10 +62,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
     {
         private readonly string? _evidence;
         private readonly bool _targetFirst;
+        private readonly Qualification? _qualification;
         private ClientHistory? _history;
 
-        private ParallelSlots(int replicas, bool reverse, bool targetFirst, ParallelSchedule schedule)
+        private ParallelSlots(int replicas, bool reverse, bool targetFirst, ParallelSchedule schedule, Qualification? qualification)
         {
+            _qualification = qualification;
             _targetFirst = targetFirst;
             var directory = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS");
             if (string.IsNullOrWhiteSpace(directory))
@@ -86,58 +88,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 ParallelSchedule.Slots => $"parallel-slots-rf{replicas}-{direction}-{order}.jsonl",
                 _ => throw new ArgumentOutOfRangeException(nameof(schedule)),
             };
-            _evidence = Path.Join(directory, file);
+            _evidence = Path.Join(directory, qualification?.File ?? file);
         }
 
-        internal static async Task VerifyAsync(int replicas, bool reverse, bool targetFirst, ParallelSchedule schedule, CancellationToken token)
-        {
-            var nodes = new ClusterNode[replicas];
-            for (var i = 0; i < replicas; i++)
-                nodes[i] = new ClusterNode($"n{i + 1}", GetNextHttpUri());
-            ClusterIdentity? identity = null;
-            var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
-            using var owned = identity!;
-            using var directory = new TempDirectory("parallel-slot-elections");
-            var voters = new CatalogNodeIdentity[replicas];
-            for (var i = 0; i < replicas; i++)
-                voters[i] = Voter(peers[i], i + 1);
-            var manifest = RangeHostingManifest.Create(
-                Guid.NewGuid(),
-                [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
-                4,
-                [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
-            var path = Path.Join(directory, "genesis.json");
-            var hosts = new (ServerApplication App, Uri Address)[replicas];
-            try
-            {
-                await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-                var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, new ReplicaNetworkFaults(), true));
-                if (schedule == ParallelSchedule.Collection)
-                    control.Clock = Collection.InitialClock();
-                await control.StartAllAsync(token);
-                var scenario = new ParallelSlots(replicas, reverse, targetFirst, schedule);
-                if (scenario._evidence != null)
-                    await File.WriteAllTextAsync(scenario._evidence, string.Empty, token);
-                if (schedule == ParallelSchedule.RevokedRead)
-                    await RevokedRead.RunAsync(scenario, hosts, control, token);
-                else if (schedule == ParallelSchedule.Overlap)
-                    await Overlap.RunAsync(scenario, hosts, control, token);
-                else if (schedule == ParallelSchedule.Groups)
-                    await new GroupMoves(scenario).RunAsync(hosts, control, token);
-                else
-                    await scenario.RunAsync(hosts, control, reverse, schedule, token);
-            }
-            finally
-            {
-                foreach (var (app, _) in hosts)
-                {
-                    if (app != null)
-                        await app.DisposeAsync();
-                }
-
-                CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, voters);
-            }
-        }
+        internal static Task VerifyAsync(int replicas, bool reverse, bool targetFirst, ParallelSchedule schedule, CancellationToken token) =>
+            Runner.RunClusterAsync(replicas, reverse, targetFirst, schedule, null, token);
 
         private static async Task VerifyFinalAsync((ServerApplication App, Uri Address)[] hosts, (string Source, string Target) groups, Keys[] keys, ulong epoch, CancellationToken token)
         {
@@ -235,6 +190,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private async Task RunAsync((ServerApplication App, Uri Address)[] hosts, CursorHosts control, bool reverse, ParallelSchedule schedule, CancellationToken token)
         {
             var initial = await PrepareAsync(hosts, token);
+            if (_qualification != null)
+            {
+                var path = _evidence ?? Path.Join(control.StorageDirectory, _qualification.File);
+                initial = await QualificationGeometry.PrepareAsync(hosts, initial, _qualification.Merged, path + ".geometry.json", token);
+            }
+
             var keys = Select(initial, schedule == ParallelSchedule.DelayedPublish);
             var heldKey = keys[reverse ? 1 : 0];
             var movingKey = keys[reverse ? 0 : 1];
@@ -305,6 +266,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(heldKey), heldKey.History, token);
             await EvidenceAsync(metadata, "second-complete-first-held", keys, model, token);
 
+            if (_qualification != null)
+                metadata = await new HeldElection(this).QualifyHeldAsync(hosts, metadata, pair, held, keys, model, token);
+
             metadata = await ReplaceAsync(hosts, control, metadata, token);
             await EvidenceAsync(metadata, "catalog-successor-first-still-held", keys, model, token);
             await RecoveredRange.RejectStaleMapAsync(metadata, hosts, held, moving, heldKey, token);
@@ -316,13 +280,15 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var before = metadata.App.Services.Require<CatalogHostState>().Current!;
             var conflict = Batch.Proposal(before, heldKey.Route, target);
             var refused = await metadata.Committer.CommitCatalogAsync(Batch.Reserve(before, conflict), token);
-            _ = await Assert.That(Batch.Active(refused, heldKey.Route)).IsEqualTo(Batch.Active(before, heldKey.Route));
+            await Batch.VerifyReservationAsync(before, refused, heldKey.Route);
             _ = await Assert.That(RangeHandoffProof.Find(refused, RangeHandoffProof.Identity(before.ClusterId, conflict))).IsNull();
             _ = await Assert.That(model.Accepts(Batch.Project(refused, keys))).IsTrue();
 
             await FinishAsync(metadata, held, model, keys, token);
             pair = await CreateRace.FindAsync(hosts, groups, null, token);
             await VerifyActiveAsync(pair, heldKey, owner.Epoch, "before", token);
+            if (_qualification != null)
+                await HeldElection.VerifyCheckpointAsync(pair.Target, held, token);
             await CursorWire.WriteAsync(pair.Target, owner.Epoch + 1, Values(heldKey, "target-ack"), heldKey.History, token);
             _ = await ReplaceAsync(hosts, control, pair.Target, token);
             metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
@@ -455,6 +421,59 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private Task AppendAsync(byte[] encoded, CancellationToken token) =>
             _evidence == null ? Task.CompletedTask : File.AppendAllTextAsync(_evidence, Encoding.UTF8.GetString(encoded) + "\n", token);
 
+        internal static class Runner
+        {
+            internal static async Task RunClusterAsync(int replicas, bool reverse, bool targetFirst, ParallelSchedule schedule, Qualification? qualification, CancellationToken token)
+            {
+                var nodes = new ClusterNode[replicas];
+                for (var i = 0; i < replicas; i++)
+                    nodes[i] = new ClusterNode($"n{i + 1}", GetNextHttpUri());
+                ClusterIdentity? identity = null;
+                var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
+                using var owned = identity!;
+                using var directory = new TempDirectory("parallel-slot-elections");
+                var voters = new CatalogNodeIdentity[replicas];
+                for (var i = 0; i < replicas; i++)
+                    voters[i] = Voter(peers[i], i + 1);
+                var manifest = RangeHostingManifest.Create(
+                    Guid.NewGuid(),
+                    [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
+                    4,
+                    [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
+                var path = Path.Join(directory, "genesis.json");
+                var hosts = new (ServerApplication App, Uri Address)[replicas];
+                try
+                {
+                    await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+                    var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, qualification?.Faults ?? new ReplicaNetworkFaults(), true));
+                    if (schedule == ParallelSchedule.Collection)
+                        control.Clock = Collection.InitialClock();
+                    await control.StartAllAsync(token);
+                    var scenario = new ParallelSlots(replicas, reverse, targetFirst, schedule, qualification);
+                    if (scenario._evidence != null)
+                        await File.WriteAllTextAsync(scenario._evidence, string.Empty, token);
+                    if (schedule == ParallelSchedule.RevokedRead)
+                        await RevokedRead.RunAsync(scenario, hosts, control, token);
+                    else if (schedule == ParallelSchedule.Overlap)
+                        await Overlap.RunAsync(scenario, hosts, control, token);
+                    else if (schedule == ParallelSchedule.Groups)
+                        await new GroupMoves(scenario).RunAsync(hosts, control, token);
+                    else
+                        await scenario.RunAsync(hosts, control, reverse, schedule, token);
+                }
+                finally
+                {
+                    foreach (var (app, _) in hosts)
+                    {
+                        if (app != null)
+                            await app.DisposeAsync();
+                    }
+
+                    CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, voters);
+                }
+            }
+        }
+
         private static class Batch
         {
             internal static RangeChange Proposal(CatalogCheckpoint view, in RangeRoute parent, Guid target) =>
@@ -510,6 +529,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(frozen!.Position.IsValid()).IsTrue();
                 _ = await Assert.That(frozen.Identity).IsEqualTo(pending.Intent);
                 return frozen;
+            }
+
+            internal static async Task VerifyReservationAsync(CatalogCheckpoint before, CatalogCheckpoint refused, RangeRoute route)
+            {
+                var original = await Assert.That(Active(before, route)).IsNotNull();
+                var retained = await Assert.That(Active(refused, route)).IsNotNull();
+
+                // A new catalog leader can reconstruct the immutable arrays with different backing storage.
+                _ = await Assert.That(retained.Change.SameAs(original.Change)).IsTrue();
+                _ = await Assert.That(retained with { Change = original.Change }).IsEqualTo(original);
             }
 
             internal static RangeDecision? Active(CatalogCheckpoint view, RangeRoute parent)

@@ -80,6 +80,8 @@ internal sealed class ReplicaGroupApplier
 
     internal IRangeParticipant? RangeParticipant { get; init; }
 
+    internal RangeActivationRecovery ActivationRecovery { get; } = new();
+
     /// <summary>Gets how many times a state transfer reset the applied index, which lets the apply loop tell a stopped group that got a new copy.</summary>
     internal long Reseeds => Volatile.Read(ref _reseeds);
 
@@ -242,6 +244,7 @@ internal sealed class ReplicaGroupApplier
     {
         Volatile.Write(ref _rangePrefix, null);
         _pendingRangeBase = null;
+        ActivationRecovery.Pending = 0;
         _advanced.Notify(index);
         _seeded = RangeCluster is null;
         _ = Interlocked.Increment(ref _reseeds);
@@ -482,7 +485,12 @@ internal sealed class ReplicaGroupApplier
         var next = await RangeParticipant.ApplyAsync(record, token, replayThrough).ConfigureAwait(false);
         var matches = next?.Matches(cluster, ReplicaGroup, configuration, position) == true &&
             next.ForkReplay().Latest(record.Identity.Attempt) == replay.Latest(record.Identity.Attempt);
-        return matches ? next : throw new InvalidDataException("The applied range prefix does not include the committed transition.");
+        if (!matches)
+            throw new InvalidDataException("The applied range prefix does not include the committed transition.");
+
+        if (record.Step == RangeTransferStep.Activate)
+            ActivationRecovery.Pending = position.Index;
+        return next;
     }
 
     private async Task ReapplyCoreAsync(IFollowerLog log, ulong commitIndex, CancellationToken cancellationToken)

@@ -81,6 +81,32 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await RegisterEffects.VerifyAsync(prefix + ".effects.json", volumes, history, token);
         }
 
+        internal static Task AdvanceAsync(CatalogHostState catalog, RangeHandoffDriver.Peers peers, RangeChange change, bool release, CancellationToken token)
+        {
+            return catalog.WaitUntilValueAsync(
+                async (host, stopping) =>
+                {
+                    var current = host.Current!;
+                    var proof = current.Ranges!.Metadata.Decisions.Single(item => item.Change.SameAs(change));
+                    if (proof.Aborted || (!release && proof.Published != 0))
+                        throw new InvalidDataException("Geometry transition missed its committed fence.");
+                    if (release ? proof.Released != 0 : proof.Decision != 0)
+                        return true;
+                    try
+                    {
+                        _ = await RangeGeometryDriver.AdvanceAsync(current, proof, peers, stopping);
+                    }
+                    catch (Exception error) when (CatalogHandoffWorker.Retryable(error))
+                    {
+                        // Re-read the catalog before retrying an ambiguous owner response.
+                    }
+
+                    return false;
+                },
+                TimeSpan.FromSeconds(10),
+                token);
+        }
+
         internal async Task RunAsync(RangeRoute[] parents, RangeRoute[] successors, string value, GeometryRegisters registers, CancellationToken token)
         {
             string[] set = ["SET", string.Empty, string.Empty];
@@ -195,30 +221,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await Console.Out.WriteLineAsync(("geometry-history " + json).AsMemory(), token);
         }
 
-        private Task AdvanceAsync(RangeChange change, bool release, CancellationToken token)
-        {
-            return Catalog.WaitUntilValueAsync(
-                async (host, stopping) =>
-                {
-                    var current = host.Current!;
-                    var proof = current.Ranges!.Metadata.Decisions.Single(item => item.Change.SameAs(change));
-                    if (proof.Aborted || (!release && proof.Published != 0))
-                        throw new InvalidDataException("Geometry transition missed its committed fence.");
-                    if (release ? proof.Released != 0 : proof.Decision != 0)
-                        return true;
-                    try
-                    {
-                        _ = await RangeGeometryDriver.AdvanceAsync(current, proof, Peers, stopping);
-                    }
-                    catch (Exception error) when (CatalogHandoffWorker.Retryable(error))
-                    {
-                        // Re-read the catalog before retrying an ambiguous owner response.
-                    }
-
-                    return false;
-                },
-                TimeSpan.FromSeconds(10),
-                token);
-        }
+        private Task AdvanceAsync(RangeChange change, bool release, CancellationToken token) =>
+            AdvanceAsync(Catalog, Peers, change, release, token);
     }
 }

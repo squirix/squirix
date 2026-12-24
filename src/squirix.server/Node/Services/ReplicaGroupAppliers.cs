@@ -61,6 +61,7 @@ internal sealed class ReplicaGroupAppliers
         _create = groupId => new ReplicaGroupApplier(local, log, groupId, nodeId, metrics)
         {
             Owners = owners,
+            ActivationRecovery = { PersistAsync = PersistRangeBoundaryAsync },
             RangeCluster = string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) ? null : cluster,
             RangeParticipant = cluster is not null && catalog != null && payload != null && Guid.TryParseExact(groupId, "N", out var data)
                 ? new RangeParticipant(cluster.Value, data, catalog, payload, PersistRangeSourceAsync) { Work = RangeWork, Telemetry = Telemetry }
@@ -117,7 +118,7 @@ internal sealed class ReplicaGroupAppliers
             if (!RangeHandoffProof.CoversActivation(record, activation, applier.AppliedIndex))
                 throw new ReplicaUnseededException("Waiting for the local source to apply the exact range fence.");
 
-            await PersistSourceAsync(source, activation.Freeze.Index, token).ConfigureAwait(false);
+            await PersistRangeBoundaryAsync(source, activation.Freeze.Index, token).ConfigureAwait(false);
         }
         else
         {
@@ -130,19 +131,19 @@ internal sealed class ReplicaGroupAppliers
         }
     }
 
-    private async Task PersistSourceAsync(string source, ulong freeze, CancellationToken token)
+    private async Task PersistRangeBoundaryAsync(string group, ulong index, CancellationToken token)
     {
-        if (Durability is not { } durability || !_registry.TryGetLog(source, out var sourceLog))
-            throw new InvalidOperationException("The local source log is unavailable for activation.");
+        if (Durability is not { } durability || !_registry.TryGetLog(group, out var log))
+            throw new InvalidOperationException("The local group log is unavailable for activation.");
 
         // Never enter the other group's driver gate. Opposite transfers may activate concurrently.
-        var status = await sourceLog.GetStatusAsync(token).ConfigureAwait(false);
-        if (status.LastAppliedIndex >= freeze)
+        var status = await log.GetStatusAsync(token).ConfigureAwait(false);
+        if (status.LastAppliedIndex >= index)
             return;
 
         await durability.AwaitDurabilityCommitAsync(token).ConfigureAwait(false);
-        var result = await sourceLog.AdvanceAppliedAsync(freeze, token).ConfigureAwait(false);
+        var result = await log.AdvanceAppliedAsync(index, token).ConfigureAwait(false);
         if (!result.Success)
-            throw new InvalidOperationException($"The local source freeze was refused: {result.RefusalCode}.");
+            throw new InvalidOperationException($"The local range checkpoint was refused: {result.RefusalCode}.");
     }
 }

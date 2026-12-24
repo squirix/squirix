@@ -90,6 +90,9 @@ public sealed partial class RangeTransferPayloadTests
         await reopened.OpenSeededAsync(token);
         await VerifyReplayAsync(payload, manifest, activation, stream, reopened, proof, token);
 
+        if (string.Equals(proof, "uncommitted", StringComparison.Ordinal) || string.Equals(proof, "beyond-replay", StringComparison.Ordinal))
+            await VerifyDelayedReplayAsync(payload, manifest, activation, stream, reopened, key, token);
+
         var kept = harness.Physical.RawReader.GetEntryRaw(key, token)!;
         _ = await Assert.That(kept.ReplicaOrigin).IsEqualTo(origin);
         _ = await Assert.That(ReplicaCacheApplier.EncodeEntry(kept).AsSpan().SequenceEqual(ReplicaCacheApplier.EncodeEntry(physical))).IsTrue();
@@ -99,6 +102,51 @@ public sealed partial class RangeTransferPayloadTests
             inventory.Set(new SlotKey(key.Namespace, key.Key), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
             await harness.Cache.SetEntryAsync(NewOperationId(), key, entry, null, (true, null), token);
         }
+    }
+
+    /// <summary>A failed durability barrier must be retried before any later commit can be deferred.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task FailedActivationCheckpointRemainsPending(CancellationToken token)
+    {
+        var attempts = 0;
+        (string Group, ulong Index) persisted = default;
+        var recovery = new RangeActivationRecovery { Pending = 5, PersistAsync = PersistAsync };
+        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(recovery.CheckpointAsync("target", 10, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(recovery.Pending).IsEqualTo(5UL);
+        await recovery.CheckpointAsync("target", 10, token);
+        _ = await Assert.That(recovery.Pending).IsEqualTo(0UL);
+        await recovery.CheckpointAsync("target", 11, token);
+        _ = await Assert.That(attempts).IsEqualTo(2);
+        _ = await Assert.That(persisted).IsEqualTo(("target", 5UL));
+
+        Task PersistAsync(string group, ulong index, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            persisted = (group, index);
+            return ++attempts == 1 ? Task.FromException(new IOException("Injected checkpoint failure.")) : Task.CompletedTask;
+        }
+    }
+
+    private static async Task VerifyDelayedReplayAsync(
+        RangeTransferPayload payload,
+        RangeTransferManifest manifest,
+        RangeTransferRecord activation,
+        MemoryStream stream,
+        FollowerLog reopened,
+        CacheKey key,
+        CancellationToken token)
+    {
+        var before = payload.CurrentOrigin(key);
+        var pending = RangeActivationRecovery.RequireReplayBoundaryAsync(payload, key, activation, reopened, 3, token);
+        var fault = await NodeAsyncAssert.ThrowsAsync<ReplicaUnseededException>(pending, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(ReplicaRetryableFault.Is(fault)).IsTrue();
+        _ = await Assert.That(payload.CurrentOrigin(key)).IsEqualTo(before);
+
+        _ = await Assert.That((await reopened.AdvanceCommitAsync(5, token)).Success).IsTrue();
+        await RangeActivationRecovery.RequireReplayBoundaryAsync(payload, key, activation, reopened, 5, token);
+        stream.Position = 0;
+        _ = await payload.ActivateAsync(manifest, activation, stream, current => current == activation, token, (reopened, 5));
     }
 
     private static RangeBatchPin ReplayPin(RangeTransferRecord freeze, bool present)

@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Wire.Replication;
+using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
@@ -21,12 +22,21 @@ internal sealed partial class ReplicaNetworkFaults
     private HeldReplies? _held;
     private HeldAppend? _pendingAppend;
     private CandidateGate? _candidate;
+    private LeaderCut? _leaderCut;
+
+    internal bool IncludeTransferLinks { get; init; }
 
     internal Action<TestServiceCollection> Bind(string from, Action<TestServiceCollection>? configure = null) => services =>
     {
-        _ = services.AddSingleton(sp => new Gateway(sp.Require<ReplicaRpcGateway>(), from, this));
+        _ = services.AddSingleton(sp => new Gateway(sp.Require<ReplicaRpcGateway>(), sp.Require<IServerClientPool>(), from, this));
         _ = services.RemoveAll<IReplicaRpcGateway>().AddSingleton<IReplicaRpcGateway>(static sp => sp.Require<Gateway>());
         _ = services.RemoveAll<IReplicaVoteGateway>().AddSingleton<IReplicaVoteGateway>(static sp => sp.Require<Gateway>());
+        if (IncludeTransferLinks)
+        {
+            _ = services.RemoveAll<IReplicaTransferGateway>().AddSingleton<IReplicaTransferGateway>(static sp => sp.Require<Gateway>());
+            _ = services.RemoveAll<IReplicaBootstrapGateway>().AddSingleton<IReplicaBootstrapGateway>(static sp => sp.Require<Gateway>());
+        }
+
         configure?.Invoke(services);
     };
 
@@ -90,6 +100,7 @@ internal sealed partial class ReplicaNetworkFaults
 
     private void RequireLink(string from, string to, in ReplicaRpcHeader header)
     {
+        RequireLeaderLink(from, to, header.GroupId);
         if ((string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) &&
              Volatile.Read(ref _link)?.Contains(from, to) == false) ||
             (Volatile.Read(ref _dataCut) is { } data && string.Equals(data.Group, header.GroupId, StringComparison.Ordinal) && data.Pair?.Contains(from, to) != false) ||
@@ -319,15 +330,19 @@ internal sealed partial class ReplicaNetworkFaults
 
     private sealed record DataCut(string Group, Link? Pair);
 
-    private sealed class Gateway : IReplicaRpcGateway, IReplicaVoteGateway
+    private sealed partial class Gateway : IReplicaRpcGateway, IReplicaVoteGateway
     {
         private readonly ReplicaRpcGateway _inner;
+        private readonly ReplicaTransferRpcGateway _transfer;
+        private readonly ReplicaBootstrapRpcGateway _bootstrap;
         private readonly string _from;
         private readonly ReplicaNetworkFaults _limits;
 
-        internal Gateway(ReplicaRpcGateway inner, string from, ReplicaNetworkFaults limits)
+        internal Gateway(ReplicaRpcGateway inner, IServerClientPool pool, string from, ReplicaNetworkFaults limits)
         {
             _inner = inner;
+            _transfer = new ReplicaTransferRpcGateway(pool);
+            _bootstrap = new ReplicaBootstrapRpcGateway(pool);
             _from = from;
             _limits = limits;
         }
@@ -339,6 +354,7 @@ internal sealed partial class ReplicaNetworkFaults
             {
                 if (await pending.WaitBeforeSendingAsync(_from, nodeId, header.GroupId, in batch) is { } replacement)
                 {
+                    _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
                     pending.DeliveryObserved();
                     return replacement;
                 }
@@ -348,6 +364,7 @@ internal sealed partial class ReplicaNetworkFaults
 
             var held = _limits.CaptureRound();
             var reply = await _inner.AppendEntriesAsync(nodeId, header, batch, cancellationToken);
+            _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
             if (reply.Success && Volatile.Read(ref _limits._pendingAppend) is { } learner)
             {
                 learner.ObserveReply(header.GroupId, in batch, in reply);
@@ -355,9 +372,14 @@ internal sealed partial class ReplicaNetworkFaults
             }
 
             if (reply.Success && held?.Intercept(_from, nodeId, header.GroupId, header.Term) == true)
+            {
                 await held.DeliverAsync(header.GroupId);
+                _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
+            }
             else
+            {
                 _limits.RequireLink(_from, nodeId, in header);
+            }
 
             return reply;
         }
@@ -380,10 +402,11 @@ internal sealed partial class ReplicaNetworkFaults
             return reply;
         }
 
-        public Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
+        public async Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
         {
             _limits.RequireLink(_from, target, in header);
-            return _inner.SendTransferAsync(target, header, cancellationToken);
+            await _inner.SendTransferAsync(target, header, cancellationToken);
+            _limits.RequireLeaderLink(_from, target, header.GroupId);
         }
 
         public async Task<FollowerLogVoteResult> PreVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken)
