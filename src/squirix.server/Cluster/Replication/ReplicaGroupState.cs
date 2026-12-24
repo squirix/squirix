@@ -181,12 +181,14 @@ internal sealed class ReplicaGroupState
             _wake.Notify();
     }
 
-    /// <summary>Records an append, commit, or snapshot this node accepted from a leader, which postpones its own election.</summary>
-    /// <param name="leaderId">The leader that sent it, or <see langword="null" /> when the call does not name it.</param>
-    /// <param name="term">The durable term of the log after the call, the term of the leader.</param>
-    internal void ObserveLeaderContact(string? leaderId, ulong term)
+    /// <summary>Records leader contact and samples campaign readiness under the same lock.</summary>
+    /// <param name="leaderId">The leader that sent the request.</param>
+    /// <param name="term">The durable term after the request.</param>
+    /// <returns>Whether the follower can currently campaign.</returns>
+    internal bool RecordContactAndCheckCandidacy(string? leaderId, ulong term)
     {
         bool wake;
+        bool canCampaign;
         lock (_sync)
         {
             wake = RaiseLocked(term);
@@ -200,10 +202,15 @@ internal sealed class ReplicaGroupState
                 if (FollowLeaderLocked(leaderId, term) || revived)
                     RouteChanged.Publish();
             }
+
+            canCampaign = _driven && _role == ReplicaGroupRole.Follower && _highestObservedTerm == term &&
+                          ApplyBlock.Denial() == FailoverDenial.None;
         }
 
         if (wake)
             _wake.Notify();
+
+        return canCampaign;
     }
 
     /// <summary>Records the reply of a follower to an append or heartbeat of this leader.</summary>

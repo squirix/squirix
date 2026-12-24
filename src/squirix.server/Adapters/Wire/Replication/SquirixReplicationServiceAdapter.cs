@@ -112,6 +112,7 @@ internal sealed class SquirixReplicationServiceAdapter
             RefusalCode = result.RefusalCode,
             MemoryPressure = _memoryPressure?.IsCritical() == true,
             ObservedUtcTicks = result.Success ? ulong.CreateChecked(_follower.ObservedUtcTicks) : 0,
+            CampaignDeferred = result.CampaignDeferred,
         };
     }
 

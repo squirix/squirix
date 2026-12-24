@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Wire.Replication;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -13,6 +14,44 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 /// <summary>Exercises authenticated transfer requests against a seeded replica and its durable term.</summary>
 public sealed class LeadershipTransferWireTests : ServerUnitTestBase
 {
+    /// <summary>A caught-up preferred follower must be able to take a hint before the leader retires.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ReadyLogAloneCannotTriggerTransfer(CancellationToken token)
+    {
+        await using var follower = await SquirixReplicationFollowerAdapterTests.CreateFollowerScopeAsync("group", true, null, null, token, true);
+        var h = follower.Header;
+        var target = follower.Registry.StateFor(h.GroupId);
+        var leader = new ReplicaGroupState(3, target.Options, target.Clock)
+        {
+            RestoreStartupPreference = true,
+            PreferredInitialLeader = "node",
+        };
+        leader.SetElectionDriven(true);
+        _ = await Assert.That(leader.BecomeLeader(h.Term)).IsTrue();
+        var hint = new LeadershipTransferRequest { Header = h, Target = "node" };
+        await CheckAsync(false);
+        target.SetElectionDriven(true);
+        target.BecomeFollower(h.Term, false);
+        await CheckAsync(false);
+        target.ApplyBlock.Block();
+        await CheckAsync(false);
+        target.ApplyBlock.Clear();
+        await CheckAsync(true);
+
+        async Task CheckAsync(bool ready)
+        {
+            var append = await follower.Adapter.AppendReplicaEntriesAsync(new AppendReplicaEntriesRequest { Header = h }, follower.Context);
+            var decoded = AppendReplicaEntriesResponse.Parser.ParseBorrowed(append.ToByteArray());
+            var reply = ReplicaRpcGateway.MapAppendResponse(decoded, 0);
+            _ = await Assert.That(reply.Success).IsTrue();
+            leader.RecordFollowerReply(1, in reply);
+            var accepted = await follower.Adapter.TransferLeadershipAsync(hint, follower.Context);
+            _ = await Assert.That(accepted.Granted).IsEqualTo(ready);
+            _ = await Assert.That(leader.ElectableContacts.CanStand(1, leader.Options.ElectionTimeout)).IsEqualTo(ready);
+        }
+    }
+
     /// <summary>A voluntary hint is independent of graceful shutdown and bound to its live catalog intent.</summary>
     /// <param name="graceful">Whether graceful shutdown is separately enabled.</param>
     /// <param name="token">The test cancellation token.</param>

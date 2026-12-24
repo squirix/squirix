@@ -93,6 +93,7 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
         return new FollowerLogAppendResult(response.Success, response.RefusalCode, response.Term, response.LastLogIndex)
         {
             MemoryPressure = response.MemoryPressure,
+            CampaignDeferred = response.CampaignDeferred,
             ObservedUtcTicks = sampled ? long.CreateChecked(response.ObservedUtcTicks) : 0,
             SentTimestamp = sampled ? sentTimestamp : 0,
         };

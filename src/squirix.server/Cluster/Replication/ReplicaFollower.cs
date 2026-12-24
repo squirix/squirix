@@ -126,10 +126,9 @@ internal sealed class ReplicaFollower
 
         // A log mismatch still comes from the current leader: the follower only lacks entries, which the leader repairs. So does the
         // refusal of an incomplete copy, which waits for the leader's state transfer.
-        if (result.ShowsLeader(batch.LeaderTerm))
-            ObserveLeader(groupId, batch.LeaderNodeId, result.CurrentTerm);
-
-        return result;
+        var deferred = result.ShowsLeader(batch.LeaderTerm) &&
+                       (!_groups.TryGetState(groupId, out var state) || !state.RecordContactAndCheckCandidacy(batch.LeaderNodeId, result.CurrentTerm));
+        return deferred ? result with { CampaignDeferred = true } : result;
     }
 
     /// <summary>Gets a group log status.</summary>
@@ -337,16 +336,6 @@ internal sealed class ReplicaFollower
     {
         if (changed)
             _groups.ApplySignalFor(groupId).Notify();
-    }
-
-    /// <summary>Records the contact of a leader whose call the log accepted, which postpones this node's own election.</summary>
-    /// <param name="groupId">Replica group identifier.</param>
-    /// <param name="leaderId">The leader, when the call names it.</param>
-    /// <param name="term">The term of the leader, which the log holds durably now.</param>
-    private void ObserveLeader(string groupId, string? leaderId, ulong term)
-    {
-        if (_groups.TryGetState(groupId, out var state))
-            state.ObserveLeaderContact(leaderId, term);
     }
 
     private bool TryGetLog(string groupId, [NotNullWhen(true)] out IFollowerLog? log) => _groups.TryGetPeerLog(groupId, _members, out log);

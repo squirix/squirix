@@ -66,6 +66,11 @@ public sealed class ReplicaPreferredElectionTests
         _ = await election.StepAsync(token);
         _ = await Assert.That(votes.TransferTargets).IsEmpty();
         _ = await Assert.That(scope.Leadership.Calls).IsEqualTo("promote:3,heartbeat");
+        var starting = new FollowerLogAppendResult(true, string.Empty, 3, 2) { CampaignDeferred = true };
+        scope.State.RecordFollowerReply(2, in starting);
+        _ = await election.StepAsync(token);
+        _ = await Assert.That(scope.State.HasAuthority).IsTrue();
+        _ = await Assert.That(votes.TransferTargets).IsEmpty();
         _ = scope.State.RecordFollowerContact(2, 3, canStand: true);
         scope.Leadership.MatchIndexes[2] = 1;
         _ = await election.StepAsync(token);

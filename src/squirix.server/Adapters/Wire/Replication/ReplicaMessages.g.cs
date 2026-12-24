@@ -16,10 +16,11 @@ internal sealed class AppendReplicaEntriesResponse : WireMessage
     internal string RefusalCode { get; set; } = string.Empty;
     internal bool MemoryPressure { get; set; }
     internal ulong ObservedUtcTicks { get; set; }
+    internal bool CampaignDeferred { get; set; }
 
     internal override void Encode(ref WireWriter writer)
     {
-        writer.Byte((byte)((Success ? 1 : 0) | (MemoryPressure ? 2 : 0)));
+        writer.Byte((byte)((Success ? 1 : 0) | (MemoryPressure ? 2 : 0) | (CampaignDeferred ? 4 : 0)));
         writer.Unsigned(Term);
         writer.Unsigned(LastLogIndex);
         writer.Text(RefusalCode);
@@ -29,13 +30,14 @@ internal sealed class AppendReplicaEntriesResponse : WireMessage
     internal static AppendReplicaEntriesResponse Read(ref WireReader reader)
     {
         var message = new AppendReplicaEntriesResponse();
-        var flags = reader.Flags(3);
+        var flags = reader.Flags(7);
         message.Term = reader.Unsigned();
         message.LastLogIndex = reader.Unsigned();
         message.Success = (flags & 1) != 0;
         message.RefusalCode = reader.Text();
         message.MemoryPressure = (flags & 2) != 0;
         message.ObservedUtcTicks = reader.Unsigned();
+        message.CampaignDeferred = (flags & 4) != 0;
         return message;
     }
 }
