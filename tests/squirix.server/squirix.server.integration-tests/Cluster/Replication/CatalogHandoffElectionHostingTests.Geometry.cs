@@ -24,10 +24,9 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed partial class CatalogHandoffElectionHostingTests
 {
     private sealed record GeometryRound(
-        Authority Metadata,
+        (ServerApplication App, Uri Address)[] Nodes,
         Authority Source,
-        CatalogHostState Catalog,
-        RangeHandoffDriver.Peers Peers,
+        ReplicaNetworkFaults? Election,
         RespSocketProbe Writer,
         RespSocketProbe Reader,
         string[] Keys,
@@ -36,7 +35,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
         Guid Owner,
         ulong Boundary)
     {
-        internal static async Task VerifyGeometryAsync((ServerApplication App, Uri Address)[] nodes, CursorHosts control, CancellationToken token)
+        internal static async Task VerifyGeometryAsync(
+            (ServerApplication App, Uri Address)[] nodes, CursorHosts control, CancellationToken token, ReplicaNetworkFaults? election = null)
         {
             var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
             var services = metadata.App.Services;
@@ -50,13 +50,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var right = parent with { Id = Guid.NewGuid(), Start = boundary, Epoch = parent.Epoch + 1 };
             var merged = parent with { Id = Guid.NewGuid(), Epoch = parent.Epoch + 2 };
             string[] keys = [KeyInRange(in left, "geometry-left"), KeyInRange(in right, "geometry-right")];
-            var peers = ConnectParticipants(services).RangePeers(catalog, services.Require<ReplicaGroupCommitters>(), null);
             await using var writer = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(source.App), token);
             await using var reader = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(source.App), token);
             var output = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? control.StorageDirectory;
             _ = Directory.CreateDirectory(output);
-            var prefix = Path.Join(output, $"geometry-rf{nodes.Length}");
-            var round = new GeometryRound(metadata, source, catalog, peers, writer, reader, keys, nodes.Length, prefix, parent.Owner, boundary);
+            var prefix = Path.Join(output, election == null ? $"geometry-rf{nodes.Length}" : "election-geometry");
+            var round = new GeometryRound(nodes, source, election, writer, reader, keys, nodes.Length, prefix, parent.Owner, boundary);
             var history = await GeometryRegisters.RunAsync(
                 source.Address,
                 keys,
@@ -81,30 +80,41 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await RegisterEffects.VerifyAsync(prefix + ".effects.json", volumes, history, token);
         }
 
-        internal static Task AdvanceAsync(CatalogHostState catalog, RangeHandoffDriver.Peers peers, RangeChange change, bool release, CancellationToken token)
+        internal static async Task<CatalogCheckpoint> AdvanceAsync(
+            (ServerApplication App, Uri Address)[] nodes, CatalogCheckpoint before, RangeChange change, bool release, CancellationToken token)
         {
-            return catalog.WaitUntilValueAsync(
-                async (host, stopping) =>
+            CatalogCheckpoint? completed = null;
+            await nodes.WaitUntilValueAsync(
+                async (hosts, stopping) =>
                 {
-                    var current = host.Current!;
+                    // A catalog election can replace the command endpoint while the owner fence is held.
+                    if (CurrentLeader(hosts, before) is not { } leader)
+                        return false;
+
+                    var (current, peers) = leader;
                     var proof = current.Ranges!.Metadata.Decisions.Single(item => item.Change.SameAs(change));
                     if (proof.Aborted || (!release && proof.Published != 0))
                         throw new InvalidDataException("Geometry transition missed its committed fence.");
                     if (release ? proof.Released != 0 : proof.Decision != 0)
+                    {
+                        completed = current;
                         return true;
+                    }
+
                     try
                     {
                         _ = await RangeGeometryDriver.AdvanceAsync(current, proof, peers, stopping);
                     }
                     catch (Exception error) when (CatalogHandoffWorker.Retryable(error))
                     {
-                        // Re-read the catalog before retrying an ambiguous owner response.
+                        // Resolve authority and the exact committed attempt again on the next pass.
                     }
 
                     return false;
                 },
                 TimeSpan.FromSeconds(10),
                 token);
+            return completed!;
         }
 
         internal async Task RunAsync(RangeRoute[] parents, RangeRoute[] successors, string value, GeometryRegisters registers, CancellationToken token)
@@ -118,7 +128,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
 
             var oldHints = Array.ConvertAll(Keys, key => CursorWire.DirectHint(Source, CursorWire.Cache, key, parents[0].Epoch));
-            var state = Catalog.Current!;
+            var metadata = await FindLeaderAsync(Nodes, CatalogLogCommand.GroupId, null, token);
+            await WaitForCatalogAsync(metadata, Source.App.Services.Require<CatalogHostState>().Current!.Revision, token);
+            var state = metadata.App.Services.Require<CatalogHostState>().Current!;
+            foreach (var parent in parents)
+                _ = await Assert.That(state.Ranges!.Routes.Contains(parent)).IsTrue();
             var configuration = RangeDecisionLedger.Configuration(state, Owner);
             var change = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), configuration, configuration, [.. parents], [.. successors]);
             var command = new CatalogLogCommand(
@@ -131,24 +145,48 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 null,
                 null,
                 Range: new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change));
-            _ = await Metadata.Committer.CommitCatalogAsync(command, token);
-            await AdvanceAsync(change, false, token);
-            await WaitForCatalogAsync(Source, Catalog.Current!.Revision, token);
+            var reserved = await metadata.Committer.CommitCatalogAsync(command, token);
+            var decided = await AdvanceAsync(Nodes, reserved, change, false, token);
+            await WaitForCatalogAsync(Source, decided.Revision, token);
             await CursorWire.VerifyRefusedAsync(Source, parents[0].Epoch, Keys, false, null, token);
             await CursorWire.VerifyRespRefusedAsync(Source.App, Keys, (null, Source, parents[0].Epoch), token);
+            if (Election != null && parents.Length == 2)
+                await FullRestart.RangeRestart.ElectSuccessorAsync(Nodes, metadata, Election, token);
+
             var active = registers.Position;
             long releasing = 0;
+            var published = decided;
             await registers.ExerciseFenceAsync(
-                () =>
+                async () =>
                 {
                     releasing = registers.Position;
-                    return AdvanceAsync(change, true, token);
+                    published = await AdvanceAsync(Nodes, decided, change, true, token);
                 },
                 token);
             var released = registers.Position;
-            var published = Catalog.Current;
             await WaitForCatalogAsync(Source, published.Revision, token);
             await VerifyAsync(published, change, oldHints, value, registers, (active, releasing, released), token);
+        }
+
+        private static (CatalogCheckpoint Current, RangeHandoffDriver.Peers Peers)? CurrentLeader(
+            (ServerApplication App, Uri Address)[] hosts, CatalogCheckpoint before)
+        {
+            foreach (var (app, _) in hosts)
+            {
+                var services = app.Services;
+                var committers = services.Require<ReplicaGroupCommitters>();
+                if (committers.FindAuthorized(CatalogLogCommand.GroupId) is not { Tenure.Authorized: true })
+                    continue;
+
+                var catalog = services.Require<CatalogHostState>();
+                if (catalog.Current is not { } current || current.Revision < before.Revision)
+                    continue;
+                return current.ClusterId == before.ClusterId
+                    ? (current, ConnectParticipants(services).RangePeers(catalog, committers, null))
+                    : throw new InvalidDataException("Unexpected cluster during geometry transition.");
+            }
+
+            return null;
         }
 
         private static Guid[] RouteIds(ReadOnlySpan<RangeRoute> routes)
@@ -220,8 +258,5 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await File.WriteAllTextAsync(Prefix + "." + witness.Operation + ".json", json, token);
             await Console.Out.WriteLineAsync(("geometry-history " + json).AsMemory(), token);
         }
-
-        private Task AdvanceAsync(RangeChange change, bool release, CancellationToken token) =>
-            AdvanceAsync(Catalog, Peers, change, release, token);
     }
 }

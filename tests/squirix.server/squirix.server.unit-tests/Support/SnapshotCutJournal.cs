@@ -57,7 +57,7 @@ internal sealed class SnapshotCutJournal : IJournalCoordinator
     public ulong NextSequence { get; }
 
     /// <inheritdoc />
-    public double RecentAppendLatencyMs => 0;
+    public double RecentAppendLatencyMs { get; set; }
 
     /// <inheritdoc />
     public long UsedBytes => 0;

@@ -15,6 +15,8 @@ internal sealed class CatalogHandoffLoad
     private HandoffPressure _processPressure;
     private HandoffPressure _hostPressure;
     private long? _lastHostSample;
+    private long? _observedAppends;
+    private long _observedAt;
 
     internal CatalogHandoffLoad(TimeProvider clock)
     {
@@ -22,7 +24,7 @@ internal sealed class CatalogHandoffLoad
         _sampleTime = clock.GetTimestamp();
     }
 
-    internal static HandoffPressure ObserveGroup(ReplicaGroupCommitter group)
+    internal HandoffPressure ObserveGroup(ReplicaGroupCommitter group)
     {
         var pressure = HandoffPressure.None;
         if (group.Combiner.HasWaiters || group.RunningPipeline?.HasSlowRead == true)
@@ -32,7 +34,7 @@ internal sealed class CatalogHandoffLoad
             pressure |= HandoffPressure.Memory;
 
         if (group.AppendProgress().Refused || group.LocalAppends.HasSlowDurability ||
-            (group.HandoffDurability is IJournalCoordinator journal && (journal.AtHighWater || journal.RecentAppendLatencyMs >= 10)))
+            (group.HandoffDurability is IJournalCoordinator journal && JournalBusy(journal)))
             pressure |= HandoffPressure.Storage;
 
         if (group.Election?.ObserveStatus() is { HasMajorityContact: false } ||
@@ -43,6 +45,25 @@ internal sealed class CatalogHandoffLoad
             pressure |= HandoffPressure.Quorum;
 
         return pressure;
+    }
+
+    internal bool JournalBusy(IJournalCoordinator journal)
+    {
+        // All groups on this host share one journal. Its latency average only changes on append.
+        // Repeated observations of the same sample must not block the next split indefinitely.
+        lock (_sync)
+        {
+            var count = journal.AppendedOps;
+            var now = _clock.GetTimestamp();
+            if (_observedAppends != count)
+            {
+                _observedAppends = count;
+                _observedAt = now;
+            }
+
+            return journal.AtHighWater ||
+                   (journal.RecentAppendLatencyMs >= 10 && _clock.GetElapsedTime(_observedAt, now) < TimeSpan.FromSeconds(1));
+        }
     }
 
     internal HandoffPressure ObserveProcess()

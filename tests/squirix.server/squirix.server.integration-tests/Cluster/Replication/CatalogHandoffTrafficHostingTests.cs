@@ -88,6 +88,13 @@ public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
     public Task SplitAndMergeFenceRegisters(int replicas, CancellationToken token) =>
         TrafficScenarios.GeometryAsync(replicas, token);
 
+    /// <summary>Replace the catalog leader after deciding the merge and before publishing it.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Timeout(60_000)]
+    public Task MergeFenceSurvivesCatalogElection(CancellationToken token) =>
+        TrafficScenarios.GeometryElectionAsync(token);
+
     /// <summary>Keep conditional results, atomic deletes, isolated expiry and scan revisions across both ownership changes.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]

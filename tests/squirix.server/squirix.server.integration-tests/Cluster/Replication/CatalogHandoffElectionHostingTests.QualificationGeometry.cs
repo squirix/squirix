@@ -26,8 +26,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 routes[0].Owner == routes[3].Owner || routes[0].Epoch != routes[1].Epoch || routes[0].End != routes[1].Start)
                 throw new InvalidDataException("Expected adjacent equal-epoch ranges on the control owner and an independent destination.");
 
-            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            await WaitForCatalogAsync(metadata, prepared.Revision, token);
             var owner = await FindLeaderAsync(hosts, routes[0].Owner.ToString("N"), null, token);
             await WaitForCatalogAsync(owner, prepared.Revision, token);
             await using var bytes = new MemoryStream();
@@ -48,15 +46,15 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     var parent = routes[i];
                     var middle = checked((ulong)((parent.Start + parent.End) / 2));
                     var children = Split(in parent, middle);
-                    current = await ApplyAsync(metadata, current, [parent], children, writer, token);
-                    current = await ApplyAsync(metadata, current, children, [Merge(in children[0], in children[1])], writer, token);
+                    current = await ApplyAsync(hosts, current, [parent], children, writer, token);
+                    current = await ApplyAsync(hosts, current, children, [Merge(in children[0], in children[1])], writer, token);
                 }
             }
             else
             {
                 var parent = Merge(routes[0], routes[1]);
-                current = await ApplyAsync(metadata, current, [routes[0], routes[1]], [parent], writer, token);
-                current = await ApplyAsync(metadata, current, [parent], Split(in parent, routes[1].Start), writer, token);
+                current = await ApplyAsync(hosts, current, [routes[0], routes[1]], [parent], writer, token);
+                current = await ApplyAsync(hosts, current, [parent], Split(in parent, routes[1].Start), writer, token);
             }
 
             writer.WriteEndArray();
@@ -96,8 +94,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
             left with { Id = Guid.NewGuid(), End = right.End, Epoch = checked(Math.Max(left.Epoch, right.Epoch) + 1) };
 
         private static async Task<CatalogCheckpoint> ApplyAsync(
-            Authority metadata, CatalogCheckpoint before, RangeRoute[] parents, RangeRoute[] successors, Utf8JsonWriter writer, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts, CatalogCheckpoint before, RangeRoute[] parents, RangeRoute[] successors, Utf8JsonWriter writer, CancellationToken token)
         {
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            await WaitForCatalogAsync(metadata, before.Revision, token);
             var services = metadata.App.Services;
             var catalog = services.Require<CatalogHostState>();
             var state = catalog.Current!;
@@ -117,11 +117,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 null,
                 null,
                 Range: new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change));
-            _ = await metadata.Committer.CommitCatalogAsync(command, token);
-            var peers = ConnectParticipants(services).RangePeers(catalog, services.Require<ReplicaGroupCommitters>(), null);
-            await GeometryRound.AdvanceAsync(catalog, peers, change, false, token);
-            await GeometryRound.AdvanceAsync(catalog, peers, change, true, token);
-            var published = catalog.Current!;
+            var reserved = await metadata.Committer.CommitCatalogAsync(command, token);
+            var decided = await GeometryRound.AdvanceAsync(hosts, reserved, change, false, token);
+            var published = await GeometryRound.AdvanceAsync(hosts, decided, change, true, token);
             var map = published.Ranges!;
             var proof = map.Metadata.Decisions.Single(item => item.Change.SameAs(change));
             var previous = state.Ranges.Routes;

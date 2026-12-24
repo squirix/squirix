@@ -10,6 +10,7 @@ using Squirix.Server.Composition;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
@@ -128,10 +129,7 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
                 var host = hosts[i];
                 var view = catalogs[i].Current;
                 var ranges = view?.Ranges;
-                var metadata = host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId);
-                var pressure = metadata == null
-                    ? "no-authority"
-                    : $"{CatalogHandoffLoad.ObserveGroup(metadata) | host.Services.Require<CatalogHandoffLoad>().ObserveProcess()}";
+                var pressure = DescribePressure(host);
                 var decisions = "no-map";
                 if (ranges != null)
                 {
@@ -147,6 +145,20 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
 
             throw new TimeoutException($"Expansion {operation:N} stalled. {string.Join("; ", reports)}", error);
         }
+    }
+
+    private static string DescribePressure(ServerApplication host)
+    {
+        var metadata = host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId);
+        if (metadata == null)
+            return "no-authority";
+
+        var load = host.Services.Require<CatalogHandoffLoad>();
+        var pressure = load.ObserveGroup(metadata) | load.ObserveProcess();
+        return metadata.HandoffDurability is IJournalCoordinator journal
+            ? $"{pressure} refused={metadata.AppendProgress().Refused} slow={metadata.LocalAppends.HasSlowDurability}" +
+              $" highWater={journal.AtHighWater} appends={journal.AppendedOps} latencyMs={journal.RecentAppendLatencyMs} journalBusy={load.JournalBusy(journal)}"
+            : $"{pressure} journal=absent";
     }
 
     private static async Task VerifyExpansionAsync(CatalogHostState[] catalogs, RangeRoute parent, RangeCatalogState expected, Guid target, Guid operation)

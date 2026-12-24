@@ -40,7 +40,21 @@ public sealed partial class CatalogHandoffElectionHostingTests
             Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, probe: CursorHandoff.LiveTrafficAsync);
 
         internal static Task GeometryAsync(int replicas, CancellationToken token) =>
-            Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, replicas: replicas, probe: GeometryRound.VerifyGeometryAsync);
+            Handoff.RunHandoffAsync(
+                new HandoffScenario(FunctionalTransfer: true),
+                token,
+                replicas: replicas,
+                probe: static (nodes, control, stopping) => GeometryRound.VerifyGeometryAsync(nodes, control, stopping));
+
+        internal static Task GeometryElectionAsync(CancellationToken token)
+        {
+            var network = new ReplicaNetworkFaults();
+            return Handoff.RunHandoffAsync(
+                new HandoffScenario(FunctionalTransfer: true),
+                token,
+                network,
+                probe: (nodes, control, stopping) => GeometryRound.VerifyGeometryAsync(nodes, control, stopping, network));
+        }
 
         internal static Task RoundTripAsync(CancellationToken token) =>
             Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, probe: static (nodes, control, stopping) => Traffic.VerifyAsync(nodes, control, stopping));

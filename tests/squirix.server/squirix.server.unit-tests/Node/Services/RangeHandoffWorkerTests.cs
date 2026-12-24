@@ -6,6 +6,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
@@ -24,6 +25,30 @@ public sealed class RangeHandoffWorkerTests
     private static readonly RangeRoute Successor = Parent with { Id = Id(5), Owner = Target, Epoch = 2 };
     private static readonly RangeChange Change = new(Id(6), Id(7), 1, 1, [Parent], [Successor]);
     private static readonly RangeTransferIdentity Identity = RangeHandoffProof.Identity(Cluster, Change);
+
+    /// <summary>Only new journal samples renew a latency pause. High water remains blocking until cleared.</summary>
+    [Test]
+    public async Task IdleJournalDoesNotBlockExpansion()
+    {
+        var clock = new FakeTimeProvider();
+        var load = new CatalogHandoffLoad(clock);
+        await using var journal = new SnapshotCutJournal(1, 1) { RecentAppendLatencyMs = 10 };
+        _ = await Assert.That(load.JournalBusy(journal)).IsTrue();
+        clock.Advance(TimeSpan.FromMilliseconds(999));
+        _ = await Assert.That(load.JournalBusy(journal)).IsTrue();
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        _ = await Assert.That(load.JournalBusy(journal)).IsFalse();
+        journal.AppendedOps++;
+        _ = await Assert.That(load.JournalBusy(journal)).IsTrue();
+        journal.AtHighWater = true;
+        clock.Advance(TimeSpan.FromMinutes(1));
+        _ = await Assert.That(load.JournalBusy(journal)).IsTrue();
+        journal.AtHighWater = false;
+        _ = await Assert.That(load.JournalBusy(journal)).IsFalse();
+        journal.AppendedOps++;
+        journal.RecentAppendLatencyMs = 9;
+        _ = await Assert.That(load.JournalBusy(journal)).IsFalse();
+    }
 
     /// <summary>A transient read failure must never be treated as an absent participant record.</summary>
     /// <param name="token">Test cancellation.</param>
