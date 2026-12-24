@@ -1,5 +1,8 @@
 using System;
+using System.IO;
 using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,10 +25,15 @@ namespace Squirix.Server.IntegrationTests;
 /// <summary>Checks the negotiated peer channel between independently composed native node listeners.</summary>
 public sealed class NativePeerTransportTests
 {
+    private const int ClusterTimeoutMilliseconds = 30_000;
+    private const int TestTimeoutMilliseconds = 15_000;
+    private static readonly TimeSpan CompletionTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DialTimeout = TimeSpan.FromSeconds(5);
+
     /// <summary>Both roles exchange binary messages under mTLS and preserve explicit peer operation statuses.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Timeout(30_000)]
+    [Timeout(ClusterTimeoutMilliseconds)]
     public async Task AuthenticatedNodesExchangePeerFrames(CancellationToken cancellationToken)
     {
         using var firstPort = ListenPortPool.IntegrationTests.HoldPort();
@@ -42,7 +50,7 @@ public sealed class NativePeerTransportTests
             _ = await Assert.That(pong.CalculateSize()).IsEqualTo(0);
             var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
                 lease.Client.SendAsync(Unsafe.BitCast<byte, PeerOperation>(byte.MaxValue), new SetAsyncResponse(), SetAsyncResponse.Parser, lease.Token),
-                TimeSpan.FromSeconds(5),
+                CompletionTimeout,
                 TimeProvider.System,
                 cancellationToken);
             _ = await Assert.That(refused.StatusCode).IsEqualTo(FrameStatus.Unimplemented);
@@ -56,10 +64,61 @@ public sealed class NativePeerTransportTests
         }
     }
 
+    /// <summary>The listener echoes each request ID and refuses its reuse on the same TLS session.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Timeout(TestTimeoutMilliseconds)]
+    public async Task PipelinedFramesKeepTheirOwnStatus(CancellationToken token)
+    {
+        using var firstPort = ListenPortPool.IntegrationTests.HoldPort();
+        using var secondPort = ListenPortPool.IntegrationTests.HoldPort();
+        ClusterIdentity? identity = null;
+        var peers = ClusterIdentity.CreatePeers([new ClusterNode("nodeA", firstPort.HttpUri), new ClusterNode("nodeB", secondPort.HttpUri)], ref identity);
+        using var owner = identity!;
+        await using var first = await StartNodeAsync(firstPort, peers, owner, "nodeA", token);
+        await using var second = await StartNodeAsync(secondPort, peers, owner, "nodeB", token);
+        try
+        {
+            var address = peers[1].InterNodeUri!;
+            var material = first.Services.GetRequiredService<MtlsCertificate>();
+            var verifier = new PeerHandshakeVerifier(material.PeerChains!, TimeProvider.System, NullLogger.Instance);
+            var tls = NativePeerClient.CreateTlsOptions(address.DnsSafeHost, "nodeB", material, verifier);
+            using var socket = new TcpClient();
+            await socket.ConnectAsync(address.DnsSafeHost, address.Port, token);
+            await using var stream = new SslStream(socket.GetStream());
+            await stream.AuthenticateAsClientAsync(tls, token);
+            var frames = GC.AllocateUninitializedArray<byte>(2 * PeerFrames.RequestBytes);
+            var ping = new PeerFrames.Request(0, -1, PeerOperation.Ping, 0, 0, 0, Id: 17);
+            var unknown = ping with { Operation = Unsafe.BitCast<byte, PeerOperation>(byte.MaxValue), Id = 19 };
+            PeerFrames.WriteRequest(frames, in ping);
+            PeerFrames.WriteRequest(frames.AsSpan(PeerFrames.RequestBytes), in unknown);
+            await stream.WriteAsync(frames, token);
+            var replies = new (long Id, FrameStatus Status)[2];
+            var header = GC.AllocateUninitializedArray<byte>(PeerFrames.ReplyBytes);
+            for (var i = 0; i < replies.Length; i++)
+            {
+                await stream.ReadExactlyAsync(header, token);
+                var (status, size) = PeerFrames.ReadReply(header);
+                _ = await Assert.That(size).IsEqualTo(0);
+                replies[i] = (PeerFrames.ReadReplyId(header), Unsafe.BitCast<int, FrameStatus>(status));
+            }
+
+            _ = await Assert.That(replies).Contains((17L, FrameStatus.Ok));
+            _ = await Assert.That(replies).Contains((19L, FrameStatus.Unimplemented));
+            await stream.WriteAsync(frames.AsMemory(PeerFrames.RequestBytes), token);
+            await ExpectClosedAsync(stream, token);
+        }
+        finally
+        {
+            await first.StopAsync(CancellationToken.None);
+            await second.StopAsync(CancellationToken.None);
+        }
+    }
+
     /// <summary>A transfer waiting for its connection and a second queued transfer leave the peer available for control traffic.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Timeout(30_000)]
+    [Timeout(ClusterTimeoutMilliseconds)]
     public async Task ControlCallsBypassQueuedStateTransfers(CancellationToken cancellationToken)
     {
         using var firstPort = ListenPortPool.IntegrationTests.HoldPort();
@@ -86,7 +145,7 @@ public sealed class NativePeerTransportTests
                 return new DnsEndPoint(address.DnsSafeHost, address.Port);
             }
 
-            using var channel = new NativePeerClient((address, "nodeB"), material, verifier, new TrackedConnections(), TimeSpan.FromSeconds(5), null, new PeerSocketOptions(tls, ResolveAsync));
+            using var channel = new NativePeerClient((address, "nodeB"), material, verifier, new TrackedConnections(), DialTimeout, null, new PeerSocketOptions(tls, ResolveAsync));
             using var transfer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var firstTransfer = channel.SendAsync(PeerOperation.TransferReplicaState, new SetAsyncResponse(), SetAsyncResponse.Parser, transfer.Token);
             await entered.Task.WaitAsync(cancellationToken);
@@ -101,7 +160,7 @@ public sealed class NativePeerTransportTests
             finally
             {
                 await transfer.CancelAsync();
-                _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(Task.WhenAll(firstTransfer, queuedTransfer), TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+                _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(Task.WhenAll(firstTransfer, queuedTransfer), CompletionTimeout, TimeProvider.System, cancellationToken);
                 _ = await Assert.That(firstTransfer.IsCanceled).IsTrue();
                 _ = await Assert.That(queuedTransfer.IsCanceled).IsTrue();
             }
@@ -110,6 +169,18 @@ public sealed class NativePeerTransportTests
         {
             await first.StopAsync(CancellationToken.None);
             await second.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task ExpectClosedAsync(SslStream stream, CancellationToken token)
+    {
+        try
+        {
+            _ = await Assert.That(await stream.ReadAsync(new byte[1], token)).IsEqualTo(0);
+        }
+        catch (IOException)
+        {
+            // The peer can reset the TCP socket instead of sending close_notify.
         }
     }
 

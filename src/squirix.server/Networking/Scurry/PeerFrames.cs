@@ -13,17 +13,18 @@ using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Networking.Scurry;
 
-/// <summary>Version-two peer RPC framing over mutually authenticated TLS. One in-flight call owns a stream.</summary>
+/// <summary>Correlated peer RPC frames over mutually authenticated TLS.</summary>
 internal static class PeerFrames
 {
-    internal const int ReplyBytes = 8;
-    internal const int RequestBytes = 20;
+    internal const int MaxInFlight = 8;
+    internal const int ReplyBytes = 16;
+    internal const int RequestBytes = 28;
     internal static readonly TimeSpan IdleTimeout = RpcAttemptTimeout.PerAttempt;
-    internal static readonly SslApplicationProtocol Protocol = new("squirix-peer/2");
+    internal static readonly SslApplicationProtocol Protocol = new("squirix-peer/3");
     internal static readonly UTF8Encoding Text = new(false, true);
     private const int BinaryTraceParentFlag = 1 << 28;
     private const int DigestFingerprintFlag = 1 << 27;
-    private const uint Magic = 0x53515032;
+    private const uint Magic = 0x53515033;
     private const int SizeMask = 0x00ff_ffff;
     private static readonly SearchValues<char> UppercaseHex = SearchValues.Create("0123456789ABCDEF");
 
@@ -47,6 +48,8 @@ internal static class PeerFrames
             : (status, size);
     }
 
+    internal static long ReadReplyId(ReadOnlySpan<byte> header) => ReadId(header[8..]);
+
     internal static Request ReadRequest(ReadOnlySpan<byte> header)
     {
         var body = ReadPackedWord(header);
@@ -59,14 +62,17 @@ internal static class PeerFrames
             (metadata >>> 10) & 0x1ff,
             metadata & 0x3ff,
             (metadata & DigestFingerprintFlag) != 0,
-            (metadata & BinaryTraceParentFlag) != 0);
+            (metadata & BinaryTraceParentFlag) != 0,
+            ReadId(header[20..]));
         var invalid = (request.Body > EntryLimits.MaxReceiveMessageSizeBytes && request.Body != Frames.ExtendedSize) || !HasValidMetadata(in request, metadata) ||
             request.Budget is < -1 or 0 || request.Budget > (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
         return invalid ? throw new InvalidDataException("Invalid peer frame dimensions or deadline.") : request;
     }
 
-    internal static void WriteReply(Span<byte> header, int status, int length)
+    internal static void WriteReply(Span<byte> header, int status, int length, long id = 1)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id);
+        BinaryPrimitives.WriteInt64BigEndian(header[8..], id);
         ArgumentOutOfRangeException.ThrowIfNegative(status);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(status, 16);
         ArgumentOutOfRangeException.ThrowIfNegative(length);
@@ -77,6 +83,8 @@ internal static class PeerFrames
 
     internal static void WriteRequest(Span<byte> header, in Request request)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(request.Id);
+        BinaryPrimitives.WriteInt64BigEndian(header[20..], request.Id);
         if (!HasValidSendBody(request.Body) || request.Fingerprint < 0 || request.Parent < 0 || request.State < 0 || !HasValidMetadata(in request, 0))
             throw new ArgumentOutOfRangeException(nameof(request));
 
@@ -97,6 +105,12 @@ internal static class PeerFrames
 
     private static bool HasValidSendBody(int size) => size is >= 0 and <= EntryLimits.MaxSendMessageSizeBytes || size == Frames.ExtendedSize;
 
+    private static long ReadId(ReadOnlySpan<byte> bytes)
+    {
+        var id = BinaryPrimitives.ReadInt64BigEndian(bytes);
+        return id > 0 ? id : throw new InvalidDataException("Invalid peer correlation identifier.");
+    }
+
     private static int ReadPackedWord(ReadOnlySpan<byte> header)
     {
         var word = BinaryPrimitives.ReadUInt64BigEndian(header);
@@ -106,7 +120,7 @@ internal static class PeerFrames
     }
 
     [StructLayout(LayoutKind.Auto)]
-    internal readonly record struct Request(int Body, long Budget, PeerOperation Operation, int Fingerprint, int Parent, int State, bool FingerprintIsDigest = false, bool TraceParentIsBinary = false)
+    internal readonly record struct Request(int Body, long Budget, PeerOperation Operation, int Fingerprint, int Parent, int State, bool FingerprintIsDigest = false, bool TraceParentIsBinary = false, long Id = 1)
     {
         internal int Metadata => Fingerprint + Parent + State;
     }

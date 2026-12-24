@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Security;
@@ -17,6 +18,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Threading;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Networking.Peer;
@@ -24,6 +26,8 @@ namespace Squirix.Server.Networking.Peer;
 /// <summary>Dispatches authenticated peer frames on the cluster listener.</summary>
 internal sealed class NativePeerEndpoint
 {
+    private static readonly TimeSpan FrameReceiveTimeout = TimeSpan.FromSeconds(30);
+
     private readonly IServiceProvider _services;
     private readonly VerifiedPeerCertificates _verifier;
     private readonly int _port;
@@ -49,7 +53,7 @@ internal sealed class NativePeerEndpoint
         };
     }
 
-    internal static async Task WriteAsync(Stream stream, BinaryResponse reply, TimeProvider clock, CancellationToken abort)
+    internal static async Task WriteAsync(Stream stream, BinaryResponse reply, TimeProvider clock, CancellationToken abort, long id = 1)
     {
         using var writing = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, clock, abort);
         var length = reply.Payload?.CalculateSize() ?? 0;
@@ -64,7 +68,7 @@ internal sealed class NativePeerEndpoint
             using var message = new WireSegments();
             const int headerSize = PeerFrames.ReplyBytes + Frames.ExtendedReplyBytes;
             var header = message.GetMemory(headerSize);
-            PeerFrames.WriteReply(header.Span, Unsafe.BitCast<FrameStatus, int>(reply.Status), Frames.ExtendedSize);
+            PeerFrames.WriteReply(header.Span, Unsafe.BitCast<FrameStatus, int>(reply.Status), Frames.ExtendedSize, id);
             Frames.WriteExtendedSize(header.Span[PeerFrames.ReplyBytes..], length);
             message.Advance(headerSize);
             reply.Payload!.WriteTo(message);
@@ -75,7 +79,7 @@ internal sealed class NativePeerEndpoint
         var packet = ArrayPool<byte>.Shared.Rent(PeerFrames.ReplyBytes + length);
         try
         {
-            PeerFrames.WriteReply(packet, Unsafe.BitCast<FrameStatus, int>(reply.Status), length);
+            PeerFrames.WriteReply(packet, Unsafe.BitCast<FrameStatus, int>(reply.Status), length, id);
             reply.Payload?.WriteTo(packet.AsSpan(PeerFrames.ReplyBytes, length));
             await stream.WriteAsync(packet.AsMemory(0, PeerFrames.ReplyBytes + length), writing.Token).ConfigureAwait(false);
         }
@@ -92,20 +96,78 @@ internal sealed class NativePeerEndpoint
             return;
         using var buffer = MemoryPool<byte>.Shared.Rent(PeerFrames.RequestBytes);
         var header = buffer.Memory[..PeerFrames.RequestBytes];
-        while (!graceful.IsCancellationRequested)
+        using var stopped = CancellationTokenSource.CreateLinkedTokenSource(abort);
+        using var reading = CancellationTokenSource.CreateLinkedTokenSource(graceful, stopped.Token);
+        using var writer = new AsyncSemaphore(1);
+        var connection = new Connection(stream, certificate, writer, stopped, reading.Token);
+        var calls = new List<Task>(PeerFrames.MaxInFlight);
+        long lastId = 0;
+        try
         {
-            if (!await TryReadHeaderAsync(stream, header, TimeProvider.System, graceful).ConfigureAwait(false))
-                return;
+            while (!reading.IsCancellationRequested)
+            {
+                if (!await ReadWhileServingAsync(stream, header, calls, reading.Token).ConfigureAwait(false))
+                    break;
+                var frame = PeerFrames.ReadRequest(header.Span);
+                if (frame.Id <= lastId || !_verifier.TryVerify(certificate, out _))
+                    break;
+                lastId = frame.Id;
 
-            if (!_verifier.TryVerify(certificate, out _))
-                return;
-            var frame = PeerFrames.ReadRequest(header.Span);
-            var processed = frame.Body == Frames.ExtendedSize
-                ? await ProcessExtendedAsync(stream, header, frame, certificate, graceful, abort).ConfigureAwait(false)
-                : await ProcessAsync(stream, frame, certificate, graceful, abort).ConfigureAwait(false);
-            if (!processed)
-                return;
+                // The next header is safe to read only once this call owns its complete body.
+                var consumed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                calls.Add(ReceiveAsync(connection, header, frame, consumed));
+                if (!await consumed.Task.ConfigureAwait(false))
+                    break;
+            }
         }
+        finally
+        {
+            // Drain admitted requests on graceful host shutdown. A lost transport cannot deliver their replies.
+            if (!graceful.IsCancellationRequested)
+                await stopped.CancelAsync().ConfigureAwait(false);
+            await Task.WhenAll(calls).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<bool> ReadWhileServingAsync(Stream stream, Memory<byte> header, List<Task> calls, CancellationToken token)
+    {
+        if (calls.Count == PeerFrames.MaxInFlight)
+            _ = await Task.WhenAny(calls).ConfigureAwait(false);
+
+        _ = calls.RemoveAll(static call => call.IsCompletedSuccessfully);
+        if (calls.Count == 0)
+            return await TryReadHeaderAsync(stream, header, TimeProvider.System, token).ConfigureAwait(false);
+
+        // A long-running request is activity. Start the idle timer only once all of its replies have been written.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var read = stream.ReadAtLeastAsync(header, header.Length, false, timeout.Token).AsTask();
+        calls.Add(read);
+        try
+        {
+            while (calls.Count > 1 && !read.IsCompleted)
+            {
+                var finished = await Task.WhenAny(calls).ConfigureAwait(false);
+                if (finished == read)
+                    break;
+                if (finished.IsFaulted || finished.IsCanceled)
+                    break;
+                _ = calls.Remove(finished);
+            }
+
+            timeout.CancelAfter(PeerFrames.IdleTimeout);
+        }
+        finally
+        {
+            _ = calls.Remove(read);
+        }
+
+        var count = await read.ConfigureAwait(false);
+        return count switch
+        {
+            0 => false,
+            _ when count == header.Length => true,
+            _ => throw new EndOfStreamException("Truncated peer request header."),
+        };
     }
 
     private static string? ReadTraceParent(in PeerFrames.Request frame, byte[] metadata)
@@ -124,73 +186,106 @@ internal sealed class NativePeerEndpoint
         ArrayPool<byte>.Shared.Return(metadata, true);
     }
 
-    private async Task<bool> ProcessExtendedAsync(SslStream stream, Memory<byte> header, PeerFrames.Request frame, X509Certificate2 certificate, CancellationToken graceful, CancellationToken abort)
+    private async Task ReceiveAsync(Connection connection, Memory<byte> header, PeerFrames.Request frame, TaskCompletionSource<bool> consumed)
     {
-        using var extensionDeadline = new TimedCancellation(PeerFrames.IdleTimeout, TimeProvider.System, graceful);
-        await stream.ReadExactlyAsync(header[..sizeof(int)], extensionDeadline.Token).ConfigureAwait(false);
-        var size = Frames.ReadExtendedSize(header.Span);
-        var admission = _services.Require<LargeCacheRequests>();
-        if (!admission.TryReservePeerFrame(size))
-            return false;
-
+        LargeCacheRequests? admission = null;
         try
         {
-            return await ProcessAsync(stream, frame with { Body = size }, certificate, graceful, abort).ConfigureAwait(false);
+            if (frame.Body == Frames.ExtendedSize)
+            {
+                using var extension = new TimedCancellation(PeerFrames.IdleTimeout, TimeProvider.System, connection.Reading);
+                await connection.Stream.ReadExactlyAsync(header[..sizeof(int)], extension.Token).ConfigureAwait(false);
+                frame = frame with { Body = Frames.ReadExtendedSize(header.Span) };
+                var limits = _services.Require<LargeCacheRequests>();
+                if (!limits.TryReservePeerFrame(frame.Body))
+                    return;
+                admission = limits;
+            }
+
+            await ProcessAsync(connection, frame, consumed, admission != null).ConfigureAwait(false);
+        }
+        catch
+        {
+            if (!connection.Reading.IsCancellationRequested)
+                await connection.Stopped.CancelAsync().ConfigureAwait(false);
+            throw;
         }
         finally
         {
-            admission.ReleasePeerFrame(size);
+            admission?.ReleasePeerFrame(frame.Body);
+            _ = consumed.TrySetResult(false);
         }
     }
 
-    private async Task<bool> ProcessAsync(SslStream stream, PeerFrames.Request frame, X509Certificate2 certificate, CancellationToken graceful, CancellationToken abort)
+    private async Task ProcessAsync(Connection connection, PeerFrames.Request frame, TaskCompletionSource<bool> consumed, bool extended)
     {
+        var (stream, certificate, writer, stopped, reading) = connection;
+        var abort = stopped.Token;
         var clock = _services.Require<TimeProvider>();
-        var started = clock.GetTimestamp();
         TimeSpan? budget = frame.Budget < 0 ? null : TimeSpan.FromTicks(frame.Budget);
-        ServerDeadlineBudget? deadlineBudget = budget is { } time ? new ServerDeadlineBudget(clock, time, started) : null;
+        ServerDeadlineBudget? deadlineBudget = budget is { } time ? new ServerDeadlineBudget(clock, time, clock.GetTimestamp()) : null;
         using var deadline = new TimedCancellation(budget ?? Timeout.InfiniteTimeSpan, clock, abort);
         var meta = ArrayPool<byte>.Shared.Rent(frame.Metadata);
-
-        // Extended frames already hold a reservation. Avoid retaining those buffers in the shared pool.
-        var extended = frame.Body > EntryLimits.MaxReceiveMessageSizeBytes;
         var body = extended ? GC.AllocateUninitializedArray<byte>(frame.Body) : ArrayPool<byte>.Shared.Rent(frame.Body);
-        BinaryResponse reply;
         try
         {
-            var token = deadline.Token;
-            using var reading = CancellationTokenSource.CreateLinkedTokenSource(token, graceful);
-            reading.CancelAfter(TimeSpan.FromSeconds(30));
-            await stream.ReadExactlyAsync(meta.AsMemory(0, frame.Metadata), reading.Token).ConfigureAwait(false);
-            await stream.ReadExactlyAsync(body.AsMemory(0, frame.Body), reading.Token).ConfigureAwait(false);
+            using (var receiving = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, reading))
+            {
+                receiving.CancelAfter(FrameReceiveTimeout);
+                await stream.ReadExactlyAsync(meta.AsMemory(0, frame.Metadata), receiving.Token).ConfigureAwait(false);
+                await stream.ReadExactlyAsync(body.AsMemory(0, frame.Body), receiving.Token).ConfigureAwait(false);
+            }
+
             if (!_verifier.TryVerify(certificate, out var peer))
-                return false;
-            reply = await DispatchAsync(frame, meta, body.AsMemory(0, frame.Body), certificate, peer, deadlineBudget, token).ConfigureAwait(false);
-        }
-        catch (ServerCallException error)
-        {
-            reply = new BinaryResponse(error.StatusCode, error.Error);
-        }
-        catch (SquirixException error)
-        {
-            reply = BinaryResponse.FromError(error);
-        }
-        catch (InvalidDataException)
-        {
-            reply = new BinaryResponse(FrameStatus.InvalidArgument);
-        }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !abort.IsCancellationRequested)
-        {
-            await WriteAsync(stream, new BinaryResponse(FrameStatus.DeadlineExceeded), TimeProvider.System, abort).ConfigureAwait(false);
-            return false;
+                return;
+            consumed.SetResult(true);
+            var reply = await ExecuteAsync(frame, meta, body.AsMemory(0, frame.Body), certificate, peer, deadlineBudget, deadline.Token).ConfigureAwait(false);
+            await writer.WaitAsync(abort).ConfigureAwait(false);
+            try
+            {
+                await WriteAsync(stream, reply, TimeProvider.System, abort, frame.Id).ConfigureAwait(false);
+            }
+            catch
+            {
+                // A partial frame makes the stream unusable for every queued writer.
+                await stopped.CancelAsync().ConfigureAwait(false);
+                throw;
+            }
+            finally
+            {
+                writer.Release();
+            }
         }
         finally
         {
             ReturnFrameBuffers(meta, body, extended);
         }
+    }
 
-        await WriteAsync(stream, reply, TimeProvider.System, abort).ConfigureAwait(false);
-        return true;
+    private async Task<BinaryResponse> ExecuteAsync(
+        PeerFrames.Request frame, byte[] meta, ReadOnlyMemory<byte> body, X509Certificate2 certificate, string peer, ServerDeadlineBudget? deadlineBudget, CancellationToken token)
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            return await DispatchAsync(frame, meta, body, certificate, peer, deadlineBudget, token).ConfigureAwait(false);
+        }
+        catch (ServerCallException error)
+        {
+            return new BinaryResponse(error.StatusCode, error.Error);
+        }
+        catch (SquirixException error)
+        {
+            return BinaryResponse.FromError(error);
+        }
+        catch (InvalidDataException)
+        {
+            return new BinaryResponse(FrameStatus.InvalidArgument);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return new BinaryResponse(FrameStatus.DeadlineExceeded);
+        }
     }
 
     private async Task<BinaryResponse> DispatchAsync(PeerFrames.Request frame, byte[] meta, ReadOnlyMemory<byte> body, X509Certificate2 certificate, string peer, ServerDeadlineBudget? deadlineBudget, CancellationToken cancellationToken)
@@ -223,4 +318,6 @@ internal sealed class NativePeerEndpoint
         correlation.LogResult(correlation.CreateLogScope(fullPath, activity), response.Status);
         return response;
     }
+
+    private sealed record Connection(SslStream Stream, X509Certificate2 Certificate, AsyncSemaphore Writer, CancellationTokenSource Stopped, CancellationToken Reading);
 }

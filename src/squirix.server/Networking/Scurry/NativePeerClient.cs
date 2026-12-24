@@ -1,6 +1,5 @@
 using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -18,26 +17,28 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability;
-using Squirix.Server.Threading;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Networking.Scurry;
 
-/// <summary>Pools mutually authenticated peer streams, reserving each one for a single request and its reply.</summary>
-internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
+/// <summary>Multiplexes correlated requests over a bounded pool of mutually authenticated peer streams.</summary>
+internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposable
 {
+    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan IdleScanInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan ElectionConnectTimeout = TimeSpan.FromSeconds(3);
 
     private readonly PeerHostAddresses _addresses;
     private readonly TrackedConnections _connections;
     private readonly TimeSpan _dial;
-    private readonly byte[] _fingerprint;
-    private readonly bool _fingerprintIsDigest;
-    private readonly List<PeerSession> _idle = [];
+    private readonly (byte[] Bytes, bool IsDigest) _fingerprint;
+    private readonly PeerLane _regular = new(PeerFrames.MaxInFlight);
+    private readonly PeerLane _transfer = new(1);
+    private readonly CancellationTokenSource _shutdown = new();
     private readonly string _peer;
     private readonly Func<CancellationToken, ValueTask<EndPoint>>? _resolveEndpoint;
     private readonly Lock _sync = new();
     private readonly SslClientAuthenticationOptions _tls;
-    private readonly AsyncSemaphore _transfers = new(1);
     private readonly PeerHandshakeVerifier _verifier;
     private bool _closed;
     private ITimer? _idleMonitor;
@@ -51,7 +52,7 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
         _verifier = verifier;
         _connections = connections;
         _dial = dial;
-        (_fingerprint, _fingerprintIsDigest) = PeerFrames.EncodeFingerprint(fingerprint);
+        _fingerprint = PeerFrames.EncodeFingerprint(fingerprint);
         _resolveEndpoint = options?.ResolveEndpoint;
         _tls = options?.Tls ?? CreateTlsOptions(address.DnsSafeHost, peer, material, verifier);
         if (options == null)
@@ -62,15 +63,18 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
 
     public void Dispose()
     {
-        _transfers.Dispose();
         lock (_sync)
         {
+            if (_closed)
+                return;
             _closed = true;
             _idleMonitor?.Dispose();
-            for (var i = 0; i < _idle.Count; i++)
-                _idle[i].Dispose();
-            _idle.Clear();
+            _regular.Dispose();
+            _transfer.Dispose();
         }
+
+        _shutdown.Cancel();
+        _shutdown.Dispose();
     }
 
     public Task<T> SendAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, CancellationToken cancellationToken)
@@ -78,12 +82,10 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
         SendWithDeadlineAsync(operation, request, parser, null, cancellationToken);
 
     public Task<T> SendWithDeadlineAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, ServerDeadlineBudget? budget, CancellationToken cancellationToken)
-        where T : WireMessage
-    {
-        return operation == PeerOperation.TransferReplicaState
-            ? TransferAsync(operation, request, parser, budget, cancellationToken)
-            : ExchangeAsync(operation, request, parser, null, budget, cancellationToken);
-    }
+        where T : WireMessage =>
+        budget is { } deadline
+            ? SendWithinBudgetAsync(operation, request, parser, deadline, cancellationToken)
+            : ExchangeAsync(operation, request, parser, null, null, cancellationToken);
 
     /// <inheritdoc />
     public Task<T> SendElectionAsync<T>(
@@ -135,15 +137,17 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
         return string.Empty;
     }
 
-#pragma warning disable ZA1102 // ExchangeAsync and RentAsync dispose the optional deadline.
-    private static CancellationTokenSource? StartTimeout(TimeSpan duration, TimeProvider? clock) =>
-        clock == null ? null : new CancellationTokenSource(duration, clock);
-#pragma warning restore ZA1102
+    private static TimedCancellation? StartReplyTimeout(PeerOperation operation, (TimeSpan Timeout, TimeProvider Clock)? vote, ServerDeadlineBudget? budget, CancellationToken parent)
+    {
+        if (vote == null && (budget != null || operation == PeerOperation.TransferReplicaState))
+            return null;
+
+        var (timeout, clock) = vote ?? (RpcAttemptTimeout.OperationDeadline, TimeProvider.System);
+        return new TimedCancellation(timeout, clock, parent);
+    }
 
     private ITimer CreateIdleMonitor()
     {
-        var interval = TimeSpan.FromSeconds(1);
-
         if (ExecutionContext.IsFlowSuppressed())
             return Start();
         using var suppression = ExecutionContext.SuppressFlow();
@@ -151,7 +155,22 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
 
         ITimer Start()
         {
-            return TimeProvider.System.CreateTimer(static state => (state as NativePeerClient)?.RemoveClosedSessions(), this, interval, interval);
+            return TimeProvider.System.CreateTimer(static state => (state as NativePeerClient)?.RemoveClosedSessions(), this, IdleScanInterval, IdleScanInterval);
+        }
+    }
+
+    private async Task<T> SendWithinBudgetAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, ServerDeadlineBudget budget, CancellationToken cancellationToken)
+        where T : WireMessage
+    {
+        var ticks = PeerDeadline.RemainingBudget(budget)!.Value;
+        using var timeout = new TimedCancellation(TimeSpan.FromTicks(ticks), budget.Clock, cancellationToken);
+        try
+        {
+            return await ExchangeAsync(operation, request, parser, null, budget, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new ServerCallException(FrameStatus.DeadlineExceeded, "Request deadline exceeded.");
         }
     }
 
@@ -164,47 +183,84 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
         CancellationToken cancellationToken)
         where T : WireMessage
     {
-        _ = PeerDeadline.RemainingBudget(budget);
         var size = request.CalculateSize();
         if (size > Frames.MaxExtendedBodyBytes)
             throw new ServerCallException(FrameStatus.ResourceExhausted, "The request exceeds the peer message limit.");
 
+        var (header, metadata) = CreateRequest(operation, size);
+        var sent = false;
+        var lane = await AcquireWriterAsync(operation, replyBudget, cancellationToken).ConfigureAwait(false);
+        var ownsSlot = true;
+        try
+        {
+            var call = new PendingCall<T>(parser);
+            CancellationTokenSource? replyTimeout = null;
+            var token = cancellationToken;
+            try
+            {
+                try
+                {
+                    var session = await GetSessionAsync(lane, replyBudget?.Clock, token).ConfigureAwait(false);
+                    replyTimeout = StartReplyTimeout(operation, replyBudget, budget, token);
+                    token = replyTimeout?.Token ?? token;
+
+                    var ticks = PeerDeadline.RemainingBudget(budget);
+                    token.ThrowIfCancellationRequested();
+                    var id = session.Register(call);
+                    ownsSlot = false;
+                    var frame = header with { Id = id, Budget = ticks ?? -1 };
+                    sent = true;
+                    await WriteFrameAsync(session, request, frame, metadata, token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    lane.Writer.Release();
+                }
+
+                return await call.WaitAsync(token).ConfigureAwait(false);
+            }
+            finally
+            {
+                replyTimeout?.Dispose();
+            }
+        }
+        catch (OperationCanceledException) when (sent && replyBudget == null && !cancellationToken.IsCancellationRequested)
+        {
+            throw new ServerCallException(FrameStatus.DeadlineExceeded, "The peer did not complete the request before the transport timeout.");
+        }
+        catch (Exception error) when (error is IOException or SocketException or AuthenticationException || (sent && error is ObjectDisposedException))
+        {
+            throw new ServerCallException(FrameStatus.Unavailable, "Peer request failed.", sent ? null : new HttpRequestException(HttpRequestError.ConnectionError, "Could not establish the peer connection.", error));
+        }
+        finally
+        {
+            if (ownsSlot)
+                lane.Capacity.Release();
+        }
+    }
+
+    private (PeerFrames.Request Frame, RequestMetadata Metadata) CreateRequest(PeerOperation operation, int size)
+    {
         var activity = Activity.Current;
         var context = activity is { IdFormat: ActivityIdFormat.W3C } ? activity.Context : default;
         var binaryParent = context.TraceId != default && context.SpanId != default;
         var parentBytes = WireTraceParent.ByteCount;
         var parent = binaryParent ? string.Empty : TraceText(activity?.Id, Frames.MaxTraceParentLength, out parentBytes);
         var state = TraceText(activity?.TraceStateString, Frames.MaxTraceStateLength, out var stateBytes);
-        var sent = false;
-        PeerSession? stream = null;
+        var frame = new PeerFrames.Request(size, -1, operation, _fingerprint.Bytes.Length, parentBytes, stateBytes, _fingerprint.IsDigest, binaryParent);
+        return (frame, new RequestMetadata(parent, state, context));
+    }
+
+    private async Task WriteFrameAsync(PeerSession session, WireMessage request, PeerFrames.Request frame, RequestMetadata metadata, CancellationToken token)
+    {
         try
         {
-            stream = await RentAsync(replyBudget?.Clock, cancellationToken).ConfigureAwait(false);
-            using var replyTimeout = StartTimeout(replyBudget?.Timeout ?? TimeSpan.Zero, replyBudget?.Clock);
-            using var exchange = replyTimeout == null ? null : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, replyTimeout.Token);
-            var token = exchange?.Token ?? cancellationToken;
-
-            var ticks = PeerDeadline.RemainingBudget(budget);
-            var frame = new PeerFrames.Request(size, ticks ?? -1, operation, _fingerprint.Length, parentBytes, stateBytes, _fingerprintIsDigest, binaryParent);
-            var metadata = new RequestMetadata(parent, state, context);
-            token.ThrowIfCancellationRequested();
-            stream.RequestStarted = Stopwatch.GetTimestamp();
-            sent = true;
-            await WriteRequestAsync(stream, request, frame, metadata, token).ConfigureAwait(false);
-
-            var reply = await ReadReplyAsync(stream, parser, stream.ReplyHeader, token).ConfigureAwait(false);
-            await ReturnAsync(stream).ConfigureAwait(false);
-            stream = null;
-            return reply;
+            await WriteRequestAsync(session, request, frame, metadata, token).ConfigureAwait(false);
         }
-        catch (Exception error) when (error is IOException or SocketException or AuthenticationException)
+        catch
         {
-            throw new ServerCallException(FrameStatus.Unavailable, "Peer request failed.", sent ? null : new HttpRequestException(HttpRequestError.ConnectionError, "Could not establish the peer connection.", error));
-        }
-        finally
-        {
-            if (stream != null)
-                await stream.DisposeAsync().ConfigureAwait(false);
+            session.Close(new IOException("The peer request write was interrupted."));
+            throw;
         }
     }
 
@@ -248,8 +304,8 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
             offset += sizeof(int);
         }
 
-        _fingerprint.AsSpan().CopyTo(header[offset..]);
-        offset += _fingerprint.Length;
+        _fingerprint.Bytes.AsSpan().CopyTo(header[offset..]);
+        offset += _fingerprint.Bytes.Length;
         if (frame.TraceParentIsBinary)
             WireTraceParent.Write(header[offset..], metadata.Context);
         else
@@ -258,61 +314,63 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
         _ = PeerFrames.Text.GetBytes(metadata.State, header[(offset + frame.Parent)..]);
     }
 
-    /// <summary>Closes a half-closed idle stream even if the node sends no further calls to its peer.</summary>
     private void RemoveClosedSessions()
     {
         lock (_sync)
         {
-            for (var i = _idle.Count - 1; i >= 0; i--)
+            _regular.Session?.Expire();
+            _transfer.Session?.Expire();
+            if (_regular.Session == null && _transfer.Session == null)
             {
-                var stream = _idle[i];
-                if (stream.CanReuse)
-                    continue;
-
-                _idle.RemoveAt(i);
-                stream.Dispose();
+                _idleMonitor?.Dispose();
+                _idleMonitor = null;
             }
-
-            if (_idle.Count != 0)
-                return;
-            _idleMonitor?.Dispose();
-            _idleMonitor = null;
         }
     }
 
-    private async ValueTask<PeerSession> RentAsync(TimeProvider? electionClock, CancellationToken cancellationToken)
+    private async ValueTask<PeerLane> AcquireWriterAsync(PeerOperation operation, (TimeSpan Timeout, TimeProvider Clock)? election, CancellationToken token)
     {
-        var idle = TakeIdle();
-        if (idle != null)
-            return idle;
+        using var admission = election is { } vote ? new TimedCancellation(vote.Timeout, vote.Clock, token) : null;
+        var waiting = admission?.Token ?? token;
+        var lane = operation == PeerOperation.TransferReplicaState ? _transfer : _regular;
+        await lane.Capacity.WaitAsync(waiting).ConfigureAwait(false);
+        try
+        {
+            await lane.Writer.WaitAsync(waiting).ConfigureAwait(false);
+            return lane;
+        }
+        catch
+        {
+            lane.Capacity.Release();
+            throw;
+        }
+    }
+
+    private async ValueTask<PeerSession> GetSessionAsync(PeerLane lane, TimeProvider? electionClock, CancellationToken cancellationToken)
+    {
+        CancellationToken shutdown;
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            if (lane.Session is { } session)
+            {
+                if (session.CanReuse && session.RemoteCertificate is X509Certificate2 cert && _verifier.VerifyExpectedPeer(cert, _peer))
+                    return session;
+                session.Close(new IOException("The peer connection can no longer be reused."));
+            }
+
+            shutdown = _shutdown.Token;
+        }
 
         ThrowIfRecentDialTimedOut();
 
         // Allow a cold election connection time for TLS while preserving the dial timeout.
-        using var coldDeadline = StartTimeout(ElectionConnectTimeout, electionClock);
-        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, coldDeadline?.Token ?? CancellationToken.None);
-        if (coldDeadline == null)
-            handshake.CancelAfter(TimeSpan.FromSeconds(5));
+        var (limit, clock) = electionClock == null ? (HandshakeTimeout, TimeProvider.System) : (ElectionConnectTimeout, electionClock);
+        using var coldDeadline = new CancellationTokenSource(limit, clock);
+        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, coldDeadline.Token, shutdown);
 
-        using var dial = CancellationTokenSource.CreateLinkedTokenSource(handshake.Token);
-        dial.CancelAfter(_dial);
-        var dialToken = dial.Token;
-        Stream network;
-        try
-        {
-            var endpoint = _resolveEndpoint == null ? _addresses.Endpoint : await _resolveEndpoint(dialToken).ConfigureAwait(false);
-            var addresses = _resolveEndpoint == null ? await _addresses.ResolveAsync(dialToken).ConfigureAwait(false) : null;
-            network = await TrackedConnectionStream.ConnectAsync(_connections, endpoint, dialToken, addresses).ConfigureAwait(false);
-            _ = Interlocked.Exchange(ref _lastDialTimeout, 0);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            if (_fingerprint.Length != 0)
-                _ = Interlocked.Exchange(ref _lastDialTimeout, Stopwatch.GetTimestamp());
-            throw new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.TimedOut));
-        }
-
-        PeerSession? connection = new(network);
+        var network = await DialAsync(handshake.Token, cancellationToken).ConfigureAwait(false);
+        PeerSession? connection = new(network, lane, _sync);
         try
         {
             await connection.AuthenticateAsClientAsync(_tls, handshake.Token).ConfigureAwait(false);
@@ -321,9 +379,16 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
 
             if (connection.NegotiatedApplicationProtocol != PeerFrames.Protocol)
                 throw new AuthenticationException("The node did not negotiate the required Squirix peer protocol.");
-            var owned = connection;
-            connection = null;
-            return owned;
+            lock (_sync)
+            {
+                ObjectDisposedException.ThrowIf(_closed, this);
+                lane.Session = connection;
+                _idleMonitor ??= CreateIdleMonitor();
+                connection.StartReader();
+                var owned = connection;
+                connection = null;
+                return owned;
+            }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -336,69 +401,32 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
         }
     }
 
+    private async ValueTask<Stream> DialAsync(CancellationToken handshake, CancellationToken cancellationToken)
+    {
+        using var dial = CancellationTokenSource.CreateLinkedTokenSource(handshake);
+        dial.CancelAfter(_dial);
+        var dialToken = dial.Token;
+        try
+        {
+            var endpoint = _resolveEndpoint == null ? _addresses.Endpoint : await _resolveEndpoint(dialToken).ConfigureAwait(false);
+            var addresses = _resolveEndpoint == null ? await _addresses.ResolveAsync(dialToken).ConfigureAwait(false) : null;
+            var network = await TrackedConnectionStream.ConnectAsync(_connections, endpoint, dialToken, addresses).ConfigureAwait(false);
+            _ = Interlocked.Exchange(ref _lastDialTimeout, 0);
+            return network;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            if (_fingerprint.Bytes.Length != 0)
+                _ = Interlocked.Exchange(ref _lastDialTimeout, Stopwatch.GetTimestamp());
+            throw new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.TimedOut));
+        }
+    }
+
     private void ThrowIfRecentDialTimedOut()
     {
         var timedOut = Interlocked.Read(ref _lastDialTimeout);
         if (timedOut != 0 && Stopwatch.GetElapsedTime(timedOut) < _dial)
             throw new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.TimedOut));
-    }
-
-    private async ValueTask ReturnAsync(PeerSession stream)
-    {
-        lock (_sync)
-        {
-            if (!_closed && _idle.Count < 16)
-            {
-                _idleMonitor ??= CreateIdleMonitor();
-                _idle.Add(stream);
-                return;
-            }
-        }
-
-        await stream.DisposeAsync().ConfigureAwait(false);
-    }
-
-    private PeerSession? TakeIdle()
-    {
-        lock (_sync)
-        {
-            ObjectDisposedException.ThrowIf(_closed, this);
-            while (_idle.Count > 0)
-            {
-                var stream = _idle[^1];
-                _idle.RemoveAt(_idle.Count - 1);
-                try
-                {
-                    if (stream is { CanReuse: true, RemoteCertificate: X509Certificate2 cert } && _verifier.VerifyExpectedPeer(cert, _peer))
-                    {
-                        var owned = stream;
-                        stream = null;
-                        return owned;
-                    }
-                }
-                finally
-                {
-                    stream?.Dispose();
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private async Task<T> TransferAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, ServerDeadlineBudget? budget, CancellationToken cancellationToken)
-        where T : WireMessage
-    {
-        _ = PeerDeadline.RemainingBudget(budget);
-        await _transfers.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return await ExchangeAsync(operation, request, parser, null, budget, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _transfers.Release();
-        }
     }
 
     private static class ReplyReader
@@ -407,6 +435,12 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
             where T : WireMessage
         {
             await stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
+            var dimensions = await ReadDimensionsAsync(stream, header, cancellationToken).ConfigureAwait(false);
+            return await ReadBodyAsync(stream, parser, header, dimensions, cancellationToken).ConfigureAwait(false);
+        }
+
+        internal static async ValueTask<(int Status, int Size)> ReadDimensionsAsync(Stream stream, Memory<byte> header, CancellationToken cancellationToken)
+        {
             (int Status, int Size) dimensions;
             try
             {
@@ -422,6 +456,12 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
                 throw new ServerCallException(FrameStatus.DataLoss, "Malformed peer response header.", error);
             }
 
+            return dimensions;
+        }
+
+        internal static async Task<T> ReadBodyAsync<T>(Stream stream, WireParser<T> parser, Memory<byte> header, (int Status, int Size) dimensions, CancellationToken cancellationToken)
+            where T : WireMessage
+        {
             var (status, size) = dimensions;
             try
             {
@@ -484,33 +524,4 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
     }
 
     private sealed record RequestMetadata(string Parent, string State, ActivityContext Context);
-
-    private sealed class PeerSession : SslStream
-    {
-        internal PeerSession(Stream network)
-            : base(network)
-        {
-        }
-
-        /// <summary>Gets a value indicating whether the idle socket has neither a pending shutdown nor an unexpected frame.</summary>
-        internal bool CanReuse
-        {
-            get
-            {
-                try
-                {
-                    return Stopwatch.GetElapsedTime(RequestStarted) < PeerFrames.IdleTimeout / 2 && InnerStream is NetworkStream network && !network.Socket.Poll(0, SelectMode.SelectRead);
-                }
-                catch (Exception error) when (error is SocketException or ObjectDisposedException)
-                {
-                    return false;
-                }
-            }
-        }
-
-        internal Memory<byte> ReplyHeader { get; } = new byte[PeerFrames.ReplyBytes];
-
-        /// <summary>Gets or sets the timestamp before the last request was sent, a lower bound for when the peer started its idle timer.</summary>
-        internal long RequestStarted { get; set; }
-    }
 }

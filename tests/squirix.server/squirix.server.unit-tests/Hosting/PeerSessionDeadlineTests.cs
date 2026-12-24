@@ -27,12 +27,16 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>Checks peer I/O independently of application dispatch.</summary>
 public sealed class PeerSessionDeadlineTests
 {
-    /// <summary>Short and extended peer frames retain the version-two protocol identifiers.</summary>
+    private static readonly TimeSpan CompletionTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DialTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan DeadlineAdvance = TimeSpan.FromSeconds(2);
+
+    /// <summary>Short and extended peer frames retain the version-three protocol identifiers.</summary>
     /// <param name="length">The short-form length or the marker for an extended length.</param>
     [Test]
     [Arguments(0)]
     [Arguments(Frames.ExtendedSize)]
-    public async Task PeerFramesKeepVersionTwo(int length)
+    public async Task PeerFramesKeepVersionThree(int length)
     {
         var requestHeader = GC.AllocateUninitializedArray<byte>(PeerFrames.RequestBytes);
         var replyHeader = GC.AllocateUninitializedArray<byte>(PeerFrames.ReplyBytes);
@@ -40,10 +44,10 @@ public sealed class PeerSessionDeadlineTests
         PeerFrames.WriteRequest(requestHeader, in request);
         PeerFrames.WriteReply(replyHeader, 0, length);
 
-        const uint versionTwoMagic = 0x53515032;
-        _ = await Assert.That(PeerFrames.Protocol).IsEqualTo(new SslApplicationProtocol("squirix-peer/2"));
-        _ = await Assert.That(BinaryPrimitives.ReadUInt32BigEndian(requestHeader)).IsEqualTo(versionTwoMagic);
-        _ = await Assert.That(BinaryPrimitives.ReadUInt32BigEndian(replyHeader)).IsEqualTo(versionTwoMagic);
+        const uint versionThreeMagic = 0x53515033;
+        _ = await Assert.That(PeerFrames.Protocol).IsEqualTo(new SslApplicationProtocol("squirix-peer/3"));
+        _ = await Assert.That(BinaryPrimitives.ReadUInt32BigEndian(requestHeader)).IsEqualTo(versionThreeMagic);
+        _ = await Assert.That(BinaryPrimitives.ReadUInt32BigEndian(replyHeader)).IsEqualTo(versionThreeMagic);
         _ = await Assert.That(PeerFrames.ReadRequest(requestHeader).Body).IsEqualTo(length);
         _ = await Assert.That(PeerFrames.ReadReply(replyHeader).Size).IsEqualTo(length);
     }
@@ -65,7 +69,7 @@ public sealed class PeerSessionDeadlineTests
     public async Task InvalidReplyHeaderReportsDataLoss(CancellationToken cancellationToken)
     {
         await using var input = new MemoryStream(new byte[PeerFrames.ReplyBytes]);
-        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(NativePeerClient.ReadReplyAsync(input, SetAsyncResponse.Parser, new byte[PeerFrames.ReplyBytes], cancellationToken), TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(NativePeerClient.ReadReplyAsync(input, SetAsyncResponse.Parser, new byte[PeerFrames.ReplyBytes], cancellationToken), CompletionTimeout, TimeProvider.System, cancellationToken);
         _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.DataLoss);
     }
 
@@ -114,12 +118,12 @@ public sealed class PeerSessionDeadlineTests
         using var certificate = MtlsCertificate.Create(node, bundle.Ca);
         var verifier = new PeerHandshakeVerifier(certificate.PeerChains!, TimeProvider.System, NullLogger.Instance);
         var options = new PeerSocketOptions(new SslClientAuthenticationOptions(), static _ => throw new InvalidOperationException("Expired calls cannot dial."));
-        using var client = new NativePeerClient((new Uri("https://localhost"), "node-b"), certificate, verifier, new TrackedConnections(), TimeSpan.FromSeconds(1), null, options);
+        using var client = new NativePeerClient((new Uri("https://localhost"), "node-b"), certificate, verifier, new TrackedConnections(), DialTimeout, null, options);
         var clock = new FakeTimeProvider();
         var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddSeconds(1), clock);
-        clock.Advance(TimeSpan.FromSeconds(2));
+        clock.Advance(DeadlineAdvance);
         var result = client.SendWithDeadlineAsync(PeerOperation.Ping, new SetAsyncResponse(), SetAsyncResponse.Parser, budget, cancellationToken);
-        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(result, TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(result, CompletionTimeout, TimeProvider.System, cancellationToken);
         _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
     }
 
@@ -141,7 +145,7 @@ public sealed class PeerSessionDeadlineTests
         await using var input = new MemoryStream(new byte[PeerFrames.RequestBytes - 1]);
         var pending = NativePeerEndpoint.TryReadHeaderAsync(input, new byte[PeerFrames.RequestBytes], TimeProvider.System, cancellationToken);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<EndOfStreamException, bool>(pending, TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<EndOfStreamException, bool>(pending, CompletionTimeout, TimeProvider.System, cancellationToken);
     }
 
     /// <summary>A peer session waiting for a new frame releases the read when its idle time elapses.</summary>
@@ -155,7 +159,7 @@ public sealed class PeerSessionDeadlineTests
         var pending = NativePeerEndpoint.TryReadHeaderAsync(input, new byte[PeerFrames.RequestBytes], clock, cancellationToken);
         _ = await Assert.That(pending.IsCompleted).IsFalse();
         clock.Advance(PeerFrames.IdleTimeout);
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException, bool>(pending, TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException, bool>(pending, CompletionTimeout, TimeProvider.System, cancellationToken);
         await pipe.Writer.CompleteAsync();
     }
 
@@ -172,7 +176,7 @@ public sealed class PeerSessionDeadlineTests
 #pragma warning restore CA2025
         _ = await Assert.That(pending.IsCompleted).IsFalse();
         clock.Advance(RpcAttemptTimeout.OperationDeadline);
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(pending, TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(pending, CompletionTimeout, TimeProvider.System, cancellationToken);
         await pipe.Reader.CompleteAsync();
     }
 }

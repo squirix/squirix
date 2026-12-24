@@ -55,6 +55,12 @@ internal sealed class NativePeerFixture : IDisposable
 
     internal static async Task<(PeerOperation Operation, string Fingerprint, int Length)> ReadAsync(SslStream stream, CancellationToken cancellationToken)
     {
+        var frame = await ReadFrameAsync(stream, cancellationToken);
+        return (frame.Operation, frame.Fingerprint, frame.Length);
+    }
+
+    internal static async Task<(PeerOperation Operation, string Fingerprint, int Length, long Id)> ReadFrameAsync(SslStream stream, CancellationToken cancellationToken)
+    {
         var header = GC.AllocateUninitializedArray<byte>(PeerFrames.RequestBytes);
         await stream.ReadExactlyAsync(header, cancellationToken);
         var frame = PeerFrames.ReadRequest(header);
@@ -63,16 +69,16 @@ internal sealed class NativePeerFixture : IDisposable
         var transmitted = frame.FingerprintIsDigest
             ? Convert.ToHexString(payload.AsSpan(0, frame.Fingerprint))
             : PeerFrames.Text.GetString(payload, 0, frame.Fingerprint);
-        return (frame.Operation, transmitted, frame.Body);
+        return (frame.Operation, transmitted, frame.Body, frame.Id);
     }
 
     internal static Task ReplyAsync(SslStream stream, CancellationToken cancellationToken) =>
         ReplyAsync(stream, ReadOnlyMemory<byte>.Empty, cancellationToken);
 
-    internal static async Task ReplyAsync(SslStream stream, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+    internal static async Task ReplyAsync(SslStream stream, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken, long id = 1)
     {
         var header = GC.AllocateUninitializedArray<byte>(PeerFrames.ReplyBytes);
-        PeerFrames.WriteReply(header, 0, payload.Length);
+        PeerFrames.WriteReply(header, 0, payload.Length, id);
         await stream.WriteAsync(header, cancellationToken);
         if (!payload.IsEmpty)
             await stream.WriteAsync(payload, cancellationToken);

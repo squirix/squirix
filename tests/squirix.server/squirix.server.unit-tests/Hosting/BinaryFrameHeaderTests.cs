@@ -38,9 +38,9 @@ public sealed class BinaryFrameHeaderTests
     [Test]
     public async Task RequestHeaderEncodesNumericOperation()
     {
-        var request = new PeerFrames.Request(5, 250, PeerOperation.AppendReplicaEntries, 3, 4, 5);
+        var request = new PeerFrames.Request(5, 250, PeerOperation.AppendReplicaEntries, 3, 4, 5, Id: 0x0102030405060708L);
         var header = GC.AllocateUninitializedArray<byte>(PeerFrames.RequestBytes);
-        byte[] expected = [.. "SQP2"u8, 16, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 250, 0, 24, 16, 5];
+        byte[] expected = [.. "SQP3"u8, 16, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 250, 0, 24, 16, 5, 1, 2, 3, 4, 5, 6, 7, 8];
         PeerFrames.WriteRequest(header, in request);
 
         _ = await Assert.That(header.AsSpan().SequenceEqual(expected)).IsTrue();
@@ -49,16 +49,17 @@ public sealed class BinaryFrameHeaderTests
         _ = await Assert.That(decoded.Metadata).IsEqualTo(12);
     }
 
-    /// <summary>Peer replies fit one word without truncating the largest supported body.</summary>
+    /// <summary>Peer replies retain the full correlation ID, status and largest supported body.</summary>
     [Test]
     public async Task ReplyHeaderPreservesMaximumBodyAndStatus()
     {
         const int size = 8 * 1024 * 1024;
         var header = GC.AllocateUninitializedArray<byte>(PeerFrames.ReplyBytes);
-        byte[] expected = [.. "SQP2"u8, 16, 0x80, 0, 0];
-        PeerFrames.WriteReply(header, 16, size);
+        byte[] expected = [.. "SQP3"u8, 16, 0x80, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+        PeerFrames.WriteReply(header, 16, size, 0x0102030405060708L);
 
         _ = await Assert.That(header.AsSpan().SequenceEqual(expected)).IsTrue();
+        _ = await Assert.That(PeerFrames.ReadReplyId(expected)).IsEqualTo(0x0102030405060708L);
         _ = await Assert.That(PeerFrames.ReadReply(expected)).IsEqualTo((16, size));
     }
 
