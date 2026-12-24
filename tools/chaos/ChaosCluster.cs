@@ -88,9 +88,11 @@ internal sealed class ChaosCluster
     internal async Task ReadCommittedEffectsAsync()
     {
         var audit = this.session.Name + "-audit";
+
+        // This offline reader has no certificate mount. Only networked containers need start.sh to install the CA.
         var args = new List<string>
         {
-            "run", "--name", audit, "--network", "none",
+            "run", "--name", audit, "--network", "none", "--entrypoint", "dotnet",
             "--mount", $"type=bind,src={this.session.ControlDirectory},dst=/control",
             "-e", "SQUIRIX_CHAOS_CONTROL=/control",
             "-e", $"SQUIRIX_AUDIT_REPLICAS={this.session.Nodes.Length}",
@@ -116,7 +118,7 @@ internal sealed class ChaosCluster
         }
 
         args.AddRange([
-            this.session.Options.Image, "dotnet", "/app/client/Squirix.E2ETests.dll",
+            this.session.Options.Image, "/app/client/Squirix.E2ETests.dll",
             "--treenode-filter", "/*/*/ProcessChaosTests/ReadStoppedVoters", "--minimum-expected-tests", "1",
             "--zero-tests-policy", "strict", "--report-trx", "--results-directory", "/control/audit",
         ]);

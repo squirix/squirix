@@ -23,6 +23,9 @@ internal sealed class RangeHandoffEvents
     private static readonly LogEvent Scheduler = new(
         4103, "RangeExpansionProgress", "Expansion revision={Revision} ranges={Ranges} active={Active} pending={Pending} canStart={CanStart} pressure={Pressure} retry={Retry} lastError={LastError} transitions={Transitions}");
 
+    private static readonly LogEvent PlanDeferred = new(
+        4105, "RangePlanDeferred", "Range planning deferred source={Source} attempt={Attempt} reason={Reason} pressure={Pressure}");
+
     private readonly IServerLogger _logger;
 
     internal RangeHandoffEvents(IServerLogger logger)
@@ -64,6 +67,15 @@ internal sealed class RangeHandoffEvents
                 null,
                 (state.catalog.Revision, map.Routes.Length, state.work.Active, state.work.Pending, state.work.CanStart,
                     state.pressure, state.retry, state.error, transitions.ToString()));
+        });
+    }
+
+    internal void Deferred(RangeTransferIdentity id, string reason, HandoffPressure pressure = HandoffPressure.None)
+    {
+        _ = Isolated.Run((Logger: _logger, id.Parent.Owner, id.Attempt, reason, pressure), static state =>
+        {
+            if (state.Logger.IsEnabled(ServerLogLevel.Debug))
+                PlanDeferred.Write(state.Logger, ServerLogLevel.Debug, null, (state.Owner, state.Attempt, state.reason, state.pressure));
         });
     }
 

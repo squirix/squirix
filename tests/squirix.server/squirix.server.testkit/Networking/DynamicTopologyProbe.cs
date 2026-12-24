@@ -176,21 +176,8 @@ internal static class DynamicTopologyProbe
         }
     }
 
-    internal static async Task WaitForServingGroupsAsync(Uri endpoint, int expectedGroups, CancellationToken token, string? credential = null)
-    {
-        using var channel = new PublicBinaryChannel(endpoint, credential);
-        var client = new CacheWireClient(channel);
-        using var deadline = new TimedCancellation(TimeSpan.FromSeconds(35), TimeProvider.System, token);
-        while (true)
-        {
-            deadline.Token.ThrowIfCancellationRequested();
-            var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
-            if (view != null && Coverage.AllGroupsServe(view, expectedGroups))
-                return;
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
-        }
-    }
+    internal static Task WaitForServingGroupsAsync(Uri endpoint, int expectedGroups, CancellationToken token, string? credential = null) =>
+        Routing.ReadServingGroupsAsync(endpoint, expectedGroups, credential, token);
 
     internal static async Task<Uri> FindServingNodeAsync(Uri endpoint, string key, ulong minimumEpoch, Uri? excluded, CancellationToken token) =>
         (await FindLeaderAsync(endpoint, key, minimumEpoch, excluded, token).ConfigureAwait(false)).Endpoint;
@@ -670,6 +657,53 @@ internal static class DynamicTopologyProbe
             }
 
             return report.Append(CultureInfo.InvariantCulture, $"RF{target.Replicas} endpoint {target.Endpoint}, attempts {attempts}, groups {view.Groups.Count}, minimum revision {target.MinimumRevision}.").ToString();
+        }
+    }
+
+    internal static class Routing
+    {
+        internal static async Task<Func<string, Uri>> CaptureRoutingAsync(Uri endpoint, int expectedGroups, CancellationToken token)
+        {
+            var view = await ReadServingGroupsAsync(endpoint, expectedGroups, null, token).ConfigureAwait(false);
+            var ownership = Coverage.ReadCoverage(view);
+            var routes = new (UInt128 End, Uri Leader)[ownership.Length];
+            for (var i = 0; i < routes.Length; i++)
+            {
+                var range = ownership[i];
+                if (FindLeader(view, range.Group) is not { } leader)
+                    throw new InvalidOperationException("Missing serving leader.");
+                routes[i] = (range.End, leader.Endpoint);
+            }
+
+            return Resolve;
+
+            Uri Resolve(string key)
+            {
+                var hash = RangePartitioner.Hash(key);
+                foreach (var (end, endpoint) in routes)
+                {
+                    if (hash < end)
+                        return endpoint;
+                }
+
+                throw new InvalidOperationException("Incomplete serving map.");
+            }
+        }
+
+        internal static async Task<ClusterTopologyResponse> ReadServingGroupsAsync(Uri endpoint, int expectedGroups, string? credential, CancellationToken token)
+        {
+            using var channel = new PublicBinaryChannel(endpoint, credential);
+            var client = new CacheWireClient(channel);
+            using var deadline = new TimedCancellation(TimeSpan.FromSeconds(35), TimeProvider.System, token);
+            while (true)
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
+                if (view != null && Coverage.AllGroupsServe(view, expectedGroups))
+                    return view;
+
+                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+            }
         }
     }
 

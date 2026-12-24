@@ -96,10 +96,6 @@ runs:
         set -o pipefail
         run_suites() (
           lane=$1
-          parallel_args=()
-          if [[ "$lane" != all ]]; then
-            parallel_args=(--maximum-parallel-tests "$2")
-          fi
           failed=()
           # The runs are read from descriptor 3 so a test host cannot consume the remaining lines through its standard input.
           while IFS=$'\t' read -r -u 3 name project filter; do
@@ -110,6 +106,18 @@ runs:
             esac
             if [[ "$lane" != all && "$group" != "$lane" ]]; then continue; fi
             echo "Suite '$name': project '$project', filter '${filter:-<none>}'."
+            # Each Windows cluster shares the runner's flush queue. A process scenario also
+            # starts a separate runtime per voter. Limit concurrent clusters, not their servers.
+            limit=${2:-0}
+            case "$RUNNER_OS/$name" in
+              Windows/dynamic-process) limit=$((cpus >= 4 ? cpus / 4 : 1)) ;;
+              Windows/dynamic-hosting) limit=$((cpus >= 2 ? cpus / 2 : 1)) ;;
+            esac
+            parallel_args=()
+            if (( limit > 0 )); then
+              echo "Suite '$name': up to $limit concurrent tests ($cpus logical CPUs)."
+              parallel_args=(--maximum-parallel-tests "$limit")
+            fi
             filter_args=()
             if [ -n "$filter" ]; then
               filter_args=(--treenode-filter "$filter")
@@ -175,13 +183,11 @@ runs:
 
         # Limit test scheduling only. Keep the actual CPU count visible to the runtime and child servers.
         cpus=1
-        if [[ "$SUITE" == desktop ]]; then
-          case "$RUNNER_OS" in
-            macOS) cpus=$(sysctl -n hw.logicalcpu) ;;
-            Windows) cpus=$NUMBER_OF_PROCESSORS ;;
-          esac
-        fi
-        if (( cpus < 2 )); then
+        case "$RUNNER_OS" in
+          macOS) cpus=$(sysctl -n hw.logicalcpu) ;;
+          Windows) cpus=$NUMBER_OF_PROCESSORS ;;
+        esac
+        if [[ "$SUITE" != desktop ]] || (( cpus < 2 )); then
           run_suites all
           exit $?
         fi

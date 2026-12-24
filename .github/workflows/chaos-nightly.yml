@@ -135,6 +135,9 @@ jobs:
             - name: Run cluster tests
               uses: ./.github/actions/run-test-suite
               env:
+                  # Keep durable test volumes on the work drive, as in Windows CI.
+                  TEMP: ${{ runner.temp }}
+                  TMP: ${{ runner.temp }}
                   SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/dynamic-histories
                   SQUIRIX_RESP_JOIN_PACE_MS: '0'
               with:
@@ -292,6 +295,8 @@ jobs:
             - name: Run cluster tests
               uses: ./.github/actions/run-test-suite
               env:
+                  TEMP: ${{ runner.temp }}
+                  TMP: ${{ runner.temp }}
                   SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/dynamic-histories
                   SQUIRIX_RESP_JOIN_PACE_MS: '0'
               with:

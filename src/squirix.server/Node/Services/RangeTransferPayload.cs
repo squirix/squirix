@@ -34,6 +34,8 @@ internal sealed partial class RangeTransferPayload
         _events = events;
     }
 
+    internal RangeHandoffEvents? Events => _events;
+
     internal static byte[] EncodeItem(CacheKey key, NodeCacheEntry<StoredValue> entry)
     {
         var item = new ReplicaHandoffImageItem(new ReplicaStateEntry(

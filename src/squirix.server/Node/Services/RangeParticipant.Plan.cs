@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Errors;
 using Squirix.Server.Runtime.Contracts;
@@ -15,15 +16,37 @@ internal sealed partial class RangeParticipant
         if (prefix == null || id.Cluster != _cluster || id.Parent.Owner != _group || Volatile.Read(ref _applying) ||
             prefix.Image.Configuration != id.SourceConfiguration || !prefix.Image.Owned.AsSpan().Contains(id.Parent) ||
             !Planning.CanPlan(_catalog(), id))
+        {
+            _payload.Events?.Deferred(id, "prefix");
             throw ServerOpContract.SlotTransferInProgress();
+        }
 
-        using var permit = Work.AcquirePlan() ?? Utils.ThrowHelper.Throw<IDisposable>(ServerOpContract.SlotTransferInProgress());
-        var frontier = await _payload.PlanBatchAsync(id, prefix.Image, maximumKeys, byteBudget, token).ConfigureAwait(false);
+        using var permit = Work.AcquirePlan(out var pressure);
+        if (permit == null)
+        {
+            _payload.Events?.Deferred(id, "admission", pressure);
+            throw ServerOpContract.SlotTransferInProgress();
+        }
+
+        RangeBatchFrontier frontier;
+        try
+        {
+            frontier = await _payload.PlanBatchAsync(id, prefix.Image, maximumKeys, byteBudget, token).ConfigureAwait(false);
+        }
+        catch (ServerCallException)
+        {
+            _payload.Events?.Deferred(id, "inventory");
+            throw;
+        }
 
         // This is a cursor hint only. The export enumerates the exact interval again after freeze.
-        return !SameControl(prefix) || !Planning.CanPlan(_catalog(), id)
-            ? throw ServerOpContract.SlotTransferInProgress()
-            : frontier;
+        if (!SameControl(prefix) || !Planning.CanPlan(_catalog(), id))
+        {
+            _payload.Events?.Deferred(id, "control-changed");
+            throw ServerOpContract.SlotTransferInProgress();
+        }
+
+        return frontier;
     }
 
     internal static class Planning

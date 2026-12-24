@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -32,6 +33,27 @@ public sealed class ProcessPortTests
         unused.Dispose();
         unused.ReleaseForStart();
         _ = await Assert.That(CanBind(unusedPort)).IsTrue();
+    }
+
+    /// <summary>A peer cannot connect to a placeholder before the real child binds its localhost endpoints.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    public async Task LocalhostClaimDoesNotAcceptEarlyPeers(CancellationToken cancellationToken)
+    {
+        using var reservation = ProcessPortReservation.Reserve();
+        var port = reservation.Uri.Port;
+        _ = await Assert.That(CanBind(port)).IsFalse();
+        if (Socket.OSSupportsIPv6)
+            _ = await Assert.That(CanBind(port, IPAddress.IPv6Loopback)).IsFalse();
+
+        // On Windows the probe tests exclusive binding, which is deliberately held until startup.
+        if (!OperatingSystem.IsWindows())
+            await PortListenerProbe.AssertNoListenerAsync(port, cancellationToken);
+
+        reservation.ReleaseForStart();
+        _ = await Assert.That(CanBind(port)).IsTrue();
+        if (Socket.OSSupportsIPv6)
+            _ = await Assert.That(CanBind(port, IPAddress.IPv6Loopback)).IsTrue();
     }
 
     /// <summary>The port number stays claimed after its socket closes, even when the allocator wraps its range.</summary>
@@ -108,13 +130,14 @@ public sealed class ProcessPortTests
 
     private static Task FailConfigurationAsync(ProcessStartInfo start, CancellationToken cancellationToken) => Task.FromException(new IOException("Configuration refused."));
 
-    private static bool CanBind(int port)
+    private static bool CanBind(int port, IPAddress? address = null)
     {
+        address ??= IPAddress.Loopback;
         try
         {
-            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            using var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
             socket.ExclusiveAddressUse = true;
-            socket.Bind(new IPEndPoint(IPAddress.Loopback, port));
+            socket.Bind(new IPEndPoint(address, port));
             return true;
         }
         catch (SocketException)

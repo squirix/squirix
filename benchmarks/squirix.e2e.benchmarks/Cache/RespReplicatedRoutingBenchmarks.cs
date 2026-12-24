@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -24,9 +25,10 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
     private const int Keys = 256;
     private readonly double[] _latencies = new double[Operations];
     private readonly ReplicatedRoutingSamples _routes = new();
+    private readonly Dictionary<Uri, ConnectionMultiplexer> _clients = [];
     private TestCluster<ClusterStartOptions>? _cluster;
-    private ConnectionMultiplexer? _client;
-    private IDatabase? _data;
+    private IDatabase? _baseline;
+    private Func<string, Uri>? _resolve;
     private TempDirectory? _directory;
     private bool _tagged;
     private long _scheduled;
@@ -55,11 +57,23 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         try
         {
             _ = await _cluster.StartAllAsync(StartOptions, cancellationToken: CancellationToken.None).ConfigureAwait(false);
-            await WaitForLeadersAsync(_cluster, a.HttpUri, dynamic).ConfigureAwait(false);
-            var address = _cluster["nodeA"].GetRespUri() ?? ThrowNoRespListener();
-            _client = await ConnectionMultiplexer.ConnectAsync(RedisOptions(address)).ConfigureAwait(false);
-            _data = _client.GetDatabase();
-            await WarmKeysAsync(_data).ConfigureAwait(false);
+            if (dynamic)
+                _resolve = await DynamicTopologyProbe.Routing.CaptureRoutingAsync(a.HttpUri, nodes.Length, CancellationToken.None).ConfigureAwait(false);
+            else
+                await WaitForLeadersAsync(_cluster).ConfigureAwait(false);
+
+            foreach (var node in nodes)
+            {
+                var address = _cluster[node.NodeId].GetRespUri() ?? ThrowNoRespListener();
+                _clients.Add(node.Uri, await ConnectionMultiplexer.ConnectAsync(RedisOptions(address)).ConfigureAwait(false));
+                if (!dynamic)
+                {
+                    _baseline = _clients[node.Uri].GetDatabase();
+                    break;
+                }
+            }
+
+            await WarmKeysAsync().ConfigureAwait(false);
             _routes.Start();
         }
         catch
@@ -123,14 +137,8 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         return TestCluster<ClusterStartOptions>.CreateDynamic(nodes, resp);
     }
 
-    private static async Task WaitForLeadersAsync(TestCluster<ClusterStartOptions> cluster, Uri seed, bool dynamic)
+    private static async Task WaitForLeadersAsync(TestCluster<ClusterStartOptions> cluster)
     {
-        if (dynamic)
-        {
-            await DynamicTopologyProbe.WaitForServingGroupsAsync(seed, cluster.StartedCount, CancellationToken.None).ConfigureAwait(false);
-            return;
-        }
-
         var probe = new ClusterLeaderProbe<ClusterStartOptions>(cluster);
         string[] members = ["nodeA", "nodeB", "nodeC"];
         foreach (var group in members)
@@ -155,12 +163,13 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         return options;
     }
 
-    private async Task WarmKeysAsync(IDatabase data)
+    private async Task WarmKeysAsync()
     {
         using var ready = new CancellationTokenSource(TimeSpan.FromSeconds(35), TimeProvider.System);
         for (var i = 0; i < Keys; i++)
         {
             var key = Key(i);
+            var data = _baseline ?? _clients[_resolve!(key)].GetDatabase();
             while (true)
             {
                 try
@@ -191,9 +200,9 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         for (var i = client; i < Operations; i += Clients)
         {
             var start = Stopwatch.GetTimestamp();
-            var data = _data!;
             var sequence = Interlocked.Increment(ref _scheduled);
             var key = Key(int.CreateTruncating((sequence / 2) % Keys));
+            var data = _baseline ?? _clients[_resolve!(key)].GetDatabase();
             if ((sequence & 1) == 0)
             {
                 if (!await data.StringSetAsync(key, "confirmed").ConfigureAwait(false))
@@ -226,10 +235,11 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
     private async Task ReleaseAsync()
     {
         _routes.Dispose();
-        if (_client != null)
-            await _client.DisposeAsync().ConfigureAwait(false);
-        _client = null;
-        _data = null;
+        foreach (var client in _clients.Values)
+            await client.DisposeAsync().ConfigureAwait(false);
+        _clients.Clear();
+        _baseline = null;
+        _resolve = null;
 
         if (_cluster != null)
             await _cluster.DisposeAsync().ConfigureAwait(false);

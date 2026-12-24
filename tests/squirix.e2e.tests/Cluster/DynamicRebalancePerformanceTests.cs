@@ -96,7 +96,7 @@ public sealed class DynamicRebalancePerformanceTests
             ServerProcess[] members = [.. originals, joined];
             memory["joined"] = ReadMemory(members);
             await DynamicWholeBalanceTests.RequestExpansionAsync(deployment.Directory, deployment.Cluster, nodes.Founders, nodes.Candidate, token);
-            var (_, (target, finalEpoch, voters)) = await DynamicTopologyProbe.ObserveCutoverAsync(joined.Uri, seed.Uri, ProbeKey(0), epoch + 2, token);
+            var (_, (target, finalEpoch, voters)) = await ObserveAsync(members, joined.Uri, seed.Uri, epoch + 2, token);
             var cutoverAt = Stopwatch.GetTimestamp();
             await Task.Delay(SteadyWindow, TimeProvider.System, token);
             var finished = Stopwatch.GetTimestamp();
@@ -117,6 +117,20 @@ public sealed class DynamicRebalancePerformanceTests
         {
             _ = complete.TrySetResult();
             _ = await Task.WhenAll(load);
+        }
+    }
+
+    private static async Task<(Uri Observer, (string GroupId, ulong Epoch, string[] Voters) Placement)> ObserveAsync(
+        ServerProcess[] members, Uri joined, Uri seed, ulong epoch, CancellationToken token)
+    {
+        try
+        {
+            return await DynamicTopologyProbe.ObserveCutoverAsync(joined, seed, ProbeKey(0), epoch, token);
+        }
+        catch (Exception error) when (error is TimeoutException or OperationCanceledException)
+        {
+            Array.ForEach(members, static member => _ = member.CaptureFailure());
+            throw;
         }
     }
 

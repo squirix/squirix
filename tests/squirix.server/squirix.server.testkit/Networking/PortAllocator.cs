@@ -23,7 +23,7 @@ public sealed class PortAllocator : IDisposable
 
     /// <summary>Ports this allocator currently reserves in <see cref="Reserved" />; entries are removed wherever the reservation is dropped, so no stale data survives failed attempts.</summary>
     private readonly ConcurrentDictionary<int, byte> _allocatedPorts = new();
-    private readonly ConcurrentDictionary<int, TcpListener> _heldPorts = new();
+    private readonly ConcurrentDictionary<int, IDisposable> _heldPorts = new();
     private readonly Func<int, bool> _isBindable;
     private readonly int _rangeSize;
     private readonly TimeSpan _releaseSettleTimeout;
@@ -136,7 +136,6 @@ public sealed class PortAllocator : IDisposable
     {
         if (!_heldPorts.TryRemove(port, out var listener))
             return;
-        listener.Stop();
         listener.Dispose();
         WaitUntilBindable(port);
     }
@@ -151,10 +150,7 @@ public sealed class PortAllocator : IDisposable
     public void ReturnPort(int port)
     {
         if (_heldPorts.TryRemove(port, out var listener))
-        {
-            listener.Stop();
             listener.Dispose();
-        }
 
         if (_allocatedPorts.TryRemove(port, out _))
             _ = Reserved.TryRemove(port, out _);
@@ -167,10 +163,7 @@ public sealed class PortAllocator : IDisposable
             return;
 
         foreach (var (_, listener) in _heldPorts)
-        {
-            listener.Stop();
             listener.Dispose();
-        }
 
         _heldPorts.Clear();
 
@@ -222,13 +215,14 @@ public sealed class PortAllocator : IDisposable
 
     /// <summary>Reserves a single free port and holds it bound until released via <see cref="ReleasePort" />.</summary>
     /// <param name="maxAttempts">The maximum number of candidate ports to try before giving up. The default is 3,000.</param>
+    /// <param name="localhost">Reserve both localhost addresses without listening while a child process prepares to start.</param>
     /// <returns>The reserved port number, bound and held open until released.</returns>
     /// <exception cref="InvalidOperationException">Thrown if no free port can be reserved within the attempt budget.</exception>
     /// <remarks>
     /// Scalar counterpart of <see cref="ReserveRange" /> for the common single-port case; avoids the
     /// temporary arrays that <see cref="ReserveRange" /> allocates.
     /// </remarks>
-    internal int ReserveOne(int maxAttempts = 3_000)
+    internal int ReserveOne(int maxAttempts = 3_000, bool localhost = false)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
@@ -240,7 +234,7 @@ public sealed class PortAllocator : IDisposable
 
             try
             {
-                _heldPorts[port] = BindPort(port);
+                _heldPorts[port] = localhost ? new LocalhostHold(port) : BindPort(port);
                 _ = _allocatedPorts.TryAdd(port, 0);
                 return port;
             }
@@ -425,11 +419,55 @@ public sealed class PortAllocator : IDisposable
                 {
                     var port = ports[i];
                     _ = _heldPorts.TryRemove(port, out var listener);
-                    listener?.Stop();
                     listener?.Dispose();
                     _ = Reserved.TryRemove(port, out _);
                     _ = _allocatedPorts.TryRemove(port, out _);
                 }
+            }
+        }
+    }
+
+    // A peer may connect before the child starts. Never accept it into a temporary listener's backlog.
+    private sealed class LocalhostHold : IDisposable
+    {
+        private readonly Socket _ipv4;
+        private readonly Socket? _ipv6;
+
+        internal LocalhostHold(int port)
+        {
+            _ipv4 = Bind(IPAddress.Loopback, port);
+            try
+            {
+                if (Socket.OSSupportsIPv6)
+                    _ipv6 = Bind(IPAddress.IPv6Loopback, port);
+            }
+            catch
+            {
+                _ipv4.Dispose();
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            _ipv6?.Dispose();
+            _ipv4.Dispose();
+        }
+
+        private static Socket Bind(IPAddress address, int port)
+        {
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                socket.ExclusiveAddressUse = true;
+                socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
+                socket.Bind(new IPEndPoint(address, port));
+                return socket;
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
             }
         }
     }

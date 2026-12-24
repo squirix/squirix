@@ -30,6 +30,8 @@ try
     ParseEvidence();
     await InspectFaultsAsync(scratch.FullName).ConfigureAwait(false);
     await CheckStoppedVotersAsync(scratch.FullName, "chaos", 3).ConfigureAwait(false);
+    await CheckStoppedVotersAsync(scratch.FullName, "chaos", 5).ConfigureAwait(false);
+    await CheckStoppedVotersAsync(scratch.FullName, "leader-exit", 3).ConfigureAwait(false);
     await CheckStoppedVotersAsync(scratch.FullName, "leader-exit", 5).ConfigureAwait(false);
     await PreserveFailureAfterCleanupAsync(scratch.FullName).ConfigureAwait(false);
     await Console.Out.WriteLineAsync("Chaos runner controls passed.".AsMemory(), CancellationToken.None).ConfigureAwait(false);
@@ -193,7 +195,7 @@ static async Task InspectFaultsAsync(string output)
 
 static async Task CheckStoppedVotersAsync(string scratch, string scenario, int replicas)
 {
-    var output = Path.Join(scratch, scenario);
+    var output = Path.Join(scratch, scenario, replicas.ToString(System.Globalization.CultureInfo.InvariantCulture));
     var control = Directory.CreateDirectory(Path.Join(output, "control")).FullName;
     var options = new ChaosOptions(replicas, "test", output, "synthetic", 1478, scenario, 15);
     var cluster = new ChaosCluster(options, CommandAsync);
@@ -210,6 +212,13 @@ static async Task CheckStoppedVotersAsync(string scratch, string scenario, int r
         if (string.Equals(args[1], "inspect", StringComparison.Ordinal))
             return Task.FromResult((new string('a', 64), string.Empty));
 
+        var image = Array.IndexOf(args, options.Image);
+        var entrypoint = Array.IndexOf(args, "--entrypoint");
+        Check(
+            entrypoint > 1 && entrypoint + 1 < image && image + 1 < args.Length
+            && string.Equals(args[entrypoint + 1], "dotnet", StringComparison.Ordinal)
+            && string.Equals(args[image + 1], "/app/client/Squirix.E2ETests.dll", StringComparison.Ordinal),
+            "Stopped-voter audit must launch the test assembly directly without certificate setup.");
         Check(
             string.Equals(args[1], "run", StringComparison.Ordinal)
             && string.Equals(args[Array.IndexOf(args, "--network") + 1], "none", StringComparison.Ordinal)
