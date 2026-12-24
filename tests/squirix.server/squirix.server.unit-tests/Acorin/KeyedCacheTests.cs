@@ -175,7 +175,7 @@ public sealed class KeyedCacheTests
         var cache = new NodeCache<SlotValue>(TimeProvider.System, null, EvictionFor(policy), payloads: payloads);
         var first = new SlotKey("parallel", "first");
         var firstGroup = Group(store!, first);
-        var second = evict ? FindOtherEvictionGroup(store!, first) : FindOtherGroup(store!, firstGroup);
+        var second = evict ? FindOtherEvictionGroup(cache, store!, first) : FindOtherGroup(store!, firstGroup);
         var (firstVictim, secondVictim) = SelectVictims(store!, first, second, firstGroup, evict);
         if (evict || overwrite)
             SeedWrites(cache, evict ? firstVictim : first, evict ? secondVictim : second, cancellationToken);
@@ -417,15 +417,14 @@ public sealed class KeyedCacheTests
         throw new InvalidOperationException("No victim in an independent backing group found.");
     }
 
-    private static SlotKey FindOtherEvictionGroup(MemoryStore store, SlotKey first)
+    private static SlotKey FindOtherEvictionGroup(NodeCache<SlotValue> cache, MemoryStore store, SlotKey first)
     {
-        var mask = store.GroupCount - 1;
         var firstGroup = Group(store, first);
-        var scope = HashCode.Combine(first.Namespace, string.Empty) & mask;
+        var scope = cache.PolicyGroupIndex(first.Namespace);
         for (var i = 0; i < 256; i++)
         {
             var key = new SlotKey("parallel" + i.ToString(CultureInfo.InvariantCulture), "second");
-            if (Group(store, key) != firstGroup && (HashCode.Combine(key.Namespace, string.Empty) & mask) != scope)
+            if (Group(store, key) != firstGroup && cache.PolicyGroupIndex(key.Namespace) != scope)
                 return key;
         }
 

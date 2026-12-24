@@ -253,6 +253,8 @@ internal sealed partial class NodeCache<T>
         }
     }
 
+    internal int PolicyGroupIndex(string scope) => StringComparer.Ordinal.GetHashCode(scope) & (_groups.Length - 1);
+
     private KeyedSlotIndex<T>.EncodedKey PrepareMutation(SlotKey key, Span<byte> scratch, out Group<T> group, out PreparedAcorinKey prepared)
     {
         var policyGroup = HasCapacity ? PolicyGroup(key.Namespace) : null;
@@ -294,7 +296,7 @@ internal sealed partial class NodeCache<T>
     /// <summary>Keep capacity writes and their victims under one lock. A handoff changes the eviction queue, never the physical partition.</summary>
     /// <param name="scope">The policy namespace.</param>
     /// <returns>The group responsible for this eviction scope.</returns>
-    private Group<T> PolicyGroup(string scope) => _groups[StringComparer.Ordinal.GetHashCode(scope) & (_groups.Length - 1)];
+    private Group<T> PolicyGroup(string scope) => _groups[PolicyGroupIndex(scope)];
 
     private static class Snapshots
     {

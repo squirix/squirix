@@ -1,14 +1,12 @@
 name: CI
 
 on:
-    # Pull requests into develop run x64 Linux builds and tests on .NET 10 and .NET 11 without
-    # coverage, SonarCloud, ARM, format, discovery, or explorer.
+    # Code PRs run Linux x64 on .NET 10 and 11, plus Windows, macOS and Linux ARM64 on .NET 10.
+    # Coverage, SonarCloud, format, discovery and explorer keep their separate schedules.
     # Allocation guards run on PRs; timed release comparisons run only in performance-nightly.yml.
     # On every event the test artifacts are built without analyzers; the analyzed build runs in parallel as the
     # analyze-ubuntu shards and gates ci-success.
     # Push to develop/main, weekly schedule, and manual dispatch run the full matrix.
-    # Windows/macOS builds/tests run on pushes to main and develop, on pull requests into main, and on schedule/dispatch, not on
-    # pull requests into develop. They run the test hosts directly.
     # Builds/tests are split per OS so ubuntu tests/Sonar are not gated on Windows/macOS build.
     # SonarCloud (OSS): same-repo code changes; requires secrets.SONAR_TOKEN + SonarCloud project.
     # PVS-Studio (Team): same-repo code changes; requires secrets.PVS_STUDIO_CREDENTIALS ("name key").
@@ -212,13 +210,11 @@ jobs:
     # workflow, classifies the change set itself with the same action and skips the build when no code changed. A build
     # that had nothing to do still ends as a success, so the jobs that wait for it check the `built` output; test-ubuntu
     # starts with the workflow and makes the same decision itself. Its name
-    # is referenced by the wait in .github/actions/download-build-outputs. A pull request into develop runs only the ubuntu
-    # tests, whose jobs build their suites themselves, so nothing there needs this build.
+    # is referenced by the wait in .github/actions/download-build-outputs. Other platforms consume its test artifacts.
     build-ubuntu:
         name: Build (Ubuntu / net10.0)
         runs-on: ubuntu-latest
         timeout-minutes: 45
-        if: github.event_name != 'pull_request' || github.base_ref == 'main'
         outputs:
             built: ${{ steps.gate.outputs.build }}
         env:
@@ -391,9 +387,6 @@ jobs:
         timeout-minutes: 45
         # Heads the Windows chain, which ends push runs, so like build-ubuntu it classifies the change set itself instead of
         # waiting for the Detect Changes job.
-        if: |
-            github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' ||
-            github.ref == 'refs/heads/develop' || github.base_ref == 'main'
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -462,9 +455,6 @@ jobs:
         timeout-minutes: 45
         # Heads the macOS chain, which ends push runs right after the Windows one, so like build-ubuntu it classifies the change
         # set itself instead of waiting for the Detect Changes job.
-        if: |
-            github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' ||
-            github.ref == 'refs/heads/develop' || github.base_ref == 'main'
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -504,13 +494,10 @@ jobs:
         runs-on: ubuntu-26.04-arm
         timeout-minutes: 60
         needs: changes
-        # PR fast path: ARM build runs on push/schedule/dispatch only.
         if: |
-            github.event_name != 'pull_request' && (
             needs.changes.outputs.code == 'true' ||
             github.event_name == 'schedule' ||
             github.event_name == 'workflow_dispatch'
-            )
         env:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
@@ -584,8 +571,7 @@ jobs:
                 with:
                     persist-credentials: false
 
-            # The same decision build-ubuntu makes: there is something to test exactly when it builds (or would build, on a
-            # pull request into develop).
+            # Match the build-ubuntu scope.
             -   name: Detect changes
                 id: changes
                 uses: ./.github/actions/detect-changes
@@ -618,9 +604,7 @@ jobs:
         # cannot build the solution is not tested, and the wait spreads the test jobs over time, so the ubuntu tests, which
         # SonarCloud and the coverage report wait for, get their runners first under the 20 job limit of the organization.
         needs: [ build-ubuntu, build-windows ]
-        if: |
-            (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || github.base_ref == 'main') &&
-            needs.build-ubuntu.outputs.built == 'true'
+        if: needs.build-ubuntu.outputs.built == 'true'
         strategy:
             fail-fast: ${{ github.event_name == 'pull_request' }}
             max-parallel: 6
@@ -653,6 +637,7 @@ jobs:
             # Defender scans every file a test creates (journals, snapshots, certificates), which doubles the time of storage-heavy
             # tests. The runner is disposable and runs only this repository's code, so its work folders are excluded from scanning.
             -   name: Exclude folders from Defender
+                if: github.event_name != 'pull_request'
                 shell: pwsh
                 run: Add-MpPreference -ExclusionPath $env:RUNNER_TEMP, $env:GITHUB_WORKSPACE, $env:TEMP
 
@@ -682,9 +667,7 @@ jobs:
         timeout-minutes: 20
         # Waits for the build on its own runner kind as well; see test-windows.
         needs: [ build-ubuntu, build-macos ]
-        if: |
-            (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || github.base_ref == 'main') &&
-            needs.build-ubuntu.outputs.built == 'true'
+        if: needs.build-ubuntu.outputs.built == 'true'
         strategy:
             fail-fast: ${{ github.event_name == 'pull_request' }}
             max-parallel: 6
@@ -724,9 +707,7 @@ jobs:
         timeout-minutes: 30
         # Waits for the build on its own runner kind as well; see test-windows.
         needs: [ build-ubuntu, build-arm ]
-        # PR fast path: ARM tests run on push/schedule/dispatch only.
-        if: |
-            github.event_name != 'pull_request' && needs.build-ubuntu.outputs.built == 'true'
+        if: needs.build-ubuntu.outputs.built == 'true'
         strategy:
             fail-fast: ${{ github.event_name == 'pull_request' }}
             max-parallel: 2
@@ -2136,20 +2117,14 @@ jobs:
                     assert_success "verify-line-endings" "$require_line_endings" "$RESULT_LINE_ENDINGS"
                     assert_success "docker-build" "$require_docker" "$RESULT_DOCKER"
 
-                    # PR fast path: skipped on pull_request into develop, required otherwise.
-                    if [[ "$EVENT_NAME" == "$pull_request_event" && "$GITHUB_BASE_REF" != "main" ]]; then
-                      assert_success_or_skipped "build-ubuntu" "$require_code" "$RESULT_BUILD_UBUNTU"
-                    else
-                      assert_success "build-ubuntu" "$require_code" "$RESULT_BUILD_UBUNTU"
-                    fi
+                    assert_success "build-ubuntu" "$require_code" "$RESULT_BUILD_UBUNTU"
                     # PR fast path: skipped on pull_request, required otherwise.
                     assert_success_or_skipped "package-smoke" "$require_code" "$RESULT_PACKAGE_SMOKE"
                     # The test artifacts are built without analyzers, so the analyzed build is required on every event.
                     assert_success "analyze-ubuntu" "$require_code" "$RESULT_ANALYZE_UBUNTU"
-                    # PR fast path: skipped on pull_request, required otherwise.
-                    assert_success_or_skipped "build-arm" "$require_code" "$RESULT_BUILD_ARM"
-                    assert_success_or_skipped "build-windows" "$require_code" "$RESULT_BUILD_WINDOWS"
-                    assert_success_or_skipped "build-macos" "$require_code" "$RESULT_BUILD_MACOS"
+                    assert_success "build-arm" "$require_code" "$RESULT_BUILD_ARM"
+                    assert_success "build-windows" "$require_code" "$RESULT_BUILD_WINDOWS"
+                    assert_success "build-macos" "$require_code" "$RESULT_BUILD_MACOS"
                     assert_success "test-ubuntu" "$require_code" "$RESULT_TEST_UBUNTU"
                     if [[ "$EVENT_NAME" == "$pull_request_event" && "$GITHUB_BASE_REF" != "main" ]]; then
                       assert_success_or_skipped "build-ubuntu-net11" "$require_code" "$RESULT_BUILD_UBUNTU_NET11"
@@ -2158,10 +2133,9 @@ jobs:
                     fi
                     assert_success "analyze-ubuntu-net11" "$require_code" "$RESULT_ANALYZE_UBUNTU_NET11"
                     assert_success "test-ubuntu-net11" "$require_code" "$RESULT_TEST_UBUNTU_NET11"
-                    # PR fast path: skipped on pull_request, required otherwise.
-                    assert_success_or_skipped "test-arm" "$require_code" "$RESULT_TEST_ARM"
-                    assert_success_or_skipped "test-windows" "$require_code" "$RESULT_TEST_WINDOWS"
-                    assert_success_or_skipped "test-macos" "$require_code" "$RESULT_TEST_MACOS"
+                    assert_success "test-arm" "$require_code" "$RESULT_TEST_ARM"
+                    assert_success "test-windows" "$require_code" "$RESULT_TEST_WINDOWS"
+                    assert_success "test-macos" "$require_code" "$RESULT_TEST_MACOS"
                     # PR fast path: skipped on pull_request, required otherwise.
                     assert_success_or_skipped "post-build-checks" "$require_code" "$RESULT_POST_BUILD_CHECKS"
                     assert_success "alloc-guard" "$require_alloc" "$RESULT_ALLOC"

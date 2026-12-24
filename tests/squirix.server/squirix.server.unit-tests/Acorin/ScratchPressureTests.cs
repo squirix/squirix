@@ -149,6 +149,7 @@ public sealed class ScratchPressureTests
 
     /// <summary>An overwrite can retry when another writer uses its space between preflight and reservation.</summary>
     [Test]
+    [NotInParallel]
     public async Task OverwriteRetriesAfterQuotaRace()
     {
         using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), 160L << 20);
@@ -160,9 +161,28 @@ public sealed class ScratchPressureTests
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
         var replacement = new byte[48 << 20];
         replacement[0] = 7;
+        var attempts = 0;
+        var filled = 0L;
+        var started = Environment.TickCount64;
         store.ResidentWriteLocked = FillAfterPreflight;
 
-        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromBinary(replacement)), CancellationToken.None);
+        try
+        {
+            cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromBinary(replacement)), CancellationToken.None);
+        }
+        catch (PressureException error)
+        {
+            var elapsed = Environment.TickCount64 - started;
+            Console.WriteLine($"Quota race refused after {elapsed} ms: attempts={attempts}, limit={error.BackingWriteLimit}, filled={filled}, allocated={store.AllocatedBackingBytes}, published={store.BackingBytes}, retiring={segment.RetirementBusy}");
+            throw;
+        }
+        finally
+        {
+            store.ResidentWriteLocked = null;
+        }
+
+        _ = await Assert.That(filled + replacement.Length).IsGreaterThan(store.ScratchAppendLimit);
+        _ = await Assert.That(attempts).IsGreaterThan(1);
 
         var current = cache.GetValue(key, CancellationToken.None);
         _ = await Assert.That(current.Value.Memory.Length).IsEqualTo(replacement.Length);
@@ -173,10 +193,18 @@ public sealed class ScratchPressureTests
         void FillAfterPreflight(int group)
         {
             _ = group;
-            store.ResidentWriteLocked = null;
+            if (++attempts != 1)
+                return;
+
             var overwritten = new byte[25 << 20];
             for (var i = 0; i < 4; i++)
                 segment.Set(hash, [0], overwritten, 0);
+
+            // Finish the competing writer's I/O before the failed reservation starts the retry budget.
+            // All four records are still charged. Only compaction can make the retry fit.
+            segment.Sync();
+            filled = store.AllocatedBackingBytes;
+            started = Environment.TickCount64;
         }
     }
 
