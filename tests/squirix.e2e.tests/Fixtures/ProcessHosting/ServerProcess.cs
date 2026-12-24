@@ -24,6 +24,7 @@ internal sealed class ServerProcess : IAsyncDisposable
     private readonly SocketsHttpHandler _handler;
     private readonly ProcessPortReservation? _ownedPort;
     private readonly ProcessPortReservation _management;
+    private bool _reportOutputOnDispose;
 
     private ServerProcess(Process process, TempDirectory directory, ProcessPortReservation port, bool ownsPort, ProcessPortReservation management, string? bearerToken, SslClientAuthenticationOptions? tls)
     {
@@ -74,6 +75,8 @@ internal sealed class ServerProcess : IAsyncDisposable
             _management.Dispose();
             _ = await _output.ConfigureAwait(false);
             _ = await _errors.ConfigureAwait(false);
+            if (_reportOutputOnDispose)
+                await Console.Out.WriteLineAsync($"Child {Uri} pid={Id} {await ReadOutputTailAsync().ConfigureAwait(false)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -168,6 +171,12 @@ internal sealed class ServerProcess : IAsyncDisposable
         var configuration = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ? "Release" : "Debug";
         var path = Path.Join(directory.FullName, "src", "squirix.server.host", "bin", configuration, PathKit.GetTargetFrameworkDirectory(), "Squirix.Server.Host.dll");
         return File.Exists(path) ? path : throw new FileNotFoundException("Build the server host before running process tests.", path);
+    }
+
+    internal string CaptureFailure()
+    {
+        _reportOutputOnDispose = true;
+        return _process.HasExited ? $"pid={Id} exitCode={_process.ExitCode}" : $"pid={Id} running";
     }
 
     /// <summary>Gets all captured standard output after the process has stopped.</summary>

@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
@@ -103,20 +104,7 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
         var before = await LocateAsync(endpoints, (nodes[0].Uri, group, epoch), null, token);
         await VerifyWritableAsync(before, "before", token);
         var ingress = endpoints.Resp[nodes[0].Uri == before.Native ? 1 : 0];
-        await using (var forwarded = await RespSocketProbe.ConnectAsync(ingress, token))
-        {
-            await forwarded.WaitUntilValueAsync(
-                static async (client, stopping) =>
-                {
-                    var value = await client.SendAsync(stopping, "GET", Present);
-                    if (value?.StartsWith("-TRYAGAIN ", StringComparison.Ordinal) == true)
-                        return false;
-                    _ = await Assert.That(value).IsEqualTo("before-resp");
-                    return true;
-                },
-                token);
-            _ = await Assert.That(await forwarded.SendAsync(token, "GET", endpoints.Absent)).IsEqualTo("$-1");
-        }
+        await VerifyForwardingAsync(ingress, endpoints.Absent, token);
 
         await fabric.IsolateAsync(before.NodeId);
         var live = string.Equals(nodes[0].NodeId, before.NodeId, StringComparison.Ordinal) ? nodes[1].Uri : nodes[0].Uri;
@@ -127,8 +115,7 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
         await VerifyUnavailableAsync(before.Native, before.Resp, before, token);
         _ = await DynamicMinorityNativeProbe.VerifyIsolatedAsync(before.Native, null, Cache, Present, token);
 
-        fabric.HealAll();
-        var recovered = await VerifyRecoveredAsync(endpoints, (live, group, epoch), token);
+        var recovered = await HealAndVerifyAsync("leader isolation");
         foreach (var node in nodes)
             await fabric.IsolateAsync(node.NodeId);
 
@@ -148,8 +135,40 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
         for (var index = 0; index < nodes.Length; index++)
             await VerifyUnavailableAsync(nodes[index].Uri, endpoints.Resp[index], recovered, token);
 
-        fabric.HealAll();
-        _ = await VerifyRecoveredAsync(endpoints, (live, group, epoch), token);
+        _ = await HealAndVerifyAsync("full partition");
+
+        async Task<LeaderEndpoints> HealAndVerifyAsync(string phase)
+        {
+            fabric.HealAll();
+            try
+            {
+                return await VerifyRecoveredAsync(endpoints, (live, group, epoch), token);
+            }
+            catch (Exception error) when (error is TimeoutException or OperationCanceledException && !token.IsCancellationRequested)
+            {
+                var hosts = Array.ConvertAll(nodes, node => (cluster[node.NodeId].Services, node.Uri));
+                var summaries = await Task.WhenAll(
+                    CatalogElectionDiagnostics.DescribeServicesAsync(hosts, group, token),
+                    CatalogElectionDiagnostics.DescribeServicesAsync(hosts, CatalogLogCommand.GroupId, token));
+                throw new TimeoutException($"Recovery after {phase} failed. Seed={live} epoch={epoch} {fabric.DescribeLinks()} {string.Join(Environment.NewLine, summaries)}", error);
+            }
+        }
+    }
+
+    private static async Task VerifyForwardingAsync(Uri ingress, string absent, CancellationToken token)
+    {
+        await using var forwarded = await RespSocketProbe.ConnectAsync(ingress, token);
+        await forwarded.WaitUntilValueAsync(
+            static async (client, stopping) =>
+            {
+                var value = await client.SendAsync(stopping, "GET", Present);
+                if (value?.StartsWith("-TRYAGAIN ", StringComparison.Ordinal) == true)
+                    return false;
+                _ = await Assert.That(value).IsEqualTo("before-resp");
+                return true;
+            },
+            token);
+        _ = await Assert.That(await forwarded.SendAsync(token, "GET", absent)).IsEqualTo("$-1");
     }
 
     private static async Task<LeaderEndpoints> VerifyRecoveredAsync(

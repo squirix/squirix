@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -15,6 +16,7 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
@@ -47,19 +49,37 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var a = await CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(volumes, "a"), token);
-            await using var b = await CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(volumes, "b"), token);
+            var trace = new ConcurrentQueue<string>();
+            var rounds = new ElectionRoundCounter
+            {
+                Observe = (id, from, to, kind, round) => trace.Enqueue($"{kind} {id} {from}->{to} term={round}"),
+                ObserveBallot = trace.Enqueue,
+            };
+            await using var a = await CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(volumes, "a"), token, configuration: (null, null, null, rounds.Register));
+            await using var b = await CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(volumes, "b"), token, configuration: (null, null, null, rounds.Register));
             var (group, unmoved, term, key) = await PrepareFirstTenureAsync((a, b), (owned, nodes[3], peers), (genesis.ClusterId, disk, applicant), token);
 
             using var transfer = new StartupTransferLog(group.StorageId);
+            void Configure(TestServiceCollection services)
+            {
+                rounds.Register(services);
+                transfer.Bind(services);
+            }
+
             await using var d = await CatalogElectionHostingTests.StartVoterAsync(
-                owned, (nodes[3], peers), null, disk, token, (null, genesis.ClusterId), (null, null, null, transfer.Bind));
+                owned, (nodes[3], peers), null, disk, token, (null, genesis.ClusterId), (null, null, null, Configure));
             try
             {
                 _ = await Assert.That(await transfer.Processed.WaitAsync(TimeSpan.FromSeconds(25), TimeProvider.System, token)).IsEqualTo(term);
             }
             catch (TimeoutException error)
             {
+                foreach (var line in trace)
+                {
+                    if (line.Contains(group.StorageId, StringComparison.Ordinal))
+                        await Console.Out.WriteLineAsync(line.AsMemory(), token);
+                }
+
                 var details = await CatalogElectionDiagnostics.DescribeAsync(
                     [(a, nodes[0].Uri), (b, nodes[1].Uri), (d, nodes[3].Uri)], group.StorageId, null, token);
                 throw new TimeoutException($"No processed transfer from term {term} to {applicant.NodeId}. {details}", error);

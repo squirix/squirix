@@ -115,6 +115,7 @@ internal static class DynamicJoinedFollower
             using var diagnostics = CancellationTokenSource.CreateLinkedTokenSource(token);
             diagnostics.CancelAfter(TimeSpan.FromSeconds(3));
             ServerProcess[] nodes = [.. originals, joined];
+            var processes = Array.ConvertAll(nodes, static node => node.CaptureFailure());
             var views = new Task<string>[nodes.Length];
             for (var i = 0; i < nodes.Length; i++)
                 views[i] = DynamicTopologyProbe.DescribeAsync(nodes[i].Uri, key, diagnostics.Token);
@@ -127,7 +128,7 @@ internal static class DynamicJoinedFollower
                     ? await views[i]
                     : views[i].Exception?.GetBaseException().Message ?? "No topology response.";
                 var role = nodes[i] == joined ? "joining node" : "original node";
-                await Console.Out.WriteLineAsync($"Cutover timeout at {role} {nodes[i].Uri}: {view}".AsMemory(), token);
+                await Console.Out.WriteLineAsync($"Cutover timeout at {role} {nodes[i].Uri} {processes[i]} minimumEpoch={minimumEpoch}: {view}".AsMemory(), token);
             }
 
             throw;

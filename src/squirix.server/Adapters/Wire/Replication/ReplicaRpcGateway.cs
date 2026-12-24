@@ -37,18 +37,8 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
     }
 
     /// <inheritdoc />
-    public async Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
-    {
-        using var lease = _pool.LeaseChannel(target, cancellationToken);
-        var request = new LeadershipTransferRequest
-        {
-            Header = MapHeader(in header),
-            Target = target,
-            TransferIntent = header.TransferIntent == Guid.Empty ? default(ReadOnlyMemory<byte>?) : header.TransferIntent.ToByteArray(true),
-            EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : default,
-        };
-        _ = await lease.Client.SendAsync(PeerOperation.TransferLeadership, request, ReplicaVoteResponse.Parser, lease.Token).ConfigureAwait(false);
-    }
+    public Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken) =>
+        RequestTransferAsync(target, header, cancellationToken);
 
     /// <inheritdoc />
     public Task<FollowerLogVoteResult> PreVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken) =>
@@ -112,6 +102,20 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
         LeaderCommitIndex = batch.LeaderCommitIndex,
         Entries = batch.Entries,
     };
+
+    internal async Task<bool> RequestTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
+    {
+        using var lease = _pool.LeaseChannel(target, cancellationToken);
+        var request = new LeadershipTransferRequest
+        {
+            Header = MapHeader(in header),
+            Target = target,
+            TransferIntent = header.TransferIntent == Guid.Empty ? default(ReadOnlyMemory<byte>?) : header.TransferIntent.ToByteArray(true),
+            EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : default,
+        };
+        var response = await lease.Client.SendAsync(PeerOperation.TransferLeadership, request, ReplicaVoteResponse.Parser, lease.Token).ConfigureAwait(false);
+        return response.Granted;
+    }
 
     private static ReplicaVoteRequest MapVoteRequest(in ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm)
     {

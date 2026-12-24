@@ -194,6 +194,18 @@ public sealed class PartitionFabric : IAsyncDisposable
         return this[from, to].ListenEndPoint;
     }
 
+    internal string DescribeLinks()
+    {
+        var links = new List<string>();
+        lock (_gate)
+        {
+            foreach (var (key, proxy) in _proxies)
+                links.Add($"{key.From}->{key.To} partitioned={proxy.IsPartitioned} active={proxy.ActiveConnections} refused={proxy.RefusedConnections} upstreamFailures={proxy.UpstreamConnectFailures}");
+        }
+
+        return string.Join(" | ", links);
+    }
+
     private static InvalidOperationException UpstreamMismatch(ProxyKey key, TcpPartitionProxy existing, IPEndPoint requested) =>
         new($"The link {key.From} -> {key.To} already has a proxy in front of {existing.Upstream}, not {requested}.");
 

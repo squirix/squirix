@@ -84,9 +84,9 @@ internal sealed class ElectionRoundCounter
     private sealed class CountingVoteGateway : IReplicaVoteGateway
     {
         private readonly ElectionRoundCounter _counter;
-        private readonly IReplicaVoteGateway _inner;
+        private readonly ReplicaRpcGateway _inner;
 
-        internal CountingVoteGateway(IReplicaVoteGateway inner, ElectionRoundCounter counter)
+        internal CountingVoteGateway(ReplicaRpcGateway inner, ElectionRoundCounter counter)
         {
             _inner = inner;
             _counter = counter;
@@ -181,7 +181,27 @@ internal sealed class ElectionRoundCounter
         private Task SendHintAsync(string target, in ReplicaRpcHeader header, CancellationToken cancellationToken)
         {
             _counter.Observe?.Invoke(header.GroupId, header.SenderNodeId, target, "hint", header.Term);
-            return _counter.DropHints ? Task.CompletedTask : _inner.SendTransferAsync(target, header, cancellationToken);
+            return _counter switch
+            {
+                { DropHints: true } => Task.CompletedTask,
+                { ObserveBallot: { } report } => TraceHintAsync(target, header, report, cancellationToken),
+                _ => _inner.SendTransferAsync(target, header, cancellationToken),
+            };
+        }
+
+        private async Task TraceHintAsync(string target, ReplicaRpcHeader header, Action<string> report, CancellationToken token)
+        {
+            var start = Stopwatch.GetTimestamp();
+            try
+            {
+                var granted = await _inner.RequestTransferAsync(target, header, token);
+                report($"Hint {header.GroupId} {header.SenderNodeId}->{target} term={header.Term} elapsed={Stopwatch.GetElapsedTime(start)} granted={granted}");
+            }
+            catch (Exception error)
+            {
+                report($"Hint {header.GroupId} {header.SenderNodeId}->{target} term={header.Term} elapsed={Stopwatch.GetElapsedTime(start)} cancelled={token.IsCancellationRequested} {error}");
+                throw;
+            }
         }
     }
 }

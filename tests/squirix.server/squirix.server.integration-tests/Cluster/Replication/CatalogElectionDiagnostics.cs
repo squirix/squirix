@@ -28,21 +28,31 @@ internal static class CatalogElectionDiagnostics
         }
     }
 
-    internal static async Task<string> DescribeAsync(
+    internal static Task<string> DescribeAsync(
         (ServerApplication App, Uri Address)[] hosts, string group, ServerApplication? removed, CancellationToken token)
+    {
+        var active = new List<(IServiceProvider, Uri)>();
+        foreach (var (app, address) in hosts)
+        {
+            if (app != removed)
+                active.Add((app.Services, address));
+        }
+
+        return DescribeServicesAsync(active, group, token);
+    }
+
+    internal static async Task<string> DescribeServicesAsync(
+        IEnumerable<(IServiceProvider Services, Uri Address)> hosts, string group, CancellationToken token)
     {
         var details = new List<string>();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(1));
-        foreach (var (app, address) in hosts)
+        foreach (var (services, address) in hosts)
         {
-            if (app == removed)
-                continue;
-
             try
             {
-                var catalog = app.Services.Require<CatalogHostState>();
-                var registry = app.Services.Require<ReplicaGroupRegistry>();
+                var catalog = services.Require<CatalogHostState>();
+                var registry = services.Require<ReplicaGroupRegistry>();
                 var view = catalog.Current;
                 var node = $"{catalog.LocalNodeId}@{address} revision={view?.Revision} ranges={view?.Ranges?.Revision}";
                 if (!registry.TryGetState(group, out var election) || !registry.TryGetLog(group, out var log))
@@ -54,7 +64,7 @@ internal static class CatalogElectionDiagnostics
                 var (role, authority, contact, observed) = election.ObserveStatus();
                 var route = election.ReadRoute();
                 var status = await log.GetStatusAsync(limit.Token);
-                details.Add($"{node} role={role} term={route.Term} observed={observed} leader={route.Known.NodeId} authority={authority} contact={contact} " +
+                details.Add($"{node} role={role} term={route.Term} observed={observed} leader={route.Known.NodeId} authority={authority} contact={contact} driven={election.IsElectionDriven} apply={election.ApplyBlock.Denial()} " +
                     $"logTerm={status.CurrentTerm} vote={status.VotedFor} tail={status.LastLogIndex}/{status.LastLogTerm} commit={status.CommitIndex} applied={status.LastAppliedIndex} readiness={status.Readiness} member={status.MemberState}");
             }
             catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException or IOException)
