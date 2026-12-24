@@ -145,7 +145,11 @@ public sealed class NativePeerTransportTests
                 return new DnsEndPoint(address.DnsSafeHost, address.Port);
             }
 
-            using var channel = new NativePeerClient((address, "nodeB"), material, verifier, new TrackedConnections(), (DialTimeout, TimeProvider.System), null, new PeerSocketOptions(tls, ResolveAsync));
+            var samples = new System.Collections.Concurrent.ConcurrentQueue<PeerExchangeTiming>();
+            using var channel = new NativePeerClient((address, "nodeB"), material, verifier, new TrackedConnections(), (DialTimeout, TimeProvider.System), null, new PeerSocketOptions(tls, ResolveAsync))
+            {
+                ObserveExchange = samples.Enqueue,
+            };
             using var transfer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var firstTransfer = channel.SendAsync(PeerOperation.TransferReplicaState, new SetAsyncResponse(), SetAsyncResponse.Parser, transfer.Token);
             await entered.Task.WaitAsync(cancellationToken);
@@ -163,6 +167,7 @@ public sealed class NativePeerTransportTests
                 _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(Task.WhenAll(firstTransfer, queuedTransfer), CompletionTimeout, TimeProvider.System, cancellationToken);
                 _ = await Assert.That(firstTransfer.IsCanceled).IsTrue();
                 _ = await Assert.That(queuedTransfer.IsCanceled).IsTrue();
+                await VerifySamplesAsync([.. samples]);
             }
         }
         finally
@@ -182,6 +187,16 @@ public sealed class NativePeerTransportTests
         {
             // The peer can reset the TCP socket instead of sending close_notify.
         }
+    }
+
+    private static async Task VerifySamplesAsync(PeerExchangeTiming[] completed)
+    {
+        _ = await Assert.That(completed.Length).IsEqualTo(2);
+        _ = await Assert.That(completed[0].Replied).IsTrue();
+        _ = await Assert.That(completed[0].Tls).IsGreaterThan(0L);
+        _ = await Assert.That(completed[1].CallerCancelled).IsTrue();
+        _ = await Assert.That(completed[1].Dial).IsGreaterThan(0L);
+        _ = await Assert.That(completed[1].Tls).IsEqualTo(0L);
     }
 
     private static async Task<ServerApplication> StartNodeAsync(HeldPort port, ServerPeer[] peers, ClusterIdentity identity, string name, CancellationToken cancellationToken)

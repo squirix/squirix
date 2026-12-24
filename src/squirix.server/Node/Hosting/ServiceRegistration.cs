@@ -48,6 +48,7 @@ internal static class ServiceRegistration
                         Certificate = certificate,
                         InterNodeMtlsEnabled = interNodeMtlsEnabled,
                         SocketOptions = sp.Find<Func<string, PeerSocketOptions>>(),
+                        ObserveExchange = sp.Find<Action<PeerExchangeTiming>>(),
                     },
                     sp.Require<ServerClientPoolMetrics>(),
                     sp.Require<IServerLoggerFactory>().CreateLogger<ServerClientPool>(),

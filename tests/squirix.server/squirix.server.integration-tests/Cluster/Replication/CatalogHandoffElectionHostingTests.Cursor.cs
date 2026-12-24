@@ -6,6 +6,7 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
+using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -254,6 +255,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
             void Configure(TestServiceCollection services)
             {
+                if (_network.Nodes.Length == 5)
+                {
+                    var history = new PeerExchangeHistory();
+                    _ = services.AddSingleton(history).AddSingleton<Action<PeerExchangeTiming>>(history.Record);
+                }
+
                 if (UseFastElections && Clock == null)
                 {
                     var timing = TestElectionTiming.ProductDefaults with

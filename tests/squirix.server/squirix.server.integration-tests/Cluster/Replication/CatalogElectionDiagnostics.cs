@@ -55,6 +55,8 @@ internal static class CatalogElectionDiagnostics
                 var registry = services.Require<ReplicaGroupRegistry>();
                 var view = catalog.Current;
                 var node = $"{catalog.LocalNodeId}@{address} revision={view?.Revision} ranges={view?.Ranges?.Revision}";
+                if (services.Find<PeerExchangeHistory>() is { } history)
+                    details.Add($"{catalog.LocalNodeId} {history.Describe()}");
                 if (!registry.TryGetState(group, out var election) || !registry.TryGetLog(group, out var log))
                 {
                     details.Add($"{node} group not open");

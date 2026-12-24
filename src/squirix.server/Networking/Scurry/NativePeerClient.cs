@@ -62,6 +62,8 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         _tls.ApplicationProtocols = [PeerFrames.Protocol];
     }
 
+    internal Action<PeerExchangeTiming>? ObserveExchange { get; init; }
+
     public void Dispose()
     {
         lock (_sync)
@@ -185,6 +187,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         var (header, metadata) = CreateRequest(operation, size);
         var sent = false;
         var lane = await AcquireWriterAsync(operation, replyBudget, cancellationToken).ConfigureAwait(false);
+        var timing = ObserveExchange == null ? null : new PeerExchangeTiming(_peer, operation);
         var ownsSlot = true;
         try
         {
@@ -195,7 +198,8 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
             {
                 try
                 {
-                    var session = await GetSessionAsync(lane, replyBudget?.Clock, token).ConfigureAwait(false);
+                    var session = await GetSessionAsync(lane, replyBudget?.Clock, timing, token).ConfigureAwait(false);
+                    timing?.Ready = Stopwatch.GetTimestamp();
                     replyTimeout = StartReplyTimeout(operation, replyBudget, budget, token);
                     token = replyTimeout?.Token ?? token;
 
@@ -204,6 +208,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
                     var id = session.Register(call);
                     ownsSlot = false;
                     var frame = header with { Id = id, Budget = ticks ?? -1 };
+                    timing?.Write = Stopwatch.GetTimestamp();
                     sent = true;
                     await WriteFrameAsync(session, request, frame, metadata, token).ConfigureAwait(false);
                 }
@@ -212,7 +217,10 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
                     lane.Writer.Release();
                 }
 
-                return await call.WaitAsync(token).ConfigureAwait(false);
+                timing?.Read = Stopwatch.GetTimestamp();
+                var result = await call.WaitAsync(token).ConfigureAwait(false);
+                timing?.Replied = true;
+                return result;
             }
             finally
             {
@@ -231,6 +239,11 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         {
             if (ownsSlot)
                 lane.Capacity.Release();
+            if (timing != null)
+            {
+                timing.Finish(cancellationToken.IsCancellationRequested);
+                ObserveExchange!(timing);
+            }
         }
     }
 
@@ -341,7 +354,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         }
     }
 
-    private async ValueTask<PeerSession> GetSessionAsync(PeerLane lane, TimeProvider? electionClock, CancellationToken cancellationToken)
+    private async ValueTask<PeerSession> GetSessionAsync(PeerLane lane, TimeProvider? electionClock, PeerExchangeTiming? timing, CancellationToken cancellationToken)
     {
         CancellationToken shutdown;
         lock (_sync)
@@ -358,6 +371,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         }
 
         ThrowIfRecentDialTimedOut();
+        timing?.Dial = Stopwatch.GetTimestamp();
 
         // Allow a cold election connection time for TLS while preserving the dial timeout.
         var (limit, clock) = electionClock == null ? (HandshakeTimeout, TimeProvider.System) : (ElectionConnectTimeout, electionClock);
@@ -368,6 +382,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         PeerSession? connection = new(network, lane, _sync);
         try
         {
+            timing?.Tls = Stopwatch.GetTimestamp();
             await connection.AuthenticateAsClientAsync(_tls, handshake.Token).ConfigureAwait(false);
             if (electionClock != null)
                 handshake.Token.ThrowIfCancellationRequested();

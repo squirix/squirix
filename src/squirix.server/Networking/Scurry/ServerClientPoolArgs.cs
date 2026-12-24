@@ -26,6 +26,8 @@ internal sealed record ServerClientPoolArgs
 
     internal Func<string, PeerSocketOptions>? SocketOptions { get; init; }
 
+    internal Action<PeerExchangeTiming>? ObserveExchange { get; init; }
+
     internal required Func<string, IServerCallPolicy> PolicyFactory { get; init; }
 
     /// <summary>Gets how long disposal waits for the peer policies to drain; ten seconds when <see langword="null" />.</summary>

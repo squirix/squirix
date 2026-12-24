@@ -45,7 +45,10 @@ internal sealed class PeerChannels
         var forward = new NativePeerClient((address, nodeId), material, verifier, connections, (forwardConnectTimeout, args.TimeProvider), args.RingFingerprint, options);
         try
         {
-            var replication = new NativePeerClient((address, nodeId), material, verifier, connections, (TopologyOptions.DefaultForwardConnectTimeout, args.TimeProvider), null, options);
+            var replication = new NativePeerClient((address, nodeId), material, verifier, connections, (TopologyOptions.DefaultForwardConnectTimeout, args.TimeProvider), null, options)
+            {
+                ObserveExchange = args.ObserveExchange,
+            };
             return new PeerChannels(forward, replication, forward, replication);
         }
         catch
