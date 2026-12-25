@@ -427,7 +427,7 @@ public sealed class PortAllocator : IDisposable
         }
     }
 
-    // A peer may connect before the child starts. Never accept it into a temporary listener's backlog.
+    /// <summary>Reserves loopback endpoints without accepting peers before the child starts.</summary>
     private sealed class LocalhostHold : IDisposable
     {
         private readonly Socket _ipv4;
@@ -460,8 +460,11 @@ public sealed class PortAllocator : IDisposable
             try
             {
                 socket.ExclusiveAddressUse = true;
-                socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
                 socket.Bind(new IPEndPoint(address, port));
+                // The Unix TCP bind helper enables SO_REUSEADDR immediately before the native bind.
+                if (!OperatingSystem.IsWindows())
+                    socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
+
                 return socket;
             }
             catch
