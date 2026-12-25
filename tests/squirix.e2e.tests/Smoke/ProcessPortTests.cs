@@ -6,7 +6,6 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
-using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -48,7 +47,7 @@ public sealed class ProcessPortTests
 
         // On Windows the probe tests exclusive binding, which is deliberately held until startup.
         if (!OperatingSystem.IsWindows())
-            await PortListenerProbe.AssertNoListenerAsync(port, cancellationToken);
+            await reservation.AssertNoListenerAsync(cancellationToken);
 
         reservation.ReleaseForStart();
         _ = await Assert.That(CanBind(port)).IsTrue();

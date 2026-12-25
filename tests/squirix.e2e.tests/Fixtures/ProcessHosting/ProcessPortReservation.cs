@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 using Squirix.Server.TestKit.Networking;
 
 namespace Squirix.E2ETests.Fixtures.ProcessHosting;
@@ -24,6 +25,12 @@ internal sealed class ProcessPortReservation : IDisposable
     /// <summary>Claims a port from this process's exclusive smoke-test slice and holds it bound while configuration is prepared.</summary>
     /// <returns>The reservation, which must outlive the server process.</returns>
     internal static ProcessPortReservation Reserve() => new(ListenPortPool.SmokeTests.HoldLocalhostPort());
+
+    /// <summary>Checks that the reserved endpoint refuses connections before the child starts.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    /// <returns>A task that completes after the connection is refused.</returns>
+    internal Task AssertNoListenerAsync(CancellationToken cancellationToken) =>
+        PortListenerProbe.AssertNoListenerAsync(Uri.Port, cancellationToken);
 
     /// <summary>Closes the socket immediately before starting the child, retaining the in-process reservation and process-wide slice claim.</summary>
     internal void ReleaseForStart() => _port?.Dispose();
