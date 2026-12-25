@@ -15,7 +15,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
-/// <summary>Recreate the coordinator between every action using applied participant records as the only progress cursor.</summary>
+/// <summary>Check participant evidence with a retained coordinator and across coordinator changes.</summary>
 public sealed class RangeHandoffDriverTests
 {
     private static readonly Guid Cluster = Id(1);
@@ -98,15 +98,58 @@ public sealed class RangeHandoffDriverTests
         _ = await Assert.That(RangeHandoffProof.CoversActivation(retired with { Step = RangeTransferStep.ReleaseFence }, activation, 7)).IsFalse();
     }
 
-    /// <summary>A lost ACK can neither duplicate a chunk nor let a different export replace the first prefix.</summary>
-    /// <param name="seal">Lose the response for the seal rather than the first chunk.</param>
+    /// <summary>Both reads start before the first reply, but no freeze may precede the target proof.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ConcurrentReadsRequireBothReplies(CancellationToken token)
+    {
+        var target = new TaskCompletionSource<RangeTransferRecord?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = new Run { TargetReply = target.Task };
+        var step = run.StepAsync(token);
+        var sourceStarted = run.SourceReads;
+        var completed = step.IsCompleted;
+        var frozen = run.Frozen;
+        target.SetResult(null);
+        _ = await Assert.That(await step).IsTrue();
+        _ = await Assert.That(sourceStarted).IsEqualTo(1);
+        _ = await Assert.That(completed).IsFalse();
+        _ = await Assert.That(frozen).IsFalse();
+        _ = await Assert.That(run.Frozen).IsTrue();
+    }
+
+    /// <summary>Only a coordinator that verified the seal can avoid a second export after fresh participant reads.</summary>
+    /// <param name="reuse">Retain the coordinator between steps.</param>
     /// <param name="token">Test cancellation.</param>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task ResumesOnlyMatchingExport(bool seal, CancellationToken token)
+    public async Task VerifiedSealRequiresCurrentProofs(bool reuse, CancellationToken token)
     {
-        var run = new Run();
+        var run = new Run { KeepCoordinator = reuse };
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        _ = await Assert.That(run.Exports).IsEqualTo(1);
+        run.Crossed = true;
+        _ = await Assert.That(await run.StepAsync(token)).IsFalse();
+        _ = await Assert.That(run.Decision.Decision).IsEqualTo(0UL);
+        run.Crossed = false;
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        _ = await Assert.That(run.Exports).IsEqualTo(reuse ? 1 : 2);
+        _ = await Assert.That(run.Decision.Decision).IsGreaterThan(0UL);
+        _ = await Assert.That(run.Decision.Aborted).IsFalse();
+    }
+
+    /// <summary>A lost ACK can neither duplicate a chunk nor let a different export replace the first prefix.</summary>
+    /// <param name="seal">Lose the response for the seal rather than the first chunk.</param>
+    /// <param name="reuse">Retain the coordinator between steps.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task ResumesOnlyMatchingExport(bool seal, bool reuse, CancellationToken token)
+    {
+        var run = new Run { KeepCoordinator = reuse };
         _ = await Assert.That(await run.StepAsync(token)).IsTrue();
         run.Drop = seal ? RangeTransferStep.Seal : RangeTransferStep.Chunk;
         _ = await NodeAsyncAssert.ThrowsAsync<IOException>(run.StepAsync(token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
@@ -210,6 +253,17 @@ public sealed class RangeHandoffDriverTests
     {
         private readonly RangeTransferReplay _source = new(Cluster, Source, 1);
         private readonly RangeTransferReplay _target = new(Cluster, Target, 1);
+        private RangeHandoffDriver? _driver;
+
+        internal bool KeepCoordinator { get; init; }
+
+        internal Task<RangeTransferRecord?>? TargetReply { get; init; }
+
+        internal int SourceReads { get; private set; }
+
+        internal bool Frozen => _source.Latest(Identity.Attempt)?.Step == RangeTransferStep.Freeze;
+
+        internal int Exports { get; private set; }
 
         internal CatalogCheckpoint Catalog { get; private set; } = Reserve();
 
@@ -243,6 +297,7 @@ public sealed class RangeHandoffDriverTests
                 DecideAsync,
                 (_, _) =>
                 {
+                    Exports++;
                     if (OverLimit)
                         throw new RangeExportLimitException();
                     var bytes = Bytes;
@@ -257,7 +312,9 @@ public sealed class RangeHandoffDriverTests
                 });
             var scheduler = new RangeBatchScheduler(TimeProvider.System);
             scheduler.Observe(false, Pressure);
-            var driver = new RangeHandoffDriver(scheduler, "a", peers);
+            var driver = _driver ?? new RangeHandoffDriver(scheduler, "a", peers);
+            if (KeepCoordinator)
+                _driver = driver;
             var phase = Decision.Decision == 0 ? RangeBatchScheduler.Phase.Frozen : RangeBatchScheduler.Phase.Decided;
             return driver.AdvanceAsync(Catalog, [new(Identity, phase)], token);
         }
@@ -285,6 +342,10 @@ public sealed class RangeHandoffDriverTests
         private Task<RangeTransferRecord?> ReadAsync(Guid group, RangeTransferIdentity id, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            if (group == Target && TargetReply != null)
+                return TargetReply;
+            if (group == Source)
+                SourceReads++;
             var latest = (group == Source ? _source : _target).Latest(id.Attempt);
             if (Crossed && latest != null)
                 latest = latest with { Identity = id with { Attempt = Id(99) } };

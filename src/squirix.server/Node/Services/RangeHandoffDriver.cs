@@ -18,6 +18,7 @@ internal sealed class RangeHandoffDriver
     private readonly string _localNode;
     private readonly Peers _peers;
     private readonly RangeHandoffEvents? _events;
+    private SealedExport? _lastExport;
 
     internal RangeHandoffDriver(RangeBatchScheduler scheduler, string localNode, Peers peers, RangeHandoffEvents? events = null)
     {
@@ -131,18 +132,15 @@ internal sealed class RangeHandoffDriver
             if (RangeHandoffProof.Find(catalog, id) is not { Released: 0 } decision)
                 return false;
 
-            var target = await _peers.ReadAsync(id.Target, id, token).ConfigureAwait(false);
-
-            // The committed decision pins the source barrier and target seal. Only cleanup
-            // requires the source to become available again after a successful decision.
-            var source = decision.Decision != 0 && !decision.Aborted && target?.Step != RangeTransferStep.Publish
-                ? null
-                : await _peers.ReadAsync(id.Parent.Owner, id, token).ConfigureAwait(false);
+            var (source, target) = await ReadParticipantsAsync(id, decision, token).ConfigureAwait(false);
             if (!ValidReply(source, id.Parent.Owner, id) || !ValidReply(target, id.Target, id))
                 return false;
 
-            RangeTransferManifest? export = null;
-            var step = RangeHandoffProgress.Next(catalog, id, source, target, null);
+            var saved = Volatile.Read(ref _lastExport);
+            var matches = saved != null && saved.Seal == target && saved.Manifest.Identity == id &&
+                source is { Step: RangeTransferStep.Freeze } && saved.Manifest.Freeze == source.Position;
+            var export = matches ? saved!.Manifest : null;
+            var step = RangeHandoffProgress.Next(catalog, id, source, target, export);
             if (step == Step.Copy)
                 return await CopyAndSealAsync(catalog, lease, decision, source!, target, token).ConfigureAwait(false);
 
@@ -186,6 +184,29 @@ internal sealed class RangeHandoffDriver
         return true;
     }
 
+    private async Task<(RangeTransferRecord? Source, RangeTransferRecord? Target)> ReadParticipantsAsync(
+        RangeTransferIdentity id, RangeDecision decision, CancellationToken token)
+    {
+        if (decision.Decision == 0 || decision.Aborted)
+        {
+            // Both quorum proofs are required. Join both calls even if a peer refuses synchronously.
+            var replies = await Task.WhenAll(ReadAsync(id.Target), ReadAsync(id.Parent.Owner)).ConfigureAwait(false);
+            return (replies[1], replies[0]);
+        }
+
+        // The committed decision pins both proofs. Only cleanup needs the source again.
+        var target = await ReadAsync(id.Target).ConfigureAwait(false);
+        var source = target?.Step == RangeTransferStep.Publish ? await ReadAsync(id.Parent.Owner).ConfigureAwait(false) : null;
+        return (source, target);
+
+        async Task<RangeTransferRecord?> ReadAsync(Guid group)
+        {
+            var record = await _peers.ReadAsync(group, id, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return record;
+        }
+    }
+
     private async Task<bool> CopyAndSealAsync(
         CatalogCheckpoint catalog,
         RangeBatchScheduler.Lease lease,
@@ -219,7 +240,11 @@ internal sealed class RangeHandoffDriver
         }
 
         var seal = new RangeTransferRecord(id, default, RangeTransferStep.Seal, source.Position, export.Count, export.Digest);
-        await AppendAsync(seal, token).ConfigureAwait(false);
+        var receipt = await AppendAsync(seal, token).ConfigureAwait(false);
+
+        // Save only the manifest of a verified seal, never the data. A different attempt, a lost reply
+        // or a new coordinator falls back to exporting the independently fenced source again.
+        Volatile.Write(ref _lastExport, new SealedExport(receipt, export));
         _events?.Observe(id, "target-ready");
         return true;
     }
@@ -241,7 +266,7 @@ internal sealed class RangeHandoffDriver
         if (step is Step.Commit or Step.Publish or Step.Release)
             return await DecideAsync(catalog, id, decision, source, target!, progress, token).ConfigureAwait(false);
 
-        await AppendAsync(RangeHandoffProgress.ParticipantStep(catalog, id, source, target), token, step == Step.Freeze && lease.AllowPrecopy).ConfigureAwait(false);
+        _ = await AppendAsync(RangeHandoffProgress.ParticipantStep(catalog, id, source, target), token, step == Step.Freeze && lease.AllowPrecopy).ConfigureAwait(false);
         if (step == Step.Freeze)
             _events?.Observe(id, "frozen");
         else if (step == Step.Activate)
@@ -391,7 +416,7 @@ internal sealed class RangeHandoffDriver
                     return;
 
                 var chunk = new RangeTransferRecord(source.Identity, default, RangeTransferStep.Chunk, source.Position, sequence, digest, bytes);
-                await AppendAsync(chunk, cancellation).ConfigureAwait(false);
+                _ = await AppendAsync(chunk, cancellation).ConfigureAwait(false);
             },
             token,
             readAhead).ConfigureAwait(false);
@@ -399,7 +424,7 @@ internal sealed class RangeHandoffDriver
         return manifest.Count >= resume ? manifest : throw new RangePrefixMismatchException("The export is shorter than its committed prefix.");
     }
 
-    private async Task AppendAsync(RangeTransferRecord proposal, CancellationToken token, bool precopy = false)
+    private async Task<RangeTransferRecord> AppendAsync(RangeTransferRecord proposal, CancellationToken token, bool precopy = false)
     {
         var result = await _peers.AppendAsync(proposal, precopy, token).ConfigureAwait(false);
         var expected = proposal with
@@ -409,8 +434,9 @@ internal sealed class RangeHandoffDriver
             Seal = proposal.Step == RangeTransferStep.Seal ? result.Position : proposal.Seal,
             Chunk = result.Chunk,
         };
-        if (!result.Position.IsValid() || result != expected || !proposal.Chunk.Span.SequenceEqual(result.Chunk.Span))
-            throw ServerOpContract.CommitOutcomeUnknown();
+        return result.Position.IsValid() && result == expected && proposal.Chunk.Span.SequenceEqual(result.Chunk.Span)
+            ? result
+            : throw ServerOpContract.CommitOutcomeUnknown();
     }
 
     private sealed class RangePrefixMismatchException : IOException
@@ -456,4 +482,6 @@ internal sealed class RangeHandoffDriver
 
         internal Func<CatalogCheckpoint, Guid, bool>? CanReserve { get; init; }
     }
+
+    private sealed record SealedExport(RangeTransferRecord Seal, RangeTransferManifest Manifest);
 }

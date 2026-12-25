@@ -349,6 +349,7 @@ internal sealed class ReplicaStateTransfers
         var stream = new ReplicaTransferStream(_gateway, _options, in header, lease.NodeId, clock)
         {
             Draining = replicaFollowerSender.DrainStarted,
+            ContactTimeout = election?.Options.ElectionTimeout,
             CeilingChecked = ceilingChecked,
             Replies = election == null ? null : reply => Post(election, slot, in reply, (term, snapshot.VotingConfiguration)),
             Paused = () => ReplicaTransferLog.Paused(_log, committer.GroupId, lease.NodeId),

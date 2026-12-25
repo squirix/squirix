@@ -352,19 +352,36 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
         _ = await Assert.That((seen.Count, seen[0].Term)).IsEqualTo((1, term));
     }
 
-    /// <summary>A follower that stays busy for the stall budget gets an abort, and the stream ends as refused as journal-full.</summary>
+    /// <summary>A busy follower maintains election contact until the stall budget ends in journal-full.</summary>
+    /// <param name="milliseconds">Election interval, or zero for a stream without elections.</param>
+    /// <param name="seconds">Journal stall budget.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task StallBudgetEndsAsJournalFull(CancellationToken cancellationToken)
+    [Arguments(0, 30)]
+    [Arguments(400, 3)]
+    [Arguments(2000, 3)]
+    public async Task StallBudgetEndsAsJournalFull(int milliseconds, int seconds, CancellationToken cancellationToken)
     {
         var (_, walk, _) = Leader(3, cancellationToken);
         var clock = new TimerSpyClock();
         var gateway = new ScriptedTransferGateway();
         gateway.BusyFor("wipe", int.MaxValue);
-        var options = new ReplicaTransferOptions { JournalStallBudget = TimeSpan.FromSeconds(30) };
-        var run = new ReplicaTransferStream(gateway, options, Header(), "n1", clock).RunAsync(Snapshot(), walk, cancellationToken);
+        var options = new ReplicaTransferOptions { JournalStallBudget = TimeSpan.FromSeconds(seconds) };
+        var stream = new ReplicaTransferStream(gateway, options, Header(), "n1", clock)
+        {
+            ContactTimeout = milliseconds == 0 ? null : TimeSpan.FromMilliseconds(milliseconds),
+        };
+        var run = stream.RunAsync(Snapshot(), walk, cancellationToken);
+        var delays = await DriveBackoffsAsync(clock, run, cancellationToken);
+        var elapsed = TimeSpan.Zero;
+        foreach (var delay in delays)
+        {
+            if (milliseconds > 0)
+                _ = await Assert.That(delay).IsLessThanOrEqualTo(TimeSpan.FromMilliseconds(milliseconds) / 2);
+            elapsed += delay;
+        }
 
-        _ = await DriveBackoffsAsync(clock, run, cancellationToken);
+        _ = await Assert.That(elapsed).IsGreaterThanOrEqualTo(options.JournalStallBudget);
         var result = await run;
 
         _ = await Assert.That(result).IsEqualTo(new ReplicaTransferStream.Result(ReplicaTransferOutcome.FollowerRefused, RefusalCodes.JournalFull));

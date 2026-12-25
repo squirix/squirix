@@ -127,6 +127,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         const int maxRoutingAttempts = 5;
         var routingAttempt = 1;
         var backoffAttempt = 1;
+        NativeClusterTopology? retriedReadView = null;
         long? firstFence = null;
         while (true)
         {
@@ -173,8 +174,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
                 return budget.Clock.GetElapsedTime(firstFence.Value) + delay < RpcAttemptTimeout.PerAttempt;
             }
 
-            // A clock refusal needs fresh voter samples, not a new topology.
-            if (error.Status.IsClockRefusal)
+            if (Routing.KeepRoute(error, readOnly, view, ref retriedReadView))
                 return routingAttempt++ < maxRoutingAttempts;
 
             Volatile.Write(ref _invalidated, view);
@@ -396,6 +396,23 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
 
     private static class Routing
     {
+        internal static bool KeepRoute(SquirixTransportException error, bool readOnly, NativeClusterTopology view, ref NativeClusterTopology? retried)
+        {
+            // A clock refusal needs fresh voter samples, not a new topology.
+            if (error.Status.IsClockRefusal)
+                return true;
+
+            // A concurrent apply can invalidate a read fence without changing the leader. Request a fresh
+            // quorum read once per view before making unrelated point calls wait for cluster discovery.
+            if (!readOnly || ReferenceEquals(retried, view) || error.StatusCode != CacheTransportStatusCode.Unavailable ||
+                (!string.Equals(error.Status.Detail, ClusterNativeRedirect.ReadQuorumUnconfirmed, StringComparison.Ordinal) &&
+                 !string.Equals(error.Status.Detail, ClusterNativeRedirect.ReadIndexUnapplied, StringComparison.Ordinal)))
+                return false;
+
+            retried = view;
+            return true;
+        }
+
         internal static bool NeedsRefresh(IReadOnlyList<string>? atomicKeys, NativeClusterTopology view, NativeClusterTopology? cached) =>
             atomicKeys != null && ReferenceEquals(view, cached) && !view.CanRemoveAtomically(atomicKeys);
 

@@ -200,6 +200,54 @@ public sealed partial class NativeClusterTopologyTests
         }
     }
 
+    /// <summary>A transient read barrier must not probe every voter. A persistent refusal still discovers the next term.</summary>
+    /// <param name="refusals">Number of refused reads on the first leader.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(1)]
+    [Arguments(2)]
+    public async Task BatchRetriesReadFenceBeforeDiscovery(int refusals, CancellationToken token)
+    {
+        var before = DescribeRange();
+        var after = DescribeRange();
+        after.Groups[0].LeaderNodeId = "n2";
+        after.Groups[0].LeaderTerm++;
+        var probes = 0;
+        var reads = new List<(string Key, ulong Term)>();
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(30), 1, peer: "discovery");
+        await using var pool = SingleNodeClientPool.Create((_, _, _, _) => Task.FromResult<WireMessage>(before), policy);
+        var fallback = new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), TimeProvider.System);
+        await using var client = new NativeClusterClient(pool, fallback, null, null)
+        {
+            EndpointFactory = uri => new BinaryCacheClient(uri, null, null, (_, request, _, options) =>
+            {
+                if (request is ClusterTopologyRequest)
+                {
+                    probes++;
+                    return Task.FromResult<WireMessage>(refusals == 1 ? before : after);
+                }
+
+                if (request is not GetValueAsyncRequest { Key: var key })
+                    throw new InvalidOperationException("Expected a point read.");
+
+                reads.Add((key, options.Direct!.Value.Term));
+                return ReadReplyAsync(key, reads.Count <= refusals);
+            }),
+        };
+        var cache = new RemoteCache<string>("default", fallback, pool, RemoteClientSessionFactory.CreateSerializer(), client);
+        var batch = await cache.GetManyAsync(["moving", "deleted", "moving"], token);
+        _ = await Assert.That(probes).IsEqualTo(refusals - 1);
+        _ = await Assert.That(reads.Count).IsEqualTo(3 + refusals);
+        _ = await Assert.That(reads[1]).IsEqualTo(("moving", 4UL));
+        _ = await Assert.That(reads[^1]).IsEqualTo(("moving", refusals == 1 ? 4UL : 5UL));
+        _ = await Assert.That(batch.Count).IsEqualTo(3);
+        foreach (var item in batch)
+            _ = await Assert.That(item.Succeeded).IsTrue();
+        _ = await Assert.That(batch[0].Result.Value).IsEqualTo("confirmed");
+        _ = await Assert.That(batch[1].Result.Found).IsFalse();
+        _ = await Assert.That(batch[2].Result.Value).IsEqualTo("confirmed");
+    }
+
     /// <summary>Refreshing a refused call must skip a reachable but stale mirror.</summary>
     /// <param name="leaderChange">Whether leadership changes at the same map revision.</param>
     /// <param name="token">Test cancellation.</param>
@@ -358,6 +406,17 @@ public sealed partial class NativeClusterTopologyTests
             response.Keys.Add("c");
             response.AfterKey = "c";
         }
+    }
+
+    private static Task<WireMessage> ReadReplyAsync(string key, bool refuse)
+    {
+        if (refuse)
+            return Task.FromException<WireMessage>(new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "read_quorum_unconfirmed")));
+
+        var reply = string.Equals(key, "deleted", StringComparison.Ordinal)
+            ? new GetValueAsyncResponse()
+            : new GetValueAsyncResponse { Found = true, Value = new CacheValue { StringValue = "confirmed" } };
+        return Task.FromResult<WireMessage>(reply);
     }
 
     private static ClusterTopologyResponse DescribeRange() => Describe(Source, 3, 4);

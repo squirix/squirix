@@ -22,10 +22,10 @@ internal static class ServerOpContract
     internal const string OwnerUnreachableDetail = Frames.OwnerUnreachableDetail;
 
     /// <summary>The stable detail of the refusal of a leader read whose confirmed read index memory did not apply in time.</summary>
-    internal const string ReadIndexUnappliedDetail = "read_index_unapplied";
+    internal const string ReadIndexUnappliedDetail = ClusterNativeRedirect.ReadIndexUnapplied;
 
     /// <summary>The stable detail of the refusal of a leader read whose read index no majority confirmed in the leader term in time.</summary>
-    internal const string ReadQuorumUnconfirmedDetail = "read_quorum_unconfirmed";
+    internal const string ReadQuorumUnconfirmedDetail = ClusterNativeRedirect.ReadQuorumUnconfirmed;
 
     internal const string RingFencedDetail =
         "Cache operations are refused: the key owner or this node detected a cluster ring mismatch with a peer; make the peer lists agree and restart the affected nodes.";

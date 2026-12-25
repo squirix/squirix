@@ -75,6 +75,9 @@ internal sealed class ReplicaTransferStream
     /// <summary>Initializes a value indicating whether the leader checked the term ceiling, which lets the transfer repair a copy that lost its disk.</summary>
     internal bool CeilingChecked { private get; init; }
 
+    /// <summary>Initializes the election contact interval while the follower sender is leased for repair.</summary>
+    internal TimeSpan? ContactTimeout { private get; init; }
+
     /// <summary>Initializes the token that ends the stream when the sender behind the follower starts draining or closes.</summary>
     internal CancellationToken Draining { private get; init; }
 
@@ -195,7 +198,12 @@ internal sealed class ReplicaTransferStream
     /// <returns>The first reply that is not journal-busy; journal-full when the follower stayed busy for the stall budget.</returns>
     private async Task<ReplicaTransferReply> CallPatientlyAsync(string transferId, Func<CancellationToken, Task<ReplicaTransferReply>> call, CancellationToken token)
     {
-        var delay = BusyBackoffStart;
+        // Waiting for the full election interval would lose leadership and restart the stall budget.
+        // Only the next real reply can renew contact, never the timer itself.
+        var maximum = ContactTimeout is { } timeout
+            ? Math.Min(BusyBackoffMax.Ticks, Math.Max(1, timeout.Ticks / 2))
+            : BusyBackoffMax.Ticks;
+        var delay = TimeSpan.FromTicks(Math.Min(BusyBackoffStart.Ticks, maximum));
         long? stalledSince = null;
         while (true)
         {
@@ -220,7 +228,7 @@ internal sealed class ReplicaTransferStream
             }
 
             await Task.Delay(delay, _clock, token).ConfigureAwait(false);
-            delay = TimeSpan.FromTicks(Math.Min(BusyBackoffMax.Ticks, delay.Ticks * 2));
+            delay = TimeSpan.FromTicks(Math.Min(maximum, delay.Ticks * 2));
         }
     }
 

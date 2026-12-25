@@ -10,6 +10,8 @@ internal sealed class ClusterNativeRedirect : WireMessage
     internal const string Retry = "range_transfer_in_progress";
     internal const string ExpiryNotStarted = "cluster_expiry_not_started";
     internal const string WindowRefused = "operation_window_not_started";
+    internal const string ReadQuorumUnconfirmed = "read_quorum_unconfirmed";
+    internal const string ReadIndexUnapplied = "read_index_unapplied";
     internal const string RouteUnavailable = "cluster_route_unavailable";
     internal const string Trailer = "squirix-cluster-redirect";
 

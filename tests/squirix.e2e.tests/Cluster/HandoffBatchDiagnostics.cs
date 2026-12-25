@@ -57,6 +57,7 @@ internal static class HandoffBatchDiagnostics
         report["detail"] = rpc.Status.Detail switch
         {
             ClusterNativeRedirect.Detail or ClusterNativeRedirect.RouteUnavailable or ClusterNativeRedirect.Retry or
+                ClusterNativeRedirect.ReadQuorumUnconfirmed or ClusterNativeRedirect.ReadIndexUnapplied or
                 ClusterNativeRedirect.ExpiryNotStarted or Frames.OwnerUnreachableDetail => rpc.Status.Detail,
             _ => null,
         };
