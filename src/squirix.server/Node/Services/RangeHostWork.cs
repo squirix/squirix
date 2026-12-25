@@ -8,20 +8,20 @@ namespace Squirix.Server.Node.Services;
 /// <summary>One set of physical reservations shared by all range groups on a node.</summary>
 internal sealed class RangeHostWork
 {
-    private readonly Func<HandoffPressure>? _pressure;
+    private readonly Func<CatalogHandoffLoad.Sample>? _pressure;
     private readonly Slots _planning = new(1);
     private readonly Slots _stage = new(4);
     private readonly Slots _repairs = new(2);
     private readonly Slots _learners = new(1);
 
-    internal RangeHostWork(Func<HandoffPressure>? pressure = null)
+    internal RangeHostWork(Func<CatalogHandoffLoad.Sample>? pressure = null)
     {
         _pressure = pressure;
     }
 
     internal bool Pressured => Pressure != HandoffPressure.None;
 
-    internal HandoffPressure Pressure => _pressure?.Invoke() ?? HandoffPressure.None;
+    internal HandoffPressure Pressure => _pressure?.Invoke().Pressure ?? HandoffPressure.None;
 
     /// <summary>Gets the independent restore slot so reciprocal repairs can proceed during outbound calls.</summary>
     internal Slots Snapshot { get; } = new(1);
@@ -50,10 +50,10 @@ internal sealed class RangeHostWork
     /// <returns>A planning lease if one is available.</returns>
     internal IDisposable? AcquirePlan() => AcquirePlan(out _);
 
-    internal IDisposable? AcquirePlan(out HandoffPressure pressure)
+    internal IDisposable? AcquirePlan(out CatalogHandoffLoad.Sample sample)
     {
-        pressure = Pressure;
-        return pressure == HandoffPressure.None ? _planning.Acquire() : null;
+        sample = _pressure?.Invoke() ?? default;
+        return sample.Pressure == HandoffPressure.None ? _planning.Acquire() : null;
     }
 
     internal IDisposable? AcquireStage() => _stage.Acquire(Pressured);

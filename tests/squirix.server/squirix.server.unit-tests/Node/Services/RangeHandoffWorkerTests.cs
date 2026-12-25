@@ -33,9 +33,32 @@ public sealed class RangeHandoffWorkerTests
     {
         var logger = new EventRecordingLogger();
         var events = new RangeHandoffEvents(logger);
-        events.Report(Reserve(), (0, 1, false), HandoffPressure.Storage, true, nameof(TimeoutException));
+        events.Report(Reserve(), (0, 1, false), new(HandoffPressure.Storage, new("metadata", "append-refused")), true, nameof(TimeoutException));
+        _ = await Assert.That(logger.Count(4103, "storage=append-refused group=metadata")).IsEqualTo(1);
         _ = await Assert.That(logger.Count(4103, "pressure=Storage retry=True lastError=TimeoutException")).IsEqualTo(1);
         _ = await Assert.That(logger.Count(4103, $"[{Change.Attempt:N} transfer=True reserved=9")).IsEqualTo(1);
+    }
+
+    /// <summary>Planning reports the original journal sample even if pressure changes before logging.</summary>
+    [Test]
+    public async Task DeferredPlanKeepsAdmissionSample()
+    {
+        var clock = new FakeTimeProvider();
+        var load = new CatalogHandoffLoad(clock);
+        await using var journal = new SnapshotCutJournal(1, 1) { RecentAppendLatencyMs = 12.5, AppendedOps = 42 };
+        var host = new RangeHostWork(() => new(HandoffPressure.Storage, load.ObserveJournal(journal, "other-group")));
+        var logger = new EventRecordingLogger();
+        var events = new RangeHandoffEvents(logger);
+        using var permit = host.AcquirePlan(out var sample);
+        _ = await Assert.That(permit).IsNull();
+        clock.Advance(TimeSpan.FromSeconds(2));
+        journal.AtHighWater = true;
+        events.Deferred(Identity, "admission", in sample);
+        _ = await Assert.That(logger.Count(4105, "storage=journal-latency group=other-group ageMs=0.00 journalLatencyMs=12.50 journalAppends=42")).IsEqualTo(1);
+        using var next = host.AcquirePlan(out var fresh);
+        _ = await Assert.That(next).IsNull();
+        events.Deferred(Identity, "admission", in fresh);
+        _ = await Assert.That(logger.Count(4105, "storage=journal-high-water group=other-group journalAppends=42")).IsEqualTo(1);
     }
 
     /// <summary>Retry diagnostics distinguish the failing phase and status without copying request details.</summary>
@@ -91,7 +114,7 @@ public sealed class RangeHandoffWorkerTests
             static (_, _) => throw new InvalidOperationException(),
             static (_, _) => throw new InvalidOperationException());
         var worker = new RangeHandoffWorker(clock, "a", 0, peers);
-        var running = worker.RunAsync(() => catalog, static () => HandoffPressure.Foreground, term.Token);
+        var running = worker.RunAsync(() => catalog, static () => new(HandoffPressure.Foreground), term.Token);
         _ = await Assert.That(reads).IsEqualTo(1);
         clock.Advance(TimeSpan.FromSeconds(1));
         _ = await Task.WhenAny(entered.Task, running).WaitAsync(token);
@@ -166,7 +189,7 @@ public sealed class RangeHandoffWorkerTests
 
         Task RunToAsync(RangeHandoffWorker worker, ulong expected)
         {
-            return worker.RunAsync(() => catalog.Revision < expected ? catalog : null, static () => HandoffPressure.None, token);
+            return worker.RunAsync(() => catalog.Revision < expected ? catalog : null, static () => default, token);
         }
 
         for (var i = 0; i < 3; i++)

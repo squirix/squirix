@@ -792,8 +792,14 @@ jobs:
               run: |
                   mvn -B -q -f tools/ci/knossos/pom.xml dependency:build-classpath \
                     -Dmdep.outputFile="$RUNNER_TEMP/knossos.cp" -DincludeScope=runtime
-                  python3 -B tools/ci/knossos/run_batch.py --root "$CHAOS_ROOT" --replicas "$CHAOS_REPLICAS" --seed "$SQUIRIX_FAULT_SEED" \
-                    --revision "$(git rev-parse HEAD)" --classpath-file "$RUNNER_TEMP/knossos.cp"
+                  # Allow the independent checker a larger heap without changing the workload or verdict rules.
+                  JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50.0" python3 -B tools/ci/knossos/run_batch.py \
+                    --root "$CHAOS_ROOT" --replicas "$CHAOS_REPLICAS" --seed "$SQUIRIX_FAULT_SEED" \
+                    --revision "$(git rev-parse HEAD)" --classpath-file "$RUNNER_TEMP/knossos.cp" || {
+                      status=$?
+                      tail -n 8 "$CHAOS_ROOT/knossos/knossos.err" | cut -c1-300 || true
+                      exit "$status"
+                    }
 
             - name: Cross-check register verdicts
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' }}

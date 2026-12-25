@@ -78,7 +78,7 @@ public sealed class RangeBatchSchedulerTests
     public async Task RecoveryKeepsCapacityAtSaturation()
     {
         var pressure = HandoffPressure.None;
-        var host = new RangeHostWork(() => pressure);
+        var host = new RangeHostWork(() => new(pressure));
         using var first = host.AcquireStage();
         using var second = host.AcquireStage();
         _ = await Assert.That(first).IsNotNull();

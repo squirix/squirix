@@ -46,15 +46,34 @@ internal sealed class ReplicaLocalAppends
     }
 
     /// <summary>Gets a value indicating whether a recent or current local log append is waiting on durable storage.</summary>
-    internal bool HasSlowDurability
+    internal bool HasSlowDurability => SlowDurability(out _) != null;
+
+    internal string? SlowDurability(out double milliseconds)
     {
-        get
+        var started = Volatile.Read(ref _appendStarted);
+        var slow = Volatile.Read(ref _lastSlowAppend);
+        if (started != 0)
         {
-            var started = Volatile.Read(ref _appendStarted);
-            var slow = Volatile.Read(ref _lastSlowAppend);
-            return (started != 0 && Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMilliseconds(10)) ||
-                   (slow != 0 && Stopwatch.GetElapsedTime(slow) < TimeSpan.FromSeconds(1));
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            if (elapsed >= TimeSpan.FromMilliseconds(10))
+            {
+                milliseconds = elapsed.TotalMilliseconds;
+                return "append-in-flight";
+            }
         }
+
+        if (slow != 0)
+        {
+            var age = Stopwatch.GetElapsedTime(slow);
+            if (age < TimeSpan.FromSeconds(1))
+            {
+                milliseconds = age.TotalMilliseconds;
+                return "recent-slow-append";
+            }
+        }
+
+        milliseconds = 0;
+        return null;
     }
 
     /// <summary>Records the start of an append.</summary>

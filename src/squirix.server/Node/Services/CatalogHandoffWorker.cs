@@ -70,7 +70,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
             var worker = new RangeHandoffWorker(_clock, _catalog.LocalNodeId, _concurrency, _rangePeers, _events);
             await worker.RunAsync(
                 () => ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized ? metadata.Applier.Catalog?.Current : null,
-                () => _load.ObserveGroup(metadata) | _load.ObserveProcess(),
+                () => _load.ObserveCatalog(metadata),
                 term.Token).ConfigureAwait(false);
         }
     }

@@ -68,7 +68,7 @@ internal sealed class RangeHandoffWorker
         return work;
     }
 
-    internal async Task RunAsync(Func<CatalogCheckpoint?> applied, Func<HandoffPressure> pressure, CancellationToken tenure)
+    internal async Task RunAsync(Func<CatalogCheckpoint?> applied, Func<CatalogHandoffLoad.Sample> pressure, CancellationToken tenure)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(tenure);
         var token = lifetime.Token;
@@ -80,7 +80,7 @@ internal sealed class RangeHandoffWorker
             {
                 var (progress, retry) = await DrainAsync(active).ConfigureAwait(false);
                 var observed = pressure();
-                var load = observed | (retry ? HandoffPressure.Quorum : HandoffPressure.None);
+                var load = observed.Pressure | (retry ? HandoffPressure.Quorum : HandoffPressure.None);
                 _scheduler.Observe(progress, load);
                 if (active.Count == 0 && _scheduler.CanStart && load == HandoffPressure.None &&
                     catalog.Ranges?.Metadata.Expansion?.Split(catalog) is { } split)
@@ -89,7 +89,7 @@ internal sealed class RangeHandoffWorker
                 if (!retry)
                     await ScheduleAsync(catalog, work, active, preference, token).ConfigureAwait(false);
 
-                ReportExpansion(catalog, active.Count, work.Count, observed, retry);
+                ReportExpansion(catalog, active.Count, work.Count, in observed, retry);
                 await WaitAsync(active, work.Count, token).ConfigureAwait(false);
             }
         }
@@ -157,7 +157,7 @@ internal sealed class RangeHandoffWorker
         return (progress, retry);
     }
 
-    private void ReportExpansion(CatalogCheckpoint catalog, int active, int pending, HandoffPressure pressure, bool retry)
+    private void ReportExpansion(CatalogCheckpoint catalog, int active, int pending, in CatalogHandoffLoad.Sample pressure, bool retry)
     {
         if (_events == null || catalog.Ranges?.Metadata.Expansion is not { Completed: 0 })
             return;
@@ -167,7 +167,7 @@ internal sealed class RangeHandoffWorker
             return;
 
         _lastReport = now;
-        _events.Report(catalog, (active, pending, _scheduler.CanStart), pressure, retry, Interlocked.Exchange(ref _lastError, null));
+        _events.Report(catalog, (active, pending, _scheduler.CanStart), in pressure, retry, Interlocked.Exchange(ref _lastError, null));
     }
 
     private Task WaitAsync(List<Task<bool>> active, int workCount, CancellationToken token)

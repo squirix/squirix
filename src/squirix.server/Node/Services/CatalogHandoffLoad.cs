@@ -13,7 +13,7 @@ internal sealed class CatalogHandoffLoad
     private TimeSpan? _processorTime;
     private long _sampleTime;
     private HandoffPressure _processPressure;
-    private HandoffPressure _hostPressure;
+    private Sample _hostPressure;
     private long? _lastHostSample;
     private long? _observedAppends;
     private long _observedAt;
@@ -24,30 +24,14 @@ internal sealed class CatalogHandoffLoad
         _sampleTime = clock.GetTimestamp();
     }
 
-    internal HandoffPressure ObserveGroup(ReplicaGroupCommitter group)
-    {
-        var pressure = HandoffPressure.None;
-        if (group.Combiner.HasWaiters || group.RunningPipeline?.HasSlowRead == true)
-            pressure |= HandoffPressure.Foreground;
+    internal HandoffPressure ObserveGroup(ReplicaGroupCommitter group) => ObserveGroup(group, out _);
 
-        if (group.MemberPressure?.IsAnyFresh() == true)
-            pressure |= HandoffPressure.Memory;
+    internal Sample ObserveCatalog(ReplicaGroupCommitter group) =>
+        new(ObserveGroup(group, out var storage) | ObserveProcess(), storage);
 
-        if (group.AppendProgress().Refused || group.LocalAppends.HasSlowDurability ||
-            (group.HandoffDurability is IJournalCoordinator journal && JournalBusy(journal)))
-            pressure |= HandoffPressure.Storage;
+    internal bool JournalBusy(IJournalCoordinator journal) => ObserveJournal(journal, null).Reason != null;
 
-        if (group.Election?.ObserveStatus() is { HasMajorityContact: false } ||
-            (group.ReadCoordinator() is { } coordinator &&
-            (coordinator.CommitIndex > group.Applier.AppliedIndex ||
-             coordinator.Eligibility?.AllCanCountInWriteQuorum() == false ||
-             group.RunningPipeline?.HasFollowerBacklog == true)))
-            pressure |= HandoffPressure.Quorum;
-
-        return pressure;
-    }
-
-    internal bool JournalBusy(IJournalCoordinator journal)
+    internal StorageSignal ObserveJournal(IJournalCoordinator journal, string? group)
     {
         // All groups on this host share one journal. Its latency average only changes on append.
         // Repeated observations of the same sample must not block the next split indefinitely.
@@ -61,8 +45,14 @@ internal sealed class CatalogHandoffLoad
                 _observedAt = now;
             }
 
-            return journal.AtHighWater ||
-                   (journal.RecentAppendLatencyMs >= 10 && _clock.GetElapsedTime(_observedAt, now) < TimeSpan.FromSeconds(1));
+            if (journal.AtHighWater)
+                return new(group, "journal-high-water", Appends: count);
+
+            var latency = journal.RecentAppendLatencyMs;
+            var age = _clock.GetElapsedTime(_observedAt, now);
+            return latency >= 10 && age < TimeSpan.FromSeconds(1)
+                ? new(group, "journal-latency", age.TotalMilliseconds, latency, count)
+                : default;
         }
     }
 
@@ -89,7 +79,7 @@ internal sealed class CatalogHandoffLoad
         }
     }
 
-    internal HandoffPressure ObserveHost(ReplicaGroupCommitters committers)
+    internal Sample ObserveHost(ReplicaGroupCommitters committers)
     {
         lock (_sync)
         {
@@ -98,11 +88,52 @@ internal sealed class CatalogHandoffLoad
                 return _hostPressure;
 
             var pressure = ObserveProcess();
+            StorageSignal first = default;
             foreach (var group in committers.LedCommitters)
-                pressure |= ObserveGroup(group);
+            {
+                pressure |= ObserveGroup(group, out var storage);
+                if (first.Reason == null)
+                    first = storage;
+            }
+
             _lastHostSample = now;
-            _hostPressure = pressure;
-            return pressure;
+            _hostPressure = new(pressure, first);
+            return _hostPressure;
         }
     }
+
+    private HandoffPressure ObserveGroup(ReplicaGroupCommitter group, out StorageSignal storage)
+    {
+        var pressure = HandoffPressure.None;
+        if (group.Combiner.HasWaiters || group.RunningPipeline?.HasSlowRead == true)
+            pressure |= HandoffPressure.Foreground;
+
+        if (group.MemberPressure?.IsAnyFresh() == true)
+            pressure |= HandoffPressure.Memory;
+
+        // Preserve the admission check order. Sampling the journal again would refresh its observation window.
+        storage = default;
+        if (group.AppendProgress().Refused)
+            storage = new(group.GroupId, "append-refused");
+        else if (group.LocalAppends.SlowDurability(out var milliseconds) is { } reason)
+            storage = new(group.GroupId, reason, milliseconds);
+        else if (group.HandoffDurability is IJournalCoordinator journal)
+            storage = ObserveJournal(journal, group.GroupId);
+
+        if (storage.Reason != null)
+            pressure |= HandoffPressure.Storage;
+
+        if (group.Election?.ObserveStatus() is { HasMajorityContact: false } ||
+            (group.ReadCoordinator() is { } coordinator &&
+            (coordinator.CommitIndex > group.Applier.AppliedIndex ||
+             coordinator.Eligibility?.AllCanCountInWriteQuorum() == false ||
+             group.RunningPipeline?.HasFollowerBacklog == true)))
+            pressure |= HandoffPressure.Quorum;
+
+        return pressure;
+    }
+
+    internal readonly record struct Sample(HandoffPressure Pressure, StorageSignal Storage = default);
+
+    internal readonly record struct StorageSignal(string? Group, string? Reason, double AgeMs = 0, double LatencyMs = 0, long Appends = 0);
 }

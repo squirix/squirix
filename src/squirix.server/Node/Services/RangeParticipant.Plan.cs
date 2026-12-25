@@ -24,7 +24,7 @@ internal sealed partial class RangeParticipant
         using var permit = Work.AcquirePlan(out var pressure);
         if (permit == null)
         {
-            _payload.Events?.Deferred(id, "admission", pressure);
+            _payload.Events?.Deferred(id, "admission", in pressure);
             throw ServerOpContract.SlotTransferInProgress();
         }
 
