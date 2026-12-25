@@ -83,11 +83,13 @@ internal sealed class ChaosCluster
     }
 
     /// <summary>Capture replicated SET effects while all server processes are stopped.</summary>
+    /// <param name="recovered">Whether every register has been read through the restored quorum.</param>
     /// <returns>A task that completes once the audit has produced register evidence.</returns>
     /// <exception cref="IOException">A voter volume is missing or the audit produced no evidence.</exception>
-    internal async Task ReadCommittedEffectsAsync()
+    internal async Task ReadCommittedEffectsAsync(bool recovered)
     {
-        var audit = this.session.Name + "-audit";
+        var audit = this.session.Name + (recovered ? "-audit" : "-checkpoint");
+        var evidence = recovered ? "register-effects.json" : "register-checkpoint.json";
 
         // This offline reader has no certificate mount. Only networked containers need start.sh to install the CA.
         var args = new List<string>
@@ -95,6 +97,7 @@ internal sealed class ChaosCluster
             "run", "--name", audit, "--network", "none", "--entrypoint", "dotnet",
             "--mount", $"type=bind,src={this.session.ControlDirectory},dst=/control",
             "-e", "SQUIRIX_CHAOS_CONTROL=/control",
+            "-e", recovered ? "SQUIRIX_AUDIT_PHASE=recovered" : "SQUIRIX_AUDIT_PHASE=checkpoint",
             "-e", $"SQUIRIX_AUDIT_REPLICAS={this.session.Nodes.Length}",
         };
         for (var i = 0; i < this.session.Nodes.Length; i++)
@@ -120,14 +123,14 @@ internal sealed class ChaosCluster
         args.AddRange([
             this.session.Options.Image, "/app/client/Squirix.E2ETests.dll",
             "--treenode-filter", "/*/*/ProcessChaosTests/ReadStoppedVoters", "--minimum-expected-tests", "1",
-            "--zero-tests-policy", "strict", "--report-trx", "--results-directory", "/control/audit",
+            "--zero-tests-policy", "strict", "--report-trx", "--results-directory", recovered ? "/control/audit" : "/control/checkpoint",
         ]);
         this.session.Created.Add(audit);
         _ = await this.session.DockerAsync([.. args]).ConfigureAwait(false);
-        if (!File.Exists(Path.Join(this.session.ControlDirectory, "register-effects.json")))
+        if (!File.Exists(Path.Join(this.session.ControlDirectory, evidence)))
             throw new IOException("Stopped voters produced no committed register evidence.");
 
-        await this.session.RecordAsync("register-effects-captured").ConfigureAwait(false);
+        await this.session.RecordAsync(recovered ? "register-effects-captured" : "register-checkpoint-captured").ConfigureAwait(false);
     }
 
     private static Task ReportAsync(string message) => Console.Error.WriteLineAsync(message.AsMemory(), CancellationToken.None);
@@ -230,9 +233,12 @@ internal sealed class ChaosCluster
         await this.WaitForControlAsync("register-writers-stopped").ConfigureAwait(false);
         await this.session.RecordAsync("register-writers-stopped").ConfigureAwait(false);
         await this.RestartClusterAsync().ConfigureAwait(false);
+        await this.WaitForControlAsync("register-readback-complete").ConfigureAwait(false);
+        await this.session.RecordAsync("register-readback-complete").ConfigureAwait(false);
+        await this.RestartClusterAsync(true).ConfigureAwait(false);
     }
 
-    private async Task RestartClusterAsync()
+    private async Task RestartClusterAsync(bool recovered = false)
     {
         // Establish an actual all-down interval. A multi-container restart can overlap stop and start.
         _ = await this.session.DockerAsync(["stop", "--timeout", "20", .. this.session.Nodes]).ConfigureAwait(false);
@@ -243,13 +249,13 @@ internal sealed class ChaosCluster
                 throw new IOException($"Expected all range hosts to stop before recovery. {node} reported {state}.");
         }
 
-        await this.session.RecordAsync("all-nodes-stopped").ConfigureAwait(false);
+        await this.session.RecordAsync(recovered ? "recovered-nodes-stopped" : "all-nodes-stopped").ConfigureAwait(false);
         if (!this.session.DiskRecovery)
-            await this.ReadCommittedEffectsAsync().ConfigureAwait(false);
+            await this.ReadCommittedEffectsAsync(recovered).ConfigureAwait(false);
         _ = await this.session.DockerAsync(["start", .. this.session.Nodes]).ConfigureAwait(false);
-        await this.session.RecordAsync("full-cluster-restart").ConfigureAwait(false);
+        await this.session.RecordAsync(recovered ? "audit-restart" : "full-cluster-restart").ConfigureAwait(false);
         await this.AwaitReadyAsync().ConfigureAwait(false);
-        await this.session.SignalAsync("cluster-restarted", "restarted").ConfigureAwait(false);
+        await this.session.SignalAsync(recovered ? "register-audit-ready" : "cluster-restarted", "restarted").ConfigureAwait(false);
     }
 
     private async Task WaitForControlAsync(string signal)

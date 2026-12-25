@@ -50,7 +50,9 @@ def schedule(run, replicas, revision, scenario):
             f"{scenario}: recorded schedule does not match seed {run['seed']}")
     events = run["events"]
     phases = ("fault-start", "fault-active", "fault-window", "healed")
-    milestones = ("register-writers-stopped", "all-nodes-stopped", "register-effects-captured", "full-cluster-restart", "passed")
+    milestones = ("register-writers-stopped", "all-nodes-stopped", "register-checkpoint-captured",
+                  "full-cluster-restart", "register-readback-complete", "recovered-nodes-stopped",
+                  "register-effects-captured", "audit-restart", "passed")
     observed = [e for e in events if e["event"] in phases + milestones + ("founders-ready",)]
     require([e["event"] for e in observed] == ["founders-ready"] + list(phases) * len(plan) + list(milestones)
             and events[-1]["event"] == "passed" and not any(e["event"] == "failed" for e in events),
@@ -249,6 +251,16 @@ def collect(root, replicas, revision, report, expected_seed):
         manifest = parse((control / "register-groups.json").read_bytes())
         groups = manifest["groups"]
         effects = parse((control / "register-effects.json").read_bytes())
+        checkpoint = parse((control / "register-checkpoint.json").read_bytes())
+        def position(row):
+            return row["Group"], row["Index"]
+
+        limits = {}
+        for row in checkpoint:
+            limits[row["Group"]] = max(limits.get(row["Group"], 0), row["Index"])
+        prefix = [row for row in effects if row["Index"] <= limits.get(row["Group"], 0)]
+        require(checkpoint and sorted(checkpoint, key=position) == sorted(prefix, key=position),
+                f"{scenario}: changed committed register checkpoint")
         windows = [event["window"] for event in run["events"] if event["event"] == "fault-window"]
         writes, records, declared, histories = [], [], set(), []
         for index, path in enumerate(paths):

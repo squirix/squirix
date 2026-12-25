@@ -18,6 +18,27 @@ internal static class RegisterEffects
         Verify(history.Snapshot().Writes, effects);
     }
 
+    internal static void VerifyCheckpoint(List<RegisterEffectAudit.Effect> checkpoint, List<RegisterEffectAudit.Effect> recovered)
+    {
+        var pending = new Dictionary<(string Group, ulong Index), RegisterEffectAudit.Effect>();
+        var last = new Dictionary<string, ulong>(StringComparer.Ordinal);
+        foreach (var effect in CollectionsMarshal.AsSpan(checkpoint))
+        {
+            pending.Add((effect.Group, effect.Index), effect);
+            last[effect.Group] = Math.Max(last.GetValueOrDefault(effect.Group), effect.Index);
+        }
+
+        foreach (var effect in CollectionsMarshal.AsSpan(recovered))
+        {
+            if (effect.Index <= last.GetValueOrDefault(effect.Group) &&
+                (!pending.Remove((effect.Group, effect.Index), out var prior) || prior != effect))
+                throw new InvalidDataException($"Changed committed register prefix at {effect.Group}/{effect.Index}.");
+        }
+
+        if (pending.Count != 0)
+            throw new InvalidDataException($"Recovery lost {pending.Count} checkpointed register effects.");
+    }
+
     internal static void Verify(RegisterWrite[] writes, List<RegisterEffectAudit.Effect> effects)
     {
         var pending = new Dictionary<string, RegisterWrite>(StringComparer.Ordinal);

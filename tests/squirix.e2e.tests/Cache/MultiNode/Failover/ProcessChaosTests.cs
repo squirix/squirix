@@ -135,7 +135,13 @@ public sealed class ProcessChaosTests
 
         var effects = RegisterEffectAudit.Read(volumes, "process-chaos", cancellationToken);
         _ = await Assert.That(effects.Count).IsGreaterThan(0);
-        var path = Path.Join(Required("SQUIRIX_CHAOS_CONTROL"), "register-effects.json");
+        var file = Required("SQUIRIX_AUDIT_PHASE") switch
+        {
+            "checkpoint" => "register-checkpoint.json",
+            "recovered" => "register-effects.json",
+            _ => throw new InvalidDataException("Unknown register audit phase."),
+        };
+        var path = Path.Join(Required("SQUIRIX_CHAOS_CONTROL"), file);
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(effects, HistoryJsonContext.Default.Effects), cancellationToken);
     }
 
@@ -297,8 +303,15 @@ public sealed class ProcessChaosTests
         await File.WriteAllTextAsync(Path.Join(control, "register-groups.json"), JsonSerializer.Serialize(manifest, HistoryJsonContext.Default.ManifestInfo), cancellationToken);
         await File.WriteAllTextAsync(Path.Join(control, "register-writers-stopped"), "stopped", cancellationToken);
         await Progress.WaitForFileAsync(Path.Join(control, "cluster-restarted"), cancellationToken);
-        var raw = await File.ReadAllBytesAsync(Path.Join(control, "register-effects.json"), cancellationToken);
-        var effects = JsonSerializer.Deserialize(raw, HistoryJsonContext.Default.Effects) ?? MissingEffects();
+
+        // A durable majority can acknowledge the final frame before any voter checkpoints CommitIndex.
+        // Read through the new leaders before taking the second offline cut. No probe writes may intervene.
+        await ReadBackAsync(control, endpoints, histories, partitionKey, cancellationToken);
+        await File.WriteAllTextAsync(Path.Join(control, "register-readback-complete"), "verified", cancellationToken);
+        await Progress.WaitForFileAsync(Path.Join(control, "register-audit-ready"), cancellationToken);
+        var checkpoint = await ReadEffectsAsync(control, "register-checkpoint.json", cancellationToken);
+        var effects = await ReadEffectsAsync(control, "register-effects.json", cancellationToken);
+        RegisterEffects.VerifyCheckpoint(checkpoint, effects);
 
         // The DNS progress probe uses its own key outside every recorded register.
         if (!string.Equals(Required("SQUIRIX_CHAOS_PROBE_STEP"), "-1", StringComparison.Ordinal))
@@ -308,6 +321,25 @@ public sealed class ProcessChaosTests
             _ = await Assert.That(effect.Group).IsEqualTo(groups[effect.Key]);
 
         RegisterEffects.Verify([.. writes], effects);
+        await using var restarted = await ConnectAsync(endpoints, cancellationToken);
+        var restartedCache = await restarted.GetCacheAsync<long>("process-chaos", cancellationToken);
+        foreach (var key in ProcessRegisterKeys.KeysForStep(ranges, histories.Count))
+            await restartedCache.SetAsync(key, 1L, cancellationToken: cancellationToken);
+    }
+
+    private static async Task<List<RegisterEffectAudit.Effect>> ReadEffectsAsync(string control, string file, CancellationToken token)
+    {
+        var raw = await File.ReadAllBytesAsync(Path.Join(control, file), token);
+        return JsonSerializer.Deserialize(raw, HistoryJsonContext.Default.Effects) ?? MissingEffects();
+    }
+
+    private static async Task ReadBackAsync(
+        string control,
+        string[] endpoints,
+        List<(RegisterHistory History, string[] Keys, string Path)> histories,
+        string? partitionKey,
+        CancellationToken cancellationToken)
+    {
         var readback = new long[endpoints.Length];
         for (var index = 0; index < endpoints.Length; index++)
         {
@@ -330,11 +362,6 @@ public sealed class ProcessChaosTests
             var report = JsonSerializer.Serialize(new HistoryJsonContext.Recovery(partitionKey, readback), HistoryJsonContext.Default.RecoveryInfo);
             await File.WriteAllTextAsync(Path.Join(control, "partition-recovery.json"), report, cancellationToken);
         }
-
-        await using var restarted = await ConnectAsync(endpoints, cancellationToken);
-        var restartedCache = await restarted.GetCacheAsync<long>("process-chaos", cancellationToken);
-        foreach (var key in ProcessRegisterKeys.KeysForStep(ranges, histories.Count))
-            await restartedCache.SetAsync(key, 1L, cancellationToken: cancellationToken);
     }
 
     private static async Task<HistoryJsonContext.PartitionEvidence?> WaitForFaultRecoveryAsync(string prefix, RegisterHistory history, ICache<long> cache, string? probeKey, string[] endpoints, CancellationToken cancellationToken)

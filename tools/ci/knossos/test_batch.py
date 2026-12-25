@@ -86,7 +86,11 @@ def fixture(root, replicas):
                                     Key=row[0], Value=row[1], Receipt="0100000000"))
         save(root / folder / "control/register-groups.json", dict(groups=groups, probe=f"step-{len(plan)+1}-0:probe"))
         save(root / folder / "control/register-effects.json", effects)
-        events.extend(dict(event=name) for name in ("register-writers-stopped", "all-nodes-stopped", "register-effects-captured", "full-cluster-restart", "passed"))
+        save(root / folder / "control/register-checkpoint.json", effects[:-1])
+        events.extend(dict(event=name) for name in (
+            "register-writers-stopped", "all-nodes-stopped", "register-checkpoint-captured",
+            "full-cluster-restart", "register-readback-complete", "recovered-nodes-stopped",
+            "register-effects-captured", "audit-restart", "passed"))
         save(root / folder / "run.json", dict(seed=1478, cluster_id=str(UUID(int=index)), commit=SHA, replicas=replicas, manifest_version=2, initial_groups=replicas,
                                              scenario=scenario, schedule=plan, events=events))
     if replicas == 3:
@@ -338,6 +342,27 @@ class BatchTests(unittest.TestCase):
                 save(path, data)
                 with self.assertRaises(ValueError):
                     collect(root, 3, SHA, new_report(), 1478)
+
+    def test_recovery_requires_readback_and_preserves_checkpoint(self):
+        for rf in (3, 5):
+            with TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(root, rf)
+                collect(root, rf, SHA, new_report(), 1478)
+                path = root / "run/control/register-checkpoint.json"
+                rows = json.loads(path.read_bytes())
+                rows[0]["Term"] += 1
+                save(path, rows)
+                with self.assertRaisesRegex(ValueError, "changed committed register checkpoint"):
+                    collect(root, rf, SHA, new_report(), 1478)
+                rows[0]["Term"] -= 1
+                save(path, rows)
+                path = root / "run/run.json"
+                run = json.loads(path.read_bytes())
+                run["events"] = [e for e in run["events"] if e["event"] != "register-readback-complete"]
+                save(path, run)
+                with self.assertRaisesRegex(ValueError, "missing fault"):
+                    collect(root, rf, SHA, new_report(), 1478)
 
     def test_process_effects_require_one_commit_on_the_expected_group(self):
         for change in (lambda rows: rows.pop(), lambda rows: rows.append(dict(rows[0], Index=100)),

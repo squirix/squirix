@@ -198,9 +198,13 @@ static async Task CheckStoppedVotersAsync(string scratch, string scenario, int r
     var output = Path.Join(scratch, scenario, replicas.ToString(System.Globalization.CultureInfo.InvariantCulture));
     var control = Directory.CreateDirectory(Path.Join(output, "control")).FullName;
     var options = new ChaosOptions(replicas, "test", output, "synthetic", 1478, scenario, 15);
-    var cluster = new ChaosCluster(options, CommandAsync);
     var mountsChecked = false;
-    _ = await MustFailAsync(cluster.ReadCommittedEffectsAsync, "no committed register evidence").ConfigureAwait(false);
+    var cluster = new ChaosCluster(options, CommandAsync);
+    _ = await MustFailAsync(() => cluster.ReadCommittedEffectsAsync(false), "no committed register evidence").ConfigureAwait(false);
+    Check(mountsChecked, "Expected initial checkpoint mounts.");
+    await File.WriteAllTextAsync(Path.Join(control, "register-checkpoint.json"), "[]", CancellationToken.None).ConfigureAwait(false);
+    mountsChecked = false;
+    _ = await MustFailAsync(() => cluster.ReadCommittedEffectsAsync(true), "no committed register evidence").ConfigureAwait(false);
     Check(mountsChecked, "Expected all stopped data mounts.");
 
     Task<(string Output, string Error)> CommandAsync(string[] args, string directory, TimeSpan timeout, bool check, CancellationToken token)
@@ -214,6 +218,7 @@ static async Task CheckStoppedVotersAsync(string scratch, string scenario, int r
 
         var image = Array.IndexOf(args, options.Image);
         var entrypoint = Array.IndexOf(args, "--entrypoint");
+        var recovered = File.Exists(Path.Join(control, "register-checkpoint.json"));
         Check(
             entrypoint > 1 && entrypoint + 1 < image && image + 1 < args.Length
             && string.Equals(args[entrypoint + 1], "dotnet", StringComparison.Ordinal)
@@ -223,6 +228,8 @@ static async Task CheckStoppedVotersAsync(string scratch, string scenario, int r
             string.Equals(args[1], "run", StringComparison.Ordinal)
             && string.Equals(args[Array.IndexOf(args, "--network") + 1], "none", StringComparison.Ordinal)
             && Array.IndexOf(args, "/*/*/ProcessChaosTests/ReadStoppedVoters") >= 0
+            && Array.IndexOf(args, recovered ? "SQUIRIX_AUDIT_PHASE=recovered" : "SQUIRIX_AUDIT_PHASE=checkpoint") >= 0
+            && Array.IndexOf(args, recovered ? "/control/audit" : "/control/checkpoint") >= 0
             && Array.IndexOf(args, $"type=bind,src={control},dst=/control") >= 0,
             "Expected offline audit.");
         for (var i = 0; i < replicas; i++)
