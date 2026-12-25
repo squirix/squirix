@@ -461,6 +461,7 @@ public sealed class PortAllocator : IDisposable
             {
                 socket.ExclusiveAddressUse = true;
                 socket.Bind(new IPEndPoint(address, port));
+
                 // The Unix TCP bind helper enables SO_REUSEADDR immediately before the native bind.
                 if (!OperatingSystem.IsWindows())
                     socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
