@@ -44,32 +44,7 @@ internal static class DynamicHandoffProgress
         _ = await Assert.That(witnessed).IsTrue().Because("The seeded range must have a complete populated timeline from reservation through publication.");
     }
 
-    private static (JsonArray Samples, List<double> Stalls, Batch? Slowest, bool Witnessed) Summarize(IEnumerable<Batch> attempts, string sourceGroup, string targetGroup)
-    {
-        var samples = new JsonArray();
-        var stalls = new List<double>();
-        var witnessed = false;
-        Batch? slowest = null;
-        foreach (var batch in attempts)
-        {
-            var duration = batch.StallMs;
-            JsonNode sample = batch.Describe(duration);
-            samples.Add(sample);
-            if (duration is not { } stall || !string.Equals(batch.Id.Source.ToString("N"), sourceGroup, StringComparison.Ordinal) ||
-                !string.Equals(batch.Id.Target.ToString("N"), targetGroup, StringComparison.Ordinal))
-                continue;
-
-            stalls.Add(stall);
-            if (slowest == null || stall > slowest.StallMs.GetValueOrDefault())
-                slowest = batch;
-
-            witnessed |= batch.Keys > 0 && batch.Bytes > 0;
-        }
-
-        return (samples, stalls, slowest, witnessed);
-    }
-
-    private static void Read(ReadOnlySpan<char> line, Dictionary<Guid, Batch> batches)
+    internal static void Read(ReadOnlySpan<char> line, Dictionary<Guid, Batch> batches)
     {
         if (!line.StartsWith(Marker, StringComparison.Ordinal))
             return;
@@ -97,8 +72,34 @@ internal static class DynamicHandoffProgress
         batch.Record(fields[0], timestamp, keys, bytes);
     }
 
-    private sealed class Batch
+    private static (JsonArray Samples, List<double> Stalls, Batch? Slowest, bool Witnessed) Summarize(IEnumerable<Batch> attempts, string sourceGroup, string targetGroup)
     {
+        var samples = new JsonArray();
+        var stalls = new List<double>();
+        var witnessed = false;
+        Batch? slowest = null;
+        foreach (var batch in attempts)
+        {
+            var duration = batch.StallMs;
+            JsonNode sample = batch.Describe(duration);
+            samples.Add(sample);
+            if (duration is not { } stall || !string.Equals(batch.Id.Source.ToString("N"), sourceGroup, StringComparison.Ordinal) ||
+                !string.Equals(batch.Id.Target.ToString("N"), targetGroup, StringComparison.Ordinal))
+                continue;
+
+            stalls.Add(stall);
+            if (slowest == null || stall > slowest.StallMs.GetValueOrDefault())
+                slowest = batch;
+
+            witnessed |= batch.Keys > 0 && batch.Bytes > 0;
+        }
+
+        return (samples, stalls, slowest, witnessed);
+    }
+
+    internal sealed class Batch
+    {
+        private readonly JsonArray _limitedPlans = [];
         private long _begun;
         private long _targetReady;
         private long _decision;
@@ -134,6 +135,13 @@ internal static class DynamicHandoffProgress
         {
             switch (phase)
             {
+                case "limited-plan-budget":
+                    if (keys <= 0 || bytes <= 0)
+                        throw new InvalidDataException("A limited handoff plan requires positive key and byte budgets.");
+
+                    JsonNode budget = new JsonObject { ["at"] = timestamp, ["maxKeys"] = keys, ["maxBytes"] = bytes };
+                    _limitedPlans.Add(budget);
+                    break;
                 case "frozen":
                     _frozen = Earliest(_frozen, timestamp);
                     break;
@@ -178,6 +186,7 @@ internal static class DynamicHandoffProgress
             ["sourceGroup"] = Id.Source.ToString("N"),
             ["targetGroup"] = Id.Target.ToString("N"),
             ["attempt"] = Id.Attempt.ToString("N"),
+            ["limitedPlans"] = _limitedPlans.DeepClone(),
             ["frozenAt"] = _frozen > 0 ? _frozen : null,
             ["sealedAt"] = _sealed > 0 ? _sealed : null,
             ["activatedAt"] = Activated > 0 ? Activated : null,
