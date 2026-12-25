@@ -16,6 +16,7 @@ function Read-BenchmarkRun([string]$Name, [int[]]$Clients, [bool]$Resp, [bool]$C
         throw "Expected exactly one full BenchmarkDotNet report for $Name."
     }
     $report = Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json -AsHashtable
+    $log = @(Get-Content -LiteralPath (Join-Path $Results "$Name.log"))
     $benchmarks = @{}
     $type = if ($Resp) { 'RespReplicatedRoutingBenchmarks' } else { 'ReplicatedWriteThroughputBenchmarks' }
     $method = if ($Resp) { 'ReadAndWriteAsync' } else { 'MixedReplicatedWorkloadAsync' }
@@ -28,7 +29,11 @@ function Read-BenchmarkRun([string]$Name, [int[]]$Clients, [bool]$Resp, [bool]$C
         if ($clientCount -notin $Clients -or $benchmarks.ContainsKey($clientCount)) {
             throw "Unexpected or duplicate client count $clientCount in $Name."
         }
-        $stats = $row.Statistics
+        $stats = $row['Statistics']
+        if ($null -eq $stats -or $null -eq $stats['Mean']) {
+            $failure = $log | Where-Object { $_ -match '^\s*(?:---> |// ERROR:|\S+Exception:)' } | Select-Object -Last 1
+            throw "Missing benchmark statistics for $Name with $clientCount clients. See $Name.log. $failure"
+        }
         $mean = [double]$stats.Mean
         $allocated = [double]$row.Memory.BytesAllocatedPerOperation
         $values = @($stats.OriginalValues)
@@ -40,7 +45,6 @@ function Read-BenchmarkRun([string]$Name, [int[]]$Clients, [bool]$Resp, [bool]$C
         $benchmarks[$clientCount] = @{ job = $row.DisplayInfo; meanNs = $mean; bytesPerOperation = $allocated }
     }
 
-    $log = @(Get-Content -LiteralPath (Join-Path $Results "$Name.log"))
     if (@($log | Where-Object { $_.Contains('// ERROR:') }).Count -gt 0) {
         throw "BenchmarkDotNet reported an error for $Name."
     }

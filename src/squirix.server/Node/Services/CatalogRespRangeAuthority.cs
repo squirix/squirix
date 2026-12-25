@@ -61,10 +61,11 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
     }
 
     public ValueTask<RespRangeRoute?> ResolveRangeAsync(string[] keys, CancellationToken token) =>
-        ResolveRangeAsync(keys, () => _catalog.Current, _leaders, _observer.ObserveLeaderAsync, token);
+        ResolveRangeAsync(keys, _catalog.LocalNodeId, () => _catalog.Current, _leaders, _observer.ObserveLeaderAsync, token);
 
     internal static async ValueTask<RespRangeRoute?> ResolveRangeAsync(
         string[] keys,
+        string localNodeId,
         Func<CatalogCheckpoint?> catalog,
         IGroupLeaderTable leaders,
         Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> observe,
@@ -85,6 +86,11 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
         {
             var leader = await ResolveLeaderAsync(leaders, placement, observe, token).ConfigureAwait(false);
             if (leader is not { } route || !placement.EffectiveVoters.AsSpan().Contains(route.NodeId))
+                return null;
+
+            // Discovery can observe our own election after the authority check. Retry with
+            // fresh authority rather than forwarding to self or trusting a discovered term.
+            if (string.Equals(route.NodeId, localNodeId, StringComparison.Ordinal))
                 return null;
 
             destination = route.NodeId;

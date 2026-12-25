@@ -277,6 +277,34 @@ public sealed class CatalogNativeRangeAuthorityTests
         }
     }
 
+    /// <summary>Discovery of a local election cannot authorize a request or forward it to self.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task RespRetriesWhenDiscoveryNamesSelf(CancellationToken token)
+    {
+        var view = CreateView();
+        var elected = new LeaderRoute("n1", 7);
+        var pending = await CatalogRespRangeAuthority.ResolveRangeAsync(
+            [Key],
+            "n1",
+            () => view,
+            new FakeLeaderTable("n1", default),
+            (_, _) => Task.FromResult<LeaderRoute?>(elected),
+            token);
+        _ = await Assert.That(pending).IsNull();
+
+        var ready = await CatalogRespRangeAuthority.ResolveRangeAsync(
+            [Key],
+            "n1",
+            () => view,
+            new FakeLeaderTable("n1", elected),
+            static (_, _) => throw new InvalidOperationException("Local authority needs no discovery."),
+            token);
+        _ = await Assert.That(ready!.Value.Destination).IsNull();
+        _ = await Assert.That(ready.Value.Hint.Term).IsEqualTo(elected.Term);
+    }
+
     /// <summary>Checks that RESP and native follow the same published tuple and term.</summary>
     /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
@@ -303,13 +331,14 @@ public sealed class CatalogNativeRangeAuthorityTests
             Key);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
         var state = CreateView() with { Ranges = new RangeCatalogState(7, [parent], metadata) };
-        var leaders = new FakeLeaderTable("n1", default) { Served = false };
+        var leaders = new FakeLeaderTable("n2", default) { Served = false };
         ulong term = 6;
         var switchOwner = false;
         ValueTask<RespRangeRoute?> ResolveAsync(params string[] keys)
         {
             return CatalogRespRangeAuthority.ResolveRangeAsync(
             keys,
+            "n2",
             () => state,
             leaders,
             (placement, _) =>
@@ -359,6 +388,7 @@ public sealed class CatalogNativeRangeAuthorityTests
         {
             return CatalogRespRangeAuthority.ResolveRangeAsync(
             keys,
+            "n1",
             () => state,
             leaders,
             (_, _) =>

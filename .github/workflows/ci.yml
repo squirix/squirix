@@ -484,10 +484,11 @@ jobs:
                     upload-outputs: "false"
 
     # One test job per platform and framework. Each host schedules its tests using the available CPUs.
+    # Each test host has a 60-minute limit. Allow additional time for other suites and artifact uploads.
     test-ubuntu:
         name: Test (Ubuntu / net10.0)
         runs-on: ubuntu-latest
-        timeout-minutes: 20
+        timeout-minutes: 75
         permissions:
             contents: read
             # Lists the artifacts and jobs of this run to wait for the build outputs.
@@ -533,7 +534,7 @@ jobs:
     test-windows:
         name: Test (Windows / net10.0)
         runs-on: windows-latest
-        timeout-minutes: 20
+        timeout-minutes: 75
         # Use portable Ubuntu outputs after the platform build succeeds.
         needs: [ build-ubuntu, build-windows ]
         if: needs.build-ubuntu.outputs.built == 'true'
@@ -586,7 +587,8 @@ jobs:
     test-macos:
         name: Build and test (macOS / net10.0)
         runs-on: macos-latest
-        timeout-minutes: 45
+        # This job also builds the solution before running the desktop suites.
+        timeout-minutes: 90
         # Request a single macOS runner for both checks, only when code needs testing.
         needs: [ build-ubuntu ]
         if: needs.build-ubuntu.outputs.built == 'true'
@@ -622,8 +624,8 @@ jobs:
                     persist-credentials: false
                     clean: true
 
+            # Keep the composite action's TRX and dump uploads within the job budget.
             -   name: Run test suite
-                timeout-minutes: 20
                 uses: ./.github/actions/run-test-suite
                 with:
                     os: macos-latest
@@ -634,7 +636,7 @@ jobs:
     test-arm:
         name: Test (Ubuntu ARM64 / net10.0)
         runs-on: ubuntu-26.04-arm
-        timeout-minutes: 30
+        timeout-minutes: 75
         # Waits for the build on its own runner kind as well; see test-windows.
         needs: [ build-ubuntu, build-arm ]
         if: needs.build-ubuntu.outputs.built == 'true'
@@ -785,7 +787,7 @@ jobs:
     test-ubuntu-net11:
         name: Test (Ubuntu / net11.0)
         runs-on: ubuntu-latest
-        timeout-minutes: 20
+        timeout-minutes: 75
         permissions:
             contents: read
             # Lists the artifacts and jobs of this run to wait for the build outputs.
@@ -1454,7 +1456,7 @@ jobs:
     sonarcloud:
         name: SonarCloud
         runs-on: ubuntu-latest
-        timeout-minutes: 45
+        timeout-minutes: 105
         permissions:
             contents: read
             pull-requests: read
@@ -1599,7 +1601,8 @@ jobs:
                     set -euo pipefail
                     jobs_url="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100"
                     started=${SECONDS}
-                    deadline=$((started + 1800))
+                    # Ubuntu test jobs can run for 75 minutes after a runner becomes available.
+                    deadline=$((started + 90 * 60))
                     settled=0
                     while true; do
                       # The matrix jobs are listed once the run has created them.
