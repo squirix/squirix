@@ -82,8 +82,8 @@ internal sealed class RangeHandoffWorker
                 var observed = pressure();
                 var load = observed.Pressure | (retry ? HandoffPressure.Quorum : HandoffPressure.None);
                 _scheduler.Observe(progress, load);
-                if (active.Count == 0 && _scheduler.CanStart && load == HandoffPressure.None &&
-                    catalog.Ranges?.Metadata.Expansion?.Split(catalog) is { } split)
+                if (active.Count == 0 && _scheduler.CanStart &&
+                    catalog.Ranges?.Metadata.Expansion?.Split(catalog) is { } split && _scheduler.TryStartSplit())
                     active.Add(TryAdvanceAsync(catalog, [], token, split: split));
                 var work = Pending(catalog);
                 if (!retry)

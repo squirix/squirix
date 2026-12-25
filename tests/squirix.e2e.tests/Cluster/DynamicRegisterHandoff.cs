@@ -235,6 +235,7 @@ internal static class DynamicRegisterHandoff
             // Capture the roles and handoff phases before the normal fixture cleanup discards the child output.
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             ServerProcess[] processes = [.. cluster.Originals, cluster.Joined];
+            Array.ForEach(processes, static process => _ = process.CaptureFailure());
             try
             {
                 var stopping = new Task[processes.Length];

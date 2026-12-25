@@ -28,6 +28,13 @@ internal sealed partial class RangeParticipant
             throw ServerOpContract.SlotTransferInProgress();
         }
 
+        if (pressure.Pressure != HandoffPressure.None)
+        {
+            maximumKeys = Math.Min(maximumKeys, CatalogHandoffThrottle.MinimumKeys);
+            byteBudget = Math.Min(byteBudget, CatalogHandoffThrottle.MinimumBytes);
+            _payload.Events?.Observe(id, "limited-plan-budget", maximumKeys, byteBudget);
+        }
+
         RangeBatchFrontier frontier;
         try
         {
@@ -43,6 +50,12 @@ internal sealed partial class RangeParticipant
         if (!SameControl(prefix) || !Planning.CanPlan(_catalog(), id))
         {
             _payload.Events?.Deferred(id, "control-changed");
+            throw ServerOpContract.SlotTransferInProgress();
+        }
+
+        if (Work.PlanningBlocked(out var current))
+        {
+            _payload.Events?.Deferred(id, "pressure-after-inventory", in current);
             throw ServerOpContract.SlotTransferInProgress();
         }
 

@@ -46,7 +46,13 @@ public sealed class RangeHandoffWorkerTests
         var clock = new FakeTimeProvider();
         var load = new CatalogHandoffLoad(clock);
         await using var journal = new SnapshotCutJournal(1, 1) { RecentAppendLatencyMs = 12.5, AppendedOps = 42 };
-        var host = new RangeHostWork(() => new(HandoffPressure.Storage, load.ObserveJournal(journal, "other-group")));
+        var host = new RangeHostWork(
+            _ =>
+            {
+                var signal = load.ObserveJournal(journal, "other-group");
+                return new(signal.Pressure, signal);
+            },
+            clock);
         var logger = new EventRecordingLogger();
         var events = new RangeHandoffEvents(logger);
         using var permit = host.AcquirePlan(out var sample);
@@ -59,6 +65,37 @@ public sealed class RangeHandoffWorkerTests
         _ = await Assert.That(next).IsNull();
         events.Deferred(Identity, "admission", in fresh);
         _ = await Assert.That(logger.Count(4105, "storage=journal-high-water group=other-group journalAppends=42")).IsEqualTo(1);
+        _ = await Assert.That(fresh.Pressure).IsEqualTo(HandoffPressure.StorageBlocked);
+    }
+
+    /// <summary>Every observation is a new slow append. The host must still admit a plan and veto a late refusal.</summary>
+    [Test]
+    public async Task ContinuousJournalLatencyAllowsPlanning()
+    {
+        var clock = new FakeTimeProvider();
+        var load = new CatalogHandoffLoad(clock);
+        await using var journal = new SnapshotCutJournal(1, 1) { RecentAppendLatencyMs = 12 };
+        var host = new RangeHostWork(
+            _ =>
+            {
+                journal.AppendedOps++;
+                var signal = load.ObserveJournal(journal, "source");
+                return new(signal.Pressure, signal);
+            },
+            clock);
+        using var initial = host.AcquirePlan();
+        _ = await Assert.That(initial).IsNull();
+        for (var i = 0; i < 5; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(200));
+            using var plan = host.AcquirePlan();
+            _ = await Assert.That(plan).IsNotNull();
+            _ = await Assert.That(host.PlanningBlocked(out _)).IsFalse();
+        }
+
+        journal.AtHighWater = true;
+        _ = await Assert.That(host.PlanningBlocked(out var veto)).IsTrue();
+        _ = await Assert.That(veto.Pressure).IsEqualTo(HandoffPressure.StorageBlocked);
     }
 
     /// <summary>Retry diagnostics distinguish the failing phase and status without copying request details.</summary>

@@ -46,7 +46,7 @@ internal sealed class CatalogHandoffLoad
             }
 
             if (journal.AtHighWater)
-                return new(group, "journal-high-water", Appends: count);
+                return new(group, "journal-high-water", Appends: count, Blocked: true);
 
             var latency = journal.RecentAppendLatencyMs;
             var age = _clock.GetElapsedTime(_observedAt, now);
@@ -79,12 +79,12 @@ internal sealed class CatalogHandoffLoad
         }
     }
 
-    internal Sample ObserveHost(ReplicaGroupCommitters committers)
+    internal Sample ObserveHost(ReplicaGroupCommitters committers, bool refresh)
     {
         lock (_sync)
         {
             var now = _clock.GetTimestamp();
-            if (_lastHostSample is { } last && _clock.GetElapsedTime(last, now) < TimeSpan.FromMilliseconds(50))
+            if (!refresh && _lastHostSample is { } last && _clock.GetElapsedTime(last, now) < TimeSpan.FromMilliseconds(50))
                 return _hostPressure;
 
             var pressure = ObserveProcess();
@@ -92,7 +92,7 @@ internal sealed class CatalogHandoffLoad
             foreach (var group in committers.LedCommitters)
             {
                 pressure |= ObserveGroup(group, out var storage);
-                if (first.Reason == null)
+                if (first.Reason == null || (!first.Blocked && storage.Blocked))
                     first = storage;
             }
 
@@ -111,29 +111,49 @@ internal sealed class CatalogHandoffLoad
         if (group.MemberPressure?.IsAnyFresh() == true)
             pressure |= HandoffPressure.Memory;
 
-        // Preserve the admission check order. Sampling the journal again would refresh its observation window.
-        storage = default;
-        if (group.AppendProgress().Refused)
-            storage = new(group.GroupId, "append-refused");
-        else if (group.LocalAppends.SlowDurability(out var milliseconds) is { } reason)
-            storage = new(group.GroupId, reason, milliseconds);
-        else if (group.HandoffDurability is IJournalCoordinator journal)
-            storage = ObserveJournal(journal, group.GroupId);
+        storage = ObserveStorage(group);
+        pressure |= storage.Pressure;
 
-        if (storage.Reason != null)
-            pressure |= HandoffPressure.Storage;
-
-        if (group.Election?.ObserveStatus() is { HasMajorityContact: false } ||
-            (group.ReadCoordinator() is { } coordinator &&
-            (coordinator.CommitIndex > group.Applier.AppliedIndex ||
-             coordinator.Eligibility?.AllCanCountInWriteQuorum() == false ||
-             group.RunningPipeline?.HasFollowerBacklog == true)))
+        if (group.Election?.ObserveStatus() is { HasMajorityContact: false })
             pressure |= HandoffPressure.Quorum;
+
+        if (group.ReadCoordinator() is { } coordinator)
+        {
+            if (coordinator.Eligibility is { } members && !members.AllCanCountInWriteQuorum())
+            {
+                pressure |= members.HasWriteMajority(coordinator.VotingRecord?.Voting)
+                    ? HandoffPressure.Backlog
+                    : HandoffPressure.Quorum;
+            }
+
+            if (coordinator.CommitIndex > group.Applier.AppliedIndex || group.RunningPipeline?.HasFollowerBacklog == true)
+                pressure |= HandoffPressure.Backlog;
+        }
 
         return pressure;
     }
 
+    private StorageSignal ObserveStorage(ReplicaGroupCommitter group)
+    {
+        if (group.AppendProgress().Refused)
+            return new(group.GroupId, "append-refused", Blocked: true);
+
+        // A slow append must never mask a full journal on the same host.
+        var storage = group.HandoffDurability is IJournalCoordinator journal ? ObserveJournal(journal, group.GroupId) : default;
+        return !storage.Blocked && group.LocalAppends.SlowDurability(out var milliseconds) is { } reason
+            ? new(group.GroupId, reason, milliseconds)
+            : storage;
+    }
+
     internal readonly record struct Sample(HandoffPressure Pressure, StorageSignal Storage = default);
 
-    internal readonly record struct StorageSignal(string? Group, string? Reason, double AgeMs = 0, double LatencyMs = 0, long Appends = 0);
+    internal readonly record struct StorageSignal(string? Group, string? Reason, double AgeMs = 0, double LatencyMs = 0, long Appends = 0, bool Blocked = false)
+    {
+        internal HandoffPressure Pressure => this switch
+        {
+            { Blocked: true } => HandoffPressure.StorageBlocked,
+            { Reason: not null } => HandoffPressure.Storage,
+            _ => HandoffPressure.None,
+        };
+    }
 }

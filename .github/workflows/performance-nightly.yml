@@ -50,7 +50,7 @@ jobs:
             -   name: Record revisions
                 run: |
                     echo "Workflow revision: $GITHUB_WORKFLOW_SHA; tested revision: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
-                    for manifest in performance-ci-baseline journal-batching-baseline pipelined-fill-baseline; do
+                    for manifest in performance-ci-baseline replicated-read-baseline journal-batching-baseline pipelined-fill-baseline; do
                         baseline=$(jq -er '.baselineCommit' "benchmarks/baselines/$manifest.json")
                         echo "$manifest: $baseline" >> "$GITHUB_STEP_SUMMARY"
                     done
@@ -174,6 +174,9 @@ jobs:
             fail-fast: false
             matrix:
                 suite: ${{ fromJSON(needs.revision.outputs.guard_suites) }}
+                include:
+                    - suite: replicated-read
+                      manifest: replicated-read-baseline
         runs-on: ubuntu-latest
         timeout-minutes: 120
         steps:
@@ -203,7 +206,8 @@ jobs:
             -   name: Compare hot paths
                 env:
                     GUARD_SUITE: ${{ matrix.suite }}
-                run: dotnet run --file tools/ci/run-performance-guard.cs -- benchmarks/baselines/performance-ci-baseline.json "$RUNNER_TEMP/performance-guard" "$GUARD_SUITE"
+                    GUARD_MANIFEST: ${{ matrix.manifest || 'performance-ci-baseline' }}
+                run: dotnet run --file tools/ci/run-performance-guard.cs -- "benchmarks/baselines/$GUARD_MANIFEST.json" "$RUNNER_TEMP/performance-guard" "$GUARD_SUITE"
 
             -   name: Upload comparison
                 if: always()

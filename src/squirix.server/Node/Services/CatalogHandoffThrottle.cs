@@ -13,7 +13,10 @@ internal sealed class CatalogHandoffThrottle
 
     private const int MaximumReadAhead = 3;
 
+    private static readonly TimeSpan PressureInterval = TimeSpan.FromMilliseconds(200);
+
     private readonly TimeProvider _clock;
+    private readonly Admission _admission;
     private LimitController _concurrency;
     private LimitController _keys;
     private LimitController _bytes;
@@ -22,6 +25,7 @@ internal sealed class CatalogHandoffThrottle
     internal CatalogHandoffThrottle(int maximum, TimeProvider clock)
     {
         _clock = clock;
+        _admission = new Admission(clock);
         var now = clock.GetTimestamp();
         _concurrency = new LimitController(Math.Min(1, maximum), Math.Min(1, maximum), maximum, 1, now);
         _keys = new LimitController(HandoffFields.MaximumPlannedKeys, MinimumKeys, HandoffFields.MaximumPlannedKeys, MinimumKeys, now);
@@ -41,16 +45,18 @@ internal sealed class CatalogHandoffThrottle
 
     internal bool CanPrecopy { get; private set; }
 
-    internal bool CanStart { get; private set; }
+    internal bool CanStart => Limit != 0 && _admission.CanStart;
+
+    internal void Started() => _admission.Started();
 
     internal void Observe(bool progress, HandoffPressure pressure)
     {
         var now = _clock.GetTimestamp();
-        Update(ref _concurrency, HandoffPressure.Foreground | HandoffPressure.Quorum | HandoffPressure.Cpu | HandoffPressure.Storage | HandoffPressure.Memory);
+        _concurrency.Update(_clock, now, progress, pressure != HandoffPressure.None);
         Update(ref _keys, HandoffPressure.Foreground | HandoffPressure.Cpu);
-        Update(ref _bytes, HandoffPressure.Storage | HandoffPressure.Memory);
-        Update(ref _readAhead, HandoffPressure.Quorum | HandoffPressure.Storage | HandoffPressure.Memory);
-        CanStart = Limit != 0 && (pressure & (HandoffPressure.Foreground | HandoffPressure.Memory)) == HandoffPressure.None;
+        Update(ref _bytes, HandoffPressure.Storage | HandoffPressure.StorageBlocked | HandoffPressure.Memory);
+        Update(ref _readAhead, HandoffPressure.Quorum | HandoffPressure.Backlog | HandoffPressure.Storage | HandoffPressure.StorageBlocked | HandoffPressure.Memory);
+        _admission.Observe(pressure);
         CanPrecopy = Limit != 0 && pressure == HandoffPressure.None &&
             !_bytes.IsCooling(_clock, now) && !_keys.IsCooling(_clock, now) && !_readAhead.IsCooling(_clock, now);
 
@@ -85,7 +91,7 @@ internal sealed class CatalogHandoffThrottle
         {
             if (pressured)
             {
-                if (!_cooling || clock.GetElapsedTime(_changed, now) >= TimeSpan.FromMilliseconds(200))
+                if (!_cooling || clock.GetElapsedTime(_changed, now) >= PressureInterval)
                 {
                     Value = Math.Max(_minimum, Value / 2);
                     _changed = now;
@@ -102,5 +108,33 @@ internal sealed class CatalogHandoffThrottle
                 _cooling = false;
             }
         }
+    }
+
+    /// <summary>Accessed under the owner's gate. Only a granted turn spends the interval, never another slow sample.</summary>
+    internal sealed class Admission
+    {
+        private const HandoffPressure Soft = HandoffPressure.Cpu | HandoffPressure.Storage | HandoffPressure.Foreground | HandoffPressure.Backlog;
+        private readonly TimeProvider _clock;
+        private long? _last;
+        private HandoffPressure _pressure;
+
+        internal Admission(TimeProvider clock)
+        {
+            _clock = clock;
+        }
+
+        internal bool CanStart => _pressure == HandoffPressure.None ||
+            (!Blocked(_pressure) && _last is { } last && _clock.GetElapsedTime(last) >= PressureInterval);
+
+        internal static bool Blocked(HandoffPressure pressure) => (pressure & ~Soft) != HandoffPressure.None;
+
+        internal void Observe(HandoffPressure pressure)
+        {
+            _pressure = pressure;
+            if (pressure != HandoffPressure.None)
+                _last ??= _clock.GetTimestamp();
+        }
+
+        internal void Started() => _last = _pressure == HandoffPressure.None ? null : _clock.GetTimestamp();
     }
 }

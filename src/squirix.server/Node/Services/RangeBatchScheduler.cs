@@ -53,6 +53,18 @@ internal sealed class RangeBatchScheduler
         _ => continuation ? Phase.Continuation : Phase.Fresh,
     };
 
+    internal bool TryStartSplit()
+    {
+        lock (_gate)
+        {
+            if (_active.Count != 0 || !_throttle.CanStart)
+                return false;
+
+            _throttle.Started();
+            return true;
+        }
+    }
+
     internal void Observe(bool progress, HandoffPressure pressure)
     {
         lock (_gate)
@@ -83,6 +95,9 @@ internal sealed class RangeBatchScheduler
                 return false;
 
             var selected = candidates[best];
+            if (selected.Phase is Phase.Fresh or Phase.Continuation)
+                _throttle.Started();
+
             var source = catalog.Groups.FindPlacement(selected.Identity.Parent.Owner)!;
             var target = catalog.Groups.FindPlacement(selected.Identity.Target)!;
             var shared = source.EffectiveVoters.AsSpan().Contains(localNode) && target.EffectiveVoters.AsSpan().Contains(localNode);
@@ -172,7 +187,7 @@ internal sealed class RangeBatchScheduler
     private bool CanPropose(CatalogCheckpoint catalog, RangeCatalogState ranges, in Work work)
     {
         var id = work.Identity;
-        if (_pressured || !_throttle.CanStart || ranges.Metadata.Policy is { Paused: true } or { ObserveOnly: true } ||
+        if (!_throttle.CanStart || ranges.Metadata.Policy is { Paused: true } or { ObserveOnly: true } ||
             (work.Phase != Phase.Fresh && work.Phase != Phase.Continuation) ||
             (work.Phase == Phase.Fresh) != (id.After == null) ||
             !ranges.Routes.AsSpan().Contains(id.Parent) || RangeGroupLifecycle.IsDraining(catalog, id.Target) ||
@@ -221,8 +236,8 @@ internal sealed class RangeBatchScheduler
         {
             _owner = owner;
             Work = work;
-            KeyBudget = throttle.KeyBudget;
-            ByteBudget = throttle.ByteBudget;
+            KeyBudget = pressured ? CatalogHandoffThrottle.MinimumKeys : throttle.KeyBudget;
+            ByteBudget = pressured ? CatalogHandoffThrottle.MinimumBytes : throttle.ByteBudget;
             ReadAhead = pressured ? 1 : throttle.ReadAhead;
             AllowPrecopy = throttle.CanPrecopy;
             MayReuseLocal = shared;

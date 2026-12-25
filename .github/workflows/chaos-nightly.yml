@@ -269,6 +269,7 @@ jobs:
                       TestResults/revision.json
                       TestResults/dynamic-*.trx
                       TestResults/dynamic-histories/*.json
+                      TestResults/dynamic-histories/*.cutover-node-*.log
                       test-output-dynamic-*.log
 
     dynamic-cluster-hosting:
@@ -793,7 +794,9 @@ jobs:
                   mvn -B -q -f tools/ci/knossos/pom.xml dependency:build-classpath \
                     -Dmdep.outputFile="$RUNNER_TEMP/knossos.cp" -DincludeScope=runtime
                   # Allow the independent checker a larger heap without changing the workload or verdict rules.
-                  JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50.0" python3 -B tools/ci/knossos/run_batch.py \
+                  heap_percent=50.0
+                  if [[ "$CHAOS_REPLICAS" == 5 ]]; then heap_percent=75.0; fi
+                  JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=$heap_percent" python3 -B tools/ci/knossos/run_batch.py \
                     --root "$CHAOS_ROOT" --replicas "$CHAOS_REPLICAS" --seed "$SQUIRIX_FAULT_SEED" \
                     --revision "$(git rev-parse HEAD)" --classpath-file "$RUNNER_TEMP/knossos.cp" || {
                       status=$?

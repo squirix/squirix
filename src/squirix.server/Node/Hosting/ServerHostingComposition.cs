@@ -629,7 +629,9 @@ internal static class ServerHostingComposition
                         sp.Require<ICacheRawReader<StoredValue>>(),
                         sp.Require<OwnerCache>().Value as IReplicaCacheMutations<StoredValue> ?? ThrowHelper.Throw<IReplicaCacheMutations<StoredValue>>(new InvalidCastException()),
                         sp.Require<RangeHandoffEvents>())
-                    : null, sp.Find<CatalogHandoffLoad>() is { } load ? new RangeHostWork(() => load.ObserveHost(sp.Require<ReplicaGroupCommitters>())) : null))
+                    : null, sp.Find<CatalogHandoffLoad>() is { } load
+                        ? new RangeHostWork(refresh => load.ObserveHost(sp.Require<ReplicaGroupCommitters>(), refresh), sp.Require<TimeProvider>())
+                        : null))
         {
             Durability = sp.Require<IJournalCoordinator>(),
             Telemetry = sp.Find<RangeTelemetry>(),

@@ -22,7 +22,8 @@
       ],
       "filters": [
         "*NodeCacheValueReadBenchmarks.*",
-        "*ReplicatedCacheValueReadBenchmarks.*",
+        "*ReplicatedCacheValueReadBenchmarks.LocalEntryReadAsync",
+        "*ReplicatedCacheValueReadBenchmarks.LocalValueReadAsync",
         "*CacheWriteSizingBenchmarks.*",
         "*CacheMetricsListenerBenchmarks.*",
         "*JournalFrameEncodeBenchmarks.*",
@@ -45,10 +46,6 @@
         },
         {
           "name": "ReplicatedCacheValueReadBenchmarks.LocalValueReadAsync",
-          "checkTime": true
-        },
-        {
-          "name": "ReplicatedCacheValueReadBenchmarks.ReplicatedValueReadAsync",
           "checkTime": true
         },
         {
