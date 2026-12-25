@@ -5,6 +5,7 @@ using Microsoft.Win32.SafeHandles;
 using Squirix.Server.Storage;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
+using Squirix.Server.Utils;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 
@@ -59,9 +60,25 @@ internal static class HandoffVolume
             if (entry is DirectoryInfo)
                 MoveContents(entry.FullName, target);
             else
-                File.Move(entry.FullName, target);
+                MoveFile(entry.FullName, target);
         }
 
         Directory.Delete(source);
+    }
+
+    private static void MoveFile(string source, string destination)
+    {
+        try
+        {
+            File.Move(source, destination);
+        }
+        catch (IOException error) when (OperatingSystem.IsWindows())
+        {
+            // Ask while the failing handle may still be open. A transient holder can disappear before this query.
+            var holders = FileHolderDiagnostics.DescribeHolders(source) ?? "unknown";
+            throw new IOException(
+                $"ParkVolume failed moving '{source}' to '{destination}' (0x{error.HResult:X8}). Source holders: {holders}. Test PID: {Environment.ProcessId}.",
+                error);
+        }
     }
 }

@@ -42,7 +42,7 @@ internal static class DynamicRegisterHandoff
         {
             await WaitForProgressAsync(workload.History, 0, token);
             var knownHealthy = Stopwatch.GetTimestamp();
-            using var candidate = new DynamicProcessNode("history-candidate", observeHandoff: true);
+            using var candidate = new DynamicProcessNode("history-candidate", observeHandoff: true) { ObserveRegister = true };
             await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
             var (initialGroup, initialEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Moving, 1, token);
             var (stationaryGroup, stationaryEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Stationary, 1, token);
@@ -54,7 +54,7 @@ internal static class DynamicRegisterHandoff
             var (surviving, targetGroup, targetEpoch, timing) = await ReplayTargetExitAsync(
                 (joined, processes), (initialGroup, initialEpoch), prefix, workload.History, versioned, stages, token);
             stages.Begin("verify routes and history after failover");
-            await VerifyAfterExitAsync((writer, reader), scan, prefix, token);
+            await VerifyAfterExitAsync((writer, reader), scan, prefix, (joined, processes), token);
             await VerifyStationaryProgressAsync(surviving, stationaryGroup, stationaryEpoch, workload.History, knownHealthy, token);
             _ = done.TrySetResult();
             await running;
@@ -101,7 +101,12 @@ internal static class DynamicRegisterHandoff
         await WaitForProgressAsync(history, Stopwatch.GetTimestamp(), token);
     }
 
-    private static async Task VerifyAfterExitAsync((ISquirixClient Writer, ISquirixClient Reader) clients, ScanHandoff scan, string prefix, CancellationToken token)
+    private static async Task VerifyAfterExitAsync(
+        (ISquirixClient Writer, ISquirixClient Reader) clients,
+        ScanHandoff scan,
+        string prefix,
+        (ServerProcess Joined, ServerProcess[] Originals) cluster,
+        CancellationToken token)
     {
         var (writer, reader) = clients;
         var batch = await reader.GetCacheAsync<long>("handoff-reads", token);
@@ -112,7 +117,16 @@ internal static class DynamicRegisterHandoff
         _ = await Assert.That(await mutations.RemoveAsync(Deleted, token)).IsTrue();
         var deleteAck = Stopwatch.GetTimestamp();
         var readStart = Stopwatch.GetTimestamp();
-        await VerifyFreshBatchAsync(batch, true, token);
+        try
+        {
+            await VerifyFreshBatchAsync(batch, true, token);
+        }
+        catch (Exception error)
+        {
+            await CaptureFailureAsync(cluster, prefix, "after-exit", error);
+            throw;
+        }
+
         var trace = new JsonObject
         {
             ["movingKey"] = Moving,
@@ -239,30 +253,37 @@ internal static class DynamicRegisterHandoff
         }
         catch (TimeoutException failure)
         {
-            // Capture the roles and handoff phases before the normal fixture cleanup discards the child output.
-            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            ServerProcess[] processes = [.. cluster.Originals, cluster.Joined];
-            Array.ForEach(processes, static process => _ = process.CaptureFailure());
-            try
-            {
-                var stopping = new Task[processes.Length];
-                for (var index = 0; index < processes.Length; index++)
-                    stopping[index] = processes[index].StopAsync(budget.Token);
-
-                await Task.WhenAll(stopping);
-                for (var index = 0; index < processes.Length; index++)
-                {
-                    var output = await processes[index].ReadOutputTailAsync().WaitAsync(budget.Token);
-                    var path = string.Create(CultureInfo.InvariantCulture, $"{prefix}.cutover-node-{index}.log");
-                    await File.WriteAllTextAsync(path, $"{processes[index].Uri}{output}", budget.Token);
-                }
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException)
-            {
-                failure.Data["CutoverDiagnosticsFailure"] = error;
-            }
-
+            await CaptureFailureAsync(cluster, prefix, "cutover", failure);
             throw;
+        }
+    }
+
+    private static async Task CaptureFailureAsync(
+        (ServerProcess Joined, ServerProcess[] Originals) cluster, string prefix, string phase, Exception failure)
+    {
+        // Capture the roles and handoff phases before the normal fixture cleanup discards the child output.
+        var failedAt = Stopwatch.GetTimestamp();
+        Console.WriteLine($"Register handoff failed phase={phase} timestamp={failedAt} frequency={Stopwatch.Frequency}");
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        ServerProcess[] processes = [.. cluster.Originals, cluster.Joined];
+        Array.ForEach(processes, static process => _ = process.CaptureFailure());
+        try
+        {
+            var stopping = new Task[processes.Length];
+            for (var index = 0; index < processes.Length; index++)
+                stopping[index] = processes[index].StopAsync(budget.Token);
+
+            await Task.WhenAll(stopping);
+            for (var index = 0; index < processes.Length; index++)
+            {
+                var output = await processes[index].ReadOutputTailAsync(true).WaitAsync(budget.Token);
+                var path = string.Create(CultureInfo.InvariantCulture, $"{prefix}.{phase}-node-{index}.log");
+                await File.WriteAllTextAsync(path, $"{processes[index].Uri} failedAt={failedAt} frequency={Stopwatch.Frequency}{output}", budget.Token);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException)
+        {
+            failure.Data["HandoffDiagnosticsFailure"] = error;
         }
     }
 

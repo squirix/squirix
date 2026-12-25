@@ -41,6 +41,8 @@ internal sealed class DynamicProcessNode : IDisposable
 
     internal bool AcceptExpansion { get; init; }
 
+    internal bool ObserveRegister { get; init; }
+
     public void Dispose()
     {
         DynamicProcessTls.ReleaseNativePort(_native.Uri.Port);
@@ -161,10 +163,7 @@ internal sealed class DynamicProcessNode : IDisposable
                 }
 
                 if (_observeHandoff)
-                {
-                    start.Environment["Logging__Console__FormatterName"] = "simple";
-                    start.Environment["Logging__Console__LogLevel__Squirix.Server.Cluster.Handoff"] = "Debug";
-                }
+                    ConfigureHandoffLogging(start);
 
                 start.Environment["SQUIRIX_RESP_ENABLED"] = "true";
                 start.Environment["SQUIRIX_RESP_PORT"] = _resp.Uri.Port.ToString(CultureInfo.InvariantCulture);
@@ -179,6 +178,17 @@ internal sealed class DynamicProcessNode : IDisposable
             _native,
             DynamicProcessTls.CreateClientOptions(),
             startup.WaitForReady);
+    }
+
+    private void ConfigureHandoffLogging(System.Diagnostics.ProcessStartInfo start)
+    {
+        start.Environment["Logging__Console__FormatterName"] = "simple";
+        start.Environment["Logging__Console__LogLevel__Squirix.Server.Cluster.Handoff"] = "Debug";
+        if (ObserveRegister)
+        {
+            start.Environment["Logging__Console__LogLevel__Squirix.Server.Node.Services.ReplicaGroupCommitter"] = "Debug";
+            start.Environment["Logging__Console__LogLevel__Squirix.Server.Node.Services.ReplicaElectionService"] = "Information";
+        }
     }
 
     private JsonObject Settings(string directory, Guid clusterId, string? manifest, int replicaCount, JsonObject? join, JsonObject? metadataReplacement)

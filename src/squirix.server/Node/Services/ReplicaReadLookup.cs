@@ -7,6 +7,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Services;
 
@@ -69,7 +70,11 @@ internal readonly struct ReplicaReadLookup
 
     private void RequireCurrent()
     {
-        if (_leader is not { IsStopping: false } || !ReferenceEquals(_range, _leader.Applier.RangePrefix) || !_leader.HasRangeAuthority(_cacheName, _key, _direct) ||
+        if (_leader is not { IsStopping: false })
+            throw ServerOpContract.ReadQuorumUnconfirmed();
+
+        var current = _leader.Applier.RangePrefix;
+        if (!ReferenceEquals(_range, current) || !_leader.HasRangeAuthority(_cacheName, _key, _direct) ||
             _pipeline == null || !ReferenceEquals(_pipeline, _leader.RunningPipeline) ||
             _leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != _pipeline.Term || _leader.IsStopping)
         {
@@ -77,6 +82,11 @@ internal readonly struct ReplicaReadLookup
             // the refusal. It must never authorize a lookup bound to an older generation.
             if (HasCurrentSourceFence())
                 throw ServerOpContract.SlotTransferInProgress();
+
+            var reason = "lookup-authority";
+            if (!ReferenceEquals(_range, current))
+                reason = ReferenceEquals(_range?.ControlPrefix, current?.ControlPrefix) ? "lookup-data-advanced" : "lookup-control-changed";
+            ReplicaCommitLog.ReadRefused(_leader.Log, _leader.GroupId, _pipeline?.Term ?? 0, reason, _range?.Image.Applied.Index ?? 0, _leader.Applier.AppliedIndex);
 
             throw ServerOpContract.ReadQuorumUnconfirmed();
         }

@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using Squirix.Server.Logging;
+using Squirix.Server.Threading;
 
 namespace Squirix.Server.Utils;
 
@@ -10,6 +12,21 @@ internal static class ReplicaCommitLog
     {
         if (logger.IsEnabled(ServerLogLevel.Warning))
             Events.DurablePublishRetriedEvent.Write(logger, ServerLogLevel.Warning, null, (path, attempts, holders));
+    }
+
+    internal static void ReadRefused(IServerLogger logger, string group, ulong term, string reason, ulong captured, ulong applied)
+    {
+        _ = Isolated.Run((logger, group, term, reason, captured, applied), static state =>
+        {
+            if (state.logger.IsEnabled(ServerLogLevel.Debug))
+            {
+                Events.ReadRefusedEvent.Write(
+                    state.logger,
+                    ServerLogLevel.Debug,
+                    null,
+                    (state.group, state.term, state.reason, state.captured, state.applied, Stopwatch.GetTimestamp()));
+            }
+        });
     }
 
     internal static void ReplicaCommitOutcomeUnknown(IServerLogger logger, Exception exception, object? scope = null)
@@ -74,6 +91,9 @@ internal static class ReplicaCommitLog
 
     private static class Events
     {
+        internal static readonly LogEvent ReadRefusedEvent = new(
+            4106, nameof(ReadRefused), "Read refused group={Group} term={Term} reason={Reason} captured={Captured} applied={Applied} timestamp={Timestamp}");
+
         internal static readonly LogEvent CommitterLeakedOnShutdownTimeoutEvent = new(4005, nameof(ReplicaCommitterLeakedOnShutdownTimeout), "Replica group committer did not drain within the shutdown budget of {Budget}; the in-flight commit keeps its coordinator and gate, which are leaked");
 
         internal static readonly LogEvent CoordinatorAbandonedWorkFaultedEvent = new(4017, nameof(ReplicaCoordinatorAbandonedWorkFaulted), "Replica commit coordinator work abandoned at shutdown failed after the shutdown budget expired");

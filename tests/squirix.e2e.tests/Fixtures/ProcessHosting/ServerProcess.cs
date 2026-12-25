@@ -194,11 +194,13 @@ internal sealed class ServerProcess : IAsyncDisposable
         return _process.WaitForExitAsync(cancellationToken);
     }
 
-    internal async Task<string> ReadOutputTailAsync()
+    internal async Task<string> ReadOutputTailAsync(bool full = false)
     {
         var stdout = await _output.ConfigureAwait(false);
         var stderr = await _errors.ConfigureAwait(false);
-        return $"{Environment.NewLine}Child stdout tail:{Environment.NewLine}{Tail(stdout)}{Environment.NewLine}Child stderr tail:{Environment.NewLine}{Tail(stderr)}";
+        return full
+            ? $"{Environment.NewLine}Child stdout:{Environment.NewLine}{stdout}{Environment.NewLine}Child stderr:{Environment.NewLine}{stderr}"
+            : $"{Environment.NewLine}Child stdout tail:{Environment.NewLine}{Tail(stdout)}{Environment.NewLine}Child stderr tail:{Environment.NewLine}{Tail(stderr)}";
     }
 
     private static async Task DisposeFailedStartAsync(Process? process)

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using Squirix.Server.Logging;
 
 namespace Squirix.Server.Utils;
@@ -63,7 +64,7 @@ internal static class ReplicaFollowerLog
     internal static void ReplicaCatchUpStopped(IServerLogger logger, string groupId, string nodeId, string outcome)
     {
         if (logger.IsEnabled(ServerLogLevel.Warning))
-            Events.ReplicaCatchUpStoppedEvent.Write(logger, ServerLogLevel.Warning, null, (groupId, nodeId, outcome));
+            Events.ReplicaCatchUpStoppedEvent.Write(logger, ServerLogLevel.Warning, null, (groupId, nodeId, outcome, Stopwatch.GetTimestamp()));
     }
 
     internal static void ReplicaFollowerApplyNoLog(IServerLogger logger, string groupId)
@@ -129,7 +130,7 @@ internal static class ReplicaFollowerLog
 
         internal static readonly LogEvent ReplicaCatchUpInterruptedEvent = new(4025, nameof(ReplicaCatchUpInterrupted), "Replica group {GroupId} follower {NodeId} catch-up ended: {Outcome}; it is retried on the next verification");
 
-        internal static readonly LogEvent ReplicaCatchUpStoppedEvent = new(4023, nameof(ReplicaCatchUpStopped), "Replica group {GroupId} follower {NodeId} catch-up stopped: {Outcome}; the follower stays out of the write quorum");
+        internal static readonly LogEvent ReplicaCatchUpStoppedEvent = new(4023, nameof(ReplicaCatchUpStopped), "Replica group {GroupId} follower {NodeId} catch-up stopped: {Outcome}; the follower stays out of the write quorum timestamp={Timestamp}");
 
         internal static readonly LogEvent ReplicaFollowerApplyNoLogEvent = new(4031, nameof(ReplicaFollowerApplyNoLog), "Replica group {GroupId} has no open log on this node, so this follower applies none of its committed entries");
 
