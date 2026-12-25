@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Attributes;
 using Squirix.Internal.Cluster.Observability;
 using Squirix.Internal.Cluster.Reliability;
+using Squirix.Networking.Scurry;
 using Squirix.Testing;
 using Squirix.TestKit;
 using Squirix.Transport;
@@ -74,13 +75,16 @@ public sealed class PhaseBudgetTests
         _ = await Assert.That(error.Status.Detail).IsEqualTo("Request deadline exceeded.");
     }
 
-    /// <summary>An ambiguous mutation outcome retains its no-retry contract when the budget timer has already fired.</summary>
+    /// <summary>A terminal mutation reply retains its no-retry contract when the budget timer has already fired.</summary>
     /// <param name="independentClocks">Whether the attempt and operation budget use different clock instances.</param>
+    /// <param name="refused">Whether the leader explicitly refused admission before append.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task AmbiguousOutcomeWinsOverBudgetTimer(bool independentClocks, CancellationToken cancellationToken)
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task TerminalReplyWinsOverBudgetTimer(bool independentClocks, bool refused, CancellationToken cancellationToken)
     {
         var clock = new CountingClock();
         var budgetClock = independentClocks ? new CountingClock() : clock;
@@ -99,7 +103,9 @@ public sealed class PhaseBudgetTests
             CancellationToken.None,
             budget).AsTask();
         budgetClock.Advance(TimeSpan.FromHours(1), false);
-        var failure = new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, CommitOutcomeUnknownException.StableDetail));
+        var failure = new SquirixTransportException(refused
+            ? new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterNativeRedirect.WindowRefused)
+            : new CallStatus(CacheTransportStatusCode.Unavailable, CommitOutcomeUnknownException.StableDetail));
         _ = response.TrySetException(failure);
         var error = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
 

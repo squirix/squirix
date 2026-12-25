@@ -9,6 +9,13 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Checks traffic, receipts, and retry behavior during a range handoff.</summary>
 public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
 {
+    /// <summary>Check a SET outside the leader clock window, including a request forwarded by another voter.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Timeout(90_000)]
+    public Task ClockSkewRefusesSetBeforeAppend(CancellationToken token) =>
+        TrafficScenarios.WindowRefusalAsync(token);
+
     /// <summary>Check both protocols on a published prefix, frozen middle and writable suffix, then reverse the move.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]

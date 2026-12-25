@@ -178,7 +178,7 @@ internal sealed class RegisterWorkload
                 await History.WriteRegisterAsync(client, key, value, cancellationToken);
             }
             catch (Exception exception) when (exception is CommitOutcomeUnknownException ||
-                (exception is SquirixTransportException error && ExpectedFailure(error)))
+                (exception is SquirixTransportException error && (error.Status.IsWindowRefusal || ExpectedFailure(error))))
             {
                 // The observer recorded a definite refusal or an unknown outcome before propagation.
             }

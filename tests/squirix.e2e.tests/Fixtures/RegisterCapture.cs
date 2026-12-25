@@ -19,17 +19,20 @@ internal static class RegisterCapture
         CacheTransportStatusCode code,
         string detail,
         string key,
-        CancellationToken token)
+        CancellationToken token,
+        bool loseFirstReply = false)
     {
         string? sent = null;
-        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(5), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "register");
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(5), loseFirstReply ? 2 : 1, TimeSpan.Zero, TimeSpan.Zero, peer: "register");
         await using var client = new BinaryCacheClient(new Uri("https://localhost"), null, null, (_, request, _, _) =>
         {
             if (request is not SetEntryAsyncRequest write)
                 throw new InvalidOperationException("Expected a SET request.");
 
+            var first = sent == null;
             sent = write.OperationId;
-            return Task.FromException<WireMessage>(new SquirixTransportException(new CallStatus(code, detail)));
+            var status = first && loseFirstReply ? new CallStatus(CacheTransportStatusCode.Unavailable, "lost reply") : new CallStatus(code, detail);
+            return Task.FromException<WireMessage>(new SquirixTransportException(in status));
         });
         await using var pool = new RefusalPool(new NodeClient(client, policy));
         var cache = new RemoteCache<long>(

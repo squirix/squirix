@@ -456,7 +456,7 @@ internal sealed class CallPolicy : ICallPolicy
             // A mutation may have committed durably even though its outcome is unknown (server write-ahead
             // idempotency intent). Re-sending the same operation would not re-execute (the server gates on the
             // intent), but the outcome is still ambiguous: stop retrying and surface it to the caller.
-            if (rx.Status.PayloadTooLarge || CommitOutcomeUnknownDetail.Matches(rx.Status.Detail))
+            if (CallPolicyRetryClassifier.IsTerminalReply(rx))
                 return AttemptFailure.Stop(rx);
 
             // The transport deadline timer and the budget timer expire at the same instant: when the server reports the
@@ -487,8 +487,8 @@ internal sealed class CallPolicy : ICallPolicy
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // An ambiguous durable outcome must retain its no-retry contract even at the deadline boundary.
-            if (last is SquirixTransportException rpc && (rpc.Status.PayloadTooLarge || CommitOutcomeUnknownDetail.Matches(rpc.Status.Detail)))
+            // Preserve terminal server replies even when the deadline expires during response handling.
+            if (last is SquirixTransportException rpc && CallPolicyRetryClassifier.IsTerminalReply(rpc))
                 throw rpc;
 
             if (budget == null || (CancellationClassifier.EffectiveTokenAllowsRetryAttempt(effectiveToken) && !IsSharedBudgetSpent(budget)))
@@ -530,7 +530,7 @@ internal sealed class CallPolicy : ICallPolicy
             // The timer records which limit won even if its callback precedes the next timestamp observation.
             return failure switch
             {
-                SquirixTransportException rpc when rpc.Status.PayloadTooLarge || CommitOutcomeUnknownDetail.Matches(rpc.Status.Detail) => AttemptFailure.Stop(rpc),
+                SquirixTransportException rpc when CallPolicyRetryClassifier.IsTerminalReply(rpc) => AttemptFailure.Stop(rpc),
                 _ when attemptBoundsBudget && !cancellationToken.IsCancellationRequested &&
                        (attemptToken.IsCancellationRequested || failure is SquirixTransportException { ConnectAttemptTimedOut: true }) => throw CreateBudgetExceeded(),
                 OperationCanceledException oce => await MapOperationCanceledFailureAsync(oce, attempt, deadlineBudget, effectiveToken, cancellationToken, attemptToken)
@@ -566,6 +566,9 @@ internal sealed class CallPolicy : ICallPolicy
         {
             internal const string Canceled = "canceled";
             internal const string DeadlineExceeded = "deadline_exceeded";
+
+            internal static bool IsTerminalReply(SquirixTransportException error) =>
+                error.Status.PayloadTooLarge || error.Status.IsWindowRefusal || CommitOutcomeUnknownDetail.Matches(error.Status.Detail);
 
             internal static string ClassifyRetryReason(Exception ex) => ex switch
             {

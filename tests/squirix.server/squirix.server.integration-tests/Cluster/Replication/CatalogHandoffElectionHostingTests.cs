@@ -132,6 +132,41 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         internal bool UseFastElections(bool hasProbe) => (!hasProbe || FunctionalTransfer) && !LoseVolume && !LargeAfter;
     }
 
+    private static class WindowRefusal
+    {
+        internal static async Task VerifyAsync((ServerApplication App, Uri Address)[] hosts, CancellationToken token)
+        {
+            var catalog = hosts[0].App.Services.Require<CatalogHostState>();
+            await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(15), TimeProvider.System, token);
+            var current = catalog.Current!;
+            await (Hosts: hosts, current.Revision).WaitUntilAsync(
+                static state => HasAppliedCatalog(state.Hosts, state.Revision), token);
+            var range = current.Ranges!.Routes[0];
+            var key = KeyInRange(in range, "window");
+            var group = range.Owner.ToString("N");
+            var leader = await FindLeaderAsync(hosts, group, null, token);
+            _ = await Assert.That(leader.Committer.Registry.TryGetLog(group, out var log)).IsTrue();
+            var follower = hosts[0].App == leader.App ? hosts[1].Address : hosts[0].Address;
+            foreach (var address in new[] { leader.Address, follower })
+            {
+                using var channel = CreateBinaryChannel(address);
+                var client = new CacheWireClient(channel);
+                var request = CreateWrite(key);
+                request.OperationId = Guid.CreateVersion7(leader.Committer.Clock.GetUtcNow().AddMinutes(-5)).ToString("N");
+                var pending = client.SetEntryAsync(request, cancellationToken: token);
+                var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(8), TimeProvider.System, token);
+                _ = await Assert.That((refusal.StatusCode, refusal.Message)).IsEqualTo((FrameStatus.FailedPrecondition, ClusterNativeRedirect.WindowRefused));
+                _ = await Assert.That(log!.Idempotency.Lookup(request.CacheName, request.OperationId, [], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
+                var read = await client.GetValueAsync(new GetValueAsyncRequest { CacheName = request.CacheName, Key = key }, cancellationToken: token);
+                _ = await Assert.That(read.Found).IsFalse();
+            }
+
+            using var writer = CreateBinaryChannel(leader.Address);
+            _ = await new CacheWireClient(writer).SetEntryAsync(CreateWrite(key), cancellationToken: token);
+            await VerifyValueAsync(leader.Address, key, "catalog-ready", token);
+        }
+    }
+
     private static class Handoff
     {
         internal static async Task RunHandoffAsync(

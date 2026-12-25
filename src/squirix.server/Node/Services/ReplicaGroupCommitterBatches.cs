@@ -102,10 +102,24 @@ internal static class ReplicaGroupCommitterBatches
                     if (log == null || pipeline == null || prefix == null || !request.HasRangeAuthority(committer))
                         throw ServerOpContract.SlotTransferInProgress();
 
-                    lookup = request.LookupRange(prefix.Image, committer.Clock.GetUtcNow(), out record);
+                    lookup = request.LookupRange(prefix.Image, committer.Clock.GetUtcNow(), out record, out var outsideWindow);
+
+                    // Only a SET denied before preparation on a fully applied log can report a definite refusal.
+                    var refused = outsideWindow && request.ReportWindowRefusal && !afterAppend &&
+                        pipeline.NextLogIndex == prefix.Image.Applied.Index + 1 &&
+                        log.Idempotency.Lookup(request.Scope, request.OperationId, [], out _) == GroupIdempotencyLookup.Miss;
                     if (!request.HasRangeAuthority(committer) || !ReferenceEquals(prefix, committer.Applier.RangePrefix) ||
                         !ReferenceEquals(pipeline, committer.RunningPipeline))
                         throw ServerOpContract.SlotTransferInProgress();
+
+                    if (refused)
+                    {
+                        request.Fail(new ServerCallException(FrameStatus.FailedPrecondition, ClusterNativeRedirect.WindowRefused)
+                        {
+                            RefusedBeforeAppend = true,
+                        });
+                        return true;
+                    }
                 }
                 else
                 {

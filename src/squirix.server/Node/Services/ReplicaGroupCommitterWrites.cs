@@ -109,7 +109,10 @@ internal static class ReplicaGroupCommitterWrites
                 (cacheName, operationId, key),
                 (operationId, cacheName, key, entry),
                 static write => ReplicaOperationFingerprints.Set(write.OperationId, write.CacheName, write.Key, write.Entry),
-                static (factory, write, index, _) => new ValueTask<PreparedReplicaMutation>(factory.PrepareSet(write.OperationId, write.CacheName, write.Key, write.Entry, index))),
+                static (factory, write, index, _) => new ValueTask<PreparedReplicaMutation>(factory.PrepareSet(write.OperationId, write.CacheName, write.Key, write.Entry, index)))
+            {
+                ReportWindowRefusal = true,
+            },
             static _ => true,
             cancellationToken,
             scope,

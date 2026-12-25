@@ -219,7 +219,7 @@ internal sealed class RangeVolume : IDisposable
                 data = true;
                 break;
             default:
-                throw new InvalidDataException("Range initialization requires an empty volume or an exact format match.");
+                throw new InvalidDataException("Range initialization requires an empty volume or an exact format match. Configure a new data directory for the dynamic cluster.");
         }
     }
 

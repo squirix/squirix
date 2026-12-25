@@ -75,6 +75,8 @@ internal abstract class ReplicaCommitRequestBase
     /// <summary>Gets or initializes a value indicating whether a retained result must be resolved before reading the current entry.</summary>
     internal bool ReplayBeforePrepare { get; init; }
 
+    internal bool ReportWindowRefusal { get; init; }
+
     /// <summary>Gets the committed outcome of the write.</summary>
     internal ReadOnlyMemory<byte> Outcome { get; private set; }
 
@@ -177,9 +179,13 @@ internal abstract class ReplicaCommitRequestBase
             : log.Idempotency.Lookup(Scope, OperationId, Fingerprint(), out record);
     }
 
-    internal GroupIdempotencyLookup LookupRange(RangeGroupImage image, DateTimeOffset now, out GroupIdempotencyRecord record)
+    internal GroupIdempotencyLookup LookupRange(RangeGroupImage image, DateTimeOffset now, out GroupIdempotencyRecord record) =>
+        LookupRange(image, now, out record, out _);
+
+    internal GroupIdempotencyLookup LookupRange(RangeGroupImage image, DateTimeOffset now, out GroupIdempotencyRecord record, out bool outsideWindow)
     {
         record = default;
+        outsideWindow = false;
         foreach (var receipt in image.Receipts)
         {
             if (!string.Equals(receipt.OperationScope, Scope, StringComparison.Ordinal) || !string.Equals(receipt.OperationId, OperationId, StringComparison.Ordinal))
@@ -197,9 +203,12 @@ internal abstract class ReplicaCommitRequestBase
             return GroupIdempotencyLookup.Found;
         }
 
-        var allowed = ReplicaOperationWindow.CanStart(OperationId, now) &&
-            RangeRejectionFloor.Allows(image.Floors, RangePartitioner.Hash(Key), OperationId);
-        return allowed ? GroupIdempotencyLookup.Miss : GroupIdempotencyLookup.Unresolved;
+        // Missing coverage or an already collected receipt cannot prove a refusal, even on a skewed clock.
+        if (!RangeRejectionFloor.Allows(image.Floors, RangePartitioner.Hash(Key), OperationId))
+            return GroupIdempotencyLookup.Unresolved;
+
+        outsideWindow = !ReplicaOperationWindow.CanStart(OperationId, now);
+        return outsideWindow ? GroupIdempotencyLookup.Unresolved : GroupIdempotencyLookup.Miss;
     }
 
     internal virtual void Replay(ReadOnlyMemory<byte> outcome) => Succeed(outcome);

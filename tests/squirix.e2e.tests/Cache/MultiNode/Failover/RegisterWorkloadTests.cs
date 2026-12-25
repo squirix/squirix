@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures;
+using Squirix.Networking.Scurry;
 using Squirix.Server.TestKit;
 using Squirix.Transport;
 using TUnit.Assertions;
@@ -25,6 +26,7 @@ public sealed class RegisterWorkloadTests
     [Test]
     [Arguments(CacheTransportStatusCode.Unavailable, RegisterCapture.OwnerUnreachable)]
     [Arguments(CacheTransportStatusCode.Unavailable, RegisterCapture.Retry)]
+    [Arguments(CacheTransportStatusCode.FailedPrecondition, ClusterNativeRedirect.WindowRefused)]
     [Arguments(CacheTransportStatusCode.ResourceExhausted, "Server is overloaded (replica_apply_pending).")]
     public async Task RefusedSdkWriteCannotExplainRead(CacheTransportStatusCode code, string detail, CancellationToken token)
     {
@@ -33,6 +35,33 @@ public sealed class RegisterWorkloadTests
         _ = await Assert.That(write.Stamp.Operation).IsEqualTo(sent);
         _ = await Assert.That(write.Stamp.Refused).IsTrue();
         _ = await Assert.That(history.Check(token)).IsNotEmpty();
+    }
+
+    /// <summary>Neither an unavailable response nor a matching status alone proves a window refusal.</summary>
+    [Test]
+    public async Task WindowRefusalRequiresExactStatus()
+    {
+        var wrongCode = new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, ClusterNativeRedirect.WindowRefused));
+        var wrongDetail = new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, "unknown"));
+        _ = await Assert.That(RegisterAttempt.Refusal(wrongCode)).IsFalse();
+        _ = await Assert.That(RegisterAttempt.Refusal(wrongDetail)).IsFalse();
+    }
+
+    /// <summary>A refused retry gives no verdict about the earlier lost reply.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task WindowRefusalKeepsEarlierUncertainty(CancellationToken token)
+    {
+        var (history, sent) = await RegisterCapture.RecordRefusalAsync(
+            CacheTransportStatusCode.FailedPrecondition, ClusterNativeRedirect.WindowRefused, Keys[0], token, true);
+        var write = history.Snapshot().Writes[0];
+        _ = await Assert.That(write.Attempts.Length).IsEqualTo(2);
+        _ = await Assert.That(write.Attempts[0].Operation).IsEqualTo(sent);
+        _ = await Assert.That(write.Attempts[0].Outcome).IsEqualTo("info");
+        _ = await Assert.That(write.Attempts[1].Outcome).IsEqualTo("fail");
+        _ = await Assert.That(write.Attempts[1].Error).IsEqualTo(ClusterNativeRedirect.WindowRefused);
+        _ = await Assert.That(write.Stamp.Refused).IsFalse();
+        _ = await Assert.That(history.AmbiguousWrites).IsEqualTo(1);
     }
 
     /// <summary>Unexpected RPC errors terminate the run before it can qualify an incomplete history.</summary>

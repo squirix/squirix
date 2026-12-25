@@ -94,6 +94,13 @@ public sealed class RangeCommitRetryTests
         _ = await Assert.That(fresh.LookupRange(image, Now, out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
         _ = await Assert.That(fresh.LookupRange(image with { Floors = [] }, Now, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
         _ = await Assert.That(fresh.LookupRange(image, Now.AddDays(1), out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+        var skewed = Now.AddMinutes(5);
+        _ = await Assert.That(fresh.LookupRange(image, skewed, out _, out var outside)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+        _ = await Assert.That(outside).IsTrue();
+        _ = await Assert.That(blocked.LookupRange(image, skewed, out _, out outside)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+        _ = await Assert.That(outside).IsFalse();
+        _ = await Assert.That(fresh.LookupRange(image with { Floors = [] }, skewed, out _, out outside)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+        _ = await Assert.That(outside).IsFalse();
     }
 
     private static RangeGroupImage Image() => new(Identity.Cluster, Target, 1, new(2, 1), [], [new(0, Parent.End, -1)], [], []);

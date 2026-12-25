@@ -132,10 +132,17 @@ internal static class DynamicRegisterHandoff
 
     private static async Task VerifyFreshBatchAsync(ICache<long> reader, bool changed, CancellationToken token)
     {
+        var started = Stopwatch.GetTimestamp();
         var results = await reader.GetManyAsync([Moving, Deleted, Moving], token);
+        var finished = Stopwatch.GetTimestamp();
         _ = await Assert.That(results.Count).IsEqualTo(3);
         foreach (var item in results)
-            _ = await Assert.That(item.Succeeded).IsTrue();
+        {
+            var reason = item.Succeeded
+                ? "Every handoff read must succeed."
+                : HandoffBatchDiagnostics.Describe(results, changed, started, finished).ToJsonString();
+            _ = await Assert.That(item.Succeeded).IsTrue().Because(reason);
+        }
 
         var expected = changed ? 12L : 10L;
         _ = await Assert.That((results[0].Result.Found, results[0].Result.Value)).IsEqualTo((true, expected));

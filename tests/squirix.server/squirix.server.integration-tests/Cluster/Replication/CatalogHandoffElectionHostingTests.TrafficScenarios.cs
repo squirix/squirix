@@ -7,6 +7,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
 {
     internal static class TrafficScenarios
     {
+        internal static Task WindowRefusalAsync(CancellationToken token) =>
+            Handoff.RunHandoffAsync(default, token, replicas: 5, probe: static (hosts, _, stopping) => WindowRefusal.VerifyAsync(hosts, stopping));
+
         internal static Task FrozenIntervalAsync(CancellationToken token) =>
             Handoff.RunHandoffAsync(new HandoffScenario(FunctionalTransfer: true), token, probe: CursorHandoff.IntervalsAsync);
 

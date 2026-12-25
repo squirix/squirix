@@ -17,12 +17,18 @@ internal readonly partial record struct RegisterAttempt
             SquirixTransportException error when Refusal(error) => "fail",
             _ => "info",
         };
-        var code = failure is SquirixTransportException transport ? Enum.GetName(transport.StatusCode) ?? $"{transport.StatusCode:D}" : failure?.GetType().Name;
+        var code = failure switch
+        {
+            SquirixTransportException { Status.IsWindowRefusal: true } => ClusterNativeRedirect.WindowRefused,
+            SquirixTransportException transport => Enum.GetName(transport.StatusCode) ?? $"{transport.StatusCode:D}",
+            Exception other => other.GetType().Name,
+            null => null,
+        };
         return new(number, attempt.Cache, attempt.Key, attempt.Operation, attempt.Endpoint, attempt.Group, attempt.Term, attempt.Epoch, attempt.Asking, attempt.Start, attempt.End, outcome, code);
     }
 
     internal static bool Refusal(SquirixTransportException error) =>
-        error.Status.IsRouteRefusal || error.Status.IsClockRefusal ||
+        error.Status.IsRouteRefusal || error.Status.IsClockRefusal || error.Status.IsWindowRefusal ||
         error.StatusCode == CacheTransportStatusCode.ResourceExhausted ||
         (error.StatusCode == CacheTransportStatusCode.Unavailable &&
          (string.Equals(error.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal) ||
