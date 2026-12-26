@@ -198,6 +198,19 @@ internal sealed class ChaosClusterFaults
         }
     }
 
+    internal async Task ReplaceWhileFullAsync(int[] nodes, JsonObject? leader)
+    {
+        var victim = nodes[0];
+        if (leader == null || leader["node"]!.GetValue<int>() != victim ||
+            !string.Equals(leader["group"]!.GetValue<string>(), this.session.TargetGroup, StringComparison.Ordinal))
+            throw new InvalidDataException("Missing disk fault leader.");
+
+        // The owner has already refused an actual write with ENOSPC. Keep the fill until election.
+        var started = Stopwatch.GetTimestamp();
+        await this.FaultAsync("kill", nodes).ConfigureAwait(false);
+        _ = await this.AwaitReplacementAsync(victim, leader, started).ConfigureAwait(false);
+    }
+
     internal async Task RequireWithdrawnAsync(int victim)
     {
         var raw = await this.session.DockerAsync(["network", "inspect", this.session.Name]).ConfigureAwait(false);

@@ -56,6 +56,8 @@ jobs:
             - name: Check history validators
               shell: pwsh
               run: |
+                  python -B -m unittest discover -s tools/ci/knossos -p 'test_*.py'
+                  if ($LASTEXITCODE) { throw 'Knossos converter controls failed.' }
                   ./tools/ci/test-atomic-history.ps1
                   ./tools/ci/test-parallel-clients.ps1
 
@@ -318,6 +320,12 @@ jobs:
                       'CompactedRetirementRejectsStaleMirror',
                       'CompareRetrySurvivesTargetElection(3)',
                       'CompareRetrySurvivesTargetElection(5)',
+                      'HandoffWriteCut(3, append)',
+                      'HandoffWriteCut(3, commit)',
+                      'HandoffWriteCut(3, reply)',
+                      'HandoffWriteCut(5, append)',
+                      'HandoffWriteCut(5, commit)',
+                      'HandoffWriteCut(5, reply)',
                       'CompetingDecisionsSurviveCatalogExit(False)',
                       'CompetingDecisionsSurviveCatalogExit(True)',
                       'CompetingDecisionsSurviveElection(False)',
@@ -426,6 +434,8 @@ jobs:
                   $classpath = Join-Path $env:RUNNER_TEMP 'geometry.cp'
                   mvn -B -q -f tools/ci/knossos/pom.xml dependency:build-classpath "-Dmdep.outputFile=$classpath" -DincludeScope=runtime
                   if ($LASTEXITCODE) { throw 'Cannot resolve Knossos dependencies.' }
+                  python -B tools/ci/knossos/conditional.py --root TestResults/dynamic-histories --versioned --classpath-file $classpath
+                  if ($LASTEXITCODE) { throw 'Versioned retry history replay failed.' }
                   python -B tools/ci/knossos/run_batch.py --root TestResults/dynamic-histories --geometry `
                     --revision (git rev-parse HEAD) --classpath-file $classpath
                   if ($LASTEXITCODE) { throw 'Geometry history replay failed.' }
@@ -447,6 +457,8 @@ jobs:
                       TestResults/revision.json
                       TestResults/dynamic-*.trx
                       TestResults/dynamic-histories/*.json
+                      TestResults/dynamic-histories/*.jsonl
+                      TestResults/dynamic-histories/conditional-replay/**
                       TestResults/dynamic-histories/knossos/**
                       test-output-dynamic-*.log
 
@@ -517,6 +529,18 @@ jobs:
                               $target = $elections[3].group
                               $source = if ($first -eq 'source') { $elections[1].group } else { $elections[2].group }
                               $earlyTarget = if ($first -eq 'target') { $elections[1].group } else { $elections[2].group }
+                              $claim = $before.slots[$held]
+                              if ($source -ne ([guid]$claim.owner).ToString('N') -or $target -ne ([guid]$claim.target).ToString('N')) {
+                                  throw "Election outside the held transfer in $path."
+                              }
+                              foreach ($index in @(7, 9)) {
+                                  $election = $trace[$index]
+                                  $after = $trace[$index + 1].slots[$held]
+                                  if (!$election.victim -or !$election.successor -or $election.victim -eq $election.successor -or
+                                      !$claim.attemptId -or $after.attemptId -ne $claim.attemptId -or $after.attempt -ne $claim.attempt) {
+                                      throw "Missing leader replacement during the held transfer in $path."
+                                  }
+                              }
                               if (!$source -or !$target -or $source -eq $target -or $earlyTarget -ne $target) {
                                   throw "Unexpected election groups in $path."
                               }
@@ -604,6 +628,15 @@ jobs:
                   foreach ($file in $files) {
                       ./tools/ci/verify-parallel-clients.ps1 -Path $file.FullName
                   }
+
+            - name: Replay parallel histories with Knossos
+              shell: pwsh
+              run: |
+                  $classpath = Join-Path $env:RUNNER_TEMP 'parallel.cp'
+                  mvn -B -q -f tools/ci/knossos/pom.xml dependency:build-classpath "-Dmdep.outputFile=$classpath" -DincludeScope=runtime
+                  if ($LASTEXITCODE) { throw 'Cannot resolve Knossos dependencies.' }
+                  python -B tools/ci/knossos/conditional.py --root $env:SQUIRIX_DYNAMIC_TEST_RESULTS --classpath-file $classpath
+                  if ($LASTEXITCODE) { throw 'Parallel client history replay failed.' }
 
             - name: Upload handoff results
               if: always()
@@ -764,9 +797,9 @@ jobs:
                     -TestedRevision (git rev-parse HEAD) -RequireElection
 
             - name: Test disk recovery
-              if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}
+              if: ${{ !cancelled() && steps.build-image.outcome == 'success' }}
               run: |
-                  dotnet run --file tools/chaos/run.cs -- --replicas 3 --scenario disk-recovery \
+                  dotnet run --file tools/chaos/run.cs -- --replicas '${{ matrix.replicas }}' --scenario disk-recovery \
                     --output "$CHAOS_ROOT/disk-recovery" --commit "$(git rev-parse HEAD)"
 
             - name: Inject process faults

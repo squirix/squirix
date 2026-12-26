@@ -170,6 +170,16 @@ static async Task InspectFaultsAsync(string output)
     _ = await MustFailAsync(
         async () => _ = await faults.AwaitReplacementAsync(2, leader, Stopwatch.GetTimestamp() - (31 * Stopwatch.Frequency)).ConfigureAwait(false),
         "within 30 seconds of fault start").ConfigureAwait(false);
+    calls.Clear();
+    _ = await MustFailAsync(() => faults.ReplaceWhileFullAsync(planned, leader), "Missing disk fault leader").ConfigureAwait(false);
+    Check(calls.Count == 0, "A mismatched disk victim must not be stopped.");
+    var before = new JsonObject { ["node"] = 0, ["term"] = 3L, ["group"] = targetGroup };
+    await faults.ReplaceWhileFullAsync(planned, before).ConfigureAwait(false);
+    Check(
+        string.Equals(calls[0][1], "kill", StringComparison.Ordinal) && string.Equals(calls[0][^1], session.Nodes[0], StringComparison.Ordinal)
+        && calls.Exists(call => string.Equals(call[2], session.Nodes[2], StringComparison.Ordinal) && call[^1].Contains("/metrics", StringComparison.Ordinal))
+        && !calls.Exists(static call => string.Equals(call[1], "restart", StringComparison.Ordinal)),
+        "Election must be witnessed before the disk is healed.");
 
     Task<(string Output, string Error)> CommandAsync(string[] args, string directory, TimeSpan timeout, bool check, CancellationToken cancellationToken)
     {

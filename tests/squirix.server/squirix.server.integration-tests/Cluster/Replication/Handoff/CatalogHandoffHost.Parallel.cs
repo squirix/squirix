@@ -56,6 +56,15 @@ internal static partial class CatalogHandoffHost
 
         /// <summary>Delay publication while the other range advances.</summary>
         DelayedPublish = 8,
+
+        /// <summary>Interrupt an appended write before replication.</summary>
+        AppendCut = 9,
+
+        /// <summary>Interrupt a committed write before local application.</summary>
+        CommitCut = 10,
+
+        /// <summary>Interrupt an applied write before delivery.</summary>
+        ReplyCut = 11,
     }
 
     /// <summary>Controls two concurrent transfers and verifies their committed histories after elections.</summary>
@@ -431,7 +440,7 @@ internal static partial class CatalogHandoffHost
             }
 
             var compare = schedule == ParallelSchedule.CompareRetry
-                ? await CompareRetry.LoseReplyAsync(pair.Source.Address, movingKey.Generate("cas"), token)
+                ? await CompareRetry.LoseReplyAsync(pair.Source.Address, movingKey.Generate("cas"), new VersionHistory(), token)
                 : null;
             var creates = schedule == ParallelSchedule.Collection
                 ? await Collection.SeedAsync(pair.Source, movingKey, token)
@@ -558,10 +567,17 @@ internal static partial class CatalogHandoffHost
                 try
                 {
                     await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-                    var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, qualification?.Faults ?? new ReplicaNetworkFaults(), true));
+                    var network = qualification?.Faults ?? new ReplicaNetworkFaults();
+                    var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, network, true));
                     if (schedule == ParallelSchedule.Collection)
                         control.Clock = Collection.InitialClock();
                     await control.StartAllAsync(token);
+                    if (schedule is ParallelSchedule.AppendCut or ParallelSchedule.CommitCut or ParallelSchedule.ReplyCut)
+                    {
+                        await new CutProbe(hosts, control, network, schedule).RunAsync(token);
+                        return;
+                    }
+
                     var scenario = new ParallelSlots(replicas, reverse, targetFirst, schedule, qualification, hosts);
                     if (scenario._evidence != null)
                         await File.WriteAllTextAsync(scenario._evidence, string.Empty, token);

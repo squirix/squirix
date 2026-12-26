@@ -20,6 +20,31 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     [Timeout(120_000)]
     public Task CompareRetrySurvivesTargetElection(int replicas, CancellationToken token) => RaceScenarios.CompareRetryAsync(replicas, token);
 
+    /// <summary>Stops both owners at the same witnessed write boundary on opposite sides of a transfer.</summary>
+    /// <param name="replicas">Voting replicas per data group.</param>
+    /// <param name="cut">The boundary at which to stop the leader.</param>
+    /// <param name="token">The test cancellation token.</param>
+    /// <exception cref="System.ArgumentOutOfRangeException">The cut is unknown.</exception>
+    [Test]
+    [Arguments(3, "append")]
+    [Arguments(3, "commit")]
+    [Arguments(3, "reply")]
+    [Arguments(5, "append")]
+    [Arguments(5, "commit")]
+    [Arguments(5, "reply")]
+    [Timeout(120_000)]
+    public Task HandoffWriteCut(int replicas, string cut, CancellationToken token)
+    {
+        var schedule = cut switch
+        {
+            "append" => ParallelSchedule.AppendCut,
+            "commit" => ParallelSchedule.CommitCut,
+            "reply" => ParallelSchedule.ReplyCut,
+            _ => throw new System.ArgumentOutOfRangeException(nameof(cut)),
+        };
+        return ParallelSlots.VerifyAsync(replicas, false, false, schedule, token);
+    }
+
     /// <summary>Delivers a competing decision to a new catalog leader after the old host stops with a sealed target.</summary>
     /// <param name="abortFirst">Whether the first decision on the successor aborts the attempt.</param>
     /// <param name="token">The test cancellation token.</param>

@@ -28,7 +28,7 @@ def replay(args, report):
     run_checker(args, report, [("input.history.json", raw)])
 
 
-def run_checker(args, report, inputs):
+def run_checker(args, report, inputs, extra=()):
     output = args.output
     histories = []
     expected = []
@@ -48,9 +48,19 @@ def run_checker(args, report, inputs):
 
     for name, valid, data in controls():
         add(name + ".control.json", data, valid, control=True)
-    require(inputs, "no real histories")
+    require(inputs or extra, "no real histories")
     for name, raw in inputs:
         add(name, raw, True)
+
+    for name, raw, registers, valid in extra:
+        require(registers, "no cases for " + name)
+        with (output / name).open("xb") as file:
+            file.write(raw)
+        manifest.append(dict(path=name, sha256=digest(raw), expected=valid))
+        for item in registers:
+            cases.append(dict(path=name, key=item["key"], namespace=item["namespace"], events=len(item["events"])))
+            expected.append(valid)
+            histories.append(item)
 
     encoded = json.dumps(manifest, indent=2).encode()
     (output / "cases.json").write_bytes(encoded)

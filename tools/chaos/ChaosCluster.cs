@@ -431,6 +431,7 @@ internal sealed class ChaosCluster
         var failure = await File.ReadAllTextAsync(Path.Join(this.session.ControlDirectory, "write-refused"), this.session.Cancellation).ConfigureAwait(false);
         await this.session.RecordAsync("write-refused", new JsonObject { ["failure"] = failure }).ConfigureAwait(false);
         await this.faults.ConfirmDiskWriteFailureAsync(nodes[0], since).ConfigureAwait(false);
+        await this.faults.ReplaceWhileFullAsync(nodes, leader).ConfigureAwait(false);
         await this.faults.HealAsync(kind, nodes[0]).ConfigureAwait(false);
         await this.session.RecordAsync("healed", step).ConfigureAwait(false);
         await this.AwaitReadyAsync().ConfigureAwait(false);
