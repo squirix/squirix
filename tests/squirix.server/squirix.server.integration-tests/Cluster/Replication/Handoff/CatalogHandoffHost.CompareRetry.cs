@@ -15,7 +15,7 @@ using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -94,7 +94,10 @@ internal static partial class CatalogHandoffHost
                 var original = request.Entry;
                 request.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "changed" } };
                 var mismatch = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-                    client.UpdateAsync(request, cancellationToken: token), TimeSpan.FromSeconds(8), TimeProvider.System, token);
+                    client.UpdateAsync(request, cancellationToken: token),
+                    TimeSpan.FromSeconds(8),
+                    TimeProvider.System,
+                    token);
                 _ = await Assert.That((mismatch.StatusCode, mismatch.Message)).IsEqualTo((FrameStatus.FailedPrecondition, ServerOpIdMismatchException.StableDetail));
 
                 request.Entry = original;

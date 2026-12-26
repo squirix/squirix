@@ -17,14 +17,13 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
     private static class AtomicRetry
     {
-        internal static async Task VerifyAtomicRetryAsync(
-            (ServerApplication App, Uri Address)[] nodes, CancellationToken token)
+        internal static async Task VerifyAtomicRetryAsync((ServerApplication App, Uri Address)[] nodes, CancellationToken token)
         {
             var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
             var catalog = metadata.App.Services.Require<CatalogHostState>();
@@ -77,7 +76,9 @@ internal static partial class CatalogHandoffHost
             var events = history.Snapshot();
             var order = AtomicRemoveHistory.Witness(events);
             var evidence = new AtomicEvidence(first, second, request.OperationId, invoked, lostAt, retryAt, source.Term, next.Term, events, order);
-            await Console.Out.WriteLineAsync(("atomic-history " + JsonSerializer.Serialize(evidence, EvidenceJsonContext.Default.AtomicEvidence)).AsMemory(), token);
+            await Console.Out.WriteLineAsync(
+                ("atomic-history " + JsonSerializer.Serialize(evidence, EvidenceJsonContext.Default.AtomicEvidence)).AsMemory(),
+                token);
             _ = await Assert.That(order).IsNotNull();
 
             await Console.Out.WriteLineAsync($"atomic-retry id={request.OperationId} term={source.Term}->{next.Term} removed={replay.Removed} replacements=2".AsMemory(), token);
@@ -98,7 +99,10 @@ internal static partial class CatalogHandoffHost
                 else
                 {
                     _ = await Assert.That(Encoding.UTF8.GetString(value.Value!.BinaryValue.Span)).IsEqualTo(expected);
-                    history.End(start, string.Equals(key, first, StringComparison.Ordinal) ? AtomicRemoveHistory.Action.ReadFirst : AtomicRemoveHistory.Action.ReadSecond, string.Equals(key, first, StringComparison.Ordinal) ? 1 : 2);
+                    history.End(
+                        start,
+                        string.Equals(key, first, StringComparison.Ordinal) ? AtomicRemoveHistory.Action.ReadFirst : AtomicRemoveHistory.Action.ReadSecond,
+                        string.Equals(key, first, StringComparison.Ordinal) ? 1 : 2);
                 }
             }
         }
@@ -145,8 +149,7 @@ internal static partial class CatalogHandoffHost
             return (invoked, lostAt);
         }
 
-        private static async Task RestoreKeysAsync(
-            Authority next, ulong epoch, (string First, string Second) keys, AtomicRemoveHistory history, CancellationToken token)
+        private static async Task RestoreKeysAsync(Authority next, ulong epoch, (string First, string Second) keys, AtomicRemoveHistory history, CancellationToken token)
         {
             var (first, second) = keys;
             var restore = history.Begin();

@@ -1,7 +1,7 @@
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {

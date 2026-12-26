@@ -87,7 +87,7 @@ public sealed partial class CatalogSourceHandoffHostingTests
             await VerifyWriteAsync(client, liveKey, token);
             var deadline = await HandoffExpiry.SeedAsync(fast.App, client, token);
             var leader = metadataFirst ? first : second;
-            await CatalogHandoffHost.AbortExpiryAsync((leader.App, leader.Uri, metadata), owner, destination, liveKey, client, compare => HandoffExpiry.ProbeFrozenAsync(fast.App, client, compare, token), token);
+            await Handoff.CatalogHandoffHost.AbortExpiryAsync((leader.App, leader.Uri, metadata), owner, destination, liveKey, client, compare => HandoffExpiry.ProbeFrozenAsync(fast.App, client, compare, token), token);
             var index = await HandoffExpiry.ExposeMissAsync((fast.App, slow.App), source, client, deadline, token);
             var revision = await MoveAsync((leader.App, leader.Uri, metadata), (source, target), fast.App, owner, destination, token);
             using var moved = CreateBinaryChannel(slow.Uri);
@@ -140,7 +140,7 @@ public sealed partial class CatalogSourceHandoffHostingTests
             clock.SetOffset(TimeSpan.FromMinutes(6));
             try
             {
-                var id = await CatalogHandoffHost.MoveRangeAsync(
+                var id = await Handoff.CatalogHandoffHost.MoveRangeAsync(
                     leader.App, leader.Address, leader.Committer, owner, destination, token);
                 var complete = leader.App.Services.Require<CatalogHostState>().Current!;
                 var proof = RangeHandoffProof.Find(complete, id);

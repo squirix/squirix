@@ -19,13 +19,13 @@ using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
     private static partial class CompetingDecision
     {
-        internal const string Tag = "{catalog-decision-race}";
+        private const string Tag = "{catalog-decision-race}";
         private const string Key = "data" + Tag;
 
         internal static async Task VerifyAsync(bool abortFirst, DecisionFault fault, CancellationToken token)
@@ -95,14 +95,7 @@ internal static partial class CatalogHandoffHost
                 stream.Length,
                 (sequence, bytes, digest, _) =>
                 {
-                    capture?.Invoke(new RangeTransferRecord(
-                        id,
-                        default,
-                        RangeTransferStep.Chunk,
-                        frozen.Position,
-                        sequence,
-                        digest,
-                        bytes.ToArray()));
+                    capture?.Invoke(new RangeTransferRecord(id, default, RangeTransferStep.Chunk, frozen.Position, sequence, digest, bytes.ToArray()));
                     return ValueTask.CompletedTask;
                 },
                 token);
@@ -118,24 +111,34 @@ internal static partial class CatalogHandoffHost
 
         private static CatalogCheckpoint View(Authority metadata) => metadata.App.Services.Require<CatalogHostState>().Current!;
 
-        private static RangeDecision Proof(CatalogCheckpoint view, RangeTransferIdentity id) =>
-            RangeHandoffProof.Find(view, id) ?? Utils.ThrowHelper.Throw<RangeDecision>(new InvalidDataException("Missing exact range reservation."));
+        private static RangeDecision Proof(CatalogCheckpoint view, RangeTransferIdentity id) => RangeHandoffProof.Find(view, id) ??
+                                                                                                Utils.ThrowHelper.Throw<RangeDecision>(
+                                                                                                    new InvalidDataException("Missing exact range reservation."));
 
-        private static CatalogLogCommand Command(CatalogCheckpoint view, RangeCatalogCommand command) =>
-            new(CatalogLogCommand.RangeVersion, view.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: command);
+        private static CatalogLogCommand Command(CatalogCheckpoint view, RangeCatalogCommand command) => new(
+            CatalogLogCommand.RangeVersion,
+            view.ClusterId,
+            0,
+            0,
+            CatalogOperation.Range,
+            null,
+            null,
+            null,
+            Range: command);
 
         private static async Task<(Authority Metadata, RangeDecision First, RangeTransferIdentity Id, RangeCatalogCommand Rival)> ReserveContestedAsync(
-            (ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            ReplicaNetworkFaults network,
+            CancellationToken token)
         {
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            await metadata.App.Services.Require<CatalogHostState>().WaitUntilAsync(
-                static current => current.Current?.Ranges is { Revision: > 0 }, token);
+            await metadata.App.Services.Require<CatalogHostState>().WaitUntilAsync(static current => current.Current?.Ranges is { Revision: > 0 }, token);
             var initial = View(metadata);
             _ = await Assert.That(NativeRangeAuthority.TryResolve(initial, "default", Key, out var route)).IsTrue();
             var parent = route.Parent;
             var target = Other(initial.Groups!, parent.Owner);
-            var alternative = Array.Find(initial.Groups!.Placements.ToArray(), group =>
-                group.Plan.GroupId != parent.Owner && group.Plan.GroupId != target && group.Proof != null)!.Plan.GroupId;
+            var alternative = Array.Find(initial.Groups!.Placements.ToArray(), group => group.Plan.GroupId != parent.Owner && group.Plan.GroupId != target && group.Proof != null)!
+                                   .Plan.GroupId;
             var competing = new RangeChange(
                 Guid.NewGuid(),
                 Guid.NewGuid(),
@@ -169,7 +172,11 @@ internal static partial class CatalogHandoffHost
         }
 
         private static async Task<DecisionState> RaceAsync(
-            (ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, bool abortFirst, DecisionFault fault, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            ReplicaNetworkFaults network,
+            bool abortFirst,
+            DecisionFault fault,
+            CancellationToken token)
         {
             var (metadata, first, id, rival) = await ReserveContestedAsync(hosts, network, token);
             var parent = id.Parent;
@@ -221,7 +228,11 @@ internal static partial class CatalogHandoffHost
         }
 
         private static async Task<Authority> ReplaceMetadataAsync(
-            (ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, Authority former, ulong revision, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            ReplicaNetworkFaults network,
+            Authority former,
+            ulong revision,
+            CancellationToken token)
         {
             var live = Array.FindAll(hosts, host => host.App != former.App);
             var left = live[0].App.Services.Require<CatalogHostState>().LocalNodeId;
@@ -240,7 +251,10 @@ internal static partial class CatalogHandoffHost
         }
 
         private static async Task VerifyAfterRestartAsync(
-            (ServerApplication App, Uri Address)[] hosts, DecisionState expected, ReplicaNetworkFaults network, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            DecisionState expected,
+            ReplicaNetworkFaults network,
+            CancellationToken token)
         {
             var id = expected.Seal.Identity;
             var prior = Proof(expected.Checkpoint, id);
@@ -258,17 +272,7 @@ internal static partial class CatalogHandoffHost
             var rival = RangeHandoffProof.Identity(view.ClusterId, expected.Rival.Change!);
             var wrong = await FindLeaderAsync(hosts, rival.Target.ToString("N"), null, token);
             await WaitForCatalogAsync(wrong, view.Revision, token);
-            await RejectAsync(
-                metadata,
-                pair.Source,
-                new RangeTransferRecord(
-                rival,
-                default,
-                RangeTransferStep.Freeze,
-                default,
-                0,
-                ReplicaTargetStageDigest.Empty),
-                token);
+            await RejectAsync(metadata, pair.Source, new RangeTransferRecord(rival, default, RangeTransferStep.Freeze, default, 0, ReplicaTargetStageDigest.Empty), token);
             await RejectAsync(
                 metadata,
                 wrong,

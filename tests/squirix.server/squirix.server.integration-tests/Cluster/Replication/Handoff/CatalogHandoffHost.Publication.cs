@@ -17,7 +17,7 @@ using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -47,12 +47,12 @@ internal static partial class CatalogHandoffHost
             var (owner, first) = await NeighborReceipts.ReserveAsync(nodes, initial, local.Owner, late, lateKey, initial.Revision, token);
             await CursorHandoff.AdvanceToAsync(owner, first, CursorHandoff.CursorCut.Sealed, token);
             var (next, second) = await NeighborReceipts.ReserveAsync(nodes, initial, local.Owner, early, earlyKey, Revision(owner), token);
-            var target = await Handoff.ResumeRangeAsync(nodes, null, second, Revision(next), earlyKey, token);
+            var target = await TransferRunner.ResumeRangeAsync(nodes, null, second, Revision(next), earlyKey, token);
             var (sibling, unrelated) = await WriteNeighborsAsync(target, earlyKey, neighbor, token);
             var receipts = Receipts(target);
             await VerifyReceiptOrderAsync(receipts);
             await VerifyAsync(target, false);
-            target = await Handoff.ResumeRangeAsync(nodes, null, first, Revision(target), lateKey, token);
+            target = await TransferRunner.ResumeRangeAsync(nodes, null, first, Revision(target), lateKey, token);
             await VerifyAsync(target, true);
             var revision = Revision(target);
             await control.RestartWithoutGenesisAsync(token);
@@ -97,12 +97,12 @@ internal static partial class CatalogHandoffHost
             await CursorWire.WriteNativeAsync(source, parent.Epoch, hit, "before", token);
             var stamps = Array.ConvertAll([hit, miss], key => (Key: key, Hint: CursorWire.DirectHint(source, CursorWire.Cache, key, parent.Epoch)));
             var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, Other(view.Groups!, parent.Owner), Guid.NewGuid(), null, null, token);
-            _ = await Handoff.ResumeRangeAsync(nodes, null, id, catalog.Current!.Revision, hit, token);
+            _ = await TransferRunner.ResumeRangeAsync(nodes, null, id, catalog.Current!.Revision, hit, token);
             var revision = catalog.Current.Revision;
             await WaitForCatalogAsync(source, revision, token);
             var retirement = source.Committer.Applier.RangePrefix!.ForkReplay().Latest(id.Attempt)!;
             _ = await Assert.That(retirement.Step).IsEqualTo(RangeTransferStep.Retire);
-            _ = await Assert.That(await Handoff.CompactCommittedPrefixAsync(source, token)).IsGreaterThanOrEqualTo(retirement.Position.Index);
+            _ = await Assert.That(await TransferRunner.CompactCommittedPrefixAsync(source, token)).IsGreaterThanOrEqualTo(retirement.Position.Index);
             await control.RestartWithoutGenesisAsync(token);
             var restored = await FindLeaderAsync(nodes, group, null, token);
             await WaitForCatalogAsync(restored, revision, token);
@@ -126,7 +126,7 @@ internal static partial class CatalogHandoffHost
                 null,
                 null,
                 token);
-            var returned = await Handoff.ResumeRangeAsync(nodes, null, back, revision, hit, token);
+            var returned = await TransferRunner.ResumeRangeAsync(nodes, null, back, revision, hit, token);
             await CursorWire.WriteNativeAsync(returned, parent.Epoch + 2, hit, "returned", token);
         }
 

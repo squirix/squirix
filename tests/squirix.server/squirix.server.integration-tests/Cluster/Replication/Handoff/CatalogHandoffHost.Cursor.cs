@@ -19,7 +19,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -66,8 +66,7 @@ internal static partial class CatalogHandoffHost
             await Task.WhenAll(starts);
         }
 
-        internal Task RestartAsync(Uri endpoint, CancellationToken token) =>
-            OpenNodeAsync(Array.FindIndex(_network.Nodes, node => node.Uri == endpoint), token);
+        internal Task RestartAsync(Uri endpoint, CancellationToken token) => OpenNodeAsync(Array.FindIndex(_network.Nodes, node => node.Uri == endpoint), token);
 
         internal async Task<string[]> StopVotersAsync()
         {
@@ -80,7 +79,7 @@ internal static partial class CatalogHandoffHost
                 volumes[index] = Path.Join(_paths.Directory, _network.Nodes[index].NodeId);
             }
 
-            await Handoff.StopHostsAsync(_settings.Hosts);
+            await TransferRunner.StopHostsAsync(_settings.Hosts);
             return volumes;
         }
 
@@ -199,9 +198,7 @@ internal static partial class CatalogHandoffHost
 
             Task<(Authority Source, Authority Target)> ResolvePairAsync()
             {
-                return cursor == CursorSchedule.AfterPublication
-                    ? CreateRace.FindAsync(hosts, groups, null, token)
-                    : SeparateAsync(hosts, groups, control.Faults, token);
+                return cursor == CursorSchedule.AfterPublication ? CreateRace.FindAsync(hosts, groups, null, token) : SeparateAsync(hosts, groups, control.Faults, token);
             }
         }
 
@@ -251,7 +248,10 @@ internal static partial class CatalogHandoffHost
         }
 
         private static async Task<(Authority Source, Authority Target)> SeparateAsync(
-            (ServerApplication App, Uri Address)[] hosts, (string Source, string Target) groups, ReplicaNetworkFaults faults, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            (string Source, string Target) groups,
+            ReplicaNetworkFaults faults,
+            CancellationToken token)
         {
             var pair = await CreateRace.FindAsync(hosts, groups, null, token);
             if (pair.Source.App != pair.Target.App)

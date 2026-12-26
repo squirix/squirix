@@ -18,7 +18,7 @@ using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -83,11 +83,11 @@ internal static partial class CatalogHandoffHost
             await PutNativeAsync(pair.Source, keys.RespTail, "suffix-native", token);
             await AdvanceToAsync(metadata, middle, CursorCut.Released, token);
             var tail = await ReserveRangeAsync(metadata, parent, target, plan, upper, null, token);
-            var receiver = await Handoff.ResumeRangeAsync(nodes, null, tail, catalog.Current!.Revision, keys.RespTail, token);
+            var receiver = await TransferRunner.ResumeRangeAsync(nodes, null, tail, catalog.Current!.Revision, keys.RespTail, token);
             await VerifyIntervalValuesAsync(receiver, keys, compare, large, token);
             _ = await Assert.That(NativeRangeAuthority.TryResolve(catalog.Current, CursorWire.Cache, keys.Prefix, out var active)).IsTrue();
             var back = await ReserveRangeAsync(metadata, active.Parent, parent.Owner, Guid.NewGuid(), null, null, token);
-            var home = await Handoff.ResumeRangeAsync(nodes, null, back, catalog.Current.Revision, keys.Prefix, token);
+            var home = await TransferRunner.ResumeRangeAsync(nodes, null, back, catalog.Current.Revision, keys.Prefix, token);
             await VerifyIntervalValuesAsync(home, keys, compare, large, token);
             var revision = catalog.Current.Revision;
             await control.RestartWithoutGenesisAsync(token);

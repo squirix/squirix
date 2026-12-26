@@ -157,7 +157,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         var key = KeyInRange(in range, "former");
         _ = await Assert.That(NativeRangeAuthority.TryResolve(catalog.Current, "default", key, out var owner)).IsTrue();
         var group = range.Owner.ToString("N");
-        var route = await CatalogHandoffHost.RecycledRange.LeaderAsync(hosts, group, token);
+        var route = await Handoff.CatalogHandoffHost.RecycledRange.LeaderAsync(hosts, group, token);
         using (var channel = CreateBinaryChannel(route))
             await VerifyWriteAsync(new CacheWireClient(channel), key, token);
 
@@ -169,7 +169,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         stage("delete");
         await CheckDeletionAsync(hosts, group, key, true, token);
         stage("return-range");
-        var stale = await CatalogHandoffHost.RecycledRange.ReturnAsync(hosts, range, key, token);
+        var stale = await Handoff.CatalogHandoffHost.RecycledRange.ReturnAsync(hosts, range, key, token);
 
         // Force the receivers to rebuild their fences from disk before the duplicate is delivered.
         await RestartAsync(hosts, start, stage);
@@ -196,7 +196,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         stage("verify-deletion");
         await CheckDeletionAsync(current, group, key, false, token);
         stage("replay");
-        await CatalogHandoffHost.RecycledRange.ReplayAsync(current, former, stale, key, stage, token);
+        await Handoff.CatalogHandoffHost.RecycledRange.ReplayAsync(current, former, stale, key, stage, token);
     }
 
     private static async Task RestartAsync((ServerApplication App, Uri Address)[] hosts, Func<int, SquirixServerJoinOptions?, Task<ServerApplication>> start, Action<string> stage)
@@ -216,7 +216,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
     {
         var catalog = hosts[0].App.Services.Require<CatalogHostState>();
         stage("enroll");
-        var seeds = await CatalogHandoffHost.RecycledRange.MetadataPairAsync(hosts, token);
+        var seeds = await Handoff.CatalogHandoffHost.RecycledRange.MetadataPairAsync(hosts, token);
         await EnrollHostAsync(seeds, change.Applicant.NodeId, token);
         stage("assign-learner");
         await AssignLearnerAsync(seeds, group, change.Applicant.NodeId, change.Victim.NodeId, token);
@@ -233,7 +233,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
 
     private static async Task CheckDeletionAsync((ServerApplication App, Uri Address)[] hosts, string group, string key, bool remove, CancellationToken token)
     {
-        var route = await CatalogHandoffHost.RecycledRange.LeaderAsync(hosts, group, token);
+        var route = await Handoff.CatalogHandoffHost.RecycledRange.LeaderAsync(hosts, group, token);
         using var channel = CreateBinaryChannel(route);
         var client = new CacheWireClient(channel);
         if (remove)

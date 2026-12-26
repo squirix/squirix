@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Threading;
 using Squirix.ProtocolModel;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {

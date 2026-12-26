@@ -18,7 +18,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -34,11 +34,11 @@ internal static partial class CatalogHandoffHost
             private static async Task RunSingleParentAsync(int replicas, bool applying, string filter, CancellationToken token)
             {
                 using var directory = new TempDirectory("single-sealer");
-                var nodes = Handoff.CreateNodes(replicas);
+                var nodes = TransferRunner.CreateNodes(replicas);
                 ClusterIdentity? identity = null;
                 var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
                 using var owned = identity!;
-                var voters = Handoff.CreateVoters(peers, replicas);
+                var voters = TransferRunner.CreateVoters(peers, replicas);
                 var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, 3)], replicas, [.. voters.AsSpan(3)]);
                 var path = Path.Join(directory, "genesis.json");
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
@@ -60,12 +60,7 @@ internal static partial class CatalogHandoffHost
                     var live = await StartSurvivorsAsync(hosts, control, victimIndex, token);
                     owned.ReleaseHeldInternalPort(victim.NodeId);
                     ListenPortPool.IntegrationTests.ReleasePort(victim.Uri.Port);
-                    var observed = await KillAfterAckAsync(
-                        directory,
-                        filter,
-                        token,
-                        () => DecideSingleAsync(live, target, network, token),
-                        applying ? resume.SetResult : null);
+                    var observed = await KillAfterAckAsync(directory, filter, token, () => DecideSingleAsync(live, target, network, token), applying ? resume.SetResult : null);
                     _ = await Assert.That(observed.Loss!.Voter).IsEqualTo(victim.NodeId);
                     _ = await Assert.That(Decision(observed.View).Change.Successors[0].Owner).IsEqualTo(target);
                     if (!applying)
@@ -91,7 +86,10 @@ internal static partial class CatalogHandoffHost
             }
 
             private static async Task<(ServerApplication App, Uri Address)[]> StartSurvivorsAsync(
-                (ServerApplication App, Uri Address)[] hosts, CursorHosts control, int victimIndex, CancellationToken token)
+                (ServerApplication App, Uri Address)[] hosts,
+                CursorHosts control,
+                int victimIndex,
+                CancellationToken token)
             {
                 var replicas = hosts.Length;
                 for (var i = 0; i < replicas; i++)
@@ -131,9 +129,8 @@ internal static partial class CatalogHandoffHost
                 var catalog = app.Services.Require<CatalogHostState>();
                 var registry = app.Services.Require<ReplicaGroupRegistry>();
                 await (catalog, registry, claim).WaitUntilAsync(
-                    static state => state.catalog.Current is { } view &&
-                        RangeHandoffProof.Find(view, state.claim) is { Released: > 0, Aborted: false } &&
-                        state.registry.TryGetLog(state.claim.Target.ToString("N"), out _),
+                    static state => state.catalog.Current is { } view && RangeHandoffProof.Find(view, state.claim) is { Released: > 0, Aborted: false } &&
+                                    state.registry.TryGetLog(state.claim.Target.ToString("N"), out _),
                     TimeSpan.FromSeconds(15),
                     TimeProvider.System,
                     token);
@@ -176,7 +173,8 @@ internal static partial class CatalogHandoffHost
                     childTls: tls);
                 var group = RangeGroupAllocation.InitialGroupId(manifest.ClusterId, victimIndex);
                 var leader = await FindLeaderAsync([(app, node.Uri)], group.ToString("N"), null, token, TimeSpan.FromSeconds(25));
-                await using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+                await using var output = new StreamWriter(Console.OpenStandardOutput());
+                output.AutoFlush = true;
                 await output.WriteLineAsync((Marker + "ready").AsMemory(), token);
                 var catalog = app.Services.Require<CatalogHostState>();
                 await catalog.WaitUntilAsync(static host => host.Current?.Ranges?.Metadata.Decisions is [{ Decision: > 0 }], token);

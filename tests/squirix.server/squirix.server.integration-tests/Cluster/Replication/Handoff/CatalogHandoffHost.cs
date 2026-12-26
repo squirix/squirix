@@ -29,7 +29,7 @@ using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 /// <summary>Coordinates elections, transfers and recovery across live catalog voters.</summary>
 internal static partial class CatalogHandoffHost
@@ -129,7 +129,7 @@ internal static partial class CatalogHandoffHost
             token);
     }
 
-    private readonly record struct HandoffScenario(
+    private readonly record struct ScenarioOptions(
         bool LoseSource = false, bool LoseBoth = false, bool LargeAfter = false, bool LoseVolume = false, bool FunctionalTransfer = false)
     {
         internal bool UseFastElections(bool hasProbe) => (!hasProbe || FunctionalTransfer) && !LoseVolume && !LargeAfter;
@@ -191,7 +191,7 @@ internal static partial class CatalogHandoffHost
             using (var channel = CreateBinaryChannel(pair.Source.Address))
                 await VerifyWriteAsync(new CacheWireClient(channel), Key, token);
 
-            var boundary = await Handoff.CompactCommittedPrefixAsync(pair.Source, token);
+            var boundary = await TransferRunner.CompactCommittedPrefixAsync(pair.Source, token);
             var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
             await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Frozen, token);
             var freeze = await RangeHandoffDriver.ReadLocalAsync(pair.Source.Committer, parent.Owner, id, token);
@@ -265,9 +265,9 @@ internal static partial class CatalogHandoffHost
                 KeyInRange(id.Parent, "seedless-before-activation"),
                 null,
                 token);
-            var active = await Handoff.ResumeRangeAsync(hosts, null, id, paused.Revision, Key, token);
+            var active = await TransferRunner.ResumeRangeAsync(hosts, null, id, paused.Revision, Key, token);
             await VerifyValueAsync(active.Address, Key, "catalog-ready", token);
-            var through = await Handoff.CompactCommittedPrefixAsync(pair.Source, token);
+            var through = await TransferRunner.CompactCommittedPrefixAsync(pair.Source, token);
             _ = await Assert.That(through).IsGreaterThan(paused.Seal.Freeze.Index);
         }
 
@@ -275,7 +275,7 @@ internal static partial class CatalogHandoffHost
         {
             var id = paused.Id;
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            var target = await Handoff.ResumeRangeAsync(hosts, null, id, paused.Revision, Key, token);
+            var target = await TransferRunner.ResumeRangeAsync(hosts, null, id, paused.Revision, Key, token);
             var settled = metadata.App.Services.Require<CatalogHostState>().Current!;
             var proof = RangeHandoffProof.Find(settled, id)!;
             _ = await Assert.That(proof.Ready).IsEqualTo(paused.Seal.Position);
@@ -285,7 +285,7 @@ internal static partial class CatalogHandoffHost
             write.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "newer-than-activation" } };
             _ = await new CacheWireClient(channel).SetEntryAsync(write, cancellationToken: token);
             await VerifyValueAsync(target.Address, Key, "newer-than-activation", token);
-            var through = await Handoff.CompactCommittedPrefixAsync(target, token);
+            var through = await TransferRunner.CompactCommittedPrefixAsync(target, token);
             _ = await Assert.That(through).IsGreaterThan(paused.Seal.Position.Index);
             return paused with { Revision = settled.Revision, Replay = new ReplayState(target.Address, through) };
         }
@@ -387,10 +387,10 @@ internal static partial class CatalogHandoffHost
         }
     }
 
-    private static class Handoff
+    private static class TransferRunner
     {
         internal static async Task RunHandoffAsync(
-            HandoffScenario scenario,
+            ScenarioOptions scenario,
             CancellationToken token,
             ReplicaNetworkFaults? network = null,
             int replicas = 3,
@@ -785,7 +785,7 @@ internal static partial class CatalogHandoffHost
         {
             var claim = state.Id;
             var groups = (Source: claim.Parent.Owner.ToString("N"), Target: claim.Target.ToString("N"));
-            var before = await Handoff.AlignLeadersAsync(hosts, groups, network, token);
+            var before = await TransferRunner.AlignLeadersAsync(hosts, groups, network, token);
             _ = await Assert.That(before.Source.Address).IsEqualTo(before.Target.Address);
             await CreateRace.WaitForViewsAsync(before, transfer.Revision, token);
             await using var stale = await FreshReads.OpenAsync(before.Source, state.Epoch, state.Range, token);
@@ -910,7 +910,7 @@ internal static partial class CatalogHandoffHost
             _ = await Assert.That(RangeHandoffProof.Find(stalled, id)?.Decision).IsEqualTo(0UL);
 
             network.Heal();
-            var receiver = await Handoff.ResumeRangeAsync(hosts, original.App, id, frozen.Revision, key, token);
+            var receiver = await TransferRunner.ResumeRangeAsync(hosts, original.App, id, frozen.Revision, key, token);
             await VerifyValueAsync(receiver.Address, key, "catalog-ready", token);
             await VerifyValueAsync(elected.Address, stationaryKey, "without-metadata", token);
         }
@@ -1048,7 +1048,7 @@ internal static partial class CatalogHandoffHost
                 await staged.VerifyAsync(serving.App, group, token);
             }
 
-            var through = await Handoff.CompactCommittedPrefixAsync(serving, token);
+            var through = await TransferRunner.CompactCommittedPrefixAsync(serving, token);
             return new RecoveryTarget(fixture.Former.Address, group, fixture.Key, through, staged);
         }
     }

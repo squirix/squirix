@@ -9,7 +9,7 @@ using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Core;
-using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogHandoffHost;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.Handoff.CatalogHandoffHost;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;

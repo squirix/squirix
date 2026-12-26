@@ -25,7 +25,7 @@ using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -124,7 +124,7 @@ internal static partial class CatalogHandoffHost
                 await VerifyCreateReplayAsync(new CacheWireClient(writer), dropped, token);
             _ = await Assert.That(NativeRangeAuthority.TryResolve(moved, CursorWire.Cache, key, out var route)).IsTrue();
             var reverse = await CursorHandoff.ReserveRangeAsync(metadata, route.Parent, parent.Owner, Guid.NewGuid(), null, null, token);
-            var returned = await Handoff.ResumeRangeAsync(nodes, null, reverse, catalog.Current!.Revision, key, token);
+            var returned = await TransferRunner.ResumeRangeAsync(nodes, null, reverse, catalog.Current!.Revision, key, token);
             var revision = catalog.Current.Revision;
             await VerifyMovedAsync(returned, parent.Epoch + 2, revision, expected, remove, token);
             await VerifyRestartAsync(nodes, control, (parent, revision), expected, remove, lag, token);
@@ -271,7 +271,7 @@ internal static partial class CatalogHandoffHost
             var pair = await CreateRace.FindAsync(nodes, (parent.Owner.ToString("N"), target.ToString("N")), null, token);
             await CreateRace.WaitForViewsAsync(pair, catalog.Current!.Revision, token);
             await CursorWire.VerifyFencedAsync(pair, parent.Epoch, [key, second, absent], null, token);
-            return await Handoff.ResumeRangeAsync(nodes, null, forward, catalog.Current.Revision, key, token);
+            return await TransferRunner.ResumeRangeAsync(nodes, null, forward, catalog.Current.Revision, key, token);
         }
 
         private static async Task VerifyIngressAsync(

@@ -22,7 +22,7 @@ using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -315,7 +315,7 @@ internal static partial class CatalogHandoffHost
                 await Task.WhenAll(WaitForCatalogAsync(target, settled.Revision, token), WaitForCatalogAsync(source, settled.Revision, token));
                 await DynamicMinorityNativeProbe.VerifyAsync(source.Address, stale, "default", [Key], token);
                 await VerifyValueAsync(target.Address, Key, Updated, token);
-                _ = await Assert.That(await Handoff.CompactCommittedPrefixAsync(target, token)).IsGreaterThan(Applied.Index);
+                _ = await Assert.That(await TransferRunner.CompactCommittedPrefixAsync(target, token)).IsGreaterThan(Applied.Index);
                 await VerifyReceiptAsync(target, evidence, Applied, token);
                 using var channel = CreateBinaryChannel(target.Address);
                 var client = new CacheWireClient(channel);

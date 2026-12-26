@@ -3,7 +3,7 @@ using System.Diagnostics;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {

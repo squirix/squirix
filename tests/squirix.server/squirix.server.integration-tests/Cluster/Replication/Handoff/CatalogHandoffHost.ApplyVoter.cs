@@ -23,7 +23,7 @@ using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -36,7 +36,7 @@ internal static partial class CatalogHandoffHost
             var ballots = new ConcurrentQueue<string>();
             try
             {
-                await Handoff.RunHandoffAsync(default, token, replicas: replicas, interruption: (RestartPoint.None, (prefix, ballots)));
+                await TransferRunner.RunHandoffAsync(default, token, replicas: replicas, interruption: (RestartPoint.None, (prefix, ballots)));
             }
             catch (Exception)
             {
@@ -48,7 +48,11 @@ internal static partial class CatalogHandoffHost
         }
 
         internal static async Task InterruptVoterAsync(
-            (ServerApplication App, Uri Address)[] hosts, CursorHosts control, TaskCompletionSource start, int prefix, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            CursorHosts control,
+            TaskCompletionSource start,
+            int prefix,
+            CancellationToken token)
         {
             var declined = new TryAddEntryAsyncRequest
             {
@@ -121,8 +125,7 @@ internal static partial class CatalogHandoffHost
 
         private static string Second(RangeTransferIdentity claim) => KeyInRange(claim.Parent, "second");
 
-        private static async Task<RangeTransferIdentity> DecideImageAsync(
-            (ServerApplication App, Uri Address)[] hosts, TryAddEntryAsyncRequest? declined, CancellationToken token)
+        private static async Task<RangeTransferIdentity> DecideImageAsync((ServerApplication App, Uri Address)[] hosts, TryAddEntryAsyncRequest? declined, CancellationToken token)
         {
             var catalog = hosts[0].App.Services.Require<CatalogHostState>();
             await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(35), TimeProvider.System, token);
@@ -170,7 +173,9 @@ internal static partial class CatalogHandoffHost
         }
 
         private static async Task<(ImmutableArray<RangeRoute> Map, string Key)> SeedControlAsync(
-            (ServerApplication App, Uri Address)[] hosts, RangeTransferIdentity claim, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            RangeTransferIdentity claim,
+            CancellationToken token)
         {
             var ranges = hosts[0].App.Services.Require<CatalogHostState>().Current!.Ranges!.Routes;
             foreach (var range in ranges)
@@ -188,14 +193,16 @@ internal static partial class CatalogHandoffHost
         }
 
         private static async Task VerifyControlAsync(
-            (ServerApplication App, Uri Address)[] hosts, (ImmutableArray<RangeRoute> Map, string Key) control, RangeTransferIdentity claim, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            (ImmutableArray<RangeRoute> Map, string Key) control,
+            RangeTransferIdentity claim,
+            CancellationToken token)
         {
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             var state = metadata.App.Services.Require<CatalogHostState>().Current!;
             var map = state.Ranges!.Routes;
             var moved = RangeHandoffProof.Find(state, claim)!.Change.Successors[0];
-            _ = await Assert.That((moved.Owner, moved.Epoch, moved.Start, moved.End))
-                .IsEqualTo((claim.Target, claim.Parent.Epoch + 1, claim.Parent.Start, claim.Parent.End));
+            _ = await Assert.That((moved.Owner, moved.Epoch, moved.Start, moved.End)).IsEqualTo((claim.Target, claim.Parent.Epoch + 1, claim.Parent.Start, claim.Parent.End));
             _ = await Assert.That(map.Length).IsEqualTo(control.Map.Length);
             for (var index = 0; index < map.Length; index++)
                 _ = await Assert.That(map[index]).IsEqualTo(control.Map[index] == claim.Parent ? moved : control.Map[index]);
@@ -277,14 +284,15 @@ internal static partial class CatalogHandoffHost
         private static async Task CaptureAsync(Authority target, CancellationToken token)
         {
             using var pin = target.Committer.TransferPin.Begin();
-            _ = await target.Committer.CaptureForTransferAsync(
-                (target.Committer.RunningPipeline!, target.Term),
-                target.App.Services.Require<IJournalCoordinator>(),
-                pin,
-                token);
+            _ = await target.Committer.CaptureForTransferAsync((target.Committer.RunningPipeline!, target.Term), target.App.Services.Require<IJournalCoordinator>(), pin, token);
         }
 
-        private static async Task VerifyRestartedAsync(ServerApplication app, RangeTransferIdentity claim, HandoffLogPosition position, CancellationToken token, string firstKey = Key)
+        private static async Task VerifyRestartedAsync(
+            ServerApplication app,
+            RangeTransferIdentity claim,
+            HandoffLogPosition position,
+            CancellationToken token,
+            string firstKey = Key)
         {
             var group = claim.Target.ToString("N");
             var applier = app.Services.Require<ReplicaGroupAppliers>().For(group);
@@ -298,7 +306,11 @@ internal static partial class CatalogHandoffHost
         }
 
         private static async Task VerifyReceiptsAsync(
-            Authority target, RangeTransferIdentity claim, GroupIdempotencyRecord[] receipts, HandoffLogPosition position, CancellationToken token)
+            Authority target,
+            RangeTransferIdentity claim,
+            GroupIdempotencyRecord[] receipts,
+            HandoffLogPosition position,
+            CancellationToken token)
         {
             await target.Committer.ConfirmReadAsync(token);
             var image = target.Committer.Applier.ServingRangePrefix!.Image;
@@ -308,7 +320,10 @@ internal static partial class CatalogHandoffHost
                 foreach (var import in image.Imports)
                 {
                     var found = image.Receipts[import.Receipt];
-                    if (!string.Equals(expected.OperationId, found.OperationId, StringComparison.Ordinal) || !string.Equals(expected.OperationScope, found.OperationScope, StringComparison.Ordinal))
+                    if (!string.Equals(expected.OperationId, found.OperationId, StringComparison.Ordinal) || !string.Equals(
+                            expected.OperationScope,
+                            found.OperationScope,
+                            StringComparison.Ordinal))
                         continue;
 
                     _ = await Assert.That((import.Activation, import.Attempt, import.Source)).IsEqualTo((position, claim.Attempt, claim.Parent.Owner));

@@ -20,7 +20,7 @@ using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -305,7 +305,7 @@ internal static partial class CatalogHandoffHost
             var elected = await FindLeaderAsync(hosts, pair.Source.Committer.GroupId, pair.Source.App, token);
             _ = await Assert.That(elected.Term).IsGreaterThan(pair.Source.Term);
             await WaitForCatalogAsync(elected, approved.Revision, token);
-            _ = await Handoff.CompactCommittedPrefixAsync(elected, token);
+            _ = await TransferRunner.CompactCommittedPrefixAsync(elected, token);
             await VerifyRecreationAsync(elected, removal, token);
             foreach (var participant in new[] { elected, pair.Target })
             {

@@ -22,7 +22,7 @@ using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -52,7 +52,7 @@ internal static partial class CatalogHandoffHost
                 var target = await FindLeaderAsync(hosts, moved.Group, moved.Source.App, token, TimeSpan.FromSeconds(30));
                 await WaitForCatalogAsync(target, moved.Revision, token);
                 var replay = await DeleteAndRecreateAsync(target, moved.Route, token);
-                var through = await Handoff.CompactCommittedPrefixAsync(target, token);
+                var through = await TransferRunner.CompactCommittedPrefixAsync(target, token);
                 var survivors = Array.FindAll(hosts, host => host.App != moved.Source.App);
                 var originals = (survivors[0].App, survivors[1].App);
                 var victim = Array.FindIndex(nodes, node => node.Uri == moved.Source.Address);
@@ -118,7 +118,7 @@ internal static partial class CatalogHandoffHost
             _ = await Assert.That(publication.Sequence).IsGreaterThan(1);
             image = image.Transferred(in successor, publication.Position.Index);
             await image.VerifyAsync(serving.App, group, token);
-            await Handoff.WaitForSurvivingPrefixesAsync(hosts, source, (source.Committer.GroupId, group), token);
+            await TransferRunner.WaitForSurvivingPrefixesAsync(hosts, source, (source.Committer.GroupId, group), token);
             return new Move(source, group, image, settled.Revision, successor, intent);
         }
 

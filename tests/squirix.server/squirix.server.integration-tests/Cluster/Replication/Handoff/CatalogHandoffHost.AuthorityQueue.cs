@@ -18,7 +18,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -245,7 +245,7 @@ internal static partial class CatalogHandoffHost
             await Console.Out.WriteLineAsync($"atomic-fence term={source.Term}->{successor.Term} attempt={intent.Attempt} revision={revision} effects=0".AsMemory(), token);
 
             var tail = await ReserveRangeAsync(current, parent, intent.Target, plan, bound, null, token);
-            var reunited = await Handoff.ResumeRangeAsync(nodes, null, tail, current.App.Services.Require<CatalogHostState>().Current!.Revision, keys.NativeTail, token);
+            var reunited = await TransferRunner.ResumeRangeAsync(nodes, null, tail, current.App.Services.Require<CatalogHostState>().Current!.Revision, keys.NativeTail, token);
             await ReadTextAsync(reunited, keys.Prefix, Guid.Empty, "moving");
             await ReadTextAsync(reunited, keys.NativeTail, Guid.Empty, "before");
             await AtomicRetry.LoseAtomicReplyAsync(nodes, reunited, (keys.Prefix, keys.NativeTail), history, token);

@@ -19,7 +19,7 @@ using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 using static Squirix.Server.IntegrationTests.Support.NodeIntegrationTestBase;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
@@ -54,7 +54,7 @@ internal static partial class CatalogHandoffHost
             var final = Resolve(returned, key);
             _ = await Assert.That((final.Owner, final.Epoch)).IsEqualTo((owner.Owner, owner.Epoch + 2));
             _ = await Assert.That(RangeHandoffWorker.Pending(returned)).IsEmpty();
-            _ = await Assert.That(await Handoff.CompactCommittedPrefixAsync(metadata, token)).IsGreaterThanOrEqualTo(returned.Revision);
+            _ = await Assert.That(await TransferRunner.CompactCommittedPrefixAsync(metadata, token)).IsGreaterThanOrEqualTo(returned.Revision);
             return captured;
         }
 
