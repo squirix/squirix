@@ -246,8 +246,8 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
         {
             var applied = physical.GetEntry(new CacheKey(CacheName, writes[i].Key), cancellationToken);
             var transferred = Read(harness, writes[i].Key, cancellationToken);
-            _ = await Assert.That(applied).IsNotNull();
-            _ = await Assert.That(Describe(transferred)).IsEqualTo(Describe(applied)).Because(writes[i].Key);
+            var appliedEntry = await Assert.That(applied).IsNotNull();
+            _ = await Assert.That(Describe(transferred)).IsEqualTo(Describe(appliedEntry)).Because(writes[i].Key);
         }
 
         _ = await Assert.That(physical.GetEntry(new CacheKey(CacheName, "k-sliding"), cancellationToken)?.ExpiresUtc).IsEqualTo(now.AddMinutes(10));

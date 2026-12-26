@@ -112,14 +112,14 @@ internal static partial class CatalogHandoffHost
         {
             const string cache = "default";
             var read = await client.GetEntryAsync(new GetEntryAsyncRequest { CacheName = cache, Key = key }, cancellationToken: token);
-            _ = await Assert.That(read.EntryVersion).IsNotNull();
+            var expectedVersion = await Assert.That(read.EntryVersion).IsNotNull();
             return new UpdateAsyncRequest
             {
                 CacheName = cache,
                 Key = key,
                 OperationId = RpcOperationIdentity.New(),
                 Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "unexpected-version-write" } },
-                ExpectedVersion = read.EntryVersion,
+                ExpectedVersion = expectedVersion,
             };
         }
 

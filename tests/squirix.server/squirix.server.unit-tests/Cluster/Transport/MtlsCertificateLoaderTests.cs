@@ -92,7 +92,8 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
         using var material = MtlsCertificate.Load(options, 6001, true, "node-a");
 
         _ = await Assert.That(material.Enabled).IsTrue();
-        _ = await Assert.That(material.NodeCertificate!.HasPrivateKey).IsTrue();
+        var nodeCertificate = await Assert.That(material.NodeCertificate).IsNotNull();
+        _ = await Assert.That(nodeCertificate.HasPrivateKey).IsTrue();
     }
 
     /// <summary>Ensures PFX loading works for trusted test certificates.</summary>
@@ -111,9 +112,9 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
         using var material = MtlsCertificate.Load(options, 6001, true, "node-a");
 
         _ = await Assert.That(material.Enabled).IsTrue();
-        _ = await Assert.That(material.NodeCertificate).IsNotNull();
+        var nodeCertificate = await Assert.That(material.NodeCertificate).IsNotNull();
         _ = await Assert.That(material.TrustAnchor).IsNotNull();
-        _ = await Assert.That(material.NodeCertificate.HasPrivateKey).IsTrue();
+        _ = await Assert.That(nodeCertificate.HasPrivateKey).IsTrue();
     }
 
     /// <summary>Ensures a PEM node key cannot be exported once loaded.</summary>
@@ -136,7 +137,8 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
 
         using var material = MtlsCertificate.Load(options, 6001, true, "node-a");
 
-        _ = NodeExceptionAssert.For<CryptographicException>().Throws(material.NodeCertificate!, static value => _ = value.Export(X509ContentType.Pkcs12));
+        var nodeCertificate = await Assert.That(material.NodeCertificate).IsNotNull();
+        _ = NodeExceptionAssert.For<CryptographicException>().Throws(nodeCertificate, static value => _ = value.Export(X509ContentType.Pkcs12));
     }
 
     /// <summary>Ensures a PFX node key cannot be exported once loaded.</summary>
@@ -158,7 +160,8 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
 
         using var material = MtlsCertificate.Load(options, 6001, true, "node-a");
 
-        _ = NodeExceptionAssert.For<CryptographicException>().Throws(material.NodeCertificate!, static value => _ = value.Export(X509ContentType.Pkcs12));
+        var nodeCertificate = await Assert.That(material.NodeCertificate).IsNotNull();
+        _ = NodeExceptionAssert.For<CryptographicException>().Throws(nodeCertificate, static value => _ = value.Export(X509ContentType.Pkcs12));
     }
 
     /// <summary>Ensures standalone topology returns an empty material instance.</summary>

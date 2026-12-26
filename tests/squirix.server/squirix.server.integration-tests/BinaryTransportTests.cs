@@ -760,8 +760,8 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         var coordinator = node.GetRequiredService<Coordinator>();
         _ = await Assert.That(await coordinator.SnapshotAsync(node.GetRequiredService<IJournalCoordinator>(), cancellationToken)).IsTrue();
         var manifest = await node.GetRequiredService<Ledger>().ReadCurrentOrDefaultAsync(cancellationToken);
-        _ = await Assert.That(manifest.LastSnapshot).IsNotNull();
-        var path = SnapshotFileName.BuildPath(node.DataDir, manifest.LastSnapshot.Index);
+        var lastSnapshot = await Assert.That(manifest.LastSnapshot).IsNotNull();
+        var path = SnapshotFileName.BuildPath(node.DataDir, lastSnapshot.Index);
         var loaded = await node.GetRequiredService<ISnapshotReader>().LoadStrictAsync<StoredValue>(path, cutoff, cancellationToken);
         _ = await Assert.That(loaded.Entries.Count).IsEqualTo(1);
         _ = await Assert.That(loaded.Entries[0].Key).IsEqualTo(new CacheKey(CacheName, key));

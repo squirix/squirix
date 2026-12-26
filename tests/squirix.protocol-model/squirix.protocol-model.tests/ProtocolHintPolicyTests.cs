@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -22,13 +23,13 @@ public sealed class ProtocolHintPolicyTests
         var broken = ExploreRunner.Run(profile, BrokenMode.TransferHint);
 
         _ = await Assert.That(sound.PolicyViolation).IsNull();
-        _ = await Assert.That(broken.PolicyViolation).IsNotNull();
-        _ = await Assert.That(broken.PolicyViolation!.Policy).IsEqualTo(ProtocolPolicyChecker.HintSourceRetired);
-        _ = await Assert.That(broken.PolicyViolation.Detail).Contains("did not retire");
-        _ = await Assert.That(broken.PolicyViolation.EventTrace).Contains("senderRole=Leader");
+        var violation = await Assert.That(broken.PolicyViolation).IsNotNull();
+        _ = await Assert.That(violation.Policy).IsEqualTo(ProtocolPolicyChecker.HintSourceRetired);
+        _ = await Assert.That(violation.Detail).Contains("did not retire");
+        _ = await Assert.That(violation.EventTrace).Contains("senderRole=Leader");
         _ = await Assert.That(broken.PolicyViolatingState).IsNotNull();
-        _ = await Assert.That(broken.CounterexamplePaths).IsNotNull();
-        _ = await Assert.That(broken.CounterexamplePaths!.Count > 1).IsTrue();
+        var paths = await Assert.That<IReadOnlyList<string>>(broken.CounterexamplePaths).IsNotNull();
+        _ = await Assert.That(paths.Count > 1).IsTrue();
 
         // The finding is a policy one, and it stays out of the safety field: no invariant is claimed to be broken.
         _ = await Assert.That(broken.Violation).IsNull();

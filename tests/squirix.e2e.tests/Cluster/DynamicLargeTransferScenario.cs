@@ -179,8 +179,7 @@ internal static class DynamicLargeTransferScenario
             var elapsed = DateTime.UtcNow - started;
             _ = await Assert.That(result.Found).IsTrue();
             var entry = result.Entry!;
-            _ = await Assert.That(entry.ExpiresUtc).IsNotNull();
-            var deadline = entry.ExpiresUtc!.Value;
+            var deadline = await Assert.That(entry.ExpiresUtc).IsNotNull();
             _ = await Assert.That(deadline).IsGreaterThan(DateTime.UtcNow);
 
             // Native returns remaining TTL. The SDK rebases it between the server read and receipt.

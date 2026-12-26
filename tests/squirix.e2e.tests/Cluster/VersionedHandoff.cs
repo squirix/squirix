@@ -51,17 +51,17 @@ internal sealed class VersionedHandoff
         _ = await Assert.That(changes[0] ^ changes[1]).IsTrue();
         var (updated, elapsed) = await ReadAsync(_first.Cache, _key, token);
         _ = await Assert.That((updated.Found, updated.Value)).IsEqualTo((true, changes[0] ? 71L : 72L));
-        _ = await Assert.That(updated.VersionToken).IsNotNull();
-        _ = await Assert.That(updated.VersionToken).IsNotEqualTo(_first.Version);
+        var updatedVersion = await Assert.That(updated.VersionToken).IsNotNull();
+        _ = await Assert.That(updatedVersion).IsNotEqualTo(_first.Version);
         await VerifyDeadlineAsync(updated.ExpiresUtc, elapsed, _first);
 
         _ = await Assert.That(await _first.Cache.RemoveAsync(_key, token)).IsTrue();
         await _first.Cache.SetAsync(_key, updated.Value, cancellationToken: token);
-        _ = await Assert.That(await _first.Cache.TryUpdateAsync(_key, -2, updated.VersionToken!, token)).IsFalse();
+        _ = await Assert.That(await _first.Cache.TryUpdateAsync(_key, -2, updatedVersion, token)).IsFalse();
         var recreated = await _first.Cache.GetEntryAsync(_key, token);
         _ = await Assert.That(recreated.Value).IsEqualTo(updated.Value);
-        _ = await Assert.That(recreated.VersionToken).IsNotNull();
-        _ = await Assert.That(string.Equals(recreated.VersionToken, updated.VersionToken, StringComparison.Ordinal)).IsFalse();
+        var recreatedVersion = await Assert.That(recreated.VersionToken).IsNotNull();
+        _ = await Assert.That(recreatedVersion).IsNotEqualTo(updatedVersion);
         await VerifyOneAsync(_second, token);
     }
 
@@ -118,9 +118,9 @@ internal sealed class VersionedHandoff
         await cache.SetAsync(key, value, new CacheEntryOptions { Expiration = ttl }, token);
         var (entry, elapsed) = await ReadAsync(cache, key, token);
         _ = await Assert.That((entry.Found, entry.Value)).IsEqualTo((true, value));
-        _ = await Assert.That(entry.VersionToken).IsNotNull();
-        _ = await Assert.That(entry.ExpiresUtc).IsNotNull();
-        return new NamespaceEntry(cache, value, entry.VersionToken!, entry.ExpiresUtc.GetValueOrDefault(), elapsed);
+        var version = await Assert.That(entry.VersionToken).IsNotNull();
+        var expiresUtc = await Assert.That(entry.ExpiresUtc).IsNotNull();
+        return new NamespaceEntry(cache, value, version, expiresUtc, elapsed);
     }
 
     private static Task<(CacheEntryResult<long> Entry, TimeSpan Elapsed)> ReadAsync(ICache<long> cache, string key, CancellationToken token) =>

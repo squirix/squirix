@@ -102,8 +102,8 @@ public sealed class ClientClockExpiryTests : ClockTestBase
         var entry = await cache.GetEntryAsync("k", cancellationToken);
         var after = DateTime.UtcNow;
 
-        _ = await Assert.That(entry.ExpiresUtc).IsNotNull();
-        _ = await Assert.That(entry.ExpiresUtc!.Value).IsGreaterThan(before + TimeSpan.FromMinutes(9));
-        _ = await Assert.That(entry.ExpiresUtc.Value).IsLessThanOrEqualTo(after + TimeSpan.FromMinutes(10));
+        var expiresUtc = await Assert.That(entry.ExpiresUtc).IsNotNull();
+        _ = await Assert.That(expiresUtc).IsGreaterThan(before + TimeSpan.FromMinutes(9));
+        _ = await Assert.That(expiresUtc).IsLessThanOrEqualTo(after + TimeSpan.FromMinutes(10));
     }
 }

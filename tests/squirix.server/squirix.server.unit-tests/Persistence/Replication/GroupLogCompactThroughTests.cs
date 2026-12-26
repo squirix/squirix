@@ -328,9 +328,9 @@ public sealed class GroupLogCompactThroughTests : ServerUnitTestBase
         var source = await GroupLogFile.ReadSlotBytesAsync(dir, GroupId, 0, cancellationToken);
         var standby = await GroupLogFile.ReadSlotBytesAsync(dir, GroupId, 1, cancellationToken);
         _ = await Assert.That(GroupLogFile.ActivePath(dir, GroupId)).IsEqualTo(originalPath);
-        _ = await Assert.That(standby).IsNotNull();
-        _ = await Assert.That(standby.AsSpan(0, GroupLogSlots.HeaderSize).SequenceEqual(new byte[GroupLogSlots.HeaderSize])).IsTrue();
-        _ = await Assert.That(standby.AsSpan(GroupLogSlots.HeaderSize).SequenceEqual(source.AsSpan(int.CreateChecked(plan.RetainedOffset)))).IsTrue();
+        var standbyBytes = await Assert.That<byte[]>(standby).IsNotNull();
+        _ = await Assert.That(standbyBytes.AsSpan(0, GroupLogSlots.HeaderSize).SequenceEqual(new byte[GroupLogSlots.HeaderSize])).IsTrue();
+        _ = await Assert.That(standbyBytes.AsSpan(GroupLogSlots.HeaderSize).SequenceEqual(source.AsSpan(int.CreateChecked(plan.RetainedOffset)))).IsTrue();
     }
 
     private static async Task<GroupSnapshotCompaction> CaptureSecondCompactionAsync(FollowerLog log, CancellationToken cancellationToken)

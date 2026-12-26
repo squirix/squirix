@@ -49,8 +49,8 @@ public sealed class ProtocolSafetyModelTests
         _ = await Assert.That(safe.Violation).IsNull();
 
         var broken = ExploreRunner.Run(ExploreProfile.EarlierTermLogRules(), BrokenMode.CurrentTermCommit);
-        _ = await Assert.That(broken.Violation).IsNotNull();
-        _ = await Assert.That(broken.Violation.Invariant).IsEqualTo("LeaderCompleteness");
+        var violation = await Assert.That(broken.Violation).IsNotNull();
+        _ = await Assert.That(violation.Invariant).IsEqualTo("LeaderCompleteness");
     }
 
     /// <summary>
@@ -61,8 +61,8 @@ public sealed class ProtocolSafetyModelTests
     public async Task VoteComparesLastTermFirst()
     {
         var broken = ExploreRunner.Run(ExploreProfile.EarlierTermLogRules(), BrokenMode.LogOrder);
-        _ = await Assert.That(broken.Violation).IsNotNull();
-        _ = await Assert.That(broken.Violation.Invariant).IsEqualTo("LeaderCompleteness");
+        var violation = await Assert.That(broken.Violation).IsNotNull();
+        _ = await Assert.That(violation.Invariant).IsEqualTo("LeaderCompleteness");
     }
 
     /// <summary>
@@ -77,8 +77,8 @@ public sealed class ProtocolSafetyModelTests
         _ = await Assert.That(safe.FixedPointReached).IsTrue();
 
         var broken = ExploreRunner.Run(ExploreProfile.SmallDiskLoss(), BrokenMode.RepairCeiling);
-        _ = await Assert.That(broken.Violation).IsNotNull();
-        _ = await Assert.That(broken.Violation.Invariant).IsEqualTo("ElectionSafety");
+        var violation = await Assert.That(broken.Violation).IsNotNull();
+        _ = await Assert.That(violation.Invariant).IsEqualTo("ElectionSafety");
     }
 
     [Test]
@@ -89,8 +89,8 @@ public sealed class ProtocolSafetyModelTests
         _ = await Assert.That(safe.Violation).IsNull();
 
         var broken = ExploreRunner.Run(ExploreProfile.SmallRead(), BrokenMode.ReadIndex);
-        _ = await Assert.That(broken.Violation).IsNotNull();
-        _ = await Assert.That(broken.Violation.Invariant).IsEqualTo("ReadIndex");
+        var violation = await Assert.That(broken.Violation).IsNotNull();
+        _ = await Assert.That(violation.Invariant).IsEqualTo("ReadIndex");
     }
 
     /// <summary>

@@ -86,13 +86,13 @@ public sealed class Utf8PersistenceTests : NodeIntegrationTestBase
         };
         var parsed = UpdateAsyncRequest.Parser.ParseFrom(request.ToByteArray());
         var bytes = parsed.Entry!.Value.Value!.EncodedText;
-        _ = await Assert.That(bytes).IsNotNull();
+        var expectedBytes = await Assert.That<byte[]>(bytes).IsNotNull();
 
         var response = await mutations.UpdateAsync(parsed, cancellationToken);
 
         _ = await Assert.That(response.Updated).IsTrue();
         var hit = node.GetRequiredService<ICacheOwner<StoredValue>>().GetValue(new CacheKey(cacheName, key), cancellationToken);
-        _ = await Assert.That(hit.Value.Memory.Span.SequenceEqual(bytes)).IsTrue();
+        _ = await Assert.That(hit.Value.Memory.Span.SequenceEqual(expectedBytes)).IsTrue();
         _ = await Assert.That(Encoding.UTF8.GetString(hit.Value.Bytes)).IsEqualTo(replacement);
     }
 }

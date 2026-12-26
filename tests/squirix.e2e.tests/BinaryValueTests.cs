@@ -58,14 +58,15 @@ public sealed class BinaryValueTests
         {
             var first = await client.GetValueAsync(key, cancellationToken);
             _ = await Assert.That(first.Found).IsTrue();
-            _ = await Assert.That(first.Value).IsNotNull();
-            _ = await Assert.That(first.Value!.AsSpan().SequenceEqual(expected)).IsTrue();
+            var firstBytes = await Assert.That<byte[]>(first.Value).IsNotNull();
+            _ = await Assert.That(firstBytes.AsSpan().SequenceEqual(expected)).IsTrue();
             if (expected.Length > 0)
-                first.Value[0] ^= 255;
+                firstBytes[0] ^= 255;
 
             var second = await client.GetValueAsync(key, cancellationToken);
             _ = await Assert.That(second.Found).IsTrue();
-            _ = await Assert.That(second.Value!.AsSpan().SequenceEqual(expected)).IsTrue();
+            var secondBytes = await Assert.That<byte[]>(second.Value).IsNotNull();
+            _ = await Assert.That(secondBytes.AsSpan().SequenceEqual(expected)).IsTrue();
             _ = await client.RemoveAsync(key, cancellationToken);
             _ = await Assert.That((await client.GetValueAsync(key, cancellationToken)).Found).IsFalse();
         }

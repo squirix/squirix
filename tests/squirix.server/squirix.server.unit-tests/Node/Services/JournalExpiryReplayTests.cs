@@ -199,9 +199,9 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
             cancellationToken);
 
         // Memory is read after the clock passed the old TTL: the entry must still be there, without expiry.
-        _ = await Assert.That(written.Memory).IsNotNull();
-        _ = await Assert.That(written.Memory!.Value).IsEqualTo("v2");
-        _ = await Assert.That(written.Memory.ExpiresUtc).IsNull();
+        var writtenEntry = await Assert.That(written.Memory).IsNotNull();
+        _ = await Assert.That(writtenEntry.Value).IsEqualTo("v2");
+        _ = await Assert.That(writtenEntry.ExpiresUtc).IsNull();
 
         var restartClock = new FakeTimeProvider(new DateTimeOffset(written.WriteStart.Add(PastTtl), TimeSpan.Zero));
         var recovered = await Kit.RecoverAsync(restartClock, cancellationToken);

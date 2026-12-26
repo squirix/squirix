@@ -191,13 +191,13 @@ internal static partial class CatalogHandoffHost
             };
             _ = await Assert.That((await client.AddEntryIfAbsentAsync(create, cancellationToken: token)).Added).IsTrue();
             var read = await client.GetEntryAsync(new GetEntryAsyncRequest { CacheName = create.CacheName, Key = key }, cancellationToken: token);
-            _ = await Assert.That(read.EntryVersion).IsNotNull();
+            var expectedVersion = await Assert.That(read.EntryVersion).IsNotNull();
             var compare = new UpdateAsyncRequest
             {
                 CacheName = create.CacheName,
                 Key = key,
                 OperationId = RpcOperationIdentity.New(),
-                ExpectedVersion = read.EntryVersion,
+                ExpectedVersion = expectedVersion,
                 Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "updated-" + key } },
             };
             _ = await Assert.That((await client.UpdateAsync(compare, cancellationToken: token)).Updated).IsTrue();

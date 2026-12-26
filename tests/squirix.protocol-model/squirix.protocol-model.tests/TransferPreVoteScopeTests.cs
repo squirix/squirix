@@ -37,8 +37,8 @@ public sealed class TransferPreVoteScopeTests
     public async Task UnscopedBypassHasCounterexample()
     {
         var result = Explore(true);
-        _ = await Assert.That(result.Violation).IsNotNull();
-        _ = await Assert.That(result.Violation).Contains("retire");
+        var violation = await Assert.That(result.Violation).IsNotNull();
+        _ = await Assert.That(violation).Contains("retire");
         _ = await Assert.That(result.Violation).Contains("accept hint");
         _ = await Assert.That(result.Violation).Contains("send transfer pre-vote");
         _ = await Assert.That(result.Violation).Contains("waive contact");

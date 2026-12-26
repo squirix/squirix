@@ -93,8 +93,8 @@ public sealed class OperationDeadlineTests
             _ = await Assert.That(captured.Count).IsGreaterThan(0);
             foreach (var call in captured)
             {
-                _ = await Assert.That(call.Deadline).IsNotNull();
-                _ = await Assert.That(call.Deadline!.Value.Kind).IsEqualTo(DateTimeKind.Utc);
+                var deadline = await Assert.That(call.Deadline).IsNotNull();
+                _ = await Assert.That(deadline.Kind).IsEqualTo(DateTimeKind.Utc);
             }
         }
     }

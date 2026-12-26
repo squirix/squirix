@@ -36,8 +36,7 @@ internal sealed class ScanHandoff
 
         var first = await cache.ScanAsync(1, cancellationToken: token);
         _ = await Assert.That(first.Keys.Length).IsEqualTo(1);
-        _ = await Assert.That(first.NextCursor).IsNotNull();
-        var bookmark = first.NextCursor!;
+        var bookmark = await Assert.That(first.NextCursor).IsNotNull();
         _ = await NodeAsyncAssert.ThrowsAsync<ArgumentException, CacheScanPage>(
             new ValueTask<CacheScanPage>(other.ScanAsync(1, bookmark, token)), TimeSpan.FromSeconds(5), TimeProvider.System, token);
 

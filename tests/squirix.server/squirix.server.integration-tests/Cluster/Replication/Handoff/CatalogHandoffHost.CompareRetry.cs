@@ -59,13 +59,13 @@ internal static partial class CatalogHandoffHost
                 using var channel = CreateBinaryChannel(new UriBuilder(source) { Port = proxy.ListenEndPoint.Port }.Uri);
                 var client = new CacheWireClient(channel);
                 var before = await client.GetEntryAsync(read, cancellationToken: token);
-                _ = await Assert.That(before.EntryVersion).IsNotNull();
+                var expectedVersion = await Assert.That(before.EntryVersion).IsNotNull();
                 var request = new UpdateAsyncRequest
                 {
                     CacheName = seed.CacheName,
                     Key = key,
                     OperationId = RpcOperationIdentity.New(),
-                    ExpectedVersion = before.EntryVersion,
+                    ExpectedVersion = expectedVersion,
                     Entry = new CacheEntryWire { Value = new CacheValue { StringValue = Applied } },
                 };
 
@@ -88,7 +88,7 @@ internal static partial class CatalogHandoffHost
                 var read = new GetEntryAsyncRequest { CacheName = request.CacheName, Key = request.Key };
                 var before = await client.GetEntryAsync(read, cancellationToken: token);
                 _ = await Assert.That(before.Entry?.Value?.StringValue).IsEqualTo(Applied);
-                _ = await Assert.That(before.EntryVersion).IsNotNull();
+                var beforeVersion = await Assert.That(before.EntryVersion).IsNotNull();
                 _ = await Assert.That((await client.UpdateAsync(request, cancellationToken: token)).Updated).IsTrue();
 
                 var original = request.Entry;
@@ -102,8 +102,8 @@ internal static partial class CatalogHandoffHost
                 _ = await Assert.That((await client.UpdateAsync(request, cancellationToken: token)).Updated).IsFalse();
                 var after = await client.GetEntryAsync(read, cancellationToken: token);
                 _ = await Assert.That(after.Entry?.Value?.StringValue).IsEqualTo(Applied);
-                _ = await Assert.That(after.EntryVersion).IsNotNull();
-                _ = await Assert.That(after.EntryVersion.GetValueOrDefault().Span.SequenceEqual(before.EntryVersion.GetValueOrDefault().Span)).IsTrue();
+                var afterVersion = await Assert.That(after.EntryVersion).IsNotNull();
+                _ = await Assert.That(afterVersion.Span.SequenceEqual(beforeVersion.Span)).IsTrue();
             }
         }
     }

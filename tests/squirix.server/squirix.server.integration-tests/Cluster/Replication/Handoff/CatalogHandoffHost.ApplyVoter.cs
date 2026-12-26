@@ -163,8 +163,8 @@ internal static partial class CatalogHandoffHost
             var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
             await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Decided, token);
             var view = metadata.App.Services.Require<CatalogHostState>().Current!;
-            _ = await Assert.That(RangeHandoffProof.Find(view, id)).IsNotNull();
-            _ = await Assert.That(RangeHandoffProof.Find(view, id)!.Published).IsEqualTo(0UL);
+            var decision = await Assert.That(RangeHandoffProof.Find(view, id)).IsNotNull();
+            _ = await Assert.That(decision.Published).IsEqualTo(0UL);
             await (hosts, view.Revision).WaitUntilAsync(static current => HasAppliedCatalog(current.hosts, current.Revision), token);
             return id;
         }

@@ -172,8 +172,8 @@ public sealed class JournalDecidedEntryReplayTests : IsolatedStorageTestBase
         var entry = await Assert.That(recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
         _ = await Assert.That(entry.Value).IsEqualTo("v2");
         _ = await Assert.That(entry.Version).IsEqualTo(2);
-        _ = await Assert.That(entry.Tags).IsNotNull();
-        _ = await Assert.That(entry.Tags!["team"]).IsEqualTo("a");
+        var tags = await Assert.That<FrozenDictionary<string, string>>(entry.Tags).IsNotNull();
+        _ = await Assert.That(tags["team"]).IsEqualTo("a");
     }
 
     /// <inheritdoc />

@@ -51,10 +51,10 @@ public sealed class ServerWireArchitectureTests : ServerUnitTestBase
         var clientProject = await ServerArchitectureFixtures.LoadProjectAsync("src/squirix/Squirix.csproj");
         var clientIncludes = ServerArchitectureFixtures.ParseMsbuildProject(clientProject).GetIncludes("Compile");
 
-        _ = await Assert.That(serverIncludes).IsNotNull();
-        _ = await Assert.That(clientIncludes).IsNotNull();
-        _ = await Assert.That(serverIncludes).Contains(include, StringComparer.Ordinal);
-        _ = await Assert.That(clientIncludes).Contains(include, StringComparer.Ordinal);
+        var serverItems = await Assert.That(serverIncludes).IsNotNull();
+        var clientItems = await Assert.That(clientIncludes).IsNotNull();
+        _ = await Assert.That(serverItems).Contains(include, StringComparer.Ordinal);
+        _ = await Assert.That(clientItems).Contains(include, StringComparer.Ordinal);
     }
 
     /// <summary>Ensures wire messages remain internal to the package.</summary>

@@ -245,9 +245,9 @@ internal static class DynamicDocumentationScenario
         var firstPage = await cache.ScanAsync(1, cancellationToken: token);
         _ = await Assert.That(firstPage.Keys.Length).IsEqualTo(1);
         _ = await Assert.That(firstPage.Keys[0]).IsEqualTo(NativeKey);
-        _ = await Assert.That(firstPage.NextCursor).IsNotNull();
+        var cursor = await Assert.That(firstPage.NextCursor).IsNotNull();
 
-        var next = await cache.ScanAsync(1, firstPage.NextCursor, token);
+        var next = await cache.ScanAsync(1, cursor, token);
         _ = await Assert.That(next.Keys.Length).IsEqualTo(1);
         _ = await Assert.That(next.Keys[0]).IsEqualTo(second);
     }

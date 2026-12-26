@@ -141,8 +141,9 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
         _ = await Assert.That(journaled.Value).IsEqualTo(memory.Value);
         _ = await Assert.That(journaled.Version).IsEqualTo(memory.Version);
         _ = await Assert.That(journaled.ExpiresUtc).IsEqualTo(memory.ExpiresUtc);
-        _ = await Assert.That(journaled.Tags).IsNotNull();
-        _ = await Assert.That(journaled.Tags!["team"]).IsEqualTo(memory.Tags!["team"]);
+        var journalTags = await Assert.That<FrozenDictionary<string, string>>(journaled.Tags).IsNotNull();
+        var memoryTags = await Assert.That<FrozenDictionary<string, string>>(memory.Tags).IsNotNull();
+        _ = await Assert.That(journalTags["team"]).IsEqualTo(memoryTags["team"]);
     }
 
     private async Task<NodeCacheEntry<string>> MutateAndReadMemoryAsync(

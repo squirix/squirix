@@ -159,8 +159,8 @@ public sealed partial class NativeClusterTopologyTests
 
         var first = await client.Scans.ReadAsync("default", 2, null, token);
         _ = await Assert.That(first.Keys.Length).IsEqualTo(0);
-        _ = await Assert.That(first.NextCursor).IsNotNull();
-        var next = await client.Scans.ReadAsync("default", 2, first.NextCursor, token);
+        var cursor = await Assert.That(first.NextCursor).IsNotNull();
+        var next = await client.Scans.ReadAsync("default", 2, cursor, token);
         _ = await Assert.That(next.Keys[0]).IsEqualTo("b");
         _ = await Assert.That(next.NextCursor).IsNull();
 
