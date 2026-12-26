@@ -10,7 +10,11 @@ namespace Squirix.Server.TestKit.Networking;
 internal static class DynamicLeaderNativeProbe
 {
     internal static async Task<(ulong Term, bool Found, string? Value)> ReadFromLeaderAsync(
-        Uri endpoint, (string Group, ulong Epoch) placement, string cacheName, string key, CancellationToken token)
+        Uri endpoint,
+        (string Group, ulong Epoch) placement,
+        string cacheName,
+        string key,
+        CancellationToken token)
     {
         using var deadline = new TimedCancellation(TimeSpan.FromSeconds(25), TimeProvider.System, token);
         using var channel = new PublicBinaryChannel(endpoint);
@@ -32,9 +36,13 @@ internal static class DynamicLeaderNativeProbe
                     var value = await channel.ExchangeAsync(BinaryOperation.ClusterCall, request, GetValueAsyncResponse.Parser, null, deadline.Token).ConfigureAwait(false);
                     return (hint.Term, value.Found, value.Value?.StringValue);
                 }
-                catch (ServerCallException error) when (
-                    (error.StatusCode == FrameStatus.Unavailable && string.Equals(error.Message, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal)) ||
-                    (error.StatusCode == FrameStatus.FailedPrecondition && string.Equals(error.Message, ClusterNativeRedirect.Detail, StringComparison.Ordinal)))
+                catch (ServerCallException error) when ((error.StatusCode == FrameStatus.Unavailable && string.Equals(
+                                                            error.Message,
+                                                            ClusterNativeRedirect.RouteUnavailable,
+                                                            StringComparison.Ordinal)) || (error.StatusCode == FrameStatus.FailedPrecondition && string.Equals(
+                                                            error.Message,
+                                                            ClusterNativeRedirect.Detail,
+                                                            StringComparison.Ordinal)))
                 {
                     // The observed route changed before the read reached the leader.
                 }

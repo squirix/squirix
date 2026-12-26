@@ -159,18 +159,6 @@ internal sealed class TestCluster<TOptions> : IAsyncDisposable
             dir == null ? null : new TempDirectory(dir, string.Empty));
     }
 
-    internal static TestCluster<TOptions> CreateDynamic(ClusterNode[] topology, Uri[] respAddresses)
-    {
-        ClusterIdentity? identity = null;
-        var peers = ClusterIdentity.CreatePeers(topology, ref identity);
-        var manifest = DynamicTestGenesis.Create(peers, respAddresses);
-        return new TestCluster<TOptions>(
-            topology,
-            (self, entries, options, token) => StartNodeCoreAsync(self, entries, options, identity, manifest, token),
-            peers,
-            identity);
-    }
-
     /// <summary>Creates a cluster from the supplied topology and node starter.</summary>
     /// <param name="topology">Cluster members owned by the cluster.</param>
     /// <param name="startNode">Starts one topology entry with the supplied options.</param>
@@ -184,6 +172,14 @@ internal sealed class TestCluster<TOptions> : IAsyncDisposable
         ServerPeer[]? peers = null,
         ClusterIdentity? identity = null,
         TempDirectory? dataDir = null) => new(topology, startNode, peers, identity, dataDir);
+
+    internal static TestCluster<TOptions> CreateDynamic(ClusterNode[] topology, Uri[] respAddresses)
+    {
+        ClusterIdentity? identity = null;
+        var peers = ClusterIdentity.CreatePeers(topology, ref identity);
+        var manifest = DynamicTestGenesis.Create(peers, respAddresses);
+        return new TestCluster<TOptions>(topology, (self, entries, options, token) => StartNodeCoreAsync(self, entries, options, identity, manifest, token), peers, identity);
+    }
 
     /// <summary>Gets the phases of the last stop of a node through <see cref="StopNodeAsync" /> or <see cref="RestartNodeAsync" />.</summary>
     /// <param name="nodeId">Node identifier.</param>

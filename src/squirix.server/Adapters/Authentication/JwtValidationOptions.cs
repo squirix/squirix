@@ -5,17 +5,17 @@ namespace Squirix.Server.Adapters.Authentication;
 
 internal sealed class JwtValidationOptions
 {
+    internal IReadOnlyList<string> AdditionalIssuers { get; set; } = [];
+
     internal string? Audience { get; set; }
 
     internal string? Issuer { get; set; }
 
-    internal IReadOnlyList<string> AdditionalIssuers { get; set; } = [];
-
-    internal JwtVerificationKey? SigningKey { get; set; }
-
     internal IJwtMetadataSource? Metadata { get; set; }
 
     internal bool RequireHttpsMetadata { get; set; }
+
+    internal JwtVerificationKey? SigningKey { get; set; }
 
     internal bool AcceptsIssuer(string issuer, JwtMetadata? metadata)
     {

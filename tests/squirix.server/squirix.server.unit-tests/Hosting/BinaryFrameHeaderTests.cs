@@ -12,6 +12,20 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>Checks the wire layout of fixed-width frame headers.</summary>
 public sealed class BinaryFrameHeaderTests
 {
+    /// <summary>Peer replies retain the full correlation ID, status and largest supported body.</summary>
+    [Test]
+    public async Task ReplyHeaderPreservesMaximumBodyAndStatus()
+    {
+        const int size = 8 * 1024 * 1024;
+        var header = GC.AllocateUninitializedArray<byte>(PeerFrames.ReplyBytes);
+        byte[] expected = [.. "SQP3"u8, 16, 0x80, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+        PeerFrames.WriteReply(header, 16, size, 0x0102030405060708L);
+
+        _ = await Assert.That(header.AsSpan().SequenceEqual(expected)).IsTrue();
+        _ = await Assert.That(PeerFrames.ReadReplyId(expected)).IsEqualTo(0x0102030405060708L);
+        _ = await Assert.That(PeerFrames.ReadReply(expected)).IsEqualTo((16, size));
+    }
+
     /// <summary>Request flags, maximum body size, timeout and reply status occupy the defined packed bytes.</summary>
     [Test]
     public async Task RequestAndReplyHeadersUsePackedWords()
@@ -47,20 +61,6 @@ public sealed class BinaryFrameHeaderTests
         var decoded = PeerFrames.ReadRequest(expected);
         _ = await Assert.That(decoded).IsEqualTo(request);
         _ = await Assert.That(decoded.Metadata).IsEqualTo(12);
-    }
-
-    /// <summary>Peer replies retain the full correlation ID, status and largest supported body.</summary>
-    [Test]
-    public async Task ReplyHeaderPreservesMaximumBodyAndStatus()
-    {
-        const int size = 8 * 1024 * 1024;
-        var header = GC.AllocateUninitializedArray<byte>(PeerFrames.ReplyBytes);
-        byte[] expected = [.. "SQP3"u8, 16, 0x80, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
-        PeerFrames.WriteReply(header, 16, size, 0x0102030405060708L);
-
-        _ = await Assert.That(header.AsSpan().SequenceEqual(expected)).IsTrue();
-        _ = await Assert.That(PeerFrames.ReadReplyId(expected)).IsEqualTo(0x0102030405060708L);
-        _ = await Assert.That(PeerFrames.ReadReply(expected)).IsEqualTo((16, size));
     }
 
     /// <summary>Canonical ring fingerprints use the digest bytes and a header flag.</summary>

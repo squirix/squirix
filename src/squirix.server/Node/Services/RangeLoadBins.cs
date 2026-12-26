@@ -6,14 +6,14 @@ namespace Squirix.Server.Node.Services;
 internal sealed class RangeLoadBins
 {
     private const int MaximumBins = 256;
+    private readonly RangeLoadBin[] _bins;
     private readonly ulong _start;
     private readonly UInt128 _width;
-    private readonly RangeLoadBin[] _bins;
     private int _occupied;
 
     internal RangeLoadBins(ulong start, UInt128 end)
     {
-        if (end <= start || end > ((UInt128)1 << 64))
+        if (end <= start || end > (UInt128)1 << 64)
             throw new ArgumentOutOfRangeException(nameof(end));
 
         _start = start;
@@ -28,7 +28,7 @@ internal sealed class RangeLoadBins
         ArgumentOutOfRangeException.ThrowIfNegative(bytes);
 
         // Both the full hash space and the scaled offset can exceed UInt64.
-        var index = (int)(((UInt128)(hash - _start) * uint.CreateChecked(_bins.Length)) / _width);
+        var index = (int)((UInt128)(hash - _start) * uint.CreateChecked(_bins.Length) / _width);
         ref var bin = ref _bins[index];
         if (bin is { Reads: 0, Writes: 0 })
         {

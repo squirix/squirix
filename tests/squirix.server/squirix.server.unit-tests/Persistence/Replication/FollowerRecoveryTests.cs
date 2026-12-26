@@ -25,6 +25,28 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
 {
     private const string GroupId = "grp-1";
 
+    /// <summary>With no snapshot, recovery refuses a committed first frame with an intact header and a bad checksum.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BadFirstCommittedChecksumFailsRecovery(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-first-crc");
+        await using (var log = OpenLog(dir))
+        {
+            await log.OpenSeededAsync(cancellationToken);
+            _ = await log.AppendAsync(Append(1UL, 1UL, "first"), cancellationToken);
+            _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
+        }
+
+        var path = GroupLogFile.ActivePath(dir, GroupId);
+        await FollowerLogTestKit.CorruptTailAsync(path, cancellationToken);
+        var length = FollowerLogTestKit.GetLogLength(path);
+        await using var reopened = OpenLog(dir);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(reopened.OpenAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(reopened.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
+        _ = await Assert.That(FollowerLogTestKit.GetLogLength(path)).IsEqualTo(length);
+    }
+
     /// <summary>Corruption inside the committed prefix closes readiness and startup fails.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -49,28 +71,6 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
         _ = await Assert.That(reopened.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
     }
 
-    /// <summary>With no snapshot, recovery refuses a committed first frame with an intact header and a bad checksum.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task BadFirstCommittedChecksumFailsRecovery(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-first-crc");
-        await using (var log = OpenLog(dir))
-        {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.AppendAsync(Append(1UL, 1UL, "first"), cancellationToken);
-            _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
-        }
-
-        var path = GroupLogFile.ActivePath(dir, GroupId);
-        await FollowerLogTestKit.CorruptTailAsync(path, cancellationToken);
-        var length = FollowerLogTestKit.GetLogLength(path);
-        await using var reopened = OpenLog(dir);
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(reopened.OpenAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(reopened.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
-        _ = await Assert.That(FollowerLogTestKit.GetLogLength(path)).IsEqualTo(length);
-    }
-
     /// <summary>An entry committed durably but not yet applied to memory is replayed after restart.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -88,7 +88,11 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
             await log.OpenSeededAsync(cancellationToken);
             _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
             _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
-            _ = await NodeAsyncAssert.ThrowsAsync<IOException, IReadOnlyList<FollowerLogEntry>>(log.GetCommittedEntriesAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<IOException, IReadOnlyList<FollowerLogEntry>>(
+                log.GetCommittedEntriesAsync(cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
         }
 
         await using var reopened = OpenLog(dir);
@@ -188,9 +192,7 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
                 0UL,
                 0UL,
                 0UL,
-                ReadOnlyMemory<FollowerLogEntry>.Of(
-                    new FollowerLogEntry(1UL, 1UL, Encoding.UTF8.GetBytes("a")),
-                    new FollowerLogEntry(2UL, 1UL, Encoding.UTF8.GetBytes("b"))));
+                ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(1UL, 1UL, Encoding.UTF8.GetBytes("a")), new FollowerLogEntry(2UL, 1UL, Encoding.UTF8.GetBytes("b"))));
             var retry = await log.AppendAsync(shortBatch, cancellationToken);
             _ = await Assert.That(retry.Success).IsFalse();
             _ = await Assert.That(retry.RefusalCode).IsEqualTo(FollowerLogRefusal.NotReady);
@@ -324,7 +326,9 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
         _ = await Assert.That(await reopened.GetCommittedEntriesAsync(cancellationToken)).IsEmpty();
 
         var replacement = new FollowerLogEntry(tornFrame, 2UL, Encoding.UTF8.GetBytes("X"));
-        var appended = await reopened.AppendAsync(new FollowerLogAppendRequest("leader-1", 2UL, 2UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(replacement)), cancellationToken);
+        var appended = await reopened.AppendAsync(
+            new FollowerLogAppendRequest("leader-1", 2UL, 2UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(replacement)),
+            cancellationToken);
         _ = await Assert.That(appended.Success).IsTrue();
         _ = await reopened.AdvanceCommitAsync(tornFrame, cancellationToken);
         _ = await Assert.That(FollowerLogTestKit.Payload(await reopened.GetCommittedEntriesAsync(cancellationToken))).IsEqualTo("abX");
@@ -355,13 +359,7 @@ public sealed class FollowerRecoveryTests : ServerUnitTestBase
 
         // New leader (term 2) rewrites the uncommitted index 3. The durable truncate applies (file shortened
         // through index 2) but then faults, so the in-memory log must be reconciled, not left ahead.
-        var batch = new FollowerLogAppendRequest(
-            "leader-2",
-            2UL,
-            2UL,
-            1UL,
-            0UL,
-            ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(3UL, 2UL, Encoding.UTF8.GetBytes("C"))));
+        var batch = new FollowerLogAppendRequest("leader-2", 2UL, 2UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(3UL, 2UL, Encoding.UTF8.GetBytes("C"))));
         _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(log.AppendAsync(batch, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(2UL);

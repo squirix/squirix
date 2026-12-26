@@ -16,6 +16,20 @@ namespace Squirix.Server.UnitTests.Hosting;
 [Immutable]
 public sealed class ConfiguratorTests : IsolatedStorageTestBase
 {
+    /// <summary>A shared application settings file can contain logging and client settings only.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ClientOnlyConfigUsesServerDefaults(CancellationToken cancellationToken)
+    {
+        var path = PathKit.Combine(Dir, "appsettings.json");
+        await File.WriteAllTextAsync(path, """{"Logging":{},"Squirix":{"Client":{"Endpoints":["https://localhost:5001"]}}}""", cancellationToken);
+
+        var options = await Configurator.LoadOrCreateDefaultAsync(path, cancellationToken);
+
+        _ = await Assert.That(options.NodeId).IsEqualTo("node");
+        _ = await Assert.That(options.SettingsFilePath).IsEqualTo(path);
+    }
+
     /// <summary>Canonicalizes a safe data directory override to an absolute path.</summary>
     [Test]
     public async Task CommandLineCanonicalizesDataDir()
@@ -93,6 +107,21 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
         _ = await Assert.That(target.MemoryAccountingEnabled).IsFalse();
     }
 
+    /// <summary>Renaming a settings file preserves a cluster configured at the root.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DiscoveryPreservesRootCluster(CancellationToken cancellationToken)
+    {
+        var path = PathKit.Combine(Dir, "appsettings.json");
+        await File.WriteAllTextAsync(path, """{"Cluster":{"NodeId":"renamed","Uri":"https://localhost:6001","PersistenceEnabled":true}}""", cancellationToken);
+
+        var options = await Configurator.LoadOrCreateDefaultAsync(path, cancellationToken);
+
+        _ = await Assert.That(options.NodeId).IsEqualTo("renamed");
+        _ = await Assert.That(options.Uri.Port).IsEqualTo(6001);
+        _ = await Assert.That(options.PersistenceEnabled).IsTrue();
+    }
+
     /// <summary>ResolveEffectiveDataDirectory falls back to the per-node directory under the test root hosting uses.</summary>
     [Test]
     public async Task EffectiveDataDirFallsBackToDefault()
@@ -125,58 +154,6 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
         _ = await Assert.That(error).Contains("Static cluster topology", StringComparison.Ordinal);
     }
 
-    /// <summary>A discovered settings file that fails validation makes the default loader throw instead of falling back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LoadOrCreateThrowsForInvalidFile(CancellationToken cancellationToken)
-    {
-        var path = PathKit.Combine(Dir, "invalid-default.json");
-        await File.WriteAllTextAsync(path, """{"Squirix":{"Cluster":{"NodeId":"node-a","Uri":"https://localhost:5001","VirtualNodes":0}}}""", cancellationToken);
-
-        var operation = Configurator.LoadOrCreateDefaultAsync(path, cancellationToken);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(operation, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
-    /// <summary>A shared application settings file can contain logging and client settings only.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ClientOnlyConfigUsesServerDefaults(CancellationToken cancellationToken)
-    {
-        var path = PathKit.Combine(Dir, "appsettings.json");
-        await File.WriteAllTextAsync(path, """{"Logging":{},"Squirix":{"Client":{"Endpoints":["https://localhost:5001"]}}}""", cancellationToken);
-
-        var options = await Configurator.LoadOrCreateDefaultAsync(path, cancellationToken);
-
-        _ = await Assert.That(options.NodeId).IsEqualTo("node");
-        _ = await Assert.That(options.SettingsFilePath).IsEqualTo(path);
-    }
-
-    /// <summary>Renaming a settings file preserves a cluster configured at the root.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DiscoveryPreservesRootCluster(CancellationToken cancellationToken)
-    {
-        var path = PathKit.Combine(Dir, "appsettings.json");
-        await File.WriteAllTextAsync(path, """{"Cluster":{"NodeId":"renamed","Uri":"https://localhost:6001","PersistenceEnabled":true}}""", cancellationToken);
-
-        var options = await Configurator.LoadOrCreateDefaultAsync(path, cancellationToken);
-
-        _ = await Assert.That(options.NodeId).IsEqualTo("renamed");
-        _ = await Assert.That(options.Uri.Port).IsEqualTo(6001);
-        _ = await Assert.That(options.PersistenceEnabled).IsTrue();
-    }
-
-    /// <summary>Without a settings file the default loader creates ephemeral local options.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LoadOrCreateCreatesDefaultsWithoutFile(CancellationToken cancellationToken)
-    {
-        var options = await Configurator.LoadOrCreateDefaultAsync(null, cancellationToken);
-
-        _ = await Assert.That(options.NodeId).IsEqualTo("node");
-    }
-
     /// <summary>TryLoadFromFile reports a clear error when the settings file is missing.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -192,8 +169,7 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     [Test]
     public async Task LoadFromFileReadsClusterSection(CancellationToken cancellationToken)
     {
-        const string json =
-            """{"Squirix":{"Cluster":{"ClusterId":"c1","ExpirationSweepIntervalMilliseconds":25,"NodeId":"node-a","Uri":"https://localhost:5001"}}}""";
+        const string json = """{"Squirix":{"Cluster":{"ClusterId":"c1","ExpirationSweepIntervalMilliseconds":25,"NodeId":"node-a","Uri":"https://localhost:5001"}}}""";
         var path = PathKit.Combine(Dir, "appsettings.json");
         await File.WriteAllTextAsync(path, json, cancellationToken);
         var options = await Configurator.LoadAsync(path, cancellationToken);
@@ -210,6 +186,29 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
         var (success, _, error) = await Configurator.LoadFromFileAsync("../appsettings.json", cancellationToken);
         _ = await Assert.That(success).IsFalse();
         _ = await Assert.That(error).Contains("'.' or '..'", StringComparison.Ordinal);
+    }
+
+    /// <summary>Without a settings file the default loader creates ephemeral local options.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LoadOrCreateCreatesDefaultsWithoutFile(CancellationToken cancellationToken)
+    {
+        var options = await Configurator.LoadOrCreateDefaultAsync(null, cancellationToken);
+
+        _ = await Assert.That(options.NodeId).IsEqualTo("node");
+    }
+
+    /// <summary>A discovered settings file that fails validation makes the default loader throw instead of falling back.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LoadOrCreateThrowsForInvalidFile(CancellationToken cancellationToken)
+    {
+        var path = PathKit.Combine(Dir, "invalid-default.json");
+        await File.WriteAllTextAsync(path, """{"Squirix":{"Cluster":{"NodeId":"node-a","Uri":"https://localhost:5001","VirtualNodes":0}}}""", cancellationToken);
+
+        var operation = Configurator.LoadOrCreateDefaultAsync(path, cancellationToken);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(operation, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
     /// <summary>The public file path helper rejects traversal segments.</summary>

@@ -14,16 +14,16 @@ namespace Squirix.Internal.Cluster.Reliability;
 internal sealed class CallPolicy : ICallPolicy
 {
     private readonly ActiveOperationCounter _activeOperations = new();
+    private readonly int _capacity;
     private readonly Lock _disposeGate = new();
     private readonly CallPolicyExecutor _executor;
     private readonly string _peer;
-    private readonly int _capacity;
     private int _available;
-    private SemaphoreSlim? _semaphore;
     private Task? _disposeTask;
     private TaskCompletionSource<bool>? _disposeTcs;
     private int _disposed;
     private volatile bool _draining;
+    private SemaphoreSlim? _semaphore;
     private bool _semaphoreDisposed;
 
     internal CallPolicy(
@@ -94,6 +94,12 @@ internal sealed class CallPolicy : ICallPolicy
         Action<SquirixTransportException>? onFailure,
         CancellationToken cancellationToken) => _executor.RunQueuedExecutionAsync(action, state, budget, onFailure, true, cancellationToken);
 
+    private Task AdmitAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return TryDirectGrant() ? Task.CompletedTask : _semaphore!.WaitAsync(token);
+    }
+
     private void CheckCanEnter(CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -111,16 +117,44 @@ internal sealed class CallPolicy : ICallPolicy
         _ = _disposeTcs?.TrySetResult(true);
     }
 
+    private void ReleaseActiveOperation()
+    {
+        if (!_activeOperations.TryExitToIdle() || Volatile.Read(ref _disposed) == 0)
+            return;
+
+        // A concurrent disposer either observes the idle counter itself or publishes disposal before this check.
+        lock (_disposeGate)
+            DisposeSemaphoreUnderLockIfIdle();
+    }
+
+    private void ReleasePermit()
+    {
+        var available = Volatile.Read(ref _available);
+        while (available >= 0)
+        {
+            var seen = Interlocked.CompareExchange(ref _available, available + 1, available);
+            if (seen == available)
+                return;
+            available = seen;
+        }
+
+        // After the first saturation, every grant is returned to the same bounded waiter queue.
+        _ = _semaphore!.Release();
+    }
+
+    private void ThrowIfDraining()
+    {
+        if (!_draining)
+            return;
+
+        CallPolicyMetrics.IncrementDrainRejectsTotal(_peer, 1);
+        throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "Peer client pool is draining."));
+    }
+
     private Task<bool> TryAdmitAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         return TryDirectGrant() ? Task.FromResult(true) : _semaphore!.WaitAsync(0, token);
-    }
-
-    private Task AdmitAsync(CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        return TryDirectGrant() ? Task.CompletedTask : _semaphore!.WaitAsync(token);
     }
 
     private bool TryDirectGrant()
@@ -144,40 +178,6 @@ internal sealed class CallPolicy : ICallPolicy
         return false;
     }
 
-    private void ReleasePermit()
-    {
-        var available = Volatile.Read(ref _available);
-        while (available >= 0)
-        {
-            var seen = Interlocked.CompareExchange(ref _available, available + 1, available);
-            if (seen == available)
-                return;
-            available = seen;
-        }
-
-        // After the first saturation, every grant is returned to the same bounded waiter queue.
-        _ = _semaphore!.Release();
-    }
-
-    private void ReleaseActiveOperation()
-    {
-        if (!_activeOperations.TryExitToIdle() || Volatile.Read(ref _disposed) == 0)
-            return;
-
-        // A concurrent disposer either observes the idle counter itself or publishes disposal before this check.
-        lock (_disposeGate)
-            DisposeSemaphoreUnderLockIfIdle();
-    }
-
-    private void ThrowIfDraining()
-    {
-        if (!_draining)
-            return;
-
-        CallPolicyMetrics.IncrementDrainRejectsTotal(_peer, 1);
-        throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "Peer client pool is draining."));
-    }
-
     private sealed class ActiveOperationCounter
     {
         private int _count;
@@ -195,9 +195,9 @@ internal sealed class CallPolicy : ICallPolicy
     private sealed class CallPolicyExecutor
     {
         private readonly TimeSpan _baseBackoff;
-        private readonly CallPolicy _owner;
         private readonly int _maxAttempts;
         private readonly TimeSpan _maxBackoff;
+        private readonly CallPolicy _owner;
         private readonly string _peer;
         private readonly TimeProvider _timeProvider;
         private readonly TimeSpan _timeoutPerAttempt;
@@ -240,6 +240,87 @@ internal sealed class CallPolicy : ICallPolicy
         }
 
         private static bool ShouldUseEffectiveTokenDirectly(TimeSpan? budgetRemaining, TimeSpan perAttempt) => budgetRemaining != null && perAttempt >= budgetRemaining.Value;
+
+        private Task BackoffAsync(TimeSpan span, CancellationToken cancellationToken)
+        {
+            CallPolicyMetrics.IncrementBackoffLabel(_peer, 1);
+            CallPolicyMetrics.ObserveBackoffSeconds(_peer, span);
+            return Task.Delay(span, _timeProvider, cancellationToken);
+        }
+
+        private async Task<Exception> BackoffOrCaptureCancellationAsync(TimeSpan delay, Exception last, DeadlineBudget? budget, CancellationToken outerCt)
+        {
+            // A same-clock delay can consume at most the remaining budget; the retry loop checks it again afterwards.
+            var exhaustsBudget = false;
+            if (budget is { } value && UsesClock(value.Clock))
+            {
+                var remaining = value.Remaining;
+                if (remaining <= delay)
+                {
+                    exhaustsBudget = true;
+                    delay = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+                }
+            }
+
+            try
+            {
+                await BackoffAsync(delay, outerCt).ConfigureAwait(false);
+                if (!exhaustsBudget)
+                    return last;
+                outerCt.ThrowIfCancellationRequested();
+                throw CreateBudgetExceeded();
+            }
+            catch (OperationCanceledException oce) when (outerCt.IsCancellationRequested)
+            {
+                return oce;
+            }
+        }
+
+        private TimeSpan BackoffWithJitter(int attempt) => CallPolicyDefaults.RetryDelay(attempt, _baseBackoff, _maxBackoff);
+
+        private TimedCancellation? CreateAttemptScope(
+            TimeSpan? remainingBudget,
+            bool sharedClockBudget,
+            bool nativeTransport,
+            CancellationToken effectiveToken,
+            out bool attemptBoundsBudget,
+            out long expires)
+        {
+            var remaining = GetAttemptTimeoutForRemaining(remainingBudget);
+
+            attemptBoundsBudget = sharedClockBudget && remainingBudget is { } bound && remaining >= bound;
+            expires = nativeTransport && sharedClockBudget && UsesClock(TimeProvider.System) && remaining >= TimeSpan.Zero && remaining.TotalMilliseconds <= uint.MaxValue - 1
+                ? BinaryCallAlarm.DueAfter(remaining)
+                : 0;
+
+            // Queued calls retain an operation-wide token; uncontended shared-clock calls use one timer for both limits.
+            return expires != 0 || (!sharedClockBudget && ShouldUseEffectiveTokenDirectly(remainingBudget, remaining))
+                ? null
+                : new TimedCancellation(remaining, _timeProvider, effectiveToken);
+        }
+
+        private SquirixTransportException CreateBudgetExceeded()
+        {
+            RpcTimeoutMetrics.TimeoutsTotal.Add(_peer, "overall", "deadline_budget");
+            return new SquirixTransportException(new CallStatus(CacheTransportStatusCode.DeadlineExceeded, "Request deadline exceeded."));
+        }
+
+        private TimedCancellation? CreateIndependentBudget(DeadlineBudget? budget, CancellationToken token)
+        {
+            if (budget is not { } value || UsesClock(value.Clock))
+                return null;
+            var remaining = value.Remaining;
+            return new TimedCancellation(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, value.Clock, token);
+        }
+
+        private TimedCancellation? CreateQueuedScope(bool acquired, DeadlineBudget? budget, CancellationToken cancellationToken)
+        {
+            if (acquired || budget is not { } value || !UsesClock(value.Clock))
+                return null;
+
+            var remaining = value.Remaining;
+            return new TimedCancellation(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, _timeProvider, cancellationToken);
+        }
 
         [AsyncMethodBuilder(typeof(PolicyMethodBuilder<>))]
         private async ValueTask<T> DoAsync<TState, T>(
@@ -310,89 +391,30 @@ internal sealed class CallPolicy : ICallPolicy
             }
         }
 
-        private async Task WaitForSlotAsync(DeadlineBudget? budget, CancellationToken effectiveToken, CancellationToken cancellationToken)
+        private T FinishFailedAttempts<T>(Exception? last, DeadlineBudget? budget, CancellationToken effectiveToken, CancellationToken cancellationToken)
         {
-            try
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Preserve terminal server replies even when the deadline expires during response handling.
+            if (last is SquirixTransportException rpc && CallPolicyRetryClassifier.IsTerminalReply(rpc))
+                throw rpc;
+
+            if (budget == null || (CancellationClassifier.EffectiveTokenAllowsRetryAttempt(effectiveToken) && !IsSharedBudgetSpent(budget)))
+                throw MapLastAttemptFailure(last);
+
+            throw CreateBudgetExceeded();
+
+            static Exception MapLastAttemptFailure(Exception? last)
             {
-                await _owner.AdmitAsync(effectiveToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (budget != null && !cancellationToken.IsCancellationRequested)
-            {
-                // The operation deadline can expire while queued on the per-peer semaphore. Surface it as
-                // the same deadline-budget SquirixTransportException the retry loop produces instead of leaking a raw
-                // OperationCanceledException.
-                throw CreateBudgetExceeded();
-            }
-        }
-
-        private TimedCancellation? CreateAttemptScope(
-            TimeSpan? remainingBudget,
-            bool sharedClockBudget,
-            bool nativeTransport,
-            CancellationToken effectiveToken,
-            out bool attemptBoundsBudget,
-            out long expires)
-        {
-            var remaining = GetAttemptTimeoutForRemaining(remainingBudget);
-
-            attemptBoundsBudget = sharedClockBudget && remainingBudget is { } bound && remaining >= bound;
-            expires = nativeTransport && sharedClockBudget && UsesClock(TimeProvider.System) && remaining >= TimeSpan.Zero && remaining.TotalMilliseconds <= uint.MaxValue - 1
-                ? BinaryCallAlarm.DueAfter(remaining)
-                : 0;
-
-            // Queued calls retain an operation-wide token; uncontended shared-clock calls use one timer for both limits.
-            return expires != 0 || (!sharedClockBudget && ShouldUseEffectiveTokenDirectly(remainingBudget, remaining))
-                ? null
-                : new TimedCancellation(remaining, _timeProvider, effectiveToken);
-        }
-
-        private bool IsSharedBudgetSpent(DeadlineBudget? budget) => budget is { } value && UsesClock(value.Clock) && value.Remaining <= TimeSpan.Zero;
-
-        private TimedCancellation? CreateQueuedScope(bool acquired, DeadlineBudget? budget, CancellationToken cancellationToken)
-        {
-            if (acquired || budget is not { } value || !UsesClock(value.Clock))
-                return null;
-
-            var remaining = value.Remaining;
-            return new TimedCancellation(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, _timeProvider, cancellationToken);
-        }
-
-        private Task BackoffAsync(TimeSpan span, CancellationToken cancellationToken)
-        {
-            CallPolicyMetrics.IncrementBackoffLabel(_peer, 1);
-            CallPolicyMetrics.ObserveBackoffSeconds(_peer, span);
-            return Task.Delay(span, _timeProvider, cancellationToken);
-        }
-
-        private async Task<Exception> BackoffOrCaptureCancellationAsync(TimeSpan delay, Exception last, DeadlineBudget? budget, CancellationToken outerCt)
-        {
-            // A same-clock delay can consume at most the remaining budget; the retry loop checks it again afterwards.
-            var exhaustsBudget = false;
-            if (budget is { } value && UsesClock(value.Clock))
-            {
-                var remaining = value.Remaining;
-                if (remaining <= delay)
+                return last switch
                 {
-                    exhaustsBudget = true;
-                    delay = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
-                }
-            }
-
-            try
-            {
-                await BackoffAsync(delay, outerCt).ConfigureAwait(false);
-                if (!exhaustsBudget)
-                    return last;
-                outerCt.ThrowIfCancellationRequested();
-                throw CreateBudgetExceeded();
-            }
-            catch (OperationCanceledException oce) when (outerCt.IsCancellationRequested)
-            {
-                return oce;
+                    OperationCanceledException => new SquirixTransportException(new CallStatus(CacheTransportStatusCode.DeadlineExceeded, "All attempts timed out.")),
+                    SquirixTransportException { StatusCode: CacheTransportStatusCode.Cancelled } => new SquirixTransportException(
+                        new CallStatus(CacheTransportStatusCode.DeadlineExceeded, "All attempts Canceled by per-attempt timeout.")),
+                    _ => last!,
+                };
             }
         }
-
-        private TimeSpan BackoffWithJitter(int attempt) => CallPolicyDefaults.RetryDelay(attempt, _baseBackoff, _maxBackoff);
 
         private TimeSpan GetAttemptTimeoutForRemaining(TimeSpan? remaining)
         {
@@ -405,10 +427,29 @@ internal sealed class CallPolicy : ICallPolicy
             };
         }
 
-        private SquirixTransportException CreateBudgetExceeded()
+        private bool IsSharedBudgetSpent(DeadlineBudget? budget) => budget is { } value && UsesClock(value.Clock) && value.Remaining <= TimeSpan.Zero;
+
+        private async ValueTask<AttemptFailure> MapFailedAttemptAsync(
+            Exception failure,
+            bool attemptBoundsBudget,
+            int attempt,
+            DeadlineBudget? deadlineBudget,
+            CancellationToken effectiveToken,
+            CancellationToken cancellationToken,
+            CancellationToken attemptToken)
         {
-            RpcTimeoutMetrics.TimeoutsTotal.Add(_peer, "overall", "deadline_budget");
-            return new SquirixTransportException(new CallStatus(CacheTransportStatusCode.DeadlineExceeded, "Request deadline exceeded."));
+            // The timer records which limit won even if its callback precedes the next timestamp observation.
+            return failure switch
+            {
+                SquirixTransportException rpc when CallPolicyRetryClassifier.IsTerminalReply(rpc) => AttemptFailure.Stop(rpc),
+                _ when attemptBoundsBudget && !cancellationToken.IsCancellationRequested &&
+                       (attemptToken.IsCancellationRequested || failure is SquirixTransportException { ConnectAttemptTimedOut: true }) => throw CreateBudgetExceeded(),
+                OperationCanceledException oce => await MapOperationCanceledFailureAsync(oce, attempt, deadlineBudget, effectiveToken, cancellationToken, attemptToken)
+                   .ConfigureAwait(false),
+                SquirixTransportException rx => await MapRpcFailureAsync(rx, attempt, deadlineBudget, effectiveToken, cancellationToken).ConfigureAwait(false),
+                HttpRequestException http => await MapHttpFailureAsync(http, attempt, deadlineBudget, effectiveToken).ConfigureAwait(false),
+                _ => throw new InvalidOperationException("Unreachable attempt failure classification."),
+            };
         }
 
         private async ValueTask<AttemptFailure> MapHttpFailureAsync(HttpRequestException ex, int attempt, DeadlineBudget? budget, CancellationToken effectiveToken)
@@ -483,62 +524,21 @@ internal sealed class CallPolicy : ICallPolicy
             return AttemptFailure.Retry(await BackoffOrCaptureCancellationAsync(BackoffWithJitter(attempt), rx, budget, effectiveToken).ConfigureAwait(false));
         }
 
-        private T FinishFailedAttempts<T>(Exception? last, DeadlineBudget? budget, CancellationToken effectiveToken, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            // Preserve terminal server replies even when the deadline expires during response handling.
-            if (last is SquirixTransportException rpc && CallPolicyRetryClassifier.IsTerminalReply(rpc))
-                throw rpc;
-
-            if (budget == null || (CancellationClassifier.EffectiveTokenAllowsRetryAttempt(effectiveToken) && !IsSharedBudgetSpent(budget)))
-                throw MapLastAttemptFailure(last);
-
-            throw CreateBudgetExceeded();
-
-            static Exception MapLastAttemptFailure(Exception? last)
-            {
-                return last switch
-                {
-                    OperationCanceledException => new SquirixTransportException(new CallStatus(CacheTransportStatusCode.DeadlineExceeded, "All attempts timed out.")),
-                    SquirixTransportException { StatusCode: CacheTransportStatusCode.Cancelled } => new SquirixTransportException(
-                        new CallStatus(CacheTransportStatusCode.DeadlineExceeded, "All attempts Canceled by per-attempt timeout.")),
-                    _ => last!,
-                };
-            }
-        }
-
         private bool UsesClock(TimeProvider clock) => ReferenceEquals(_timeProvider, clock);
 
-        private TimedCancellation? CreateIndependentBudget(DeadlineBudget? budget, CancellationToken token)
+        private async Task WaitForSlotAsync(DeadlineBudget? budget, CancellationToken effectiveToken, CancellationToken cancellationToken)
         {
-            if (budget is not { } value || UsesClock(value.Clock))
-                return null;
-            var remaining = value.Remaining;
-            return new TimedCancellation(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, value.Clock, token);
-        }
-
-        private async ValueTask<AttemptFailure> MapFailedAttemptAsync(
-            Exception failure,
-            bool attemptBoundsBudget,
-            int attempt,
-            DeadlineBudget? deadlineBudget,
-            CancellationToken effectiveToken,
-            CancellationToken cancellationToken,
-            CancellationToken attemptToken)
-        {
-            // The timer records which limit won even if its callback precedes the next timestamp observation.
-            return failure switch
+            try
             {
-                SquirixTransportException rpc when CallPolicyRetryClassifier.IsTerminalReply(rpc) => AttemptFailure.Stop(rpc),
-                _ when attemptBoundsBudget && !cancellationToken.IsCancellationRequested &&
-                       (attemptToken.IsCancellationRequested || failure is SquirixTransportException { ConnectAttemptTimedOut: true }) => throw CreateBudgetExceeded(),
-                OperationCanceledException oce => await MapOperationCanceledFailureAsync(oce, attempt, deadlineBudget, effectiveToken, cancellationToken, attemptToken)
-                   .ConfigureAwait(false),
-                SquirixTransportException rx => await MapRpcFailureAsync(rx, attempt, deadlineBudget, effectiveToken, cancellationToken).ConfigureAwait(false),
-                HttpRequestException http => await MapHttpFailureAsync(http, attempt, deadlineBudget, effectiveToken).ConfigureAwait(false),
-                _ => throw new InvalidOperationException("Unreachable attempt failure classification."),
-            };
+                await _owner.AdmitAsync(effectiveToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (budget != null && !cancellationToken.IsCancellationRequested)
+            {
+                // The operation deadline can expire while queued on the per-peer semaphore. Surface it as
+                // the same deadline-budget SquirixTransportException the retry loop produces instead of leaking a raw
+                // OperationCanceledException.
+                throw CreateBudgetExceeded();
+            }
         }
 
         private readonly record struct ActiveOperation : IDisposable
@@ -567,15 +567,15 @@ internal sealed class CallPolicy : ICallPolicy
             internal const string Canceled = "canceled";
             internal const string DeadlineExceeded = "deadline_exceeded";
 
-            internal static bool IsTerminalReply(SquirixTransportException error) =>
-                error.Status.PayloadTooLarge || error.Status.IsWindowRefusal || CommitOutcomeUnknownDetail.Matches(error.Status.Detail);
-
             internal static string ClassifyRetryReason(Exception ex) => ex switch
             {
                 SquirixTransportException rx => ClassifyRetryReason(rx.StatusCode),
                 HttpRequestException => "http_request",
                 _ => "transient",
             };
+
+            internal static bool IsTerminalReply(SquirixTransportException error) =>
+                error.Status.PayloadTooLarge || error.Status.IsWindowRefusal || CommitOutcomeUnknownDetail.Matches(error.Status.Detail);
 
             private static string ClassifyRetryReason(CacheTransportStatusCode statusCode) => statusCode switch
             {

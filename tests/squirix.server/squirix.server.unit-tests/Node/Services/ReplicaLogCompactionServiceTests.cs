@@ -33,115 +33,30 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
     /// <summary>The event id of a led log compacted while a follower is not ready.</summary>
     private const int CompactedPastFollowerEventId = 4071;
 
-    /// <summary>After the owned log, the pass persists each follower group's applied index and releases the applied payloads from memory.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FollowerFlushReleasesPayloads(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-maintenance-follower-flush");
-        await using var registry = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], null, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        using var meter = new Meter("test");
-        var metrics = new ReplicationMetrics(meter);
-        var appliers = new ReplicaGroupAppliers(registry, new StubCache(), "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics);
-        var log = await SeedAsync(registry, "n2", 3, 3UL, cancellationToken);
-        _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
-        await appliers.For("n2").CatchUpAsync(log, 0UL, 3UL, cancellationToken);
-        var barriers = new int[1];
-        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
-        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>())
-                      .ReturnsAsync(token =>
-                      {
-                          _ = Interlocked.Increment(ref barriers[0]);
-                          return token.IsCancellationRequested ? ValueTask.FromCanceled(token) : ValueTask.CompletedTask;
-                      });
-        using var service = new ReplicaLogCompactionService(
-            LeadOwn(committer),
-            durability.Object,
-            (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, int.MaxValue)),
-            metrics,
-            (appliers, registry),
-            NullLogger<ReplicaLogCompactionService>.Instance,
-            TimeProvider.System);
-
-        await service.RunOnceAsync(cancellationToken);
-
-        var status = await log.GetStatusAsync(cancellationToken);
-        _ = await Assert.That((status.CommitIndex, status.LastAppliedIndex)).IsEqualTo((3UL, 3UL));
-        _ = await Assert.That((await log.GetCommittedEntriesAsync(0UL, 10, cancellationToken)).Count).IsEqualTo(0);
-        _ = await Assert.That(Volatile.Read(ref barriers[0])).IsEqualTo(1).Because("Only the follower group with applied entries awaits the barrier.");
-    }
-
-    /// <summary>A pass sweeps the expired idempotency outcomes of a served group that takes no writes, so they do not hold memory until the next access.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PassSweepsExpiredIdempotencyOutcomes(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-maintenance-idempotency-sweep");
-        var clock = new FakeTimeProvider(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        var retention = TimeSpan.FromTicks(PolicyOptions.RfIdempotencyRetentionTicks);
-        var options = new FollowerLogOptions { TimeProvider = clock, ShutdownTimeProvider = TimeProvider.System, IdempotencyRetention = retention, IdempotencyMinRetention = retention };
-        await using var registry = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], options, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        using var meter = new Meter("test");
-        var metrics = new ReplicationMetrics(meter);
-        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
-        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
-        using var service = new ReplicaLogCompactionService(
-            LeadOwn(committer),
-            durability.Object,
-            (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, int.MaxValue)),
-            metrics,
-            (new ReplicaGroupAppliers(registry, new StubCache(), "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics), registry),
-            NullLogger<ReplicaLogCompactionService>.Instance,
-            TimeProvider.System);
-        _ = registry.TryGetLog("n2", out var log);
-        _ = log!.Idempotency.Reserve("client", "op", [1], GroupRecordKind.UserMutation, 1UL, 1UL, GroupReserveKit.Unlogged);
-        _ = log.Idempotency.TryResolve("client", "op", new byte[] { 2 }, 1UL, 1UL);
-
-        await service.RunOnceAsync(cancellationToken);
-        var young = log.Idempotency.OutcomeBytes;
-        clock.Advance(retention + TimeSpan.FromSeconds(1));
-        await service.RunOnceAsync(cancellationToken);
-
-        _ = await Assert.That(young).IsGreaterThan(0L);
-        _ = await Assert.That(log.Idempotency.OutcomeBytes).IsEqualTo(0L);
-    }
-
     /// <summary>
-    /// Once a follower group log reaches the threshold, the pass compacts it through the applied index it just persisted and keeps the
-    /// entry the group has not committed yet.
+    /// A compaction step that outlasts its wait budget once it holds the gate is never cut short: the durability barrier inside it outlives
+    /// the budget, and the log still compacts and stays ready.
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task FollowerPassCompactsGroupLog(CancellationToken cancellationToken)
+    public async Task BudgetNeverCutsCompaction(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-maintenance-follower-compact");
-        await using var registry = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], null, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        using var meter = new Meter("test");
-        var metrics = new ReplicationMetrics(meter);
-        var appliers = new ReplicaGroupAppliers(registry, new StubCache(), "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics);
-        var log = await SeedAsync(registry, "n2", 4, 3UL, cancellationToken);
-        _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
-        await appliers.For("n2").CatchUpAsync(log, 0UL, 3UL, cancellationToken);
+        using var dir = new TempDirectory("squirix-maintenance-led-budget");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        await using var committer = CreateWaitBoundCommitter(registry, "n1", new ScriptedGateway(), new StubCache(), TimeSpan.FromMilliseconds(50));
+        await committer.CommitSetAsync(NewOperationId(), "cache", "a", Entry("a"), cancellationToken);
+        await committer.CommitSetAsync(NewOperationId(), "cache", "b", Entry("b"), cancellationToken);
         var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
-        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
-        using var service = new ReplicaLogCompactionService(
-            LeadOwn(committer),
-            durability.Object,
-            (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, 2)),
-            metrics,
-            (appliers, registry),
-            NullLogger<ReplicaLogCompactionService>.Instance,
-            TimeProvider.System);
 
-        await service.RunOnceAsync(cancellationToken);
+        // The barrier ends only after the wait budget elapsed, and observes the token it was given: a budget-bound token cancels it.
+        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>())
+                      .ReturnsAsync(static token => new ValueTask(Task.Delay(TimeSpan.FromMilliseconds(200), TimeProvider.System, token)));
 
-        var status = await log.GetStatusAsync(cancellationToken);
-        var retention = await log.GetRetentionAsync(cancellationToken);
-        _ = await Assert.That((status.LastLogIndex, status.CommitIndex, status.LastAppliedIndex)).IsEqualTo((4UL, 3UL, 3UL));
-        _ = await Assert.That((retention.SnapshotIndex, retention.RetainedEntries)).IsEqualTo((3UL, 1));
+        var outcome = await committer.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(long.MaxValue, 1), durability.Object, cancellationToken);
+
+        var log = OwnedLogOf(registry);
+        _ = await Assert.That((outcome, (await log.GetStatusAsync(cancellationToken)).Readiness)).IsEqualTo((ReplicaLogCompactionOutcome.Compacted, FollowerLogReadiness.Ready));
+        _ = await Assert.That((await log.GetRetentionAsync(cancellationToken)).SnapshotIndex).IsEqualTo(2UL);
     }
 
     /// <summary>
@@ -182,132 +97,6 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
 
         _ = await Assert.That((first, second)).IsEqualTo((2UL, 3UL));
         _ = await Assert.That(events.Count(CompactedPastFollowerEventId)).IsEqualTo(1);
-    }
-
-    /// <summary>
-    /// A led group whose commit gate stays held past its wait budget is skipped by the pass, without the budget ever cutting into a
-    /// compaction: the log stays ready and uncompacted, and the next pass compacts it.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task HeldGateSkipsLedGroupUntilNextPass(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-maintenance-led-gate");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var cache = new ReplicaCommitterDoubles.ScriptedApplyCache(ReplicaCommitterDoubles.ApplyMode.Stall);
-        await using var committer = CreateWaitBoundCommitter(registry, "n1", new ScriptedGateway(), cache, TimeSpan.FromMilliseconds(200));
-        using var meter = new Meter("test");
-        var metrics = new ReplicationMetrics(meter);
-        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
-        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
-        using var service = new ReplicaLogCompactionService(
-            LeadOwn(committer),
-            durability.Object,
-            (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, 1)),
-            metrics,
-            (new ReplicaGroupAppliers(registry, cache, "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics), registry),
-            NullLogger<ReplicaLogCompactionService>.Instance,
-            TimeProvider.System);
-        var log = OwnedLogOf(registry);
-
-        // The apply of the write runs under the commit gate and stalls there until released.
-        var held = committer.CommitSetAsync(NewOperationId(), "cache", "a", Entry("a"), cancellationToken);
-        await cache.ApplyEntered.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        await service.RunOnceAsync(cancellationToken);
-        var readiness = (await log.GetStatusAsync(cancellationToken)).Readiness;
-        var skipped = (await log.GetRetentionAsync(cancellationToken)).SnapshotIndex;
-        cache.ReleaseApply();
-        await held.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        await service.RunOnceAsync(cancellationToken);
-
-        _ = await Assert.That((readiness, skipped)).IsEqualTo((FollowerLogReadiness.Ready, 0UL));
-        _ = await Assert.That((await log.GetRetentionAsync(cancellationToken)).SnapshotIndex).IsEqualTo(1UL);
-    }
-
-    /// <summary>
-    /// A compaction step that outlasts its wait budget once it holds the gate is never cut short: the durability barrier inside it outlives
-    /// the budget, and the log still compacts and stays ready.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task BudgetNeverCutsCompaction(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-maintenance-led-budget");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        await using var committer = CreateWaitBoundCommitter(registry, "n1", new ScriptedGateway(), new StubCache(), TimeSpan.FromMilliseconds(50));
-        await committer.CommitSetAsync(NewOperationId(), "cache", "a", Entry("a"), cancellationToken);
-        await committer.CommitSetAsync(NewOperationId(), "cache", "b", Entry("b"), cancellationToken);
-        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
-
-        // The barrier ends only after the wait budget elapsed, and observes the token it was given: a budget-bound token cancels it.
-        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>())
-                      .ReturnsAsync(static token => new ValueTask(Task.Delay(TimeSpan.FromMilliseconds(200), TimeProvider.System, token)));
-
-        var outcome = await committer.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(long.MaxValue, 1), durability.Object, cancellationToken);
-
-        var log = OwnedLogOf(registry);
-        _ = await Assert.That((outcome, (await log.GetStatusAsync(cancellationToken)).Readiness)).IsEqualTo((ReplicaLogCompactionOutcome.Compacted, FollowerLogReadiness.Ready));
-        _ = await Assert.That((await log.GetRetentionAsync(cancellationToken)).SnapshotIndex).IsEqualTo(2UL);
-    }
-
-    /// <summary>A group whose applier lease is held by a committer leading it is skipped by the follower pass: its log is neither flushed nor compacted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FollowerPassSkipsLeasedGroup(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-maintenance-follower-leased");
-        await using var registry = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], null, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        using var meter = new Meter("test");
-        var metrics = new ReplicationMetrics(meter);
-        var appliers = new ReplicaGroupAppliers(registry, new StubCache(), "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics);
-        var log = await SeedAsync(registry, "n2", 4, 3UL, cancellationToken);
-        _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
-        await appliers.For("n2").CatchUpAsync(log, 0UL, 3UL, cancellationToken);
-        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
-        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
-        using var service = new ReplicaLogCompactionService(
-            LeadOwn(committer),
-            durability.Object,
-            (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, 2)),
-            metrics,
-            (appliers, registry),
-            NullLogger<ReplicaLogCompactionService>.Instance,
-            TimeProvider.System);
-        await appliers.For("n2").DriverLease.LeadAsync(cancellationToken);
-
-        await service.RunOnceAsync(cancellationToken);
-        var whileHeld = (await log.GetStatusAsync(cancellationToken)).LastAppliedIndex;
-        appliers.For("n2").DriverLease.EndLeading();
-        await service.RunOnceAsync(cancellationToken);
-
-        var status = await log.GetStatusAsync(cancellationToken);
-        var retention = await log.GetRetentionAsync(cancellationToken);
-        _ = await Assert.That((whileHeld, status.LastAppliedIndex, retention.SnapshotIndex)).IsEqualTo((0UL, 3UL, 3UL));
-    }
-
-    /// <summary>
-    /// A follower group log is not compacted before its applier rebuilt the outcomes of the applied entries, which the snapshot would
-    /// otherwise lose with their frames; after the rebuild it is.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FollowerCompactionWaitsForRebuild(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-maintenance-follower-rebuild");
-        await using var registry = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], null, cancellationToken);
-        var log = await SeedAsync(registry, "n2", 4, 3UL, cancellationToken);
-        _ = await log.AdvanceAppliedAsync(3UL, cancellationToken);
-        var policy = new ReplicaLogCompactionPolicy(long.MaxValue, 2);
-
-        var waiting = await ReplicaLogCompactionStep.RunFollowerAsync(log, policy, cancellationToken);
-        var before = await log.GetRetentionAsync(cancellationToken);
-        _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
-        var compacted = await ReplicaLogCompactionStep.RunFollowerAsync(log, policy, cancellationToken);
-        var after = await log.GetRetentionAsync(cancellationToken);
-
-        _ = await Assert.That((waiting, before.SnapshotIndex)).IsEqualTo((ReplicaLogCompactionOutcome.PendingApply, 0UL));
-        _ = await Assert.That((compacted, after.SnapshotIndex, after.RetainedEntries)).IsEqualTo((ReplicaLogCompactionOutcome.Compacted, 3UL, 1));
     }
 
     /// <summary>A follower acknowledges new entries while preparing its next compaction and retains them after publication.</summary>
@@ -362,37 +151,36 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
         _ = await Assert.That(tail[0].LogIndex).IsEqualTo(5UL);
     }
 
-    /// <summary>A follower group copy that is not complete never applies, so its compaction reports not ready instead of waiting for an apply that cannot come.</summary>
-    /// <param name="incomplete">Whether the copy is planted incomplete; otherwise it is unseeded.</param>
+    /// <summary>
+    /// A follower group log is not compacted before its applier rebuilt the outcomes of the applied entries, which the snapshot would
+    /// otherwise lose with their frames; after the rebuild it is.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task NotCompleteFollowerCompactionIsNotReady(bool incomplete, CancellationToken cancellationToken)
+    public async Task FollowerCompactionWaitsForRebuild(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-maintenance-follower-not-complete");
-        await using (var seeded = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], null, cancellationToken))
-        {
-            var log = await SeedAsync(seeded, "n2", 4, 3UL, cancellationToken);
-            _ = await log.AdvanceAppliedAsync(3UL, cancellationToken);
-        }
+        using var dir = new TempDirectory("squirix-maintenance-follower-rebuild");
+        await using var registry = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], null, cancellationToken);
+        var log = await SeedAsync(registry, "n2", 4, 3UL, cancellationToken);
+        _ = await log.AdvanceAppliedAsync(3UL, cancellationToken);
+        var policy = new ReplicaLogCompactionPolicy(long.MaxValue, 2);
 
-        var state = incomplete ? GroupMemberState.Incomplete : GroupMemberState.Unseeded;
-        await using var registry = await PlantedCopyTestKit.ReopenWithStateAsync(dir, ["n1", "n2", "n3"], "n2", (state, false), cancellationToken);
-        _ = registry.TryGetLog("n2", out var reopened);
+        var waiting = await ReplicaLogCompactionStep.RunFollowerAsync(log, policy, cancellationToken);
+        var before = await log.GetRetentionAsync(cancellationToken);
+        _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
+        var compacted = await ReplicaLogCompactionStep.RunFollowerAsync(log, policy, cancellationToken);
+        var after = await log.GetRetentionAsync(cancellationToken);
 
-        var outcome = await ReplicaLogCompactionStep.RunFollowerAsync(reopened!, new ReplicaLogCompactionPolicy(long.MaxValue, 2), cancellationToken);
-
-        _ = await Assert.That(outcome).IsEqualTo(ReplicaLogCompactionOutcome.NotReady);
+        _ = await Assert.That((waiting, before.SnapshotIndex)).IsEqualTo((ReplicaLogCompactionOutcome.PendingApply, 0UL));
+        _ = await Assert.That((compacted, after.SnapshotIndex, after.RetainedEntries)).IsEqualTo((ReplicaLogCompactionOutcome.Compacted, 3UL, 1));
     }
 
-    /// <summary>A follower group whose maintenance keeps failing the same way is logged once, and again after a pass succeeded in between.</summary>
+    /// <summary>After the owned log, the pass persists each follower group's applied index and releases the applied payloads from memory.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task RepeatedFollowerFaultLogsOnce(CancellationToken cancellationToken)
+    public async Task FollowerFlushReleasesPayloads(CancellationToken cancellationToken)
     {
-        const int retryEventId = 4011;
-        using var dir = new TempDirectory("squirix-maintenance-follower-fault");
+        using var dir = new TempDirectory("squirix-maintenance-follower-flush");
         await using var registry = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], null, cancellationToken);
         await using var committer = CreateCommitter(registry, new ScriptedGateway());
         using var meter = new Meter("test");
@@ -400,31 +188,141 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
         var appliers = new ReplicaGroupAppliers(registry, new StubCache(), "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics);
         var log = await SeedAsync(registry, "n2", 3, 3UL, cancellationToken);
         _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
-        var failing = new[] { true };
+        await appliers.For("n2").CatchUpAsync(log, 0UL, 3UL, cancellationToken);
+        var barriers = new int[1];
         var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
-        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>())
-                      .ReturnsAsync(_ => Volatile.Read(ref failing[0]) ? ValueTask.FromException(new IOException("journal unavailable")) : ValueTask.CompletedTask);
-        var events = new EventRecordingLogger();
+        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(token =>
+        {
+            _ = Interlocked.Increment(ref barriers[0]);
+            return token.IsCancellationRequested ? ValueTask.FromCanceled(token) : ValueTask.CompletedTask;
+        });
         using var service = new ReplicaLogCompactionService(
             LeadOwn(committer),
             durability.Object,
             (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, int.MaxValue)),
             metrics,
             (appliers, registry),
-            events,
+            NullLogger<ReplicaLogCompactionService>.Instance,
             TimeProvider.System);
 
-        await appliers.For("n2").CatchUpAsync(log, 0UL, 2UL, cancellationToken);
-        await service.RunOnceAsync(cancellationToken);
-        await service.RunOnceAsync(cancellationToken);
-        var repeated = events.Count(retryEventId);
-        Volatile.Write(ref failing[0], false);
-        await service.RunOnceAsync(cancellationToken);
-        Volatile.Write(ref failing[0], true);
-        await appliers.For("n2").CatchUpAsync(log, 2UL, 3UL, cancellationToken);
         await service.RunOnceAsync(cancellationToken);
 
-        _ = await Assert.That((repeated, events.Count(retryEventId))).IsEqualTo((1, 2));
+        var status = await log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.CommitIndex, status.LastAppliedIndex)).IsEqualTo((3UL, 3UL));
+        _ = await Assert.That((await log.GetCommittedEntriesAsync(0UL, 10, cancellationToken)).Count).IsEqualTo(0);
+        _ = await Assert.That(Volatile.Read(ref barriers[0])).IsEqualTo(1).Because("Only the follower group with applied entries awaits the barrier.");
+    }
+
+    /// <summary>
+    /// Once a follower group log reaches the threshold, the pass compacts it through the applied index it just persisted and keeps the
+    /// entry the group has not committed yet.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FollowerPassCompactsGroupLog(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-maintenance-follower-compact");
+        await using var registry = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], null, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+        using var meter = new Meter("test");
+        var metrics = new ReplicationMetrics(meter);
+        var appliers = new ReplicaGroupAppliers(registry, new StubCache(), "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics);
+        var log = await SeedAsync(registry, "n2", 4, 3UL, cancellationToken);
+        _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
+        await appliers.For("n2").CatchUpAsync(log, 0UL, 3UL, cancellationToken);
+        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
+        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
+        using var service = new ReplicaLogCompactionService(
+            LeadOwn(committer),
+            durability.Object,
+            (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, 2)),
+            metrics,
+            (appliers, registry),
+            NullLogger<ReplicaLogCompactionService>.Instance,
+            TimeProvider.System);
+
+        await service.RunOnceAsync(cancellationToken);
+
+        var status = await log.GetStatusAsync(cancellationToken);
+        var retention = await log.GetRetentionAsync(cancellationToken);
+        _ = await Assert.That((status.LastLogIndex, status.CommitIndex, status.LastAppliedIndex)).IsEqualTo((4UL, 3UL, 3UL));
+        _ = await Assert.That((retention.SnapshotIndex, retention.RetainedEntries)).IsEqualTo((3UL, 1));
+    }
+
+    /// <summary>A group whose applier lease is held by a committer leading it is skipped by the follower pass: its log is neither flushed nor compacted.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FollowerPassSkipsLeasedGroup(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-maintenance-follower-leased");
+        await using var registry = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], null, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+        using var meter = new Meter("test");
+        var metrics = new ReplicationMetrics(meter);
+        var appliers = new ReplicaGroupAppliers(registry, new StubCache(), "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics);
+        var log = await SeedAsync(registry, "n2", 4, 3UL, cancellationToken);
+        _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
+        await appliers.For("n2").CatchUpAsync(log, 0UL, 3UL, cancellationToken);
+        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
+        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
+        using var service = new ReplicaLogCompactionService(
+            LeadOwn(committer),
+            durability.Object,
+            (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, 2)),
+            metrics,
+            (appliers, registry),
+            NullLogger<ReplicaLogCompactionService>.Instance,
+            TimeProvider.System);
+        await appliers.For("n2").DriverLease.LeadAsync(cancellationToken);
+
+        await service.RunOnceAsync(cancellationToken);
+        var whileHeld = (await log.GetStatusAsync(cancellationToken)).LastAppliedIndex;
+        appliers.For("n2").DriverLease.EndLeading();
+        await service.RunOnceAsync(cancellationToken);
+
+        var status = await log.GetStatusAsync(cancellationToken);
+        var retention = await log.GetRetentionAsync(cancellationToken);
+        _ = await Assert.That((whileHeld, status.LastAppliedIndex, retention.SnapshotIndex)).IsEqualTo((0UL, 3UL, 3UL));
+    }
+
+    /// <summary>
+    /// A led group whose commit gate stays held past its wait budget is skipped by the pass, without the budget ever cutting into a
+    /// compaction: the log stays ready and uncompacted, and the next pass compacts it.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task HeldGateSkipsLedGroupUntilNextPass(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-maintenance-led-gate");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var cache = new ReplicaCommitterDoubles.ScriptedApplyCache(ReplicaCommitterDoubles.ApplyMode.Stall);
+        await using var committer = CreateWaitBoundCommitter(registry, "n1", new ScriptedGateway(), cache, TimeSpan.FromMilliseconds(200));
+        using var meter = new Meter("test");
+        var metrics = new ReplicationMetrics(meter);
+        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
+        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
+        using var service = new ReplicaLogCompactionService(
+            LeadOwn(committer),
+            durability.Object,
+            (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, 1)),
+            metrics,
+            (new ReplicaGroupAppliers(registry, cache, "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics), registry),
+            NullLogger<ReplicaLogCompactionService>.Instance,
+            TimeProvider.System);
+        var log = OwnedLogOf(registry);
+
+        // The apply of the write runs under the commit gate and stalls there until released.
+        var held = committer.CommitSetAsync(NewOperationId(), "cache", "a", Entry("a"), cancellationToken);
+        await cache.ApplyEntered.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        await service.RunOnceAsync(cancellationToken);
+        var readiness = (await log.GetStatusAsync(cancellationToken)).Readiness;
+        var skipped = (await log.GetRetentionAsync(cancellationToken)).SnapshotIndex;
+        cache.ReleaseApply();
+        await held.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        await service.RunOnceAsync(cancellationToken);
+
+        _ = await Assert.That((readiness, skipped)).IsEqualTo((FollowerLogReadiness.Ready, 0UL));
+        _ = await Assert.That((await log.GetRetentionAsync(cancellationToken)).SnapshotIndex).IsEqualTo(1UL);
     }
 
     /// <summary>A host stop during the wait between passes ends the service without an exception.</summary>
@@ -459,18 +357,105 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
         _ = await Assert.That(service.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
     }
 
-    private static IFollowerLog OwnedLogOf(ReplicaGroupRegistry registry) =>
-        registry.TryGetLog("n1", out var log) ? log : throw new InvalidOperationException("The group log n1 is not open.");
-
-    private static async Task<IFollowerLog> SeedFollowerCompactionAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)
+    /// <summary>A follower group copy that is not complete never applies, so its compaction reports not ready instead of waiting for an apply that cannot come.</summary>
+    /// <param name="incomplete">Whether the copy is planted incomplete; otherwise it is unseeded.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task NotCompleteFollowerCompactionIsNotReady(bool incomplete, CancellationToken cancellationToken)
     {
+        using var dir = new TempDirectory("squirix-maintenance-follower-not-complete");
+        await using (var seeded = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], null, cancellationToken))
+        {
+            var log = await SeedAsync(seeded, "n2", 4, 3UL, cancellationToken);
+            _ = await log.AdvanceAppliedAsync(3UL, cancellationToken);
+        }
+
+        var state = incomplete ? GroupMemberState.Incomplete : GroupMemberState.Unseeded;
+        await using var registry = await PlantedCopyTestKit.ReopenWithStateAsync(dir, ["n1", "n2", "n3"], "n2", (state, false), cancellationToken);
+        _ = registry.TryGetLog("n2", out var reopened);
+
+        var outcome = await ReplicaLogCompactionStep.RunFollowerAsync(reopened!, new ReplicaLogCompactionPolicy(long.MaxValue, 2), cancellationToken);
+
+        _ = await Assert.That(outcome).IsEqualTo(ReplicaLogCompactionOutcome.NotReady);
+    }
+
+    /// <summary>A pass sweeps the expired idempotency outcomes of a served group that takes no writes, so they do not hold memory until the next access.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PassSweepsExpiredIdempotencyOutcomes(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-maintenance-idempotency-sweep");
+        var clock = new FakeTimeProvider(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var retention = TimeSpan.FromTicks(PolicyOptions.RfIdempotencyRetentionTicks);
+        var options = new FollowerLogOptions { TimeProvider = clock, ShutdownTimeProvider = TimeProvider.System, IdempotencyRetention = retention, IdempotencyMinRetention = retention };
+        await using var registry = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], options, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+        using var meter = new Meter("test");
+        var metrics = new ReplicationMetrics(meter);
+        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
+        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
+        using var service = new ReplicaLogCompactionService(
+            LeadOwn(committer),
+            durability.Object,
+            (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, int.MaxValue)),
+            metrics,
+            (new ReplicaGroupAppliers(registry, new StubCache(), "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics), registry),
+            NullLogger<ReplicaLogCompactionService>.Instance,
+            TimeProvider.System);
+        _ = registry.TryGetLog("n2", out var log);
+        _ = log!.Idempotency.Reserve("client", "op", [1], GroupRecordKind.UserMutation, 1UL, 1UL, GroupReserveKit.Unlogged);
+        _ = log.Idempotency.TryResolve("client", "op", new byte[] { 2 }, 1UL, 1UL);
+
+        await service.RunOnceAsync(cancellationToken);
+        var young = log.Idempotency.OutcomeBytes;
+        clock.Advance(retention + TimeSpan.FromSeconds(1));
+        await service.RunOnceAsync(cancellationToken);
+
+        _ = await Assert.That(young).IsGreaterThan(0L);
+        _ = await Assert.That(log.Idempotency.OutcomeBytes).IsEqualTo(0L);
+    }
+
+    /// <summary>A follower group whose maintenance keeps failing the same way is logged once, and again after a pass succeeded in between.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RepeatedFollowerFaultLogsOnce(CancellationToken cancellationToken)
+    {
+        const int retryEventId = 4011;
+        using var dir = new TempDirectory("squirix-maintenance-follower-fault");
+        await using var registry = await OpenRegistryAsync(dir, ["n1", "n2", "n3"], null, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+        using var meter = new Meter("test");
+        var metrics = new ReplicationMetrics(meter);
+        var appliers = new ReplicaGroupAppliers(registry, new StubCache(), "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics);
         var log = await SeedAsync(registry, "n2", 3, 3UL, cancellationToken);
-        _ = await Assert.That((await log.AdvanceAppliedAsync(3UL, cancellationToken)).Success).IsTrue();
         _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
-        _ = await Assert.That(await log.CompactThroughAsync(3UL, cancellationToken)).IsEqualTo(GroupCompactionOutcome.Compacted);
-        await AppendFollowerEntryAsync(log, 4UL, cancellationToken);
-        _ = await Assert.That((await log.AdvanceAppliedAsync(4UL, cancellationToken)).Success).IsTrue();
-        return log;
+        var failing = new[] { true };
+        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
+        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(_ =>
+            Volatile.Read(ref failing[0]) ? ValueTask.FromException(new IOException("journal unavailable")) : ValueTask.CompletedTask);
+        var events = new EventRecordingLogger();
+        using var service = new ReplicaLogCompactionService(
+            LeadOwn(committer),
+            durability.Object,
+            (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, int.MaxValue)),
+            metrics,
+            (appliers, registry),
+            events,
+            TimeProvider.System);
+
+        await appliers.For("n2").CatchUpAsync(log, 0UL, 2UL, cancellationToken);
+        await service.RunOnceAsync(cancellationToken);
+        await service.RunOnceAsync(cancellationToken);
+        var repeated = events.Count(retryEventId);
+        Volatile.Write(ref failing[0], false);
+        await service.RunOnceAsync(cancellationToken);
+        Volatile.Write(ref failing[0], true);
+        await appliers.For("n2").CatchUpAsync(log, 2UL, 3UL, cancellationToken);
+        await service.RunOnceAsync(cancellationToken);
+
+        _ = await Assert.That((repeated, events.Count(retryEventId))).IsEqualTo((1, 2));
     }
 
     private static async Task AppendFollowerEntryAsync(IFollowerLog log, ulong index, CancellationToken cancellationToken)
@@ -480,6 +465,9 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
         _ = await Assert.That(appended.Success).IsTrue();
         _ = await Assert.That((await log.AdvanceCommitAsync(index, cancellationToken)).Success).IsTrue();
     }
+
+    private static IFollowerLog OwnedLogOf(ReplicaGroupRegistry registry) =>
+        registry.TryGetLog("n1", out var log) ? log : throw new InvalidOperationException("The group log n1 is not open.");
 
     private static async Task<IFollowerLog> SeedAsync(ReplicaGroupRegistry registry, string groupId, int count, ulong commit, CancellationToken cancellationToken)
     {
@@ -500,6 +488,17 @@ public sealed class ReplicaLogCompactionServiceTests : ServerUnitTestBase
             throw new InvalidOperationException($"The group log {groupId} refused the entries: {appended.RefusalCode}.");
 
         await FollowerLogTestKit.MakeCommitDurableAsync(log, cancellationToken);
+        return log;
+    }
+
+    private static async Task<IFollowerLog> SeedFollowerCompactionAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)
+    {
+        var log = await SeedAsync(registry, "n2", 3, 3UL, cancellationToken);
+        _ = await Assert.That((await log.AdvanceAppliedAsync(3UL, cancellationToken)).Success).IsTrue();
+        _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(await log.CompactThroughAsync(3UL, cancellationToken)).IsEqualTo(GroupCompactionOutcome.Compacted);
+        await AppendFollowerEntryAsync(log, 4UL, cancellationToken);
+        _ = await Assert.That((await log.AdvanceAppliedAsync(4UL, cancellationToken)).Success).IsTrue();
         return log;
     }
 }

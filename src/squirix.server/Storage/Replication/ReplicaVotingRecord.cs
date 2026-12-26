@@ -34,31 +34,30 @@ internal sealed class ReplicaVotingRecord
 
     internal ulong Index { get; }
 
-    internal ulong Term { get; }
+    internal bool IsJoint => Voting.OldVoters != Voting.NewVoters;
 
     internal ImmutableArray<string> Members { get; }
 
-    internal ReplicaVotingConfiguration Voting { get; }
+    internal ulong Term { get; }
 
-    internal bool IsJoint => Voting.OldVoters != Voting.NewVoters;
+    internal ReplicaVotingConfiguration Voting { get; }
 
     internal static bool Matches(ReplicaVotingRecord? expected, ReplicaVotingRecord? received) =>
         expected == null ? received == null : received != null && expected.SameConfiguration(received);
-
-    internal bool IsAtOrBefore(ulong index, ulong term) => Index <= index && Term <= term && (Index != index || Term == term);
 
     internal bool CanVote(string node) => HasIdentity(Voting.Voters, node);
 
     internal bool CanVoteInNewConfiguration(string node) => HasIdentity(Voting.NewVoters, node);
 
-    internal bool Follows(ReplicaVotingRecord? previous, ulong commitIndex) =>
-        previous == null
-            ? Index == 1 && !IsJoint
-            : previous.Index <= commitIndex && previous.Index < Index && previous.Term <= Term &&
-              previous.IsJoint != IsJoint && SameVoterSet(previous, previous.Voting.NewVoters, Voting.OldVoters);
-
     internal bool ConflictsWith(ReplicaVotingRecord proposed, ulong commitIndex) =>
         Index == proposed.Index && (Term == proposed.Term || Index <= commitIndex) && !SameConfiguration(proposed);
+
+    internal bool Follows(ReplicaVotingRecord? previous, ulong commitIndex) => previous == null
+        ? Index == 1 && !IsJoint
+        : previous.Index <= commitIndex && previous.Index < Index && previous.Term <= Term && previous.IsJoint != IsJoint &&
+          SameVoterSet(previous, previous.Voting.NewVoters, Voting.OldVoters);
+
+    internal bool IsAtOrBefore(ulong index, ulong term) => Index <= index && Term <= term && (Index != index || Term == term);
 
     internal bool SameConfiguration(ReplicaVotingRecord other) =>
         Index == other.Index && Term == other.Term && Voting == other.Voting && Members.AsSpan().SequenceEqual(other.Members.AsSpan());
@@ -77,6 +76,17 @@ internal sealed class ReplicaVotingRecord
         return true;
     }
 
+    private bool HasIdentity(ulong voters, string id)
+    {
+        for (var remaining = voters; remaining != 0; remaining &= remaining - 1)
+        {
+            if (string.Equals(Members[BitOperations.TrailingZeroCount(remaining)], id, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
     private bool SameVoterSet(ReplicaVotingRecord other, ulong otherVoters, ulong voters)
     {
         if (BitOperations.PopCount(voters) != BitOperations.PopCount(otherVoters))
@@ -90,16 +100,5 @@ internal sealed class ReplicaVotingRecord
         }
 
         return true;
-    }
-
-    private bool HasIdentity(ulong voters, string id)
-    {
-        for (var remaining = voters; remaining != 0; remaining &= remaining - 1)
-        {
-            if (string.Equals(Members[BitOperations.TrailingZeroCount(remaining)], id, StringComparison.Ordinal))
-                return true;
-        }
-
-        return false;
     }
 }

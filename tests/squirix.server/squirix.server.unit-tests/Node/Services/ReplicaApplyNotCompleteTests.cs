@@ -32,6 +32,47 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
 
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
+    /// <summary>An unseeded copy applies its committed entries once it becomes complete, and none before.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CopyAppliesOnceComplete(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-apply-completes");
+        await using var registry = await OpenAsync(dir, (GroupMemberState.Unseeded, false), cancellationToken);
+        var cache = new StubCache();
+        using var meter = new Meter("test");
+        var appliers = CreateAppliers(registry, cache, meter);
+        var clock = new ParkingClock();
+        using var service = new ReplicaApplyService(
+            registry,
+            appliers,
+            LeadOwnGroup(registry, appliers),
+            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
+            NullLogger<ReplicaApplyService>.Instance,
+            clock);
+        var firstPasses = clock.WhenTimersAsync(2);
+
+        await service.StartAsync(cancellationToken);
+        ulong before;
+        try
+        {
+            await firstPasses.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            before = appliers.For("n2").AppliedIndex;
+            var all = WhenAppliedAsync(cache, 3);
+            _ = registry.TryGetLog("n2", out var log);
+            await log!.CompleteBootstrapAsync(cancellationToken);
+            registry.ApplySignalFor("n2").Notify();
+            await all.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            await service.StopAsync(cancellationToken);
+        }
+
+        await SequenceAssert.EqualAsync(["m1", "k1", "k2"], cache.Applied.ToArray(), StringComparer.Ordinal);
+        _ = await Assert.That((before, appliers.For("n2").AppliedIndex)).IsEqualTo((0UL, 2UL));
+    }
+
     /// <summary>A group whose copy is unseeded or incomplete applies none of its committed entries, while the other group goes on.</summary>
     /// <param name="incomplete">Whether the copy of group n2 is planted incomplete; otherwise it is unseeded.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -46,7 +87,13 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(registry, appliers, LeadOwnGroup(registry, appliers), ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(), NullLogger<ReplicaApplyService>.Instance, clock);
+        using var service = new ReplicaApplyService(
+            registry,
+            appliers,
+            LeadOwnGroup(registry, appliers),
+            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
+            NullLogger<ReplicaApplyService>.Instance,
+            clock);
         var firstPasses = clock.WhenTimersAsync(2);
 
         await service.StartAsync(cancellationToken);
@@ -78,7 +125,13 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, new StubCache(), meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(registry, appliers, LeadOwnGroup(registry, appliers), ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(), NullLogger<ReplicaApplyService>.Instance, clock);
+        using var service = new ReplicaApplyService(
+            registry,
+            appliers,
+            LeadOwnGroup(registry, appliers),
+            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
+            NullLogger<ReplicaApplyService>.Instance,
+            clock);
         var firstPasses = clock.WhenTimersAsync(2);
 
         await service.StartAsync(cancellationToken);
@@ -105,7 +158,13 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, new StubCache(), meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(registry, appliers, LeadOwnGroup(registry, appliers), ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(), NullLogger<ReplicaApplyService>.Instance, clock);
+        using var service = new ReplicaApplyService(
+            registry,
+            appliers,
+            LeadOwnGroup(registry, appliers),
+            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
+            NullLogger<ReplicaApplyService>.Instance,
+            clock);
         var firstPasses = clock.WhenTimersAsync(2);
 
         await service.StartAsync(cancellationToken);
@@ -122,41 +181,6 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
         _ = await Assert.That(block.IsBlocked).IsFalse();
     }
 
-    /// <summary>An unseeded copy applies its committed entries once it becomes complete, and none before.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CopyAppliesOnceComplete(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-apply-completes");
-        await using var registry = await OpenAsync(dir, (GroupMemberState.Unseeded, false), cancellationToken);
-        var cache = new StubCache();
-        using var meter = new Meter("test");
-        var appliers = CreateAppliers(registry, cache, meter);
-        var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(registry, appliers, LeadOwnGroup(registry, appliers), ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(), NullLogger<ReplicaApplyService>.Instance, clock);
-        var firstPasses = clock.WhenTimersAsync(2);
-
-        await service.StartAsync(cancellationToken);
-        ulong before;
-        try
-        {
-            await firstPasses.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-            before = appliers.For("n2").AppliedIndex;
-            var all = WhenAppliedAsync(cache, 3);
-            _ = registry.TryGetLog("n2", out var log);
-            await log!.CompleteBootstrapAsync(cancellationToken);
-            registry.ApplySignalFor("n2").Notify();
-            await all.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            await service.StopAsync(cancellationToken);
-        }
-
-        await SequenceAssert.EqualAsync(["m1", "k1", "k2"], cache.Applied.ToArray(), StringComparer.Ordinal);
-        _ = await Assert.That((before, appliers.For("n2").AppliedIndex)).IsEqualTo((0UL, 2UL));
-    }
-
     /// <summary>An offered copy that a member's append completes applies its committed entries and the appended one, with no other wake-up.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -168,7 +192,13 @@ public sealed class ReplicaApplyNotCompleteTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
         var clock = new ParkingClock();
-        using var service = new ReplicaApplyService(registry, appliers, LeadOwnGroup(registry, appliers), ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(), NullLogger<ReplicaApplyService>.Instance, clock);
+        using var service = new ReplicaApplyService(
+            registry,
+            appliers,
+            LeadOwnGroup(registry, appliers),
+            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
+            NullLogger<ReplicaApplyService>.Instance,
+            clock);
         var firstPasses = clock.WhenTimersAsync(2);
 
         await service.StartAsync(cancellationToken);

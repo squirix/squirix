@@ -55,126 +55,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// A write whose outcome is unknown after its local append reaches the pipeline as the stable commit-unknown contract (gRPC
-    /// Unavailable with COMMIT_OUTCOME_UNKNOWN), and the domain error mapping keeps it that way instead of turning it into a precondition failure.
-    /// The unknown commit is counted once, by the kind of record it carried.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReplicatedUnknownMapsToStableContract(CancellationToken cancellationToken)
-    {
-        using var meter = new Meter("unknown-commit-count");
-        var operations = new ConcurrentQueue<string>();
-        using var listener = new MeterListener();
-        listener.InstrumentPublished = (instrument, target) =>
-        {
-            if (ReferenceEquals(instrument.Meter, meter) && string.Equals(instrument.Name, "squirix_replication_unknown_commit_total", StringComparison.Ordinal))
-                target.EnableMeasurementEvents(instrument, operations);
-        };
-        listener.SetMeasurementEventCallback<long>(static (_, _, tags, state) =>
-        {
-            foreach (var tag in tags)
-            {
-                if (string.Equals(tag.Key, "operation", StringComparison.Ordinal) && state is ConcurrentQueue<string> seen && tag.Value is string operation)
-                    seen.Enqueue(operation);
-            }
-        });
-        listener.Start();
-        var local = new ScriptedApplyCache(ApplyMode.Fail);
-        var log = new LeakRecordingLogger();
-        await using var registry = await OpenRegistryAsync(cancellationToken);
-        await using var committer = CreateCommitter(registry, local, (log, log), metrics: new ReplicationMetrics(meter));
-        var cache = new DomainErrorMappingCacheDecorator<StoredValue>(new ReplicatedCache(local, LedGroupsTestKit.LeadOwn(committer)));
-        var scope = Correlation.CreateScopeState(null, "node-a", "/cache/SetEntry");
-        var request = ICacheRequestContext.Mock(MockBehavior.Strict);
-        _ = request.LogScope.Returns(scope);
-        _ = request.ClusterDirectHint.Returns(null as ClusterDirectHint?);
-
-        var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
-            cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k1"), Entry(), cancellationToken, request.Object),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-        var transport = error.ToServerCallException();
-
-        // The remote owner reports the stable commit-unknown contract over gRPC.
-        var remoteOwner = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
-        _ = remoteOwner
-           .SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-           .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(ServerOpContract.CommitOutcomeUnknown().ToServerCallException()));
-        var forwarded = new DomainErrorMappingCacheDecorator<StoredValue>(remoteOwner.Object);
-        var remote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            forwarded.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k1"), Entry(), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-
-        _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
-        _ = await Assert.That(transport.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-        _ = await Assert.That(transport.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
-        _ = await Assert.That(remote.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-        _ = await Assert.That(remote.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
-        await SequenceAssert.EqualAsync(["user_mutation"], operations.ToArray(), StringComparer.Ordinal);
-        _ = await Assert.That(log.UnknownLevel).IsEqualTo(ServerLogLevel.Warning);
-        _ = await Assert.That(log.UnknownScope).IsSameReferenceAs(scope);
-        _ = await Assert.That(log.UnknownCause?.InnerException?.Message).IsEqualTo("Injected memory apply failure after the majority.");
-    }
-
-    /// <summary>
-    /// A write whose follower never answers ends with COMMIT_OUTCOME_UNKNOWN once a shortened commit budget expires on the committer's clock, with
-    /// its entry kept in the local log.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ShortCommitBudgetYieldsUnknown(CancellationToken cancellationToken)
-    {
-        var local = new ScriptedApplyCache(ApplyMode.Fail);
-        var log = new LeakRecordingLogger();
-        var gateway = new StalledGateway();
-        var clock = new DueTimerClock(ShortCommitBudget);
-        await using var registry = await OpenRegistryAsync(cancellationToken);
-        await using var defaults = CreateCommitter(registry, local, (log, log));
-        await using var committer = new ReplicaGroupCommitter(
-            registry,
-            new TwoNodeLocator(),
-            gateway,
-            local,
-            (OwnedGroup, OwnedGroup),
-            new ReplicaTopologyStamp(Fingerprint, 1),
-            log)
-        {
-            Clock = TimeProvider.System,
-            ShutdownTimeProvider = TimeProvider.System,
-            Recovery = RecoveryLifecycle.Recovered(),
-            Applier = new ReplicaGroupApplier(local, log, OwnedGroup, OwnedGroup),
-            CommitBudget = ShortCommitBudget,
-            BudgetTimeProvider = clock,
-            ShutdownBudget = LogShutdownBudget,
-        };
-        try
-        {
-            var write = committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry(), cancellationToken);
-
-            // The budget runs on the fake clock, so it cannot expire before the follower call; once that call is stalled, the budget is armed
-            // and moving the clock past it ends the commit.
-            await gateway.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            clock.Advance(ShortCommitBudget);
-            var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(write, StallTimeout, TimeProvider.System, cancellationToken);
-
-            _ = await Assert.That(defaults.CommitBudget).IsEqualTo(TimeSpan.FromSeconds(5));
-            _ = await Assert.That(committer.CommitBudget).IsEqualTo(ShortCommitBudget);
-            _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
-            _ = await Assert.That(log.UnknownLevel).IsEqualTo(ServerLogLevel.Warning);
-            _ = await Assert.That(await LastLogIndexAsync(registry, cancellationToken)).IsEqualTo(1UL);
-            _ = await Assert.That(local.Applied.IsEmpty).IsTrue();
-        }
-        finally
-        {
-            gateway.Release();
-        }
-    }
-
-    /// <summary>
     /// Disposing the committer while a write past its majority is stuck in the memory apply returns within the shutdown budget, logs the
     /// leak, refuses new writes, and leaves the in-flight write to complete once the apply recovers.
     /// </summary>
@@ -209,6 +89,53 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
             local.ReleaseApply();
             await committer.DisposeAsync();
         }
+    }
+
+    /// <summary>
+    /// A new operation refused because the group idempotency state is full gets a retryable refusal before anything is appended, and the
+    /// refusal is counted once; the committer keeps running: a retry of a recorded operation still replays its outcome.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FullIdempotencyRefusesRetryably(CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("refusal-count");
+        var counted = new long[1];
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, target) =>
+        {
+            if (ReferenceEquals(instrument.Meter, meter) && string.Equals(instrument.Name, "squirix_replication_idempotency_refusals_total", StringComparison.Ordinal))
+                target.EnableMeasurementEvents(instrument, counted);
+        };
+        listener.SetMeasurementEventCallback<long>(static (_, value, _, state) => Interlocked.Add(ref Unsafe.As<long[]>(state)![0], value));
+        listener.Start();
+        var local = new ScriptedApplyCache(ApplyMode.Fail);
+        local.Recover();
+        await using var registry = await OpenRegistryAsync(
+            [OwnedGroup],
+            new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, IdempotencyCapacity = 1 },
+            NullLoggerFactory.Instance,
+            cancellationToken);
+        await using var committer = CreateCommitter(
+            registry,
+            local,
+            (new LeakRecordingLogger(), NullLogger<ReplicaGroupCommitter>.Instance),
+            metrics: new ReplicationMetrics(meter));
+        var recorded = NewOperationId();
+        await committer.CommitSetAsync(recorded, "cache", "k1", Entry(), cancellationToken);
+
+        var refused = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var logIndex = await LastLogIndexAsync(registry, cancellationToken);
+        await committer.CommitSetAsync(recorded, "cache", "k1", Entry(), cancellationToken);
+
+        _ = await Assert.That(refused.Code).IsEqualTo(SquirixErrorCode.TooManyRequests);
+        _ = await Assert.That(logIndex).IsEqualTo(1UL);
+        _ = await Assert.That(await LastLogIndexAsync(registry, cancellationToken)).IsEqualTo(1UL);
+        _ = await Assert.That(Interlocked.Read(ref counted[0])).IsEqualTo(1L);
     }
 
     /// <summary>
@@ -281,6 +208,39 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>
+    /// While a committed entry is still unapplied, a new write is refused before its local append with a definite, retryable error
+    /// (not COMMIT_OUTCOME_UNKNOWN), because its outcome would be prepared from memory that misses the entry; once the apply recovers,
+    /// the retried write applies after the entry, in log order.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PendingApplyRefusesWriteDefinitely(CancellationToken cancellationToken)
+    {
+        var local = new ScriptedApplyCache(ApplyMode.Fail);
+        await using var registry = await OpenRegistryAsync(cancellationToken);
+        await using var committer = CreateCommitter(registry, local, (new LeakRecordingLogger(), NullLogger<ReplicaGroupCommitter>.Instance));
+        var first = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await Assert.That(first.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+
+        var refused = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await Assert.That(refused.Code).IsEqualTo(SquirixErrorCode.TooManyRequests);
+        _ = await Assert.That(refused.ToServerCallException().StatusCode).IsEqualTo(FrameStatus.ResourceExhausted);
+        _ = await Assert.That(await LastLogIndexAsync(registry, cancellationToken)).IsEqualTo(1UL);
+
+        local.Recover();
+        await committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken);
+        await SequenceAssert.EqualAsync(["k1", "k2"], local.Applied.ToArray(), StringComparer.Ordinal);
+    }
+
+    /// <summary>
     /// With one group log stuck in a flush, the registry dispose closes the other log without waiting for the stuck one's budget, which
     /// runs on a fake clock that moves only after the idle log closed, and returns once that single budget expired; the other group's directory can be reopened.
     /// </summary>
@@ -350,36 +310,69 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>
-    /// While a committed entry is still unapplied, a new write is refused before its local append with a definite, retryable error
-    /// (not COMMIT_OUTCOME_UNKNOWN), because its outcome would be prepared from memory that misses the entry; once the apply recovers,
-    /// the retried write applies after the entry, in log order.
+    /// A write whose outcome is unknown after its local append reaches the pipeline as the stable commit-unknown contract (gRPC
+    /// Unavailable with COMMIT_OUTCOME_UNKNOWN), and the domain error mapping keeps it that way instead of turning it into a precondition failure.
+    /// The unknown commit is counted once, by the kind of record it carried.
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task PendingApplyRefusesWriteDefinitely(CancellationToken cancellationToken)
+    public async Task ReplicatedUnknownMapsToStableContract(CancellationToken cancellationToken)
     {
+        using var meter = new Meter("unknown-commit-count");
+        var operations = new ConcurrentQueue<string>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, target) =>
+        {
+            if (ReferenceEquals(instrument.Meter, meter) && string.Equals(instrument.Name, "squirix_replication_unknown_commit_total", StringComparison.Ordinal))
+                target.EnableMeasurementEvents(instrument, operations);
+        };
+        listener.SetMeasurementEventCallback<long>(static (_, _, tags, state) =>
+        {
+            foreach (var tag in tags)
+            {
+                if (string.Equals(tag.Key, "operation", StringComparison.Ordinal) && state is ConcurrentQueue<string> seen && tag.Value is string operation)
+                    seen.Enqueue(operation);
+            }
+        });
+        listener.Start();
         var local = new ScriptedApplyCache(ApplyMode.Fail);
+        var log = new LeakRecordingLogger();
         await using var registry = await OpenRegistryAsync(cancellationToken);
-        await using var committer = CreateCommitter(registry, local, (new LeakRecordingLogger(), NullLogger<ReplicaGroupCommitter>.Instance));
-        var first = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
-            committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry(), cancellationToken),
+        await using var committer = CreateCommitter(registry, local, (log, log), metrics: new ReplicationMetrics(meter));
+        var cache = new DomainErrorMappingCacheDecorator<StoredValue>(new ReplicatedCache(local, LedGroupsTestKit.LeadOwn(committer)));
+        var scope = Correlation.CreateScopeState(null, "node-a", "/cache/SetEntry");
+        var request = ICacheRequestContext.Mock(MockBehavior.Strict);
+        _ = request.LogScope.Returns(scope);
+        _ = request.ClusterDirectHint.Returns(null as ClusterDirectHint?);
+
+        var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k1"), Entry(), cancellationToken, request.Object),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
-        _ = await Assert.That(first.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+        var transport = error.ToServerCallException();
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
-            committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken),
+        // The remote owner reports the stable commit-unknown contract over gRPC.
+        var remoteOwner = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
+        _ = remoteOwner
+           .SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+           .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(ServerOpContract.CommitOutcomeUnknown().ToServerCallException()));
+        var forwarded = new DomainErrorMappingCacheDecorator<StoredValue>(remoteOwner.Object);
+        var remote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarded.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k1"), Entry(), cancellationToken),
             TimeSpan.FromSeconds(30),
             TimeProvider.System,
             cancellationToken);
-        _ = await Assert.That(refused.Code).IsEqualTo(SquirixErrorCode.TooManyRequests);
-        _ = await Assert.That(refused.ToServerCallException().StatusCode).IsEqualTo(FrameStatus.ResourceExhausted);
-        _ = await Assert.That(await LastLogIndexAsync(registry, cancellationToken)).IsEqualTo(1UL);
 
-        local.Recover();
-        await committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken);
-        await SequenceAssert.EqualAsync(["k1", "k2"], local.Applied.ToArray(), StringComparer.Ordinal);
+        _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+        _ = await Assert.That(transport.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(transport.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
+        _ = await Assert.That(remote.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(remote.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
+        await SequenceAssert.EqualAsync(["user_mutation"], operations.ToArray(), StringComparer.Ordinal);
+        _ = await Assert.That(log.UnknownLevel).IsEqualTo(ServerLogLevel.Warning);
+        _ = await Assert.That(log.UnknownScope).IsSameReferenceAs(scope);
+        _ = await Assert.That(log.UnknownCause?.InnerException?.Message).IsEqualTo("Injected memory apply failure after the majority.");
     }
 
     /// <summary>
@@ -428,51 +421,80 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
     }
 
     /// <summary>
-    /// A new operation refused because the group idempotency state is full gets a retryable refusal before anything is appended, and the
-    /// refusal is counted once; the committer keeps running: a retry of a recorded operation still replays its outcome.
+    /// A write whose follower never answers ends with COMMIT_OUTCOME_UNKNOWN once a shortened commit budget expires on the committer's clock, with
+    /// its entry kept in the local log.
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task FullIdempotencyRefusesRetryably(CancellationToken cancellationToken)
+    public async Task ShortCommitBudgetYieldsUnknown(CancellationToken cancellationToken)
     {
-        using var meter = new Meter("refusal-count");
-        var counted = new long[1];
-        using var listener = new MeterListener();
-        listener.InstrumentPublished = (instrument, target) =>
-        {
-            if (ReferenceEquals(instrument.Meter, meter) && string.Equals(instrument.Name, "squirix_replication_idempotency_refusals_total", StringComparison.Ordinal))
-                target.EnableMeasurementEvents(instrument, counted);
-        };
-        listener.SetMeasurementEventCallback<long>(static (_, value, _, state) => Interlocked.Add(ref Unsafe.As<long[]>(state)![0], value));
-        listener.Start();
         var local = new ScriptedApplyCache(ApplyMode.Fail);
-        local.Recover();
-        await using var registry = await OpenRegistryAsync(
-            [OwnedGroup],
-            new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, IdempotencyCapacity = 1 },
-            NullLoggerFactory.Instance,
-            cancellationToken);
-        await using var committer = CreateCommitter(
+        var log = new LeakRecordingLogger();
+        var gateway = new StalledGateway();
+        var clock = new DueTimerClock(ShortCommitBudget);
+        await using var registry = await OpenRegistryAsync(cancellationToken);
+        await using var defaults = CreateCommitter(registry, local, (log, log));
+        await using var committer = new ReplicaGroupCommitter(
             registry,
+            new TwoNodeLocator(),
+            gateway,
             local,
-            (new LeakRecordingLogger(), NullLogger<ReplicaGroupCommitter>.Instance),
-            metrics: new ReplicationMetrics(meter));
-        var recorded = NewOperationId();
-        await committer.CommitSetAsync(recorded, "cache", "k1", Entry(), cancellationToken);
+            (OwnedGroup, OwnedGroup),
+            new ReplicaTopologyStamp(Fingerprint, 1),
+            log)
+        {
+            Clock = TimeProvider.System,
+            ShutdownTimeProvider = TimeProvider.System,
+            Recovery = RecoveryLifecycle.Recovered(),
+            Applier = new ReplicaGroupApplier(local, log, OwnedGroup, OwnedGroup),
+            CommitBudget = ShortCommitBudget,
+            BudgetTimeProvider = clock,
+            ShutdownBudget = LogShutdownBudget,
+        };
+        try
+        {
+            var write = committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry(), cancellationToken);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
-            committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry(), cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-        var logIndex = await LastLogIndexAsync(registry, cancellationToken);
-        await committer.CommitSetAsync(recorded, "cache", "k1", Entry(), cancellationToken);
+            // The budget runs on the fake clock, so it cannot expire before the follower call; once that call is stalled, the budget is armed
+            // and moving the clock past it ends the commit.
+            await gateway.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            clock.Advance(ShortCommitBudget);
+            var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(write, StallTimeout, TimeProvider.System, cancellationToken);
 
-        _ = await Assert.That(refused.Code).IsEqualTo(SquirixErrorCode.TooManyRequests);
-        _ = await Assert.That(logIndex).IsEqualTo(1UL);
-        _ = await Assert.That(await LastLogIndexAsync(registry, cancellationToken)).IsEqualTo(1UL);
-        _ = await Assert.That(Interlocked.Read(ref counted[0])).IsEqualTo(1L);
+            _ = await Assert.That(defaults.CommitBudget).IsEqualTo(TimeSpan.FromSeconds(5));
+            _ = await Assert.That(committer.CommitBudget).IsEqualTo(ShortCommitBudget);
+            _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+            _ = await Assert.That(log.UnknownLevel).IsEqualTo(ServerLogLevel.Warning);
+            _ = await Assert.That(await LastLogIndexAsync(registry, cancellationToken)).IsEqualTo(1UL);
+            _ = await Assert.That(local.Applied.IsEmpty).IsTrue();
+        }
+        finally
+        {
+            gateway.Release();
+        }
     }
+
+    private static ReplicaGroupCommitter CreateCommitter(
+        ReplicaGroupRegistry registry,
+        IRequestCache<StoredValue> local,
+        (IServerLogger<ReplicaGroupCommitter> Committer, IServerLogger<ReplicaGroupCommitter> Applier) logs,
+        IReplicaRpcGateway? gateway = null,
+        ReplicationMetrics? metrics = null)
+    {
+        var replicaRpcGateway = gateway ?? new AcceptingGateway();
+        return new ReplicaGroupCommitter(registry, new TwoNodeLocator(), replicaRpcGateway, local, ("n1", "n1"), new ReplicaTopologyStamp(Fingerprint, 1), logs.Committer)
+        {
+            Metrics = metrics,
+            Clock = TimeProvider.System,
+            ShutdownTimeProvider = TimeProvider.System,
+            BudgetTimeProvider = TimeProvider.System,
+            Recovery = RecoveryLifecycle.Recovered(),
+            Applier = new ReplicaGroupApplier(local, logs.Applier, "n1", "n1"),
+            ShutdownBudget = TimeSpan.FromMilliseconds(200),
+        };
+    }
+
+    private static NodeCacheEntry<StoredValue> Entry() => new() { Value = StoredValue.FromText("v"), Version = 1 };
 
     /// <summary>Commits a write whose apply fails after its majority, then demotes the follower so the next write drops the started state.</summary>
     /// <param name="committer">The committer under test.</param>
@@ -499,37 +521,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         _ = await Assert.That(refusal.StatusCode).IsEqualTo(FrameStatus.Unavailable);
     }
 
-    private static async Task<ulong> LastLogIndexAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)
-    {
-        if (!registry.TryGetLog("n1", out var log))
-            throw new InvalidOperationException("The owned group log is not open.");
-
-        var status = await log.GetStatusAsync(cancellationToken);
-        return status.LastLogIndex;
-    }
-
-    private static ReplicaGroupCommitter CreateCommitter(
-        ReplicaGroupRegistry registry,
-        IRequestCache<StoredValue> local,
-        (IServerLogger<ReplicaGroupCommitter> Committer, IServerLogger<ReplicaGroupCommitter> Applier) logs,
-        IReplicaRpcGateway? gateway = null,
-        ReplicationMetrics? metrics = null)
-    {
-        var replicaRpcGateway = gateway ?? new AcceptingGateway();
-        return new ReplicaGroupCommitter(registry, new TwoNodeLocator(), replicaRpcGateway, local, ("n1", "n1"), new ReplicaTopologyStamp(Fingerprint, 1), logs.Committer)
-        {
-            Metrics = metrics,
-            Clock = TimeProvider.System,
-            ShutdownTimeProvider = TimeProvider.System,
-            BudgetTimeProvider = TimeProvider.System,
-            Recovery = RecoveryLifecycle.Recovered(),
-            Applier = new ReplicaGroupApplier(local, logs.Applier, "n1", "n1"),
-            ShutdownBudget = TimeSpan.FromMilliseconds(200),
-        };
-    }
-
-    private static NodeCacheEntry<StoredValue> Entry() => new() { Value = StoredValue.FromText("v"), Version = 1 };
-
     /// <summary>Tells whether the log file can be opened exclusively, which holds only once its follower log closed its handle.</summary>
     /// <param name="path">The follower log file path.</param>
     /// <returns><see langword="true" /> when no follower log holds the file open.</returns>
@@ -546,13 +537,16 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         }
     }
 
-    private static string NewOperationId() => Guid.NewGuid().ToString("N");
-
-    private static FollowerLogOptions StallOptions(StallableFollowerLogFaultHooks hooks)
+    private static async Task<ulong> LastLogIndexAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)
     {
-        var system = TimeProvider.System;
-        return new FollowerLogOptions { ShutdownTimeProvider = system, TimeProvider = system, FaultHooks = hooks, ShutdownBudget = LogShutdownBudget };
+        if (!registry.TryGetLog("n1", out var log))
+            throw new InvalidOperationException("The owned group log is not open.");
+
+        var status = await log.GetStatusAsync(cancellationToken);
+        return status.LastLogIndex;
     }
+
+    private static string NewOperationId() => Guid.NewGuid().ToString("N");
 
     /// <summary>
     /// Releases the stall, disposes the committer and the registry, and closes the log handle a timed-out dispose leaked, as the
@@ -582,6 +576,12 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         }
     }
 
+    private static FollowerLogOptions StallOptions(StallableFollowerLogFaultHooks hooks)
+    {
+        var system = TimeProvider.System;
+        return new FollowerLogOptions { ShutdownTimeProvider = system, TimeProvider = system, FaultHooks = hooks, ShutdownBudget = LogShutdownBudget };
+    }
+
     private Task<ReplicaGroupRegistry> OpenRegistryAsync(CancellationToken cancellationToken) =>
         OpenRegistryAsync([OwnedGroup], null, NullLoggerFactory.Instance, cancellationToken);
 
@@ -605,25 +605,6 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         }
 
         return registry;
-    }
-
-    /// <summary>Follower double whose appends stay unanswered until released, and then fail the transport.</summary>
-    [ThreadSafe]
-    private sealed class StalledGateway : IReplicaRpcGateway
-    {
-        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        internal Task Entered => _entered.Task;
-
-        public async Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
-        {
-            _ = _entered.TrySetResult();
-            await _released.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-            throw new IOException("follower is down");
-        }
-
-        internal void Release() => _ = _released.TrySetResult();
     }
 
     /// <summary>
@@ -690,5 +671,24 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
 
             return count;
         }
+    }
+
+    /// <summary>Follower double whose appends stay unanswered until released, and then fail the transport.</summary>
+    [ThreadSafe]
+    private sealed class StalledGateway : IReplicaRpcGateway
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal Task Entered => _entered.Task;
+
+        public async Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
+        {
+            _ = _entered.TrySetResult();
+            await _released.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            throw new IOException("follower is down");
+        }
+
+        internal void Release() => _ = _released.TrySetResult();
     }
 }

@@ -26,8 +26,8 @@ internal static partial class RangeReplaySetup
     internal sealed class QuotaFixture
     {
         private readonly CatalogCheckpoint _catalog;
-        private readonly RangeTransferPayload _payload;
         private readonly RequestCacheAdapter<StoredValue> _local;
+        private readonly RangeTransferPayload _payload;
 
         internal QuotaFixture(FusedWriteHarness harness)
         {
@@ -54,13 +54,25 @@ internal static partial class RangeReplaySetup
 
         internal FakeTimeProvider Clock { get; } = new(DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000));
 
-        internal CatalogGroupPlan Plan { get; }
-
         internal RangeChange Move { get; }
+
+        internal ICacheOwner<StoredValue> Owner { get; }
 
         internal RangeParticipant Participant { get; }
 
-        internal ICacheOwner<StoredValue> Owner { get; }
+        internal CatalogGroupPlan Plan { get; }
+
+        internal async Task<RangeGroupImage> CommitAsync(IFollowerLog log, PreparedReplicaMutation mutation, CancellationToken token)
+        {
+            var index = mutation.LogIndex;
+            var entry = new FollowerLogEntry(index, mutation.Term, mutation.CanonicalPayload);
+            var request = new FollowerLogAppendRequest("b", 2, index - 1, index == 2 ? 1UL : 2UL, index - 1, new[] { entry });
+            _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
+            _ = await log.AdvanceCommitAsync(index, token);
+            var applied = await Participant.ApplyMutationAsync(entry, _local, log.Idempotency, token);
+            _ = await log.AdvanceAppliedAsync(index, token);
+            return applied.Image;
+        }
 
         internal RangeParticipant CreateParticipant() => new(
             ClusterId,
@@ -68,6 +80,13 @@ internal static partial class RangeReplaySetup
             () => _catalog,
             _payload,
             static (_, _) => throw new InvalidOperationException("Unexpected source activation."));
+
+        internal ReplicaMutationFactory Factory(Func<CacheKey, string, (bool Exists, CacheKey? Victim)>? inspect) => new(_local, Plan.StorageId, 2, Clock, NullLogger.Instance)
+        {
+            EntryPolicy = new ReplicaEntryPolicy(ClusterId, true, 3),
+            RangeWriter = Participant,
+            InspectGrant = inspect,
+        };
 
         internal async Task<IFollowerLog> OpenGroupAsync(ReplicaGroupRegistry registry, CancellationToken token)
         {
@@ -82,32 +101,11 @@ internal static partial class RangeReplaySetup
             return log;
         }
 
-        internal ReplicaMutationFactory Factory(Func<CacheKey, string, (bool Exists, CacheKey? Victim)>? inspect) =>
-            new(_local, Plan.StorageId, 2, Clock, NullLogger.Instance)
-            {
-                EntryPolicy = new ReplicaEntryPolicy(ClusterId, true, 3),
-                RangeWriter = Participant,
-                InspectGrant = inspect,
-            };
-
-        internal PreparedReplicaMutation Set(ReplicaMutationFactory factory, CacheKey key, ulong index, DateTime? deadline = null) =>
-            factory.PrepareSet(
-                Guid.CreateVersion7(Clock.GetUtcNow()).ToString("N"),
-                key.Namespace,
-                key.Key,
-                new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(Convert.ToInt64(index)), 1, deadline),
-                index);
-
-        internal async Task<RangeGroupImage> CommitAsync(IFollowerLog log, PreparedReplicaMutation mutation, CancellationToken token)
-        {
-            var index = mutation.LogIndex;
-            var entry = new FollowerLogEntry(index, mutation.Term, mutation.CanonicalPayload);
-            var request = new FollowerLogAppendRequest("b", 2, index - 1, index == 2 ? 1UL : 2UL, index - 1, new[] { entry });
-            _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
-            _ = await log.AdvanceCommitAsync(index, token);
-            var applied = await Participant.ApplyMutationAsync(entry, _local, log.Idempotency, token);
-            _ = await log.AdvanceAppliedAsync(index, token);
-            return applied.Image;
-        }
+        internal PreparedReplicaMutation Set(ReplicaMutationFactory factory, CacheKey key, ulong index, DateTime? deadline = null) => factory.PrepareSet(
+            Guid.CreateVersion7(Clock.GetUtcNow()).ToString("N"),
+            key.Namespace,
+            key.Key,
+            new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(Convert.ToInt64(index)), 1, deadline),
+            index);
     }
 }

@@ -29,8 +29,7 @@ internal sealed class ProcessPortReservation : IDisposable
     /// <summary>Checks that the reserved endpoint refuses connections before the child starts.</summary>
     /// <param name="cancellationToken">Test cancellation.</param>
     /// <returns>A task that completes after the connection is refused.</returns>
-    internal Task AssertNoListenerAsync(CancellationToken cancellationToken) =>
-        PortListenerProbe.AssertNoListenerAsync(Uri.Port, cancellationToken);
+    internal Task AssertNoListenerAsync(CancellationToken cancellationToken) => PortListenerProbe.AssertNoListenerAsync(Uri.Port, cancellationToken);
 
     /// <summary>Closes the socket immediately before starting the child, retaining the in-process reservation and process-wide slice claim.</summary>
     internal void ReleaseForStart() => _port?.Dispose();

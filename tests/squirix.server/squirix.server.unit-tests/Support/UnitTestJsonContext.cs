@@ -5,8 +5,10 @@ using Squirix.Server.Core;
 namespace Squirix.Server.UnitTests.Support;
 
 /// <summary>Source-generated JSON metadata for unit-test payload DTOs (AOT-safe, no reflection).</summary>
-/// <remarks>Registered with <see cref="ServerSerializerMetadata" /> at an assembly load so product
-/// serializer paths resolve test DTOs through the metadata chain.</remarks>
+/// <remarks>
+/// Registered with <see cref="ServerSerializerMetadata" /> at an assembly load so product
+/// serializer paths resolve test DTOs through the metadata chain.
+/// </remarks>
 [JsonSourceGenerationOptions(RespectNullableAnnotations = false, RespectRequiredConstructorParameters = false)]
 [JsonSerializable(typeof(SamplePayload))]
 [JsonSerializable(typeof(ValuePayload))]

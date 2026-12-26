@@ -21,14 +21,14 @@ internal sealed class JournalRecord
     /// <summary>Gets or sets idempotency response bytes; only set for <see cref="JournalOperationKind.IdempotencyOutcome" />.</summary>
     internal ReadOnlyMemory<byte> IdempotencyResponseBytes { get; set; }
 
+    /// <summary>Gets or sets the cache key for the operation.</summary>
+    internal CacheKey Key { get; set; } = CacheKey.Default(string.Empty);
+
     /// <summary>Gets or sets the request fingerprint stamped next to <see cref="MutationOperationId" />; <see langword="null" /> when the frame carries none.</summary>
     internal string? MutationFingerprint { get; set; }
 
     /// <summary>Gets or sets cache mutation operation id; set for mutation records appended inside an idempotent RPC scope.</summary>
     internal string? MutationOperationId { get; set; }
-
-    /// <summary>Gets or sets the cache key for the operation.</summary>
-    internal CacheKey Key { get; set; } = CacheKey.Default(string.Empty);
 
     /// <summary>Gets or sets the journal operation kind.</summary>
     internal JournalOperationKind Operation { get; set; }

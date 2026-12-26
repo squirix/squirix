@@ -168,9 +168,6 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
     /// <summary>Gets the quorum that records acknowledgements.</summary>
     internal ReplicaCommitQuorum Quorum { get; }
 
-    /// <summary>Gets the identities of the durable replica slot table of a dynamic coordinator.</summary>
-    internal ReplicaVotingRecord? VotingRecord { get; init; }
-
     /// <summary>Initializes the total dispose wait for owned work before it is abandoned; 5 seconds unless set.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The budget is not positive.</exception>
     internal TimeSpan ShutdownBudget
@@ -187,6 +184,9 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
     /// <summary>Initializes the owner callback that reports, with the shutdown budget, a dispose that leaked the gates to a running commit.</summary>
     /// <remarks>This namespace does not log; the owner turns the report into an error log. Unset, the leak is not reported.</remarks>
     internal Action<TimeSpan>? ShutdownLeakReporter { private get; init; }
+
+    /// <summary>Gets the identities of the durable replica slot table of a dynamic coordinator.</summary>
+    internal ReplicaVotingRecord? VotingRecord { get; init; }
 
     /// <summary>Observes all owned post-appending work before releasing resources.</summary>
     /// <returns>An asynchronous operation.</returns>
@@ -329,7 +329,12 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
     /// <param name="attempt">The attempt state of the run.</param>
     /// <param name="callerCancellation">The caller cancellation token.</param>
     /// <returns>The result payload of the run.</returns>
-    internal async Task<ReadOnlyMemory<byte>> ExecuteAsync(PreparedReplicaMutation[] run, bool batch, TimeSpan timeout, ReplicaCommitAttempt attempt, CancellationToken callerCancellation)
+    internal async Task<ReadOnlyMemory<byte>> ExecuteAsync(
+        PreparedReplicaMutation[] run,
+        bool batch,
+        TimeSpan timeout,
+        ReplicaCommitAttempt attempt,
+        CancellationToken callerCancellation)
     {
         // Counted from the start to the end of the body, so dispose sees a run whose per-entry resolution already removed its operations.
         PendingApply.EnterExecution();

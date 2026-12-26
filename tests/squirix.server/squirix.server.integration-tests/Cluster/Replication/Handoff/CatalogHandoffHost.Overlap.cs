@@ -50,7 +50,11 @@ internal static partial class CatalogHandoffHost
                 var receipt = await Batch.FreezeAsync(metadata, pending, token);
                 _ = await Assert.That(model.Freeze(pending.Slot, pending.AttemptIndex)).IsTrue();
                 byte[] bytes = [1];
-                await RejectAsync(pair.Target, metadata, new RangeTransferRecord(stale, default, RangeTransferStep.Chunk, receipt.Position, 0, ReplicaTargetStageDigest.Hash(bytes), bytes), token);
+                await RejectAsync(
+                    pair.Target,
+                    metadata,
+                    new RangeTransferRecord(stale, default, RangeTransferStep.Chunk, receipt.Position, 0, ReplicaTargetStageDigest.Hash(bytes), bytes),
+                    token);
                 await scenario.DecideAsync(metadata, pending, model, keys, token);
                 await RejectActivationAsync(metadata, pair, target, pending, stale, token);
                 await scenario.PublishAsync(metadata, pending, model, keys, token);
@@ -62,8 +66,58 @@ internal static partial class CatalogHandoffHost
                 await scenario.EvidenceAsync(metadata, "verified", keys, model, token);
             }
 
+            private static async Task RejectActivationAsync(
+                Authority metadata,
+                (Authority Source, Authority Target) pair,
+                Guid target,
+                ParallelBatch pending,
+                RangeTransferIdentity stale,
+                CancellationToken token)
+            {
+                var view = metadata.App.Services.Require<CatalogHostState>().Current!;
+                await CreateRace.WaitForViewsAsync(pair, view.Revision, token);
+                var proof = RangeHandoffProof.Find(view, pending.Intent)!;
+                var stage = await RangeHandoffDriver.ReadLocalAsync(pair.Target.Committer, target, pending.Intent, token);
+                _ = await Assert.That(stage!.Identity).IsEqualTo(pending.Intent);
+                _ = await Assert.That(stage.Position).IsEqualTo(proof.Ready!.Value);
+                await RejectAsync(
+                    pair.Target,
+                    metadata,
+                    new RangeTransferRecord(
+                        stale,
+                        default,
+                        RangeTransferStep.Activate,
+                        proof.Barrier!.Value,
+                        stage.Sequence,
+                        proof.Digest!,
+                        Seal: stage.Position,
+                        Decision: new HandoffLogPosition(proof.Decision, proof.DecisionTerm)),
+                    token);
+            }
+
+            private static async Task RejectAsync(Authority endpoint, Authority metadata, RangeTransferRecord record, CancellationToken token)
+            {
+                var request = new RangePeerFrame
+                {
+                    Action = RangePeerAction.Append,
+                    Group = record.Group,
+                    Identity = record.Identity,
+                    Term = endpoint.Term,
+                    Record = record,
+                };
+                _ = await Assert.That(request.IsRequest()).IsTrue();
+                var handler = endpoint.App.Services.Require<IRangeHandoffHandler>();
+                var sender = metadata.App.Services.Require<CatalogHostState>().LocalNodeId;
+                _ = await Assert.That(await handler.ExecuteRangeAsync(sender, request, token)).IsNull();
+            }
+
             private static async Task<(RangeTransferIdentity Stale, CatalogCheckpoint Refused)> RejectRivalAsync(
-                Authority metadata, RangeChange rival, ParallelBatch pending, SlotRangeTrace model, (RangeRoute Owner, Guid Target) range, CancellationToken token)
+                Authority metadata,
+                RangeChange rival,
+                ParallelBatch pending,
+                SlotRangeTrace model,
+                (RangeRoute Owner, Guid Target) range,
+                CancellationToken token)
             {
                 var (owner, target) = range;
                 var view = metadata.App.Services.Require<CatalogHostState>().Current!;
@@ -86,32 +140,7 @@ internal static partial class CatalogHandoffHost
                 return (stale, refused);
             }
 
-            private static async Task RejectActivationAsync(
-                Authority metadata, (Authority Source, Authority Target) pair, Guid target, ParallelBatch pending, RangeTransferIdentity stale, CancellationToken token)
-            {
-                var view = metadata.App.Services.Require<CatalogHostState>().Current!;
-                await CreateRace.WaitForViewsAsync(pair, view.Revision, token);
-                var proof = RangeHandoffProof.Find(view, pending.Intent)!;
-                var stage = await RangeHandoffDriver.ReadLocalAsync(pair.Target.Committer, target, pending.Intent, token);
-                _ = await Assert.That(stage!.Identity).IsEqualTo(pending.Intent);
-                _ = await Assert.That(stage.Position).IsEqualTo(proof.Ready!.Value);
-                await RejectAsync(
-                    pair.Target,
-                    metadata,
-                    new RangeTransferRecord(
-                    stale,
-                    default,
-                    RangeTransferStep.Activate,
-                    proof.Barrier!.Value,
-                    stage.Sequence,
-                    proof.Digest!,
-                    Seal: stage.Position,
-                    Decision: new HandoffLogPosition(proof.Decision, proof.DecisionTerm)),
-                    token);
-            }
-
-            private static async Task<ParallelBatch> ReserveOverlapAsync(
-                Authority metadata, RangeChange first, RangeChange rival, Keys key, CancellationToken token)
+            private static async Task<ParallelBatch> ReserveOverlapAsync(Authority metadata, RangeChange first, RangeChange rival, Keys key, CancellationToken token)
             {
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
                 var before = catalog.Current!;
@@ -137,22 +166,6 @@ internal static partial class CatalogHandoffHost
                 var rejected = await metadata.Committer.CommitCatalogAsync(Batch.Reserve(catalog.Current!, rival), token);
                 _ = await Assert.That(RangeHandoffProof.Find(rejected, stale)).IsNull();
                 return new ParallelBatch(rejected, id, key);
-            }
-
-            private static async Task RejectAsync(Authority endpoint, Authority metadata, RangeTransferRecord record, CancellationToken token)
-            {
-                var request = new RangePeerFrame
-                {
-                    Action = RangePeerAction.Append,
-                    Group = record.Group,
-                    Identity = record.Identity,
-                    Term = endpoint.Term,
-                    Record = record,
-                };
-                _ = await Assert.That(request.IsRequest()).IsTrue();
-                var handler = endpoint.App.Services.Require<IRangeHandoffHandler>();
-                var sender = metadata.App.Services.Require<CatalogHostState>().LocalNodeId;
-                _ = await Assert.That(await handler.ExecuteRangeAsync(sender, request, token)).IsNull();
             }
         }
     }

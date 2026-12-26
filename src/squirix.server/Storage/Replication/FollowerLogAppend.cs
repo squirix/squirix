@@ -114,8 +114,58 @@ internal static class FollowerLogAppend
     /// <remarks>Callers hold the log gate.</remarks>
     internal static ulong EffectiveCommitIndex(IFollowerLogState owner) => Math.Max(owner.Meta.CommitIndex, owner.CommitHint);
 
+    /// <summary>Tells whether a failed metadata publish fails readiness.</summary>
+    /// <param name="exception">The failure.</param>
+    /// <returns>
+    /// <see langword="false" /> for cancellation and a dispose, which say nothing about the storage: cancellation lets the caller retry, and a write faulted by a dispose may
+    /// still land and is reconciled by restart recovery.
+    /// </returns>
+    internal static bool FailsReadiness(Exception exception) => exception is not (OperationCanceledException or ObjectDisposedException);
+
     internal static bool IsLogUpToDate(ulong candidateLastTerm, ulong candidateLastIndex, ulong localLastTerm, ulong localLastIndex) =>
         candidateLastTerm != localLastTerm ? candidateLastTerm > localLastTerm : candidateLastIndex >= localLastIndex;
+
+    /// <summary>
+    /// Persists a vote grant or a term step into both metadata slots, answering after the first copy is durable: the mirror copy is written
+    /// right after by the same work item and is left pending on the owner. Fails readiness like <see cref="PersistMetaOrFailReadinessAsync" />.
+    /// </summary>
+    /// <param name="journal">The storage surface.</param>
+    /// <param name="owner">The owning follower log.</param>
+    /// <param name="candidate">The metadata to store in both slots.</param>
+    /// <param name="cancellationToken">Cancellation token; it bounds the wait for an earlier mirror copy and the scheduling, not the write.</param>
+    /// <returns>A task that completes once the first copy is durable; the mirror copy may still be pending.</returns>
+    /// <remarks>
+    /// A failed first copy writes no mirror copy and is reported here. A failed mirror copy is reported by the next metadata publish, or by the
+    /// next gate entry that finds it finished; the first copy stays the durable record.
+    /// </remarks>
+    internal static async Task PersistDeferredMirrorOrFailAsync(
+        FollowerLogJournal journal,
+        IFollowerLogContext owner,
+        GroupLogMetadata candidate,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await AwaitPendingMirrorAsync(journal, cancellationToken).ConfigureAwait(false);
+            var (firstCopy, mirror) = FollowerLogDurable.PersistMetaDeferredMirror(journal, owner, in candidate, cancellationToken);
+
+            // The owner retains the mirror for readiness and shutdown reporting, but a timed-out shutdown faults its ack
+            // after abandoning the drain. Keep observation from scheduling onward, including a failed first copy.
+            _ = mirror.ContinueWith(
+                static finished => finished.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            await firstCopy.ConfigureAwait(false);
+
+            journal.Metadata.PendingMirror = mirror;
+        }
+        catch (Exception ex) when (FailsReadiness(ex))
+        {
+            owner.Readiness = FollowerLogReadiness.Failed;
+            throw;
+        }
+    }
 
     internal static async Task PersistMetaOrFailReadinessAsync(
         FollowerLogJournal journal,
@@ -161,53 +211,6 @@ internal static class FollowerLogAppend
             throw;
         }
     }
-
-    /// <summary>
-    /// Persists a vote grant or a term step into both metadata slots, answering after the first copy is durable: the mirror copy is written
-    /// right after by the same work item and is left pending on the owner. Fails readiness like <see cref="PersistMetaOrFailReadinessAsync" />.
-    /// </summary>
-    /// <param name="journal">The storage surface.</param>
-    /// <param name="owner">The owning follower log.</param>
-    /// <param name="candidate">The metadata to store in both slots.</param>
-    /// <param name="cancellationToken">Cancellation token; it bounds the wait for an earlier mirror copy and the scheduling, not the write.</param>
-    /// <returns>A task that completes once the first copy is durable; the mirror copy may still be pending.</returns>
-    /// <remarks>
-    /// A failed first copy writes no mirror copy and is reported here. A failed mirror copy is reported by the next metadata publish, or by the
-    /// next gate entry that finds it finished; the first copy stays the durable record.
-    /// </remarks>
-    internal static async Task PersistDeferredMirrorOrFailAsync(
-        FollowerLogJournal journal,
-        IFollowerLogContext owner,
-        GroupLogMetadata candidate,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            await AwaitPendingMirrorAsync(journal, cancellationToken).ConfigureAwait(false);
-            var (firstCopy, mirror) = FollowerLogDurable.PersistMetaDeferredMirror(journal, owner, in candidate, cancellationToken);
-
-            // The owner retains the mirror for readiness and shutdown reporting, but a timed-out shutdown faults its ack
-            // after abandoning the drain. Keep observation from scheduling onward, including a failed first copy.
-            _ = mirror.ContinueWith(
-                static finished => finished.Exception,
-                CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-            await firstCopy.ConfigureAwait(false);
-
-            journal.Metadata.PendingMirror = mirror;
-        }
-        catch (Exception ex) when (FailsReadiness(ex))
-        {
-            owner.Readiness = FollowerLogReadiness.Failed;
-            throw;
-        }
-    }
-
-    /// <summary>Tells whether a failed metadata publish fails readiness.</summary>
-    /// <param name="exception">The failure.</param>
-    /// <returns><see langword="false" /> for cancellation and a dispose, which say nothing about the storage: cancellation lets the caller retry, and a write faulted by a dispose may still land and is reconciled by restart recovery.</returns>
-    internal static bool FailsReadiness(Exception exception) => exception is not (OperationCanceledException or ObjectDisposedException);
 
     internal static FollowerLogAppendResult? VerifyPreviousLogConsistency(FollowerLogJournal journal, IFollowerLogContext owner, in FollowerLogAppendRequest request)
     {

@@ -113,24 +113,13 @@ public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
 
         static CatalogNodeIdentity Member(string id)
         {
-            return new CatalogNodeIdentity(id, Guid.NewGuid(), new Uri($"https://{id}.example:5100"), new Uri($"https://{id}.example:6000"), new Uri($"rediss://{id}.example:7200"));
+            return new CatalogNodeIdentity(
+                id,
+                Guid.NewGuid(),
+                new Uri($"https://{id}.example:5100"),
+                new Uri($"https://{id}.example:6000"),
+                new Uri($"rediss://{id}.example:7200"));
         }
-    }
-
-    private static async Task<CatalogAdmission> VerifyJoinAsync(
-        CatalogHostState catalog, CatalogHostState mirror, CatalogNodeIdentity applicant, string volumes, Guid cluster, CancellationToken stopping)
-    {
-        await (catalog, mirror).WaitUntilAsync(
-            static pair => pair.catalog.Current?.Membership?.FindAdmission("n4") is { } admission &&
-                pair.mirror.Current?.Membership?.FindAdmission("n4") == admission &&
-                pair.mirror.Current?.Ranges is { Revision: > 0 },
-            stopping);
-        var receipt = catalog.Current!.Membership!.FindAdmission("n4")!;
-        _ = await Assert.That(receipt.Node.NativeAddress).IsEqualTo(applicant.NativeAddress);
-        _ = await Assert.That(receipt.OperationId).IsNotEqualTo(Guid.Empty);
-        _ = await Assert.That(RangeVolume.ReadCluster(Path.Join(volumes, applicant.NodeId))).IsEqualTo(cluster);
-        await VerifyAsync(applicant.NativeAddress, cluster, false, stopping);
-        return receipt;
     }
 
     private static async Task<ClusterTopologyResponse> ReadTopologyAsync(CacheWireClient client, CancellationToken token)
@@ -138,17 +127,17 @@ public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
         ClusterTopologyResponse? map = null;
         await client.WaitUntilValueAsync(
             async (wire, ct) =>
-        {
-            try
             {
-                map = await wire.ReadTopologyAsync(2, ct);
-                return map.Groups.Count != 0 && map.Groups[0].LeaderTerm >= 2 && map.Groups[0].LeaderNodeId.Length != 0;
-            }
-            catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable)
-            {
-                return false;
-            }
-        },
+                try
+                {
+                    map = await wire.ReadTopologyAsync(2, ct);
+                    return map.Groups.Count != 0 && map.Groups[0].LeaderTerm >= 2 && map.Groups[0].LeaderNodeId.Length != 0;
+                }
+                catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable)
+                {
+                    return false;
+                }
+            },
             token);
         return map!;
     }
@@ -176,16 +165,16 @@ public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
             mutation.CacheName = "resp";
             mutation.Entry = new CacheEntryWire { Value = new CacheValue { BinaryValue = Encoding.UTF8.GetBytes("native-value") } };
             _ = await native.ExchangeAsync(
-            BinaryOperation.ClusterCall,
-            new ClusterDirectCall
-            {
-                Hint = Hint(mutation.Key),
-                Operation = BinaryOperation.SetEntry,
-                PayloadMessage = mutation,
-            },
-            SetAsyncResponse.Parser,
-            null,
-            token);
+                BinaryOperation.ClusterCall,
+                new ClusterDirectCall
+                {
+                    Hint = Hint(mutation.Key),
+                    Operation = BinaryOperation.SetEntry,
+                    PayloadMessage = mutation,
+                },
+                SetAsyncResponse.Parser,
+                null,
+                token);
             _ = await Assert.That(await redis.SendAsync(token, "SET", "from-resp", "resp-value")).IsEqualTo("+OK");
         }
 
@@ -212,5 +201,25 @@ public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
                 Range = new NativeRangeStamp(cluster, Guid.ParseExact(range.RangeId, "N"), leader.Configuration, Guid.Empty, RangePartitioner.Hash(key)),
             };
         }
+    }
+
+    private static async Task<CatalogAdmission> VerifyJoinAsync(
+        CatalogHostState catalog,
+        CatalogHostState mirror,
+        CatalogNodeIdentity applicant,
+        string volumes,
+        Guid cluster,
+        CancellationToken stopping)
+    {
+        await (catalog, mirror).WaitUntilAsync(
+            static pair => pair.catalog.Current?.Membership?.FindAdmission("n4") is { } admission && pair.mirror.Current?.Membership?.FindAdmission("n4") == admission &&
+                           pair.mirror.Current?.Ranges is { Revision: > 0 },
+            stopping);
+        var receipt = catalog.Current!.Membership!.FindAdmission("n4")!;
+        _ = await Assert.That(receipt.Node.NativeAddress).IsEqualTo(applicant.NativeAddress);
+        _ = await Assert.That(receipt.OperationId).IsNotEqualTo(Guid.Empty);
+        _ = await Assert.That(RangeVolume.ReadCluster(Path.Join(volumes, applicant.NodeId))).IsEqualTo(cluster);
+        await VerifyAsync(applicant.NativeAddress, cluster, false, stopping);
+        return receipt;
     }
 }

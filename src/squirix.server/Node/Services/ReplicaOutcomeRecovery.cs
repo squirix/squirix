@@ -17,6 +17,17 @@ namespace Squirix.Server.Node.Services;
 /// </remarks>
 internal static class ReplicaOutcomeRecovery
 {
+    /// <summary>Builds the resolved outcome a committed record carries, aged from the leader time of its decision.</summary>
+    /// <param name="decoded">The decoded record of a committed entry.</param>
+    /// <param name="trackRoutingKey">Whether to retain the key for moves.</param>
+    /// <returns>The resolved record, whose creation and resolution times are the decision time.</returns>
+    /// <exception cref="InvalidDataException">The record carries no valid decision time.</exception>
+    internal static GroupIdempotencyRecord OutcomeOf(in ReplicaLogRecord decoded, bool trackRoutingKey = false)
+    {
+        var decidedUtc = ReadDecisionTime(in decoded);
+        return CopyOutcome(in decoded, GroupRecordKinds.FromScope(decoded.OperationScope), decidedUtc, trackRoutingKey);
+    }
+
     /// <summary>Restores the outcomes of the newest committed entries retained in <paramref name="log" />.</summary>
     /// <param name="log">The owned group log, opened.</param>
     /// <param name="clock">The clock the decision times are read against.</param>
@@ -37,7 +48,8 @@ internal static class ReplicaOutcomeRecovery
     ///     committed the entry, so a rebuilt outcome may leave its window that much sooner than it would have without the restart.
     ///     </para>
     ///     <para>
-    ///     Dynamic recovery scans the retained suffix for discarded operation identities. For other groups the read stops at the first entry decided at least the retention plus <see cref="PolicyOptions.RfIdempotencyClockSkewAllowance" /> ago: no
+    ///     Dynamic recovery scans the retained suffix for discarded operation identities. For other groups the read stops at the first entry decided at least the retention plus
+    ///     <see cref="PolicyOptions.RfIdempotencyClockSkewAllowance" /> ago: no
     ///     outcome of it or of an older entry can be restored, so a log that retains hours of entries is not read back for an outcome table
     ///     that holds seconds. The allowance keeps the read going past entries between the retention and the stop, whose decision times a
     ///     leader with a skewed clock may have stamped out of order with younger entries below them.
@@ -61,17 +73,6 @@ internal static class ReplicaOutcomeRecovery
         return rebuild.Restored;
     }
 
-    /// <summary>Builds the resolved outcome a committed record carries, aged from the leader time of its decision.</summary>
-    /// <param name="decoded">The decoded record of a committed entry.</param>
-    /// <param name="trackRoutingKey">Whether to retain the key for moves.</param>
-    /// <returns>The resolved record, whose creation and resolution times are the decision time.</returns>
-    /// <exception cref="InvalidDataException">The record carries no valid decision time.</exception>
-    internal static GroupIdempotencyRecord OutcomeOf(in ReplicaLogRecord decoded, bool trackRoutingKey = false)
-    {
-        var decidedUtc = ReadDecisionTime(in decoded);
-        return CopyOutcome(in decoded, GroupRecordKinds.FromScope(decoded.OperationScope), decidedUtc, trackRoutingKey);
-    }
-
     private static GroupIdempotencyRecord CopyOutcome(in ReplicaLogRecord decoded, GroupRecordKind kind, DateTime decidedUtc, bool trackRoutingKey)
     {
         return new GroupIdempotencyRecord(
@@ -89,18 +90,17 @@ internal static class ReplicaOutcomeRecovery
         };
     }
 
-    private static DateTime ReadDecisionTime(in ReplicaLogRecord decoded) =>
-        WireBounds.IsUtcTicks(decoded.DecidedUtcTicks)
-            ? new DateTime(decoded.DecidedUtcTicks, DateTimeKind.Utc)
-            : throw new InvalidDataException($"Committed group log entry {decoded.LogIndex} does not carry a readable decision time.");
+    private static DateTime ReadDecisionTime(in ReplicaLogRecord decoded) => WireBounds.IsUtcTicks(decoded.DecidedUtcTicks)
+        ? new DateTime(decoded.DecidedUtcTicks, DateTimeKind.Utc)
+        : throw new InvalidDataException($"Committed group log entry {decoded.LogIndex} does not carry a readable decision time.");
 
     /// <summary>Visits committed records newest first until no older client outcome can be retained.</summary>
     private sealed class OutcomeRebuild
     {
-        private readonly GroupIdempotencyState _state;
         private readonly DateTime _now;
-        private readonly TimeSpan _retention;
         private readonly TimeSpan _readHorizon;
+        private readonly TimeSpan _retention;
+        private readonly GroupIdempotencyState _state;
         private readonly bool _trackRoutingKey;
         private int _clientOutcomes;
 
@@ -148,6 +148,11 @@ internal static class ReplicaOutcomeRecovery
             return RestoreRecord(in decoded);
         }
 
+        private static ReplicaLogRecord DecodeCommitted(ulong logIndex, ulong term, ReadOnlyMemory<byte> payload) =>
+            RangeMutationCodec.ReadData(new FollowerLogEntry(logIndex, term, payload)) is { } decoded && decoded.LogIndex == logIndex && decoded.Term == term
+                ? decoded
+                : throw new InvalidDataException($"Committed group log entry {logIndex} does not carry a readable record of its position.");
+
         private static bool ValidatePosition(HandoffLogPosition position, ulong index, ulong term, string message) =>
             position.Index == index && position.Term == term ? true : throw new InvalidDataException(message);
 
@@ -155,11 +160,6 @@ internal static class ReplicaOutcomeRecovery
             ReplicaVotingRecordCodec.TryDecode(payload, out var configuration) && configuration.Index == index && configuration.Term == term
                 ? true
                 : throw new InvalidDataException($"Committed replica log entry {index} carries an invalid voting configuration.");
-
-        private static ReplicaLogRecord DecodeCommitted(ulong logIndex, ulong term, ReadOnlyMemory<byte> payload) =>
-            RangeMutationCodec.ReadData(new FollowerLogEntry(logIndex, term, payload)) is { } decoded && decoded.LogIndex == logIndex && decoded.Term == term
-                ? decoded
-                : throw new InvalidDataException($"Committed group log entry {logIndex} does not carry a readable record of its position.");
 
         private bool RestoreRecord(in ReplicaLogRecord decoded)
         {

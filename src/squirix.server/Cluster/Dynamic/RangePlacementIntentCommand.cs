@@ -10,15 +10,6 @@ internal sealed record RangePlacementIntentCommand(
     RangeLeadershipOutcome? Leadership = null,
     bool WithdrawTransfer = false)
 {
-    internal bool HasShape() => ExpectedRevision != 0 && Intent?.HasShape() == true &&
-        (!(Complete || AssignReplica) || AfterCooldown == 0) &&
-        (!WithdrawTransfer || (Complete && Intent.Kind is RangePlacementKind.Transfer or RangePlacementKind.Colocate or RangePlacementKind.SplitAndMove)) &&
-        ((Complete && Intent.Kind == RangePlacementKind.Leader) == (Leadership != null)) &&
-        Leadership?.Matches(Intent) != false &&
-        (!AssignReplica || (!Complete && Intent.Kind == RangePlacementKind.Replica)) &&
-        (Promoted == null || (Complete && Intent.Kind == RangePlacementKind.Replica &&
-            Promoted.GroupId == Intent.Group && Promoted.OperationId == Intent.Id));
-
     internal CatalogCheckpoint Apply(CatalogCheckpoint state, ulong index)
     {
         if (state.Ranges is not { } ranges || state.Revision != ExpectedRevision || index <= ExpectedRevision)
@@ -59,14 +50,20 @@ internal sealed record RangePlacementIntentCommand(
         return state with { Revision = index, Ranges = ranges with { Metadata = ranges.Metadata with { Placement = queue } } };
     }
 
+    internal bool HasShape() => ExpectedRevision != 0 && Intent?.HasShape() == true && (!(Complete || AssignReplica) || AfterCooldown == 0) &&
+                                (!WithdrawTransfer || (Complete && Intent.Kind is RangePlacementKind.Transfer or RangePlacementKind.Colocate or RangePlacementKind.SplitAndMove)) &&
+                                (Complete && Intent.Kind == RangePlacementKind.Leader) == (Leadership != null) && Leadership?.Matches(Intent) != false &&
+                                (!AssignReplica || (!Complete && Intent.Kind == RangePlacementKind.Replica)) && (Promoted == null ||
+                                                                                                                 (Complete && Intent.Kind == RangePlacementKind.Replica &&
+                                                                                                                  Promoted.GroupId == Intent.Group &&
+                                                                                                                  Promoted.OperationId == Intent.Id));
+
     private bool CanComplete(CatalogCheckpoint state, RangePlacementIntent? pending)
     {
         return !(pending != Intent ||
-            (RangePlacementProgress.IsRange(Intent) &&
-                RangePlacementProgress.Resolve(state, Intent, out _) !=
-                    (WithdrawTransfer ? RangePlacementProgress.Step.Transfer : RangePlacementProgress.Step.Close)) ||
-            (Intent.Kind == RangePlacementKind.Leader && Leadership?.Current(state, Intent) != true) ||
-            (Intent.Kind == RangePlacementKind.Replica &&
-            !RangeReplicaRelocationState.CanClose(state, Intent, Promoted)));
+                 (RangePlacementProgress.IsRange(Intent) && RangePlacementProgress.Resolve(state, Intent, out _) !=
+                     (WithdrawTransfer ? RangePlacementProgress.Step.Transfer : RangePlacementProgress.Step.Close)) ||
+                 (Intent.Kind == RangePlacementKind.Leader && Leadership?.Current(state, Intent) != true) ||
+                 (Intent.Kind == RangePlacementKind.Replica && !RangeReplicaRelocationState.CanClose(state, Intent, Promoted)));
     }
 }

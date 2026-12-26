@@ -82,6 +82,12 @@ public sealed class ModelCommitHistoryTests
         NodeState.CreateInitial(2),
     ]);
 
-    private static NodeState Node(int id, NodeRole role, int term, int committed) =>
-        new(id, role, term, -1, [new LogEntry(1, 1)], NodeRuntime.Create(committed, committed, 0, 0, 0, false), false);
+    private static NodeState Node(int id, NodeRole role, int term, int committed) => new(
+        id,
+        role,
+        term,
+        -1,
+        [new LogEntry(1, 1)],
+        NodeRuntime.Create(committed, committed, 0, 0, 0, false),
+        false);
 }

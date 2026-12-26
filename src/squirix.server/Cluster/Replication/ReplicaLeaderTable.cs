@@ -159,8 +159,10 @@ internal sealed class ReplicaLeaderTable : IGroupLeaderTable
         !string.IsNullOrEmpty((await WaitForRouteAsync(groupId, (timeout, null), cancellationToken).ConfigureAwait(false)).NodeId);
 
     /// <inheritdoc />
-    public ValueTask<LeaderRoute> WaitForLeaderChangeAsync(string groupId, LeaderRoute previous, TimeSpan timeout, CancellationToken cancellationToken) =>
-        WaitForRouteAsync(groupId, (timeout > TimeSpan.Zero ? timeout : TimeSpan.Zero, previous.Term), cancellationToken);
+    public ValueTask<LeaderRoute> WaitForLeaderChangeAsync(string groupId, LeaderRoute previous, TimeSpan timeout, CancellationToken cancellationToken) => WaitForRouteAsync(
+        groupId,
+        (timeout > TimeSpan.Zero ? timeout : TimeSpan.Zero, previous.Term),
+        cancellationToken);
 
     /// <summary>Ends the wait of a caller by an exception when its token was canceled: the caller of a request observes its own cancellation.</summary>
     /// <param name="result">How the wait ended.</param>
@@ -170,6 +172,15 @@ internal sealed class ReplicaLeaderTable : IGroupLeaderTable
     {
         if (result == TimedWaitResult.Canceled)
             throw new OperationCanceledException(cancellationToken);
+    }
+
+    /// <summary>Forgets the learned leader of a group when it names the node of a route that failed, in the term of the route or below.</summary>
+    /// <param name="groupId">Replica group identifier.</param>
+    /// <param name="route">The route that answered as stale or could not be reached.</param>
+    private void Forget(string groupId, in LeaderRoute route)
+    {
+        if (_learned.TryGetValue(groupId, out var learned) && string.Equals(learned.NodeId, route.NodeId, StringComparison.Ordinal) && learned.Term <= route.Term)
+            _ = _learned.TryRemove(new KeyValuePair<string, LeaderRoute>(groupId, learned));
     }
 
     private async ValueTask<LeaderRoute> WaitForRouteAsync(string groupId, (TimeSpan Timeout, ulong? AfterTerm) wait, CancellationToken cancellationToken)
@@ -200,14 +211,5 @@ internal sealed class ReplicaLeaderTable : IGroupLeaderTable
             var result = await state.RouteChanged.WaitAsync(version, remaining, clock, cancellationToken).ConfigureAwait(false);
             ThrowIfCanceled(result, cancellationToken);
         }
-    }
-
-    /// <summary>Forgets the learned leader of a group when it names the node of a route that failed, in the term of the route or below.</summary>
-    /// <param name="groupId">Replica group identifier.</param>
-    /// <param name="route">The route that answered as stale or could not be reached.</param>
-    private void Forget(string groupId, in LeaderRoute route)
-    {
-        if (_learned.TryGetValue(groupId, out var learned) && string.Equals(learned.NodeId, route.NodeId, StringComparison.Ordinal) && learned.Term <= route.Term)
-            _ = _learned.TryRemove(new KeyValuePair<string, LeaderRoute>(groupId, learned));
     }
 }

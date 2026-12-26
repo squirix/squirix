@@ -34,8 +34,10 @@ public sealed class SquirixClientOptions
     ///     After connect, single-RPC operations fail over to the next bootstrap endpoint on transport-level errors
     ///     (for example <c language="csharp">Unavailable</c>).
     ///     </para>
-    ///     <para>Authenticated cache transports require direct server access or TLS pass-through at layer 4.
-    ///     Update the SDK and server together when the wire protocol changes.</para>
+    ///     <para>
+    ///     Authenticated cache transports require direct server access or TLS pass-through at layer 4.
+    ///     Update the SDK and server together when the wire protocol changes.
+    ///     </para>
     ///     <para>When <see cref="ClusterRoutingEnabled" /> is enabled, these endpoints bootstrap the dynamic cluster topology.</para>
     /// </remarks>
     public IList<Uri> Endpoints { get; } = [];

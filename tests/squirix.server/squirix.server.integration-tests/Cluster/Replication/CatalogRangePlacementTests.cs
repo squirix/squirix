@@ -11,6 +11,21 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Exercise the complete unsigned hash space with incoming groups at different allocation ranks.</summary>
 public sealed class CatalogRangePlacementTests
 {
+    /// <summary>Adjacent ownership epochs must never become one implicit transfer even for the same group.</summary>
+    [Test]
+    public async Task EpochBoundaryEndsRange()
+    {
+        const ulong half = 1UL << 63;
+        var left = new RangeRoute(Id(10), 0, half, Id(1), 3);
+        var right = new RangeRoute(Id(11), half, RangeBoundaryCodec.EndOfSpace, Id(1), 4);
+        _ = await Assert.That(RangeExpansionPlan.TryCreate([left, right], Id(3), out var invalid)).IsFalse();
+        _ = await Assert.That(invalid.IsEmpty).IsTrue();
+        _ = await Assert.That(RangeExpansionPlan.TryCreate([left, right with { Owner = Id(2) }], Id(3), out var plan)).IsTrue();
+        _ = await Assert.That(plan[0].Parent).IsEqualTo(left);
+        _ = await Assert.That(plan[1].Parent.Epoch).IsEqualTo(4UL);
+        _ = await Assert.That(plan[0].Cut < half && plan[1].Cut > half).IsTrue();
+    }
+
     /// <summary>Each founder gives up one disjoint suffix and only the incoming group's share changes hands.</summary>
     /// <param name="before">The number of founding groups.</param>
     /// <param name="rank">The position of the incoming group.</param>
@@ -65,21 +80,6 @@ public sealed class CatalogRangePlacementTests
             var count = uint.CreateChecked(before + 1);
             return (space / count) + (uint.CreateChecked(index) < space % count ? 1U : 0U);
         }
-    }
-
-    /// <summary>Adjacent ownership epochs must never become one implicit transfer even for the same group.</summary>
-    [Test]
-    public async Task EpochBoundaryEndsRange()
-    {
-        const ulong half = 1UL << 63;
-        var left = new RangeRoute(Id(10), 0, half, Id(1), 3);
-        var right = new RangeRoute(Id(11), half, RangeBoundaryCodec.EndOfSpace, Id(1), 4);
-        _ = await Assert.That(RangeExpansionPlan.TryCreate([left, right], Id(3), out var invalid)).IsFalse();
-        _ = await Assert.That(invalid.IsEmpty).IsTrue();
-        _ = await Assert.That(RangeExpansionPlan.TryCreate([left, right with { Owner = Id(2) }], Id(3), out var plan)).IsTrue();
-        _ = await Assert.That(plan[0].Parent).IsEqualTo(left);
-        _ = await Assert.That(plan[1].Parent.Epoch).IsEqualTo(4UL);
-        _ = await Assert.That(plan[0].Cut < half && plan[1].Cut > half).IsTrue();
     }
 
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);

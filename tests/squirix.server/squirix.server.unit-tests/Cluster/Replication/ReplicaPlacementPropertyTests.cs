@@ -102,6 +102,22 @@ public sealed class ReplicaPlacementPropertyTests
         _ = await Assert.That(b[1]).IsEqualTo(a[1]);
     }
 
+    /// <summary>Preferred members at the end are selected exactly once.</summary>
+    [Test]
+    public async Task PreferredMemberIsNotDuplicated()
+    {
+        var assignment = new ReplicaAssignments(["node-a", "node-b", "node-c", "node-d"]);
+        var group = new string[3];
+        assignment.WriteReplicaGroup("node-c", 3, group);
+        _ = await Assert.That(group[0]).IsEqualTo("node-c");
+        _ = await Assert.That(group[1]).IsEqualTo("node-a");
+        _ = await Assert.That(group[2]).IsEqualTo("node-b");
+        assignment.WriteReplicaGroup("node-d", 3, group);
+        _ = await Assert.That(group[0]).IsEqualTo("node-d");
+        _ = await Assert.That(group[1]).IsEqualTo("node-a");
+        _ = await Assert.That(group[2]).IsEqualTo("node-b");
+    }
+
     /// <summary>Product locator matches the independent ordinal model from the design table.</summary>
     [Test]
     public async Task ProductLocatorMatchesIndependentModel()
@@ -116,6 +132,20 @@ public sealed class ReplicaPlacementPropertyTests
         _ = await Assert.That(group[0]).IsEqualTo("node-d");
         _ = await Assert.That(group[1]).IsEqualTo("node-a");
         _ = await Assert.That(group[2]).IsEqualTo("node-b");
+    }
+
+    /// <summary>Range ownership remains a single original owner string.</summary>
+    [Test]
+    public async Task RangePartitionOnlySelectsOriginalOwner()
+    {
+        var nodes = new[] { "node-a", "node-b", "node-c", "node-d" };
+        var locator = new FixtureRangeLocator(nodes);
+        for (var i = 0; i < 2_000; i++)
+        {
+            var owner = locator.GetOwner("cache", "k" + i.ToString(CultureInfo.InvariantCulture));
+            _ = await Assert.That(nodes).Contains(owner, StringComparer.Ordinal);
+            _ = await Assert.That(owner).DoesNotContain(',');
+        }
     }
 
     /// <summary>Destination length must match replica count.</summary>
@@ -176,36 +206,6 @@ public sealed class ReplicaPlacementPropertyTests
         _ = await Assert.That(group[0]).IsEqualTo("node-a");
         _ = await Assert.That(group[1]).IsEqualTo("node-b");
         _ = await Assert.That(group[2]).IsEqualTo("node-c");
-    }
-
-    /// <summary>Range ownership remains a single original owner string.</summary>
-    [Test]
-    public async Task RangePartitionOnlySelectsOriginalOwner()
-    {
-        var nodes = new[] { "node-a", "node-b", "node-c", "node-d" };
-        var locator = new FixtureRangeLocator(nodes);
-        for (var i = 0; i < 2_000; i++)
-        {
-            var owner = locator.GetOwner("cache", "k" + i.ToString(CultureInfo.InvariantCulture));
-            _ = await Assert.That(nodes).Contains(owner, StringComparer.Ordinal);
-            _ = await Assert.That(owner).DoesNotContain(',');
-        }
-    }
-
-    /// <summary>Preferred members at the end are selected exactly once.</summary>
-    [Test]
-    public async Task PreferredMemberIsNotDuplicated()
-    {
-        var assignment = new ReplicaAssignments(["node-a", "node-b", "node-c", "node-d"]);
-        var group = new string[3];
-        assignment.WriteReplicaGroup("node-c", 3, group);
-        _ = await Assert.That(group[0]).IsEqualTo("node-c");
-        _ = await Assert.That(group[1]).IsEqualTo("node-a");
-        _ = await Assert.That(group[2]).IsEqualTo("node-b");
-        assignment.WriteReplicaGroup("node-d", 3, group);
-        _ = await Assert.That(group[0]).IsEqualTo("node-d");
-        _ = await Assert.That(group[1]).IsEqualTo("node-a");
-        _ = await Assert.That(group[2]).IsEqualTo("node-b");
     }
 
     private static Task AssertGroupAsync(ReplicaAssignments assignment, string owner, int replicaCount, ReadOnlySpan<string> expected)

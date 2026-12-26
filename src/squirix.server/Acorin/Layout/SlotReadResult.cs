@@ -10,8 +10,8 @@ namespace Squirix.Server.Acorin.Layout;
 internal readonly record struct SlotReadResult<T>(bool Found, T? Value)
 {
     /// <inheritdoc />
-    public bool Equals(SlotReadResult<T> other) => Found == other.Found && EqualityComparer<T?>.Default.Equals(Value, other.Value);
+    public override int GetHashCode() => HashCode.Combine(Found, Value);
 
     /// <inheritdoc />
-    public override int GetHashCode() => HashCode.Combine(Found, Value);
+    public bool Equals(SlotReadResult<T> other) => Found == other.Found && EqualityComparer<T?>.Default.Equals(Value, other.Value);
 }

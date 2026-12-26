@@ -22,20 +22,29 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Builds source and target state for range handoff tests.</summary>
 internal static partial class RangeParticipantSetup
 {
-    internal static readonly Guid ClusterId = Guid.NewGuid();
     internal static readonly CatalogGroupPlan Source = new(Guid.NewGuid(), Guid.NewGuid(), "b", ["a", "b", "c"]);
-    internal static readonly CatalogGroupPlan Target = new(Guid.NewGuid(), Guid.NewGuid(), "b", ["a", "b", "c"]);
     internal static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 1);
+    internal static readonly CatalogGroupPlan Target = new(Guid.NewGuid(), Guid.NewGuid(), "b", ["a", "b", "c"]);
     internal static readonly RangeRoute Child = new(Guid.NewGuid(), 0, Parent.End, Target.GroupId, 2);
     internal static readonly RangeChange Change = new(Guid.NewGuid(), Guid.NewGuid(), 1, 1, [Parent], [Child]);
-    internal static readonly RangeTransferIdentity Identity = RangeHandoffProof.Identity(ClusterId, Change);
+
+    internal static readonly Guid ClusterId = Guid.NewGuid();
     internal static readonly HandoffLogPosition Cut = new(2, 2);
+    internal static readonly RangeTransferIdentity Identity = RangeHandoffProof.Identity(ClusterId, Change);
     internal static readonly RangeTransferRecord Freeze = new(Identity, Cut, RangeTransferStep.Freeze, Cut, 0, ReplicaTargetStageDigest.Empty);
 
-    internal static RangeTransferPayload UnusedPayload() => new(
-        new NodeCache<SlotValue>(TimeProvider.System, null, (null, true)).RangeKeys(),
-        ICacheRawReader<StoredValue>.Mock(MockBehavior.Strict).Object,
-        IReplicaCacheMutations<StoredValue>.Mock(MockBehavior.Strict).Object);
+    internal static async Task AppendAsync(IFollowerLog log, RangeTransferRecord record, CancellationToken token)
+    {
+        var index = record.Position.Index;
+        var entry = new FollowerLogEntry(index, 2, record.Encode());
+        var policy = new ReplicaEntryPolicy(ClusterId, true, 3);
+        _ = await Assert.That(policy.IsWellFormed(log.GroupId, in entry)).IsTrue();
+        _ = await Assert.That(policy.IsWellFormed(string.Equals(log.GroupId, Target.StorageId, StringComparison.Ordinal) ? Source.StorageId : Target.StorageId, in entry))
+                        .IsFalse();
+        var request = new FollowerLogAppendRequest("b", 2, index - 1, index == 2 ? 1UL : 2UL, index - 1, new[] { entry });
+        _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
+        _ = await log.AdvanceCommitAsync(index, token);
+    }
 
     internal static CatalogCheckpoint Catalog(RangeDecision decision) => new(ClusterId, 10, null)
     {
@@ -58,18 +67,6 @@ internal static partial class RangeParticipantSetup
         Grants = [new RangeGrantState("cache", 1, 20, 10, 10, 0, [])],
     };
 
-    internal static async Task AppendAsync(IFollowerLog log, RangeTransferRecord record, CancellationToken token)
-    {
-        var index = record.Position.Index;
-        var entry = new FollowerLogEntry(index, 2, record.Encode());
-        var policy = new ReplicaEntryPolicy(ClusterId, true, 3);
-        _ = await Assert.That(policy.IsWellFormed(log.GroupId, in entry)).IsTrue();
-        _ = await Assert.That(policy.IsWellFormed(string.Equals(log.GroupId, Target.StorageId, StringComparison.Ordinal) ? Source.StorageId : Target.StorageId, in entry)).IsFalse();
-        var request = new FollowerLogAppendRequest("b", 2, index - 1, index == 2 ? 1UL : 2UL, index - 1, new[] { entry });
-        _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
-        _ = await log.AdvanceCommitAsync(index, token);
-    }
-
     internal static async Task<IFollowerLog> OpenAsync(ReplicaGroupRegistry registry, CatalogGroupPlan plan, CancellationToken token)
     {
         await registry.OpenAsync(token, true);
@@ -77,21 +74,20 @@ internal static partial class RangeParticipantSetup
         return registry.TryGetLog(plan.StorageId, out var log) ? log : throw new InvalidOperationException("Missing assigned group.");
     }
 
-    internal static ReplicaGroupRegistry Registry(string root, int snapshotLimit = GroupSnapshotStore.DefaultMaxSnapshotBytes) =>
-        new(
-            root,
-            [CatalogLogCommand.GroupId],
-            3,
-            ReadOnlyMemory<byte>.Of(9),
-            1,
-            NullLoggerFactory.Instance,
-            new FollowerLogOptions { MaxSnapshotBytes = snapshotLimit, LocalNodeId = "a", TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
-        {
-            EntryPolicy = new ReplicaEntryPolicy(ClusterId, true, 3),
-            ExplicitMetadataGenesis = true,
-            ElectionClock = TimeProvider.System,
-            QuorumReads = true,
-        };
+    internal static ReplicaGroupRegistry Registry(string root, int snapshotLimit = GroupSnapshotStore.DefaultMaxSnapshotBytes) => new(
+        root,
+        [CatalogLogCommand.GroupId],
+        3,
+        ReadOnlyMemory<byte>.Of(9),
+        1,
+        NullLoggerFactory.Instance,
+        new FollowerLogOptions { MaxSnapshotBytes = snapshotLimit, LocalNodeId = "a", TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
+    {
+        EntryPolicy = new ReplicaEntryPolicy(ClusterId, true, 3),
+        ExplicitMetadataGenesis = true,
+        ElectionClock = TimeProvider.System,
+        QuorumReads = true,
+    };
 
     internal static async Task SeedAsync(IFollowerLog log, CatalogGroupPlan plan, CancellationToken token)
     {
@@ -100,4 +96,9 @@ internal static partial class RangeParticipantSetup
         log.BindRangeCapture(ClusterId, _ => Image(plan).Pack());
         _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
     }
+
+    internal static RangeTransferPayload UnusedPayload() => new(
+        new NodeCache<SlotValue>(TimeProvider.System, null, (null, true)).RangeKeys(),
+        ICacheRawReader<StoredValue>.Mock(MockBehavior.Strict).Object,
+        IReplicaCacheMutations<StoredValue>.Mock(MockBehavior.Strict).Object);
 }

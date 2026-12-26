@@ -16,10 +16,10 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class FollowerLogOpenLogTests : ServerUnitTestBase
 {
+    private const string Group = "n1";
+
     /// <summary>The event id of a log opened with a copy that is not complete.</summary>
     private const int OpenedNotCompleteEventId = 4062;
-
-    private const string Group = "n1";
 
     /// <summary>A log on a fresh disk logs one line naming the group and the unseeded state, and a reopened complete copy logs none.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -49,6 +49,5 @@ public sealed class FollowerLogOpenLogTests : ServerUnitTestBase
         _ = await Assert.That(complete.Count(OpenedNotCompleteEventId)).IsEqualTo(0);
     }
 
-    private static FollowerLog Create(string dir, EventRecordingLogger logger) =>
-        new(dir, Group, GroupComposition.Create(Group), logger, TimeProvider.System);
+    private static FollowerLog Create(string dir, EventRecordingLogger logger) => new(dir, Group, GroupComposition.Create(Group), logger, TimeProvider.System);
 }

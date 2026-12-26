@@ -41,27 +41,6 @@ public sealed class PrincipalCloneTests
         _ = await Assert.That(second.FindFirst("seed")!.Properties["state"]).IsEqualTo("original");
     }
 
-    /// <summary>Self, base-type, and source-sharing principal clones cannot become connection identities.</summary>
-    /// <param name="mode">The malformed clone contract.</param>
-    [Test]
-    [Arguments(0)]
-    [Arguments(1)]
-    [Arguments(2)]
-    public async Task MalformedPrincipalCloneIsRejected(int mode) =>
-        _ = await Assert.That(CreateConnection(new UnsupportedPrincipal(mode))).IsNull();
-
-    /// <summary>An identity clone cannot share the original or erase an authentication override.</summary>
-    /// <param name="mode">The malformed clone contract.</param>
-    [Test]
-    [Arguments(0)]
-    [Arguments(1)]
-    public async Task MalformedIdentityCloneIsRejected(int mode)
-    {
-        var identity = new UnsupportedIdentity(mode);
-        _ = await Assert.That(identity.IsAuthenticated).IsFalse();
-        _ = await Assert.That(CreateConnection(new ClaimsPrincipal(identity))).IsNull();
-    }
-
     /// <summary>A derived principal cannot hide a source-sharing or type-erasing identity clone.</summary>
     /// <param name="mode">The malformed identity clone contract.</param>
     [Test]
@@ -72,21 +51,6 @@ public sealed class PrincipalCloneTests
         var source = new PolicyPrincipal("original");
         source.AddIdentity(new UnsupportedIdentity(mode));
         _ = await Assert.That(CreateConnection(source)).IsNull();
-    }
-
-    /// <summary>A correctly typed identity clone retains its authentication override and mutable state ownership.</summary>
-    [Test]
-    public async Task TypedIdentityPolicyIsPreserved()
-    {
-        var identity = new PolicyIdentity();
-        var connection = CreateConnection(new ClaimsPrincipal(identity));
-        identity.State = "source";
-        var first = Copy(connection);
-        _ = await Assert.That(first!.Identity!.IsAuthenticated).IsFalse();
-        _ = await Assert.That(first.Identity is PolicyIdentity firstPolicy && string.Equals(firstPolicy.State, "original", StringComparison.Ordinal)).IsTrue();
-        if (first.Identity is PolicyIdentity custom)
-            custom.State = "request";
-        _ = await Assert.That(Copy(connection)?.Identity is PolicyIdentity laterIdentity && string.Equals(laterIdentity.State, "original", StringComparison.Ordinal)).IsTrue();
     }
 
     /// <summary>The default IdentityModel identity preserves its exact type and case-sensitive claims.</summary>
@@ -110,10 +74,84 @@ public sealed class PrincipalCloneTests
         _ = await Assert.That(connection.ClonePrincipal()).IsNull();
     }
 
-    private static AuthenticatedConnection? CreateConnection(ClaimsPrincipal principal) =>
-        AuthenticatedConnection.Create(principal, (DateTime.UnixEpoch, DateTime.MaxValue), new JwtValidationOptions(), null, null, static () => { });
+    /// <summary>An identity clone cannot share the original or erase an authentication override.</summary>
+    /// <param name="mode">The malformed clone contract.</param>
+    [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    public async Task MalformedIdentityCloneIsRejected(int mode)
+    {
+        var identity = new UnsupportedIdentity(mode);
+        _ = await Assert.That(identity.IsAuthenticated).IsFalse();
+        _ = await Assert.That(CreateConnection(new ClaimsPrincipal(identity))).IsNull();
+    }
+
+    /// <summary>Self, base-type, and source-sharing principal clones cannot become connection identities.</summary>
+    /// <param name="mode">The malformed clone contract.</param>
+    [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    [Arguments(2)]
+    public async Task MalformedPrincipalCloneIsRejected(int mode) => _ = await Assert.That(CreateConnection(new UnsupportedPrincipal(mode))).IsNull();
+
+    /// <summary>A correctly typed identity clone retains its authentication override and mutable state ownership.</summary>
+    [Test]
+    public async Task TypedIdentityPolicyIsPreserved()
+    {
+        var identity = new PolicyIdentity();
+        var connection = CreateConnection(new ClaimsPrincipal(identity));
+        identity.State = "source";
+        var first = Copy(connection);
+        _ = await Assert.That(first!.Identity!.IsAuthenticated).IsFalse();
+        _ = await Assert.That(first.Identity is PolicyIdentity firstPolicy && string.Equals(firstPolicy.State, "original", StringComparison.Ordinal)).IsTrue();
+        if (first.Identity is PolicyIdentity custom)
+            custom.State = "request";
+        _ = await Assert.That(Copy(connection)?.Identity is PolicyIdentity laterIdentity && string.Equals(laterIdentity.State, "original", StringComparison.Ordinal)).IsTrue();
+    }
 
     private static ClaimsPrincipal? Copy(AuthenticatedConnection? connection) => connection?.ClonePrincipal();
+
+    private static AuthenticatedConnection? CreateConnection(ClaimsPrincipal principal) => AuthenticatedConnection.Create(
+        principal,
+        (DateTime.UnixEpoch, DateTime.MaxValue),
+        new JwtValidationOptions(),
+        null,
+        null,
+        static () => { });
+
+    private sealed class ChangingPrincipal : ClaimsPrincipal
+    {
+        private readonly bool _allowClone;
+
+        internal ChangingPrincipal(bool allowClone)
+            : base(new ClaimsIdentity("Bearer"))
+        {
+            _allowClone = allowClone;
+        }
+
+        public override ClaimsPrincipal Clone() => _allowClone ? new ChangingPrincipal(false) : this;
+    }
+
+    private sealed class PolicyIdentity : ClaimsIdentity
+    {
+        internal PolicyIdentity()
+            : base("Bearer")
+        {
+            State = "original";
+        }
+
+        private PolicyIdentity(PolicyIdentity source)
+            : base(source, StringComparison.OrdinalIgnoreCase)
+        {
+            State = source.State;
+        }
+
+        public override bool IsAuthenticated => false;
+
+        internal string State { get; set; }
+
+        public override ClaimsIdentity Clone() => new PolicyIdentity(this);
+    }
 
     private sealed class PolicyPrincipal : ClaimsPrincipal
     {
@@ -124,10 +162,6 @@ public sealed class PrincipalCloneTests
 
         internal string Marker { get; set; }
 
-        public override bool IsInRole(string role) => false;
-
-        public override bool HasClaim(string type, string value) => false;
-
         public override ClaimsPrincipal Clone()
         {
             var clone = new PolicyPrincipal(Marker);
@@ -135,6 +169,29 @@ public sealed class PrincipalCloneTests
                 clone.AddIdentity(identity.Clone());
             return clone;
         }
+
+        public override bool HasClaim(string type, string value) => false;
+
+        public override bool IsInRole(string role) => false;
+    }
+
+    private sealed class UnsupportedIdentity : ClaimsIdentity
+    {
+        private readonly int _mode;
+
+        internal UnsupportedIdentity(int mode)
+            : base("Bearer")
+        {
+            _mode = mode;
+        }
+
+        public override bool IsAuthenticated => false;
+
+        public override ClaimsIdentity Clone() => _mode switch
+        {
+            0 => this,
+            _ => new ClaimsIdentity(this),
+        };
     }
 
     private sealed class UnsupportedPrincipal : ClaimsPrincipal
@@ -159,58 +216,5 @@ public sealed class PrincipalCloneTests
             2 => new UnsupportedPrincipal(_mode, Identities),
             _ => base.Clone(),
         };
-    }
-
-    private sealed class UnsupportedIdentity : ClaimsIdentity
-    {
-        private readonly int _mode;
-
-        internal UnsupportedIdentity(int mode)
-            : base("Bearer")
-        {
-            _mode = mode;
-        }
-
-        public override bool IsAuthenticated => false;
-
-        public override ClaimsIdentity Clone() => _mode switch
-        {
-            0 => this,
-            _ => new ClaimsIdentity(this),
-        };
-    }
-
-    private sealed class PolicyIdentity : ClaimsIdentity
-    {
-        internal PolicyIdentity()
-            : base("Bearer")
-        {
-            State = "original";
-        }
-
-        private PolicyIdentity(PolicyIdentity source)
-            : base(source, StringComparison.OrdinalIgnoreCase)
-        {
-            State = source.State;
-        }
-
-        public override bool IsAuthenticated => false;
-
-        internal string State { get; set; }
-
-        public override ClaimsIdentity Clone() => new PolicyIdentity(this);
-    }
-
-    private sealed class ChangingPrincipal : ClaimsPrincipal
-    {
-        private readonly bool _allowClone;
-
-        internal ChangingPrincipal(bool allowClone)
-            : base(new ClaimsIdentity("Bearer"))
-        {
-            _allowClone = allowClone;
-        }
-
-        public override ClaimsPrincipal Clone() => _allowClone ? new ChangingPrincipal(false) : this;
     }
 }

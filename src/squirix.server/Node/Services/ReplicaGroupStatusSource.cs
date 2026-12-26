@@ -36,7 +36,13 @@ internal sealed class ReplicaGroupStatusSource : IReplicaStatusSource
     /// <param name="locator">The replica group locator naming the members of each group in slot order.</param>
     /// <param name="coordinators">Reads the running commit coordinator of a group this node leads, without the commit gate; <see langword="null" /> when none runs.</param>
     /// <param name="nodeId">The observing node identifier used for metric labels.</param>
-    internal ReplicaGroupStatusSource(ReplicaGroupRegistry registry, TopologyOptions topology, MtlsOptions mtls, IReplicaGroupLocator locator, Func<string, ReplicaCommitCoordinator?> coordinators, string nodeId)
+    internal ReplicaGroupStatusSource(
+        ReplicaGroupRegistry registry,
+        TopologyOptions topology,
+        MtlsOptions mtls,
+        IReplicaGroupLocator locator,
+        Func<string, ReplicaCommitCoordinator?> coordinators,
+        string nodeId)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(topology);
@@ -157,9 +163,7 @@ internal sealed class ReplicaGroupStatusSource : IReplicaStatusSource
     /// <returns>One entry per other copy, in slot order.</returns>
     private ReplicaPeerStatus[] ReadPeers(string groupId, ReplicaEligibility eligibility, ReplicaCommitCoordinator coordinator, ulong lastLogIndex)
     {
-        var members = coordinator.VotingRecord is { } voting
-            ? voting.Members.AsSpan()
-            : _locator.GetReplicaMembers(groupId).AsSpan();
+        var members = coordinator.VotingRecord is { } voting ? voting.Members.AsSpan() : _locator.GetReplicaMembers(groupId).AsSpan();
         var peers = new ReplicaPeerStatus[members.Length];
         var count = 0;
         for (var replica = 0; replica < members.Length; replica++)

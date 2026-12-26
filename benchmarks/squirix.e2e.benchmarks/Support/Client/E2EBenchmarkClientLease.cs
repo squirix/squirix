@@ -36,14 +36,13 @@ internal sealed class E2EBenchmarkClientLease : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(uri);
 
         var client = await SquirixClient.ConnectAsync(
-                                            options =>
-                                            {
-                                                options.Endpoints.Add(uri);
-                                                options.ClusterRoutingEnabled = direct;
-                                                options.JsonSerializerContexts.Add(E2EBenchmarkJsonContext.Default);
-                                            },
-                                            cancellationToken)
-                                        .ConfigureAwait(false);
+            options =>
+            {
+                options.Endpoints.Add(uri);
+                options.ClusterRoutingEnabled = direct;
+                options.JsonSerializerContexts.Add(E2EBenchmarkJsonContext.Default);
+            },
+            cancellationToken).ConfigureAwait(false);
         return new E2EBenchmarkClientLease(client);
     }
 

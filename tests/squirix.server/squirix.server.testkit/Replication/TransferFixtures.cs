@@ -23,21 +23,6 @@ internal static class TransferFixtures
     /// <summary>The topology fingerprint the receiving registry is activated with.</summary>
     internal static readonly byte[] Fingerprint = [9, 8, 7];
 
-    /// <summary>Encodes the published file image a leader streams: the state of the group at <see cref="SnapshotIndex" /> in term <see cref="SnapshotTerm" />, with no idempotency outcome.</summary>
-    /// <returns>The image.</returns>
-    internal static byte[] Image()
-    {
-        var snapshot = new GroupSnapshot(GroupId, Fingerprint, 1UL, SnapshotTerm, SnapshotIndex, SnapshotIndex, [], new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-        var image = new byte[GroupSnapshotStore.ComputePublishedLength(in snapshot, GroupSnapshotStore.DefaultMaxSnapshotBytes)];
-        GroupSnapshotStore.EncodePublished(image, in snapshot);
-        return image;
-    }
-
-    /// <summary>Reads the CRC32C an image ends with.</summary>
-    /// <param name="image">The published image.</param>
-    /// <returns>The checksum.</returns>
-    internal static uint ChecksumOf(byte[] image) => BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(image.Length - sizeof(uint)));
-
     /// <summary>Creates the append request of one entry of term one from a leader.</summary>
     /// <param name="index">The log index of the entry.</param>
     /// <param name="payload">The payload text.</param>
@@ -50,11 +35,23 @@ internal static class TransferFixtures
         0UL,
         new[] { new FollowerLogEntry(index, 1UL, Encoding.UTF8.GetBytes(payload)) });
 
-    /// <summary>Reads the member state each of the two metadata slots holds when read alone.</summary>
-    /// <param name="bytes">The bytes of the metadata file.</param>
-    /// <returns>The member state each slot alone reads, in slot order.</returns>
-    /// <exception cref="InvalidOperationException">A slot alone holds no valid record.</exception>
-    internal static (GroupMemberState First, GroupMemberState Second) SlotStates(byte[] bytes) => (SlotAlone(bytes, 0), SlotAlone(bytes, 1));
+    /// <summary>Reads the CRC32C an image ends with.</summary>
+    /// <param name="image">The published image.</param>
+    /// <returns>The checksum.</returns>
+    internal static uint ChecksumOf(byte[] image) => BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(image.Length - sizeof(uint)));
+
+    /// <summary>
+    /// Encodes the published file image a leader streams: the state of the group at <see cref="SnapshotIndex" /> in term <see cref="SnapshotTerm" />, with no idempotency
+    /// outcome.
+    /// </summary>
+    /// <returns>The image.</returns>
+    internal static byte[] Image()
+    {
+        var snapshot = new GroupSnapshot(GroupId, Fingerprint, 1UL, SnapshotTerm, SnapshotIndex, SnapshotIndex, [], new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var image = new byte[GroupSnapshotStore.ComputePublishedLength(in snapshot, GroupSnapshotStore.DefaultMaxSnapshotBytes)];
+        GroupSnapshotStore.EncodePublished(image, in snapshot);
+        return image;
+    }
 
     /// <summary>Creates a complete copy of the group holding two committed and applied entries of term one, and closes it.</summary>
     /// <param name="root">The node data directory.</param>
@@ -70,12 +67,20 @@ internal static class TransferFixtures
         _ = await log.AdvanceAppliedAsync(2UL, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Reads the member state each of the two metadata slots holds when read alone.</summary>
+    /// <param name="bytes">The bytes of the metadata file.</param>
+    /// <returns>The member state each slot alone reads, in slot order.</returns>
+    /// <exception cref="InvalidOperationException">A slot alone holds no valid record.</exception>
+    internal static (GroupMemberState First, GroupMemberState Second) SlotStates(byte[] bytes) => (SlotAlone(bytes, 0), SlotAlone(bytes, 1));
+
     private static GroupMemberState SlotAlone(byte[] bytes, int slot)
     {
         var alone = new byte[bytes.Length];
         bytes.CopyTo(alone, 0);
         Array.Clear(alone, (1 - slot) * GroupMetadataSlots.SlotSize, GroupMetadataSlots.SlotSize);
         var read = GroupMetadataSlots.Select(alone);
-        return read.Status == GroupMetadataReadStatus.Valid ? read.Metadata.MemberState : throw new InvalidOperationException($"Slot {slot} alone holds no valid record ({read.Status}).");
+        return read.Status == GroupMetadataReadStatus.Valid
+            ? read.Metadata.MemberState
+            : throw new InvalidOperationException($"Slot {slot} alone holds no valid record ({read.Status}).");
     }
 }

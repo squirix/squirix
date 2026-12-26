@@ -77,12 +77,6 @@ public sealed class RangeExpansionPlanTests
         await RefusedAsync([a with { End = a.End - 1 }, b with { Start = b.Start - 1 }, c], target);
     }
 
-    private static async Task RefusedAsync(RangeRoute[] parents, Guid target)
-    {
-        _ = await Assert.That(RangeExpansionPlan.TryCreate(parents, target, out var plan)).IsFalse();
-        _ = await Assert.That(plan.IsEmpty).IsTrue();
-    }
-
     private static RangeRoute[] Founders(int count)
     {
         var routes = new RangeRoute[count];
@@ -97,4 +91,10 @@ public sealed class RangeExpansionPlanTests
     }
 
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
+    private static async Task RefusedAsync(RangeRoute[] parents, Guid target)
+    {
+        _ = await Assert.That(RangeExpansionPlan.TryCreate(parents, target, out var plan)).IsFalse();
+        _ = await Assert.That(plan.IsEmpty).IsTrue();
+    }
 }

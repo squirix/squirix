@@ -35,9 +35,8 @@ internal static class ModelTraceMatch
         return copies;
     }
 
-    private static bool Matches(ClusterState? previous, ClusterState state, NodeState node, in ModelCommitTracePoint point) =>
-        MatchesPosition(node, in point) && MatchesIdentity(node, in point) && MatchesRead(node, in point) &&
-        (point.Acks == ModelCommitTracePoint.NotObserved || MatchesAcks(previous, state, node, point.Acks));
+    private static bool Matches(ClusterState? previous, ClusterState state, NodeState node, in ModelCommitTracePoint point) => MatchesPosition(node, in point) &&
+        MatchesIdentity(node, in point) && MatchesRead(node, in point) && (point.Acks == ModelCommitTracePoint.NotObserved || MatchesAcks(previous, state, node, point.Acks));
 
     /// <summary>Decides whether the copies behind the leader's commit are at most the trace's acks.</summary>
     /// <param name="previous">The state the model came from, or null for the initial state.</param>
@@ -59,14 +58,16 @@ internal static class ModelTraceMatch
         return before.Role == NodeRole.Leader && before.CommitIndex < node.CommitIndex && CountCopies(state, node, node.CommitIndex) <= acks;
     }
 
-    private static bool MatchesIdentity(NodeState node, in ModelCommitTracePoint point) =>
-        (point.LeaderId == ModelCommitTracePoint.NotObserved || node.Id == point.LeaderId) &&
-        (point.LastLogTerm == ModelCommitTracePoint.NotObserved || node.LastLogTerm == point.LastLogTerm) &&
-        (point.Votes == ModelCommitTracePoint.NotObserved || VoteMask.CountGranted(node.VotesGranted) <= point.Votes);
+    private static bool MatchesIdentity(NodeState node, in ModelCommitTracePoint point) => (point.LeaderId == ModelCommitTracePoint.NotObserved || node.Id == point.LeaderId) &&
+                                                                                           (point.LastLogTerm == ModelCommitTracePoint.NotObserved ||
+                                                                                            node.LastLogTerm == point.LastLogTerm) &&
+                                                                                           (point.Votes == ModelCommitTracePoint.NotObserved ||
+                                                                                            VoteMask.CountGranted(node.VotesGranted) <= point.Votes);
 
-    private static bool MatchesPosition(NodeState node, in ModelCommitTracePoint point) =>
-        node.Role == NodeRole.Leader && node.CurrentTerm == point.Term && node.LastLogIndex == point.LogIndex && node.CommitIndex == point.CommitIndex &&
-        (point.AppliedIndex == ModelCommitTracePoint.NotObserved || node.AppliedIndex == point.AppliedIndex);
+    private static bool MatchesPosition(NodeState node, in ModelCommitTracePoint point) => node.Role == NodeRole.Leader && node.CurrentTerm == point.Term &&
+                                                                                           node.LastLogIndex == point.LogIndex && node.CommitIndex == point.CommitIndex &&
+                                                                                           (point.AppliedIndex == ModelCommitTracePoint.NotObserved ||
+                                                                                            node.AppliedIndex == point.AppliedIndex);
 
     private static bool MatchesRead(NodeState node, in ModelCommitTracePoint point) =>
         (point.ReadIndex == ModelCommitTracePoint.NotObserved || node.ReadIndex == point.ReadIndex) &&

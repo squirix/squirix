@@ -34,7 +34,8 @@ internal static class ReplicaStatusDiagnostics
             var snapshot = await source.GetSnapshotsAsync(token).ConfigureAwait(false);
             foreach (var group in snapshot)
             {
-                Console.WriteLine($"// Replica {nodeId}/{group.GroupId}: role={group.Role} term={group.CurrentTerm} observed={group.ObservedTerm} last={group.LastLogIndex} commit={group.CommitIndex} applied={group.LastAppliedIndex} member={group.MemberState} authority={group.HasAuthority} quorum={group.WriteQuorumAvailable}");
+                Console.WriteLine(
+                    $"// Replica {nodeId}/{group.GroupId}: role={group.Role} term={group.CurrentTerm} observed={group.ObservedTerm} last={group.LastLogIndex} commit={group.CommitIndex} applied={group.LastAppliedIndex} member={group.MemberState} authority={group.HasAuthority} quorum={group.WriteQuorumAvailable}");
                 foreach (var copy in group.Peers)
                     Console.WriteLine($"// Replica peer {nodeId}/{group.GroupId}/{copy.PeerId}: state={copy.State} lag={copy.LagEntries}");
             }

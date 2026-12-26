@@ -19,9 +19,9 @@ internal sealed partial class ReplicaNetworkFaults
             _term = term;
         }
 
-        internal TaskCompletionSource<FollowerLogAppendResult> Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
         internal TaskCompletionSource Delivered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource<FollowerLogAppendResult> Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal void Observe(in FollowerBatch batch, in FollowerLogAppendResult result)
         {
@@ -30,8 +30,10 @@ internal sealed partial class ReplicaNetworkFaults
 
             foreach (var entry in batch.Entries)
             {
-                if (entry.LogIndex == _index && entry.Term == batch.LeaderTerm &&
-                    string.Equals(ReplicaLogCodec.DecodeBorrowed(entry.Payload)?.MutationKind, ReplicaMutationKinds.LeaderNoop, StringComparison.Ordinal))
+                if (entry.LogIndex == _index && entry.Term == batch.LeaderTerm && string.Equals(
+                        ReplicaLogCodec.DecodeBorrowed(entry.Payload)?.MutationKind,
+                        ReplicaMutationKinds.LeaderNoop,
+                        StringComparison.Ordinal))
                     _ = Reply.TrySetResult(result);
             }
         }

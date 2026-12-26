@@ -16,6 +16,25 @@ namespace Squirix.Server.UnitTests.Acorin;
 /// <summary>Checks that backing publication failures preserve the active store.</summary>
 public sealed class DiskStorePublicationTests
 {
+    /// <summary>Unreclaimed files stop the next durable compaction before it publishes.</summary>
+    [Test]
+    public async Task DeferredCompactionReportsNoPublication()
+    {
+        using var folder = new TempDirectory("acorin");
+        var path = Path.Join(folder, "cache");
+        using var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), path, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
+        store.Set(7, "key"u8, "value"u8, 0);
+        store.CheckpointHeads();
+        _ = store.Compact(0);
+        File.Delete(path + ".commit");
+        _ = Directory.CreateDirectory(path + ".commit");
+        store.CheckpointHeads();
+
+        var result = store.Compact(0);
+        _ = await Assert.That(result.Published).IsFalse();
+        _ = await Assert.That(store.GetUnderResidentStripe(7, "key"u8, [], 0, out _)).IsEqualTo(5);
+    }
+
     /// <summary>A writeback failure leaves a previously published overflow head readable.</summary>
     [Test]
     public async Task FailedOverflowWritebackKeepsOldHead()
@@ -33,23 +52,6 @@ public sealed class DiskStorePublicationTests
             static disk => DiskStore.HeadTable.PublishHead(disk, 0, previous + 40, static () => throw new IOException("Injected directory writeback failure.")));
 
         _ = await Assert.That(DiskStore.HeadTable.ReadHead(store, 0)).IsEqualTo(previous);
-    }
-
-    /// <summary>Store names cannot claim another store's publication files.</summary>
-    /// <param name="suffix">A reserved suffix used by a backing sidecar.</param>
-    [Test]
-    [Arguments(".generation.pending")]
-    [Arguments(".GENERATION")]
-    public void RejectsSidecarNames(string suffix)
-    {
-        using var folder = new TempDirectory("acorin");
-        var path = Path.Join(folder, "cache" + suffix);
-        _ = NodeExceptionAssert.For<ArgumentException>().Throws(
-            path,
-            static stem =>
-            {
-                using var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), stem, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
-            });
     }
 
     /// <summary>A legacy sibling with a sidecar-like name keeps its files on recovery and publication.</summary>
@@ -76,22 +78,20 @@ public sealed class DiskStorePublicationTests
         _ = await Assert.That(await File.ReadAllTextAsync(sibling, CancellationToken.None)).IsEqualTo("other store");
     }
 
-    /// <summary>Unreclaimed files stop the next durable compaction before it publishes.</summary>
+    /// <summary>Store names cannot claim another store's publication files.</summary>
+    /// <param name="suffix">A reserved suffix used by a backing sidecar.</param>
     [Test]
-    public async Task DeferredCompactionReportsNoPublication()
+    [Arguments(".generation.pending")]
+    [Arguments(".GENERATION")]
+    public void RejectsSidecarNames(string suffix)
     {
         using var folder = new TempDirectory("acorin");
-        var path = Path.Join(folder, "cache");
-        using var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), path, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
-        store.Set(7, "key"u8, "value"u8, 0);
-        store.CheckpointHeads();
-        _ = store.Compact(0);
-        File.Delete(path + ".commit");
-        _ = Directory.CreateDirectory(path + ".commit");
-        store.CheckpointHeads();
-
-        var result = store.Compact(0);
-        _ = await Assert.That(result.Published).IsFalse();
-        _ = await Assert.That(store.GetUnderResidentStripe(7, "key"u8, [], 0, out _)).IsEqualTo(5);
+        var path = Path.Join(folder, "cache" + suffix);
+        _ = NodeExceptionAssert.For<ArgumentException>().Throws(
+            path,
+            static stem =>
+            {
+                using var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), stem, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
+            });
     }
 }

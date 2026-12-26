@@ -19,11 +19,15 @@ internal static partial class CatalogHandoffHost
     private static class QualificationGeometry
     {
         internal static async Task<CatalogCheckpoint> PrepareAsync(
-            (ServerApplication App, Uri Address)[] hosts, CatalogCheckpoint prepared, bool merged, string evidenceFile, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            CatalogCheckpoint prepared,
+            bool merged,
+            string evidenceFile,
+            CancellationToken token)
         {
             var routes = prepared.Ranges!.Routes;
-            if (routes.Length != 4 || routes[0].Owner != routes[1].Owner || routes[0].Owner != routes[2].Owner ||
-                routes[0].Owner == routes[3].Owner || routes[0].Epoch != routes[1].Epoch || routes[0].End != routes[1].Start)
+            if (routes.Length != 4 || routes[0].Owner != routes[1].Owner || routes[0].Owner != routes[2].Owner || routes[0].Owner == routes[3].Owner ||
+                routes[0].Epoch != routes[1].Epoch || routes[0].End != routes[1].Start)
                 throw new InvalidDataException("Expected adjacent equal-epoch ranges on the control owner and an independent destination.");
 
             var owner = await FindLeaderAsync(hosts, routes[0].Owner.ToString("N"), null, token);
@@ -70,39 +74,20 @@ internal static partial class CatalogHandoffHost
             return current;
         }
 
-        private static void VerifyRoutes(CatalogCheckpoint prepared, CatalogCheckpoint current)
-        {
-            var routes = prepared.Ranges!.Routes;
-            var actual = current.Ranges!.Routes;
-            if (actual.Length != routes.Length || actual[2] != routes[2] || actual[3] != routes[3] || actual[0].Id == actual[1].Id)
-                throw new InvalidDataException("The geometry changed the control routes or reused an identity.");
-            for (var i = 0; i < 2; i++)
-            {
-                var expected = routes[i] with { Id = actual[i].Id, Epoch = checked(routes[i].Epoch + 2) };
-                if (actual[i] != expected || actual[i].Id == routes[0].Id || actual[i].Id == routes[1].Id)
-                    throw new InvalidDataException("The prepared interval lost its bounds, owner or lineage.");
-            }
-        }
-
-        private static RangeRoute[] Split(in RangeRoute parent, ulong boundary) =>
-        [
-            parent with { Id = Guid.NewGuid(), End = boundary, Epoch = checked(parent.Epoch + 1) },
-            parent with { Id = Guid.NewGuid(), Start = boundary, Epoch = checked(parent.Epoch + 1) },
-        ];
-
-        private static RangeRoute Merge(in RangeRoute left, in RangeRoute right) =>
-            left with { Id = Guid.NewGuid(), End = right.End, Epoch = checked(Math.Max(left.Epoch, right.Epoch) + 1) };
-
         private static async Task<CatalogCheckpoint> ApplyAsync(
-            (ServerApplication App, Uri Address)[] hosts, CatalogCheckpoint before, RangeRoute[] parents, RangeRoute[] successors, Utf8JsonWriter writer, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            CatalogCheckpoint before,
+            RangeRoute[] parents,
+            RangeRoute[] successors,
+            Utf8JsonWriter writer,
+            CancellationToken token)
         {
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             await WaitForCatalogAsync(metadata, before.Revision, token);
             var services = metadata.App.Services;
             var catalog = services.Require<CatalogHostState>();
             var state = catalog.Current!;
-            if (state.ClusterId != before.ClusterId || state.Revision < before.Revision ||
-                !state.Ranges!.Routes.AsSpan().SequenceEqual(before.Ranges!.Routes.AsSpan()))
+            if (state.ClusterId != before.ClusterId || state.Revision < before.Revision || !state.Ranges!.Routes.AsSpan().SequenceEqual(before.Ranges!.Routes.AsSpan()))
                 throw new InvalidDataException("The prepared range map changed before reservation.");
 
             var configuration = RangeDecisionLedger.Configuration(state, parents[0].Owner);
@@ -125,19 +110,50 @@ internal static partial class CatalogHandoffHost
             var previous = state.Ranges.Routes;
             var index = previous.IndexOf(parents[0]);
             if (index < 0 || !previous.AsSpan(index, parents.Length).SequenceEqual(parents) ||
-                !map.Routes.AsSpan().SequenceEqual(previous.RemoveRange(index, parents.Length).InsertRange(index, change.Successors).AsSpan()) ||
-                map.Revision != proof.Published || state.Revision >= proof.Reservation || proof.Released > published.Revision)
+                !map.Routes.AsSpan().SequenceEqual(previous.RemoveRange(index, parents.Length).InsertRange(index, change.Successors).AsSpan()) || map.Revision != proof.Published ||
+                state.Revision >= proof.Reservation || proof.Released > published.Revision)
                 throw new InvalidDataException("The committed geometry did not replace exactly its parents.");
 
             WriteProof(writer, published.ClusterId, proof);
             return published;
         }
 
+        private static RangeRoute Merge(in RangeRoute left, in RangeRoute right) =>
+            left with { Id = Guid.NewGuid(), End = right.End, Epoch = checked(Math.Max(left.Epoch, right.Epoch) + 1) };
+
+        private static RangeRoute[] Split(in RangeRoute parent, ulong boundary) =>
+        [
+            parent with { Id = Guid.NewGuid(), End = boundary, Epoch = checked(parent.Epoch + 1) },
+            parent with { Id = Guid.NewGuid(), Start = boundary, Epoch = checked(parent.Epoch + 1) },
+        ];
+
+        private static void VerifyRoutes(CatalogCheckpoint prepared, CatalogCheckpoint current)
+        {
+            var routes = prepared.Ranges!.Routes;
+            var actual = current.Ranges!.Routes;
+            if (actual.Length != routes.Length || actual[2] != routes[2] || actual[3] != routes[3] || actual[0].Id == actual[1].Id)
+                throw new InvalidDataException("The geometry changed the control routes or reused an identity.");
+            for (var i = 0; i < 2; i++)
+            {
+                var expected = routes[i] with { Id = actual[i].Id, Epoch = checked(routes[i].Epoch + 2) };
+                if (actual[i] != expected || actual[i].Id == routes[0].Id || actual[i].Id == routes[1].Id)
+                    throw new InvalidDataException("The prepared interval lost its bounds, owner or lineage.");
+            }
+        }
+
+        private static void WritePosition(Utf8JsonWriter writer, string name, HandoffLogPosition position)
+        {
+            writer.WriteStartObject(name);
+            writer.WriteNumber("index", position.Index);
+            writer.WriteNumber("term", position.Term);
+            writer.WriteEndObject();
+        }
+
         private static void WriteProof(Utf8JsonWriter writer, Guid cluster, RangeDecision proof)
         {
-            if (proof.Aborted || proof.Reservation >= proof.Decision || proof.Decision >= proof.Published || proof.Published >= proof.Released ||
-                proof.DecisionTerm == 0 || proof.DecisionTerm > proof.PublicationTerm || proof.Barrier is not { } fence ||
-                proof.Applied is not { } applied || proof.Cleanup is not { } cleanup || !applied.Follows(in fence) || !cleanup.Follows(in applied))
+            if (proof.Aborted || proof.Reservation >= proof.Decision || proof.Decision >= proof.Published || proof.Published >= proof.Released || proof.DecisionTerm == 0 ||
+                proof.DecisionTerm > proof.PublicationTerm || proof.Barrier is not { } fence || proof.Applied is not { } applied || proof.Cleanup is not { } cleanup ||
+                !applied.Follows(in fence) || !cleanup.Follows(in applied))
                 throw new InvalidDataException("Missing or unordered catalog and owner geometry positions.");
 
             var change = proof.Change;
@@ -162,14 +178,6 @@ internal static partial class CatalogHandoffHost
             WritePosition(writer, "fence", fence);
             WritePosition(writer, "applied", applied);
             WritePosition(writer, "cleanup", cleanup);
-            writer.WriteEndObject();
-        }
-
-        private static void WritePosition(Utf8JsonWriter writer, string name, HandoffLogPosition position)
-        {
-            writer.WriteStartObject(name);
-            writer.WriteNumber("index", position.Index);
-            writer.WriteNumber("term", position.Term);
             writer.WriteEndObject();
         }
 

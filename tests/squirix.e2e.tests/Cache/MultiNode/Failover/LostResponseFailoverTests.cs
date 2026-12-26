@@ -40,16 +40,22 @@ public sealed class LostResponseFailoverTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]
-    public Task GetOrAddReplaysAfterLeaderChange(CancellationToken cancellationToken) =>
-        ReplaysAsync(nameof(GetOrAddReplaysAfterLeaderChange), static key => WireMutation.GetOrAdd(CacheName, key, First), new WireOutcome(true, null), cancellationToken);
+    public Task GetOrAddReplaysAfterLeaderChange(CancellationToken cancellationToken) => ReplaysAsync(
+        nameof(GetOrAddReplaysAfterLeaderChange),
+        static key => WireMutation.GetOrAdd(CacheName, key, First),
+        new WireOutcome(true, null),
+        cancellationToken);
 
     /// <summary>A Set returns the same answer after the leader changed, and does not overwrite the later write.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]
-    public Task SetReplaysAfterLeaderChange(CancellationToken cancellationToken) =>
-        ReplaysAsync(nameof(SetReplaysAfterLeaderChange), static key => WireMutation.Set(CacheName, key, First), new WireOutcome(true, null), cancellationToken);
+    public Task SetReplaysAfterLeaderChange(CancellationToken cancellationToken) => ReplaysAsync(
+        nameof(SetReplaysAfterLeaderChange),
+        static key => WireMutation.Set(CacheName, key, First),
+        new WireOutcome(true, null),
+        cancellationToken);
 
     /// <summary>
     /// Sends a mutation through a follower so that its response is lost after the leader committed it, shuts the leader down, lets the survivors
@@ -73,7 +79,11 @@ public sealed class LostResponseFailoverTests
         entryProbes[entry].Lose(key, static () => Task.CompletedTask);
 
         await using var viaEntry = WireClient.Connect(cluster.GetUri(entry));
-        var lost = await NodeAsyncAssert.ThrowsAsync<WireCallException>(viaEntry.SendAsync(mutation, CallDeadline, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var lost = await NodeAsyncAssert.ThrowsAsync<WireCallException>(
+            viaEntry.SendAsync(mutation, CallDeadline, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var executions = (Owner: entryProbes[entry].OwnerExecutions(key), Forwards: entryProbes[entry].ForwardAttempts(key));
         await cluster.AbruptShutdownNodeAsync(former);
         await cluster.StopNodeAsync(former);
@@ -81,10 +91,25 @@ public sealed class LostResponseFailoverTests
 
         var attempts = new List<EventualAttempt>();
         var cache = await cluster.GetCacheAsync<string>(CacheName, other, cancellationToken);
-        await Eventually.SucceedsAsync((Cache: cache, Key: key), static (s, token) => s.Cache.SetAsync(s.Key, Second, cancellationToken: token), FailoverSteps.Bound, attempts, cancellationToken);
+        await Eventually.SucceedsAsync(
+            (Cache: cache, Key: key),
+            static (s, token) => s.Cache.SetAsync(s.Key, Second, cancellationToken: token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
         await using var viaOther = WireClient.Connect(cluster.GetUri(other));
-        var retried = await Eventually.SucceedsAsync((Client: viaOther, Mutation: mutation), static (s, token) => s.Client.SendAsync(s.Mutation, CallDeadline, token), FailoverSteps.Bound, attempts, cancellationToken);
-        var read = await Eventually.SucceedsAsync((Cache: cache, Key: key), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
+        var retried = await Eventually.SucceedsAsync(
+            (Client: viaOther, Mutation: mutation),
+            static (s, token) => s.Client.SendAsync(s.Mutation, CallDeadline, token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
+        var read = await Eventually.SucceedsAsync(
+            (Cache: cache, Key: key),
+            static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
         var report = await GroupLogAudit.RunAsync(cluster.Cluster, Group, survivors, FailoverSteps.Bound, cancellationToken);
 
         var dump = Eventually.Dump(attempts);

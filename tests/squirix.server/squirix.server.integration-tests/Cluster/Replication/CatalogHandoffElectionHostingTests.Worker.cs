@@ -12,6 +12,5 @@ public sealed partial class CatalogHandoffElectionHostingTests
     [Test]
     [Explicit]
     [Timeout(90_000)]
-    public Task ParallelWorkersSurviveLeaderChanges(CancellationToken token) =>
-        ParallelSlots.VerifyAsync(5, false, false, ParallelSchedule.Worker, token);
+    public Task ParallelWorkersSurviveLeaderChanges(CancellationToken token) => ParallelSlots.VerifyAsync(5, false, false, ParallelSchedule.Worker, token);
 }

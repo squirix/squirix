@@ -15,11 +15,11 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Observes the local replica registry only. No probe, election or peer request is initiated here.</summary>
 internal sealed class RangeResourceSampler
 {
+    private readonly Func<long>? _allocatedBackingBytes;
+    private readonly CatalogHostState? _catalog;
     private readonly TimeProvider _clock;
     private readonly ReplicaGroupRegistry? _registry;
     private readonly IReplicaStatusSource? _status;
-    private readonly Func<long>? _allocatedBackingBytes;
-    private readonly CatalogHostState? _catalog;
     private readonly bool _traffic;
     private readonly RangeResourceWindow _window = new();
     private int _capturing;
@@ -53,8 +53,7 @@ internal sealed class RangeResourceSampler
         var captured = false;
         try
         {
-            if (_catalog?.Current is not { Ranges.Revision: > 0, Groups: { } directory, Membership: { } membership } current ||
-                !membership.Contains(_catalog.LocalNodeId))
+            if (_catalog?.Current is not { Ranges.Revision: > 0, Groups: { } directory, Membership: { } membership } current || !membership.Contains(_catalog.LocalNodeId))
                 return RangeHostResources.Missing;
 
             var snapshots = await _status.GetSnapshotsAsync(token).ConfigureAwait(false);
@@ -115,8 +114,7 @@ internal sealed class RangeResourceSampler
                 continue;
             }
 
-            if (!Guid.TryParseExact(snapshot.GroupId, "N", out var id) || !assigned.Contains(id) ||
-                !registry.TryGetState(snapshot.GroupId, out var state))
+            if (!Guid.TryParseExact(snapshot.GroupId, "N", out var id) || !assigned.Contains(id) || !registry.TryGetState(snapshot.GroupId, out var state))
                 return false;
 
             inputs.Add(new RangeResourceWindow.Input(id, snapshot, state.ReadRoute(), local.Resources));

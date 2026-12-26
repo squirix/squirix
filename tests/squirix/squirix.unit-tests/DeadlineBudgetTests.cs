@@ -12,6 +12,20 @@ namespace Squirix.UnitTests;
 [Immutable]
 public sealed class DeadlineBudgetTests
 {
+    /// <summary>A copied budget keeps its original start when passed to another attempt.</summary>
+    [Test]
+    public async Task CopiedBudgetKeepsElapsedTime()
+    {
+        var clock = new AdjustableClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var budget = DeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddSeconds(30), clock);
+        clock.AdvanceTimestamp(TimeSpan.FromSeconds(12));
+        var nextAttempt = budget;
+        clock.AdvanceTimestamp(TimeSpan.FromSeconds(20));
+
+        _ = await Assert.That(nextAttempt.Remaining).IsEqualTo(TimeSpan.FromSeconds(-2));
+        _ = await Assert.That(nextAttempt.ForwardDeadlineUtc).IsEqualTo(clock.GetUtcNow().UtcDateTime);
+    }
+
     /// <summary>Wall-clock corrections do not renew or consume the monotonic budget.</summary>
     /// <param name="wallClockHours">The wall-clock correction in hours.</param>
     [Test]
@@ -29,24 +43,10 @@ public sealed class DeadlineBudgetTests
         _ = await Assert.That(budget.ForwardDeadlineUtc).IsEqualTo(clock.GetUtcNow().UtcDateTime.AddSeconds(18));
     }
 
-    /// <summary>A copied budget keeps its original start when passed to another attempt.</summary>
-    [Test]
-    public async Task CopiedBudgetKeepsElapsedTime()
-    {
-        var clock = new AdjustableClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        var budget = DeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddSeconds(30), clock);
-        clock.AdvanceTimestamp(TimeSpan.FromSeconds(12));
-        var nextAttempt = budget;
-        clock.AdvanceTimestamp(TimeSpan.FromSeconds(20));
-
-        _ = await Assert.That(nextAttempt.Remaining).IsEqualTo(TimeSpan.FromSeconds(-2));
-        _ = await Assert.That(nextAttempt.ForwardDeadlineUtc).IsEqualTo(clock.GetUtcNow().UtcDateTime);
-    }
-
     private sealed class AdjustableClock : TimeProvider
     {
-        private DateTimeOffset _utcNow;
         private long _timestamp;
+        private DateTimeOffset _utcNow;
 
         internal AdjustableClock(DateTimeOffset utcNow)
         {
@@ -55,9 +55,9 @@ public sealed class DeadlineBudgetTests
 
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
-        public override DateTimeOffset GetUtcNow() => _utcNow;
-
         public override long GetTimestamp() => _timestamp;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
 
         internal void AdvanceTimestamp(TimeSpan elapsed) => _timestamp += elapsed.Ticks;
 

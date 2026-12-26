@@ -14,33 +14,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 /// <summary>Checks campaign timing for a catalog-authorized group with a preferred first leader.</summary>
 public sealed class ReplicaPreferredElectionTests
 {
-    /// <summary>Only the first campaign gives the preferred voter a head start; a different voter can still elect.</summary>
-    /// <param name="preferred">The catalog's preferred first leader.</param>
-    /// <param name="term">The durable current term after opening the group.</param>
-    /// <param name="milliseconds">The expected time until the first campaign of this process.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments("n1", 1UL, 100)]
-    [Arguments("n2", 1UL, 1000)]
-    [Arguments("n1", 3UL, 500)]
-    [Arguments("n2", 3UL, 500)]
-    public async Task PrefersOnlyTheInitialCampaign(string preferred, ulong term, int milliseconds, CancellationToken token)
-    {
-        const string group = "catalog-data";
-        string[] members = ["n1", "n2", "n3"];
-        var votes = new ScriptedVotes(static call => new FollowerLogVoteResult(true, string.Empty, call.PreVote ? 1 : call.Term));
-        await using var scope = await OpenAsync(group, members.Length, votes, preference: (preferred, false));
-        await ReplicaGroupGenesis.SeedAsync(scope.Log, [.. members], preferred, token);
-        _ = await scope.Log.ObserveTermAsync(term, token);
-        var election = CreateElection(scope, members);
-        _ = await election.StepAsync(token);
-        _ = await Assert.That(election.NextDelay()).IsEqualTo(TimeSpan.FromMilliseconds(milliseconds));
-        scope.Time.Advance(TimeSpan.FromMilliseconds(milliseconds - 1));
-        _ = await Assert.That((await election.StepAsync(token)).Event).IsEqualTo(ElectionEvent.None);
-        scope.Time.Advance(TimeSpan.FromMilliseconds(1));
-        _ = await Assert.That(await election.StepAsync(token)).IsEqualTo(new ElectionOutcome(ElectionEvent.Authorized, term + 1));
-    }
-
     /// <summary>Contact with an elected leader ends the preferred voter's initial head start.</summary>
     /// <param name="hint">Whether the retiring leader's hint arrives before the ordinary election deadline.</param>
     /// <param name="token">The test cancellation token.</param>
@@ -86,8 +59,7 @@ public sealed class ReplicaPreferredElectionTests
     public async Task FirstTenureFencesBeforeHint(bool dropHint, CancellationToken token)
     {
         string[] members = ["n1", "n2", "n3"];
-        var votes = new ScriptedVotes(static call =>
-            new FollowerLogVoteResult(call.PreVote || call.Term > 2, string.Empty, call.PreVote ? call.Term - 1 : call.Term));
+        var votes = new ScriptedVotes(static call => new FollowerLogVoteResult(call.PreVote || call.Term > 2, string.Empty, call.PreVote ? call.Term - 1 : call.Term));
         await using var scope = await OpenAsync("expansion", members.Length, votes, preference: ("n3", true));
         await ReplicaGroupGenesis.SeedAsync(scope.Log, [.. members], "n3", token);
         var election = CreateElection(scope, members);
@@ -113,31 +85,6 @@ public sealed class ReplicaPreferredElectionTests
         _ = await Assert.That(scope.State.HasAuthority).IsTrue();
         _ = await Assert.That(votes.TransferTargets).IsEmpty();
         await VerifyTransferAfterDrainAsync(scope, election, votes, dropHint, token);
-    }
-
-    /// <summary>Later elections do not restore startup preference after a possibly committed leader entry.</summary>
-    /// <param name="committed">Whether the old entry is known committed on this voter.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task PreviousLeaderEntryPreventsFailback(bool committed, CancellationToken token)
-    {
-        string[] members = ["n1", "n2", "n3"];
-        var votes = new ScriptedVotes(static call => new FollowerLogVoteResult(true, string.Empty, call.PreVote ? call.Term - 1 : call.Term));
-        await using var scope = await OpenAsync("expansion", members.Length, votes, preference: ("n3", true));
-        await ReplicaGroupGenesis.SeedAsync(scope.Log, [.. members], "n3", token);
-        await AppendLeaderEntryAsync(scope.Log, 2, token, committed);
-        var election = CreateElection(scope, members);
-        _ = await election.StepAsync(token);
-        scope.Time.Advance(election.NextDelay());
-        _ = await Assert.That(await election.StepAsync(token)).IsEqualTo(new ElectionOutcome(ElectionEvent.Authorized, 3));
-
-        scope.Leadership.MatchIndexes[2] = 2;
-        _ = scope.State.RecordFollowerContact(2, 3, canStand: true);
-        _ = await election.StepAsync(token);
-        _ = await Assert.That(scope.State.HasAuthority).IsTrue();
-        _ = await Assert.That(votes.TransferTargets).IsEmpty();
     }
 
     /// <summary>A persisted joint configuration closes the first-tenure transfer window.</summary>
@@ -169,8 +116,68 @@ public sealed class ReplicaPreferredElectionTests
         _ = await Assert.That(scope.Leadership.Calls).IsEqualTo("promote:2,heartbeat");
     }
 
-    private static async Task VerifyTransferAfterDrainAsync(
-        ElectionScope scope, ReplicaGroupElection election, ScriptedVotes votes, bool dropHint, CancellationToken token)
+    /// <summary>Only the first campaign gives the preferred voter a head start; a different voter can still elect.</summary>
+    /// <param name="preferred">The catalog's preferred first leader.</param>
+    /// <param name="term">The durable current term after opening the group.</param>
+    /// <param name="milliseconds">The expected time until the first campaign of this process.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments("n1", 1UL, 100)]
+    [Arguments("n2", 1UL, 1000)]
+    [Arguments("n1", 3UL, 500)]
+    [Arguments("n2", 3UL, 500)]
+    public async Task PrefersOnlyTheInitialCampaign(string preferred, ulong term, int milliseconds, CancellationToken token)
+    {
+        const string group = "catalog-data";
+        string[] members = ["n1", "n2", "n3"];
+        var votes = new ScriptedVotes(static call => new FollowerLogVoteResult(true, string.Empty, call.PreVote ? 1 : call.Term));
+        await using var scope = await OpenAsync(group, members.Length, votes, preference: (preferred, false));
+        await ReplicaGroupGenesis.SeedAsync(scope.Log, [.. members], preferred, token);
+        _ = await scope.Log.ObserveTermAsync(term, token);
+        var election = CreateElection(scope, members);
+        _ = await election.StepAsync(token);
+        _ = await Assert.That(election.NextDelay()).IsEqualTo(TimeSpan.FromMilliseconds(milliseconds));
+        scope.Time.Advance(TimeSpan.FromMilliseconds(milliseconds - 1));
+        _ = await Assert.That((await election.StepAsync(token)).Event).IsEqualTo(ElectionEvent.None);
+        scope.Time.Advance(TimeSpan.FromMilliseconds(1));
+        _ = await Assert.That(await election.StepAsync(token)).IsEqualTo(new ElectionOutcome(ElectionEvent.Authorized, term + 1));
+    }
+
+    /// <summary>Later elections do not restore startup preference after a possibly committed leader entry.</summary>
+    /// <param name="committed">Whether the old entry is known committed on this voter.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PreviousLeaderEntryPreventsFailback(bool committed, CancellationToken token)
+    {
+        string[] members = ["n1", "n2", "n3"];
+        var votes = new ScriptedVotes(static call => new FollowerLogVoteResult(true, string.Empty, call.PreVote ? call.Term - 1 : call.Term));
+        await using var scope = await OpenAsync("expansion", members.Length, votes, preference: ("n3", true));
+        await ReplicaGroupGenesis.SeedAsync(scope.Log, [.. members], "n3", token);
+        await AppendLeaderEntryAsync(scope.Log, 2, token, committed);
+        var election = CreateElection(scope, members);
+        _ = await election.StepAsync(token);
+        scope.Time.Advance(election.NextDelay());
+        _ = await Assert.That(await election.StepAsync(token)).IsEqualTo(new ElectionOutcome(ElectionEvent.Authorized, 3));
+
+        scope.Leadership.MatchIndexes[2] = 2;
+        _ = scope.State.RecordFollowerContact(2, 3, canStand: true);
+        _ = await election.StepAsync(token);
+        _ = await Assert.That(scope.State.HasAuthority).IsTrue();
+        _ = await Assert.That(votes.TransferTargets).IsEmpty();
+    }
+
+    private static async Task AppendLeaderEntryAsync(FollowerLog log, ulong term, CancellationToken token, bool committed = true)
+    {
+        // The leadership fake reports the no-op's result. The real WAL still needs a prior-tenure suffix for election checks.
+        var appended = await log.AppendAsync(new FollowerLogAppendRequest("n1", term, 1, 1, 0, new FollowerLogEntry[] { new(2, term, new byte[] { 1 }) }), token);
+        _ = await Assert.That(appended.Success).IsTrue();
+        if (committed)
+            _ = await Assert.That((await log.AdvanceCommitAsync(2, token)).Success).IsTrue();
+    }
+
+    private static async Task VerifyTransferAfterDrainAsync(ElectionScope scope, ReplicaGroupElection election, ScriptedVotes votes, bool dropHint, CancellationToken token)
     {
         scope.Leadership.MatchIndexes[2] = 2;
         var retirement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -206,14 +213,5 @@ public sealed class ReplicaPreferredElectionTests
         _ = scope.State.RecordFollowerContact(2, 4, canStand: true);
         _ = await election.StepAsync(token);
         _ = await Assert.That(string.Join(',', votes.TransferTargets)).IsEqualTo("n3");
-    }
-
-    private static async Task AppendLeaderEntryAsync(FollowerLog log, ulong term, CancellationToken token, bool committed = true)
-    {
-        // The leadership fake reports the no-op's result. The real WAL still needs a prior-tenure suffix for election checks.
-        var appended = await log.AppendAsync(new FollowerLogAppendRequest("n1", term, 1, 1, 0, new FollowerLogEntry[] { new(2, term, new byte[] { 1 }) }), token);
-        _ = await Assert.That(appended.Success).IsTrue();
-        if (committed)
-            _ = await Assert.That((await log.AdvanceCommitAsync(2, token)).Success).IsTrue();
     }
 }

@@ -8,11 +8,11 @@ namespace Squirix.Server.Cluster.Replication;
 [Immutable]
 internal readonly record struct FeatureState(bool NetworkReplicationEnabled, bool FoundationOnly)
 {
-    /// <summary>Gets the shared disabled state for RF=1 hosts.</summary>
-    internal static FeatureState Disabled { get; } = new(false, false);
-
     /// <summary>Gets the activated state for RF&gt;1 hosts whose persistence and mTLS prerequisites passed.</summary>
     internal static FeatureState Activated { get; } = new(true, false);
+
+    /// <summary>Gets the shared disabled state for RF=1 hosts.</summary>
+    internal static FeatureState Disabled { get; } = new(false, false);
 
     /// <summary>Gets foundation-only state used by testkit for transport tests without RF&gt;1 mutations.</summary>
     internal static FeatureState Foundation { get; } = new(false, true);
@@ -24,11 +24,10 @@ internal readonly record struct FeatureState(bool NetworkReplicationEnabled, boo
     /// <see cref="Foundation" /> when <paramref name="foundationOnly" /> is set, otherwise <see cref="Activated" /> when the replica count is above one,
     /// otherwise <see cref="Disabled" />.
     /// </returns>
-    internal static FeatureState Resolve(TopologyOptions cluster, bool foundationOnly) =>
-        (foundationOnly, cluster.ReplicaCount > 1) switch
-        {
-            (true, _) => Foundation,
-            (false, true) => Activated,
-            (false, false) => Disabled,
-        };
+    internal static FeatureState Resolve(TopologyOptions cluster, bool foundationOnly) => (foundationOnly, cluster.ReplicaCount > 1) switch
+    {
+        (true, _) => Foundation,
+        (false, true) => Activated,
+        (false, false) => Disabled,
+    };
 }

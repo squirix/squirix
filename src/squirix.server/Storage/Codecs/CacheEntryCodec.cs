@@ -10,19 +10,18 @@ namespace Squirix.Server.Storage.Codecs;
 /// <summary>Binary cache-entry encoding for journal and snapshot payloads.</summary>
 internal static partial class CacheEntryCodec
 {
-    private const int PlainHeaderLength = 2 + sizeof(long) + sizeof(ushort);
-    private const byte HasAbsoluteDeadline = 1;
-    private const byte HasReplicaOrigin = 2;
-    private const byte HasInheritedVersion = 4;
-    private const int ReplicaOriginBytes = 16 + sizeof(ulong);
     private const byte False = 0;
+    private const byte HasAbsoluteDeadline = 1;
+    private const byte HasInheritedVersion = 4;
+    private const byte HasReplicaOrigin = 2;
     private const int MaxUtf16StringLength = ushort.MaxValue;
+    private const int PlainHeaderLength = 2 + sizeof(long) + sizeof(ushort);
+    private const int ReplicaOriginBytes = 16 + sizeof(ulong);
     private const byte True = 1;
 
-    internal static int ComputeEncodedLength<T>(NodeCacheEntry<T> entry) =>
-        entry.HasOptionalMetadata
-            ? ComputeEncodedLength(entry.ExpiresUtc, entry.Expiration, entry.Tags, ComputeValueLength(entry.Value), entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null)
-            : PlainHeaderLength + ComputeValueLength(entry.Value);
+    internal static int ComputeEncodedLength<T>(NodeCacheEntry<T> entry) => entry.HasOptionalMetadata
+        ? ComputeEncodedLength(entry.ExpiresUtc, entry.Expiration, entry.Tags, ComputeValueLength(entry.Value), entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null)
+        : PlainHeaderLength + ComputeValueLength(entry.Value);
 
     /// <summary>Computes the encoded length of an entry whose value is already measured.</summary>
     /// <param name="expiresUtc">The absolute deadline, or <see langword="null" />.</param>
@@ -32,7 +31,13 @@ internal static partial class CacheEntryCodec
     /// <param name="hasReplicaOrigin">Whether the entry carries a physical replica origin.</param>
     /// <param name="hasInheritedVersion">Whether the entry preserves a version across a transfer.</param>
     /// <returns>The encoded entry length.</returns>
-    internal static int ComputeEncodedLength(DateTime? expiresUtc, TimeSpan? expiration, FrozenDictionary<string, string>? tags, int valueLength, bool hasReplicaOrigin = false, bool hasInheritedVersion = false)
+    internal static int ComputeEncodedLength(
+        DateTime? expiresUtc,
+        TimeSpan? expiration,
+        FrozenDictionary<string, string>? tags,
+        int valueLength,
+        bool hasReplicaOrigin = false,
+        bool hasInheritedVersion = false)
     {
         var length = 1 + 1 + 8;
         length += TagEncoding.ComputeLength(tags);
@@ -54,14 +59,10 @@ internal static partial class CacheEntryCodec
         ? CacheEntryValueEncoding.StoredLength(Unsafe.As<T, StoredValue>(ref normalizedValue))
         : CacheEntryValueEncoding.ComputeLength(normalizedValue);
 
-    /// <summary>Writes a normalized value in the entry value encoding.</summary>
-    /// <typeparam name="T">The normalized value type.</typeparam>
-    /// <param name="normalizedValue">The normalized value.</param>
-    /// <param name="destination">The destination, at least <see cref="ComputeValueLength" /> bytes.</param>
-    /// <returns>The number of bytes written.</returns>
-    internal static int WriteValue<T>(T normalizedValue, Span<byte> destination) => typeof(T) == typeof(StoredValue)
-        ? CacheEntryValueEncoding.WriteStored(Unsafe.As<T, StoredValue>(ref normalizedValue), destination)
-        : CacheEntryValueEncoding.WriteInternal(normalizedValue, destination);
+    /// <summary>Checks the stored entry without materializing its value or tags.</summary>
+    /// <param name="source">The encoded entry; trailing bytes are accepted as by the decoder.</param>
+    /// <returns>Whether the entry decodes.</returns>
+    internal static bool IsWellFormed(ReadOnlySpan<byte> source) => TryReadEntry<StoredValue>(source, false, null, out _, out _);
 
     /// <summary>Decodes an entry; a valid entry expired by the optional cutoff succeeds with a null entry and its consumed length.</summary>
     /// <typeparam name="T">The requested value type.</typeparam>
@@ -73,28 +74,12 @@ internal static partial class CacheEntryCodec
     internal static bool TryRead<T>(ReadOnlySpan<byte> source, out NodeCacheEntry<T>? entry, out int bytesRead, DateTime? expiredAsOf = null) =>
         TryReadEntry(source, true, expiredAsOf, out entry, out bytesRead);
 
-    /// <summary>Checks the stored entry without materializing its value or tags.</summary>
-    /// <param name="source">The encoded entry; trailing bytes are accepted as by the decoder.</param>
-    /// <returns>Whether the entry decodes.</returns>
-    internal static bool IsWellFormed(ReadOnlySpan<byte> source) => TryReadEntry<StoredValue>(source, false, null, out _, out _);
-
     internal static void Write<T>(NodeCacheEntry<T> entry, Span<byte> destination)
     {
         if (destination.Length < ComputeEncodedLength(entry))
             throw new ArgumentException("Destination span is too small for the encoded cache entry.", nameof(destination));
 
         _ = WriteMeasured(entry, destination);
-    }
-
-    /// <summary>Writes an entry into a destination the caller already sized with <c language="csharp">ComputeEncodedLength</c>, without measuring the value again.</summary>
-    /// <typeparam name="T">The entry value type.</typeparam>
-    /// <param name="entry">The entry to write.</param>
-    /// <param name="destination">The destination, at least the measured encoded length.</param>
-    /// <returns>The number of bytes written.</returns>
-    internal static int WriteMeasured<T>(NodeCacheEntry<T> entry, Span<byte> destination)
-    {
-        var offset = entry.HasOptionalMetadata ? WriteExtendedHeader(entry, destination) : WritePlainHeader(entry.Version, destination);
-        return offset + WriteValue(entry.Value, destination[offset..]);
     }
 
     /// <summary>Writes entry metadata and returns the offset reserved for its value.</summary>
@@ -106,7 +91,14 @@ internal static partial class CacheEntryCodec
     /// <param name="origin">The physical replica origin, when known.</param>
     /// <param name="inheritedVersion">The version inherited from a prior physical owner, if any.</param>
     /// <returns>The first byte of the encoded value.</returns>
-    internal static int WriteHeader(DateTime? expiresUtcValue, TimeSpan? expirationValue, long version, FrozenDictionary<string, string>? tags, Span<byte> destination, in ReplicaEntryOrigin origin = default, ReplicaEntryVersion? inheritedVersion = null)
+    internal static int WriteHeader(
+        DateTime? expiresUtcValue,
+        TimeSpan? expirationValue,
+        long version,
+        FrozenDictionary<string, string>? tags,
+        Span<byte> destination,
+        in ReplicaEntryOrigin origin = default,
+        ReplicaEntryVersion? inheritedVersion = null)
     {
         var offset = 1;
         destination[0] = origin.IsKnown ? HasReplicaOrigin : False;
@@ -142,43 +134,41 @@ internal static partial class CacheEntryCodec
         return offset;
     }
 
-    private static int WriteExtendedHeader<T>(NodeCacheEntry<T> entry, Span<byte> destination) =>
-        WriteHeader(entry.ExpiresUtc, entry.Expiration, entry.Version, entry.Tags, destination, entry.ReplicaOrigin, entry.InheritedVersion);
-
-    private static int WritePlainHeader(long version, Span<byte> destination)
+    /// <summary>Writes an entry into a destination the caller already sized with <c language="csharp">ComputeEncodedLength</c>, without measuring the value again.</summary>
+    /// <typeparam name="T">The entry value type.</typeparam>
+    /// <param name="entry">The entry to write.</param>
+    /// <param name="destination">The destination, at least the measured encoded length.</param>
+    /// <returns>The number of bytes written.</returns>
+    internal static int WriteMeasured<T>(NodeCacheEntry<T> entry, Span<byte> destination)
     {
-        // Both expiry flags and the tag count must be cleared even in a reused destination.
-        BinaryPrimitives.WriteUInt16LittleEndian(destination, 0);
-        BinaryPrimitives.WriteInt64LittleEndian(destination[2..], version);
-        BinaryPrimitives.WriteUInt16LittleEndian(destination[(2 + sizeof(long))..], 0);
-        return PlainHeaderLength;
+        var offset = entry.HasOptionalMetadata ? WriteExtendedHeader(entry, destination) : WritePlainHeader(entry.Version, destination);
+        return offset + WriteValue(entry.Value, destination[offset..]);
     }
 
-    private static void WriteOrigin(Span<byte> destination, ref int offset, in ReplicaEntryOrigin origin)
-    {
-        _ = origin.Group.TryWriteBytes(destination[offset..]);
-        BinaryPrimitives.WriteUInt64LittleEndian(destination[(offset + 16)..], origin.Index);
-        offset += ReplicaOriginBytes;
-    }
+    /// <summary>Writes a normalized value in the entry value encoding.</summary>
+    /// <typeparam name="T">The normalized value type.</typeparam>
+    /// <param name="normalizedValue">The normalized value.</param>
+    /// <param name="destination">The destination, at least <see cref="ComputeValueLength" /> bytes.</param>
+    /// <returns>The number of bytes written.</returns>
+    internal static int WriteValue<T>(T normalizedValue, Span<byte> destination) => typeof(T) == typeof(StoredValue)
+        ? CacheEntryValueEncoding.WriteStored(Unsafe.As<T, StoredValue>(ref normalizedValue), destination)
+        : CacheEntryValueEncoding.WriteInternal(normalizedValue, destination);
 
-    private static bool IsExpired(DateTime? expiresUtc, DateTime? expiredAsOf) =>
-        expiredAsOf is { } cutoff && expiresUtc is { } expires && expires.ToUniversalTime() <= cutoff;
+    private static bool IsExpired(DateTime? expiresUtc, DateTime? expiredAsOf) => expiredAsOf is { } cutoff && expiresUtc is { } expires && expires.ToUniversalTime() <= cutoff;
 
     private static bool TryReadEntry<T>(ReadOnlySpan<byte> source, bool materialize, DateTime? expiredAsOf, out NodeCacheEntry<T>? entry, out int bytesRead)
     {
         entry = null;
         bytesRead = 0;
         var offset = 0;
-        if (source.Length < 1 + 1 + 8 ||
-            !TryReadExpirationFields(source, ref offset, out var expiresUtc, out var expiration) ||
+        if (source.Length < 1 + 1 + 8 || !TryReadExpirationFields(source, ref offset, out var expiresUtc, out var expiration) ||
             !TryReadVersion(source, ref offset, out var version))
             return false;
 
         var origin = default(ReplicaEntryOrigin);
         var inherited = default(ReplicaEntryOrigin);
-        if ((source[0] & (HasReplicaOrigin | HasInheritedVersion)) != 0 &&
-            (!TryReadOrigin(source, ref offset, HasReplicaOrigin, out origin) || !origin.IsKnown ||
-             !TryReadOrigin(source, ref offset, HasInheritedVersion, out inherited)))
+        if ((source[0] & (HasReplicaOrigin | HasInheritedVersion)) != 0 && (!TryReadOrigin(source, ref offset, HasReplicaOrigin, out origin) || !origin.IsKnown ||
+                                                                            !TryReadOrigin(source, ref offset, HasInheritedVersion, out inherited)))
             return false;
 
         var keep = materialize && !IsExpired(expiresUtc, expiredAsOf);
@@ -275,5 +265,30 @@ internal static partial class CacheEntryCodec
         version = BinaryPrimitives.ReadInt64LittleEndian(source[offset..]);
         offset += 8;
         return true;
+    }
+
+    private static int WriteExtendedHeader<T>(NodeCacheEntry<T> entry, Span<byte> destination) => WriteHeader(
+        entry.ExpiresUtc,
+        entry.Expiration,
+        entry.Version,
+        entry.Tags,
+        destination,
+        entry.ReplicaOrigin,
+        entry.InheritedVersion);
+
+    private static void WriteOrigin(Span<byte> destination, ref int offset, in ReplicaEntryOrigin origin)
+    {
+        _ = origin.Group.TryWriteBytes(destination[offset..]);
+        BinaryPrimitives.WriteUInt64LittleEndian(destination[(offset + 16)..], origin.Index);
+        offset += ReplicaOriginBytes;
+    }
+
+    private static int WritePlainHeader(long version, Span<byte> destination)
+    {
+        // Both expiry flags and the tag count must be cleared even in a reused destination.
+        BinaryPrimitives.WriteUInt16LittleEndian(destination, 0);
+        BinaryPrimitives.WriteInt64LittleEndian(destination[2..], version);
+        BinaryPrimitives.WriteUInt16LittleEndian(destination[(2 + sizeof(long))..], 0);
+        return PlainHeaderLength;
     }
 }

@@ -13,16 +13,17 @@ namespace Squirix.Server.Node.Services;
 
 /// <summary>Forms one commit batch from the leading write and the writes queued behind it, under the commit gate.</summary>
 /// <remarks>
-/// <para>
-/// Each write is taken from the head of the queue and prepared at the next consecutive log index. A batch holds each cache key and each operation
-/// identity once, and no identity the group already retains. A bounded factory commits one request at a time. A write that checks live memory usage is also committed alone so earlier writes update accounting before its decision. Other entries of distinct keys decide the same as if
-/// they were committed one by one. The write that would repeat a key or an identity ends the batch and stays queued, as does one that would no longer fit
-/// the payload bytes or the idempotency capacity. A write whose identity is retained is committed alone, where the coordinator answers a retry from the record.
-/// </para>
-/// <para>
-/// A write whose prepare fails is refused alone and takes no index. The budget ending ends the batch where it stands: the write being prepared is refused and
-/// the prepared ones are committed.
-/// </para>
+///     <para>
+///     Each write is taken from the head of the queue and prepared at the next consecutive log index. A batch holds each cache key and each operation
+///     identity once, and no identity the group already retains. A bounded factory commits one request at a time. A write that checks live memory usage is also committed alone so
+///     earlier writes update accounting before its decision. Other entries of distinct keys decide the same as if
+///     they were committed one by one. The write that would repeat a key or an identity ends the batch and stays queued, as does one that would no longer fit
+///     the payload bytes or the idempotency capacity. A write whose identity is retained is committed alone, where the coordinator answers a retry from the record.
+///     </para>
+///     <para>
+///     A write whose prepare fails is refused alone and takes no index. The budget ending ends the batch where it stands: the write being prepared is refused and
+///     the prepared ones are committed.
+///     </para>
 /// </remarks>
 [Mutable]
 internal sealed class ReplicaCommitBatchFormer
@@ -33,9 +34,9 @@ internal sealed class ReplicaCommitBatchFormer
     private long _bytes;
     private long _chargedBytes;
     private int _chargedRecords;
-    private RangeReceiptBudget _rangeReceipts;
     private HashSet<(string Scope, string Key)>? _keys;
     private HashSet<(string Scope, string OperationId)>? _operations;
+    private RangeReceiptBudget _rangeReceipts;
     private List<ReplicaCommitRequestBase>? _taken;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaCommitBatchFormer" /> class.</summary>
@@ -172,68 +173,8 @@ internal sealed class ReplicaCommitBatchFormer
         return more;
     }
 
-    private void RemoveIfQueued(ReplicaCommitRequestBase candidate, bool queued)
-    {
-        if (queued)
-            _committer.Combiner.RemoveHead(candidate);
-    }
-
-    private bool ReserveReceipts(ReplicaCommitRequestBase candidate, PreparedReplicaMutation mutation, bool queued)
-    {
-        if (mutation.RangeReceiptBytes <= 0)
-            return true;
-
-        var total = _rangeReceipts.Add(new RangeReceiptBudget(1, mutation.RangeReceiptBytes));
-        if (total.Fits())
-        {
-            _rangeReceipts = total;
-            return true;
-        }
-
-        if (queued)
-        {
-            Return(candidate);
-        }
-        else
-        {
-            candidate.Fail(new ServerCallException(FrameStatus.ResourceExhausted, "Range receipt capacity exhausted.")
-            {
-                RefusedBeforeAppend = true,
-            });
-        }
-
-        return false;
-    }
-
-    private bool ReplayOrRefuse(ReplicaCommitRequestBase candidate, bool retained)
-    {
-        if (_committer.Registry.EntryPolicy.RangeCluster is not null)
-        {
-            if (_committer.TryReplayRetained(candidate))
-                return true;
-
-            // A reservation in the log without an applied receipt cannot prove a committed outcome.
-            if (retained)
-                candidate.Fail(ServerOpContract.CommitOutcomeUnknown());
-            return retained;
-        }
-
-        var dynamicGroup = _committer.Registry.EntryPolicy.IsDynamic;
-        if (retained && (dynamicGroup || candidate.ReplayBeforePrepare) && _committer.TryReplayRetained(candidate))
-            return true;
-
-        // A miss can mean collection on a previous owner. Only a fresh identity can start a new effect.
-        if (!dynamicGroup || (_log != null && ReplicaOperationWindow.CanStart(
-            candidate.OperationId, _committer.Clock.GetUtcNow(), _log.Idempotency.RetryHistory.Read(RangePartitioner.Hash(candidate.Key)))))
-            return false;
-
-        candidate.Fail(ServerOpContract.CommitOutcomeUnknown());
-        return true;
-    }
-
-    private bool Fits(long charge, int payloadBytes) =>
-        _bytes + payloadBytes <= ReplicaGroupCommitterBatches.MaxBatchBytes
-        && (_log?.Idempotency.HasRoomFor(_chargedRecords + (charge > 0 ? 1 : 0), _chargedBytes + charge) ?? true);
+    private bool Fits(long charge, int payloadBytes) => _bytes + payloadBytes <= ReplicaGroupCommitterBatches.MaxBatchBytes &&
+                                                        (_log?.Idempotency.HasRoomFor(_chargedRecords + (charge > 0 ? 1 : 0), _chargedBytes + charge) ?? true);
 
     /// <summary>Tells whether the idempotency capacity and the payload bytes still hold the entries of the batch.</summary>
     /// <returns><see langword="true" /> when the batch can take another write.</returns>
@@ -269,6 +210,12 @@ internal sealed class ReplicaCommitBatchFormer
         return (null, false);
     }
 
+    private void RemoveIfQueued(ReplicaCommitRequestBase candidate, bool queued)
+    {
+        if (queued)
+            _committer.Combiner.RemoveHead(candidate);
+    }
+
     /// <summary>Tells whether the batch already holds the cache key or the operation identity of a write.</summary>
     /// <param name="candidate">The write.</param>
     /// <returns><see langword="true" /> when the write repeats either.</returns>
@@ -281,8 +228,64 @@ internal sealed class ReplicaCommitBatchFormer
             return false;
 
         var only = Entries[0].Request;
-        return string.Equals(candidate.Scope, only.Scope, StringComparison.Ordinal)
-               && (string.Equals(candidate.Key, only.Key, StringComparison.Ordinal) || string.Equals(candidate.OperationId, only.OperationId, StringComparison.Ordinal));
+        return string.Equals(candidate.Scope, only.Scope, StringComparison.Ordinal) && (string.Equals(candidate.Key, only.Key, StringComparison.Ordinal) ||
+                                                                                        string.Equals(candidate.OperationId, only.OperationId, StringComparison.Ordinal));
+    }
+
+    private bool ReplayOrRefuse(ReplicaCommitRequestBase candidate, bool retained)
+    {
+        if (_committer.Registry.EntryPolicy.RangeCluster is not null)
+        {
+            if (_committer.TryReplayRetained(candidate))
+                return true;
+
+            // A reservation in the log without an applied receipt cannot prove a committed outcome.
+            if (retained)
+                candidate.Fail(ServerOpContract.CommitOutcomeUnknown());
+            return retained;
+        }
+
+        var dynamicGroup = _committer.Registry.EntryPolicy.IsDynamic;
+        if (retained && (dynamicGroup || candidate.ReplayBeforePrepare) && _committer.TryReplayRetained(candidate))
+            return true;
+
+        // A miss can mean collection on a previous owner. Only a fresh identity can start a new effect.
+        if (!dynamicGroup || (_log != null && ReplicaOperationWindow.CanStart(
+                candidate.OperationId,
+                _committer.Clock.GetUtcNow(),
+                _log.Idempotency.RetryHistory.Read(RangePartitioner.Hash(candidate.Key)))))
+            return false;
+
+        candidate.Fail(ServerOpContract.CommitOutcomeUnknown());
+        return true;
+    }
+
+    private bool ReserveReceipts(ReplicaCommitRequestBase candidate, PreparedReplicaMutation mutation, bool queued)
+    {
+        if (mutation.RangeReceiptBytes <= 0)
+            return true;
+
+        var total = _rangeReceipts.Add(new RangeReceiptBudget(1, mutation.RangeReceiptBytes));
+        if (total.Fits())
+        {
+            _rangeReceipts = total;
+            return true;
+        }
+
+        if (queued)
+        {
+            Return(candidate);
+        }
+        else
+        {
+            candidate.Fail(
+                new ServerCallException(FrameStatus.ResourceExhausted, "Range receipt capacity exhausted.")
+                {
+                    RefusedBeforeAppend = true,
+                });
+        }
+
+        return false;
     }
 
     /// <summary>Hands a taken write back to the head of the queue; a disposal that took it from the queue meanwhile leaves its decision here.</summary>

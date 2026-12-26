@@ -19,9 +19,6 @@ internal sealed class ParkingFollowerGateway : IReplicaRpcGateway
     private readonly List<Call> _calls = [];
     private readonly Lock _sync = new();
 
-    /// <summary>Gets a value indicating whether a parked call ends as canceled when its token is canceled; <see langword="false" /> unless set.</summary>
-    internal bool ObservesCancellation { get; init; }
-
     /// <summary>Gets the number of appends received so far.</summary>
     internal int CallCount
     {
@@ -31,6 +28,9 @@ internal sealed class ParkingFollowerGateway : IReplicaRpcGateway
                 return _calls.Count;
         }
     }
+
+    /// <summary>Gets a value indicating whether a parked call ends as canceled when its token is canceled; <see langword="false" /> unless set.</summary>
+    internal bool ObservesCancellation { get; init; }
 
     public Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
     {
@@ -82,8 +82,8 @@ internal sealed class ParkingFollowerGateway : IReplicaRpcGateway
     [ThreadSafe]
     internal sealed class Call
     {
-        private readonly FollowerBatch _batch;
         private readonly TaskCompletionSource<FollowerLogAppendResult> _answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly FollowerBatch _batch;
 
         internal Call(string nodeId, in FollowerBatch batch, CancellationToken token)
         {
@@ -91,6 +91,8 @@ internal sealed class ParkingFollowerGateway : IReplicaRpcGateway
             _batch = batch;
             Token = token;
         }
+
+        internal Task<FollowerLogAppendResult> Answer => _answer.Task;
 
         /// <summary>Gets the leader commit index the request carried.</summary>
         internal ulong CommitIndex => _batch.LeaderCommitIndex;
@@ -109,8 +111,6 @@ internal sealed class ParkingFollowerGateway : IReplicaRpcGateway
 
         /// <summary>Gets the token the request was sent with.</summary>
         internal CancellationToken Token { get; }
-
-        internal Task<FollowerLogAppendResult> Answer => _answer.Task;
 
         /// <summary>Gets the log index of the last entry of the request.</summary>
         private ulong LastIndex => _batch.Entries[^1].LogIndex;

@@ -15,22 +15,26 @@ namespace Squirix.Server.Cluster.Transport;
 /// <summary>Frames one small admission exchange on a dedicated authenticated protocol.</summary>
 internal static class CatalogJoinWire
 {
-    private const int MaximumRequestBytes = 32 * 1024;
     private const int MaximumReplyBytes = 24 * 1024 * 1024;
+    private const int MaximumRequestBytes = 32 * 1024;
 
     internal static SslApplicationProtocol Protocol { get; } = new("squirix-catalog-join-v1");
-
-    internal static Task<CatalogJoinRequest> ReadRequestAsync(Stream stream, CancellationToken token) =>
-        ReadAsync(stream, CatalogJoinJsonContext.Default.Request, MaximumRequestBytes, token);
 
     internal static Task<CatalogJoinReply> ReadReplyAsync(Stream stream, CancellationToken token) =>
         ReadAsync(stream, CatalogJoinJsonContext.Default.Reply, MaximumReplyBytes, token);
 
-    internal static Task WriteRequestAsync(Stream stream, CatalogJoinRequest request, CancellationToken token) =>
-        WriteAsync(stream, request, CatalogJoinJsonContext.Default.Request, MaximumRequestBytes, token);
+    internal static Task<CatalogJoinRequest> ReadRequestAsync(Stream stream, CancellationToken token) =>
+        ReadAsync(stream, CatalogJoinJsonContext.Default.Request, MaximumRequestBytes, token);
 
     internal static Task WriteReplyAsync(Stream stream, CatalogJoinReply reply, CancellationToken token) =>
         WriteAsync(stream, reply, CatalogJoinJsonContext.Default.Reply, MaximumReplyBytes, token);
+
+    internal static Task WriteRequestAsync(Stream stream, CatalogJoinRequest request, CancellationToken token) => WriteAsync(
+        stream,
+        request,
+        CatalogJoinJsonContext.Default.Request,
+        MaximumRequestBytes,
+        token);
 
     private static async Task<T> ReadAsync<T>(Stream stream, JsonTypeInfo<T> format, int maximumBytes, CancellationToken token)
         where T : class

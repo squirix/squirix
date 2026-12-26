@@ -16,6 +16,28 @@ public sealed class CatalogRangeMapTests
     private static readonly Guid Target = Id(3);
     private static readonly UInt128 End = RangeBoundaryCodec.EndOfSpace;
 
+    /// <summary>Checks that adjacent moves share one range after explicit merges.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task AdjacentMovesMergeOnlyWhenExplicit()
+    {
+        var left = new RangeRoute(Id(4), 0, 10, Target, 8);
+        var middle = new RangeRoute(Id(5), 10, 11, Source, 7);
+        var right = new RangeRoute(Id(6), 11, 20, Target, 8);
+        var tail = new RangeRoute(Id(7), 20, End, Target, 9);
+        var map = Create(left, middle, right, tail);
+        var moved = middle with { Id = Id(8), Owner = Target, Epoch = 8 };
+        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 3, 4, [middle], [moved])).IsTrue();
+        _ = await Assert.That(map.Count).IsEqualTo(4);
+        var first = new RangeRoute(Id(9), 0, 11, Target, 9);
+        var combined = new RangeRoute(Id(10), 0, 20, Target, 10);
+        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 4, 5, [left, moved], [first])).IsTrue();
+        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 5, 6, [first, right], [combined])).IsTrue();
+        _ = await Assert.That(map.Count).IsEqualTo(2);
+        _ = await Assert.That(map.Lookup(10)).IsEqualTo(combined);
+        _ = await Assert.That(map.Lookup(20)).IsEqualTo(tail);
+    }
+
     /// <summary>Checks that move preserves unselected owners.</summary>
     /// <param name="hash">Hash position to route.</param>
     /// <returns>The asynchronous test operation.</returns>
@@ -47,61 +69,6 @@ public sealed class CatalogRangeMapTests
         }
     }
 
-    /// <summary>Checks that adjacent moves share one range after explicit merges.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task AdjacentMovesMergeOnlyWhenExplicit()
-    {
-        var left = new RangeRoute(Id(4), 0, 10, Target, 8);
-        var middle = new RangeRoute(Id(5), 10, 11, Source, 7);
-        var right = new RangeRoute(Id(6), 11, 20, Target, 8);
-        var tail = new RangeRoute(Id(7), 20, End, Target, 9);
-        var map = Create(left, middle, right, tail);
-        var moved = middle with { Id = Id(8), Owner = Target, Epoch = 8 };
-        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 3, 4, [middle], [moved])).IsTrue();
-        _ = await Assert.That(map.Count).IsEqualTo(4);
-        var first = new RangeRoute(Id(9), 0, 11, Target, 9);
-        var combined = new RangeRoute(Id(10), 0, 20, Target, 10);
-        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 4, 5, [left, moved], [first])).IsTrue();
-        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 5, 6, [first, right], [combined])).IsTrue();
-        _ = await Assert.That(map.Count).IsEqualTo(2);
-        _ = await Assert.That(map.Lookup(10)).IsEqualTo(combined);
-        _ = await Assert.That(map.Lookup(20)).IsEqualTo(tail);
-    }
-
-    /// <summary>Checks that rejects overlap or gap.</summary>
-    /// <param name="nextStart">Start of the next interval.</param>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    [Arguments(4095UL)]
-    [Arguments(4097UL)]
-    public async Task RejectsOverlapOrGap(ulong nextStart)
-    {
-        _ = await Assert.That(RangeRouteMap.TryCreate(
-            Cluster,
-            3,
-            [new RangeRoute(Id(4), 0, 4096, Source, 1), new RangeRoute(Id(5), nextStart, End, Target, 1)],
-            out _)).IsFalse();
-    }
-
-    /// <summary>Checks that rejects incomplete serving map.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task RejectsIncompleteServingMap() =>
-        _ = await Assert.That(RangeRouteMap.TryCreate(Cluster, 3, [new RangeRoute(Id(4), 0, End - 1, Source, 1)], out _)).IsFalse();
-
-    /// <summary>Checks that rejects move with stale epoch.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task RejectsMoveWithStaleEpoch()
-    {
-        var parent = new RangeRoute(Id(4), 0, End, Source, 7);
-        var map = Create(parent);
-        var successor = new RangeRoute(Id(5), 0, End, Target, 8);
-        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 3, 4, [parent with { Epoch = 6 }], [successor])).IsFalse();
-        _ = await Assert.That(map[0]).IsEqualTo(parent);
-    }
-
     /// <summary>Checks that rejects epoch regression.</summary>
     /// <param name="epoch">Range epoch under test.</param>
     /// <returns>The asynchronous test operation.</returns>
@@ -117,6 +84,32 @@ public sealed class CatalogRangeMapTests
         _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 3, 4, [right], [new RangeRoute(Id(6), 8192, End, Target, epoch)])).IsFalse();
         _ = await Assert.That(map.Revision).IsEqualTo(3UL);
     }
+
+    /// <summary>Checks that rejects incomplete serving map.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task RejectsIncompleteServingMap() => _ = await Assert.That(RangeRouteMap.TryCreate(Cluster, 3, [new RangeRoute(Id(4), 0, End - 1, Source, 1)], out _)).IsFalse();
+
+    /// <summary>Checks that rejects move with stale epoch.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task RejectsMoveWithStaleEpoch()
+    {
+        var parent = new RangeRoute(Id(4), 0, End, Source, 7);
+        var map = Create(parent);
+        var successor = new RangeRoute(Id(5), 0, End, Target, 8);
+        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 3, 4, [parent with { Epoch = 6 }], [successor])).IsFalse();
+        _ = await Assert.That(map[0]).IsEqualTo(parent);
+    }
+
+    /// <summary>Checks that rejects overlap or gap.</summary>
+    /// <param name="nextStart">Start of the next interval.</param>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    [Arguments(4095UL)]
+    [Arguments(4097UL)]
+    public async Task RejectsOverlapOrGap(ulong nextStart) =>
+        _ = await Assert.That(RangeRouteMap.TryCreate(Cluster, 3, [new RangeRoute(Id(4), 0, 4096, Source, 1), new RangeRoute(Id(5), nextStart, End, Target, 1)], out _)).IsFalse();
 
     /// <summary>Checks that rejects revision replay.</summary>
     /// <returns>The asynchronous test operation.</returns>

@@ -10,8 +10,8 @@ namespace Squirix.Server.Node.App;
 [ThreadSafe]
 internal sealed class ReplacementAdmission<T>
 {
-    private readonly PressureGate _gate;
     private readonly IAdmissionSizeEstimator<T> _estimator;
+    private readonly PressureGate _gate;
     private long _pendingJournalGrowth;
 
     internal ReplacementAdmission(PressureGate gate, IAdmissionSizeEstimator<T> estimator)
@@ -28,6 +28,8 @@ internal sealed class ReplacementAdmission<T>
             _gate.ThrowReplicaPressureRejection(AdmissionOperations.Set);
     }
 
+    internal void ReleaseJournalGrowth(long growth) => _ = Interlocked.Add(ref _pendingJournalGrowth, -growth);
+
     internal long ReserveJournalGrowth(CacheKey key, NodeCacheEntry<T> current, NodeCacheEntry<T> replacement)
     {
         var growth = MemoryAdmissionJournalExtensions.ComputeNetGrowthForReplace(key, current, replacement, _estimator, out var magnitudeUnknown);
@@ -41,6 +43,4 @@ internal sealed class ReplacementAdmission<T>
         _ = Interlocked.Add(ref _pendingJournalGrowth, growth);
         return growth;
     }
-
-    internal void ReleaseJournalGrowth(long growth) => _ = Interlocked.Add(ref _pendingJournalGrowth, -growth);
 }

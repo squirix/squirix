@@ -12,20 +12,20 @@ namespace Squirix.Server.TestKit.Replication;
 
 /// <summary>Runs the first start of the replica group this node owns until its copy is complete or incomplete.</summary>
 /// <remarks>
-/// <para>
-/// Registered on every node of a replicated host, with or without automatic failover. A copy of a group on a fresh disk is unseeded and
-/// takes no part in the group; this service seeds the group the node owns, once every other member answered as an unseeded copy of the same
-/// topology and accepted the offer of the owner. The leadership the owner then starts completes the offered members. A group the node does
-/// not own is never started here: its copy completes only on a call of a complete member.
-/// </para>
-/// <para>
-/// Each iteration is one <see cref="ReplicaGroupBootstrap.RunOnceAsync" />; the service reports a changed outcome once. The first iteration
-/// waits for the application to have started, so the peers it wakes can call this node back. Between iterations the
-/// <see cref="ReplicaBootstrapPacer" /> waits for the delay of a fixed backoff, from <see cref="InitialDelay" /> doubling up to
-/// <see cref="MaxDelay" />, or until the member the last iteration waited for calls this node; a wake is only a shortcut, so an extra or a
-/// lost one is harmless, and owners that wait for each other are paced at no more than one iteration per <see cref="InitialDelay" />. It ends
-/// once the copy is complete or incomplete, and with the host.
-/// </para>
+///     <para>
+///     Registered on every node of a replicated host, with or without automatic failover. A copy of a group on a fresh disk is unseeded and
+///     takes no part in the group; this service seeds the group the node owns, once every other member answered as an unseeded copy of the same
+///     topology and accepted the offer of the owner. The leadership the owner then starts completes the offered members. A group the node does
+///     not own is never started here: its copy completes only on a call of a complete member.
+///     </para>
+///     <para>
+///     Each iteration is one <see cref="ReplicaGroupBootstrap.RunOnceAsync" />; the service reports a changed outcome once. The first iteration
+///     waits for the application to have started, so the peers it wakes can call this node back. Between iterations the
+///     <see cref="ReplicaBootstrapPacer" /> waits for the delay of a fixed backoff, from <see cref="InitialDelay" /> doubling up to
+///     <see cref="MaxDelay" />, or until the member the last iteration waited for calls this node; a wake is only a shortcut, so an extra or a
+///     lost one is harmless, and owners that wait for each other are paced at no more than one iteration per <see cref="InitialDelay" />. It ends
+///     once the copy is complete or incomplete, and with the host.
+///     </para>
 /// </remarks>
 internal sealed class ReplicaGroupBootstrapService : NodeWorkerBase
 {

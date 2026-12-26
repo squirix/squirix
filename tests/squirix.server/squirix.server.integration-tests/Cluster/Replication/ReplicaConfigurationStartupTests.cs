@@ -44,7 +44,8 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
 
     /// <summary>
     /// The public hosting path maps both switches from the server options into the node topology, and with them on registers one more
-    /// hosted service, the election service; the host is built but not started, so storage stays closed. The cluster mTLS material comes from the testkit instead of process environment variables; nothing else differs from
+    /// hosted service, the election service; the host is built but not started, so storage stays closed. The cluster mTLS material comes from the testkit instead of process environment
+    /// variables; nothing else differs from
     /// <see cref="TestNodeBuilder.ConfigureNodeAsync" />.
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -66,6 +67,28 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
         _ = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(BuildHostAsync(nodes, false, cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
     }
 
+    /// <summary>The public RF1 hosting path cannot activate the test-only replication mode.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PublicHostDisablesFoundationMode(CancellationToken cancellationToken)
+    {
+        var services = TestNodeBuilder.CreateServices();
+        _ = await services.ConfigureNodeAsync(
+            static options =>
+            {
+                options.NodeId = "node-a";
+                options.Uri = new Uri("https://localhost:6001");
+                options.ReplicaCount = 1;
+            },
+            loadDiscoveredSettings: false,
+            cancellationToken: cancellationToken);
+        await using var app = services.BuildNode();
+        var features = app.Services.GetRequiredService<FeatureState>();
+        _ = await Assert.That(features.FoundationOnly).IsFalse();
+        _ = await Assert.That(features.NetworkReplicationEnabled).IsFalse();
+        _ = await Assert.That(app.Services.GetService<SquirixReplicationServiceAdapter>()).IsNull();
+    }
+
     /// <summary>RF=1 starts with planning services and network replication disabled.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -82,13 +105,43 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
         _ = host.GetRequiredService<IReplicaGroupLocator>();
     }
 
+    /// <summary>RF1 persists and replays a mutation without opening a replica group log.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RfOneWritesWithoutGroupWal(CancellationToken cancellationToken)
+    {
+        await using var cluster = CreateCluster([new ClusterNode("n1", GetNextHttpUri())]);
+        var host = await cluster.StartNodeAsync("n1", new IntegrationStartOptions { UsePersistence = true, ExtraScope = "rf1-no-group-wal" }, cancellationToken);
+        var cache = host.GetCache<StoredValue>("default");
+        await cache.SetEntryAsync(
+            "rf1-operation",
+            new CacheKey("default", "key"),
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("persisted"), Version = 1 },
+            cancellationToken);
+        _ = await Assert.That(StoredValueProbe.Text((await cache.GetValueAsync(new CacheKey("default", "key"), cancellationToken)).Value)).IsEqualTo("persisted");
+        AssertNoGroupLog(host);
+        await cluster.StopNodeAsync("n1");
+
+        var restarted = await cluster.StartNodeAsync(
+            "n1",
+            new IntegrationStartOptions { UsePersistence = true, ExtraScope = "rf1-no-group-wal", CleanTestDir = false },
+            cancellationToken);
+        _ = await Assert.That(StoredValueProbe.Text((await restarted.GetCache<StoredValue>("default").GetValueAsync(new CacheKey("default", "key"), cancellationToken)).Value))
+                        .IsEqualTo("persisted");
+        AssertNoGroupLog(restarted);
+    }
+
     /// <summary>RF=2 without persistence reports the persistence prerequisite first.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RfTwoReportsMissingPersistenceFirst(CancellationToken cancellationToken)
     {
         await using var cluster = CreateCluster([new ClusterNode("n1", GetNextHttpUri()), new ClusterNode("n2", GetNextHttpUri())]);
-        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(cluster.StartNodeAsync("n1", new IntegrationStartOptions { ReplicaCount = 2 }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
+            cluster.StartNodeAsync("n1", new IntegrationStartOptions { ReplicaCount = 2 }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(ex.Message).Contains(ReplicationActivationGuard.PersistenceRequired, StringComparison.Ordinal);
     }
 
@@ -131,28 +184,6 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
         _ = host.GetRequiredService<IReplicaGroupLocator>();
     }
 
-    /// <summary>Settings JSON round-trips the automatic failover and quorum read switches into the cluster configuration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SettingsRoundTripFailoverSwitches(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-failover-settings-roundtrip");
-        var path = Path.Join(dir, "appsettings.json");
-        const string json =
-            "{\"Squirix\":{\"Cluster\":{\"ClusterId\":\"c1\",\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":3,\"PersistenceEnabled\":true," +
-            "\"AutomaticFailoverEnabled\":true,\"QuorumReadsEnabled\":true," +
-            "\"ReplicationEnabled\":true}}}";
-        await File.WriteAllTextAsync(path, json, cancellationToken);
-
-        var options = await Configurator.LoadAsync(path, cancellationToken);
-        var copy = new SquirixServerOptions();
-        Configurator.CopyOptions(options, copy);
-        var topology = Configurator.ToClusterConfig(copy);
-
-        _ = await Assert.That((options.AutomaticFailoverEnabled, options.QuorumReadsEnabled)).IsEqualTo((true, true));
-        _ = await Assert.That((topology.AutomaticFailoverEnabled, topology.QuorumReadsEnabled)).IsEqualTo((true, true));
-    }
-
     /// <summary>Obsolete static settings fail on input.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -169,44 +200,24 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
         _ = await Assert.That(error).Contains("Static cluster topology", StringComparison.Ordinal);
     }
 
-    /// <summary>The public RF1 hosting path cannot activate the test-only replication mode.</summary>
+    /// <summary>Settings JSON round-trips the automatic failover and quorum read switches into the cluster configuration.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task PublicHostDisablesFoundationMode(CancellationToken cancellationToken)
+    public async Task SettingsRoundTripFailoverSwitches(CancellationToken cancellationToken)
     {
-        var services = TestNodeBuilder.CreateServices();
-        _ = await services.ConfigureNodeAsync(
-            static options =>
-            {
-                options.NodeId = "node-a";
-                options.Uri = new Uri("https://localhost:6001");
-                options.ReplicaCount = 1;
-            },
-            loadDiscoveredSettings: false,
-            cancellationToken: cancellationToken);
-        await using var app = services.BuildNode();
-        var features = app.Services.GetRequiredService<FeatureState>();
-        _ = await Assert.That(features.FoundationOnly).IsFalse();
-        _ = await Assert.That(features.NetworkReplicationEnabled).IsFalse();
-        _ = await Assert.That(app.Services.GetService<SquirixReplicationServiceAdapter>()).IsNull();
-    }
+        using var dir = new TempDirectory("squirix-failover-settings-roundtrip");
+        var path = Path.Join(dir, "appsettings.json");
+        const string json = "{\"Squirix\":{\"Cluster\":{\"ClusterId\":\"c1\",\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":3,\"PersistenceEnabled\":true," +
+                            "\"AutomaticFailoverEnabled\":true,\"QuorumReadsEnabled\":true," + "\"ReplicationEnabled\":true}}}";
+        await File.WriteAllTextAsync(path, json, cancellationToken);
 
-    /// <summary>RF1 persists and replays a mutation without opening a replica group log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RfOneWritesWithoutGroupWal(CancellationToken cancellationToken)
-    {
-        await using var cluster = CreateCluster([new ClusterNode("n1", GetNextHttpUri())]);
-        var host = await cluster.StartNodeAsync("n1", new IntegrationStartOptions { UsePersistence = true, ExtraScope = "rf1-no-group-wal" }, cancellationToken);
-        var cache = host.GetCache<StoredValue>("default");
-        await cache.SetEntryAsync("rf1-operation", new CacheKey("default", "key"), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("persisted"), Version = 1 }, cancellationToken);
-        _ = await Assert.That(StoredValueProbe.Text((await cache.GetValueAsync(new CacheKey("default", "key"), cancellationToken)).Value)).IsEqualTo("persisted");
-        AssertNoGroupLog(host);
-        await cluster.StopNodeAsync("n1");
+        var options = await Configurator.LoadAsync(path, cancellationToken);
+        var copy = new SquirixServerOptions();
+        Configurator.CopyOptions(options, copy);
+        var topology = Configurator.ToClusterConfig(copy);
 
-        var restarted = await cluster.StartNodeAsync("n1", new IntegrationStartOptions { UsePersistence = true, ExtraScope = "rf1-no-group-wal", CleanTestDir = false }, cancellationToken);
-        _ = await Assert.That(StoredValueProbe.Text((await restarted.GetCache<StoredValue>("default").GetValueAsync(new CacheKey("default", "key"), cancellationToken)).Value)).IsEqualTo("persisted");
-        AssertNoGroupLog(restarted);
+        _ = await Assert.That((options.AutomaticFailoverEnabled, options.QuorumReadsEnabled)).IsEqualTo((true, true));
+        _ = await Assert.That((topology.AutomaticFailoverEnabled, topology.QuorumReadsEnabled)).IsEqualTo((true, true));
     }
 
     private static void AssertNoGroupLog(ITestNodeHost host)
@@ -215,9 +226,6 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
         if (registry?.TryGetLog("n1", out _) == true)
             throw new InvalidOperationException("RF1 must not open a replica group log.");
     }
-
-    private static bool HasReplicationEndpoint(ITestNodeHost host) =>
-        host.Services.GetService<SquirixReplicationServiceAdapter>() != null && host.GetRequiredService<MtlsOptions>().InternalListenPort > 0;
 
     /// <summary>Builds, without starting, a node of the given three-node topology through the public hosting path.</summary>
     /// <param name="nodes">The topology.</param>
@@ -285,4 +293,7 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
         _ = await Assert.That(RangeGroupAdmission.Initial(configured).Length).IsEqualTo(nodes.Length);
         return (app.Services.GetRequiredService<TopologyOptions>(), hostedServices);
     }
+
+    private static bool HasReplicationEndpoint(ITestNodeHost host) =>
+        host.Services.GetService<SquirixReplicationServiceAdapter>() != null && host.GetRequiredService<MtlsOptions>().InternalListenPort > 0;
 }

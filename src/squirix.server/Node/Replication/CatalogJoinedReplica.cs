@@ -11,12 +11,12 @@ namespace Squirix.Server.Node.Replication;
 /// <summary>Stores immutable committed views on a node outside the metadata voter set.</summary>
 internal sealed class CatalogJoinedReplica
 {
-    private readonly CatalogCheckpointStore _store;
-    private readonly GenesisManifest _manifest;
     private readonly CatalogAdmission? _admission;
     private readonly string _digest;
+    private readonly GenesisManifest _manifest;
     private readonly CatalogJoinRequest _request;
     private readonly (string NodeId, Uri Address)[] _seeds;
+    private readonly CatalogCheckpointStore _store;
     private CatalogCheckpoint? _current;
 
     internal CatalogJoinedReplica(CatalogCheckpointStore store, CatalogJoinReceipt identity)
@@ -53,7 +53,9 @@ internal sealed class CatalogJoinedReplica
     internal CatalogCheckpoint? Current => Volatile.Read(ref _current);
 
     internal static IReadOnlyList<(string NodeId, Uri Address)> SynchronizationSeeds(
-        IReadOnlyList<(string NodeId, Uri Address)> genesis, CatalogCheckpoint? checkpoint, string self)
+        IReadOnlyList<(string NodeId, Uri Address)> genesis,
+        CatalogCheckpoint? checkpoint,
+        string self)
     {
         if (checkpoint is not { MetadataVoting: { } voting, Membership: { } membership })
             return genesis;
@@ -66,6 +68,26 @@ internal sealed class CatalogJoinedReplica
         }
 
         return seeds;
+    }
+
+    internal async Task InstallAsync(CatalogJoinReply reply, CancellationToken token)
+    {
+        if (reply is not { Status: CatalogJoinStatus.Accepted, Admission: { } admission, Manifest: { } manifest, Checkpoint: { Length: > 0 } bytes } || !reply.Matches(_request) ||
+            admission.Node != _request.Node || admission.OperationId != _request.OperationId || (_admission != null && admission != _admission) || !string.Equals(
+                _digest,
+                CatalogGenesisStore.ComputeDigest(manifest.Canonicalize()),
+                StringComparison.Ordinal))
+            throw new InvalidDataException("Catalog checkpoint response does not identify the admitted joining volume.");
+
+        var checkpoint = _store.RangeFormat ? CatalogCheckpointStore.DecodeRange(bytes) : CatalogCheckpointStore.Decode(bytes);
+        Validate(checkpoint);
+        var previous = Current;
+        if (checkpoint.Revision <= previous?.Revision)
+            return;
+
+        previous?.ValidateSuccessor(checkpoint);
+        await _store.WriteAsync(checkpoint, token).ConfigureAwait(false);
+        Volatile.Write(ref _current, checkpoint);
     }
 
     internal async Task RestoreAsync(CancellationToken token)
@@ -86,29 +108,11 @@ internal sealed class CatalogJoinedReplica
             await InstallAsync(reply, token).ConfigureAwait(false);
     }
 
-    internal async Task InstallAsync(CatalogJoinReply reply, CancellationToken token)
-    {
-        if (reply is not { Status: CatalogJoinStatus.Accepted, Admission: { } admission, Manifest: { } manifest, Checkpoint: { Length: > 0 } bytes } ||
-            !reply.Matches(_request) ||
-            admission.Node != _request.Node || admission.OperationId != _request.OperationId || (_admission != null && admission != _admission) ||
-            !string.Equals(_digest, CatalogGenesisStore.ComputeDigest(manifest.Canonicalize()), StringComparison.Ordinal))
-            throw new InvalidDataException("Catalog checkpoint response does not identify the admitted joining volume.");
-
-        var checkpoint = _store.RangeFormat ? CatalogCheckpointStore.DecodeRange(bytes) : CatalogCheckpointStore.Decode(bytes);
-        Validate(checkpoint);
-        var previous = Current;
-        if (checkpoint.Revision <= previous?.Revision)
-            return;
-
-        previous?.ValidateSuccessor(checkpoint);
-        await _store.WriteAsync(checkpoint, token).ConfigureAwait(false);
-        Volatile.Write(ref _current, checkpoint);
-    }
-
     private void Validate(CatalogCheckpoint checkpoint)
     {
-        if (checkpoint.Membership is not { } membership || checkpoint.ClusterId != _manifest.ClusterId ||
-            (_admission == null ? membership.FindGenesisAdmission(_request.Node) == null : membership.FindReceipt(_request, _request.Node.NodeId) != _admission))
+        if (checkpoint.Membership is not { } membership || checkpoint.ClusterId != _manifest.ClusterId || (_admission == null
+                ? membership.FindGenesisAdmission(_request.Node) == null
+                : membership.FindReceipt(_request, _request.Node.NodeId) != _admission))
             throw new InvalidDataException("Catalog checkpoint does not retain the durable member identity.");
 
         _manifest.ValidateMembers(membership);

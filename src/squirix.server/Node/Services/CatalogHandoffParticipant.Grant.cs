@@ -14,8 +14,7 @@ internal sealed partial class CatalogHandoffParticipant : IRangeGrantHandler
             throw new ServerCallException(FrameStatus.PermissionDenied, "Grant changes require a current metadata voter.");
 
         if (_catalog.Manifest.Version != GenesisManifest.RangeVersion || request.Find(_catalog.Current) is not { } proof ||
-            _committers.FindAuthorized(request.Group.ToString("N")) is not { } leader ||
-            leader.RunningPipeline is not { } pipeline || !Current())
+            _committers.FindAuthorized(request.Group.ToString("N")) is not { } leader || leader.RunningPipeline is not { } pipeline || !Current())
             return null;
 
         var record = await RangeGrantParticipantDriver.AdvanceAsync(leader, request.Cluster, proof, token).ConfigureAwait(false);
@@ -35,9 +34,8 @@ internal sealed partial class CatalogHandoffParticipant : IRangeGrantHandler
 
         bool Current()
         {
-            return ReferenceEquals(pipeline, leader.RunningPipeline) &&
-            leader.Election?.ReadRoute() is { HasAuthority: true } view && view.Term == pipeline.Term &&
-            _catalog.IsMetadataVoter(peer) && request.Find(_catalog.Current) == proof;
+            return ReferenceEquals(pipeline, leader.RunningPipeline) && leader.Election?.ReadRoute() is { HasAuthority: true } view && view.Term == pipeline.Term &&
+                   _catalog.IsMetadataVoter(peer) && request.Find(_catalog.Current) == proof;
         }
     }
 }

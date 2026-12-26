@@ -48,16 +48,16 @@ public sealed class SnapshotTriggerServiceTests : IsolatedStorageTestBase
                 meterListener.EnableMeasurementEvents(instrument);
         };
         listener.SetMeasurementEventCallback<int>((_, measurement, tags, _) =>
+        {
+            string? node = null;
+            foreach (var tag in tags)
             {
-                string? node = null;
-                foreach (var tag in tags)
-                {
-                    if (string.Equals(tag.Key, "node", StringComparison.Ordinal))
-                        node = tag.Value as string;
-                }
+                if (string.Equals(tag.Key, "node", StringComparison.Ordinal))
+                    node = tag.Value as string;
+            }
 
-                observed.Add((measurement, node));
-            });
+            observed.Add((measurement, node));
+        });
         listener.Start();
 
         listener.RecordObservableInstruments();
@@ -175,6 +175,22 @@ public sealed class SnapshotTriggerServiceTests : IsolatedStorageTestBase
         }
     }
 
+    /// <summary>A host stop ends the loop waiting for snapshot requests without a fault.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StopEndsTheIdleLoop(CancellationToken cancellationToken)
+    {
+        using var harness = await Harness.CreateAsync(Dir, new IOException("disk full"), cancellationToken);
+        harness.Recover();
+        await harness.Service.StartAsync(cancellationToken);
+        await harness.AdvanceUntilAsync(static h => h.Succeeded, cancellationToken);
+
+        await harness.Service.StopAsync(CancellationToken.None);
+
+        _ = await Assert.That(harness.Service.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
+        _ = await Assert.That(harness.Service.HasFatalFailure).IsFalse();
+    }
+
     /// <summary>A snapshot that succeeds after failures clears the failure and the count.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -196,22 +212,6 @@ public sealed class SnapshotTriggerServiceTests : IsolatedStorageTestBase
         {
             await harness.Service.StopAsync(CancellationToken.None);
         }
-    }
-
-    /// <summary>A host stop ends the loop waiting for snapshot requests without a fault.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StopEndsTheIdleLoop(CancellationToken cancellationToken)
-    {
-        using var harness = await Harness.CreateAsync(Dir, new IOException("disk full"), cancellationToken);
-        harness.Recover();
-        await harness.Service.StartAsync(cancellationToken);
-        await harness.AdvanceUntilAsync(static h => h.Succeeded, cancellationToken);
-
-        await harness.Service.StopAsync(CancellationToken.None);
-
-        _ = await Assert.That(harness.Service.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
-        _ = await Assert.That(harness.Service.HasFatalFailure).IsFalse();
     }
 
     /// <summary>A failure of a type the service does not know ends the loop with the fatal flag and without faulting the task.</summary>
@@ -316,14 +316,13 @@ public sealed class SnapshotTriggerServiceTests : IsolatedStorageTestBase
         /// <param name="condition">The state to wait for.</param>
         /// <param name="cancellationToken">The test cancellation token.</param>
         /// <returns>A task that completes when the condition holds.</returns>
-        internal Task AdvanceUntilAsync(Func<Harness, bool> condition, CancellationToken cancellationToken) =>
-            this.WaitUntilAsync(
-                harness =>
-                {
-                    harness._clock.Advance(Tick);
-                    return condition(harness);
-                },
-                cancellationToken);
+        internal Task AdvanceUntilAsync(Func<Harness, bool> condition, CancellationToken cancellationToken) => this.WaitUntilAsync(
+            harness =>
+            {
+                harness._clock.Advance(Tick);
+                return condition(harness);
+            },
+            cancellationToken);
 
         internal void Recover() => _writer.Recover();
     }

@@ -29,30 +29,6 @@ public sealed class RangeLeaderDirectoryTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(state, static item => RangeInitialPlacement.Create(item, 9, [Id(8)], [Id(4)]));
     }
 
-    /// <summary>Stale terms, conflicting leaders and malformed hints cannot reintroduce a stale next hop.</summary>
-    [Test]
-    public async Task TermChangesLeaveTheEarlierSnapshotAlone()
-    {
-        var state = Create();
-        var hint = new ReferenceLeaderHint(state.ClusterId, Id(1), 1, 4, state.Membership!.FindNode("alpha")!);
-        var original = ReferenceLeaderDirectory.Create(state).Observe(hint);
-        var next = original.ObserveTerm(Id(1), 5).Observe(hint);
-        _ = await Assert.That(next.TryGet(Id(1), out _)).IsFalse();
-        _ = await Assert.That(original.TryGet(Id(1), out var retained)).IsTrue();
-        _ = await Assert.That(retained).IsEqualTo(hint);
-        var elected = hint with { Node = state.Membership.FindNode("bravo")!, Term = 5 };
-        next = next.Observe(elected);
-        _ = await Assert.That(next.TryGet(Id(1), out var candidate)).IsTrue();
-        _ = await Assert.That(candidate).IsEqualTo(elected);
-        next = next.Observe(hint with { Term = 5 }).Observe(elected);
-        _ = await Assert.That(next.TryGet(Id(1), out _)).IsFalse();
-        next = next.Observe(hint with { Term = 6, Node = hint.Node with { Incarnation = Id(80) } })
-            .Observe(hint with { Term = 6, Configuration = 2 }).Observe(hint with { Term = 6, Cluster = Id(80) });
-        _ = await Assert.That(next.TryGet(Id(1), out _)).IsFalse();
-        _ = await Assert.That(next.Observe(hint with { Term = 6 }).TryGet(Id(1), out _)).IsTrue();
-        _ = await Assert.That(next.TryGet(Id(99), out _)).IsFalse();
-    }
-
     /// <summary>A learner cannot be used until its final configuration supersedes the earlier voters.</summary>
     [Test]
     public async Task PromotionReplacesTheEffectiveVoterSet()
@@ -71,16 +47,39 @@ public sealed class RangeLeaderDirectoryTests
             new CatalogLearnerPromotion(Id(1), Id(30), 10, 5),
             11);
         var updated = placements.SetItem(0, placements[0] with { Learner = promotion });
-        var next = original.Observe(hint).Refresh(state with
-        {
-            Revision = 11,
-            Groups = new CatalogGroupDirectory(updated, state.Membership, 11),
-        });
+        var next = original.Observe(hint).Refresh(
+            state with
+            {
+                Revision = 11,
+                Groups = new CatalogGroupDirectory(updated, state.Membership, 11),
+            });
         _ = await Assert.That(next.Observe(hint with { Configuration = 10, Term = 5 }).TryGet(Id(1), out _)).IsFalse();
         _ = await Assert.That(next.Observe(learner with { Configuration = 10, Term = 5 }).TryGet(Id(1), out _)).IsTrue();
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    /// <summary>Stale terms, conflicting leaders and malformed hints cannot reintroduce a stale next hop.</summary>
+    [Test]
+    public async Task TermChangesLeaveTheEarlierSnapshotAlone()
+    {
+        var state = Create();
+        var hint = new ReferenceLeaderHint(state.ClusterId, Id(1), 1, 4, state.Membership!.FindNode("alpha")!);
+        var original = ReferenceLeaderDirectory.Create(state).Observe(hint);
+        var next = original.ObserveTerm(Id(1), 5).Observe(hint);
+        _ = await Assert.That(next.TryGet(Id(1), out _)).IsFalse();
+        _ = await Assert.That(original.TryGet(Id(1), out var retained)).IsTrue();
+        _ = await Assert.That(retained).IsEqualTo(hint);
+        var elected = hint with { Node = state.Membership.FindNode("bravo")!, Term = 5 };
+        next = next.Observe(elected);
+        _ = await Assert.That(next.TryGet(Id(1), out var candidate)).IsTrue();
+        _ = await Assert.That(candidate).IsEqualTo(elected);
+        next = next.Observe(hint with { Term = 5 }).Observe(elected);
+        _ = await Assert.That(next.TryGet(Id(1), out _)).IsFalse();
+        next = next.Observe(hint with { Term = 6, Node = hint.Node with { Incarnation = Id(80) } }).Observe(hint with { Term = 6, Configuration = 2 })
+                   .Observe(hint with { Term = 6, Cluster = Id(80) });
+        _ = await Assert.That(next.TryGet(Id(1), out _)).IsFalse();
+        _ = await Assert.That(next.Observe(hint with { Term = 6 }).TryGet(Id(1), out _)).IsTrue();
+        _ = await Assert.That(next.TryGet(Id(99), out _)).IsFalse();
+    }
 
     private static CatalogCheckpoint Create()
     {
@@ -96,13 +95,18 @@ public sealed class RangeLeaderDirectoryTests
         };
     }
 
-    private static CatalogGroupPlacement Placement(int group, ulong revision) =>
-        new(
-            new CatalogGroupPlan(Id(group + 10), Id(group), "alpha", ["alpha", "bravo", "charlie"]),
-            revision,
-            new CatalogGroupProof(Id(group), Id(group + 10), 2, 2, 1),
-            revision + 1);
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 
-    private static CatalogNodeIdentity Node(string name) =>
-        new(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+    private static CatalogNodeIdentity Node(string name) => new(
+        name,
+        Guid.NewGuid(),
+        new Uri($"https://{name}.example:5100"),
+        new Uri($"https://{name}.example:6100"),
+        new Uri($"rediss://{name}.example:7100"));
+
+    private static CatalogGroupPlacement Placement(int group, ulong revision) => new(
+        new CatalogGroupPlan(Id(group + 10), Id(group), "alpha", ["alpha", "bravo", "charlie"]),
+        revision,
+        new CatalogGroupProof(Id(group), Id(group + 10), 2, 2, 1),
+        revision + 1);
 }

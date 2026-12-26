@@ -17,18 +17,6 @@ internal readonly record struct GroupStoredOutcome(GroupIdempotencyRecord Record
     /// <returns>The age the record was restored with plus the time since it was anchored.</returns>
     internal TimeSpan Age(TimeProvider clock) => AgeAtAnchor + clock.GetElapsedTime(AnchorTimestamp);
 
-    /// <summary>Moves an unresolved record to the coordinates it is re-reserved at; a resolved record keeps its own.</summary>
-    /// <param name="logIndex">The journal index that now carries the record.</param>
-    /// <param name="term">The term in which the record was appended again.</param>
-    /// <param name="moved">The record at the new coordinates when it moved; otherwise this record.</param>
-    /// <returns><see langword="true" /> when the record is unresolved and its coordinates differ.</returns>
-    internal bool TryMoveTo(ulong logIndex, ulong term, out GroupStoredOutcome moved)
-    {
-        var move = Record.IsUnresolved && (Record.LogIndex != logIndex || Record.Term != term);
-        moved = move ? this with { Record = Record with { LogIndex = logIndex, Term = term } } : this;
-        return move;
-    }
-
     /// <summary>Returns the record to export, its resolution time restated as the capture time minus its age.</summary>
     /// <param name="clock">The clock the anchor was read from.</param>
     /// <param name="capturedUtc">The capture time, on the clock the snapshot stamps.</param>
@@ -40,5 +28,17 @@ internal readonly record struct GroupStoredOutcome(GroupIdempotencyRecord Record
         age = partial == 0 || age > TimeSpan.MaxValue - TimeSpan.FromMilliseconds(1) ? age : age.Add(TimeSpan.FromTicks(TimeSpan.TicksPerMillisecond - partial));
         var resolvedUtc = age < capturedUtc - DateTime.MinValue ? capturedUtc - age : DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
         return Record with { ResolvedUtc = resolvedUtc };
+    }
+
+    /// <summary>Moves an unresolved record to the coordinates it is re-reserved at; a resolved record keeps its own.</summary>
+    /// <param name="logIndex">The journal index that now carries the record.</param>
+    /// <param name="term">The term in which the record was appended again.</param>
+    /// <param name="moved">The record at the new coordinates when it moved; otherwise this record.</param>
+    /// <returns><see langword="true" /> when the record is unresolved and its coordinates differ.</returns>
+    internal bool TryMoveTo(ulong logIndex, ulong term, out GroupStoredOutcome moved)
+    {
+        var move = Record.IsUnresolved && (Record.LogIndex != logIndex || Record.Term != term);
+        moved = move ? this with { Record = Record with { LogIndex = logIndex, Term = term } } : this;
+        return move;
     }
 }

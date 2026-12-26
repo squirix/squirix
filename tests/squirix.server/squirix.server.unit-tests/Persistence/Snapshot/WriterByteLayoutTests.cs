@@ -23,9 +23,9 @@ public sealed class WriterByteLayoutTests : IsolatedStorageTestBase
 {
     private const string EmptySnapshotSha256 = "1DB81D3C982068C7A09C8F3538BD346DDDEE69AFDC034196FD4E7C479907AAD6";
 
-    private const string MixedSnapshotSha256 = "FF41495CA73DC50EEF4F859DFB31A87EDA5E16F033835B901A36890624321083";
-
     private const int LargeValueLength = 1536 * 1024;
+
+    private const string MixedSnapshotSha256 = "FF41495CA73DC50EEF4F859DFB31A87EDA5E16F033835B901A36890624321083";
 
     private const int SmallEntryCount = 25_000;
 

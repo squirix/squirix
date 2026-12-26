@@ -78,8 +78,7 @@ internal sealed class LinuxPeerPartition : IAsyncDisposable
             start.ArgumentList.Add(argument);
     }
 
-    private static Task ApplyAsync(string tool, string operation, string[] rule, CancellationToken token) =>
-        RunAsync(tool, ["-w", "5", operation, "OUTPUT", .. rule], token);
+    private static Task ApplyAsync(string tool, string operation, string[] rule, CancellationToken token) => RunAsync(tool, ["-w", "5", operation, "OUTPUT", .. rule], token);
 
     private static async Task RunAsync(string executable, string[] arguments, CancellationToken token)
     {

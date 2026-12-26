@@ -59,15 +59,18 @@ public sealed class NonMemberEntryFailoverTests
                 var dump = timeline.Dump();
                 var history = run.Workload.History;
                 _ = await Assert.That(Entries).DoesNotContain(former).Because(dump);
-                _ = await Assert.That(probe.Serves(Entries[0], Group)).IsFalse().Because($"{Entries[0]} must be outside the group, or the test proves nothing about non-member entry nodes");
-                _ = await Assert.That(probe.Serves(Entries[1], Group)).IsFalse().Because($"{Entries[1]} must be outside the group, or the test proves nothing about non-member entry nodes");
+                _ = await Assert.That(probe.Serves(Entries[0], Group)).IsFalse()
+                                .Because($"{Entries[0]} must be outside the group, or the test proves nothing about non-member entry nodes");
+                _ = await Assert.That(probe.Serves(Entries[1], Group)).IsFalse()
+                                .Because($"{Entries[1]} must be outside the group, or the test proves nothing about non-member entry nodes");
                 _ = await Assert.That(run.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
                 _ = await Assert.That(run.StoppedWhileAcked).IsTrue().Because(dump);
                 _ = await Assert.That(survivors).Contains(leader).Because(dump);
                 _ = await Assert.That(term).IsGreaterThan(formerTerm).Because(dump);
                 _ = await Assert.That(run.Acked.Term).IsGreaterThan(formerTerm).Because(dump);
                 _ = await Assert.That(history.Check(cancellationToken)).IsEmpty().Because(history.Summary());
-                _ = await Assert.That(FailoverFault.CoversAfter(history, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue().Because(history.Summary() + dump);
+                _ = await Assert.That(FailoverFault.CoversAfter(history, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue()
+                                .Because(history.Summary() + dump);
                 _ = await Assert.That(report.ClientEntries).IsGreaterThan(0);
                 foreach (var entry in Entries)
                 {
@@ -75,7 +78,8 @@ public sealed class NonMemberEntryFailoverTests
                     // and learns nothing when that owner leads, so that route is the only other outcome that reaches the new leader.
                     var learnedLeader = probe.TryGetLearnedLeader(entry, Group, out var learned);
                     var routes = learnedLeader ? string.Equals(learned.NodeId, leader, StringComparison.Ordinal) : string.Equals(leader, Group, StringComparison.Ordinal);
-                    _ = await Assert.That(routes).IsTrue().Because($"{entry} must route to the new leader {leader}, learned {(learnedLeader ? learned.NodeId : "nothing")}; {dump}");
+                    _ = await Assert.That(routes).IsTrue()
+                                    .Because($"{entry} must route to the new leader {leader}, learned {(learnedLeader ? learned.NodeId : "nothing")}; {dump}");
                 }
             }
             catch (Exception exception) when (exception is not AssertionException)

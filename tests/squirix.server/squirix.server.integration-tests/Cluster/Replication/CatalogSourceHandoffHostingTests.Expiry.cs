@@ -9,6 +9,7 @@ using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
+using Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -47,8 +48,22 @@ public sealed partial class CatalogSourceHandoffHostingTests
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var a = await VoterHost.StartManualHandoffAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token, network.Bind("n1"), (null, new AdjustableClock()));
-            await using var b = await VoterHost.StartManualHandoffAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, network.Bind("n2"), (null, new AdjustableClock()));
+            await using var a = await VoterHost.StartManualHandoffAsync(
+                owned,
+                (nodes[0], peers),
+                path,
+                Path.Join(root, "a"),
+                token,
+                network.Bind("n1"),
+                (null, new AdjustableClock()));
+            await using var b = await VoterHost.StartManualHandoffAsync(
+                owned,
+                (nodes[1], peers),
+                path,
+                Path.Join(root, "b"),
+                token,
+                network.Bind("n2"),
+                (null, new AdjustableClock()));
             await ExpiryElection.RunAsync((a, nodes[0].Uri), (b, nodes[1].Uri), network, token);
         }
         finally
@@ -59,11 +74,10 @@ public sealed partial class CatalogSourceHandoffHostingTests
 
     private static class ExpiryElection
     {
-        private const string Fresh = "created-after-expiry";
         private const string Cache = "default";
+        private const string Fresh = "created-after-expiry";
 
-        internal static async Task RunAsync(
-            (ServerApplication App, Uri Uri) first, (ServerApplication App, Uri Uri) second, ReplicaNetworkFaults network, CancellationToken token)
+        internal static async Task RunAsync((ServerApplication App, Uri Uri) first, (ServerApplication App, Uri Uri) second, ReplicaNetworkFaults network, CancellationToken token)
         {
             var catalog = first.App.Services.Require<CatalogHostState>();
             await catalog.WaitUntilAsync(static view => view.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(40), TimeProvider.System, token);
@@ -87,7 +101,14 @@ public sealed partial class CatalogSourceHandoffHostingTests
             await VerifyWriteAsync(client, liveKey, token);
             var deadline = await HandoffExpiry.SeedAsync(fast.App, client, token);
             var leader = metadataFirst ? first : second;
-            await Handoff.CatalogHandoffHost.AbortExpiryAsync((leader.App, leader.Uri, metadata), owner, destination, liveKey, client, compare => HandoffExpiry.ProbeFrozenAsync(fast.App, client, compare, token), token);
+            await CatalogHandoffHost.AbortExpiryAsync(
+                (leader.App, leader.Uri, metadata),
+                owner,
+                destination,
+                liveKey,
+                client,
+                compare => HandoffExpiry.ProbeFrozenAsync(fast.App, client, compare, token),
+                token);
             var index = await HandoffExpiry.ExposeMissAsync((fast.App, slow.App), source, client, deadline, token);
             var revision = await MoveAsync((leader.App, leader.Uri, metadata), (source, target), fast.App, owner, destination, token);
             using var moved = CreateBinaryChannel(slow.Uri);
@@ -104,8 +125,7 @@ public sealed partial class CatalogSourceHandoffHostingTests
             _ = await Assert.That(read.Value?.StringValue).IsEqualTo(Fresh);
         }
 
-        private static async Task<ReplicaGroupCommitter> ElectAsync(
-            ReplicaGroupCommitter former, ServerApplication node, ReplicaNetworkFaults network, CancellationToken token)
+        private static async Task<ReplicaGroupCommitter> ElectAsync(ReplicaGroupCommitter former, ServerApplication node, ReplicaNetworkFaults network, CancellationToken token)
         {
             var term = former.Tenure!.Term;
             var registry = node.Services.Require<ReplicaGroupCommitters>();
@@ -140,8 +160,7 @@ public sealed partial class CatalogSourceHandoffHostingTests
             clock.SetOffset(TimeSpan.FromMinutes(6));
             try
             {
-                var id = await Handoff.CatalogHandoffHost.MoveRangeAsync(
-                    leader.App, leader.Address, leader.Committer, owner, destination, token);
+                var id = await CatalogHandoffHost.MoveRangeAsync(leader.App, leader.Address, leader.Committer, owner, destination, token);
                 var complete = leader.App.Services.Require<CatalogHostState>().Current!;
                 var proof = RangeHandoffProof.Find(complete, id);
                 _ = await Assert.That(proof?.Released ?? 0UL).IsGreaterThan(0UL);
@@ -155,14 +174,6 @@ public sealed partial class CatalogSourceHandoffHostingTests
             {
                 clock.SetOffset(TimeSpan.Zero);
             }
-        }
-
-        private static async Task VerifyBeforeDeadlineAsync(ServerApplication node, CacheWireClient client, string liveKey, DateTime deadline, CancellationToken token)
-        {
-            var live = await client.GetValueAsync(new GetValueAsyncRequest { CacheName = Cache, Key = liveKey }, cancellationToken: token);
-            _ = await Assert.That(live.Value?.StringValue).IsEqualTo("catalog-ready");
-            await HandoffExpiry.VerifyMissingAsync(client, token);
-            _ = await Assert.That(node.Services.Require<TimeProvider>().GetUtcNow().UtcDateTime).IsLessThan(deadline);
         }
 
         private static async Task RecreateAsync(CacheWireClient client, CancellationToken token)
@@ -187,7 +198,13 @@ public sealed partial class CatalogSourceHandoffHostingTests
             using var directory = new TempDirectory("expiry-replay");
             var catalog = node.Services.Require<CatalogHostState>();
             var cluster = catalog.Current!.ClusterId;
-            await using var log = new FollowerLog(directory, source.GroupId, GroupComposition.Create(source.GroupId), NullLogger<FollowerLog>.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }, cluster);
+            await using var log = new FollowerLog(
+                directory,
+                source.GroupId,
+                GroupComposition.Create(source.GroupId),
+                NullLogger<FollowerLog>.Instance,
+                new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System },
+                cluster);
             await log.OpenSeededAsync(token);
             var history = await live.ReadEntriesAsync(1, int.CreateChecked(committed), token);
             _ = await Assert.That(history.Retained).IsTrue();
@@ -203,14 +220,14 @@ public sealed partial class CatalogSourceHandoffHostingTests
                 Owners = source.Applier.Owners,
                 RangeCluster = cluster,
                 RangeParticipant = new RangeParticipant(
-                cluster,
-                source.Applier.ReplicaGroup,
-                () => catalog.Current,
-                new RangeTransferPayload(
-                    node.Services.Require<NodeCache<SlotValue>>().RangeKeys(),
-                    node.Services.Require<ICacheRawReader<StoredValue>>(),
-                    local as IReplicaCacheMutations<StoredValue> ?? ThrowHelper.Throw<IReplicaCacheMutations<StoredValue>>(new InvalidCastException())),
-                static (_, _) => Task.CompletedTask),
+                    cluster,
+                    source.Applier.ReplicaGroup,
+                    () => catalog.Current,
+                    new RangeTransferPayload(
+                        node.Services.Require<NodeCache<SlotValue>>().RangeKeys(),
+                        node.Services.Require<ICacheRawReader<StoredValue>>(),
+                        local as IReplicaCacheMutations<StoredValue> ?? ThrowHelper.Throw<IReplicaCacheMutations<StoredValue>>(new InvalidCastException())),
+                    static (_, _) => Task.CompletedTask),
             };
             var before = await local.GetEntryAsync(new CacheKey(Cache, HandoffExpiry.Key), token);
             _ = await Assert.That(before?.ReplicaOrigin.Group == destination).IsTrue();
@@ -218,12 +235,21 @@ public sealed partial class CatalogSourceHandoffHostingTests
             var partial = replay.CatchUpAsync(log, index - 1, index, token);
             _ = await NodeAsyncAssert.ThrowsAsync<ReplicaUnseededException>(partial, TimeSpan.FromSeconds(10), TimeProvider.System, token);
             _ = await Assert.That(replay.AppliedIndex).IsEqualTo(index - 1);
-            _ = await Assert.That((await local.GetEntryAsync(new CacheKey(Cache, HandoffExpiry.Key), token))?.Version).IsEqualTo(ThrowHelper.Required(before, "Missing entry.").Version);
+            _ = await Assert.That((await local.GetEntryAsync(new CacheKey(Cache, HandoffExpiry.Key), token))?.Version)
+                            .IsEqualTo(ThrowHelper.Required(before, "Missing entry.").Version);
             await replay.CatchUpAsync(log, index - 1, committed, token);
             _ = await Assert.That(replay.AppliedIndex).IsEqualTo(committed);
             var after = await local.GetEntryAsync(new CacheKey(Cache, HandoffExpiry.Key), token);
             _ = await Assert.That(after?.Version).IsEqualTo(ThrowHelper.Required(before, "Missing entry.").Version);
             _ = await Assert.That(StoredValueProbe.Text(after?.Value)).IsEqualTo(Fresh);
+        }
+
+        private static async Task VerifyBeforeDeadlineAsync(ServerApplication node, CacheWireClient client, string liveKey, DateTime deadline, CancellationToken token)
+        {
+            var live = await client.GetValueAsync(new GetValueAsyncRequest { CacheName = Cache, Key = liveKey }, cancellationToken: token);
+            _ = await Assert.That(live.Value?.StringValue).IsEqualTo("catalog-ready");
+            await HandoffExpiry.VerifyMissingAsync(client, token);
+            _ = await Assert.That(node.Services.Require<TimeProvider>().GetUtcNow().UtcDateTime).IsLessThan(deadline);
         }
     }
 }

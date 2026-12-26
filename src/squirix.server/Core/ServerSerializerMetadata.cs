@@ -28,9 +28,9 @@ namespace Squirix.Server.Core;
 /// </remarks>
 internal static class ServerSerializerMetadata
 {
-    private static readonly Lock Sync = new();
-    private static readonly ConcurrentDictionary<Type, JsonTypeInfo> InfoByType = new();
     private static readonly ContextsSnapshot Contexts = new([]);
+    private static readonly ConcurrentDictionary<Type, JsonTypeInfo> InfoByType = new();
+    private static readonly Lock Sync = new();
 
     /// <summary>Adds a source-generation context to the resolution chain.</summary>
     /// <param name="context">Context to consult after the already registered ones.</param>
@@ -88,12 +88,6 @@ internal static class ServerSerializerMetadata
         return JsonSerializer.SerializeToUtf8Bytes(value, info);
     }
 
-    private static JsonTypeInfo ResolveByEffectiveType(object? value, Type dt)
-    {
-        var rt = value?.GetType();
-        return rt == null || rt == dt ? GetOrResolve(dt, dt) : GetOrResolve(rt, dt);
-    }
-
     private static JsonTypeInfo GetOrResolve(Type type, Type declaredType)
     {
         if (InfoByType.TryGetValue(type, out var cached))
@@ -109,6 +103,12 @@ internal static class ServerSerializerMetadata
         }
 
         return ThrowMissingMetadata(type, declaredType);
+    }
+
+    private static JsonTypeInfo ResolveByEffectiveType(object? value, Type dt)
+    {
+        var rt = value?.GetType();
+        return rt == null || rt == dt ? GetOrResolve(dt, dt) : GetOrResolve(rt, dt);
     }
 
     private static JsonTypeInfo<T> ThrowMissingMetadata<T>() => throw new InvalidOperationException(

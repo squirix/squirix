@@ -48,11 +48,7 @@ internal static class Program
             return 0;
         }
 
-        var existing = await cache.GetOrCreateAsync(
-            cacheKey,
-            static _ => ValueTask.FromResult("cache miss"),
-            policy,
-            cancellationToken: timeout.Token).ConfigureAwait(false);
+        var existing = await cache.GetOrCreateAsync(cacheKey, static _ => ValueTask.FromResult("cache miss"), policy, cancellationToken: timeout.Token).ConfigureAwait(false);
         await Console.Out.WriteLineAsync(existing.AsMemory(), timeout.Token).ConfigureAwait(false);
         return 0;
     }

@@ -18,60 +18,59 @@ using Squirix.Testing;
 namespace Squirix.E2EBenchmarks.Cache;
 
 /// <summary>
-///     End-to-end replicated write throughput over a three-node RF=3 cluster with many concurrent clients. The mix is 70 percent string sets,
-///     15 percent JSON sets, and 15 percent gets. Operations per second come from the benchmark mean; the latency percentiles and the flushes of the
-///     group logs per write, and the average commit batch size are printed when the run ends.
+/// End-to-end replicated write throughput over a three-node RF=3 cluster with many concurrent clients. The mix is 70 percent string sets,
+/// 15 percent JSON sets, and 15 percent gets. Operations per second come from the benchmark mean; the latency percentiles and the flushes of the
+/// group logs per write, and the average commit batch size are printed when the run ends.
 /// </summary>
 /// <remarks>
-///     Every write uses a key of its own, so no two concurrent writes meet on a key: this is the best case for batching, with no key contention that would end
-///     a batch early. The latency percentiles cover the last <see cref="LatencyIterations" /> iterations, which are workload iterations whatever the
-///     pilot and warmup stages ran. The batch size sums the commit rounds of the committers of the groups the nodes lead when the run starts and when it
-///     ends. A group that changes its leader during the run loses the rounds of its old leader, so the figure is exact only for a run without a leader change;
-///     a drop of the total is printed as n/a, and a change that keeps the total growing cannot be told apart.
+/// Every write uses a key of its own, so no two concurrent writes meet on a key: this is the best case for batching, with no key contention that would end
+/// a batch early. The latency percentiles cover the last <see cref="LatencyIterations" /> iterations, which are workload iterations whatever the
+/// pilot and warmup stages ran. The batch size sums the commit rounds of the committers of the groups the nodes lead when the run starts and when it
+/// ends. A group that changes its leader during the run loses the rounds of its old leader, so the figure is exact only for a run without a leader change;
+/// a drop of the total is printed as n/a, and a change that keeps the total growing cannot be told apart.
 /// </remarks>
 [BenchmarkCategory("e2e", "replication", "write")]
 public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
 {
-    private const int MixPeriod = 20;
-    private const int StringSetShare = 14;
     private const int JsonSetShare = 17;
-    private const int SeededKeys = 256;
-    private const int TotalOperations = 2048;
     private const int LatencyIterations = 3;
-    private const int SeedParallelism = 32;
+    private const int MixPeriod = 20;
     private const int P50Percent = 50;
     private const int P95Percent = 95;
-    private const int TaggedTenants = 16;
     private const int P99Percent = 99;
     private const int PercentBase = 100;
+    private const int SeedParallelism = 32;
+    private const int SeededKeys = 256;
+    private const int StringSetShare = 14;
+    private const int TaggedTenants = 16;
+    private const int TotalOperations = 2048;
 
     private readonly Queue<double[]> _latenciesMs = new();
     private readonly ReplicatedRoutingSamples _routing = new();
     private E2EBenchmarkClientLease? _client;
     private TestCluster<ClusterStartOptions>? _cluster;
     private long _counter;
-    private bool _quorum;
-    private bool _tagged;
     private TempDirectory? _dir;
     private long _flushesAtStart;
-    private (long Rounds, long Entries) _roundsAtStart;
     private double[][] _iterationLatenciesMs = [];
     private ICache<BenchmarkUserProfile>? _profiles;
+    private bool _quorum;
+    private (long Rounds, long Entries) _roundsAtStart;
     private ICache<string>? _strings;
+    private bool _tagged;
     private long _writes;
 
     /// <summary>Gets the eviction modes for the existing suite or for the matched routing measurements.</summary>
-    public static IReadOnlyList<string> EvictionModes => string.Equals(Environment.GetEnvironmentVariable("SQUIRIX_BENCH_ROUTING_ONLY"), "1", StringComparison.Ordinal)
-        ? ["default"]
-        : ["default", "bounded", "memory"];
-
-    /// <summary>Gets or sets the eviction mode exercised by the workload.</summary>
-    [ParamsSource(nameof(EvictionModes))]
-    public string Eviction { get; set; } = "default";
+    public static IReadOnlyList<string> EvictionModes =>
+        string.Equals(Environment.GetEnvironmentVariable("SQUIRIX_BENCH_ROUTING_ONLY"), "1", StringComparison.Ordinal) ? ["default"] : ["default", "bounded", "memory"];
 
     /// <summary>Gets or sets the number of concurrent clients; each runs its share of the operations one after another.</summary>
     [Params(1, 48, 256)]
     public int Clients { get; set; }
+
+    /// <summary>Gets or sets the eviction mode exercised by the workload.</summary>
+    [ParamsSource(nameof(EvictionModes))]
+    public string Eviction { get; set; } = "default";
 
     /// <summary>Stops the benchmark cluster and prints the latency percentiles and the flushes per write of the whole run.</summary>
     /// <returns>A task that completes after cleanup.</returns>
@@ -189,8 +188,6 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
-    private static double Percentile(ReadOnlySpan<double> sorted, int percent) => sorted[(((sorted.Length * percent) + PercentBase - 1) / PercentBase) - 1];
-
     private static TestCluster<ClusterStartOptions> CreateDynamic(ClusterNode[] topology)
     {
         var resp = new Uri[topology.Length];
@@ -203,17 +200,7 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
         return TestCluster<ClusterStartOptions>.CreateDynamic(topology, resp);
     }
 
-    private string SeededKey(long index) => FormatKey("seed-", index % SeededKeys);
-
-    private string FormatKey(string prefix, long sequence) =>
-        !_tagged
-            ? string.Create(CultureInfo.InvariantCulture, $"{prefix}{sequence}")
-            : string.Create(CultureInfo.InvariantCulture, $"{{tenant-{sequence % TaggedTenants}}}{prefix}{sequence}");
-
-    /// <summary>Splits the operations of an iteration over the clients so that all of them run: the first clients take one more when the split is uneven.</summary>
-    /// <param name="client">The client index.</param>
-    /// <returns>The number of operations the client runs.</returns>
-    private int OperationsOf(int client) => (TotalOperations / Clients) + (client < TotalOperations % Clients ? 1 : 0);
+    private static double Percentile(ReadOnlySpan<double> sorted, int percent) => sorted[(((sorted.Length * percent) + PercentBase - 1) / PercentBase) - 1];
 
     private async Task DisposeClusterAsync()
     {
@@ -244,10 +231,24 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
         var key = FormatKey("wt-", sequence);
         _ = Interlocked.Increment(ref _writes);
         if (slot < StringSetShare)
+        {
             await _strings!.SetAsync(key, "v", cancellationToken: CancellationToken.None).ConfigureAwait(false);
+        }
         else
-            await _profiles!.SetAsync(key, E2EBenchmarkDataFactory.CreateUserProfile(int.CreateTruncating(sequence % int.MaxValue)), cancellationToken: CancellationToken.None).ConfigureAwait(false);
+        {
+            await _profiles!.SetAsync(key, E2EBenchmarkDataFactory.CreateUserProfile(int.CreateTruncating(sequence % int.MaxValue)), cancellationToken: CancellationToken.None)
+                            .ConfigureAwait(false);
+        }
     }
+
+    private string FormatKey(string prefix, long sequence) => !_tagged
+        ? string.Create(CultureInfo.InvariantCulture, $"{prefix}{sequence}")
+        : string.Create(CultureInfo.InvariantCulture, $"{{tenant-{sequence % TaggedTenants}}}{prefix}{sequence}");
+
+    /// <summary>Splits the operations of an iteration over the clients so that all of them run: the first clients take one more when the split is uneven.</summary>
+    /// <param name="client">The client index.</param>
+    /// <returns>The number of operations the client runs.</returns>
+    private int OperationsOf(int client) => (TotalOperations / Clients) + (client < TotalOperations % Clients ? 1 : 0);
 
     /// <summary>Prints the group idempotency counters: the new operations refused for capacity, the outcomes given up to make room, and the bytes the outcomes are charged.</summary>
     /// <param name="stage">What the line follows.</param>
@@ -313,6 +314,8 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
             await Task.WhenAll(batch).ConfigureAwait(false);
         }
     }
+
+    private string SeededKey(long index) => FormatKey("seed-", index % SeededKeys);
 
     private ClusterStartOptions StartOptions(string node) => new()
     {

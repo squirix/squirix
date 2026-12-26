@@ -50,6 +50,16 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
         await CheckRespValueAndTtlAsync(restored, extendExpiration, cancellationToken);
     }
 
+    private static async Task CheckRespValueAndTtlAsync(SslStream stream, bool extendExpiration, CancellationToken cancellationToken)
+    {
+        var commands = RespTestHost.Command("GET", "x") + RespTestHost.Command("PTTL", "x");
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(commands), cancellationToken);
+        using var reader = new StreamReader(stream, Encoding.ASCII, false, 128, true);
+        _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo("$3");
+        _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo("new");
+        _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo(extendExpiration ? ":4000" : ":-1");
+    }
+
     private static async Task RunReplacementAsync(
         StallableJournal gated,
         FakeTimeProvider clock,
@@ -107,16 +117,6 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
             gated.Writer.Flush.Release();
             await writing;
         }
-    }
-
-    private static async Task CheckRespValueAndTtlAsync(SslStream stream, bool extendExpiration, CancellationToken cancellationToken)
-    {
-        var commands = RespTestHost.Command("GET", "x") + RespTestHost.Command("PTTL", "x");
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(commands), cancellationToken);
-        using var reader = new StreamReader(stream, Encoding.ASCII, false, 128, true);
-        _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo("$3");
-        _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo("new");
-        _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo(extendExpiration ? ":4000" : ":-1");
     }
 
     private ValueTask<RespTestHost> StartWithGatedJournalAsync(StallableJournal gated, TimeProvider clock, TaskCompletionSource enteredRead, CancellationToken cancellationToken) =>

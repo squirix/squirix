@@ -18,19 +18,6 @@ internal static class RangeRecordTags
         _ => throw new InvalidDataException("Unknown range transfer tag."),
     };
 
-    internal static RangeTransferStep ReadTransfer(byte tag) => tag switch
-    {
-        1 => RangeTransferStep.Freeze,
-        2 => RangeTransferStep.Chunk,
-        3 => RangeTransferStep.Seal,
-        4 => RangeTransferStep.Activate,
-        5 => RangeTransferStep.Publish,
-        6 => RangeTransferStep.Retire,
-        7 => RangeTransferStep.Abort,
-        8 => RangeTransferStep.ReleaseFence,
-        _ => throw new InvalidDataException("Unknown range transfer tag."),
-    };
-
     internal static byte Encode(RangeGeometryStep value) => value switch
     {
         RangeGeometryStep.Fence => 1,
@@ -47,5 +34,18 @@ internal static class RangeRecordTags
         3 => RangeGeometryStep.Release,
         4 => RangeGeometryStep.Abort,
         _ => throw new InvalidDataException("Unknown range geometry tag."),
+    };
+
+    internal static RangeTransferStep ReadTransfer(byte tag) => tag switch
+    {
+        1 => RangeTransferStep.Freeze,
+        2 => RangeTransferStep.Chunk,
+        3 => RangeTransferStep.Seal,
+        4 => RangeTransferStep.Activate,
+        5 => RangeTransferStep.Publish,
+        6 => RangeTransferStep.Retire,
+        7 => RangeTransferStep.Abort,
+        8 => RangeTransferStep.ReleaseFence,
+        _ => throw new InvalidDataException("Unknown range transfer tag."),
     };
 }

@@ -19,7 +19,10 @@ public sealed class IndexGrowthTests
     {
         const int batchSize = 32;
         const string cacheName = "growing";
-        await using var cluster = await HostedCluster.StartSingleNodeAsync(nameof(MutationsSurviveConcurrentGrowth), timeProvider: TimeProvider.System, cancellationToken: cancellationToken);
+        await using var cluster = await HostedCluster.StartSingleNodeAsync(
+            nameof(MutationsSurviveConcurrentGrowth),
+            timeProvider: TimeProvider.System,
+            cancellationToken: cancellationToken);
         var writer = await cluster.GetCacheAsync<string>(cacheName, cancellationToken: cancellationToken);
         var second = await cluster.ConnectClientAsync(cancellationToken: cancellationToken);
         var observer = await second.GetCacheAsync<string>(cacheName, cancellationToken);

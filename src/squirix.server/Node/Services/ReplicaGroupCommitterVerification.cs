@@ -19,7 +19,8 @@ internal static class ReplicaGroupCommitterVerification
         /// </returns>
         /// <remarks>
         /// Followers are probed without holding the commit gate, so a dead or slow peer never delays writes; a follower that lacks entries,
-        /// the uncommitted tail included, is caught up afterwards by the readiness service through its sender. Only when some follower answered does the gate get taken to start the coordinator (which
+        /// the uncommitted tail included, is caught up afterwards by the readiness service through its sender. Only when some follower answered does the gate get taken to start the
+        /// coordinator (which
         /// recovers the tail), re-check that the leader tail did not move, admit the verified slots, and commit what they now cover.
         /// </remarks>
         internal Task<ReplicaVerification> VerifyReplicasAsync(CancellationToken cancellationToken) => committer.VerifyReplicasAsync(false, cancellationToken);
@@ -78,32 +79,13 @@ internal static class ReplicaGroupCommitterVerification
             }
         }
 
-        /// <summary>Applies the committed entries a failed apply left behind, under the commit gate.</summary>
-        /// <param name="tenure">The leadership the verification pass belongs to; <see langword="null" /> for a static leader.</param>
-        /// <param name="cancellationToken">Cancellation token.</param>
-        /// <returns><see langword="false" /> when a retirement ended the leadership while the pass waited for the gate; otherwise <see langword="true" />.</returns>
-        /// <remarks>The outcome of the apply does not change the verdict of the pass: a fault is logged by the committer and retried by the next pass.</remarks>
-        private async Task<bool> RetryBehindApplyAsync(ReplicaLeaderTenure? tenure, CancellationToken cancellationToken)
-        {
-            using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
-            committer.ThrowIfDisposed();
-            if (committer.Election != null && !ReferenceEquals(committer.Tenure, tenure))
-                return false;
-
-            _ = await committer.TryApplyPendingAsync().ConfigureAwait(false);
-            return true;
-        }
-
         /// <summary>Admits the followers verified outside the gate and commits what the verified slots now cover.</summary>
         /// <param name="log">The owned group log.</param>
         /// <param name="snapshot">The follower probing taken outside the gate.</param>
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>The verification state.</returns>
         /// <remarks>Runs under the commit gate.</remarks>
-        private async Task<ReplicaVerification> AdmitVerifiedAsync(
-            IFollowerLog log,
-            ReplicaVerificationSnapshot snapshot,
-            CancellationToken cancellationToken)
+        private async Task<ReplicaVerification> AdmitVerifiedAsync(IFollowerLog log, ReplicaVerificationSnapshot snapshot, CancellationToken cancellationToken)
         {
             // A coordinator that still retains entries is never replaced (its restart refuses): the verified slots are admitted into it,
             // and its resolver commits and applies what they now cover. Otherwise the coordinator starts here, recovering the log tail.
@@ -120,6 +102,22 @@ internal static class ReplicaGroupCommitterVerification
 
             var applied = await committer.TryApplyPendingAsync().ConfigureAwait(false);
             return applied && eligibility.AllCanCountInWriteQuorum() ? ReplicaVerification.AllReady : ReplicaVerification.Pending;
+        }
+
+        /// <summary>Applies the committed entries a failed apply left behind, under the commit gate.</summary>
+        /// <param name="tenure">The leadership the verification pass belongs to; <see langword="null" /> for a static leader.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns><see langword="false" /> when a retirement ended the leadership while the pass waited for the gate; otherwise <see langword="true" />.</returns>
+        /// <remarks>The outcome of the apply does not change the verdict of the pass: a fault is logged by the committer and retried by the next pass.</remarks>
+        private async Task<bool> RetryBehindApplyAsync(ReplicaLeaderTenure? tenure, CancellationToken cancellationToken)
+        {
+            using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
+            committer.ThrowIfDisposed();
+            if (committer.Election != null && !ReferenceEquals(committer.Tenure, tenure))
+                return false;
+
+            _ = await committer.TryApplyPendingAsync().ConfigureAwait(false);
+            return true;
         }
     }
 }

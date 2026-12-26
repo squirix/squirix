@@ -33,16 +33,29 @@ internal sealed class Eviction<T>
 
     internal bool HasCapacity => _eviction.Capacity != null;
 
-    /// <summary>Returns the key to evict for an insertion under a serialized durable mutation.</summary>
-    /// <param name="key">The key being inserted.</param>
-    /// <returns>The victim, or null if this write needs no eviction.</returns>
-    internal SlotKey? SelectCapacityVictimLocked(SlotKey key)
+    internal CacheSlot<T> Add(
+        (SlotKey Key, int Hash) target,
+        in CacheEntryRead<T> entry,
+        long? bytes,
+        EvictionNode<T>? victim,
+        out CacheSlot<T> removed,
+        bool recovering,
+        scoped in PreparedAcorinKey prepared)
     {
-        if (!HasCapacity || _scopes == null || _store.TryGetLocked(key, out _) ||
-            !_scopes.TryGetValue(ScopeOf(key), out var scope) || scope.Count < _eviction.Capacity)
-            return null;
+        removed = default;
+        var scopeKey = ScopeOf(target.Key);
+        if (_groupForKey != null && entry.ReplicaOrigin is { IsKnown: true } origin && (!Guid.TryParseExact(scopeKey.Group, "N", out var group) || group != origin.Group))
+            scopeKey.Group = origin.Group.ToString("N");
+        var scope = GetOrAdd(scopeKey);
 
-        return scope.Victim()?.Occupant.Key ?? key;
+        var added = Insert(scopeKey, scope, target, in entry, bytes, recovering, in prepared);
+        if (victim == null)
+            return added;
+
+        removed = victim.Occupant;
+        _store.RemoveLocked(in removed);
+
+        return added;
     }
 
     /// <summary>
@@ -59,8 +72,7 @@ internal sealed class Eviction<T>
 
         if (_store.TryGetLocked(key, out var slot))
         {
-            if (slot.Policy is not { } member || member.Scope.Key != (key.Namespace, group) ||
-                !slot.ReplicaOrigin.IsKnown || slot.ReplicaOrigin.Group != member.Scope.ReplicaGroup)
+            if (slot.Policy is not { } member || member.Scope.Key != (key.Namespace, group) || !slot.ReplicaOrigin.IsKnown || slot.ReplicaOrigin.Group != member.Scope.ReplicaGroup)
                 return null;
 
             return (true, null);
@@ -74,6 +86,39 @@ internal sealed class Eviction<T>
             return null;
 
         return (false, occupant.Key);
+    }
+
+    internal void ReassignLocked(in CacheSlot<T> slot, in EntryOrigin origin)
+    {
+        // Activation installs the target origin before the catalog publishes the new owner.
+        if (_groupForKey == null || !origin.IsKnown || slot.Policy is not { } old || old.Scope.ReplicaGroup == origin.Group)
+            return;
+
+        var target = GetOrAdd((old.Scope.Key.Namespace, origin.Group.ToString("N")));
+        var replacement = new EvictionNode<T>(target) { Occupant = slot };
+        target.Add(replacement);
+        slot.SetPolicy(replacement);
+        Remove(old);
+    }
+
+    internal void Remove(EvictionNode<T> bounded)
+    {
+        bounded.Scope.Remove(bounded);
+
+        // Ownership may have moved since the entry was added. Retire the scope that actually held it.
+        if (bounded.Scope.Count == 0 && _scopes != null)
+            _ = _scopes.Remove(bounded.Scope.Key);
+    }
+
+    /// <summary>Returns the key to evict for an insertion under a serialized durable mutation.</summary>
+    /// <param name="key">The key being inserted.</param>
+    /// <returns>The victim, or null if this write needs no eviction.</returns>
+    internal SlotKey? SelectCapacityVictimLocked(SlotKey key)
+    {
+        if (!HasCapacity || _scopes == null || _store.TryGetLocked(key, out _) || !_scopes.TryGetValue(ScopeOf(key), out var scope) || scope.Count < _eviction.Capacity)
+            return null;
+
+        return scope.Victim()?.Occupant.Key ?? key;
     }
 
     internal (SlotKey Key, long Stamp)? SelectPressureVictimLocked(string group)
@@ -98,53 +143,11 @@ internal sealed class Eviction<T>
                 victim = existing.Policy;
         }
 
-        if (capacityDecided || _expiry != DeadlineAuthority.LocalClock || !HasCapacity ||
-            !_scopes!.TryGetValue(ScopeOf(key), out var scope) || scope.Count < _eviction.Capacity)
+        if (capacityDecided || _expiry != DeadlineAuthority.LocalClock || !HasCapacity || !_scopes!.TryGetValue(ScopeOf(key), out var scope) || scope.Count < _eviction.Capacity)
             return true;
 
         victim = scope.Victim();
         return victim != null;
-    }
-
-    internal CacheSlot<T> Add((SlotKey Key, int Hash) target, in CacheEntryRead<T> entry, long? bytes, EvictionNode<T>? victim, out CacheSlot<T> removed, bool recovering, scoped in PreparedAcorinKey prepared)
-    {
-        removed = default;
-        var scopeKey = ScopeOf(target.Key);
-        if (_groupForKey != null && entry.ReplicaOrigin is { IsKnown: true } origin &&
-            (!Guid.TryParseExact(scopeKey.Group, "N", out var group) || group != origin.Group))
-            scopeKey.Group = origin.Group.ToString("N");
-        var scope = GetOrAdd(scopeKey);
-
-        var added = Insert(scopeKey, scope, target, in entry, bytes, recovering, in prepared);
-        if (victim == null)
-            return added;
-
-        removed = victim.Occupant;
-        _store.RemoveLocked(in removed);
-
-        return added;
-    }
-
-    internal void ReassignLocked(in CacheSlot<T> slot, in EntryOrigin origin)
-    {
-        // Activation installs the target origin before the catalog publishes the new owner.
-        if (_groupForKey == null || !origin.IsKnown || slot.Policy is not { } old || old.Scope.ReplicaGroup == origin.Group)
-            return;
-
-        var target = GetOrAdd((old.Scope.Key.Namespace, origin.Group.ToString("N")));
-        var replacement = new EvictionNode<T>(target) { Occupant = slot };
-        target.Add(replacement);
-        slot.SetPolicy(replacement);
-        Remove(old);
-    }
-
-    internal void Remove(EvictionNode<T> bounded)
-    {
-        bounded.Scope.Remove(bounded);
-
-        // Ownership may have moved since the entry was added. Retire the scope that actually held it.
-        if (bounded.Scope.Count == 0 && _scopes != null)
-            _ = _scopes.Remove(bounded.Scope.Key);
     }
 
     private EvictionScope<T> GetOrAdd((string Namespace, string Group) key)
@@ -184,5 +187,6 @@ internal sealed class Eviction<T>
         return node.Occupant;
     }
 
-    private (string Namespace, string Group) ScopeOf(SlotKey key) => (_eviction.EvictOnMemoryPressure ? string.Empty : key.Namespace, _groupForKey?.Invoke(key.Namespace, key.Key) ?? string.Empty);
+    private (string Namespace, string Group) ScopeOf(SlotKey key) =>
+        (_eviction.EvictOnMemoryPressure ? string.Empty : key.Namespace, _groupForKey?.Invoke(key.Namespace, key.Key) ?? string.Empty);
 }

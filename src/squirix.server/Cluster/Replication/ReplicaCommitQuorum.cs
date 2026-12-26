@@ -15,10 +15,10 @@ internal sealed class ReplicaCommitQuorum
     internal const int MaxBufferedAcks = 64;
 
     private readonly ReplicaEligibility? _eligibility;
-    private readonly ReplicaVotingConfiguration _voting;
     private readonly Dictionary<int, HashSet<ulong>> _futureAcks = [];
     private readonly ulong[] _matchIndexes;
     private readonly Lock _sync = new();
+    private readonly ReplicaVotingConfiguration _voting;
     private TaskCompletionSource? _progress;
     private ulong _version;
 
@@ -203,10 +203,9 @@ internal sealed class ReplicaCommitQuorum
         return changed.WaitAsync(cancellationToken);
     }
 
-    private static ReplicaVotingConfiguration StableConfiguration(int replicaCount) =>
-        replicaCount is >= 1 and <= PolicyOptions.MaxReplicaCount
-            ? ReplicaVotingConfiguration.Stable(replicaCount)
-            : throw new ArgumentOutOfRangeException(nameof(replicaCount), $"Replica count must be between 1 and {PolicyOptions.MaxReplicaCount}.");
+    private static ReplicaVotingConfiguration StableConfiguration(int replicaCount) => replicaCount is >= 1 and <= PolicyOptions.MaxReplicaCount
+        ? ReplicaVotingConfiguration.Stable(replicaCount)
+        : throw new ArgumentOutOfRangeException(nameof(replicaCount), $"Replica count must be between 1 and {PolicyOptions.MaxReplicaCount}.");
 
     /// <summary>Advances one replica through buffered future indexes while they form a contiguous run.</summary>
     /// <param name="replicaIndex">Zero-based replica slot.</param>

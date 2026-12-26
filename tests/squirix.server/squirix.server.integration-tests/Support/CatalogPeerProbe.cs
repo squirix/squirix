@@ -27,8 +27,11 @@ internal static class CatalogPeerProbe
         using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
         await socket.ConnectAsync(new DnsEndPoint(address.IdnHost, address.Port), token);
         await using var stream = new SslStream(new NetworkStream(socket, false));
-        var tls = PeerClientTls.Create(address.IdnHost, trust.Material, CatalogJoinWire.Protocol, (_, presented, _, _) =>
-            presented is X509Certificate2 certificate && trust.Verifier.VerifyExpectedPeer(certificate, seed.NodeId));
+        var tls = PeerClientTls.Create(
+            address.IdnHost,
+            trust.Material,
+            CatalogJoinWire.Protocol,
+            (_, presented, _, _) => presented is X509Certificate2 certificate && trust.Verifier.VerifyExpectedPeer(certificate, seed.NodeId));
         await stream.AuthenticateAsClientAsync(tls, token);
         if (stream.NegotiatedApplicationProtocol != CatalogJoinWire.Protocol)
             throw new InvalidOperationException("The selected seed did not negotiate catalog admission.");
@@ -41,7 +44,10 @@ internal static class CatalogPeerProbe
     }
 
     internal static async Task<bool> RespondsToPeerPingAsync(
-        (string NodeId, Uri Address) seed, MtlsCertificate material, PeerHandshakeVerifier verifier, CancellationToken cancellationToken)
+        (string NodeId, Uri Address) seed,
+        MtlsCertificate material,
+        PeerHandshakeVerifier verifier,
+        CancellationToken cancellationToken)
     {
         var address = seed.Address;
         using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);

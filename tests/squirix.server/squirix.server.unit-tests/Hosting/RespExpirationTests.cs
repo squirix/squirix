@@ -14,6 +14,43 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>Tests expiry semantics through the complete RESP listener and both storage modes.</summary>
 public sealed class RespExpirationTests : IsolatedStorageTestBase
 {
+    /// <summary>Immediate expiration is authorized as a removal before it can mutate storage.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(30_000)]
+    public async Task ImmediateExpiryNeedsRemovePermission(CancellationToken cancellationToken)
+    {
+        var credentials = TestJwtHelper.CreateRandomCredentials();
+        await using var host = await RespTestHost.StartAsync(
+            cancellationToken,
+            jwt: credentials,
+            register: static services => { _ = services.AddSingleton<IBinaryAuthorizationHook>(new DenyRemoval()); });
+        await using var stream = await host.ConnectAsync(cancellationToken);
+        var commands = RespTestHost.Command("AUTH", TestJwtHelper.CreateBearerToken(credentials)) + RespTestHost.Command("SET", "x", "kept") +
+                       RespTestHost.Command("EXPIRE", "x", "120") + RespTestHost.Command("EXPIRE", "x", "-1") + RespTestHost.Command("PEXPIRE", "x", "0") +
+                       RespTestHost.Command("GET", "x");
+        const string expected = "+OK\r\n+OK\r\n:1\r\n-NOPERM cache operation denied\r\n-NOPERM cache operation denied\r\n$4\r\nkept\r\n";
+        await RespExchange.ExchangeAsync(stream, commands, expected, cancellationToken);
+    }
+
+    /// <summary>Rejects invalid durations and options before changing an existing entry.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(30_000)]
+    public async Task InvalidExpiryLeavesValueAndDeadline(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var host = await StartAsync(clock, false, cancellationToken);
+        await using var stream = await host.ConnectAsync(cancellationToken);
+        var commands = RespTestHost.Command("SET", "x", "old", "EX", "12") + RespTestHost.Command("SET", "x", "new", "PX", "-1") + RespTestHost.Command("SETEX", "x", "01", "new") +
+                       RespTestHost.Command("PSETEX", "x", "9223372036854775807", "new") + RespTestHost.Command("SET", "x", "new", "EX", "1", "PX", "2") +
+                       RespTestHost.Command("EXPIRE", "x", "120x") + RespTestHost.Command("PEXPIRE", "x", "0", "XX") + RespTestHost.Command("GET", "x") +
+                       RespTestHost.Command("PTTL", "x");
+        const string expected = "+OK\r\n-ERR invalid expire time\r\n-ERR invalid expire time\r\n-ERR invalid expire time\r\n-ERR syntax error\r\n" +
+                                "-ERR invalid expire time\r\n-ERR wrong number of arguments\r\n$3\r\nold\r\n:12000\r\n";
+        await RespExchange.ExchangeAsync(stream, commands, expected, cancellationToken);
+    }
+
     /// <summary>Reads and updates expiries using a deterministic node clock.</summary>
     /// <param name="persistent">Whether to enable the journal.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -35,24 +72,6 @@ public sealed class RespExpirationTests : IsolatedStorageTestBase
                      RespTestHost.Command("PERSIST", "x") + RespTestHost.Command("TTL", "x") + RespTestHost.Command("EXPIRE", "x", "-1") + RespTestHost.Command("GET", "x") +
                      RespTestHost.Command("PEXPIRE", "x", "0") + RespTestHost.Command("PERSIST", "x");
         await RespExchange.ExchangeAsync(stream, second, ":1\r\n:1\r\n:30000\r\n:1\r\n:0\r\n:-1\r\n:1\r\n$-1\r\n:0\r\n:0\r\n", cancellationToken);
-    }
-
-    /// <summary>Rejects invalid durations and options before changing an existing entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Timeout(30_000)]
-    public async Task InvalidExpiryLeavesValueAndDeadline(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        await using var host = await StartAsync(clock, false, cancellationToken);
-        await using var stream = await host.ConnectAsync(cancellationToken);
-        var commands = RespTestHost.Command("SET", "x", "old", "EX", "12") + RespTestHost.Command("SET", "x", "new", "PX", "-1") + RespTestHost.Command("SETEX", "x", "01", "new") +
-                       RespTestHost.Command("PSETEX", "x", "9223372036854775807", "new") + RespTestHost.Command("SET", "x", "new", "EX", "1", "PX", "2") +
-                       RespTestHost.Command("EXPIRE", "x", "120x") + RespTestHost.Command("PEXPIRE", "x", "0", "XX") + RespTestHost.Command("GET", "x") +
-                       RespTestHost.Command("PTTL", "x");
-        const string expected = "+OK\r\n-ERR invalid expire time\r\n-ERR invalid expire time\r\n-ERR invalid expire time\r\n-ERR syntax error\r\n" +
-                                "-ERR invalid expire time\r\n-ERR wrong number of arguments\r\n$3\r\nold\r\n:12000\r\n";
-        await RespExchange.ExchangeAsync(stream, commands, expected, cancellationToken);
     }
 
     /// <summary>Restores the exact deadlines of acknowledged SETEX and PSETEX writes.</summary>
@@ -79,25 +98,6 @@ public sealed class RespExpirationTests : IsolatedStorageTestBase
         await RespExchange.ExchangeAsync(stream, removed, "$-1\r\n:-2\r\n", cancellationToken);
         var reset = RespTestHost.Command("SET", "seconds", "new") + RespTestHost.Command("TTL", "seconds");
         await RespExchange.ExchangeAsync(stream, reset, "+OK\r\n:-1\r\n", cancellationToken);
-    }
-
-    /// <summary>Immediate expiration is authorized as a removal before it can mutate storage.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Timeout(30_000)]
-    public async Task ImmediateExpiryNeedsRemovePermission(CancellationToken cancellationToken)
-    {
-        var credentials = TestJwtHelper.CreateRandomCredentials();
-        await using var host = await RespTestHost.StartAsync(
-            cancellationToken,
-            jwt: credentials,
-            register: static services => { _ = services.AddSingleton<IBinaryAuthorizationHook>(new DenyRemoval()); });
-        await using var stream = await host.ConnectAsync(cancellationToken);
-        var commands = RespTestHost.Command("AUTH", TestJwtHelper.CreateBearerToken(credentials)) + RespTestHost.Command("SET", "x", "kept") +
-                       RespTestHost.Command("EXPIRE", "x", "120") + RespTestHost.Command("EXPIRE", "x", "-1") + RespTestHost.Command("PEXPIRE", "x", "0") +
-                       RespTestHost.Command("GET", "x");
-        const string expected = "+OK\r\n+OK\r\n:1\r\n-NOPERM cache operation denied\r\n-NOPERM cache operation denied\r\n$4\r\nkept\r\n";
-        await RespExchange.ExchangeAsync(stream, commands, expected, cancellationToken);
     }
 
     private ValueTask<RespTestHost> StartAsync(TimeProvider clock, bool persistent, CancellationToken cancellationToken) => RespTestHost.StartAsync(

@@ -16,13 +16,13 @@ namespace Squirix.Server.Node.Replication;
 [Immutable]
 internal sealed class CatalogJoinStore
 {
-    internal const string RequestName = "cluster-join-request";
     internal const string ReceiptName = "cluster-join-receipt";
+    internal const string RequestName = "cluster-join-request";
 
     private readonly string _directory;
-    private readonly string _requestPath;
-    private readonly string _receiptPath;
     private readonly bool _rangeFormat;
+    private readonly string _receiptPath;
+    private readonly string _requestPath;
 
     internal CatalogJoinStore(string dataDirectory, bool rangeFormat = false)
     {
@@ -36,6 +36,40 @@ internal sealed class CatalogJoinStore
     {
         if (await ReadRequestAsync(token).ConfigureAwait(false) == null)
             RequireFreshVolume();
+    }
+
+    internal async Task<CatalogJoinReceipt> CompleteAsync(CatalogJoinReply reply, CancellationToken token)
+    {
+        if (reply is not { Status: CatalogJoinStatus.Accepted, Admission: { } admission, Manifest: { } manifest })
+            throw new InvalidDataException("The seed did not return a committed catalog admission.");
+
+        var request = await ReadRequestAsync(token).ConfigureAwait(false) ??
+                      ThrowHelper.Throw<CatalogJoinRequest>(new InvalidDataException("A join receipt requires a durable local request."));
+
+        if (!reply.Matches(request))
+            throw new InvalidDataException("The seed returned an incompatible admission contract.");
+
+        var receipt = ValidateReceipt(request, new CatalogJoinReceipt(admission, manifest, CatalogGenesisStore.ComputeDigest(manifest.Canonicalize())));
+        var previous = await ReadReceiptAsync(token).ConfigureAwait(false);
+        if (previous != null)
+        {
+            return receipt.Admission == previous.Admission && string.Equals(receipt.Digest, previous.Digest, StringComparison.Ordinal)
+                ? previous
+                : throw new InvalidDataException("The seed returned conflicting committed join identities.");
+        }
+
+        if (_rangeFormat)
+        {
+            // The receipt permits seedless restart. Persist its voter directory first, preserving
+            // any newer checkpoint from a prior attempt interrupted before receipt publication.
+            var mirror = new CatalogJoinedReplica(new CatalogCheckpointStore(_directory, rangeFormat: true), receipt);
+            await mirror.RestoreAsync(token).ConfigureAwait(false);
+            await mirror.InstallAsync(reply, token).ConfigureAwait(false);
+        }
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(receipt, CatalogGenesisJsonContext.Default.CatalogJoinReceipt);
+        await PublishAsync(_receiptPath, bytes, token).ConfigureAwait(false);
+        return receipt;
     }
 
     internal async Task<CatalogJoinRequest> PrepareAsync(Guid clusterId, CatalogNodeIdentity configured, CancellationToken token, int replicaCount = 0)
@@ -66,48 +100,8 @@ internal sealed class CatalogJoinStore
             return null;
 
         var request = await ReadRequestAsync(token).ConfigureAwait(false);
-        return request == null
-            ? throw new InvalidDataException("The durable join receipt has no matching local request.")
-            : ValidateReceipt(request, receipt);
+        return request == null ? throw new InvalidDataException("The durable join receipt has no matching local request.") : ValidateReceipt(request, receipt);
     }
-
-    internal async Task<CatalogJoinReceipt> CompleteAsync(CatalogJoinReply reply, CancellationToken token)
-    {
-        if (reply is not { Status: CatalogJoinStatus.Accepted, Admission: { } admission, Manifest: { } manifest })
-            throw new InvalidDataException("The seed did not return a committed catalog admission.");
-
-        var request = await ReadRequestAsync(token).ConfigureAwait(false)
-                      ?? ThrowHelper.Throw<CatalogJoinRequest>(new InvalidDataException("A join receipt requires a durable local request."));
-
-        if (!reply.Matches(request))
-            throw new InvalidDataException("The seed returned an incompatible admission contract.");
-
-        var receipt = ValidateReceipt(request, new CatalogJoinReceipt(admission, manifest, CatalogGenesisStore.ComputeDigest(manifest.Canonicalize())));
-        var previous = await ReadReceiptAsync(token).ConfigureAwait(false);
-        if (previous != null)
-        {
-            return receipt.Admission == previous.Admission && string.Equals(receipt.Digest, previous.Digest, StringComparison.Ordinal)
-                ? previous
-                : throw new InvalidDataException("The seed returned conflicting committed join identities.");
-        }
-
-        if (_rangeFormat)
-        {
-            // The receipt permits seedless restart. Persist its voter directory first, preserving
-            // any newer checkpoint from a prior attempt interrupted before receipt publication.
-            var mirror = new CatalogJoinedReplica(new CatalogCheckpointStore(_directory, rangeFormat: true), receipt);
-            await mirror.RestoreAsync(token).ConfigureAwait(false);
-            await mirror.InstallAsync(reply, token).ConfigureAwait(false);
-        }
-
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(receipt, CatalogGenesisJsonContext.Default.CatalogJoinReceipt);
-        await PublishAsync(_receiptPath, bytes, token).ConfigureAwait(false);
-        return receipt;
-    }
-
-    private static Task<T?> ReadAsync<T>(string path, JsonTypeInfo<T> schema, CancellationToken token)
-        where T : class =>
-        CatalogGenesisStore.ReadOptionalIdentityFileAsync(path, bytes => Decode(bytes.Span, schema), token);
 
     private static T Decode<T>(ReadOnlySpan<byte> bytes, JsonTypeInfo<T> schema)
         where T : class
@@ -122,6 +116,12 @@ internal sealed class CatalogJoinStore
         }
     }
 
+    private static Task PublishAsync(string path, byte[] bytes, CancellationToken token) =>
+        CatalogGenesisStore.PublishIdentityFileAsync(path + FileExtensions.Temp, path, bytes, token);
+
+    private static Task<T?> ReadAsync<T>(string path, JsonTypeInfo<T> schema, CancellationToken token)
+        where T : class => CatalogGenesisStore.ReadOptionalIdentityFileAsync(path, bytes => Decode(bytes.Span, schema), token);
+
     private static CatalogJoinReceipt ValidateReceipt(CatalogJoinRequest request, CatalogJoinReceipt receipt)
     {
         var manifest = receipt.Manifest.Canonicalize();
@@ -132,14 +132,13 @@ internal sealed class CatalogJoinStore
             : throw new InvalidDataException("The committed join receipt differs from the durable identity or cluster.");
     }
 
-    private static Task PublishAsync(string path, byte[] bytes, CancellationToken token) =>
-        CatalogGenesisStore.PublishIdentityFileAsync(path + FileExtensions.Temp, path, bytes, token);
-
-    private void ValidateRequest(CatalogJoinRequest request)
+    private async Task<CatalogJoinRequest?> ReadRequestAsync(CancellationToken token)
     {
-        if (!request.Matches(request.ClusterId, _rangeFormat, request.ExpectedReplicaCount) || request.OperationId == Guid.Empty || request.KnownRevision != 0 ||
-            request.Node?.TryAddAddresses([]) != true)
-            throw new InvalidDataException("The cluster join request is invalid.");
+        var request = await ReadAsync(_requestPath, CatalogGenesisJsonContext.Default.CatalogJoinRequest, token).ConfigureAwait(false);
+        if (request != null)
+            ValidateRequest(request);
+
+        return request;
     }
 
     private void RequireFreshVolume()
@@ -150,12 +149,10 @@ internal sealed class CatalogJoinStore
         CatalogGenesisStore.EnsureFreshDirectory(_directory);
     }
 
-    private async Task<CatalogJoinRequest?> ReadRequestAsync(CancellationToken token)
+    private void ValidateRequest(CatalogJoinRequest request)
     {
-        var request = await ReadAsync(_requestPath, CatalogGenesisJsonContext.Default.CatalogJoinRequest, token).ConfigureAwait(false);
-        if (request != null)
-            ValidateRequest(request);
-
-        return request;
+        if (!request.Matches(request.ClusterId, _rangeFormat, request.ExpectedReplicaCount) || request.OperationId == Guid.Empty || request.KnownRevision != 0 ||
+            request.Node?.TryAddAddresses([]) != true)
+            throw new InvalidDataException("The cluster join request is invalid.");
     }
 }

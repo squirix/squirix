@@ -90,26 +90,6 @@ public sealed class RangeSuccessorPayloadTests
         }
     }
 
-    private static async Task VerifyDelayedRetirementAsync(
-        FusedWriteHarness harness,
-        RangeTransferPayload payload,
-        RangeTransferRecord activate,
-        (CacheKey Removed, CacheKey Kept) keys,
-        DateTime deadline,
-        Func<CacheKey, ReplicaEntryOrigin, DateTime, Task> put,
-        CancellationToken token)
-    {
-        var (removed, kept) = keys;
-        var source = activate.Identity.Parent.Owner;
-        var target = activate.Identity.Target;
-        var returned = new ReplicaEntryOrigin(source, 10);
-        await put(removed, returned, deadline.AddHours(2));
-        var retire = activate with { Position = new HandoffLogPosition(8, 3), Step = RangeTransferStep.Retire, Publication = new HandoffLogPosition(17, 3) };
-        await payload.RetireAsync(retire, current => current == retire, token);
-        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(removed, token)!.ReplicaOrigin).IsEqualTo(returned);
-        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(kept, token)!.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(target, 3));
-    }
-
     private static RangeBatchPin ExpirationPin(RangeTransferRecord freeze)
     {
         var id = freeze.Identity;
@@ -133,22 +113,31 @@ public sealed class RangeSuccessorPayloadTests
         {
             Grants = [new RangeGrantState("cache", 1, 10, 5, 5, 1, [])],
         };
-        var status = new FollowerLogStatus(
-            source.ToString("N"),
-            default,
-            1,
-            2,
-            "a",
-            7,
-            2,
-            7,
-            7,
-            FollowerLogReadiness.Ready,
-            GroupMemberState.Complete)
+        var status = new FollowerLogStatus(source.ToString("N"), default, 1, 2, "a", 7, 2, 7, 7, FollowerLogReadiness.Ready, GroupMemberState.Complete)
         {
             VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
         };
         return new RangeBatchPin(RangeGroupImage.Unpack(image.Pack()), status, position, true, false);
+    }
+
+    private static async Task VerifyDelayedRetirementAsync(
+        FusedWriteHarness harness,
+        RangeTransferPayload payload,
+        RangeTransferRecord activate,
+        (CacheKey Removed, CacheKey Kept) keys,
+        DateTime deadline,
+        Func<CacheKey, ReplicaEntryOrigin, DateTime, Task> put,
+        CancellationToken token)
+    {
+        var (removed, kept) = keys;
+        var source = activate.Identity.Parent.Owner;
+        var target = activate.Identity.Target;
+        var returned = new ReplicaEntryOrigin(source, 10);
+        await put(removed, returned, deadline.AddHours(2));
+        var retire = activate with { Position = new HandoffLogPosition(8, 3), Step = RangeTransferStep.Retire, Publication = new HandoffLogPosition(17, 3) };
+        await payload.RetireAsync(retire, current => current == retire, token);
+        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(removed, token)!.ReplicaOrigin).IsEqualTo(returned);
+        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(kept, token)!.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(target, 3));
     }
 
     private static async Task VerifyExpiryAsync(bool ahead, DateTime deadline, NodeCacheEntry<StoredValue> restored)

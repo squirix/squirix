@@ -34,26 +34,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     private static readonly ReplicaLogCompactionPolicy AnyEntry = new(long.MaxValue, 1);
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
-    /// <summary>The first compaction retains the entire WAL and keeps its last term from the snapshot baseline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FirstCompactionRetainsFullWal(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-owned-compaction");
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        await WriteAsync(committer, 3, cancellationToken);
-        var before = await OwnedLog(registry).GetRetentionAsync(cancellationToken);
-
-        _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.Compacted);
-
-        var log = OwnedLog(registry);
-        var status = await log.GetStatusAsync(cancellationToken);
-        _ = await Assert.That(await log.GetRetentionAsync(cancellationToken)).IsEqualTo(new FollowerLogRetention(before.LogBytes, 0, 0, 3UL) { CompactionBytes = HeaderLength() });
-        _ = await Assert.That((status.LastLogIndex, status.LastLogTerm, status.CommitIndex, status.LastAppliedIndex)).IsEqualTo((3UL, 1UL, 3UL, 3UL));
-        _ = await Assert.That(await log.GetTermAtAsync(3UL, cancellationToken)).IsEqualTo(1UL);
-    }
-
     /// <summary>A log below both thresholds is left alone without taking the commit gate.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -68,94 +48,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
 
         _ = await Assert.That(outcome).IsEqualTo(ReplicaLogCompactionOutcome.BelowThreshold);
         _ = await Assert.That((await OwnedLog(registry).GetRetentionAsync(cancellationToken)).RetainedEntries).IsEqualTo(2);
-    }
-
-    /// <summary>A restarted owner whose commit coordinator has not started yet does not compact.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task NotStartedIsNotReady(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-owned-compaction-not-started");
-        await SeedAsync(dir, cancellationToken);
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-
-        _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.NotReady);
-        await AssertNotCompactedAsync(registry, cancellationToken);
-    }
-
-    /// <summary>A committed entry whose memory apply failed keeps the log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PendingApplyKeepsLog(CancellationToken cancellationToken)
-    {
-        var cache = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
-        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-                 .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(new IOException("memory apply failed")));
-        using var dir = new TempDirectory("squirix-owned-compaction-pending");
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache.Object, NullLogger<ReplicaGroupCommitter>.Instance);
-        var unknown = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        var outcome = await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken);
-
-        _ = await Assert.That(unknown.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
-        _ = await Assert.That(outcome).IsEqualTo(ReplicaLogCompactionOutcome.PendingApply);
-        await AssertNotCompactedAsync(registry, cancellationToken);
-    }
-
-    /// <summary>
-    /// An entry appended locally but not committed keeps the log, even with every follower verified at the commit index: the followers may
-    /// still need it.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task UncommittedTailKeepsLog(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-owned-compaction-tail");
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        await WriteAsync(committer, 1, cancellationToken);
-        await AppendTailAsync(registry, 1, new StubCache(), cancellationToken, "t1");
-        var status = await OwnedLog(registry).GetStatusAsync(cancellationToken);
-        _ = await Assert.That((status.LastLogIndex, status.CommitIndex)).IsEqualTo((2UL, 1UL));
-        _ = await Assert.That(registry.EligibilityFor("n1").AllCanCountInWriteQuorum()).IsTrue();
-
-        _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.UncommittedTail);
-        await AssertNotCompactedAsync(registry, cancellationToken);
-    }
-
-    /// <summary>A follower slot that is not verified ready keeps the log: the leader cannot tell which entries that follower still needs.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FollowerNotReadyKeepsLog(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-owned-compaction-not-ready");
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        await WriteAsync(committer, 2, cancellationToken);
-        _ = registry.EligibilityFor("n1").TryMarkCatchingUp(2, default);
-
-        _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.FollowerNotReady);
-        await AssertNotCompactedAsync(registry, cancellationToken);
-    }
-
-    /// <summary>A ready follower that has not acknowledged every committed entry keeps the log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FollowerBehindKeepsLog(CancellationToken cancellationToken)
-    {
-        var gateway = new ScriptedGateway();
-        using var dir = new TempDirectory("squirix-owned-compaction-behind");
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, gateway);
-        await WriteAsync(committer, 1, cancellationToken);
-        gateway.Set("n3", FollowerMode.Silent);
-        await WriteAsync(committer, 1, cancellationToken);
-
-        _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.FollowerBehind);
-        await AssertNotCompactedAsync(registry, cancellationToken);
-        _ = await Assert.That(registry.EligibilityFor("n1").StateFor(FollowerSlot)).IsEqualTo(ReplicaParticipantState.Ready);
     }
 
     /// <summary>A follower whose append failed is taken out of the quorum, and its slot keeps the log as not ready.</summary>
@@ -195,7 +87,129 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
 
         var before = await OwnedLog(registry).GetRetentionAsync(cancellationToken);
         _ = await Assert.That(await committer.CompactOwnedLogAsync(PastLimit, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.CompactedPastFollower);
-        _ = await Assert.That(await OwnedLog(registry).GetRetentionAsync(cancellationToken)).IsEqualTo(new FollowerLogRetention(before.LogBytes, 0, 0, 2UL) { CompactionBytes = HeaderLength() });
+        _ = await Assert.That(await OwnedLog(registry).GetRetentionAsync(cancellationToken))
+                        .IsEqualTo(new FollowerLogRetention(before.LogBytes, 0, 0, 2UL) { CompactionBytes = HeaderLength() });
+    }
+
+    /// <summary>The first compaction retains the entire WAL and keeps its last term from the snapshot baseline.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FirstCompactionRetainsFullWal(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-owned-compaction");
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+        await WriteAsync(committer, 3, cancellationToken);
+        var before = await OwnedLog(registry).GetRetentionAsync(cancellationToken);
+
+        _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.Compacted);
+
+        var log = OwnedLog(registry);
+        var status = await log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That(await log.GetRetentionAsync(cancellationToken)).IsEqualTo(new FollowerLogRetention(before.LogBytes, 0, 0, 3UL) { CompactionBytes = HeaderLength() });
+        _ = await Assert.That((status.LastLogIndex, status.LastLogTerm, status.CommitIndex, status.LastAppliedIndex)).IsEqualTo((3UL, 1UL, 3UL, 3UL));
+        _ = await Assert.That(await log.GetTermAtAsync(3UL, cancellationToken)).IsEqualTo(1UL);
+    }
+
+    /// <summary>A ready follower that has not acknowledged every committed entry keeps the log.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FollowerBehindKeepsLog(CancellationToken cancellationToken)
+    {
+        var gateway = new ScriptedGateway();
+        using var dir = new TempDirectory("squirix-owned-compaction-behind");
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, gateway);
+        await WriteAsync(committer, 1, cancellationToken);
+        gateway.Set("n3", FollowerMode.Silent);
+        await WriteAsync(committer, 1, cancellationToken);
+
+        _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.FollowerBehind);
+        await AssertNotCompactedAsync(registry, cancellationToken);
+        _ = await Assert.That(registry.EligibilityFor("n1").StateFor(FollowerSlot)).IsEqualTo(ReplicaParticipantState.Ready);
+    }
+
+    /// <summary>A follower slot that is not verified ready keeps the log: the leader cannot tell which entries that follower still needs.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FollowerNotReadyKeepsLog(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-owned-compaction-not-ready");
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+        await WriteAsync(committer, 2, cancellationToken);
+        _ = registry.EligibilityFor("n1").TryMarkCatchingUp(2, default);
+
+        _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.FollowerNotReady);
+        await AssertNotCompactedAsync(registry, cancellationToken);
+    }
+
+    /// <summary>A restarted owner whose commit coordinator has not started yet does not compact.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task NotStartedIsNotReady(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-owned-compaction-not-started");
+        await SeedAsync(dir, cancellationToken);
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+
+        _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.NotReady);
+        await AssertNotCompactedAsync(registry, cancellationToken);
+    }
+
+    /// <summary>A snapshot past the maximum snapshot size keeps the log, and readiness stays untouched.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OversizedSnapshotKeepsLog(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-owned-compaction-oversized");
+        await using var registry = await OpenRegistryAsync(
+            dir,
+            new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, MaxSnapshotBytes = 64 },
+            cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+        await WriteAsync(committer, 1, cancellationToken);
+
+        _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.SnapshotTooLarge);
+        await AssertNotCompactedAsync(registry, cancellationToken);
+    }
+
+    /// <summary>A committed entry whose memory apply failed keeps the log.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PendingApplyKeepsLog(CancellationToken cancellationToken)
+    {
+        var cache = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
+        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(new IOException("memory apply failed")));
+        using var dir = new TempDirectory("squirix-owned-compaction-pending");
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache.Object, NullLogger<ReplicaGroupCommitter>.Instance);
+        var unknown = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        var outcome = await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken);
+
+        _ = await Assert.That(unknown.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+        _ = await Assert.That(outcome).IsEqualTo(ReplicaLogCompactionOutcome.PendingApply);
+        await AssertNotCompactedAsync(registry, cancellationToken);
+    }
+
+    /// <summary>Past the retention limit, with every follower ready and holding the log, the compaction is an ordinary one.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReadyFollowersPastLimitCompact(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-owned-compaction-ready-limit");
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+        await WriteAsync(committer, 2, cancellationToken);
+
+        _ = await Assert.That(await committer.CompactOwnedLogAsync(PastLimit, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.Compacted);
     }
 
     /// <summary>Below the retention limit a follower that is not ready keeps the log; one byte later it no longer does.</summary>
@@ -216,17 +230,25 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
         _ = await Assert.That((below, at)).IsEqualTo((ReplicaLogCompactionOutcome.FollowerNotReady, ReplicaLogCompactionOutcome.CompactedPastFollower));
     }
 
-    /// <summary>Past the retention limit, with every follower ready and holding the log, the compaction is an ordinary one.</summary>
+    /// <summary>
+    /// An entry appended locally but not committed keeps the log, even with every follower verified at the commit index: the followers may
+    /// still need it.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ReadyFollowersPastLimitCompact(CancellationToken cancellationToken)
+    public async Task UncommittedTailKeepsLog(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-owned-compaction-ready-limit");
+        using var dir = new TempDirectory("squirix-owned-compaction-tail");
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        await WriteAsync(committer, 2, cancellationToken);
+        await WriteAsync(committer, 1, cancellationToken);
+        await AppendTailAsync(registry, 1, new StubCache(), cancellationToken, "t1");
+        var status = await OwnedLog(registry).GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.LastLogIndex, status.CommitIndex)).IsEqualTo((2UL, 1UL));
+        _ = await Assert.That(registry.EligibilityFor("n1").AllCanCountInWriteQuorum()).IsTrue();
 
-        _ = await Assert.That(await committer.CompactOwnedLogAsync(PastLimit, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.Compacted);
+        _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.UncommittedTail);
+        await AssertNotCompactedAsync(registry, cancellationToken);
     }
 
     /// <summary>A committed entry whose idempotency outcome is still unresolved keeps the log, and readiness stays untouched.</summary>
@@ -242,62 +264,6 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
 
         _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.UnresolvedOutcome);
         await AssertNotCompactedAsync(registry, cancellationToken);
-    }
-
-    /// <summary>A snapshot past the maximum snapshot size keeps the log, and readiness stays untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OversizedSnapshotKeepsLog(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-owned-compaction-oversized");
-        await using var registry = await OpenRegistryAsync(dir, new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, MaxSnapshotBytes = 64 }, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        await WriteAsync(committer, 1, cancellationToken);
-
-        _ = await Assert.That(await committer.CompactOwnedLogAsync(AnyEntry, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.SnapshotTooLarge);
-        await AssertNotCompactedAsync(registry, cancellationToken);
-    }
-
-    /// <summary>
-    /// A write arriving while the step holds the commit gate waits for it, then appends right after the compacted log, with the
-    /// snapshot baseline as its predecessor.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task WriteWaitsForCompaction(CancellationToken cancellationToken)
-    {
-        var gateway = new ScriptedGateway();
-        using var dir = new TempDirectory("squirix-owned-compaction-concurrent");
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, gateway);
-        await WriteAsync(committer, 2, cancellationToken);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
-        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>())
-                      .ReturnsAsync(async token =>
-                      {
-                          _ = entered.TrySetResult();
-                          await release.Task.WaitAsync(Bound, TimeProvider.System, token).ConfigureAwait(false);
-                      });
-
-        var compaction = committer.CompactOwnedLogAsync(AnyEntry, durability.Object, cancellationToken);
-        await entered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
-        var write = committer.CommitSetAsync(NewOperationId(), "cache", "k3", Entry("k3"), cancellationToken);
-        var duringStep = await OwnedLog(registry).GetStatusAsync(cancellationToken);
-        _ = await Assert.That(write.IsCompleted).IsFalse().Because("The write must wait for the compaction step to release the commit gate.");
-
-        release.SetResult();
-        _ = await Assert.That(await compaction.WaitAsync(Bound, TimeProvider.System, cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.Compacted);
-        await write.WaitAsync(Bound, TimeProvider.System, cancellationToken);
-
-        var log = OwnedLog(registry);
-        var status = await log.GetStatusAsync(cancellationToken);
-        _ = await Assert.That(duringStep.LastLogIndex).IsEqualTo(2UL);
-        _ = await Assert.That((status.LastLogIndex, status.CommitIndex)).IsEqualTo((3UL, 3UL));
-        _ = await Assert.That((await log.GetRetentionAsync(cancellationToken)).SnapshotIndex).IsEqualTo(2UL);
-        _ = await Assert.That(await log.GetTermAtAsync(2UL, cancellationToken)).IsEqualTo(1UL);
-        _ = await Assert.That(gateway.Appends).Contains(("n2", 2UL, 1));
     }
 
     /// <summary>Writes can reach a quorum while the captured snapshot file is being prepared.</summary>
@@ -335,7 +301,7 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
         {
             await entered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
             await committer.CommitSetAsync(NewOperationId(), "cache", "after-capture", Entry("after-capture"), cancellationToken)
-                .WaitAsync(Bound, TimeProvider.System, cancellationToken);
+                           .WaitAsync(Bound, TimeProvider.System, cancellationToken);
             _ = await Assert.That(compaction.IsCompleted).IsFalse();
             var status = await OwnedLog(registry).GetStatusAsync(cancellationToken);
             _ = await Assert.That(status.CommitIndex).IsEqualTo(3UL);
@@ -348,5 +314,46 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
 
         var retention = await OwnedLog(registry).GetRetentionAsync(cancellationToken);
         _ = await Assert.That(retention.SnapshotIndex).IsEqualTo(2UL);
+    }
+
+    /// <summary>
+    /// A write arriving while the step holds the commit gate waits for it, then appends right after the compacted log, with the
+    /// snapshot baseline as its predecessor.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task WriteWaitsForCompaction(CancellationToken cancellationToken)
+    {
+        var gateway = new ScriptedGateway();
+        using var dir = new TempDirectory("squirix-owned-compaction-concurrent");
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, gateway);
+        await WriteAsync(committer, 2, cancellationToken);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
+        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(async token =>
+        {
+            _ = entered.TrySetResult();
+            await release.Task.WaitAsync(Bound, TimeProvider.System, token).ConfigureAwait(false);
+        });
+
+        var compaction = committer.CompactOwnedLogAsync(AnyEntry, durability.Object, cancellationToken);
+        await entered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
+        var write = committer.CommitSetAsync(NewOperationId(), "cache", "k3", Entry("k3"), cancellationToken);
+        var duringStep = await OwnedLog(registry).GetStatusAsync(cancellationToken);
+        _ = await Assert.That(write.IsCompleted).IsFalse().Because("The write must wait for the compaction step to release the commit gate.");
+
+        release.SetResult();
+        _ = await Assert.That(await compaction.WaitAsync(Bound, TimeProvider.System, cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.Compacted);
+        await write.WaitAsync(Bound, TimeProvider.System, cancellationToken);
+
+        var log = OwnedLog(registry);
+        var status = await log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That(duringStep.LastLogIndex).IsEqualTo(2UL);
+        _ = await Assert.That((status.LastLogIndex, status.CommitIndex)).IsEqualTo((3UL, 3UL));
+        _ = await Assert.That((await log.GetRetentionAsync(cancellationToken)).SnapshotIndex).IsEqualTo(2UL);
+        _ = await Assert.That(await log.GetTermAtAsync(2UL, cancellationToken)).IsEqualTo(1UL);
+        _ = await Assert.That(gateway.Appends).Contains(("n2", 2UL, 1));
     }
 }

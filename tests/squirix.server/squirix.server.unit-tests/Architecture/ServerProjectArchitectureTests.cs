@@ -55,7 +55,8 @@ public sealed class ServerProjectArchitectureTests : ServerUnitTestBase
     {
         var index = ServerArchitectureFixtures.GetServerProjectIndex();
         _ = await Assert.That(index.GetIncludes("PackageReference")).DoesNotContain(static package => package.StartsWith("Grpc.", StringComparison.OrdinalIgnoreCase));
-        _ = await Assert.That(index.GetIncludes("PackageReference")).DoesNotContain(static package => package.StartsWith("Microsoft.AspNetCore.", StringComparison.OrdinalIgnoreCase));
+        _ = await Assert.That(index.GetIncludes("PackageReference"))
+                        .DoesNotContain(static package => package.StartsWith("Microsoft.AspNetCore.", StringComparison.OrdinalIgnoreCase));
         var frameworks = index.GetIncludes("FrameworkReference") ?? [];
         _ = await Assert.That(frameworks).DoesNotContain("Microsoft.AspNetCore.App");
         string[] excluded =

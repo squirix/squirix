@@ -62,6 +62,22 @@ internal sealed class ReplicaTransferSlot : IDisposable
         Gate.Dispose();
     }
 
+    /// <summary>Admits a message of the held transfer.</summary>
+    /// <param name="header">The transfer the message names, with its verified sender and term.</param>
+    /// <param name="sequence">The sequence number the message carries.</param>
+    /// <returns>The ticket, now busy, or <see langword="null" /> when the group holds no transfer with this id, sender and term, or expects another sequence.</returns>
+    internal ReplicaTransferTicket? Admit(in ReplicaTransferHeader header, int sequence)
+    {
+        lock (_sync)
+        {
+            if (_ticket is not { } ticket || ticket.Header != header || ticket.ExpectedSequence != sequence)
+                return null;
+
+            ticket.Busy = true;
+            return ticket;
+        }
+    }
+
     /// <summary>Drops a ticket the slot still holds.</summary>
     /// <param name="ticket">The ticket to drop.</param>
     /// <param name="end">Why it is dropped.</param>
@@ -112,22 +128,6 @@ internal sealed class ReplicaTransferSlot : IDisposable
         {
             _ticket = ticket;
             _ = _timer.Change(_idle, Timeout.InfiniteTimeSpan);
-        }
-    }
-
-    /// <summary>Admits a message of the held transfer.</summary>
-    /// <param name="header">The transfer the message names, with its verified sender and term.</param>
-    /// <param name="sequence">The sequence number the message carries.</param>
-    /// <returns>The ticket, now busy, or <see langword="null" /> when the group holds no transfer with this id, sender and term, or expects another sequence.</returns>
-    internal ReplicaTransferTicket? Admit(in ReplicaTransferHeader header, int sequence)
-    {
-        lock (_sync)
-        {
-            if (_ticket is not { } ticket || ticket.Header != header || ticket.ExpectedSequence != sequence)
-                return null;
-
-            ticket.Busy = true;
-            return ticket;
         }
     }
 

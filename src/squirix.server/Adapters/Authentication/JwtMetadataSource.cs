@@ -59,7 +59,7 @@ internal sealed class JwtMetadataSource : IJwtMetadataSource
         lock (_gate)
         {
             current = _current;
-            if ((current != null && !IsDue()) || (_inFlight?.IsCompleted == false))
+            if ((current != null && !IsDue()) || _inFlight?.IsCompleted == false)
                 return current == null ? _inFlight!.WaitAsync(cancellationToken) : Task.FromResult(current);
             Volatile.Write(ref _refreshRequested, 0);
             _inFlight = RefreshAsync(current);
@@ -132,8 +132,7 @@ internal sealed class JwtMetadataSource : IJwtMetadataSource
             return updated;
         }
         catch (Exception ex) when (previous != null && ex is HttpRequestException or IOException or OperationCanceledException or JsonException or InvalidDataException
-                                       or FormatException or CryptographicException or ArgumentException or InvalidOperationException
-                                       or KeyNotFoundException)
+                                       or FormatException or CryptographicException or ArgumentException or InvalidOperationException or KeyNotFoundException)
         {
             var retry = Environment.TickCount64 + (TimeSpan.FromMinutes(5).Ticks / TimeSpan.TicksPerMillisecond);
             Volatile.Write(ref _nextAutomatic, retry);

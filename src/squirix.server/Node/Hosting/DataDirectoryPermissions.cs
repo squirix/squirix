@@ -25,9 +25,8 @@ internal static class DataDirectoryPermissions
 
     private const string FileModeText = "0600";
 
-    private const UnixFileMode GroupAndOtherBits =
-        UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
-        UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+    private const UnixFileMode GroupAndOtherBits = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherWrite |
+                                                   UnixFileMode.OtherExecute;
 
     private static readonly FrozenSet<string> TopLevelFileNames = FrozenSet.ToFrozenSet(
         [
@@ -78,22 +77,20 @@ internal static class DataDirectoryPermissions
         return new Outcome(tightened, rootRefused);
     }
 
-    private static bool IsOwnDirectory(DirectoryInfo parent, bool parentIsRoot, string name) =>
-        parentIsRoot
-            ? string.Equals(name, GroupStoragePaths.RootSegment, StringComparison.Ordinal)
-            : string.Equals(parent.Name, GroupStoragePaths.RootSegment, StringComparison.Ordinal) && GroupStoragePaths.IsGroupDirectoryName(name);
+    private static bool IsOwnDirectory(DirectoryInfo parent, bool parentIsRoot, string name) => parentIsRoot
+        ? string.Equals(name, GroupStoragePaths.RootSegment, StringComparison.Ordinal)
+        : string.Equals(parent.Name, GroupStoragePaths.RootSegment, StringComparison.Ordinal) && GroupStoragePaths.IsGroupDirectoryName(name);
 
     private static bool IsOwnFile(DirectoryInfo parent, bool parentIsRoot, string name) =>
         parentIsRoot ? IsOwnTopLevelFile(name) : GroupStoragePaths.IsGroupFileName(name) && GroupStoragePaths.IsGroupDirectoryName(parent.Name);
 
-    private static bool IsOwnTopLevelFile(string name) =>
-        TopLevelFileNames.Contains(name) ||
-        IsStagedOrFinal(name, FilePrefixes.Journal, FileExtensions.Journal) ||
-        IsStagedOrFinal(name, FilePrefixes.Snapshot, FileExtensions.Snapshot);
+    private static bool IsOwnTopLevelFile(string name) => TopLevelFileNames.Contains(name) || IsStagedOrFinal(name, FilePrefixes.Journal, FileExtensions.Journal) ||
+                                                          IsStagedOrFinal(name, FilePrefixes.Snapshot, FileExtensions.Snapshot);
 
-    private static bool IsStagedOrFinal(string name, string prefix, string extension) =>
-        name.StartsWith(prefix, StringComparison.Ordinal) &&
-        (name.EndsWith(extension, StringComparison.Ordinal) || name.EndsWith(FileExtensions.Temp, StringComparison.Ordinal));
+    private static bool IsStagedOrFinal(string name, string prefix, string extension) => name.StartsWith(prefix, StringComparison.Ordinal) &&
+                                                                                         (name.EndsWith(extension, StringComparison.Ordinal) || name.EndsWith(
+                                                                                             FileExtensions.Temp,
+                                                                                             StringComparison.Ordinal));
 
     [UnsupportedOSPlatform("windows")]
     private static int TightenChildren(DirectoryInfo directory, bool isRoot, Stack<(DirectoryInfo Directory, bool IsRoot)> pending)

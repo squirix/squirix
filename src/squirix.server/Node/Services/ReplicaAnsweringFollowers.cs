@@ -64,9 +64,8 @@ internal sealed class ReplicaAnsweringFollowers
     private static bool AnsweredFromLog(in FollowerLogAppendResult reply) =>
         reply.Success || string.Equals(reply.RefusalCode, FollowerLogRefusal.LogMismatch, StringComparison.Ordinal) || IsNotComplete(in reply);
 
-    private static bool IsNotComplete(in FollowerLogAppendResult reply) =>
-        string.Equals(reply.RefusalCode, FollowerLogRefusal.Incomplete, StringComparison.Ordinal) ||
-        string.Equals(reply.RefusalCode, FollowerLogRefusal.Unseeded, StringComparison.Ordinal);
+    private static bool IsNotComplete(in FollowerLogAppendResult reply) => string.Equals(reply.RefusalCode, FollowerLogRefusal.Incomplete, StringComparison.Ordinal) ||
+                                                                           string.Equals(reply.RefusalCode, FollowerLogRefusal.Unseeded, StringComparison.Ordinal);
 
     /// <summary>Queues a follower for repair unless it was queued within the interval.</summary>
     /// <param name="replicaIndex">Zero-based follower slot.</param>

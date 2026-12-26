@@ -33,19 +33,25 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
     private const string Markers = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!?.-";
     private const int Payload = 1024 * 1024;
 
-    private (TimeSpan Age, long Started)? Restart { get; init; }
+    private GroupIdempotencyRecord? Original { get; init; }
 
     private RangeRoute? Range { get; init; }
 
-    private GroupIdempotencyRecord? Original { get; init; }
+    private (TimeSpan Age, long Started)? Restart { get; init; }
 
     private ulong Through { get; init; }
 
-    internal static Task<LargeReplicaImage> StoreAsync(CacheWireClient client, string tag, CancellationToken token, RangeRoute? range = null) =>
-        StoreAsync((request, stopping) => client.AddEntryIfAbsentAsync(request, cancellationToken: stopping), tag, token, range);
+    internal static Task<LargeReplicaImage> StoreAsync(CacheWireClient client, string tag, CancellationToken token, RangeRoute? range = null) => StoreAsync(
+        (request, stopping) => client.AddEntryIfAbsentAsync(request, cancellationToken: stopping),
+        tag,
+        token,
+        range);
 
     internal static async Task<LargeReplicaImage> StoreAsync(
-        Func<TryAddEntryAsyncRequest, CancellationToken, Task<TryAddAsyncResponse>> add, string tag, CancellationToken token, RangeRoute? range = null)
+        Func<TryAddEntryAsyncRequest, CancellationToken, Task<TryAddAsyncResponse>> add,
+        string tag,
+        CancellationToken token,
+        RangeRoute? range = null)
     {
         var expiry = DateTimeOffset.FromUnixTimeMilliseconds(TimeProvider.System.GetUtcNow().AddMinutes(20).ToUnixTimeMilliseconds()).UtcDateTime;
         var remembered = RpcOperationIdentity.New();
@@ -71,19 +77,8 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
         return new LargeReplicaImage(tag, expiry, remembered, outcomeStarted, outcomeAcknowledged) { Range = range };
     }
 
-    internal LargeReplicaImage Transferred(in RangeRoute successor, ulong publication)
-    {
-        // A published target has its own WAL positions. The imported receipt retains the original position.
-        return Range is not { } parent || successor.Start != parent.Start || successor.End != parent.End ||
-            successor.Owner == parent.Owner || successor.Epoch != parent.Epoch + 1 || Original == null || publication == 0
-                ? throw new InvalidOperationException("A transferred image needs an exact successor and the original creation receipt.")
-                : this with { Range = successor, Through = publication };
-    }
-
     internal ulong? AppliedReceiptIndex(ReplicaGroupApplier applier) =>
-        applier.RangePrefix?.Image is { } image && Range is { } range && image.Group == range.Owner && image.Owned.AsSpan().Contains(range)
-            ? Receipt(image)?.LogIndex
-            : null;
+        applier.RangePrefix?.Image is { } image && Range is { } range && image.Group == range.Owner && image.Owned.AsSpan().Contains(range) ? Receipt(image)?.LogIndex : null;
 
     internal async Task<LargeReplicaImage> CaptureOutcomeAsync(ReplicaGroupApplier applier, ulong through, CancellationToken token)
     {
@@ -97,8 +92,7 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
 
     internal async Task<LargeReplicaImage> ForRestartAsync(string directory, string group, CancellationToken token, Guid? cluster = null)
     {
-        var published = await Assert.That(
-            await new GroupSnapshotStore(directory, group, rangeCluster: cluster).ReadPublishedAsync(token)).IsNotNull();
+        var published = await Assert.That(await new GroupSnapshotStore(directory, group, rangeCluster: cluster).ReadPublishedAsync(token)).IsNotNull();
         if (Range != null)
         {
             var baseline = RangeGroupImage.ReadBaseline(published.RangeImage);
@@ -110,6 +104,15 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
         _ = await Assert.That(age).IsNotNull().Because("the published snapshot must carry the acknowledged create");
         _ = await Assert.That(age.GetValueOrDefault()).IsGreaterThanOrEqualTo(TimeSpan.Zero);
         return this with { Restart = (age.GetValueOrDefault(), TimeProvider.System.GetTimestamp()) };
+    }
+
+    internal LargeReplicaImage Transferred(in RangeRoute successor, ulong publication)
+    {
+        // A published target has its own WAL positions. The imported receipt retains the original position.
+        return Range is not { } parent || successor.Start != parent.Start || successor.End != parent.End ||
+            successor.Owner == parent.Owner || successor.Epoch != parent.Epoch + 1 || Original == null || publication == 0
+                ? throw new InvalidOperationException("A transferred image needs an exact successor and the original creation receipt.")
+                : this with { Range = successor, Through = publication };
     }
 
     internal async Task VerifyAsync(ServerApplication blank, string group, CancellationToken token)
@@ -157,58 +160,20 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
         RangeGroupImage? applied = null;
         await applier.WaitUntilAsync(
             current =>
-        {
-            applied = current.RangePrefix?.Image;
-            return applied != null && applied.Applied.Index >= through && Range is { } range &&
-                applied.Group == range.Owner && applied.Owned.AsSpan().Contains(range);
-        },
+            {
+                applied = current.RangePrefix?.Image;
+                return applied != null && applied.Applied.Index >= through && Range is { } range && applied.Group == range.Owner && applied.Owned.AsSpan().Contains(range);
+            },
             token);
         return applied!;
     }
 
-    private GroupIdempotencyRecord? Receipt(RangeGroupImage image)
-    {
-        foreach (var receipt in image.Receipts)
-        {
-            if (string.Equals(receipt.OperationId, OperationId, StringComparison.Ordinal))
-                return receipt;
-        }
-
-        return null;
-    }
-
-    private async Task VerifyRangeOutcomeAsync(RangeGroupImage image, IFollowerLog? log, CancellationToken token)
-    {
-        var original = Original!.Value;
-        _ = await Assert.That(image.Applied.Index).IsGreaterThanOrEqualTo(Through);
-        _ = await Assert.That(image.Group).IsEqualTo(Range!.Value.Owner);
-        _ = await Assert.That(image.Owned.AsSpan().Contains(Range.Value)).IsTrue();
-        if (Receipt(image) is not { } actual)
-        {
-            if (log == null || image.Applied.Index == Through || !await HasCommittedCollectionAsync(log, image, original, token))
-                throw new InvalidOperationException("The range lost the acknowledged create without a committed collection and rejection floor.");
-
-            return;
-        }
-
-        _ = await Assert.That(original.ResolvedUtc).IsNotNull();
-        _ = await Assert.That((actual.Kind, actual.CreatedUtc)).IsEqualTo((original.Kind, original.CreatedUtc));
-        _ = await Assert.That((actual.OperationScope, actual.ResolvedUtc, actual.LogIndex, actual.Term))
-            .IsEqualTo((original.OperationScope, original.ResolvedUtc, original.LogIndex, original.Term));
-        _ = await Assert.That(actual.OutcomePayload.Span.SequenceEqual(original.OutcomePayload.Span)).IsTrue();
-        _ = await Assert.That(actual.OperationFingerprint.Span.SequenceEqual(original.OperationFingerprint.Span)).IsTrue();
-        _ = await Assert.That(actual.RoutingKey.Span.SequenceEqual(original.RoutingKey.Span)).IsTrue();
-    }
-
-    private async Task<bool> HasCommittedCollectionAsync(
-        IFollowerLog log, RangeGroupImage image, GroupIdempotencyRecord original, CancellationToken token)
+    private async Task<bool> HasCommittedCollectionAsync(IFollowerLog log, RangeGroupImage image, GroupIdempotencyRecord original, CancellationToken token)
     {
         var issued = RangeRejectionFloor.IssuedAt(original.OperationId);
         var hash = RangePartitioner.HashUtf8(original.RoutingKey.Span);
-        if (issued < 0 || original.ResolvedUtc is not { } resolved || Range is not { } range ||
-            image.Group != range.Owner || !image.Owned.AsSpan().Contains(range) ||
-            !Array.Exists(image.Floors, floor => floor.Start >= range.Start && floor.End <= range.End &&
-                floor.Start <= hash && floor.End > hash && floor.Issued >= issued))
+        if (issued < 0 || original.ResolvedUtc is not { } resolved || Range is not { } range || image.Group != range.Owner || !image.Owned.AsSpan().Contains(range) ||
+            !Array.Exists(image.Floors, floor => floor.Start >= range.Start && floor.End <= range.End && floor.Start <= hash && floor.End > hash && floor.Issued >= issued))
             return false;
 
         // Only a replicated cutoff can authorize collection. Elapsed test time proves nothing on replay.
@@ -221,12 +186,34 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
                 continue;
 
             var item = RangeRetryRecord.Decode(read.Entries[0].PayloadSpan);
-            if (item.Cluster == image.Cluster && item.Group == image.Group && item.PreviousBatch == Guid.Empty &&
-                item.Position.Index == index && item.Position.Term == read.Entries[0].Term && item.CutoffUtcTicks >= minimum)
+            if (item.Cluster == image.Cluster && item.Group == image.Group && item.PreviousBatch == Guid.Empty && item.Position.Index == index &&
+                item.Position.Term == read.Entries[0].Term && item.CutoffUtcTicks >= minimum)
                 return true;
         }
 
         return false;
+    }
+
+    private TimeSpan? OutcomeAge(IReadOnlyList<GroupIdempotencyRecord> records, DateTime capturedUtc)
+    {
+        foreach (var outcome in records)
+        {
+            if (string.Equals(outcome.OperationId, OperationId, StringComparison.Ordinal))
+                return capturedUtc - outcome.ResolvedUtc;
+        }
+
+        return null;
+    }
+
+    private GroupIdempotencyRecord? Receipt(RangeGroupImage image)
+    {
+        foreach (var receipt in image.Receipts)
+        {
+            if (string.Equals(receipt.OperationId, OperationId, StringComparison.Ordinal))
+                return receipt;
+        }
+
+        return null;
     }
 
     private async Task VerifyOutcomeAsync(GroupIdempotencyState outcomes)
@@ -257,14 +244,26 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
             _ = await Assert.That(actual).IsNull().Because("handoff preserves the age of the original outcome");
     }
 
-    private TimeSpan? OutcomeAge(IReadOnlyList<GroupIdempotencyRecord> records, DateTime capturedUtc)
+    private async Task VerifyRangeOutcomeAsync(RangeGroupImage image, IFollowerLog? log, CancellationToken token)
     {
-        foreach (var outcome in records)
+        var original = Original!.Value;
+        _ = await Assert.That(image.Applied.Index).IsGreaterThanOrEqualTo(Through);
+        _ = await Assert.That(image.Group).IsEqualTo(Range!.Value.Owner);
+        _ = await Assert.That(image.Owned.AsSpan().Contains(Range.Value)).IsTrue();
+        if (Receipt(image) is not { } actual)
         {
-            if (string.Equals(outcome.OperationId, OperationId, StringComparison.Ordinal))
-                return capturedUtc - outcome.ResolvedUtc;
+            if (log == null || image.Applied.Index == Through || !await HasCommittedCollectionAsync(log, image, original, token))
+                throw new InvalidOperationException("The range lost the acknowledged create without a committed collection and rejection floor.");
+
+            return;
         }
 
-        return null;
+        _ = await Assert.That(original.ResolvedUtc).IsNotNull();
+        _ = await Assert.That((actual.Kind, actual.CreatedUtc)).IsEqualTo((original.Kind, original.CreatedUtc));
+        _ = await Assert.That((actual.OperationScope, actual.ResolvedUtc, actual.LogIndex, actual.Term))
+                        .IsEqualTo((original.OperationScope, original.ResolvedUtc, original.LogIndex, original.Term));
+        _ = await Assert.That(actual.OutcomePayload.Span.SequenceEqual(original.OutcomePayload.Span)).IsTrue();
+        _ = await Assert.That(actual.OperationFingerprint.Span.SequenceEqual(original.OperationFingerprint.Span)).IsTrue();
+        _ = await Assert.That(actual.RoutingKey.Span.SequenceEqual(original.RoutingKey.Span)).IsTrue();
     }
 }

@@ -30,17 +30,6 @@ public sealed class OwnershipGuardWiringTests : ServerUnitTestBase
     private const string Remote = "node-b";
     private const string Self = "node-a";
 
-    /// <summary>With the static table the stale-owner refusal carries only its error code.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StaticTableWiresNoLeaderHints(CancellationToken cancellationToken)
-    {
-        var failure = await RefuseAsync(new StaticLeaderTable(Self), cancellationToken);
-
-        _ = await Assert.That(failure.FindTrailer("squirix-error-code")).IsEqualTo("stale-owner");
-        _ = await Assert.That(failure.Error.Trailers.Count).IsEqualTo(1);
-    }
-
     /// <summary>With an elected table the stale-owner refusal names the known leader in the hint trailers.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -62,23 +51,31 @@ public sealed class OwnershipGuardWiringTests : ServerUnitTestBase
     {
         var cluster = new TopologyOptions(new ServerPeer { NodeId = Self, Uri = new Uri("https://localhost:6001") }) { NodeId = Self };
         var gate = IBackpressureGate.Mock(MockBehavior.Strict);
-        _ = gate.AcquireAsync(Arg.Any<string>(), Arg.Any<string>(), "client", cancellationToken)
-                .ReturnsAsync(ValueTask.FromResult((Decision.Accepted(), Lease.Empty)));
+        _ = gate.AcquireAsync(Arg.Any<string>(), Arg.Any<string>(), "client", cancellationToken).ReturnsAsync(ValueTask.FromResult((Decision.Accepted(), Lease.Empty)));
         var clients = IBackpressureClientIdResolver.Mock(MockBehavior.Strict);
         _ = clients.Resolve().Returns("client");
         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v") };
         var store = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
         _ = store.SetEntryAsync("op", new CacheKey("c", "k"), entry, cancellationToken, Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.CompletedTask);
         var admission = new BackpressureCacheDecorator<StoredValue>(store.Object, gate.Object, clients.Object);
-        var services = new NodeServices().AddSquirixClusterLocator(cluster).AddSquirixCachePipeline()
-                                         .Use(FeatureState.Disabled)
-                                         .Use(admission);
+        var services = new NodeServices().AddSquirixClusterLocator(cluster).AddSquirixCachePipeline().Use(FeatureState.Disabled).Use(admission);
         await using var provider = new NodeProvider(services);
 
         await provider.Require<ValidationCacheDecorator<StoredValue>>().SetEntryAsync("op", new CacheKey("c", "k"), entry, cancellationToken);
 
         store.SetEntryAsync("op", new CacheKey("c", "k"), entry, cancellationToken, Arg.Any<ICacheRequestContext?>()).WasCalled(Times.Once);
         gate.AcquireAsync(Arg.Any<string>(), Arg.Any<string>(), "client", cancellationToken).WasCalled(Times.Once);
+    }
+
+    /// <summary>With the static table the stale-owner refusal carries only its error code.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StaticTableWiresNoLeaderHints(CancellationToken cancellationToken)
+    {
+        var failure = await RefuseAsync(new StaticLeaderTable(Self), cancellationToken);
+
+        _ = await Assert.That(failure.FindTrailer("squirix-error-code")).IsEqualTo("stale-owner");
+        _ = await Assert.That(failure.Error.Trailers.Count).IsEqualTo(1);
     }
 
     private static async Task<ServerCallException> RefuseAsync(IGroupLeaderTable leaders, CancellationToken cancellationToken)

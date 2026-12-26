@@ -21,11 +21,15 @@ internal static class DynamicPartitionProcessScenario
     private const string MajorityResp = "confirmed-majority-resp";
     private const string RotationNative = "confirmed-rotated-majority";
     private const string RotationResp = "confirmed-rotated-majority-resp";
-    private static readonly string Key = RangeProcessKeys.Moving("partition");
     private static readonly string Absent = RangeProcessKeys.Moving("partition-absent");
+    private static readonly string Key = RangeProcessKeys.Moving("partition");
 
     internal static async Task VerifyAsync(
-        (string Directory, Guid Cluster) deployment, DynamicProcessNode[] nodes, ServerProcess[] running, DynamicPeerRelays? relays, CancellationToken token)
+        (string Directory, Guid Cluster) deployment,
+        DynamicProcessNode[] nodes,
+        ServerProcess[] running,
+        DynamicPeerRelays? relays,
+        CancellationToken token)
     {
         var (source, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Key, 1, token);
         using var candidate = new DynamicProcessNode("partition-candidate", isolatedUser: relays == null);
@@ -63,9 +67,7 @@ internal static class DynamicPartitionProcessScenario
         var originalSuccessor = running[replacing];
         await DynamicJoinedFollower.WaitForCurrentCopyAsync((originalSuccessor, group, candidate.NodeId), token);
         DynamicProcessNode[] members = [.. nodes, candidate];
-        var rotation = relays == null
-            ? null
-            : await RotateAuthorityAsync((members, [.. running, joined]), (joined.Uri, group, moved), cache, relays, token);
+        var rotation = relays == null ? null : await RotateAuthorityAsync((members, [.. running, joined]), (joined.Uri, group, moved), cache, relays, token);
         var (leader, term) = rotation?.Replacement ?? successor;
         var observer = leader == joined.Uri ? originalSuccessor : DynamicProcessScenario.FindProcess(running, leader);
         var values = rotation == null ? (MajorityNative, MajorityResp) : (RotationNative, RotationResp);
@@ -75,20 +77,22 @@ internal static class DynamicPartitionProcessScenario
         await SaveAsync(deployment.Directory, (nodes.Length, group, moved), (former, successor, recovered), rotation, token);
     }
 
-    private static async Task VerifyVotersAsync(
-        DynamicProcessNode[] nodes,
-        DynamicProcessNode candidate,
-        (string Group, ulong Moved, string[] Voters) placement,
-        (string Source, ulong Epoch) initial)
+    private static async Task<IAsyncDisposable> BeginFaultAsync((string Ports, DynamicPeerRelays? Relays) network, DynamicProcessNode? victim, int pid, CancellationToken token) =>
+        network.Relays == null ? await LinuxPeerPartition.IsolateAsync(network.Ports, victim != null, token) : await network.Relays.IsolateAsync(victim, pid, token);
+
+    private static Task<DynamicMinorityNativeProbe.VerifiedRoute> CaptureAsync(
+        Uri leader,
+        (string Group, ulong Epoch, ulong Term) placement,
+        string expected,
+        CancellationToken token) => DynamicMinorityNativeProbe.VerifiedRoute.CaptureAsync(leader, placement, Cache, [(Key, expected), (Absent, null)], token);
+
+    private static string Ports(DynamicProcessNode[] nodes, DynamicProcessNode victim)
     {
-        var (group, moved, voters) = placement;
-        var (source, epoch) = initial;
-        _ = await Assert.That(moved).IsEqualTo(epoch + 2);
-        _ = await Assert.That(group).IsNotEqualTo(source);
-        _ = await Assert.That(voters.Length).IsEqualTo(nodes.Length);
-        _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
-        for (var i = 1; i < nodes.Length; i++)
-            _ = await Assert.That(Array.IndexOf(voters, nodes[i].NodeId)).IsGreaterThanOrEqualTo(0);
+        var ports = new string[nodes.Length + 1];
+        for (var index = 0; index < nodes.Length; index++)
+            ports[index] = nodes[index].PeerPort.ToString(CultureInfo.InvariantCulture);
+        ports[^1] = victim.PeerPort.ToString(CultureInfo.InvariantCulture);
+        return string.Join(',', ports);
     }
 
     private static async Task<Rotation> RotateAuthorityAsync(
@@ -108,8 +112,7 @@ internal static class DynamicPartitionProcessScenario
         await using var cut = await relays.IsolateAsync(node, members.Processes[victim].Id, token);
         var replacement = await DynamicTopologyProbe.FindLeaderAsync(placement.Inspection, Key, placement.Epoch, previous.Endpoint, token);
         _ = await Assert.That(replacement.Term).IsGreaterThan(previous.Term);
-        var retained = await Eventually.SucceedsAsync(
-            cache, static (current, stopping) => current.GetValueAsync(Key, stopping), TimeSpan.FromSeconds(20), [], token);
+        var retained = await Eventually.SucceedsAsync(cache, static (current, stopping) => current.GetValueAsync(Key, stopping), TimeSpan.FromSeconds(20), [], token);
         _ = await Assert.That((retained.Found, retained.Value)).IsEqualTo((true, MajorityNative));
         await cache.SetAsync(Key, RotationNative, cancellationToken: token);
         var current = await Assert.That(Array.Find(members.Nodes, member => member.Uri == replacement.Endpoint)).IsNotNull();
@@ -117,100 +120,6 @@ internal static class DynamicPartitionProcessScenario
         await VerifyMinorityAsync((node.Uri, node.RespUri), route, token);
         _ = await Assert.That((await cache.GetValueAsync(Key, token)).Value).IsEqualTo(RotationNative);
         return new Rotation(previous, replacement);
-    }
-
-    private static async Task VerifyNoQuorumAsync(
-        DynamicProcessNode[] nodes,
-        string[] voters,
-        (ServerProcess PriorLeader, ServerProcess Admitted) live,
-        (string Group, DynamicMinorityNativeProbe.VerifiedRoute Route) hint,
-        (string Ports, DynamicPeerRelays? Relays) network,
-        CancellationToken token)
-    {
-        await using var cut = await BeginFaultAsync(network, null, 0, token);
-        await DynamicRouteMetrics.WaitForAuthorityLossAsync(live, hint.Group, token);
-        var probed = 0;
-        foreach (var node in nodes)
-        {
-            if (Array.IndexOf(voters, node.NodeId) < 0)
-                continue;
-
-            await VerifyMinorityAsync((node.Uri, node.RespUri), hint.Route, token);
-            probed++;
-        }
-
-        _ = await Assert.That(probed).IsEqualTo(voters.Length);
-    }
-
-    private static async Task<(Uri Endpoint, ulong Term)> VerifyRecoveryAsync(
-        DynamicProcessNode[] nodes,
-        (Uri Inspection, string Group, ulong Epoch) expected,
-        ICache<string> cache,
-        (string Native, string Resp) values,
-        CancellationToken token)
-    {
-        var read = await Eventually.SucceedsAsync(
-            cache, static (current, stopping) => current.GetValueAsync(Key, stopping), TimeSpan.FromSeconds(30), [], token);
-        _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, values.Native));
-        _ = await Assert.That((await cache.GetValueAsync(Absent, token)).Found).IsFalse();
-
-        var (group, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(expected.Inspection, Key, expected.Epoch, token);
-        _ = await Assert.That((group, epoch)).IsEqualTo((expected.Group, expected.Epoch));
-        var leader = await DynamicTopologyProbe.FindLeaderAsync(expected.Inspection, Key, epoch, null, token);
-        var serving = await Assert.That(Array.Find(nodes, node => node.Uri == leader.Endpoint)).IsNotNull();
-        await using var redis = await RespSocketProbe.ConnectAsync(serving.RespUri, token, DynamicProcessTls.CreateClientOptions());
-        _ = await Assert.That(await redis.SendAsync(token, "GET", Key)).IsEqualTo(values.Resp);
-        _ = await Assert.That(await redis.SendAsync(token, "GET", Absent)).IsEqualTo("$-1");
-        return leader;
-    }
-
-    private static async Task<IAsyncDisposable> BeginFaultAsync(
-        (string Ports, DynamicPeerRelays? Relays) network, DynamicProcessNode? victim, int pid, CancellationToken token) =>
-        network.Relays == null
-            ? await LinuxPeerPartition.IsolateAsync(network.Ports, victim != null, token)
-            : await network.Relays.IsolateAsync(victim, pid, token);
-
-    private static string Ports(DynamicProcessNode[] nodes, DynamicProcessNode victim)
-    {
-        var ports = new string[nodes.Length + 1];
-        for (var index = 0; index < nodes.Length; index++)
-            ports[index] = nodes[index].PeerPort.ToString(CultureInfo.InvariantCulture);
-        ports[^1] = victim.PeerPort.ToString(CultureInfo.InvariantCulture);
-        return string.Join(',', ports);
-    }
-
-    private static Task<DynamicMinorityNativeProbe.VerifiedRoute> CaptureAsync(
-        Uri leader, (string Group, ulong Epoch, ulong Term) placement, string expected, CancellationToken token) =>
-        DynamicMinorityNativeProbe.VerifiedRoute.CaptureAsync(leader, placement, Cache, [(Key, expected), (Absent, null)], token);
-
-    private static async Task VerifyMinorityAsync((Uri Native, Uri Resp) endpoint, DynamicMinorityNativeProbe.VerifiedRoute hint, CancellationToken token)
-    {
-        await hint.VerifyRefusalAsync(endpoint.Native, token);
-        await using var redis = await RespSocketProbe.ConnectAsync(endpoint.Resp, token, DynamicProcessTls.CreateClientOptions());
-        var read = new[] { "GET", Key };
-        var write = new[] { "SET", Key, "forbidden-minority-write" };
-        foreach (var key in new[] { Key, Absent })
-        {
-            read[1] = key;
-            write[1] = key;
-            await VerifyRespRefusalAsync(redis.SendAsync(token, read));
-            await VerifyRespRefusalAsync(redis.SendAsync(token, write));
-        }
-    }
-
-    private static async Task VerifyRespWritableAsync(Uri endpoint, string value, CancellationToken token)
-    {
-        await using var redis = await RespSocketProbe.ConnectAsync(endpoint, token, DynamicProcessTls.CreateClientOptions());
-        _ = await Assert.That(await redis.SendAsync(token, "SET", Key, value)).IsEqualTo("+OK");
-        _ = await Assert.That(await redis.SendAsync(token, "GET", Key)).IsEqualTo(value);
-    }
-
-    private static async Task VerifyRespRefusalAsync(Task<string?> attempt)
-    {
-        var reason = await attempt;
-        var routing = reason != null && (reason.StartsWith("-TRYAGAIN ", StringComparison.Ordinal) ||
-            reason.StartsWith("-CLUSTERDOWN ", StringComparison.Ordinal));
-        _ = await Assert.That(routing).IsTrue().Because(reason ?? "The isolated RESP node closed the connection.");
     }
 
     private static Task SaveAsync(
@@ -249,6 +158,95 @@ internal static class DynamicPartitionProcessScenario
 
         var name = string.Create(CultureInfo.InvariantCulture, $"rf{placement.Width}-admitted-peer-partition.json");
         return File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
+    }
+
+    private static async Task VerifyMinorityAsync((Uri Native, Uri Resp) endpoint, DynamicMinorityNativeProbe.VerifiedRoute hint, CancellationToken token)
+    {
+        await hint.VerifyRefusalAsync(endpoint.Native, token);
+        await using var redis = await RespSocketProbe.ConnectAsync(endpoint.Resp, token, DynamicProcessTls.CreateClientOptions());
+        var read = new[] { "GET", Key };
+        var write = new[] { "SET", Key, "forbidden-minority-write" };
+        foreach (var key in new[] { Key, Absent })
+        {
+            read[1] = key;
+            write[1] = key;
+            await VerifyRespRefusalAsync(redis.SendAsync(token, read));
+            await VerifyRespRefusalAsync(redis.SendAsync(token, write));
+        }
+    }
+
+    private static async Task VerifyNoQuorumAsync(
+        DynamicProcessNode[] nodes,
+        string[] voters,
+        (ServerProcess PriorLeader, ServerProcess Admitted) live,
+        (string Group, DynamicMinorityNativeProbe.VerifiedRoute Route) hint,
+        (string Ports, DynamicPeerRelays? Relays) network,
+        CancellationToken token)
+    {
+        await using var cut = await BeginFaultAsync(network, null, 0, token);
+        await DynamicRouteMetrics.WaitForAuthorityLossAsync(live, hint.Group, token);
+        var probed = 0;
+        foreach (var node in nodes)
+        {
+            if (Array.IndexOf(voters, node.NodeId) < 0)
+                continue;
+
+            await VerifyMinorityAsync((node.Uri, node.RespUri), hint.Route, token);
+            probed++;
+        }
+
+        _ = await Assert.That(probed).IsEqualTo(voters.Length);
+    }
+
+    private static async Task<(Uri Endpoint, ulong Term)> VerifyRecoveryAsync(
+        DynamicProcessNode[] nodes,
+        (Uri Inspection, string Group, ulong Epoch) expected,
+        ICache<string> cache,
+        (string Native, string Resp) values,
+        CancellationToken token)
+    {
+        var read = await Eventually.SucceedsAsync(cache, static (current, stopping) => current.GetValueAsync(Key, stopping), TimeSpan.FromSeconds(30), [], token);
+        _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, values.Native));
+        _ = await Assert.That((await cache.GetValueAsync(Absent, token)).Found).IsFalse();
+
+        var (group, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(expected.Inspection, Key, expected.Epoch, token);
+        _ = await Assert.That((group, epoch)).IsEqualTo((expected.Group, expected.Epoch));
+        var leader = await DynamicTopologyProbe.FindLeaderAsync(expected.Inspection, Key, epoch, null, token);
+        var serving = await Assert.That(Array.Find(nodes, node => node.Uri == leader.Endpoint)).IsNotNull();
+        await using var redis = await RespSocketProbe.ConnectAsync(serving.RespUri, token, DynamicProcessTls.CreateClientOptions());
+        _ = await Assert.That(await redis.SendAsync(token, "GET", Key)).IsEqualTo(values.Resp);
+        _ = await Assert.That(await redis.SendAsync(token, "GET", Absent)).IsEqualTo("$-1");
+        return leader;
+    }
+
+    private static async Task VerifyRespRefusalAsync(Task<string?> attempt)
+    {
+        var reason = await attempt;
+        var routing = reason != null && (reason.StartsWith("-TRYAGAIN ", StringComparison.Ordinal) || reason.StartsWith("-CLUSTERDOWN ", StringComparison.Ordinal));
+        _ = await Assert.That(routing).IsTrue().Because(reason ?? "The isolated RESP node closed the connection.");
+    }
+
+    private static async Task VerifyRespWritableAsync(Uri endpoint, string value, CancellationToken token)
+    {
+        await using var redis = await RespSocketProbe.ConnectAsync(endpoint, token, DynamicProcessTls.CreateClientOptions());
+        _ = await Assert.That(await redis.SendAsync(token, "SET", Key, value)).IsEqualTo("+OK");
+        _ = await Assert.That(await redis.SendAsync(token, "GET", Key)).IsEqualTo(value);
+    }
+
+    private static async Task VerifyVotersAsync(
+        DynamicProcessNode[] nodes,
+        DynamicProcessNode candidate,
+        (string Group, ulong Moved, string[] Voters) placement,
+        (string Source, ulong Epoch) initial)
+    {
+        var (group, moved, voters) = placement;
+        var (source, epoch) = initial;
+        _ = await Assert.That(moved).IsEqualTo(epoch + 2);
+        _ = await Assert.That(group).IsNotEqualTo(source);
+        _ = await Assert.That(voters.Length).IsEqualTo(nodes.Length);
+        _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        for (var i = 1; i < nodes.Length; i++)
+            _ = await Assert.That(Array.IndexOf(voters, nodes[i].NodeId)).IsGreaterThanOrEqualTo(0);
     }
 
     private sealed record Rotation((Uri Endpoint, ulong Term) Victim, (Uri Endpoint, ulong Term) Replacement);

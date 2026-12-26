@@ -55,7 +55,9 @@ public sealed class ReplicaExpiryReplayTests : ServerUnitTestBase
 
         _ = await Assert.That(registry.TryGetLog("n1", out var log)).IsTrue();
         var replicaClock = new FakeTimeProvider(reference.GetUtcNow().AddSeconds(offset));
-        ICacheOwner<StoredValue> physical = new AcorinCacheAdapter<StoredValue>(new NodeCache<SlotValue>(replicaClock, null, expiry: DeadlineAuthority.CommittedRecords), replicaClock);
+        ICacheOwner<StoredValue> physical = new AcorinCacheAdapter<StoredValue>(
+            new NodeCache<SlotValue>(replicaClock, null, expiry: DeadlineAuthority.CommittedRecords),
+            replicaClock);
         await physical.InsertRecoveryAsync(key, original, token);
         _ = await Assert.That(physical.GetValue(key, token).Found).IsTrue();
         var local = new RequestCacheAdapter<StoredValue>(physical);

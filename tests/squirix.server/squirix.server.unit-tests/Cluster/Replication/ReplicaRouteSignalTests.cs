@@ -20,42 +20,18 @@ public sealed class ReplicaRouteSignalTests : ServerUnitTestBase
 
     private static readonly ElectionTimerOptions Options = new() { JitterSeed = 7UL };
 
-    /// <summary>One publication wakes every waiter, and a wait from an older version ends at once.</summary>
+    /// <summary>A canceled wait reports the canceled result instead of a timeout or an exception.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task PublishWakesEveryWaiter(CancellationToken cancellationToken)
+    public async Task CanceledWaitReportsCanceled(CancellationToken cancellationToken)
     {
         var signal = new ReplicaRouteSignal();
-        var time = new FakeTimeProvider();
-        var seen = signal.Version;
-        var first = signal.WaitAsync(seen, TimeSpan.FromHours(1), time, cancellationToken);
-        var second = signal.WaitAsync(seen, TimeSpan.FromHours(1), time, cancellationToken);
-        var pending = first.IsCompleted || second.IsCompleted;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var wait = signal.WaitAsync(signal.Version, TimeSpan.FromHours(1), new FakeTimeProvider(), cancel.Token);
 
-        signal.Publish();
+        await cancel.CancelAsync();
 
-        _ = await Assert.That(pending).IsFalse();
-        _ = await Assert.That(await first.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.Signaled);
-        _ = await Assert.That(await second.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.Signaled);
-        var late = signal.WaitAsync(seen, TimeSpan.FromHours(1), time, cancellationToken);
-        _ = await Assert.That((late.IsCompleted, await late)).IsEqualTo((true, TimedWaitResult.Signaled));
-    }
-
-    /// <summary>Without a publication the wait ends as a timeout when the delay elapses on the given clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task TimeoutReturnsTimedOut(CancellationToken cancellationToken)
-    {
-        var signal = new ReplicaRouteSignal();
-        var time = new FakeTimeProvider();
-        var wait = signal.WaitAsync(signal.Version, TimeSpan.FromSeconds(2), time, cancellationToken);
-        time.Advance(TimeSpan.FromMilliseconds(1999));
-        var early = wait.IsCompleted;
-
-        time.Advance(TimeSpan.FromMilliseconds(1));
-
-        _ = await Assert.That(early).IsFalse();
-        _ = await Assert.That(await wait.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.TimedOut);
+        _ = await Assert.That(await wait.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.Canceled);
     }
 
     /// <summary>A delay longer than a timer accepts is clamped instead of throwing, and an infinite one waits for a publication.</summary>
@@ -80,18 +56,25 @@ public sealed class ReplicaRouteSignalTests : ServerUnitTestBase
         _ = await Assert.That(await infinite.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.Signaled);
     }
 
-    /// <summary>A canceled wait reports the canceled result instead of a timeout or an exception.</summary>
+    /// <summary>One publication wakes every waiter, and a wait from an older version ends at once.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task CanceledWaitReportsCanceled(CancellationToken cancellationToken)
+    public async Task PublishWakesEveryWaiter(CancellationToken cancellationToken)
     {
         var signal = new ReplicaRouteSignal();
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var wait = signal.WaitAsync(signal.Version, TimeSpan.FromHours(1), new FakeTimeProvider(), cancel.Token);
+        var time = new FakeTimeProvider();
+        var seen = signal.Version;
+        var first = signal.WaitAsync(seen, TimeSpan.FromHours(1), time, cancellationToken);
+        var second = signal.WaitAsync(seen, TimeSpan.FromHours(1), time, cancellationToken);
+        var pending = first.IsCompleted || second.IsCompleted;
 
-        await cancel.CancelAsync();
+        signal.Publish();
 
-        _ = await Assert.That(await wait.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.Canceled);
+        _ = await Assert.That(pending).IsFalse();
+        _ = await Assert.That(await first.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.Signaled);
+        _ = await Assert.That(await second.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.Signaled);
+        var late = signal.WaitAsync(seen, TimeSpan.FromHours(1), time, cancellationToken);
+        _ = await Assert.That((late.IsCompleted, await late)).IsEqualTo((true, TimedWaitResult.Signaled));
     }
 
     /// <summary>The election state publishes every role change, a granted or revoked authority, and a new known leader, but not a repeated contact.</summary>
@@ -118,5 +101,22 @@ public sealed class ReplicaRouteSignalTests : ServerUnitTestBase
         _ = await Assert.That(campaign).IsEqualTo(contact + 2);
         _ = await Assert.That(granted).IsEqualTo(campaign + 2);
         _ = await Assert.That(state.RouteChanged.Version).IsEqualTo(granted + 1);
+    }
+
+    /// <summary>Without a publication the wait ends as a timeout when the delay elapses on the given clock.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task TimeoutReturnsTimedOut(CancellationToken cancellationToken)
+    {
+        var signal = new ReplicaRouteSignal();
+        var time = new FakeTimeProvider();
+        var wait = signal.WaitAsync(signal.Version, TimeSpan.FromSeconds(2), time, cancellationToken);
+        time.Advance(TimeSpan.FromMilliseconds(1999));
+        var early = wait.IsCompleted;
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+
+        _ = await Assert.That(early).IsFalse();
+        _ = await Assert.That(await wait.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.TimedOut);
     }
 }

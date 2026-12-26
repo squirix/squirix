@@ -14,6 +14,26 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Validates placement accounting using synthetic timestamps only.</summary>
 public sealed class PlacementLoadReportTests
 {
+    /// <summary>Rejects summary edits even when the raw samples and digest are intact.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ChecksSummariesAndClock(CancellationToken token)
+    {
+        using var root = new TempDirectory("placement-summary");
+        var schedule = new PlacementSchedule(100, 4);
+        await PlacementLoadReport.SaveAsync(root, schedule, Trace(schedule), token);
+        var path = Path.Join(root, "placement-load.json");
+        var report = await ReadAsync(root, token);
+        report["frequencyHz"] = Stopwatch.Frequency + 1;
+        await File.WriteAllTextAsync(path, report.ToJsonString(), token);
+        _ = await Assert.That(PlacementLoadReport.VerifyAsync(root, schedule, token)).Throws<InvalidDataException>();
+
+        report["frequencyHz"] = Stopwatch.Frequency;
+        report["measurement"]!["goodput"] = 101;
+        await File.WriteAllTextAsync(path, report.ToJsonString(), token);
+        _ = await Assert.That(PlacementLoadReport.VerifyAsync(root, schedule, token)).Throws<InvalidDataException>();
+    }
+
     /// <summary>Late successes contribute latency from their due time but no in-window goodput.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -64,23 +84,6 @@ public sealed class PlacementLoadReportTests
         _ = await Assert.That(rows[^1].EndsWith(",write,Missed", StringComparison.Ordinal)).IsTrue();
     }
 
-    /// <summary>Incomplete or impossible measurements cannot pass even with enough other successes.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    public async Task RejectsMalformedAndShortWindows(CancellationToken token)
-    {
-        using var root = new TempDirectory("placement-invalid");
-        var schedule = new PlacementSchedule(100, 4);
-        var samples = Trace(schedule);
-        _ = await Assert.That(PlacementLoadReport.SaveAsync(root, schedule, samples[..^1], token)).Throws<InvalidDataException>();
-        samples[^1] = samples[^1] with { Completed = 0 };
-        _ = await Assert.That(PlacementLoadReport.SaveAsync(root, schedule, samples, token)).Throws<InvalidDataException>();
-        var report = await ReadAsync(root, token);
-        _ = await Assert.That(report["measurement"]!["invalid"]!.GetValue<int>()).IsEqualTo(1);
-        var sparse = new PlacementSchedule(83, 4);
-        _ = await Assert.That(PlacementLoadReport.SaveAsync(root, sparse, Trace(sparse), token)).Throws<InvalidDataException>();
-    }
-
     /// <summary>Only the exact accepted trace can substantiate a saved result.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -104,24 +107,27 @@ public sealed class PlacementLoadReportTests
         _ = await Assert.That(PlacementLoadReport.VerifyAsync(root, schedule, token)).Throws<InvalidDataException>();
     }
 
-    /// <summary>Rejects summary edits even when the raw samples and digest are intact.</summary>
+    /// <summary>Incomplete or impossible measurements cannot pass even with enough other successes.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task ChecksSummariesAndClock(CancellationToken token)
+    public async Task RejectsMalformedAndShortWindows(CancellationToken token)
     {
-        using var root = new TempDirectory("placement-summary");
+        using var root = new TempDirectory("placement-invalid");
         var schedule = new PlacementSchedule(100, 4);
-        await PlacementLoadReport.SaveAsync(root, schedule, Trace(schedule), token);
-        var path = Path.Join(root, "placement-load.json");
+        var samples = Trace(schedule);
+        _ = await Assert.That(PlacementLoadReport.SaveAsync(root, schedule, samples[..^1], token)).Throws<InvalidDataException>();
+        samples[^1] = samples[^1] with { Completed = 0 };
+        _ = await Assert.That(PlacementLoadReport.SaveAsync(root, schedule, samples, token)).Throws<InvalidDataException>();
         var report = await ReadAsync(root, token);
-        report["frequencyHz"] = Stopwatch.Frequency + 1;
-        await File.WriteAllTextAsync(path, report.ToJsonString(), token);
-        _ = await Assert.That(PlacementLoadReport.VerifyAsync(root, schedule, token)).Throws<InvalidDataException>();
+        _ = await Assert.That(report["measurement"]!["invalid"]!.GetValue<int>()).IsEqualTo(1);
+        var sparse = new PlacementSchedule(83, 4);
+        _ = await Assert.That(PlacementLoadReport.SaveAsync(root, sparse, Trace(sparse), token)).Throws<InvalidDataException>();
+    }
 
-        report["frequencyHz"] = Stopwatch.Frequency;
-        report["measurement"]!["goodput"] = 101;
-        await File.WriteAllTextAsync(path, report.ToJsonString(), token);
-        _ = await Assert.That(PlacementLoadReport.VerifyAsync(root, schedule, token)).Throws<InvalidDataException>();
+    private static async Task<JsonNode> ReadAsync(string directory, CancellationToken token)
+    {
+        var json = await File.ReadAllTextAsync(Path.Join(directory, "placement-load.json"), token);
+        return JsonNode.Parse(json)!;
     }
 
     private static PlacementLoad.Sample[] Trace(PlacementSchedule schedule)
@@ -134,11 +140,5 @@ public sealed class PlacementLoadReportTests
         }
 
         return samples;
-    }
-
-    private static async Task<JsonNode> ReadAsync(string directory, CancellationToken token)
-    {
-        var json = await File.ReadAllTextAsync(Path.Join(directory, "placement-load.json"), token);
-        return JsonNode.Parse(json)!;
     }
 }

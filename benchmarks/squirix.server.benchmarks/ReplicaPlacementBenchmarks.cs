@@ -20,8 +20,7 @@ public class ReplicaPlacementBenchmarks
     /// <summary>Computes the canonical five-node catalog digest.</summary>
     /// <returns>Digest length.</returns>
     [Benchmark]
-    public int ComputeGenesisDigest() =>
-        CatalogGenesisStore.ComputeDigest(ThrowHelper.Required(_rf5, "Benchmark was not initialized.").Manifest).Length;
+    public int ComputeGenesisDigest() => CatalogGenesisStore.ComputeDigest(ThrowHelper.Required(_rf5, "Benchmark was not initialized.").Manifest).Length;
 
     /// <summary>Resolves the original owner for a fixed cache key.</summary>
     /// <returns>Storage group identifier.</returns>
@@ -39,12 +38,6 @@ public class ReplicaPlacementBenchmarks
     [Benchmark]
     public string GetReplicaGroupRfFive() => WriteCatalogGroup(_rf5, 5);
 
-    /// <summary>Resolves a key to its storage group and voters at RF=3.</summary>
-    /// <returns>First voter in the group.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when setup has not run.</exception>
-    [Benchmark]
-    public string RouteKeyRfThree() => WriteCatalogGroup(_rf3, 3, true);
-
     /// <summary>Resolves an RF=3 replica group without allocating.</summary>
     /// <returns>First voter in the group.</returns>
     /// <exception cref="InvalidOperationException">Thrown when setup has not run.</exception>
@@ -56,6 +49,12 @@ public class ReplicaPlacementBenchmarks
     /// <exception cref="InvalidOperationException">Thrown when setup has not run.</exception>
     [Benchmark]
     public string RouteKeyRfFive() => WriteCatalogGroup(_rf5, 5, true);
+
+    /// <summary>Resolves a key to its storage group and voters at RF=3.</summary>
+    /// <returns>First voter in the group.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when setup has not run.</exception>
+    [Benchmark]
+    public string RouteKeyRfThree() => WriteCatalogGroup(_rf3, 3, true);
 
     /// <summary>Builds locators used by ownership and replica-group benchmarks.</summary>
     [GlobalSetup]

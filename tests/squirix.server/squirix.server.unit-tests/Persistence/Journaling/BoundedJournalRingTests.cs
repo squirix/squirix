@@ -10,6 +10,7 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using ThreadState = System.Threading.ThreadState;
 
 namespace Squirix.Server.UnitTests.Persistence.Journaling;
 
@@ -34,41 +35,18 @@ public sealed class BoundedJournalRingTests
         _ = await Assert.That(slots[0]).IsNull();
     }
 
-    /// <summary>A full ring invokes the failure poll on slice expiry and keeps its slot accounting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>Disposing a ring whose journal thread already ran a deadline wait releases the timer and stays idempotent.</summary>
     [Test]
-    public async Task SlicePollObservesPipelineFailure(CancellationToken cancellationToken)
-    {
-        using var ring = new BoundedJournalRing(1);
-        await ring.EnqueueAsync(JournalWorkItem.Shutdown(), CancellationToken.None);
-
-        var probe = new PipelineFailureProbe();
-        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(ring.EnqueueAsync(JournalWorkItem.Shutdown(), CancellationToken.None, probe.Throw).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(thrown).IsSameReferenceAs(probe.Reason);
-
-        _ = await Assert.That(ring.TryDequeue(out var filler)).IsTrue();
-        _ = await Assert.That(filler).IsNotNull();
-        _ = await Assert.That(ring.TryDequeue(out _)).IsFalse();
-    }
-
-    /// <summary>NotifyWorkAvailable must not surface ObjectDisposedException after the ring is disposed.</summary>
-    [Test]
-    public async Task NotifySafeAfterDispose()
+    public async Task DisposeAfterDeadlineWaitIsSafe()
     {
         var ring = new BoundedJournalRing(4);
+        ring.WaitForWork(2, CancellationToken.None);
+
+        ring.Dispose();
         ring.Dispose();
 
-        Exception? thrown = null;
-        try
-        {
-            ring.NotifyWorkAvailable();
-        }
-        catch (ObjectDisposedException ex)
-        {
-            thrown = ex;
-        }
-
-        _ = await Assert.That(thrown).IsNull();
+        ring.NotifyWorkAvailable();
+        _ = await Assert.That(ring.TryDequeue(out _)).IsFalse();
     }
 
     /// <summary>A full ring drained completely must accept a full second round: no slot may leak.</summary>
@@ -93,37 +71,6 @@ public sealed class BoundedJournalRingTests
         _ = await Assert.That(ring.TryDequeue(out var fourth)).IsTrue();
         _ = await Assert.That(fourth).IsNotNull();
         _ = await Assert.That(ring.TryDequeue(out _)).IsFalse();
-    }
-
-    /// <summary>Queued work makes the wait return without parking until the deadline.</summary>
-    /// <param name="useHighResolutionTimer">Whether the high-resolution timer is allowed.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task WaitForWorkReturnsWhenWorkQueued(bool useHighResolutionTimer)
-    {
-        using var ring = new BoundedJournalRing(4, useHighResolutionTimer);
-        await ring.EnqueueAsync(JournalWorkItem.Shutdown(), CancellationToken.None);
-
-        var started = Stopwatch.GetTimestamp();
-        ring.WaitForWork(60_000, CancellationToken.None);
-
-        _ = await Assert.That(Stopwatch.GetElapsedTime(started)).IsLessThan(TimeSpan.FromSeconds(10));
-    }
-
-    /// <summary>A zero timeout never parks.</summary>
-    /// <param name="useHighResolutionTimer">Whether the high-resolution timer is allowed.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task WaitForWorkZeroTimeoutReturns(bool useHighResolutionTimer)
-    {
-        using var ring = new BoundedJournalRing(4, useHighResolutionTimer);
-
-        var started = Stopwatch.GetTimestamp();
-        ring.WaitForWork(0, CancellationToken.None);
-
-        _ = await Assert.That(Stopwatch.GetElapsedTime(started)).IsLessThan(TimeSpan.FromSeconds(10));
     }
 
     /// <summary>A notification during a long deadline wait wakes the waiter long before the deadline.</summary>
@@ -158,24 +105,82 @@ public sealed class BoundedJournalRingTests
         _ = await Assert.That(waiter.Completion.IsCompletedSuccessfully).IsTrue();
     }
 
-    /// <summary>Disposing a ring whose journal thread already ran a deadline wait releases the timer and stays idempotent.</summary>
+    /// <summary>NotifyWorkAvailable must not surface ObjectDisposedException after the ring is disposed.</summary>
     [Test]
-    public async Task DisposeAfterDeadlineWaitIsSafe()
+    public async Task NotifySafeAfterDispose()
     {
         var ring = new BoundedJournalRing(4);
-        ring.WaitForWork(2, CancellationToken.None);
-
-        ring.Dispose();
         ring.Dispose();
 
-        ring.NotifyWorkAvailable();
+        Exception? thrown = null;
+        try
+        {
+            ring.NotifyWorkAvailable();
+        }
+        catch (ObjectDisposedException ex)
+        {
+            thrown = ex;
+        }
+
+        _ = await Assert.That(thrown).IsNull();
+    }
+
+    /// <summary>A full ring invokes the failure poll on slice expiry and keeps its slot accounting.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SlicePollObservesPipelineFailure(CancellationToken cancellationToken)
+    {
+        using var ring = new BoundedJournalRing(1);
+        await ring.EnqueueAsync(JournalWorkItem.Shutdown(), CancellationToken.None);
+
+        var probe = new PipelineFailureProbe();
+        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            ring.EnqueueAsync(JournalWorkItem.Shutdown(), CancellationToken.None, probe.Throw).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await Assert.That(thrown).IsSameReferenceAs(probe.Reason);
+
+        _ = await Assert.That(ring.TryDequeue(out var filler)).IsTrue();
+        _ = await Assert.That(filler).IsNotNull();
         _ = await Assert.That(ring.TryDequeue(out _)).IsFalse();
+    }
+
+    /// <summary>Queued work makes the wait return without parking until the deadline.</summary>
+    /// <param name="useHighResolutionTimer">Whether the high-resolution timer is allowed.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WaitForWorkReturnsWhenWorkQueued(bool useHighResolutionTimer)
+    {
+        using var ring = new BoundedJournalRing(4, useHighResolutionTimer);
+        await ring.EnqueueAsync(JournalWorkItem.Shutdown(), CancellationToken.None);
+
+        var started = Stopwatch.GetTimestamp();
+        ring.WaitForWork(60_000, CancellationToken.None);
+
+        _ = await Assert.That(Stopwatch.GetElapsedTime(started)).IsLessThan(TimeSpan.FromSeconds(10));
+    }
+
+    /// <summary>A zero timeout never parks.</summary>
+    /// <param name="useHighResolutionTimer">Whether the high-resolution timer is allowed.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WaitForWorkZeroTimeoutReturns(bool useHighResolutionTimer)
+    {
+        using var ring = new BoundedJournalRing(4, useHighResolutionTimer);
+
+        var started = Stopwatch.GetTimestamp();
+        ring.WaitForWork(0, CancellationToken.None);
+
+        _ = await Assert.That(Stopwatch.GetElapsedTime(started)).IsLessThan(TimeSpan.FromSeconds(10));
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_slots")]
     private static extern ref JournalWorkItem?[] GetSlots(BoundedJournalRing ring);
 
-    private static bool IsBlocked(Thread? thread) => thread != null && (thread.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == System.Threading.ThreadState.WaitSleepJoin;
+    private static bool IsBlocked(Thread? thread) => thread != null && (thread.ThreadState & ThreadState.WaitSleepJoin) == ThreadState.WaitSleepJoin;
 
     private sealed class PipelineFailureProbe
     {

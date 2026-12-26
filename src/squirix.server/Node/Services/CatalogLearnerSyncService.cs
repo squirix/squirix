@@ -11,12 +11,12 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Repairs catalog-authorized nonvoters from the current leader without giving them a quorum slot.</summary>
 internal sealed class CatalogLearnerSyncService : NodeWorkerBase
 {
-    private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan AttemptBudget = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(1);
     private readonly CatalogHostState _catalog;
+    private readonly TimeProvider _clock;
     private readonly ReplicaGroupCommitters _committers;
     private readonly ReplicaStateTransfers _transfers;
-    private readonly TimeProvider _clock;
 
     internal CatalogLearnerSyncService(CatalogHostState catalog, ReplicaGroupCommitters committers, ReplicaStateTransfers transfers, TimeProvider clock)
     {
@@ -33,16 +33,15 @@ internal sealed class CatalogLearnerSyncService : NodeWorkerBase
             while (!stoppingToken.IsCancellationRequested)
             {
                 var current = _catalog.Current;
-                if (current != null && CatalogMetadataLearners.Pending(current.MetadataLearners) is { } meta &&
-                    _committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } metadataTenure } metadata)
+                if (current != null && CatalogMetadataLearners.Pending(current.MetadataLearners) is { } meta && _committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } metadataTenure } metadata)
                     await SyncAsync(metadata, meta, metadataTenure, stoppingToken).ConfigureAwait(false);
 
                 if (current?.Groups is { } groups)
                 {
                     foreach (var placement in groups.Placements)
                     {
-                        if (placement.Learner is { Promotion: null } learner && _committers.FindAuthorized(placement.StorageId) is { Tenure: { Authorized: true } tenure } committer)
-                            await SyncAsync(committer, learner, tenure, stoppingToken).ConfigureAwait(false);
+                        if (placement.Learner is { Promotion: null } learner && _committers.FindAuthorized(placement.StorageId) is { Tenure: { Authorized: true } tenure } ctr)
+                            await SyncAsync(ctr, learner, tenure, stoppingToken).ConfigureAwait(false);
                     }
                 }
 

@@ -24,6 +24,91 @@ public sealed class ServerPhaseBudgetTests : DisposableServerUnitTestBase
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(5);
     private readonly Meter _testMeter = new("test-server-phase-budget");
 
+    /// <summary>A backoff cannot extend the shared operation budget or start another attempt after expiry.</summary>
+    /// <param name="httpFailure">Whether the attempt fails with an HTTP transport error instead of a gRPC error.</param>
+    /// <param name="advanceTimestamp">Whether the clock timestamp advances along with its timer callbacks.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task BudgetBoundsBackoff(bool httpFailure, bool advanceTimestamp, CancellationToken cancellationToken)
+    {
+        var clock = new CountingClock();
+        await using var policy = CreatePolicy(clock, TimeSpan.FromHours(1), 3, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
+        var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddMinutes(1), clock);
+        var state = new FailureState(httpFailure);
+        var call = ExecuteAsync(policy, static (counter, _) => counter.FailAsync(), state, CancellationToken.None, budget).AsTask();
+        clock.Advance(TimeSpan.FromMinutes(1) - TimeSpan.FromTicks(1), advanceTimestamp);
+        var pending = !call.IsCompleted;
+        clock.Advance(TimeSpan.FromTicks(1), advanceTimestamp);
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(pending).IsTrue();
+        _ = await Assert.That(state.Attempts).IsEqualTo(1);
+        _ = await Assert.That(error.Message).IsEqualTo("Request deadline exceeded.");
+    }
+
+    /// <summary>Caller cancellation during a budget-limited backoff remains caller cancellation.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CallerCancelDuringBackoff(CancellationToken cancellationToken)
+    {
+        var clock = new CountingClock();
+        using var caller = new CancellationTokenSource();
+        await using var policy = CreatePolicy(clock, TimeSpan.FromHours(1), 3, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
+        var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddMinutes(1), clock);
+        var state = new FailureState(false);
+        var call = ExecuteAsync(policy, static (counter, _) => counter.FailAsync(), state, caller.Token, budget).AsTask();
+
+        await caller.CancelAsync();
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(state.Attempts).IsEqualTo(1);
+    }
+
+    /// <summary>Independent clocks retain separate operation and attempt timers.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task IndependentClocksRetainBothLimits(CancellationToken cancellationToken)
+    {
+        var clock = new CountingClock();
+        var budgetClock = new CountingClock();
+        await using var policy = CreatePolicy(clock, TimeSpan.FromHours(1), 1);
+        var budget = ServerDeadlineBudget.Start(budgetClock.GetUtcNow().UtcDateTime.AddHours(2), budgetClock);
+        using var entered = new SemaphoreSlim(0);
+        var call = ExecuteAsync(policy, static (signal, ct) => WaitUntilCanceledAsync(signal, ct), entered, CancellationToken.None, budget).AsTask();
+        _ = await Assert.That(await entered.WaitAsync(Bound, CancellationToken.None)).IsTrue();
+        _ = await Assert.That(clock.TimerCount).IsEqualTo(1);
+        _ = await Assert.That(budgetClock.TimerCount).IsEqualTo(1);
+        clock.Advance(TimeSpan.FromHours(1));
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(error.Message).IsEqualTo("All attempts timed out.");
+    }
+
+    /// <summary>Retrying a timed-out attempt retains the time spent before the next attempt.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RetryKeepsRemainingBudget(CancellationToken cancellationToken)
+    {
+        var clock = new CountingClock();
+        await using var policy = CreatePolicy(clock, TimeSpan.FromHours(1), 3, TimeSpan.Zero, TimeSpan.Zero);
+        var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddMinutes(90), clock);
+        using var attempts = new SemaphoreSlim(0);
+        var call = ExecuteAsync(policy, static (signal, ct) => WaitUntilCanceledAsync(signal, ct), attempts, CancellationToken.None, budget).AsTask();
+        _ = await Assert.That(await attempts.WaitAsync(Bound, CancellationToken.None)).IsTrue();
+        clock.Advance(TimeSpan.FromHours(1));
+        _ = await Assert.That(await attempts.WaitAsync(Bound, CancellationToken.None)).IsTrue();
+        var timerCount = clock.TimerCount;
+        clock.Advance(TimeSpan.FromMinutes(30));
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(timerCount).IsEqualTo(2);
+        _ = await Assert.That(attempts.CurrentCount).IsEqualTo(0);
+        _ = await Assert.That(error.Message).IsEqualTo("Request deadline exceeded.");
+    }
+
     /// <summary>One timer bounds an attempt on a shared clock, including an otherwise infinite attempt.</summary>
     /// <param name="scenario">Zero for attempt expiry, one for a shorter budget, two for an infinite attempt, or three for an early budget timer callback.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -53,29 +138,23 @@ public sealed class ServerPhaseBudgetTests : DisposableServerUnitTestBase
         _ = await Assert.That(error.Message).IsEqualTo(scenario == 0 ? "All attempts timed out." : "Request deadline exceeded.");
     }
 
-    /// <summary>A backoff cannot extend the shared operation budget or start another attempt after expiry.</summary>
-    /// <param name="httpFailure">Whether the attempt fails with an HTTP transport error instead of a gRPC error.</param>
-    /// <param name="advanceTimestamp">Whether the clock timestamp advances along with its timer callbacks.</param>
+    /// <summary>An operation whose budget is already spent never enters the action or creates a timer.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Arguments(false, false)]
-    [Arguments(false, true)]
-    [Arguments(true, false)]
-    [Arguments(true, true)]
-    public async Task BudgetBoundsBackoff(bool httpFailure, bool advanceTimestamp, CancellationToken cancellationToken)
+    public async Task SpentBudgetDoesNotStartAttempt(CancellationToken cancellationToken)
     {
         var clock = new CountingClock();
-        await using var policy = CreatePolicy(clock, TimeSpan.FromHours(1), 3, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
-        var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddMinutes(1), clock);
-        var state = new FailureState(httpFailure);
-        var call = ExecuteAsync(policy, static (counter, _) => counter.FailAsync(), state, CancellationToken.None, budget).AsTask();
-        clock.Advance(TimeSpan.FromMinutes(1) - TimeSpan.FromTicks(1), advanceTimestamp);
-        var pending = !call.IsCompleted;
-        clock.Advance(TimeSpan.FromTicks(1), advanceTimestamp);
-        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
+        await using var policy = CreatePolicy(clock);
+        var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddSeconds(-1), clock);
+        var state = new FailureState(false);
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(
+            ExecuteAsync(policy, static (counter, _) => counter.FailAsync(), state, CancellationToken.None, budget),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
-        _ = await Assert.That(pending).IsTrue();
-        _ = await Assert.That(state.Attempts).IsEqualTo(1);
+        _ = await Assert.That(state.Attempts).IsEqualTo(0);
+        _ = await Assert.That(clock.TimerCount).IsEqualTo(0);
         _ = await Assert.That(error.Message).IsEqualTo("Request deadline exceeded.");
     }
 
@@ -124,86 +203,15 @@ public sealed class ServerPhaseBudgetTests : DisposableServerUnitTestBase
         _ = await Assert.That(budget.Remaining).IsEqualTo(TimeSpan.FromHours(1));
     }
 
-    /// <summary>Caller cancellation during a budget-limited backoff remains caller cancellation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CallerCancelDuringBackoff(CancellationToken cancellationToken)
-    {
-        var clock = new CountingClock();
-        using var caller = new CancellationTokenSource();
-        await using var policy = CreatePolicy(clock, TimeSpan.FromHours(1), 3, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
-        var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddMinutes(1), clock);
-        var state = new FailureState(false);
-        var call = ExecuteAsync(policy, static (counter, _) => counter.FailAsync(), state, caller.Token, budget).AsTask();
-
-        await caller.CancelAsync();
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
-        _ = await Assert.That(state.Attempts).IsEqualTo(1);
-    }
-
-    /// <summary>Retrying a timed-out attempt retains the time spent before the next attempt.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RetryKeepsRemainingBudget(CancellationToken cancellationToken)
-    {
-        var clock = new CountingClock();
-        await using var policy = CreatePolicy(clock, TimeSpan.FromHours(1), 3, TimeSpan.Zero, TimeSpan.Zero);
-        var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddMinutes(90), clock);
-        using var attempts = new SemaphoreSlim(0);
-        var call = ExecuteAsync(policy, static (signal, ct) => WaitUntilCanceledAsync(signal, ct), attempts, CancellationToken.None, budget).AsTask();
-        _ = await Assert.That(await attempts.WaitAsync(Bound, CancellationToken.None)).IsTrue();
-        clock.Advance(TimeSpan.FromHours(1));
-        _ = await Assert.That(await attempts.WaitAsync(Bound, CancellationToken.None)).IsTrue();
-        var timerCount = clock.TimerCount;
-        clock.Advance(TimeSpan.FromMinutes(30));
-        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(timerCount).IsEqualTo(2);
-        _ = await Assert.That(attempts.CurrentCount).IsEqualTo(0);
-        _ = await Assert.That(error.Message).IsEqualTo("Request deadline exceeded.");
-    }
-
-    /// <summary>An operation whose budget is already spent never enters the action or creates a timer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SpentBudgetDoesNotStartAttempt(CancellationToken cancellationToken)
-    {
-        var clock = new CountingClock();
-        await using var policy = CreatePolicy(clock);
-        var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddSeconds(-1), clock);
-        var state = new FailureState(false);
-        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(ExecuteAsync(policy, static (counter, _) => counter.FailAsync(), state, CancellationToken.None, budget), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(state.Attempts).IsEqualTo(0);
-        _ = await Assert.That(clock.TimerCount).IsEqualTo(0);
-        _ = await Assert.That(error.Message).IsEqualTo("Request deadline exceeded.");
-    }
-
-    /// <summary>Independent clocks retain separate operation and attempt timers.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task IndependentClocksRetainBothLimits(CancellationToken cancellationToken)
-    {
-        var clock = new CountingClock();
-        var budgetClock = new CountingClock();
-        await using var policy = CreatePolicy(clock, TimeSpan.FromHours(1), 1);
-        var budget = ServerDeadlineBudget.Start(budgetClock.GetUtcNow().UtcDateTime.AddHours(2), budgetClock);
-        using var entered = new SemaphoreSlim(0);
-        var call = ExecuteAsync(policy, static (signal, ct) => WaitUntilCanceledAsync(signal, ct), entered, CancellationToken.None, budget).AsTask();
-        _ = await Assert.That(await entered.WaitAsync(Bound, CancellationToken.None)).IsTrue();
-        _ = await Assert.That(clock.TimerCount).IsEqualTo(1);
-        _ = await Assert.That(budgetClock.TimerCount).IsEqualTo(1);
-        clock.Advance(TimeSpan.FromHours(1));
-        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(error.Message).IsEqualTo("All attempts timed out.");
-    }
-
     /// <inheritdoc />
     protected override void DisposeManaged() => _testMeter.Dispose();
 
-    private static ValueTask<T> ExecuteAsync<TState, T>(ServerCallPolicy policy, Func<TState, CancellationToken, ValueTask<T>> action, TState state, CancellationToken cancellationToken, ServerDeadlineBudget? budget = null) =>
-        policy.ExecuteAsync(state, action, cancellationToken, budget);
+    private static ValueTask<T> ExecuteAsync<TState, T>(
+        ServerCallPolicy policy,
+        Func<TState, CancellationToken, ValueTask<T>> action,
+        TState state,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? budget = null) => policy.ExecuteAsync(state, action, cancellationToken, budget);
 
     private static async ValueTask<int> WaitUntilCanceledAsync(SemaphoreSlim entered, CancellationToken cancellationToken)
     {
@@ -221,22 +229,22 @@ public sealed class ServerPhaseBudgetTests : DisposableServerUnitTestBase
     private sealed class CountingClock : TimeProvider
     {
         private readonly FakeTimeProvider _clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        private long _timestamp;
         private int _timerCount;
+        private long _timestamp;
 
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
         internal int TimerCount => Volatile.Read(ref _timerCount);
-
-        public override DateTimeOffset GetUtcNow() => _clock.GetUtcNow();
-
-        public override long GetTimestamp() => Volatile.Read(ref _timestamp);
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             _ = Interlocked.Increment(ref _timerCount);
             return _clock.CreateTimer(callback, state, dueTime, period);
         }
+
+        public override long GetTimestamp() => Volatile.Read(ref _timestamp);
+
+        public override DateTimeOffset GetUtcNow() => _clock.GetUtcNow();
 
         internal void Advance(TimeSpan elapsed, bool advanceTimestamp = true)
         {

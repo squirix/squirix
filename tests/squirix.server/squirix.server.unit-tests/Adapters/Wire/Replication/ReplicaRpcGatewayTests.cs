@@ -29,26 +29,6 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
 {
     private const string PeerNodeId = "n0";
 
-    /// <summary>Verifies that the gateway requires a client pool.</summary>
-    [Test]
-    public void GatewayRequiresPool()
-    {
-        IServerClientPool? pool = null;
-
-        _ = NodeExceptionAssert.For<ArgumentNullException>().Throws(pool, static p => _ = new ReplicaRpcGateway(p!));
-    }
-
-    /// <summary>The memory pressure flag of a reply reaches the outcome of the leader; a reply that omits it, as one of an older node, reads as no pressure.</summary>
-    [Test]
-    public async Task AppendReplyCarriesMemoryPressure()
-    {
-        var flagged = ReplicaRpcGateway.MapAppendResponse(new AppendReplicaEntriesResponse { Success = true, Term = 3, LastLogIndex = 9, MemoryPressure = true }, 1);
-        var plain = ReplicaRpcGateway.MapAppendResponse(new AppendReplicaEntriesResponse { Success = true, Term = 3, LastLogIndex = 9 }, 1);
-
-        _ = await Assert.That((flagged.Success, flagged.CurrentTerm, flagged.LastLogIndex, flagged.MemoryPressure)).IsEqualTo((true, 3UL, 9UL, true));
-        _ = await Assert.That(plain.MemoryPressure).IsFalse();
-    }
-
     /// <summary>The time sample survives serialization only for an accepted append with usable clocks.</summary>
     /// <param name="success">Whether the follower accepted the append.</param>
     /// <param name="ticks">The UTC ticks supplied by the follower.</param>
@@ -82,39 +62,15 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
         _ = await Assert.That(result.SentTimestamp).IsEqualTo(sampled ? sent : 0);
     }
 
-    /// <summary>The request of a batch carries each entry as its position and the bytes of the entry, which are the very buffer of the entry.</summary>
+    /// <summary>The memory pressure flag of a reply reaches the outcome of the leader; a reply that omits it, as one of an older node, reads as no pressure.</summary>
     [Test]
-    public async Task RequestCarriesCanonicalBytes()
+    public async Task AppendReplyCarriesMemoryPressure()
     {
-        byte[] first = [1, 2, 3];
-        byte[] second = [4, 5];
-        var batch = new FollowerBatch([new FollowerLogEntry(5, 2, first), new FollowerLogEntry(6, 3, second)], PeerNodeId, 3, 4, 2, 5);
-        var header = Header();
+        var flagged = ReplicaRpcGateway.MapAppendResponse(new AppendReplicaEntriesResponse { Success = true, Term = 3, LastLogIndex = 9, MemoryPressure = true }, 1);
+        var plain = ReplicaRpcGateway.MapAppendResponse(new AppendReplicaEntriesResponse { Success = true, Term = 3, LastLogIndex = 9 }, 1);
 
-        var request = ReplicaRpcGateway.MapRequest(in header, in batch);
-
-        _ = await Assert.That(ReferenceEquals(request.Entries, batch.Entries)).IsTrue();
-        _ = await Assert.That(request.Entries.Count).IsEqualTo(2);
-        _ = await Assert.That((request.Entries[0].LogIndex, request.Entries[0].Term)).IsEqualTo((5UL, 2UL));
-        _ = await Assert.That((request.Entries[1].LogIndex, request.Entries[1].Term)).IsEqualTo((6UL, 3UL));
-        _ = await Assert.That(request.Entries[0].Payload.Equals(first)).IsTrue().Because("The payload must be wrapped, not copied.");
-        _ = await Assert.That(request.Entries[1].Payload.Equals(second)).IsTrue().Because("The payload must be wrapped, not copied.");
-        _ = await Assert.That((request.PrevLogIndex, request.PrevLogTerm, request.LeaderCommitIndex)).IsEqualTo((4UL, 2UL, 5UL));
-    }
-
-    /// <summary>The header of an append and of a vote carries the bytes of the topology fingerprint, wrapped instead of copied.</summary>
-    [Test]
-    public async Task RequestHeaderWrapsTopologyFingerprint()
-    {
-        byte[] fingerprint = [9, 8, 7, 6];
-        var header = Header() with { TopologyFingerprint = fingerprint };
-
-        var mapped = ReplicaRpcGateway.MapHeader(in header);
-        var request = ReplicaRpcGateway.MapRequest(in header, Batch());
-
-        await SequenceAssert.EqualAsync(fingerprint, mapped.TopologyFingerprint.ToArray());
-        await SequenceAssert.EqualAsync(fingerprint, request.Header!.TopologyFingerprint.ToArray());
-        _ = await Assert.That(request.Header.TopologyFingerprint.Equals(fingerprint)).IsTrue().Because("The fingerprint must be wrapped, not copied.");
+        _ = await Assert.That((flagged.Success, flagged.CurrentTerm, flagged.LastLogIndex, flagged.MemoryPressure)).IsEqualTo((true, 3UL, 9UL, true));
+        _ = await Assert.That(plain.MemoryPressure).IsFalse();
     }
 
     /// <summary>Maps the leader identity through the append wire request and leaves older static requests unchanged.</summary>
@@ -158,6 +114,32 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
         _ = await Assert.That(parking.Arrived.IsCompleted).IsFalse();
     }
 
+    /// <summary>A call issued after the pool started to dispose is refused without reaching the transport.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CallAfterPoolDisposeIsRefused(CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("Squirix");
+        using var parking = new ParkingClient();
+        var pool = CreatePool(parking, meter);
+        var gateway = new ReplicaRpcGateway(pool);
+        await pool.DisposeAsync();
+
+        var call = gateway.AppendEntriesAsync(PeerNodeId, Header(), Batch(), cancellationToken);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(call, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(parking.Arrived.IsCompleted).IsFalse();
+    }
+
+    /// <summary>Verifies that the gateway requires a client pool.</summary>
+    [Test]
+    public void GatewayRequiresPool()
+    {
+        IServerClientPool? pool = null;
+
+        _ = NodeExceptionAssert.For<ArgumentNullException>().Throws(pool, static p => _ = new ReplicaRpcGateway(p!));
+    }
+
     /// <summary>Disposing the pool cancels a replication call in flight, which fails, and disposes the call's client only after that.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -178,23 +160,6 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
         _ = await Assert.That(parking.DisposedAfterCancel).IsTrue().Because("The client must outlive the call it was cancelled under.");
     }
 
-    /// <summary>A call issued after the pool started to dispose is refused without reaching the transport.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CallAfterPoolDisposeIsRefused(CancellationToken cancellationToken)
-    {
-        using var meter = new Meter("Squirix");
-        using var parking = new ParkingClient();
-        var pool = CreatePool(parking, meter);
-        var gateway = new ReplicaRpcGateway(pool);
-        await pool.DisposeAsync();
-
-        var call = gateway.AppendEntriesAsync(PeerNodeId, Header(), Batch(), cancellationToken);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(call, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(parking.Arrived.IsCompleted).IsFalse();
-    }
-
     /// <summary>Disposing the pool fails a vote in flight instead of reporting an answer, and disposes the client only after that.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -212,6 +177,58 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
         _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(call, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
         await parking.Cancelled.WaitAsync(cancellationToken);
         _ = await Assert.That(parking.DisposedAfterCancel).IsTrue().Because("The client must outlive the call it was cancelled under.");
+    }
+
+    /// <summary>The request of a batch carries each entry as its position and the bytes of the entry, which are the very buffer of the entry.</summary>
+    [Test]
+    public async Task RequestCarriesCanonicalBytes()
+    {
+        byte[] first = [1, 2, 3];
+        byte[] second = [4, 5];
+        var batch = new FollowerBatch([new FollowerLogEntry(5, 2, first), new FollowerLogEntry(6, 3, second)], PeerNodeId, 3, 4, 2, 5);
+        var header = Header();
+
+        var request = ReplicaRpcGateway.MapRequest(in header, in batch);
+
+        _ = await Assert.That(ReferenceEquals(request.Entries, batch.Entries)).IsTrue();
+        _ = await Assert.That(request.Entries.Count).IsEqualTo(2);
+        _ = await Assert.That((request.Entries[0].LogIndex, request.Entries[0].Term)).IsEqualTo((5UL, 2UL));
+        _ = await Assert.That((request.Entries[1].LogIndex, request.Entries[1].Term)).IsEqualTo((6UL, 3UL));
+        _ = await Assert.That(request.Entries[0].Payload.Equals(first)).IsTrue().Because("The payload must be wrapped, not copied.");
+        _ = await Assert.That(request.Entries[1].Payload.Equals(second)).IsTrue().Because("The payload must be wrapped, not copied.");
+        _ = await Assert.That((request.PrevLogIndex, request.PrevLogTerm, request.LeaderCommitIndex)).IsEqualTo((4UL, 2UL, 5UL));
+    }
+
+    /// <summary>The header of an append and of a vote carries the bytes of the topology fingerprint, wrapped instead of copied.</summary>
+    [Test]
+    public async Task RequestHeaderWrapsTopologyFingerprint()
+    {
+        byte[] fingerprint = [9, 8, 7, 6];
+        var header = Header() with { TopologyFingerprint = fingerprint };
+
+        var mapped = ReplicaRpcGateway.MapHeader(in header);
+        var request = ReplicaRpcGateway.MapRequest(in header, Batch());
+
+        await SequenceAssert.EqualAsync(fingerprint, mapped.TopologyFingerprint.ToArray());
+        await SequenceAssert.EqualAsync(fingerprint, request.Header!.TopologyFingerprint.ToArray());
+        _ = await Assert.That(request.Header.TopologyFingerprint.Equals(fingerprint)).IsTrue().Because("The fingerprint must be wrapped, not copied.");
+    }
+
+    /// <summary>A socket failure during peer connection is reported to replication as an unavailable peer.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SocketFailureIsReportedAsUnavailable(CancellationToken cancellationToken)
+    {
+        using var peer = new NativePeerFixture();
+        await using var pool = peer.CreatePool(
+            resolve: static _ => ValueTask.FromException<EndPoint>(new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.NotConnected))));
+        var gateway = new ReplicaRpcGateway(pool);
+
+        var call = gateway.RequestVoteAsync(NativePeerFixture.Node, Header(), 0, 0, cancellationToken);
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(error.InnerException?.InnerException).IsTypeOf<SocketException>();
     }
 
     /// <summary>Vote and pre-vote calls issued after the pool started to dispose are refused without reaching the transport.</summary>
@@ -252,22 +269,6 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
         _ = await Assert.That(first).IsSameReferenceAs(parking.Arrived).Because("The vote must reach the transport instead of failing while it is built.");
         await pool.DisposeAsync();
         _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(call, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
-    /// <summary>A socket failure during peer connection is reported to replication as an unavailable peer.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SocketFailureIsReportedAsUnavailable(CancellationToken cancellationToken)
-    {
-        using var peer = new NativePeerFixture();
-        await using var pool = peer.CreatePool(resolve: static _ => ValueTask.FromException<EndPoint>(new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.NotConnected))));
-        var gateway = new ReplicaRpcGateway(pool);
-
-        var call = gateway.RequestVoteAsync(NativePeerFixture.Node, Header(), 0, 0, cancellationToken);
-        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-        _ = await Assert.That(error.InnerException?.InnerException).IsTypeOf<SocketException>();
     }
 
     private static FollowerBatch Batch() => new([], PeerNodeId, 1, 0, 0, 0);

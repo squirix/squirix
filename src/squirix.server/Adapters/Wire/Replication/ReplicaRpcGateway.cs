@@ -37,8 +37,13 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
     }
 
     /// <inheritdoc />
-    public Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken) =>
-        RequestTransferAsync(target, header, cancellationToken);
+    public Task<FollowerLogVoteResult> AskVoteAsync(
+        bool preVote,
+        string nodeId,
+        ReplicaRpcHeader header,
+        (ulong Index, ulong Term) last,
+        (TimeSpan Timeout, TimeProvider Clock) replyBudget,
+        CancellationToken cancellationToken) => SendBallotAsync(preVote, nodeId, header, last, replyBudget, cancellationToken);
 
     /// <inheritdoc />
     public Task<FollowerLogVoteResult> PreVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken) =>
@@ -49,28 +54,7 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
         SendBallotAsync(false, nodeId, header, (lastLogIndex, lastLogTerm), null, cancellationToken);
 
     /// <inheritdoc />
-    public Task<FollowerLogVoteResult> AskVoteAsync(
-        bool preVote,
-        string nodeId,
-        ReplicaRpcHeader header,
-        (ulong Index, ulong Term) last,
-        (TimeSpan Timeout, TimeProvider Clock) replyBudget,
-        CancellationToken cancellationToken) =>
-        SendBallotAsync(preVote, nodeId, header, last, replyBudget, cancellationToken);
-
-    /// <summary>Maps the replication envelope identity to its wire message.</summary>
-    /// <param name="header">The envelope identity.</param>
-    /// <returns>The wire header.</returns>
-    internal static EnvelopeHeader MapHeader(in ReplicaRpcHeader header) => new()
-    {
-        SchemaVersion = EnvelopeSchema.Version,
-        GroupId = header.GroupId,
-        TopologyFingerprint = header.TopologyFingerprint,
-        ConfigurationGeneration = header.ConfigurationGeneration,
-        Term = header.Term,
-        LeaderNodeId = header.LeaderNodeId,
-        SenderNodeId = header.SenderNodeId,
-    };
+    public Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken) => RequestTransferAsync(target, header, cancellationToken);
 
     /// <summary>Maps the wire reply of an append to the outcome the leader works with.</summary>
     /// <param name="response">The wire reply.</param>
@@ -88,6 +72,20 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
             SentTimestamp = sampled ? sentTimestamp : 0,
         };
     }
+
+    /// <summary>Maps the replication envelope identity to its wire message.</summary>
+    /// <param name="header">The envelope identity.</param>
+    /// <returns>The wire header.</returns>
+    internal static EnvelopeHeader MapHeader(in ReplicaRpcHeader header) => new()
+    {
+        SchemaVersion = EnvelopeSchema.Version,
+        GroupId = header.GroupId,
+        TopologyFingerprint = header.TopologyFingerprint,
+        ConfigurationGeneration = header.ConfigurationGeneration,
+        Term = header.Term,
+        LeaderNodeId = header.LeaderNodeId,
+        SenderNodeId = header.SenderNodeId,
+    };
 
     /// <summary>Maps an append batch to its wire request; the entry payloads are wrapped, not copied.</summary>
     /// <param name="header">The replication header.</param>

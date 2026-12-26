@@ -88,8 +88,42 @@ internal static partial class CatalogHandoffHost
             await VerifyReplayAsync(receiver, handler, old, key, token);
         }
 
+        private static async Task DeliverTogetherAsync(Authority receiver, IRangeHandoffHandler handler, Delivery old, Delivery next, CancellationToken token)
+        {
+            Task<RangePeerFrame?> first;
+            Task<RangePeerFrame?> second;
+            using (await receiver.Committer.Gate.LockAsync(token))
+            {
+                first = handler.ExecuteRangeAsync(old.Peer, old.Request, token);
+                second = handler.ExecuteRangeAsync(next.Peer, next.Request, token);
+                _ = await Assert.That(first.IsCompleted || second.IsCompleted).IsFalse();
+            }
+
+            var replies = await Task.WhenAll(first, second);
+            _ = await Assert.That(replies[0]?.Record?.Position).IsNotNull();
+            _ = await Assert.That(replies[1]?.Record?.Position).IsEqualTo(replies[0]?.Record?.Position);
+
+            var original = next.Request.Record!;
+            var changed = original with { Digest = (original.Digest[0] == '0' ? "1" : "0") + original.Digest[1..] };
+            try
+            {
+                _ = await receiver.Committer.CommitRangeTransferAsync(changed, token, receiver.Term);
+                throw new InvalidOperationException("A different activation reused the applied receipt.");
+            }
+            catch (ServerCallException error) when (string.Equals(error.Message, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal))
+            {
+                _ = await Assert.That(receiver.Committer.Applier.RangePrefix!.ForkReplay().Latest(original.Identity.Attempt)?.Position).IsEqualTo(replies[0]?.Record?.Position);
+            }
+        }
+
         private static async Task RaceAsync(
-            Authority source, Authority receiver, string add, ClusterDirectHint stale, ClusterDirectHint destination, bool? expected, CancellationToken token)
+            Authority source,
+            Authority receiver,
+            string add,
+            ClusterDirectHint stale,
+            ClusterDirectHint destination,
+            bool? expected,
+            CancellationToken token)
         {
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var left = TryAddAsync(source, stale, "source");
@@ -116,7 +150,7 @@ internal static partial class CatalogHandoffHost
                     return (await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.TryAddEntry, request, TryAddAsyncResponse.Parser, token)).Added;
                 }
                 catch (ServerCallException error) when (!string.Equals(error.Message, ServerOpContract.CommitOutcomeUnknownDetail, StringComparison.Ordinal) &&
-                    error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
+                                                        error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
                 {
                     return null;
                 }
@@ -134,37 +168,12 @@ internal static partial class CatalogHandoffHost
             await VerifyValueAsync(receiver.Address, key, "newer", token);
         }
 
-        private static async Task DeliverTogetherAsync(Authority receiver, IRangeHandoffHandler handler, Delivery old, Delivery next, CancellationToken token)
-        {
-            Task<RangePeerFrame?> first;
-            Task<RangePeerFrame?> second;
-            using (await receiver.Committer.Gate.LockAsync(token))
-            {
-                first = handler.ExecuteRangeAsync(old.Peer, old.Request, token);
-                second = handler.ExecuteRangeAsync(next.Peer, next.Request, token);
-                _ = await Assert.That(first.IsCompleted || second.IsCompleted).IsFalse();
-            }
-
-            var replies = await Task.WhenAll(first, second);
-            _ = await Assert.That(replies[0]?.Record?.Position).IsNotNull();
-            _ = await Assert.That(replies[1]?.Record?.Position).IsEqualTo(replies[0]?.Record?.Position);
-
-            var original = next.Request.Record!;
-            var changed = original with { Digest = (original.Digest[0] == '0' ? "1" : "0") + original.Digest[1..] };
-            try
-            {
-                _ = await receiver.Committer.CommitRangeTransferAsync(changed, token, receiver.Term);
-                throw new InvalidOperationException("A different activation reused the applied receipt.");
-            }
-            catch (ServerCallException error) when (string.Equals(error.Message, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal))
-            {
-                _ = await Assert.That(receiver.Committer.Applier.RangePrefix!.ForkReplay().Latest(original.Identity.Attempt)?.Position)
-                    .IsEqualTo(replies[0]?.Record?.Position);
-            }
-        }
-
         private async Task<(CatalogHostState Current, Delivery Next)> ElectAsync(
-            (ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, Authority former, Delivery old, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            ReplicaNetworkFaults network,
+            Authority former,
+            Delivery old,
+            CancellationToken token)
         {
             var live = Array.FindAll(hosts, host => host.App != former.App);
             _ = network.Connect(live[0].App.Services.Require<CatalogHostState>().LocalNodeId, live[1].App.Services.Require<CatalogHostState>().LocalNodeId);
@@ -179,16 +188,13 @@ internal static partial class CatalogHandoffHost
             return (current, next);
         }
 
-        private sealed record Delivery(string Peer, RangePeerFrame Request);
-
         private sealed record Buffer(WorkerElection Race, IRangeHandoffHandler Inner) : IRangeHandoffHandler
         {
             public async Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken token)
             {
                 // Keep the worker from publishing until both direct deliveries have returned.
-                if (request.Action == RangePeerAction.Read && Race._next.Task.IsCompletedSuccessfully &&
-                    request.Group == request.Identity.Target && request.Identity == (await Race._next.Task).Request.Identity &&
-                    !Volatile.Read(ref Race._released))
+                if (request.Action == RangePeerAction.Read && Race._next.Task.IsCompletedSuccessfully && request.Group == request.Identity.Target &&
+                    request.Identity == (await Race._next.Task).Request.Identity && !Volatile.Read(ref Race._released))
                     return null;
 
                 if (request.Action != RangePeerAction.Append || request.Record?.Step != RangeTransferStep.Activate || Volatile.Read(ref Race._released))
@@ -201,5 +207,7 @@ internal static partial class CatalogHandoffHost
                 return null;
             }
         }
+
+        private sealed record Delivery(string Peer, RangePeerFrame Request);
     }
 }

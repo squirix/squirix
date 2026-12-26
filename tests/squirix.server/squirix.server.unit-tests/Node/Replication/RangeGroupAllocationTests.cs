@@ -74,6 +74,10 @@ public sealed class RangeGroupAllocationTests
 
     private static GenesisManifest Manifest() => new(GenesisManifest.CurrentVersion, Cluster, [Node("c"), Node("a"), Node("b")]);
 
-    private static CatalogNodeIdentity Node(string name) =>
-        new(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+    private static CatalogNodeIdentity Node(string name) => new(
+        name,
+        Guid.NewGuid(),
+        new Uri($"https://{name}.example:5100"),
+        new Uri($"https://{name}.example:6100"),
+        new Uri($"rediss://{name}.example:7100"));
 }

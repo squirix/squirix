@@ -23,26 +23,6 @@ public sealed class RangeBoundaryCodecTests
         await CheckAsync((UInt128)ulong.MaxValue + 1, true, "01").ConfigureAwait(false);
     }
 
-    /// <summary>Checks truncation, surplus payload, unknown tags and illegal end positions.</summary>
-    [Test]
-    public async Task RejectsMalformedFields()
-    {
-        string[] invalid =
-        [
-            string.Empty, "00", "0001020304050607", "00010203040506070809",
-            "0100", "010000000000000000", "02", "FF0000000000000000",
-        ];
-        foreach (var hex in invalid)
-        {
-            var bytes = Convert.FromHexString(hex);
-            _ = await Assert.That(RangeBoundaryCodec.TryRead(bytes, false, out _)).IsFalse();
-            _ = await Assert.That(RangeBoundaryCodec.TryRead(bytes, true, out _)).IsFalse();
-        }
-
-        _ = await Assert.That(RangeBoundaryCodec.TryRead([1], false, out _)).IsFalse();
-        _ = await Assert.That(RangeBoundaryCodec.TryRead(new byte[9], true, out _)).IsFalse();
-    }
-
     /// <summary>Verifies rejection without partially writing a tag or truncating a value.</summary>
     [Test]
     public async Task RejectedWritesLeaveBufferUntouched()
@@ -61,6 +41,26 @@ public sealed class RangeBoundaryCodecTests
             _ = await Assert.That(written).IsEqualTo(0);
             _ = await Assert.That(Convert.ToHexString(bytes)).IsEqualTo("AAAAAAAAAAAAAAAAAA");
         }
+    }
+
+    /// <summary>Checks truncation, surplus payload, unknown tags and illegal end positions.</summary>
+    [Test]
+    public async Task RejectsMalformedFields()
+    {
+        string[] invalid =
+        [
+            string.Empty, "00", "0001020304050607", "00010203040506070809",
+            "0100", "010000000000000000", "02", "FF0000000000000000",
+        ];
+        foreach (var hex in invalid)
+        {
+            var bytes = Convert.FromHexString(hex);
+            _ = await Assert.That(RangeBoundaryCodec.TryRead(bytes, false, out _)).IsFalse();
+            _ = await Assert.That(RangeBoundaryCodec.TryRead(bytes, true, out _)).IsFalse();
+        }
+
+        _ = await Assert.That(RangeBoundaryCodec.TryRead([1], false, out _)).IsFalse();
+        _ = await Assert.That(RangeBoundaryCodec.TryRead(new byte[9], true, out _)).IsFalse();
     }
 
     private static async Task CheckAsync(UInt128 value, bool final, string hex)

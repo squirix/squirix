@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -27,6 +28,43 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Verifies mutation authority, installation, and retry collection.</summary>
 public sealed partial class RangeParticipantMutationTests
 {
+    /// <summary>X04/X20. A well-formed record cannot cross an ownership epoch or mutate a frozen source interval.</summary>
+    /// <param name="frozen">Use the current generation after the fence instead of a different generation.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ColdRecoveryRefusesUnauthorizedMutation(bool frozen, CancellationToken token)
+    {
+        using var root = new TempDirectory("range-invalid-mutation");
+        using var data = new TempDirectory("range-invalid-cache");
+        await using var journal = await StallableJournal.CreateAsync(data, false, token);
+        var harness = new FusedWriteHarness(data, journal);
+        var index = frozen ? 3UL : 2UL;
+        var authority = new RangeMutationCodec(ClusterId, frozen ? Parent : Parent with { Epoch = 2 }, 1);
+        await using (var registry = Registry(root))
+        {
+            var log = await OpenAsync(registry, Source, token);
+            await SeedAsync(log, Source, token);
+            if (frozen)
+            {
+                await AppendAsync(log, Freeze, token);
+                _ = await log.AdvanceAppliedAsync(2, token);
+            }
+
+            _ = await Assert.That(await TryAppendAsync(registry, authority, Removal(index), token)).IsTrue();
+            _ = await log.AdvanceCommitAsync(index, token);
+            _ = await log.AdvanceAppliedAsync(index, token);
+        }
+
+        await using var reopened = Registry(root);
+        var durable = await OpenAsync(reopened, Source, token);
+        var source = MutationParticipant(harness);
+        _ = await Assert.That(source.RestoreAsync(durable, index, token).AsTask()).Throws<InvalidDataException>();
+        _ = await Assert.That(source.Capture(index).IsEmpty).IsTrue();
+        _ = await Assert.That(source.Capture(index - 1).IsEmpty).IsTrue();
+    }
+
     /// <summary>X20. A cold source replays the committed removal and its exact retry receipt before the final fence.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -75,48 +113,11 @@ public sealed partial class RangeParticipantMutationTests
         _ = await Assert.That(suffix[1].PayloadSpan.SequenceEqual(freeze.Encode())).IsTrue();
     }
 
-    /// <summary>X04/X20. A well-formed record cannot cross an ownership epoch or mutate a frozen source interval.</summary>
-    /// <param name="frozen">Use the current generation after the fence instead of a different generation.</param>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task ColdRecoveryRefusesUnauthorizedMutation(bool frozen, CancellationToken token)
-    {
-        using var root = new TempDirectory("range-invalid-mutation");
-        using var data = new TempDirectory("range-invalid-cache");
-        await using var journal = await StallableJournal.CreateAsync(data, false, token);
-        var harness = new FusedWriteHarness(data, journal);
-        var index = frozen ? 3UL : 2UL;
-        var authority = new RangeMutationCodec(ClusterId, frozen ? Parent : Parent with { Epoch = 2 }, 1);
-        await using (var registry = Registry(root))
-        {
-            var log = await OpenAsync(registry, Source, token);
-            await SeedAsync(log, Source, token);
-            if (frozen)
-            {
-                await AppendAsync(log, Freeze, token);
-                _ = await log.AdvanceAppliedAsync(2, token);
-            }
-
-            _ = await Assert.That(await TryAppendAsync(registry, authority, Removal(index), token)).IsTrue();
-            _ = await log.AdvanceCommitAsync(index, token);
-            _ = await log.AdvanceAppliedAsync(index, token);
-        }
-
-        await using var reopened = Registry(root);
-        var durable = await OpenAsync(reopened, Source, token);
-        var source = MutationParticipant(harness);
-        _ = await Assert.That(source.RestoreAsync(durable, index, token).AsTask()).Throws<InvalidDataException>();
-        _ = await Assert.That(source.Capture(index).IsEmpty).IsTrue();
-        _ = await Assert.That(source.Capture(index - 1).IsEmpty).IsTrue();
-    }
-
     /// <summary>X14. A frozen second member excludes the entire remove and cannot become an eviction victim.</summary>
     [Test]
     public async Task RevalidateEveryMemberAtSerialization()
     {
-        var anchor = Removal(3) with { KeyPayload = System.Text.Encoding.UTF8.GetBytes("alpha"), RangeFramed = true };
+        var anchor = Removal(3) with { KeyPayload = Encoding.UTF8.GetBytes("alpha"), RangeFramed = true };
         var keys = ReplicaAtomicRemove.ValidateKeys(["omega", "alpha"]);
         var atomic = anchor with
         {
@@ -142,7 +143,7 @@ public sealed partial class RangeParticipantMutationTests
         var right = new RangeRoute(Guid.NewGuid(), boundary, Parent.End, Parent.Owner, 2);
         var split = new RangeServingPrefix(initial with { Owned = [left, right] });
         _ = await Assert.That(RangeMutationAuthority.Resolve(split, null, anchor)).IsNotNull();
-        _ = await Assert.That(RangeMutationAuthority.Resolve(split, null, anchor with { KeyPayload = System.Text.Encoding.UTF8.GetBytes("omega") })).IsNotNull();
+        _ = await Assert.That(RangeMutationAuthority.Resolve(split, null, anchor with { KeyPayload = Encoding.UTF8.GetBytes("omega") })).IsNotNull();
         _ = await Assert.That(RangeMutationAuthority.Resolve(split, null, decoded)).IsNull();
         _ = NodeExceptionAssert.For<ServerCallException>().Throws((split, atomic), static input => RangeMutationAuthority.Prepare(input.split, null, in input.atomic));
 
@@ -156,7 +157,7 @@ public sealed partial class RangeParticipantMutationTests
         _ = await Assert.That(RangeMutationAuthority.Resolve(held, null, anchor with { EvictedKey = "omega" })).IsNull();
         var expiration = anchor with
         {
-            KeyPayload = System.Text.Encoding.UTF8.GetBytes("omega"),
+            KeyPayload = Encoding.UTF8.GetBytes("omega"),
             OperationScope = ReplicaExpirationOperationId.OperationScope,
             RecordKind = GroupRecordKinds.Expiration,
             MutationKind = ReplicaMutationKinds.Expire,

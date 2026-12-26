@@ -73,8 +73,8 @@ internal sealed class DynamicPeerRelays : IAsyncDisposable
 
     private sealed class ProcessPeerSockets
     {
-        private readonly string _root;
         private readonly int _relayPort;
+        private readonly string _root;
 
         internal ProcessPeerSockets(int pid, int relayPort)
         {
@@ -92,6 +92,12 @@ internal sealed class DynamicPeerRelays : IAsyncDisposable
             return File.Exists(ipv6) && FindInode(ipv6, clientPort, _relayPort) is { } mapped && ContainsSocket(mapped);
         }
 
+        private static int DecodePort(string endpoint)
+        {
+            var separator = endpoint.AsSpan().LastIndexOf(':');
+            return separator >= 0 && int.TryParse(endpoint.AsSpan(separator + 1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var port) ? port : 0;
+        }
+
         private static string? FindInode(string table, int clientPort, int relayPort)
         {
             foreach (var line in File.ReadLines(table))
@@ -102,14 +108,6 @@ internal sealed class DynamicPeerRelays : IAsyncDisposable
             }
 
             return null;
-        }
-
-        private static int DecodePort(string endpoint)
-        {
-            var separator = endpoint.AsSpan().LastIndexOf(':');
-            return separator >= 0 && int.TryParse(endpoint.AsSpan(separator + 1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var port)
-                ? port
-                : 0;
         }
 
         private bool ContainsSocket(string inode)

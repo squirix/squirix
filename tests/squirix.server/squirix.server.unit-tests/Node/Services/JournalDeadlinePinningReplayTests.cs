@@ -38,7 +38,11 @@ public sealed class JournalDeadlinePinningReplayTests : IsolatedStorageTestBase
     public async Task SetPinsAbsoluteDeadlineEverywhere(CancellationToken cancellationToken)
     {
         var written = await Kit.WriteAsync(
-            static (cache, clock, ct) => cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiresUtc: clock.GetUtcNow().UtcDateTime.Add(Ttl)), ct),
+            static (cache, clock, ct) => cache.SetEntryAsync(
+                UnitMutationOpIds.Default,
+                new CacheKey(CacheName, Key),
+                new NodeCacheEntry<string>("v", expiresUtc: clock.GetUtcNow().UtcDateTime.Add(Ttl)),
+                ct),
             TimeSpan.Zero,
             PastStart,
             1,

@@ -61,16 +61,16 @@ internal sealed class RegisterWorkload
         if (writer is not IIdentifiedCache<long> primary || reader is not IIdentifiedCache<long>)
             throw new InvalidOperationException("Process histories require SDK operation identities.");
 
-        var invalidContender = contender != null && (ReferenceEquals(contender, writer) || ReferenceEquals(contender, reader) ||
-            contender is not IIdentifiedCache<long> other || !string.Equals(other.Namespace, primary.Namespace, StringComparison.Ordinal));
+        var invalidContender = contender != null && (ReferenceEquals(contender, writer) || ReferenceEquals(contender, reader) || contender is not IIdentifiedCache<long> other ||
+                                                     !string.Equals(other.Namespace, primary.Namespace, StringComparison.Ordinal));
         return invalidContender
             ? throw new ArgumentException("The competing writer requires an independent client in the same namespace.", nameof(contender))
             : new RegisterWorkload(writer, reader, keys) { Contender = contender, Pace = TimeSpan.FromMilliseconds(100) };
     }
 
-    internal static bool ExpectedFailure(SquirixTransportException error) =>
-        error.Status.IsRouteRefusal || error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded or
-            CacheTransportStatusCode.ResourceExhausted;
+    internal static bool ExpectedFailure(SquirixTransportException error) => error.Status.IsRouteRefusal ||
+                                                                             error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded
+                                                                                 or CacheTransportStatusCode.ResourceExhausted;
 
     /// <summary>Runs the writers and readers of every key at once and completes when all of them have run their operations.</summary>
     /// <param name="writesPerKey">The number of writes of each key.</param>
@@ -126,20 +126,6 @@ internal sealed class RegisterWorkload
 
     private PeriodicTimer? CreatePacer() => Pace is { } pace ? new PeriodicTimer(pace, TimeProvider.System) : null;
 
-    private Task RunCoreAsync((int Writes, int Reads, Task? Until, int After) limit, CancellationToken cancellationToken)
-    {
-        var calls = new Task[(_keys.Length * 2) + (Contender == null ? 0 : 1)];
-        if (Contender != null)
-            calls[^1] = WriteAsync(Contender, _keys[0], (limit.Writes, limit.Until, limit.After), cancellationToken);
-        for (var i = 0; i < _keys.Length; i++)
-        {
-            calls[2 * i] = WriteAsync(_writer, _keys[i], (limit.Writes, limit.Until, limit.After), cancellationToken);
-            calls[(2 * i) + 1] = ReadAsync(_keys[i], (limit.Reads, limit.Until, limit.After), cancellationToken);
-        }
-
-        return Task.WhenAll(calls);
-    }
-
     private async Task ReadAsync(string key, (int Count, Task? Until, int After) limit, CancellationToken cancellationToken)
     {
         await Task.Yield();
@@ -161,6 +147,20 @@ internal sealed class RegisterWorkload
         }
     }
 
+    private Task RunCoreAsync((int Writes, int Reads, Task? Until, int After) limit, CancellationToken cancellationToken)
+    {
+        var calls = new Task[(_keys.Length * 2) + (Contender == null ? 0 : 1)];
+        if (Contender != null)
+            calls[^1] = WriteAsync(Contender, _keys[0], (limit.Writes, limit.Until, limit.After), cancellationToken);
+        for (var i = 0; i < _keys.Length; i++)
+        {
+            calls[2 * i] = WriteAsync(_writer, _keys[i], (limit.Writes, limit.Until, limit.After), cancellationToken);
+            calls[(2 * i) + 1] = ReadAsync(_keys[i], (limit.Reads, limit.Until, limit.After), cancellationToken);
+        }
+
+        return Task.WhenAll(calls);
+    }
+
     private async Task WriteAsync(ICache<long> client, string key, (int Count, Task? Until, int After) limit, CancellationToken cancellationToken)
     {
         await Task.Yield();
@@ -178,7 +178,7 @@ internal sealed class RegisterWorkload
                 await History.WriteRegisterAsync(client, key, value, cancellationToken);
             }
             catch (Exception exception) when (exception is CommitOutcomeUnknownException ||
-                (exception is SquirixTransportException error && (error.Status.IsWindowRefusal || ExpectedFailure(error))))
+                                              (exception is SquirixTransportException error && (error.Status.IsWindowRefusal || ExpectedFailure(error))))
             {
                 // The observer recorded a definite refusal or an unknown outcome before propagation.
             }

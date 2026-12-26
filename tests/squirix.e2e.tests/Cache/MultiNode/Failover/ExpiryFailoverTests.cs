@@ -60,8 +60,18 @@ public sealed class ExpiryFailoverTests
         var (leader, term) = await probe.WaitForNewLeaderAsync(group, formerTerm, FailoverSteps.Bound, cancellationToken);
         _ = await probe.WaitForStableLeaderAsync(group, survivors, FailoverSteps.Bound, cancellationToken);
         var attempts = new List<EventualAttempt>();
-        var throughFirst = await Eventually.SucceedsAsync((Cache: first, Key: key), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
-        var throughSecond = await Eventually.SucceedsAsync((Cache: second, Key: key), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
+        var throughFirst = await Eventually.SucceedsAsync(
+            (Cache: first, Key: key),
+            static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
+        var throughSecond = await Eventually.SucceedsAsync(
+            (Cache: second, Key: key),
+            static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
         var leaderClock = cluster.Cluster[leader].GetRequiredService<TimeProvider>();
         var leaderNow = leaderClock.GetUtcNow();
 

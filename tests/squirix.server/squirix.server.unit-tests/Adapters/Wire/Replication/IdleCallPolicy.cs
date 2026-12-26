@@ -17,6 +17,9 @@ internal sealed class IdleCallPolicy : IServerCallPolicy
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
-    public ValueTask<T> ExecuteAsync<TState, T>(TState state, Func<TState, CancellationToken, ValueTask<T>> action, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null) =>
-        throw new NotSupportedException("IdleCallPolicy does not execute calls.");
+    public ValueTask<T> ExecuteAsync<TState, T>(
+        TState state,
+        Func<TState, CancellationToken, ValueTask<T>> action,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null) => throw new NotSupportedException("IdleCallPolicy does not execute calls.");
 }

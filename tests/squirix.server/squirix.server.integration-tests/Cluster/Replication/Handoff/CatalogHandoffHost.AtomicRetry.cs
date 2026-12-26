@@ -23,22 +23,6 @@ internal static partial class CatalogHandoffHost
 {
     private static class AtomicRetry
     {
-        internal static async Task VerifyAtomicRetryAsync((ServerApplication App, Uri Address)[] nodes, CancellationToken token)
-        {
-            var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
-            var catalog = metadata.App.Services.Require<CatalogHostState>();
-            await CatalogElectionDiagnostics.WaitForInitialRangesAsync(nodes, catalog, token);
-            var view = catalog.Current!;
-            var route = view.Ranges!.Routes[0];
-            var source = await FindLeaderAsync(nodes, route.Owner.ToString("N"), null, token);
-            await WaitForCatalogAsync(source, view.Revision, token);
-            var first = CatalogTestHost.KeyInRange(in route, "atomic-left");
-            var second = CatalogTestHost.KeyInRange(in route, "atomic-right");
-            await CursorWire.WriteNativeAsync(source, route.Epoch, first, "one", token);
-            await CursorWire.WriteNativeAsync(source, route.Epoch, second, "two", token);
-            await LoseAtomicReplyAsync(nodes, source, (first, second), new AtomicRemoveHistory(), token);
-        }
-
         internal static async Task LoseAtomicReplyAsync(
             (ServerApplication App, Uri Address)[] nodes,
             Authority source,
@@ -76,9 +60,7 @@ internal static partial class CatalogHandoffHost
             var events = history.Snapshot();
             var order = AtomicRemoveHistory.Witness(events);
             var evidence = new AtomicEvidence(first, second, request.OperationId, invoked, lostAt, retryAt, source.Term, next.Term, events, order);
-            await Console.Out.WriteLineAsync(
-                ("atomic-history " + JsonSerializer.Serialize(evidence, EvidenceJsonContext.Default.AtomicEvidence)).AsMemory(),
-                token);
+            await Console.Out.WriteLineAsync(("atomic-history " + JsonSerializer.Serialize(evidence, EvidenceJsonContext.Default.AtomicEvidence)).AsMemory(), token);
             _ = await Assert.That(order).IsNotNull();
 
             await Console.Out.WriteLineAsync($"atomic-retry id={request.OperationId} term={source.Term}->{next.Term} removed={replay.Removed} replacements=2".AsMemory(), token);
@@ -105,6 +87,22 @@ internal static partial class CatalogHandoffHost
                         string.Equals(key, first, StringComparison.Ordinal) ? 1 : 2);
                 }
             }
+        }
+
+        internal static async Task VerifyAtomicRetryAsync((ServerApplication App, Uri Address)[] nodes, CancellationToken token)
+        {
+            var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
+            var catalog = metadata.App.Services.Require<CatalogHostState>();
+            await CatalogElectionDiagnostics.WaitForInitialRangesAsync(nodes, catalog, token);
+            var view = catalog.Current!;
+            var route = view.Ranges!.Routes[0];
+            var source = await FindLeaderAsync(nodes, route.Owner.ToString("N"), null, token);
+            await WaitForCatalogAsync(source, view.Revision, token);
+            var first = CatalogTestHost.KeyInRange(in route, "atomic-left");
+            var second = CatalogTestHost.KeyInRange(in route, "atomic-right");
+            await CursorWire.WriteNativeAsync(source, route.Epoch, first, "one", token);
+            await CursorWire.WriteNativeAsync(source, route.Epoch, second, "two", token);
+            await LoseAtomicReplyAsync(nodes, source, (first, second), new AtomicRemoveHistory(), token);
         }
 
         private static async Task<(int Invoked, int LostAt)> InterruptAtomicAsync(

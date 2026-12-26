@@ -18,13 +18,11 @@ internal sealed class RangeKeyInventory
 
     internal static void ValidateBounds(ulong start, UInt128 end)
     {
-        if (end <= start || end > ((UInt128)1 << 64))
+        if (end <= start || end > (UInt128)1 << 64)
             throw new ArgumentOutOfRangeException(nameof(end));
     }
 
     internal void Add(in Position position) => _ = _keys.Add(position);
-
-    internal void Remove(SlotKey key) => _ = _keys.Remove(Position.For(key));
 
     internal int CopyRangeKeys(ulong start, UInt128 end, SlotKey? after, Span<SlotKey> page)
     {
@@ -58,18 +56,10 @@ internal sealed class RangeKeyInventory
         return count;
     }
 
+    internal void Remove(SlotKey key) => _ = _keys.Remove(Position.For(key));
+
     internal readonly record struct Position(UInt128 Hash, SlotKey Key) : IComparable<Position>
     {
-        public static bool operator <(in Position left, in Position right)
-        {
-            return left.CompareTo(right) < 0;
-        }
-
-        public static bool operator <=(in Position left, in Position right)
-        {
-            return left.CompareTo(right) <= 0;
-        }
-
         public static bool operator >(in Position left, in Position right)
         {
             return left.CompareTo(right) > 0;
@@ -78,6 +68,16 @@ internal sealed class RangeKeyInventory
         public static bool operator >=(in Position left, in Position right)
         {
             return left.CompareTo(right) >= 0;
+        }
+
+        public static bool operator <(in Position left, in Position right)
+        {
+            return left.CompareTo(right) < 0;
+        }
+
+        public static bool operator <=(in Position left, in Position right)
+        {
+            return left.CompareTo(right) <= 0;
         }
 
         public int CompareTo(Position other)

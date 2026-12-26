@@ -16,6 +16,31 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 /// <summary>Verifies batch completion and failure drains assign each buffer, counter and ack to exactly one owner.</summary>
 public sealed class PendingAppendBatchTests
 {
+    /// <summary>A completed batch keeps its ownership when a later drain takes unrelated appends.</summary>
+    [Test]
+    public async Task BatchBeforeDrainKeepsItsCompletions()
+    {
+        var registry = new PendingAppendRegistry();
+        var counter = new MutableInt32();
+        var first = Track(registry, counter, 32);
+        var second = Track(registry, counter, 48);
+        var unrelated = Track(registry, counter, 64);
+        var completed = new List<PendingAppendEntry>();
+
+        registry.UntrackBatch([first, second], completed);
+        _ = await Assert.That(registry.PendingBytes).IsEqualTo(64L);
+        _ = await Assert.That(registry.PendingCount).IsEqualTo(1);
+        var reason = new InvalidOperationException("pipeline failed");
+        _ = await Assert.That(registry.FailAll(reason, NullLogger.Instance, counter)).IsEqualTo(1);
+        _ = await Assert.That(first.Ack?.Task.IsCompleted).IsFalse();
+        _ = await Assert.That(second.Ack?.Task.IsCompleted).IsFalse();
+        _ = await Assert.That(unrelated.Ack?.Task.Exception?.InnerException).IsSameReferenceAs(reason);
+        for (var i = 0; i < completed.Count; i++)
+            ReturnOwned(completed[i], counter);
+        _ = await Assert.That(counter.Value).IsEqualTo(0);
+        _ = await Assert.That(registry.ReturnQuarantinedBuffers()).IsEqualTo(1);
+    }
+
     /// <summary>Missing and duplicate items cannot claim another entry or decrement pending counters twice.</summary>
     [Test]
     public async Task BatchClaimsOnlyRemainingUniqueEntries()
@@ -84,31 +109,6 @@ public sealed class PendingAppendBatchTests
         _ = await Assert.That(second.Ack?.Task.Exception?.InnerException).IsSameReferenceAs(reason);
         _ = await Assert.That(registry.ReturnQuarantinedBuffers()).IsEqualTo(2);
         _ = await Assert.That(registry.ReturnQuarantinedBuffers()).IsEqualTo(0);
-    }
-
-    /// <summary>A completed batch keeps its ownership when a later drain takes unrelated appends.</summary>
-    [Test]
-    public async Task BatchBeforeDrainKeepsItsCompletions()
-    {
-        var registry = new PendingAppendRegistry();
-        var counter = new MutableInt32();
-        var first = Track(registry, counter, 32);
-        var second = Track(registry, counter, 48);
-        var unrelated = Track(registry, counter, 64);
-        var completed = new List<PendingAppendEntry>();
-
-        registry.UntrackBatch([first, second], completed);
-        _ = await Assert.That(registry.PendingBytes).IsEqualTo(64L);
-        _ = await Assert.That(registry.PendingCount).IsEqualTo(1);
-        var reason = new InvalidOperationException("pipeline failed");
-        _ = await Assert.That(registry.FailAll(reason, NullLogger.Instance, counter)).IsEqualTo(1);
-        _ = await Assert.That(first.Ack?.Task.IsCompleted).IsFalse();
-        _ = await Assert.That(second.Ack?.Task.IsCompleted).IsFalse();
-        _ = await Assert.That(unrelated.Ack?.Task.Exception?.InnerException).IsSameReferenceAs(reason);
-        for (var i = 0; i < completed.Count; i++)
-            ReturnOwned(completed[i], counter);
-        _ = await Assert.That(counter.Value).IsEqualTo(0);
-        _ = await Assert.That(registry.ReturnQuarantinedBuffers()).IsEqualTo(1);
     }
 
     /// <summary>A simultaneous total drain and batch completion never share ownership or leak a counter slot.</summary>

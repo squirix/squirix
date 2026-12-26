@@ -17,26 +17,47 @@ namespace Squirix.UnitTests.Cluster;
 /// <summary>Exercises shared asynchronous request completion over a single TLS connection.</summary>
 public sealed class AsyncBinaryCompletionTests
 {
-    /// <summary>Checks every asynchronous wire operation against its request and response type.</summary>
+    /// <summary>Checks cancellation, deadline outcomes, and connection reuse after a late reply.</summary>
+    /// <param name="read">Whether the operation can be retried after a deadline.</param>
+    /// <param name="callerCancels">Whether cancellation comes directly from the caller.</param>
+    /// <param name="keepOtherCall">Whether another request still needs the connection.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public Task RoundTripsAllAsyncOperations(CancellationToken cancellationToken) => WithPeerAsync(VerifyAllOperationsAsync, cancellationToken);
+    [Arguments(false, true, true)]
+    [Arguments(false, false, true)]
+    [Arguments(false, false, false)]
+    [Arguments(true, true, true)]
+    [Arguments(true, false, true)]
+    [Arguments(true, false, false)]
+    public Task CompletionPreservesWireLifetime(bool read, bool callerCancels, bool keepOtherCall, CancellationToken cancellationToken) => WithPeerAsync(
+        (client, stream, token) => read
+            ? VerifyLifetimeAsync(client, stream, ReadLifetime, callerCancels, keepOtherCall, token)
+            : VerifyLifetimeAsync(client, stream, MutationLifetime, callerCancels, keepOtherCall, token),
+        cancellationToken);
 
     /// <summary>Reads replies across both buffer boundaries without changing a previously returned payload.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task FragmentedRepliesSurviveBufferGrowth(CancellationToken cancellationToken) => WithPeerAsync(VerifyFragmentedRepliesAsync, cancellationToken);
 
-    /// <summary>Observes mutation identity on the actual connection and checks that retries reuse it.</summary>
-    /// <param name="replay">Whether the server advertises mutation replay.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>Checks that inline encoding preserves UTF-8, lengths and binary tails at the frame boundary.</summary>
+    /// <param name="length">The size of the inline destination relative to the encoded message.</param>
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public Task MutationIdentityFollowsHandshake(bool replay, CancellationToken cancellationToken) => WithPeerAsync(
-        (client, stream, token) => VerifyMutationIdentityAsync(client, stream, replay, token),
-        cancellationToken,
-        replay);
+    [Arguments(-1)]
+    [Arguments(0)]
+    [Arguments(1)]
+    public async Task InlineFramesMatchTheFullEncoding(int length)
+    {
+        var payload = new byte[] { 11, 19, 0, 255 };
+        var request = new SetDistributedAsyncRequest { CacheName = "кэш", Key = "項目😀", Value = payload };
+        var expected = request.ToByteArray();
+        var destination = new byte[expected.Length + length];
+        var measured = request.WriteOrMeasure(destination, null, out var borrowsPayload);
+        _ = await Assert.That(measured).IsEqualTo(expected.Length);
+        _ = await Assert.That(borrowsPayload).IsTrue();
+        if (length >= 0)
+            _ = await Assert.That(destination.AsSpan(0, measured).SequenceEqual(expected)).IsTrue();
+    }
 
     /// <summary>Keeps prepared frames valid when a later attempt negotiates a different replay capability.</summary>
     /// <param name="traced">Whether the prepared frame contains an activity envelope.</param>
@@ -67,42 +88,91 @@ public sealed class AsyncBinaryCompletionTests
         await AssertDistributedSetFrameAsync(replicatedRetry, request.OperationId, value);
     }
 
-    /// <summary>Checks that inline encoding preserves UTF-8, lengths and binary tails at the frame boundary.</summary>
-    /// <param name="length">The size of the inline destination relative to the encoded message.</param>
-    [Test]
-    [Arguments(-1)]
-    [Arguments(0)]
-    [Arguments(1)]
-    public async Task InlineFramesMatchTheFullEncoding(int length)
-    {
-        var payload = new byte[] { 11, 19, 0, 255 };
-        var request = new SetDistributedAsyncRequest { CacheName = "кэш", Key = "項目😀", Value = payload };
-        var expected = request.ToByteArray();
-        var destination = new byte[expected.Length + length];
-        var measured = request.WriteOrMeasure(destination, null, out var borrowsPayload);
-        _ = await Assert.That(measured).IsEqualTo(expected.Length);
-        _ = await Assert.That(borrowsPayload).IsTrue();
-        if (length >= 0)
-            _ = await Assert.That(destination.AsSpan(0, measured).SequenceEqual(expected)).IsTrue();
-    }
-
-    /// <summary>Checks cancellation, deadline outcomes, and connection reuse after a late reply.</summary>
-    /// <param name="read">Whether the operation can be retried after a deadline.</param>
-    /// <param name="callerCancels">Whether cancellation comes directly from the caller.</param>
-    /// <param name="keepOtherCall">Whether another request still needs the connection.</param>
+    /// <summary>Observes mutation identity on the actual connection and checks that retries reuse it.</summary>
+    /// <param name="replay">Whether the server advertises mutation replay.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Arguments(false, true, true)]
-    [Arguments(false, false, true)]
-    [Arguments(false, false, false)]
-    [Arguments(true, true, true)]
-    [Arguments(true, false, true)]
-    [Arguments(true, false, false)]
-    public Task CompletionPreservesWireLifetime(bool read, bool callerCancels, bool keepOtherCall, CancellationToken cancellationToken) => WithPeerAsync(
-        (client, stream, token) => read
-            ? VerifyLifetimeAsync(client, stream, ReadLifetime, callerCancels, keepOtherCall, token)
-            : VerifyLifetimeAsync(client, stream, MutationLifetime, callerCancels, keepOtherCall, token),
-        cancellationToken);
+    [Arguments(false)]
+    [Arguments(true)]
+    public Task MutationIdentityFollowsHandshake(bool replay, CancellationToken cancellationToken) => WithPeerAsync(
+        (client, stream, token) => VerifyMutationIdentityAsync(client, stream, replay, token),
+        cancellationToken,
+        replay);
+
+    /// <summary>Checks every asynchronous wire operation against its request and response type.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public Task RoundTripsAllAsyncOperations(CancellationToken cancellationToken) => WithPeerAsync(VerifyAllOperationsAsync, cancellationToken);
+
+    private static async Task AssertDistributedSetFrameAsync(BinaryClientRequest request, string operationId, byte[] value)
+    {
+        var frame = new byte[Frames.RequestBytes + request.Size];
+        request.WriteTo(frame, 5);
+        ReadOnlyMemory<byte> payload = frame.AsMemory(Frames.RequestBytes);
+        if ((request.Control & Frames.TracedRequest) != 0)
+            payload = BinaryTracedRequest.Parser.ParseFrom(payload.Span).Payload;
+
+        var decoded = SetDistributedAsyncRequest.Parser.ParseFrom(payload.Span);
+        _ = await Assert.That(decoded.OperationId).IsEqualTo(operationId);
+        _ = await Assert.That(decoded.TtlTicks).IsEqualTo(100L);
+        _ = await Assert.That(decoded.SlidingTicks).IsEqualTo(20L);
+        _ = await Assert.That(decoded.Value.Span.SequenceEqual(value)).IsTrue();
+    }
+
+    private static BinaryCallOptions LiveCallOptions(CancellationToken token) => new(DateTime.UtcNow.AddSeconds(15), token, token);
+
+    private static async Task RoundTripAsync<TRequest, TResponse>(
+        BinaryCacheClient client,
+        SslStream stream,
+        BinaryOperation operation,
+        TRequest request,
+        TResponse reply,
+        Func<BinaryCacheClient, TRequest, BinaryCallOptions, Task<TResponse>> send,
+        CancellationToken token)
+        where TRequest : WireMessage
+        where TResponse : WireMessage
+    {
+        var pending = send(client, request, LiveCallOptions(token));
+        var id = await ReadRequestAsync(stream, operation, request, token);
+        await ReplyAsync(stream, id, reply, token);
+        var result = await pending.WaitAsync(token);
+        _ = await Assert.That(result.ToByteArray().AsSpan().SequenceEqual(reply.ToByteArray())).IsTrue();
+    }
+
+    private static async Task VerifyAllOperationsAsync(BinaryCacheClient client, SslStream stream, CancellationToken token)
+    {
+        await VerifyNativeReadsAsync(client, stream, token);
+        await VerifyNativeMutationsAsync(client, stream, token);
+        await VerifyDistributedOperationsAsync(client, stream, token);
+    }
+
+    private static async Task VerifyDistributedOperationsAsync(BinaryCacheClient client, SslStream stream, CancellationToken token)
+    {
+        await RoundTripAsync(
+            client,
+            stream,
+            BinaryOperation.SetDistributed,
+            new SetDistributedAsyncRequest { CacheName = "default", Key = "round-trip" },
+            new SetAsyncResponse(),
+            static (peer, request, options) => peer.SetDistributedAsync(request, in options).AsTask(),
+            token);
+        await RoundTripAsync(
+            client,
+            stream,
+            BinaryOperation.GetDistributed,
+            new GetDistributedAsyncRequest { CacheName = "default", Key = "round-trip" },
+            new GetDistributedAsyncResponse { Found = true },
+            static (peer, request, options) => peer.GetDistributedAsync(request, in options).AsTask(),
+            token);
+        await RoundTripAsync(
+            client,
+            stream,
+            BinaryOperation.RefreshDistributed,
+            new RefreshDistributedAsyncRequest { CacheName = "default", Key = "round-trip" },
+            new RefreshDistributedAsyncResponse(),
+            static (peer, request, options) => peer.RefreshDistributedAsync(request, in options).AsTask(),
+            token);
+    }
 
     private static async Task VerifyFragmentedRepliesAsync(BinaryCacheClient client, SslStream stream, CancellationToken token)
     {
@@ -134,11 +204,63 @@ public sealed class AsyncBinaryCompletionTests
         }
     }
 
-    private static async Task VerifyAllOperationsAsync(BinaryCacheClient client, SslStream stream, CancellationToken token)
+    private static async Task VerifyLifetimeAsync<TRequest, TResponse>(
+        BinaryCacheClient client,
+        SslStream stream,
+        LifetimeOperation<TRequest, TResponse> operation,
+        bool callerCancels,
+        bool keepOtherCall,
+        CancellationToken token)
+        where TRequest : WireMessage
+        where TResponse : WireMessage
     {
-        await VerifyNativeReadsAsync(client, stream, token);
-        await VerifyNativeMutationsAsync(client, stream, token);
-        await VerifyDistributedOperationsAsync(client, stream, token);
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(caller.Token);
+        var deadline = DateTime.UtcNow.AddSeconds(3);
+        var first = operation.Send(client, operation.Request, new BinaryCallOptions(deadline, attempt.Token, caller.Token));
+        var firstId = await ReadRequestAsync(stream, operation.Code, operation.Request, token);
+        var second = keepOtherCall ? operation.Send(client, operation.Request, LiveCallOptions(token)) : null;
+        var secondId = second == null ? -1 : await ReadRequestAsync(stream, operation.Code, operation.Request, token);
+
+        if (callerCancels)
+        {
+            await caller.CancelAsync();
+        }
+        else
+        {
+            var remaining = deadline - DateTime.UtcNow;
+            attempt.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+        }
+
+        if (callerCancels || !operation.UnknownOnDeadline)
+        {
+            var failure = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, TResponse>(
+                new ValueTask<TResponse>(first),
+                TimeSpan.FromSeconds(5),
+                TimeProvider.System,
+                token);
+            _ = await Assert.That(failure.CancellationToken).IsEqualTo(attempt.Token);
+        }
+        else
+        {
+            var failure = await AsyncAssert.ThrowsAsync<SquirixTransportException, TResponse>(new ValueTask<TResponse>(first), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That(failure.Status.Detail).IsEqualTo(CommitOutcomeUnknownException.StableDetail);
+        }
+
+        if (second == null)
+        {
+            var endOfFile = await stream.ReadAsync(new byte[1], token);
+            _ = await Assert.That(endOfFile).IsEqualTo(0);
+            return;
+        }
+
+        _ = await Assert.That(secondId).IsNotEqualTo(firstId);
+        _ = await Assert.That(second.IsCompleted).IsFalse();
+        await ReplyAsync(stream, firstId, operation.LateReply, token);
+        await ReplyAsync(stream, secondId, operation.Reply, token);
+        var result = await second.WaitAsync(token);
+        _ = await Assert.That(result.ToByteArray().AsSpan().SequenceEqual(operation.Reply.ToByteArray())).IsTrue();
+        await RoundTripAsync(client, stream, operation.Code, operation.Request, operation.Reply, operation.Send, token);
     }
 
     private static async Task VerifyMutationIdentityAsync(BinaryCacheClient client, SslStream stream, bool replay, CancellationToken token)
@@ -155,49 +277,6 @@ public sealed class AsyncBinaryCompletionTests
 
         await RoundTripAsync(client, stream, BinaryOperation.Remove, request, reply, static (peer, wire, options) => peer.RemoveAsync(wire, in options).AsTask(), token);
         _ = await Assert.That(request.OperationId).IsEqualTo(firstIdentity);
-    }
-
-    private static async Task AssertDistributedSetFrameAsync(BinaryClientRequest request, string operationId, byte[] value)
-    {
-        var frame = new byte[Frames.RequestBytes + request.Size];
-        request.WriteTo(frame, 5);
-        ReadOnlyMemory<byte> payload = frame.AsMemory(Frames.RequestBytes);
-        if ((request.Control & Frames.TracedRequest) != 0)
-            payload = BinaryTracedRequest.Parser.ParseFrom(payload.Span).Payload;
-
-        var decoded = SetDistributedAsyncRequest.Parser.ParseFrom(payload.Span);
-        _ = await Assert.That(decoded.OperationId).IsEqualTo(operationId);
-        _ = await Assert.That(decoded.TtlTicks).IsEqualTo(100L);
-        _ = await Assert.That(decoded.SlidingTicks).IsEqualTo(20L);
-        _ = await Assert.That(decoded.Value.Span.SequenceEqual(value)).IsTrue();
-    }
-
-    private static async Task VerifyNativeReadsAsync(BinaryCacheClient client, SslStream stream, CancellationToken token)
-    {
-        await RoundTripAsync(
-            client,
-            stream,
-            BinaryOperation.GetEntry,
-            new GetEntryAsyncRequest { CacheName = "default", Key = "round-trip" },
-            new GetEntryAsyncResponse { Found = true },
-            static (peer, request, options) => peer.GetEntryAsync(request, in options).AsTask(),
-            token);
-        await RoundTripAsync(
-            client,
-            stream,
-            BinaryOperation.GetValue,
-            new GetValueAsyncRequest { CacheName = "default", Key = "round-trip" },
-            new GetValueAsyncResponse { Found = true },
-            static (peer, request, options) => peer.GetValueAsync(request, in options).AsTask(),
-            token);
-        await RoundTripAsync(
-            client,
-            stream,
-            BinaryOperation.GetExpiration,
-            new GetExpirationAsyncRequest { CacheName = "default", Key = "round-trip" },
-            new GetExpirationAsyncResponse { Found = true },
-            static (peer, request, options) => peer.GetExpirationAsync(request, in options).AsTask(),
-            token);
     }
 
     private static async Task VerifyNativeMutationsAsync(BinaryCacheClient client, SslStream stream, CancellationToken token)
@@ -260,110 +339,31 @@ public sealed class AsyncBinaryCompletionTests
             token);
     }
 
-    private static async Task VerifyDistributedOperationsAsync(BinaryCacheClient client, SslStream stream, CancellationToken token)
+    private static async Task VerifyNativeReadsAsync(BinaryCacheClient client, SslStream stream, CancellationToken token)
     {
         await RoundTripAsync(
             client,
             stream,
-            BinaryOperation.SetDistributed,
-            new SetDistributedAsyncRequest { CacheName = "default", Key = "round-trip" },
-            new SetAsyncResponse(),
-            static (peer, request, options) => peer.SetDistributedAsync(request, in options).AsTask(),
+            BinaryOperation.GetEntry,
+            new GetEntryAsyncRequest { CacheName = "default", Key = "round-trip" },
+            new GetEntryAsyncResponse { Found = true },
+            static (peer, request, options) => peer.GetEntryAsync(request, in options).AsTask(),
             token);
         await RoundTripAsync(
             client,
             stream,
-            BinaryOperation.GetDistributed,
-            new GetDistributedAsyncRequest { CacheName = "default", Key = "round-trip" },
-            new GetDistributedAsyncResponse { Found = true },
-            static (peer, request, options) => peer.GetDistributedAsync(request, in options).AsTask(),
+            BinaryOperation.GetValue,
+            new GetValueAsyncRequest { CacheName = "default", Key = "round-trip" },
+            new GetValueAsyncResponse { Found = true },
+            static (peer, request, options) => peer.GetValueAsync(request, in options).AsTask(),
             token);
         await RoundTripAsync(
             client,
             stream,
-            BinaryOperation.RefreshDistributed,
-            new RefreshDistributedAsyncRequest { CacheName = "default", Key = "round-trip" },
-            new RefreshDistributedAsyncResponse(),
-            static (peer, request, options) => peer.RefreshDistributedAsync(request, in options).AsTask(),
+            BinaryOperation.GetExpiration,
+            new GetExpirationAsyncRequest { CacheName = "default", Key = "round-trip" },
+            new GetExpirationAsyncResponse { Found = true },
+            static (peer, request, options) => peer.GetExpirationAsync(request, in options).AsTask(),
             token);
     }
-
-    private static async Task VerifyLifetimeAsync<TRequest, TResponse>(
-        BinaryCacheClient client,
-        SslStream stream,
-        LifetimeOperation<TRequest, TResponse> operation,
-        bool callerCancels,
-        bool keepOtherCall,
-        CancellationToken token)
-        where TRequest : WireMessage
-        where TResponse : WireMessage
-    {
-        using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
-        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(caller.Token);
-        var deadline = DateTime.UtcNow.AddSeconds(3);
-        var first = operation.Send(client, operation.Request, new BinaryCallOptions(deadline, attempt.Token, caller.Token));
-        var firstId = await ReadRequestAsync(stream, operation.Code, operation.Request, token);
-        var second = keepOtherCall ? operation.Send(client, operation.Request, LiveCallOptions(token)) : null;
-        var secondId = second == null ? -1 : await ReadRequestAsync(stream, operation.Code, operation.Request, token);
-
-        if (callerCancels)
-        {
-            await caller.CancelAsync();
-        }
-        else
-        {
-            var remaining = deadline - DateTime.UtcNow;
-            attempt.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
-        }
-
-        if (callerCancels || !operation.UnknownOnDeadline)
-        {
-            var failure = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, TResponse>(
-                new ValueTask<TResponse>(first),
-                TimeSpan.FromSeconds(5),
-                TimeProvider.System,
-                token);
-            _ = await Assert.That(failure.CancellationToken).IsEqualTo(attempt.Token);
-        }
-        else
-        {
-            var failure = await AsyncAssert.ThrowsAsync<SquirixTransportException, TResponse>(new ValueTask<TResponse>(first), TimeSpan.FromSeconds(5), TimeProvider.System, token);
-            _ = await Assert.That(failure.Status.Detail).IsEqualTo(CommitOutcomeUnknownException.StableDetail);
-        }
-
-        if (second == null)
-        {
-            var endOfFile = await stream.ReadAsync(new byte[1], token);
-            _ = await Assert.That(endOfFile).IsEqualTo(0);
-            return;
-        }
-
-        _ = await Assert.That(secondId).IsNotEqualTo(firstId);
-        _ = await Assert.That(second.IsCompleted).IsFalse();
-        await ReplyAsync(stream, firstId, operation.LateReply, token);
-        await ReplyAsync(stream, secondId, operation.Reply, token);
-        var result = await second.WaitAsync(token);
-        _ = await Assert.That(result.ToByteArray().AsSpan().SequenceEqual(operation.Reply.ToByteArray())).IsTrue();
-        await RoundTripAsync(client, stream, operation.Code, operation.Request, operation.Reply, operation.Send, token);
-    }
-
-    private static async Task RoundTripAsync<TRequest, TResponse>(
-        BinaryCacheClient client,
-        SslStream stream,
-        BinaryOperation operation,
-        TRequest request,
-        TResponse reply,
-        Func<BinaryCacheClient, TRequest, BinaryCallOptions, Task<TResponse>> send,
-        CancellationToken token)
-        where TRequest : WireMessage
-        where TResponse : WireMessage
-    {
-        var pending = send(client, request, LiveCallOptions(token));
-        var id = await ReadRequestAsync(stream, operation, request, token);
-        await ReplyAsync(stream, id, reply, token);
-        var result = await pending.WaitAsync(token);
-        _ = await Assert.That(result.ToByteArray().AsSpan().SequenceEqual(reply.ToByteArray())).IsTrue();
-    }
-
-    private static BinaryCallOptions LiveCallOptions(CancellationToken token) => new(DateTime.UtcNow.AddSeconds(15), token, token);
 }

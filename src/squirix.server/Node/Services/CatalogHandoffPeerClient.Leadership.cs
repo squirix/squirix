@@ -35,13 +35,7 @@ internal sealed partial class CatalogHandoffPeerClient
         foreach (var voter in placement.EffectiveVoters)
         {
             token.ThrowIfCancellationRequested();
-            var reply = await ContactControlAsync(
-                voter,
-                PeerOperation.RangeLeadership,
-                request,
-                RangeLeadershipFrame.Parser,
-                local,
-                token).ConfigureAwait(false);
+            var reply = await ContactControlAsync(voter, PeerOperation.RangeLeadership, request, RangeLeadershipFrame.Parser, local, token).ConfigureAwait(false);
             if (reply != null && request.Matches(reply))
                 return new RangeLeadershipDriver.Observation(voter, reply.ObservedTerm, reply.Configuration);
         }

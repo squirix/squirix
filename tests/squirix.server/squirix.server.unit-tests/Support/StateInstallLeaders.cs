@@ -8,13 +8,13 @@ internal static class StateInstallLeaders
     /// <summary>The node of the leader that sends the transfers of these tests.</summary>
     internal const string LeaderNodeId = "leader-1";
 
-    /// <summary>Builds a leader that did not check the term ceiling, as every transfer into a copy that did not lose its disk.</summary>
-    /// <param name="term">The term of the leader.</param>
-    /// <returns>The leader.</returns>
-    internal static StateInstallLeader Leader(ulong term) => new(term, LeaderNodeId, false);
-
     /// <summary>Builds a leader that checked the term ceiling, which may repair a copy that lost its disk.</summary>
     /// <param name="term">The term of the leader.</param>
     /// <returns>The leader.</returns>
     internal static StateInstallLeader CeilingLeader(ulong term) => new(term, LeaderNodeId, true);
+
+    /// <summary>Builds a leader that did not check the term ceiling, as every transfer into a copy that did not lose its disk.</summary>
+    /// <param name="term">The term of the leader.</param>
+    /// <returns>The leader.</returns>
+    internal static StateInstallLeader Leader(ulong term) => new(term, LeaderNodeId, false);
 }

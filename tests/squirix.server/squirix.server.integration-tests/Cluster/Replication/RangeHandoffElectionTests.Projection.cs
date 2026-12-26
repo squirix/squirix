@@ -16,21 +16,12 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class RangeHandoffElectionTests
 {
-    private sealed partial class Group
-    {
-        internal void Attach(ElectionProjection projection, Dictionary<Guid, ulong> terms)
-        {
-            terms.Add(GroupId, Term);
-            Projection = projection;
-        }
-    }
-
     private sealed class ElectionProjection
     {
-        private readonly List<GeometrySpan> _initial = [];
-        private readonly FrozenDictionary<Guid, ulong> _initialTerms;
         private readonly Dictionary<Guid, RangeChange> _changes = [];
         private readonly List<RangeGeometryEvent> _events = [];
+        private readonly List<GeometrySpan> _initial = [];
+        private readonly FrozenDictionary<Guid, ulong> _initialTerms;
 
         internal ElectionProjection(CatalogCheckpoint state, params Group[] groups)
         {
@@ -50,25 +41,50 @@ public sealed partial class RangeHandoffElectionTests
                     continue;
 
                 _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Create, id, 1, CatalogTerm: 1, CatalogIndex: placement.DeclaringRevision));
-                _events.Add(new RangeGeometryEvent(
-                    _events.Count + 1,
-                    GeometryStep.Ready,
-                    id,
-                    1,
-                    Recoverable: placement.Proof != null,
-                    CatalogTerm: 1,
-                    CatalogIndex: placement.ReadyRevision));
+                _events.Add(
+                    new RangeGeometryEvent(
+                        _events.Count + 1,
+                        GeometryStep.Ready,
+                        id,
+                        1,
+                        Recoverable: placement.Proof != null,
+                        CatalogTerm: 1,
+                        CatalogIndex: placement.ReadyRevision));
             }
         }
 
-        internal void PolicyApplied(in RangeCatalogPolicy policy, ulong term) =>
-            _events.Add(new RangeGeometryEvent(
-                _events.Count + 1,
-                policy.Paused || policy.ObserveOnly ? GeometryStep.Pause : GeometryStep.Resume,
-                RangeGeometryTrace.Catalog,
-                1,
-                Term: RelativeTerm(Metadata, term),
-                Applied: policy.Revision));
+        internal void Applied(RangeTransferRecord record, bool pinned)
+        {
+            var change = _changes[record.Identity.Attempt];
+            if (RangeHandoffProof.Identity(Cluster, change) != record.Identity)
+                throw new InvalidDataException("The participant applied a different reservation.");
+
+            // Chunks and target-local publication/invalidation are not ownership transitions.
+            GeometryStep? step = record.Step switch
+            {
+                RangeTransferStep.Freeze => GeometryStep.Fence,
+                RangeTransferStep.Seal => GeometryStep.Seal,
+                RangeTransferStep.Activate => GeometryStep.Activate,
+                RangeTransferStep.Retire => GeometryStep.Release,
+                RangeTransferStep.ReleaseFence => GeometryStep.Unfreeze,
+                RangeTransferStep.Chunk or RangeTransferStep.Publish or RangeTransferStep.Abort => null,
+                _ => throw new InvalidDataException("Unrecognized participant step."),
+            };
+            if (step != null)
+            {
+                var configuration = record.Group == record.Identity.Target ? change.TargetConfiguration : change.SourceConfiguration;
+                _events.Add(
+                    new RangeGeometryEvent(
+                        _events.Count + 1,
+                        step.Value,
+                        record.Group,
+                        configuration,
+                        Plan(change),
+                        Term: RelativeTerm(record.Group, record.Position.Term),
+                        Applied: record.Position.Index,
+                        Recoverable: pinned));
+            }
+        }
 
         internal void CatalogApplied(CatalogCheckpoint state, ulong term)
         {
@@ -100,64 +116,27 @@ public sealed partial class RangeHandoffElectionTests
 
                 if (!_changes[decision.Change.Attempt].SameAs(decision.Change))
                     throw new InvalidDataException("The catalog changed a reserved interval.");
-                _events.Add(new RangeGeometryEvent(
-                    _events.Count + 1,
-                    step,
-                    RangeGeometryTrace.Catalog,
-                    1,
-                    Plan(decision.Change),
-                    Term: RelativeTerm(Metadata, term),
-                    Applied: index));
+                _events.Add(
+                    new RangeGeometryEvent(_events.Count + 1, step, RangeGeometryTrace.Catalog, 1, Plan(decision.Change), Term: RelativeTerm(Metadata, term), Applied: index));
                 return;
             }
 
             throw new InvalidDataException("No decision at the applied catalog revision.");
         }
 
-        internal void Applied(RangeTransferRecord record, bool pinned)
-        {
-            var change = _changes[record.Identity.Attempt];
-            if (RangeHandoffProof.Identity(Cluster, change) != record.Identity)
-                throw new InvalidDataException("The participant applied a different reservation.");
+        internal void Isolated(Guid id) => _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Crash, ModelGroup(id), 1));
 
-            // Chunks and target-local publication/invalidation are not ownership transitions.
-            GeometryStep? step = record.Step switch
-            {
-                RangeTransferStep.Freeze => GeometryStep.Fence,
-                RangeTransferStep.Seal => GeometryStep.Seal,
-                RangeTransferStep.Activate => GeometryStep.Activate,
-                RangeTransferStep.Retire => GeometryStep.Release,
-                RangeTransferStep.ReleaseFence => GeometryStep.Unfreeze,
-                RangeTransferStep.Chunk or RangeTransferStep.Publish or RangeTransferStep.Abort => null,
-                _ => throw new InvalidDataException("Unrecognized participant step."),
-            };
-            if (step != null)
-            {
-                var configuration = record.Group == record.Identity.Target ? change.TargetConfiguration : change.SourceConfiguration;
-                _events.Add(new RangeGeometryEvent(
-                    _events.Count + 1,
-                    step.Value,
-                    record.Group,
-                    configuration,
-                    Plan(change),
-                    Term: RelativeTerm(record.Group, record.Position.Term),
-                    Applied: record.Position.Index,
-                    Recoverable: pinned));
-            }
-        }
-
-        internal void Isolated(Guid id) =>
-            _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Crash, ModelGroup(id), 1));
-
-        internal void Recovered(Guid id, ulong term, ulong index, bool authorized) =>
-            _events.Add(new RangeGeometryEvent(
+        internal void PolicyApplied(in RangeCatalogPolicy policy, ulong term) => _events.Add(
+            new RangeGeometryEvent(
                 _events.Count + 1,
-                GeometryStep.Recover,
-                ModelGroup(id),
+                policy.Paused || policy.ObserveOnly ? GeometryStep.Pause : GeometryStep.Resume,
+                RangeGeometryTrace.Catalog,
                 1,
-                Term: RelativeTerm(id, term),
-                Applied: index,
-                Recoverable: authorized));
+                Term: RelativeTerm(Metadata, term),
+                Applied: policy.Revision));
+
+        internal void Recovered(Guid id, ulong term, ulong index, bool authorized) => _events.Add(
+            new RangeGeometryEvent(_events.Count + 1, GeometryStep.Recover, ModelGroup(id), 1, Term: RelativeTerm(id, term), Applied: index, Recoverable: authorized));
 
         internal async Task VerifyAsync(int count, bool drained)
         {
@@ -183,8 +162,6 @@ public sealed partial class RangeHandoffElectionTests
 
         private static Guid ModelGroup(Guid id) => id == Metadata ? RangeGeometryTrace.Catalog : id;
 
-        private static GeometrySpan Span(RangeRoute route) => new(route.Id, route.Start, route.End, route.Owner, route.Epoch);
-
         private static GeometryPlan Plan(RangeChange change) => new(
             change.Attempt,
             GeometryAction.Move,
@@ -194,6 +171,8 @@ public sealed partial class RangeHandoffElectionTests
             null,
             change.SourceConfiguration,
             change.TargetConfiguration);
+
+        private static GeometrySpan Span(RangeRoute route) => new(route.Id, route.Start, route.End, route.Owner, route.Epoch);
 
         private bool HasOwner(Guid id)
         {
@@ -207,5 +186,14 @@ public sealed partial class RangeHandoffElectionTests
         }
 
         private ulong RelativeTerm(Guid id, ulong term) => checked(term - _initialTerms[id] + 1);
+    }
+
+    private sealed partial class Group
+    {
+        internal void Attach(ElectionProjection projection, Dictionary<Guid, ulong> terms)
+        {
+            terms.Add(GroupId, Term);
+            Projection = projection;
+        }
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.ProtocolModel;
@@ -93,6 +94,72 @@ public sealed class RangeBaseHandoffTraceTests
         await FinishAsync(catalog, trace, source, target, (freeze, seal), manifest, abort);
     }
 
+    private static CatalogCheckpoint Create()
+    {
+        var manifest = new GenesisManifest(1, Cluster, [Node("a"), Node("b"), Node("c")]);
+        var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
+        var groups = new CatalogGroupDirectory([Placement(Source, Id(15), 2), Placement(Target, Id(16), 4)], membership, 8);
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
+        return new CatalogCheckpoint(Cluster, 8, membership) { Groups = groups, Ranges = new RangeCatalogState(8, [Parent, Neighbor], metadata) };
+    }
+
+    private static GroupIdempotencyRecord CreateReceipt() => new(
+        "cache",
+        "00000000000a70008000000000000000",
+        Encoding.UTF8.GetBytes("identity"),
+        Encoding.UTF8.GetBytes("acknowledged-result"),
+        GroupRecordKind.UserMutation,
+        DateTime.UnixEpoch,
+        DateTime.UnixEpoch,
+        2,
+        2)
+    {
+        RoutingKey = Encoding.UTF8.GetBytes("abc"),
+    };
+
+    private static async Task FinishAsync(
+        CatalogCheckpoint catalog,
+        Projection trace,
+        RangeTransferReplay source,
+        RangeTransferReplay target,
+        (RangeTransferRecord Freeze, RangeTransferRecord Seal) records,
+        RangeTransferManifest manifest,
+        bool abort)
+    {
+        var (freeze, seal) = records;
+        var id = freeze.Identity;
+        _ = await Assert.That(RangeHandoffProgress.Next(catalog, id, freeze, seal, manifest)).IsEqualTo(abort ? NextAction.AbortTarget : NextAction.Activate);
+        var applied = trace.Append(catalog, target, RangeHandoffProgress.ParticipantStep(catalog, id, freeze, seal) with { Position = new HandoffLogPosition(5, 3) });
+        if (!abort)
+        {
+            catalog = trace.Commit(catalog, RangeHandoffProgress.CatalogStep(catalog, id, freeze, applied, manifest), 2);
+            applied = trace.Append(catalog, target, RangeHandoffProgress.ParticipantStep(catalog, id, freeze, applied) with { Position = new HandoffLogPosition(6, 3) });
+        }
+
+        var cleanup = trace.Append(catalog, source, RangeHandoffProgress.ParticipantStep(catalog, id, freeze, applied) with { Position = new HandoffLogPosition(4, 2) });
+        catalog = trace.Commit(catalog, RangeHandoffProgress.CatalogStep(catalog, id, cleanup, applied, manifest), 2);
+        _ = await Assert.That(RangeHandoffProgress.Next(catalog, id, cleanup, applied, manifest)).IsEqualTo(NextAction.Done);
+        _ = await Assert.That(RangeHandoffProof.Matches(RangeHandoffProof.Find(catalog, id)!, freeze, true)).IsFalse();
+        _ = await Assert.That(catalog.Ranges!.Routes[0]).IsEqualTo(abort ? Parent : Successor);
+        _ = await Assert.That(catalog.Ranges.Routes[1]).IsEqualTo(Neighbor);
+        await trace.VerifyAsync(abort, manifest.Digest);
+    }
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
+    private static CatalogNodeIdentity Node(string name) => new(
+        name,
+        Id(name[0]),
+        new Uri($"https://{name}.example:5100"),
+        new Uri($"https://{name}.example:6100"),
+        new Uri($"rediss://{name}.example:7100"));
+
+    private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) => new(
+        new CatalogGroupPlan(operation, group, "a", ["a", "b", "c"]),
+        revision,
+        new CatalogGroupProof(group, operation, 2, 2, 1),
+        revision + 1);
+
     private static async Task<CatalogCheckpoint> ReserveAsync(Projection trace, CatalogCheckpoint catalog)
     {
         var reserve = new RangeCatalogCommand(RangeCatalogAction.Reserve, catalog.Revision, Change);
@@ -132,93 +199,9 @@ public sealed class RangeBaseHandoffTraceTests
         _ = await Assert.That(receipts[0].OutcomePayload.Span.SequenceEqual("acknowledged-result"u8)).IsTrue();
     }
 
-    private static async Task FinishAsync(
-        CatalogCheckpoint catalog,
-        Projection trace,
-        RangeTransferReplay source,
-        RangeTransferReplay target,
-        (RangeTransferRecord Freeze, RangeTransferRecord Seal) records,
-        RangeTransferManifest manifest,
-        bool abort)
-    {
-        var (freeze, seal) = records;
-        var id = freeze.Identity;
-        _ = await Assert.That(RangeHandoffProgress.Next(catalog, id, freeze, seal, manifest)).IsEqualTo(
-            abort ? NextAction.AbortTarget : NextAction.Activate);
-        var applied = trace.Append(catalog, target, RangeHandoffProgress.ParticipantStep(catalog, id, freeze, seal) with { Position = new HandoffLogPosition(5, 3) });
-        if (!abort)
-        {
-            catalog = trace.Commit(catalog, RangeHandoffProgress.CatalogStep(catalog, id, freeze, applied, manifest), 2);
-            applied = trace.Append(catalog, target, RangeHandoffProgress.ParticipantStep(catalog, id, freeze, applied) with { Position = new HandoffLogPosition(6, 3) });
-        }
-
-        var cleanup = trace.Append(catalog, source, RangeHandoffProgress.ParticipantStep(catalog, id, freeze, applied) with { Position = new HandoffLogPosition(4, 2) });
-        catalog = trace.Commit(catalog, RangeHandoffProgress.CatalogStep(catalog, id, cleanup, applied, manifest), 2);
-        _ = await Assert.That(RangeHandoffProgress.Next(catalog, id, cleanup, applied, manifest)).IsEqualTo(NextAction.Done);
-        _ = await Assert.That(RangeHandoffProof.Matches(RangeHandoffProof.Find(catalog, id)!, freeze, true)).IsFalse();
-        _ = await Assert.That(catalog.Ranges!.Routes[0]).IsEqualTo(abort ? Parent : Successor);
-        _ = await Assert.That(catalog.Ranges.Routes[1]).IsEqualTo(Neighbor);
-        await trace.VerifyAsync(abort, manifest.Digest);
-    }
-
-    private static GroupIdempotencyRecord CreateReceipt() =>
-        new("cache", "00000000000a70008000000000000000", System.Text.Encoding.UTF8.GetBytes("identity"), System.Text.Encoding.UTF8.GetBytes("acknowledged-result"), GroupRecordKind.UserMutation, DateTime.UnixEpoch, DateTime.UnixEpoch, 2, 2)
-        {
-            RoutingKey = System.Text.Encoding.UTF8.GetBytes("abc"),
-        };
-
-    private static CatalogCheckpoint Create()
-    {
-        var manifest = new GenesisManifest(1, Cluster, [Node("a"), Node("b"), Node("c")]);
-        var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
-        var groups = new CatalogGroupDirectory([Placement(Source, Id(15), 2), Placement(Target, Id(16), 4)], membership, 8);
-        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
-        return new CatalogCheckpoint(Cluster, 8, membership) { Groups = groups, Ranges = new RangeCatalogState(8, [Parent, Neighbor], metadata) };
-    }
-
-    private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>
-        new(new CatalogGroupPlan(operation, group, "a", ["a", "b", "c"]), revision, new CatalogGroupProof(group, operation, 2, 2, 1), revision + 1);
-
-    private static CatalogNodeIdentity Node(string name) =>
-        new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
-
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
-
     private sealed class Projection
     {
         private readonly List<RangeGeometryEvent> _events = [];
-
-        internal RangeTransferReplay Restore(RangeGroupImage image, ulong term)
-        {
-            var recovered = RangeGroupImage.Unpack(image.Pack()).Restore();
-            Recovered(image.Group, term, recovered.Last.Index);
-            return recovered;
-        }
-
-        internal CatalogCheckpoint RestoreCatalog(CatalogCheckpoint state, ulong term)
-        {
-            var recovered = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(state));
-            Recovered(RangeGeometryTrace.Catalog, term, recovered.Revision);
-            return recovered;
-        }
-
-        internal CatalogCheckpoint Commit(CatalogCheckpoint state, RangeCatalogCommand command, ulong term)
-        {
-            var next = RangeDecisionLedger.Apply(state, command, state.Revision + 1, term);
-            var restored = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next));
-            state.ValidateSuccessor(restored);
-            var record = restored.Ranges!.Metadata.Decisions[0];
-            var step = restored.Revision switch
-            {
-                var i when i == record.Reservation => GeometryStep.Reserve,
-                var i when i == record.Decision => record.Aborted ? GeometryStep.Abort : GeometryStep.Decide,
-                var i when i == record.Published => GeometryStep.Publish,
-                var i when i == record.Released => GeometryStep.Finish,
-                _ => throw new InvalidDataException("Missing committed catalog event."),
-            };
-            _events.Add(new RangeGeometryEvent(_events.Count + 1, step, RangeGeometryTrace.Catalog, 1, Plan(record.Change), Term: term, Applied: restored.Revision));
-            return restored;
-        }
 
         internal RangeTransferRecord Append(CatalogCheckpoint state, RangeTransferReplay log, RangeTransferRecord record)
         {
@@ -239,23 +222,83 @@ public sealed class RangeBaseHandoffTraceTests
                 _ => throw new InvalidDataException("Unknown participant event."),
             };
             if (step is { } action)
-                _events.Add(new RangeGeometryEvent(_events.Count + 1, action, actual.Group, 1, Plan(decision.Change), Term: log.Last.Term, Applied: log.Last.Index, Recoverable: log.Pins(log.Last.Index)));
+            {
+                _events.Add(
+                    new RangeGeometryEvent(
+                        _events.Count + 1,
+                        action,
+                        actual.Group,
+                        1,
+                        Plan(decision.Change),
+                        Term: log.Last.Term,
+                        Applied: log.Last.Index,
+                        Recoverable: log.Pins(log.Last.Index)));
+            }
 
             return actual;
+        }
+
+        internal CatalogCheckpoint Commit(CatalogCheckpoint state, RangeCatalogCommand command, ulong term)
+        {
+            var next = RangeDecisionLedger.Apply(state, command, state.Revision + 1, term);
+            var restored = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next));
+            state.ValidateSuccessor(restored);
+            var record = restored.Ranges!.Metadata.Decisions[0];
+            var step = restored.Revision switch
+            {
+                var i when i == record.Reservation => GeometryStep.Reserve,
+                var i when i == record.Decision => record.Aborted ? GeometryStep.Abort : GeometryStep.Decide,
+                var i when i == record.Published => GeometryStep.Publish,
+                var i when i == record.Released => GeometryStep.Finish,
+                _ => throw new InvalidDataException("Missing committed catalog event."),
+            };
+            _events.Add(new RangeGeometryEvent(_events.Count + 1, step, RangeGeometryTrace.Catalog, 1, Plan(record.Change), Term: term, Applied: restored.Revision));
+            return restored;
+        }
+
+        internal RangeTransferReplay Restore(RangeGroupImage image, ulong term)
+        {
+            var recovered = RangeGroupImage.Unpack(image.Pack()).Restore();
+            Recovered(image.Group, term, recovered.Last.Index);
+            return recovered;
+        }
+
+        internal CatalogCheckpoint RestoreCatalog(CatalogCheckpoint state, ulong term)
+        {
+            var recovered = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(state));
+            Recovered(RangeGeometryTrace.Catalog, term, recovered.Revision);
+            return recovered;
         }
 
         internal async Task VerifyAsync(bool abort, string digest)
         {
             GeometrySpan[] initial = [Span(in Parent), Span(in Neighbor)];
             var expected = new RangeTraceManifest(Cluster, Id(17), "base-range", abort ? 14 : 16, "seal-reload");
-            var frames = _events.ConvertAll(e => new RangeTraceFrame<RangeGeometryEvent>(1, Cluster, Id(17), "base-range", int.CreateChecked(e.Sequence), Change.Attempt, digest, e is { Step: GeometryStep.Recover, Term: 3 } ? "seal-reload" : null, e));
+            var frames = _events.ConvertAll(e => new RangeTraceFrame<RangeGeometryEvent>(
+                1,
+                Cluster,
+                Id(17),
+                "base-range",
+                int.CreateChecked(e.Sequence),
+                Change.Attempt,
+                digest,
+                e is { Step: GeometryStep.Recover, Term: 3 } ? "seal-reload" : null,
+                e));
             _ = await Assert.That(RangeTraceReplay.Check(expected, frames, new RangeGeometryTrace(initial).Observe)).IsNull();
             _ = await Assert.That(RangeGeometryTrace.Replay(initial, _events, expected.Count, true)).IsTrue();
             frames.RemoveAt(frames.Count - 1);
             _ = await Assert.That(RangeTraceReplay.Check(expected, frames, new RangeGeometryTrace(initial).Observe)?.Reason).IsEqualTo("Truncated history");
         }
 
-        private static GeometryPlan Plan(RangeChange change) => new(change.Attempt, GeometryAction.Move, Span(change.Parents[0]), null, Span(change.Successors[0]), null, change.SourceConfiguration, change.TargetConfiguration);
+        private static GeometryPlan Plan(RangeChange change) => new(
+            change.Attempt,
+            GeometryAction.Move,
+            Span(change.Parents[0]),
+            null,
+            Span(change.Successors[0]),
+            null,
+            change.SourceConfiguration,
+            change.TargetConfiguration);
 
         private static GeometrySpan Span(in RangeRoute route) => new(route.Id, route.Start, route.End, route.Owner, route.Epoch);
 

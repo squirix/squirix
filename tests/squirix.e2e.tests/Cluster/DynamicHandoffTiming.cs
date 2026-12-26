@@ -43,8 +43,26 @@ internal static class DynamicHandoffTiming
         await File.WriteAllTextAsync(prefix + ".timing.json", result.ToJsonString(), token);
     }
 
+    private static double FirstRecoveredRead(RegisterRead[] reads, string key, long fault, long exited)
+    {
+        var first = long.MaxValue;
+        foreach (var read in reads)
+        {
+            if (read.Start >= exited && read.Observed > 0 && string.Equals(read.Key, key, StringComparison.Ordinal))
+                first = Math.Min(first, read.End);
+        }
+
+        return first < long.MaxValue
+            ? Stopwatch.GetElapsedTime(fault, first).TotalMilliseconds
+            : throw new InvalidDataException("The moving register has no successful read after abrupt leader exit.");
+    }
+
+    private static double? Percentile(List<double> sorted, int percentile) => sorted.Count == 0 ? null : sorted[(((sorted.Count * percentile) + 99) / 100) - 1];
+
     private static async Task<JsonObject> ReportAsync(
-        (RegisterWrite[] Writes, RegisterRead[] Reads) history, (string Moving, string Stationary) keys, (long Start, long End) window)
+        (RegisterWrite[] Writes, RegisterRead[] Reads) history,
+        (string Moving, string Stationary) keys,
+        (long Start, long End) window)
     {
         var (movingReads, movingWrites, moving) = Summarize(history, keys.Moving, window);
         var (stationaryReads, stationaryWrites, stationary) = Summarize(history, keys.Stationary, window);
@@ -55,8 +73,7 @@ internal static class DynamicHandoffTiming
         return new JsonObject { ["moving"] = moving, ["stationary"] = stationary };
     }
 
-    private static (int Reads, int Writes, JsonObject Details) Summarize(
-        (RegisterWrite[] Writes, RegisterRead[] Reads) history, string key, (long Start, long End) window)
+    private static (int Reads, int Writes, JsonObject Details) Summarize((RegisterWrite[] Writes, RegisterRead[] Reads) history, string key, (long Start, long End) window)
     {
         var readTimes = new List<double>();
         var writeTimes = new List<double>();
@@ -93,22 +110,5 @@ internal static class DynamicHandoffTiming
             ["writesP99Ms"] = Percentile(writeTimes, 99),
             ["writesPerSecond"] = writeTimes.Count / Stopwatch.GetElapsedTime(window.Start, window.End).TotalSeconds,
         });
-    }
-
-    private static double? Percentile(List<double> sorted, int percentile) =>
-        sorted.Count == 0 ? null : sorted[(((sorted.Count * percentile) + 99) / 100) - 1];
-
-    private static double FirstRecoveredRead(RegisterRead[] reads, string key, long fault, long exited)
-    {
-        var first = long.MaxValue;
-        foreach (var read in reads)
-        {
-            if (read.Start >= exited && read.Observed > 0 && string.Equals(read.Key, key, StringComparison.Ordinal))
-                first = Math.Min(first, read.End);
-        }
-
-        return first < long.MaxValue
-            ? Stopwatch.GetElapsedTime(fault, first).TotalMilliseconds
-            : throw new InvalidDataException("The moving register has no successful read after abrupt leader exit.");
     }
 }

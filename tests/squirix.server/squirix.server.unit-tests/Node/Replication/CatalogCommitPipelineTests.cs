@@ -49,7 +49,11 @@ public sealed class CatalogCommitPipelineTests
         var pipeline = await CreatePipelineAsync(leader, follower, applier, profile, cancellationToken);
         try
         {
-            await using var coordinator = new ReplicaCommitCoordinator(new ReplicaCommitCoordinatorOptions(3, 0, 0, 2), pipeline, ReplicaFaultHooks.CreateNoOp(), leader.Idempotency)
+            await using var coordinator = new ReplicaCommitCoordinator(
+                new ReplicaCommitCoordinatorOptions(3, 0, 0, 2),
+                pipeline,
+                ReplicaFaultHooks.CreateNoOp(),
+                leader.Idempotency)
             {
                 BudgetTimeProvider = TimeProvider.System,
                 ObserveTimeProvider = TimeProvider.System,
@@ -71,7 +75,7 @@ public sealed class CatalogCommitPipelineTests
         var held = await follower.GetStatusAsync(cancellationToken);
         _ = await Assert.That((catalog!.Revision, held.LastLogIndex, applier.AppliedIndex)).IsEqualTo((2UL, 2UL, 2UL));
         _ = await Assert.That(catalog.Membership!.Admissions.Length).IsEqualTo(3);
-        _ = await Assert.That(cache.Applied.ToArray()).IsEmpty();
+        _ = await Assert.That([.. cache.Applied]).IsEmpty();
     }
 
     /// <summary>A decision delayed at the coordinator's last pre-append boundary cannot consume the next log index.</summary>
@@ -98,11 +102,7 @@ public sealed class CatalogCommitPipelineTests
         var pipeline = await CreatePipelineAsync(leader, follower, applier, profile, cancellationToken, tenure);
         try
         {
-            await using var coordinator = new ReplicaCommitCoordinator(
-                new ReplicaCommitCoordinatorOptions(3, 0, 0, 2),
-                pipeline,
-                new DelayPlacement(clock),
-                leader.Idempotency)
+            await using var coordinator = new ReplicaCommitCoordinator(new ReplicaCommitCoordinatorOptions(3, 0, 0, 2), pipeline, new DelayPlacement(clock), leader.Idempotency)
             {
                 BudgetTimeProvider = TimeProvider.System,
                 ObserveTimeProvider = TimeProvider.System,
@@ -119,7 +119,10 @@ public sealed class CatalogCommitPipelineTests
             {
                 _ = await Assert.That(fence.Current(tenure, catalog.Current)).IsTrue();
                 _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(
-                    coordinator.CommitAsync(mutation, Budget, CancellationToken.None).AsTask(), Budget, TimeProvider.System, cancellationToken);
+                    coordinator.CommitAsync(mutation, Budget, CancellationToken.None).AsTask(),
+                    Budget,
+                    TimeProvider.System,
+                    cancellationToken);
             }
 
             _ = await Assert.That(fence.Current(tenure, catalog.Current)).IsFalse();
@@ -152,56 +155,13 @@ public sealed class CatalogCommitPipelineTests
         var state = new CatalogReplicaState(store, genesis, log);
 
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
-            state.ApplyAsync(1, CatalogLogCodec.Encode(command with { Term = 1 }), cancellationToken), Budget, TimeProvider.System, cancellationToken);
+            state.ApplyAsync(1, CatalogLogCodec.Encode(command with { Term = 1 }), cancellationToken),
+            Budget,
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(await store.ReadAsync(cancellationToken)).IsNull();
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastAppliedIndex).IsEqualTo(0UL);
     }
-
-    private static RangePlacementBudgetHost Host(string node, int incarnation) =>
-        new(node, Id(incarnation), node, node, true, 32, 16, new RangePlacementResources(100, 100, 100, 100, 100), default, new RangePlacementResources(1, 1, 1, 1, 1));
-
-    private static CatalogLogCommand PlacementProposal()
-    {
-        var intent = new RangePlacementIntent(
-            Id(16),
-            1,
-            1,
-            RangePlacementKind.Leader,
-            Id(17),
-            Guid.Empty,
-            "n2",
-            0,
-            Guid.Empty,
-            "n1",
-            9000,
-            9000,
-            5500,
-            0,
-            0,
-            120,
-            2);
-        return new CatalogLogCommand(
-            CatalogLogCommand.RangeVersion,
-            Cluster,
-            2,
-            2,
-            CatalogOperation.PlacementIntent,
-            null,
-            null,
-            null,
-            Intent: new RangePlacementIntentCommand(1, intent));
-    }
-
-    private static CatalogLogCommand MandatoryGenesis(CatalogGenesisFile file) =>
-        new(
-            CatalogLogCommand.RangeVersion,
-            Cluster,
-            2,
-            2,
-            CatalogOperation.Genesis,
-            file.Digest,
-            null,
-            null);
 
     private static async Task<ReplicaGroupCommitPipeline> CreatePipelineAsync(
         FollowerLog leader,
@@ -226,6 +186,39 @@ public sealed class CatalogCommitPipelineTests
         return new ReplicaGroupCommitPipeline(applier, leader, senders, ("n1", 0), lagging, in status, 2) { EntryPolicy = profile, Tenure = tenure };
     }
 
+    private static RangePlacementBudgetHost Host(string node, int incarnation) => new(
+        node,
+        Id(incarnation),
+        node,
+        node,
+        true,
+        32,
+        16,
+        new RangePlacementResources(100, 100, 100, 100, 100),
+        default,
+        new RangePlacementResources(1, 1, 1, 1, 1));
+
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    private static CatalogLogCommand MandatoryGenesis(CatalogGenesisFile file) => new(
+        CatalogLogCommand.RangeVersion,
+        Cluster,
+        2,
+        2,
+        CatalogOperation.Genesis,
+        file.Digest,
+        null,
+        null);
+
+    private static GenesisManifest Manifest() => new(1, Cluster, [Node("n1", 1), Node("n2", 2), Node("n3", 3)]);
+
+    private static CatalogNodeIdentity Node(string name, int incarnation) => new(
+        name,
+        Id(incarnation),
+        new Uri($"https://{name}.example:5100"),
+        new Uri($"https://{name}.example:6000"),
+        new Uri($"rediss://{name}.example:7200"));
+
     private static async Task<FollowerLog> OpenAsync(string directory, CancellationToken cancellationToken)
     {
         var log = new FollowerLog(directory, Group, GroupComposition.Create(Group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
@@ -241,16 +234,20 @@ public sealed class CatalogCommitPipelineTests
         }
     }
 
-    private static GenesisManifest Manifest() => new(1, Cluster, [Node("n1", 1), Node("n2", 2), Node("n3", 3)]);
-
-    private static CatalogNodeIdentity Node(string name, int incarnation) => new(
-        name,
-        Id(incarnation),
-        new Uri($"https://{name}.example:5100"),
-        new Uri($"https://{name}.example:6000"),
-        new Uri($"rediss://{name}.example:7200"));
-
-    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private static CatalogLogCommand PlacementProposal()
+    {
+        var intent = new RangePlacementIntent(Id(16), 1, 1, RangePlacementKind.Leader, Id(17), Guid.Empty, "n2", 0, Guid.Empty, "n1", 9000, 9000, 5500, 0, 0, 120, 2);
+        return new CatalogLogCommand(
+            CatalogLogCommand.RangeVersion,
+            Cluster,
+            2,
+            2,
+            CatalogOperation.PlacementIntent,
+            null,
+            null,
+            null,
+            Intent: new RangePlacementIntentCommand(1, intent));
+    }
 
     private sealed class DelayPlacement : IReplicaCommitFaultHooks
     {

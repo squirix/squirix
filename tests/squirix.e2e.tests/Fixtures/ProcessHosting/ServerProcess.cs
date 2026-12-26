@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.IdentityModel.Tokens;
 using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Networking;
 using Squirix.Testing;
 
 namespace Squirix.E2ETests.Fixtures.ProcessHosting;
@@ -17,16 +18,23 @@ namespace Squirix.E2ETests.Fixtures.ProcessHosting;
 /// <summary>Runs the built server host as a child process with isolated settings and no server-library access.</summary>
 internal sealed class ServerProcess : IAsyncDisposable
 {
-    private readonly Process _process;
     private readonly TempDirectory _directory;
-    private readonly Task<string> _output;
     private readonly Task<string> _errors;
     private readonly SocketsHttpHandler _handler;
-    private readonly ProcessPortReservation? _ownedPort;
     private readonly ProcessPortReservation _management;
+    private readonly Task<string> _output;
+    private readonly ProcessPortReservation? _ownedPort;
+    private readonly Process _process;
     private bool _reportOutputOnDispose;
 
-    private ServerProcess(Process process, TempDirectory directory, ProcessPortReservation port, bool ownsPort, ProcessPortReservation management, string? bearerToken, SslClientAuthenticationOptions? tls)
+    private ServerProcess(
+        Process process,
+        TempDirectory directory,
+        ProcessPortReservation port,
+        bool ownsPort,
+        ProcessPortReservation management,
+        string? bearerToken,
+        SslClientAuthenticationOptions? tls)
     {
         _process = process;
         _directory = directory;
@@ -42,18 +50,18 @@ internal sealed class ServerProcess : IAsyncDisposable
         _errors = process.StandardError.ReadToEndAsync(CancellationToken.None);
     }
 
-    internal int Id => _process.Id;
-
-    /// <summary>Gets the node's external HTTPS endpoint.</summary>
-    internal Uri Uri { get; }
-
-    internal Uri ManagementUri => _management.Uri;
-
     /// <summary>Gets the token accepted by the authenticated node, or null when authentication is disabled.</summary>
     internal string? BearerToken { get; }
 
     /// <summary>Gets an HTTP client for external health and metrics requests.</summary>
     internal HttpClient HttpClient { get; }
+
+    internal int Id => _process.Id;
+
+    internal Uri ManagementUri => _management.Uri;
+
+    /// <summary>Gets the node's external HTTPS endpoint.</summary>
+    internal Uri Uri { get; }
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
@@ -76,7 +84,10 @@ internal sealed class ServerProcess : IAsyncDisposable
             _ = await _output.ConfigureAwait(false);
             _ = await _errors.ConfigureAwait(false);
             if (_reportOutputOnDispose)
-                await Console.Out.WriteLineAsync($"Child {Uri} pid={Id} {await ReadOutputTailAsync().ConfigureAwait(false)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+            {
+                await Console.Out.WriteLineAsync($"Child {Uri} pid={Id} {await ReadOutputTailAsync().ConfigureAwait(false)}".AsMemory(), CancellationToken.None)
+                             .ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -85,6 +96,23 @@ internal sealed class ServerProcess : IAsyncDisposable
             _handler.Dispose();
             _directory.Dispose();
         }
+    }
+
+    internal static string FindHostPath()
+    {
+        if (Environment.GetEnvironmentVariable("SQUIRIX_TEST_SERVER_HOST") is { } published)
+            return File.Exists(published) ? published : throw new FileNotFoundException("The published server host was not found.", published);
+
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory != null && !File.Exists(Path.Join(directory.FullName, "squirix.slnx")))
+            directory = directory.Parent;
+
+        if (directory == null)
+            throw new InvalidOperationException("The repository root was not found.");
+
+        var configuration = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ? "Release" : "Debug";
+        var path = Path.Join(directory.FullName, "src", "squirix.server.host", "bin", configuration, PathKit.GetTargetFrameworkDirectory(), "Squirix.Server.Host.dll");
+        return File.Exists(path) ? path : throw new FileNotFoundException("Build the server host before running process tests.", path);
     }
 
     /// <summary>Starts the built host and waits for its public readiness endpoint.</summary>
@@ -156,23 +184,6 @@ internal sealed class ServerProcess : IAsyncDisposable
         }
     }
 
-    internal static string FindHostPath()
-    {
-        if (Environment.GetEnvironmentVariable("SQUIRIX_TEST_SERVER_HOST") is { } published)
-            return File.Exists(published) ? published : throw new FileNotFoundException("The published server host was not found.", published);
-
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory != null && !File.Exists(Path.Join(directory.FullName, "squirix.slnx")))
-            directory = directory.Parent;
-
-        if (directory == null)
-            throw new InvalidOperationException("The repository root was not found.");
-
-        var configuration = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ? "Release" : "Debug";
-        var path = Path.Join(directory.FullName, "src", "squirix.server.host", "bin", configuration, PathKit.GetTargetFrameworkDirectory(), "Squirix.Server.Host.dll");
-        return File.Exists(path) ? path : throw new FileNotFoundException("Build the server host before running process tests.", path);
-    }
-
     internal string CaptureFailure()
     {
         _reportOutputOnDispose = true;
@@ -182,6 +193,15 @@ internal sealed class ServerProcess : IAsyncDisposable
     /// <summary>Gets all captured standard output after the process has stopped.</summary>
     /// <returns>The captured output.</returns>
     internal Task<string> ReadOutputAsync() => _output;
+
+    internal async Task<string> ReadOutputTailAsync(bool full = false)
+    {
+        var stdout = await _output.ConfigureAwait(false);
+        var stderr = await _errors.ConfigureAwait(false);
+        return full
+            ? $"{Environment.NewLine}Child stdout:{Environment.NewLine}{stdout}{Environment.NewLine}Child stderr:{Environment.NewLine}{stderr}"
+            : $"{Environment.NewLine}Child stdout tail:{Environment.NewLine}{Tail(stdout)}{Environment.NewLine}Child stderr tail:{Environment.NewLine}{Tail(stderr)}";
+    }
 
     /// <summary>Terminates the child process and waits for the port to close.</summary>
     /// <param name="cancellationToken">Cancellation for the exit wait.</param>
@@ -193,30 +213,6 @@ internal sealed class ServerProcess : IAsyncDisposable
 
         return _process.WaitForExitAsync(cancellationToken);
     }
-
-    internal async Task<string> ReadOutputTailAsync(bool full = false)
-    {
-        var stdout = await _output.ConfigureAwait(false);
-        var stderr = await _errors.ConfigureAwait(false);
-        return full
-            ? $"{Environment.NewLine}Child stdout:{Environment.NewLine}{stdout}{Environment.NewLine}Child stderr:{Environment.NewLine}{stderr}"
-            : $"{Environment.NewLine}Child stdout tail:{Environment.NewLine}{Tail(stdout)}{Environment.NewLine}Child stderr tail:{Environment.NewLine}{Tail(stderr)}";
-    }
-
-    private static async Task DisposeFailedStartAsync(Process? process)
-    {
-        if (process == null)
-            return;
-
-        using (process)
-        {
-            if (!process.HasExited)
-                process.Kill(true);
-            await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-    }
-
-    private static Process ThrowStartFailed() => throw new InvalidOperationException("The server process could not be started.");
 
     private static string ConfigureAuthentication(ProcessStartInfo start)
     {
@@ -259,9 +255,7 @@ internal sealed class ServerProcess : IAsyncDisposable
         // The OS closes the runner's stdin writer even when Rider terminates it without running DisposeAsync.
         const string hooks = "DOTNET_STARTUP_HOOKS";
         var watcher = Path.Join(AppContext.BaseDirectory, "Squirix.ProcessWatch.dll");
-        start.Environment[hooks] = start.Environment.TryGetValue(hooks, out var existing) && !string.IsNullOrEmpty(existing)
-            ? watcher + Path.PathSeparator + existing
-            : watcher;
+        start.Environment[hooks] = start.Environment.TryGetValue(hooks, out var existing) && !string.IsNullOrEmpty(existing) ? watcher + Path.PathSeparator + existing : watcher;
         start.Environment["SQUIRIX_TEST_ROOT"] = workingDirectory;
 
         // Keep scratch files inside the host lifetime even when the test kills it. The parent owns port locks.
@@ -274,10 +268,36 @@ internal sealed class ServerProcess : IAsyncDisposable
         return start;
     }
 
+    private static async Task DisposeFailedStartAsync(Process? process)
+    {
+        if (process == null)
+            return;
+
+        using (process)
+        {
+            if (!process.HasExited)
+                process.Kill(true);
+            await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
     private static string Tail(string output)
     {
         const int retainedCharacters = 6000;
         return output.Length <= retainedCharacters ? output : output[^retainedCharacters..];
+    }
+
+    private static Process ThrowStartFailed() => throw new InvalidOperationException("The server process could not be started.");
+
+    private async Task<string> DescribeExitAsync(CancellationToken cancellationToken)
+    {
+        var output = await ReadOutputTailAsync().ConfigureAwait(false);
+        if (!output.Contains("AddressAlreadyInUse", StringComparison.Ordinal) || cancellationToken.IsCancellationRequested)
+            return output;
+
+        var port = output.Contains(ManagementUri.AbsoluteUri, StringComparison.Ordinal) ? ManagementUri.Port : Uri.Port;
+        var sockets = await PortListenerProbe.DescribeSocketsAsync(port, CancellationToken.None).ConfigureAwait(false);
+        return output + $"{Environment.NewLine}parent={Environment.ProcessId} child={Id} native={Uri} management={ManagementUri} port={port} {sockets}";
     }
 
     private async Task WaitForHealthAsync(bool waitForReady, bool clustered, CancellationToken cancellationToken)
@@ -303,7 +323,7 @@ internal sealed class ServerProcess : IAsyncDisposable
         }
         catch (InvalidOperationException error) when (_process.HasExited)
         {
-            throw new InvalidOperationException(error.Message + await ReadOutputTailAsync().ConfigureAwait(false), error);
+            throw new InvalidOperationException(error.Message + await DescribeExitAsync(cancellationToken).ConfigureAwait(false), error);
         }
     }
 }

@@ -1,22 +1,16 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 
 namespace Squirix.Server.Cluster.Dynamic;
 
 /// <summary>Immutable bootstrap allocation per namespace. Zero means no logical count limit.</summary>
 /// <param name="Limit">Logical entry limit, or zero if unlimited.</param>
 /// <param name="InitialGroups">Number of founding groups.</param>
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+[StructLayout(LayoutKind.Auto)]
 internal readonly record struct RangeNamespaceQuota(int Limit, int InitialGroups)
 {
-    internal static RangeNamespaceQuota From(GenesisManifest manifest) =>
-        new(manifest.NamespaceCapacity ?? 0, manifest.InitialGroups ?? manifest.DataReplicaCount);
-
-    internal void Validate()
-    {
-        if (Limit < 0 || InitialGroups is < 1 or > 256)
-            throw new InvalidDataException("Invalid namespace capacity or bootstrap group count.");
-    }
+    internal static RangeNamespaceQuota From(GenesisManifest manifest) => new(manifest.NamespaceCapacity ?? 0, manifest.InitialGroups ?? manifest.DataReplicaCount);
 
     internal int Initial(Guid cluster, Guid group)
     {
@@ -32,5 +26,11 @@ internal readonly record struct RangeNamespaceQuota(int Limit, int InitialGroups
 
         // A newly placed group starts empty, including after a split or a merge.
         return 0;
+    }
+
+    internal void Validate()
+    {
+        if (Limit < 0 || InitialGroups is < 1 or > 256)
+            throw new InvalidDataException("Invalid namespace capacity or bootstrap group count.");
     }
 }

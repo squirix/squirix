@@ -9,18 +9,18 @@ namespace Squirix.Server.TestKit.Replication;
 
 /// <summary>Decides when the next iteration of the first start of a replica group runs.</summary>
 /// <remarks>
-/// <para>
-/// After an iteration the pacer waits for a fixed backoff, from <see cref="ReplicaGroupBootstrapService.InitialDelay" /> doubling up to
-/// <see cref="ReplicaGroupBootstrapService.MaxDelay" />, or until the member the iteration waits for calls this node, whichever comes first;
-/// a call of any other peer says nothing about that member and does not end the wait. A wake restarts the backoff.
-/// </para>
-/// <para>
-/// A wake runs the next iteration at once, with one exception: when the iteration found the same outcome as the one before it, the member
-/// that woke it did not change what it waits for, and the next iteration starts no sooner than <see cref="ReplicaGroupBootstrapService.InitialDelay" />
-/// after the last one started. So two owners that wait for each other, whatever the reason, call each other at most once per initial delay,
-/// while a member that comes up changes the outcome and is answered at once, with no time passing.
-/// </para>
-/// <para>Only the loop of the first start calls it.</para>
+///     <para>
+///     After an iteration the pacer waits for a fixed backoff, from <see cref="ReplicaGroupBootstrapService.InitialDelay" /> doubling up to
+///     <see cref="ReplicaGroupBootstrapService.MaxDelay" />, or until the member the iteration waits for calls this node, whichever comes first;
+///     a call of any other peer says nothing about that member and does not end the wait. A wake restarts the backoff.
+///     </para>
+///     <para>
+///     A wake runs the next iteration at once, with one exception: when the iteration found the same outcome as the one before it, the member
+///     that woke it did not change what it waits for, and the next iteration starts no sooner than <see cref="ReplicaGroupBootstrapService.InitialDelay" />
+///     after the last one started. So two owners that wait for each other, whatever the reason, call each other at most once per initial delay,
+///     while a member that comes up changes the outcome and is answered at once, with no time passing.
+///     </para>
+///     <para>Only the loop of the first start calls it.</para>
 /// </remarks>
 [Mutable]
 internal sealed class ReplicaBootstrapPacer
@@ -65,9 +65,7 @@ internal sealed class ReplicaBootstrapPacer
         while (true)
         {
             var remaining = _backoff - _timeProvider.GetElapsedTime(waitStarted);
-            var contact = remaining <= TimeSpan.Zero
-                ? TimedWaitResult.TimedOut
-                : await _contact.WaitAsync(remaining, _timeProvider, cancellationToken).ConfigureAwait(false);
+            var contact = remaining <= TimeSpan.Zero ? TimedWaitResult.TimedOut : await _contact.WaitAsync(remaining, _timeProvider, cancellationToken).ConfigureAwait(false);
             switch (contact)
             {
                 case TimedWaitResult.Canceled:

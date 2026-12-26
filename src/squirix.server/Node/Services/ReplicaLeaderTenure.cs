@@ -58,7 +58,12 @@ internal sealed class ReplicaLeaderTenure : IDisposable
     /// Every leadership appends its own entry, at a new index with an identity of its own: no entry of an earlier leadership, committed or
     /// not, can stand in for it.
     /// </remarks>
-    internal async Task<FollowerLogTail> AppendNoopAsync(IFollowerLog log, FollowerLogTail read, ReplicaMutationFactory factory, string leaderId, CancellationToken cancellationToken)
+    internal async Task<FollowerLogTail> AppendNoopAsync(
+        IFollowerLog log,
+        FollowerLogTail read,
+        ReplicaMutationFactory factory,
+        string leaderId,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(factory);
@@ -98,16 +103,15 @@ internal sealed class ReplicaLeaderTenure : IDisposable
     /// Runs under the commit gate. A coordinator of this leadership moves its commit index past the entry only once verified followers of
     /// the term hold it; a durable commit index raised by any other leader comes with a higher term, which the term checks refuse.
     /// </remarks>
-    internal async Task<bool> IsAuthorizedAsync(
-        ReplicaCommitCoordinator? coordinator, IFollowerLog log, ReplicaVotingRecord? pipelineVoting, CancellationToken cancellationToken)
+    internal async Task<bool> IsAuthorizedAsync(ReplicaCommitCoordinator? coordinator, IFollowerLog log, ReplicaVotingRecord? pipelineVoting, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(log);
         if (NoopIndex == 0 || coordinator == null || coordinator.CommitIndex < NoopIndex)
             return false;
 
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        if (status.CurrentTerm != Term || (status.VotingConfiguration is { } voting &&
-            (pipelineVoting?.SameConfiguration(voting) != true || coordinator.CommitIndex < voting.Index)))
+        if (status.CurrentTerm != Term ||
+            (status.VotingConfiguration is { } voting && (pipelineVoting?.SameConfiguration(voting) != true || coordinator.CommitIndex < voting.Index)))
             return false;
 
         Authorized = Authorized || await log.GetTermAtAsync(NoopIndex, cancellationToken).ConfigureAwait(false) == Term;

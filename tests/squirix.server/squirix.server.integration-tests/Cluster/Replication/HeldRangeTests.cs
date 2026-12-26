@@ -1,5 +1,6 @@
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 using TUnit.Core;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
@@ -32,5 +33,5 @@ public sealed class HeldRangeTests
     [Arguments(5, true, "together")]
     [Timeout(300_000)]
     public Task HeldRangeSurvivesSelectedElection(int replicas, bool merged, string role, CancellationToken token) =>
-        Handoff.CatalogHandoffHost.HeldRanges.RunAsync(replicas, merged, role, token);
+        CatalogHandoffHost.HeldRanges.RunAsync(replicas, merged, role, token);
 }

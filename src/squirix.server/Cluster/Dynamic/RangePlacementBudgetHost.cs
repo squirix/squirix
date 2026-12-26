@@ -32,13 +32,22 @@ internal sealed record RangePlacementBudgetHost(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal RangeForegroundBudget? Foreground { get; init; }
 
-    internal bool Fits(int count, int retained = 0, int copies = 0, bool admission = false) =>
-        count <= ReplicaLimit &&
-        FitsBytes(Capacity.Memory, Reserved.Memory, PerReplica.Memory, (Int128)count + retained + copies, admission) &&
-        FitsBytes(Capacity.Disk, Reserved.Disk, PerReplica.Disk, (Int128)count + retained + copies, admission) &&
-        FitsRate(Capacity.Cpu, Reserved.Cpu, PerReplica.Cpu, count, copies) &&
-        FitsRate(Capacity.Network, Reserved.Network, PerReplica.Network, count, copies) &&
-        FitsRate(Capacity.Flush, Reserved.Flush, PerReplica.Flush, count, copies);
+    internal bool Fits(int count, int retained = 0, int copies = 0, bool admission = false) => count <= ReplicaLimit &&
+                                                                                               FitsBytes(
+                                                                                                   Capacity.Memory,
+                                                                                                   Reserved.Memory,
+                                                                                                   PerReplica.Memory,
+                                                                                                   (Int128)count + retained + copies,
+                                                                                                   admission) &&
+                                                                                               FitsBytes(
+                                                                                                   Capacity.Disk,
+                                                                                                   Reserved.Disk,
+                                                                                                   PerReplica.Disk,
+                                                                                                   (Int128)count + retained + copies,
+                                                                                                   admission) &&
+                                                                                               FitsRate(Capacity.Cpu, Reserved.Cpu, PerReplica.Cpu, count, copies) &&
+                                                                                               FitsRate(Capacity.Network, Reserved.Network, PerReplica.Network, count, copies) &&
+                                                                                               FitsRate(Capacity.Flush, Reserved.Flush, PerReplica.Flush, count, copies);
 
     /// <summary>
     /// At most one outbound snapshot (compaction or repair) and one inbound rebuild may coexist.

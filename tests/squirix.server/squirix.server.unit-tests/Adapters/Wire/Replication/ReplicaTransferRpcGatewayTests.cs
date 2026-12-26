@@ -30,15 +30,6 @@ public sealed class ReplicaTransferRpcGatewayTests : ServerUnitTestBase
     private const string PeerNodeId = "n0";
     private const string Transfer = "transfer-1";
 
-    /// <summary>Verifies that the gateway requires a client pool.</summary>
-    [Test]
-    public void GatewayRequiresPool()
-    {
-        IServerClientPool? pool = null;
-
-        _ = NodeExceptionAssert.For<ArgumentNullException>().Throws(pool, static p => _ = new ReplicaTransferRpcGateway(p!));
-    }
-
     /// <summary>The begin carries the envelope, the transfer id, sequence zero and the baseline with its ceiling flag, and the reply maps back.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -87,6 +78,30 @@ public sealed class ReplicaTransferRpcGatewayTests : ServerUnitTestBase
         _ = await Assert.That((plain.Begin.CeilingChecked, plain.Begin.Index)).IsEqualTo((true, 2UL));
     }
 
+    /// <summary>Verifies that the gateway requires a client pool.</summary>
+    [Test]
+    public void GatewayRequiresPool()
+    {
+        IServerClientPool? pool = null;
+
+        _ = NodeExceptionAssert.For<ArgumentNullException>().Throws(pool, static p => _ = new ReplicaTransferRpcGateway(p!));
+    }
+
+    /// <summary>A maximum-sized snapshot chunk fits an extended frame and a batch at its target fits a short peer frame.</summary>
+    [Test]
+    public async Task MessageBudgetFitsThePeerFrameLimit()
+    {
+        var chunk = new byte[ReplicaTransferOptions.MessageBudgetBytes];
+        var snapshot = ReplicaTransferWire.MessageRequest(Header(), Message(ReplicaTransferStep.Snapshot, 1, long.MaxValue, chunk));
+        var counted = Encoding.UTF8.GetByteCount("c") + 1 + 1 + ReplicaTransferOptions.EntryFramingBytes;
+        var small = new ReplicaStateEntry[ReplicaTransferOptions.EntryBatchTargetBytes / counted];
+        Array.Fill(small, new ReplicaStateEntry("c", new byte[] { 1 }, new byte[] { 1 }, long.MaxValue));
+        var batch = ReplicaTransferWire.MessageRequest(Header(), Message(ReplicaTransferStep.Entries, int.MaxValue, entries: small));
+
+        _ = await Assert.That(snapshot.CalculateSize()).IsLessThanOrEqualTo(Frames.MaxExtendedBodyBytes);
+        _ = await Assert.That(batch.CalculateSize()).IsLessThanOrEqualTo(EntryLimits.MaxSendMessageSizeBytes);
+    }
+
     /// <summary>Every message after the begin and the abort carry their step, sequence number and payload, and the more flag of the reply maps back.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -116,10 +131,12 @@ public sealed class ReplicaTransferRpcGatewayTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync(new byte[] { 9, 8 }, received[1].Snapshot.Chunk.ToArray());
         var batch = received[2].Entries.Entries;
         _ = await Assert.That((received[2].StepCase, received[2].Sequence, batch.Length)).IsEqualTo((TransferReplicaStateRequest.StepOneofCase.Entries, 4U, 2));
-        _ = await Assert.That((batch.Span[0].CacheName, Encoding.UTF8.GetString(batch.Span[0].Key.Span), batch.Span[0].Payload.Length, batch.Span[0].ExpiresUtcTicks)).IsEqualTo(("cache", "k-1", 3, 0L));
-        _ = await Assert.That((batch.Span[1].CacheName, Encoding.UTF8.GetString(batch.Span[1].Key.Span), batch.Span[1].Payload.Length, batch.Span[1].ExpiresUtcTicks)).IsEqualTo(("other", "k-2", 1, 123456L));
+        _ = await Assert.That((batch.Span[0].CacheName, Encoding.UTF8.GetString(batch.Span[0].Key.Span), batch.Span[0].Payload.Length, batch.Span[0].ExpiresUtcTicks))
+                        .IsEqualTo(("cache", "k-1", 3, 0L));
+        _ = await Assert.That((batch.Span[1].CacheName, Encoding.UTF8.GetString(batch.Span[1].Key.Span), batch.Span[1].Payload.Length, batch.Span[1].ExpiresUtcTicks))
+                        .IsEqualTo(("other", "k-2", 1, 123456L));
         _ = await Assert.That((received[3].StepCase, received[3].Sequence, received[3].End.EntryCount, received[3].End.EntriesCrc32C))
-                       .IsEqualTo((TransferReplicaStateRequest.StepOneofCase.End, 5U, 2UL, 77U));
+                        .IsEqualTo((TransferReplicaStateRequest.StepOneofCase.End, 5U, 2UL, 77U));
         _ = await Assert.That((received[4].StepCase, received[4].TransferId)).IsEqualTo((TransferReplicaStateRequest.StepOneofCase.Abort, Transfer));
     }
 
@@ -132,27 +149,15 @@ public sealed class ReplicaTransferRpcGatewayTests : ServerUnitTestBase
         var pool = CreatePool(transport, meter);
         var gateway = new ReplicaTransferRpcGateway(pool);
 
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(gateway, static g => _ = g.SendAsync(PeerNodeId, Header(), Message(ReplicaTransferStep.Wipe, -1), CancellationToken.None));
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>()
-                               .Throws(gateway, static g => _ = g.SendAsync(PeerNodeId, Header(), Message(ReplicaTransferStep.Snapshot, 1, -1L), CancellationToken.None));
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
+            gateway,
+            static g => _ = g.SendAsync(PeerNodeId, Header(), Message(ReplicaTransferStep.Wipe, -1), CancellationToken.None));
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
+            gateway,
+            static g => _ = g.SendAsync(PeerNodeId, Header(), Message(ReplicaTransferStep.Snapshot, 1, -1L), CancellationToken.None));
         await pool.DisposeAsync();
 
         _ = await Assert.That(transport.Received.Count).IsEqualTo(0);
-    }
-
-    /// <summary>A maximum-sized snapshot chunk fits an extended frame and a batch at its target fits a short peer frame.</summary>
-    [Test]
-    public async Task MessageBudgetFitsThePeerFrameLimit()
-    {
-        var chunk = new byte[ReplicaTransferOptions.MessageBudgetBytes];
-        var snapshot = ReplicaTransferWire.MessageRequest(Header(), Message(ReplicaTransferStep.Snapshot, 1, long.MaxValue, chunk));
-        var counted = Encoding.UTF8.GetByteCount("c") + 1 + 1 + ReplicaTransferOptions.EntryFramingBytes;
-        var small = new ReplicaStateEntry[ReplicaTransferOptions.EntryBatchTargetBytes / counted];
-        Array.Fill(small, new ReplicaStateEntry("c", new byte[] { 1 }, new byte[] { 1 }, long.MaxValue));
-        var batch = ReplicaTransferWire.MessageRequest(Header(), Message(ReplicaTransferStep.Entries, int.MaxValue, entries: small));
-
-        _ = await Assert.That(snapshot.CalculateSize()).IsLessThanOrEqualTo(Frames.MaxExtendedBodyBytes);
-        _ = await Assert.That(batch.CalculateSize()).IsLessThanOrEqualTo(EntryLimits.MaxSendMessageSizeBytes);
     }
 
     private static ServerClientPool CreatePool(IPeerClient client, Meter meter)

@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -18,6 +19,7 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
+using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
@@ -44,7 +46,7 @@ public sealed partial class RangeServingResponseTests
     {
         for (var i = 0; i < 1024; i++)
         {
-            var key = "companion-" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var key = "companion-" + i.ToString(CultureInfo.InvariantCulture);
             var hash = RangePartitioner.Hash(key);
             if (route.Start <= hash && hash < route.End)
                 return key;
@@ -69,25 +71,30 @@ public sealed partial class RangeServingResponseTests
 
         static CatalogNodeIdentity Node(string name)
         {
-            return new CatalogNodeIdentity(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+            return new CatalogNodeIdentity(
+                name,
+                Guid.NewGuid(),
+                new Uri($"https://{name}.example:5100"),
+                new Uri($"https://{name}.example:6100"),
+                new Uri($"rediss://{name}.example:7100"));
         }
     }
 
     private sealed class CutoverScenario
     {
         private const string Anchor = "anchor";
+        private readonly RangeChange _change;
+        private readonly string _companion;
         private readonly bool _hit;
+        private readonly RangeTransferIdentity _identity;
+        private readonly RangeRoute _left;
+        private readonly RangeRoute _moving;
+        private readonly RangeRoute _right;
+        private readonly RangeRoute _successor;
         private readonly CancellationToken _token;
         private readonly RangeResponseTrace _trace;
-        private readonly RangeRoute _left;
-        private readonly RangeRoute _right;
-        private readonly RangeRoute _moving;
-        private readonly string _companion;
-        private readonly RangeRoute _successor;
-        private readonly RangeChange _change;
-        private readonly RangeTransferIdentity _identity;
-        private CatalogCheckpoint _state;
         private CatalogCheckpoint _mirror;
+        private CatalogCheckpoint _state;
 
         internal CutoverScenario(bool hit, CancellationToken token)
         {
@@ -165,18 +172,12 @@ public sealed partial class RangeServingResponseTests
             }
         }
 
-        private async Task SeedAsync(ResponseLog source, ResponseLog target)
+        private void Decide(RangeCatalogCommand command)
         {
-            await source.OpenAsync([_left, _right], _token);
-            await target.OpenAsync([], _token);
-            _ = await Assert.That(_trace.Serve(Cache, Key, Source, 1)).IsTrue();
-            _ = await Assert.That(_trace.Serve(Cache, Anchor, Source, 1)).IsTrue();
-            _ = await Assert.That(_trace.Serve(Cache, _companion, Source, 1)).IsTrue();
-            _ = await source.ApplySetAsync(source.Set(Anchor, 9), 1, 0, _token);
-            _ = await source.ApplySetAsync(source.Set(_companion, 10), 2, 0, _token);
-            if (_hit)
-                _ = await source.ApplySetAsync(source.Set(Key, 11), 3, 0, _token);
-            Decide(new RangeCatalogCommand(RangeCatalogAction.Reserve, _state.Revision, _change));
+            var next = RangeDecisionLedger.Apply(_state, command, _state.Revision + 1, 1);
+            if (next.Revision <= _state.Revision)
+                throw new InvalidDataException("Rejected catalog transition.");
+            _state = _mirror = next;
         }
 
         private async Task<RangeTransferRecord> FreezeAsync(ResponseLog source, ReplicaLogRecord atomic, string? prior)
@@ -239,6 +240,31 @@ public sealed partial class RangeServingResponseTests
             return (publication, overwrite);
         }
 
+        private async Task SeedAsync(ResponseLog source, ResponseLog target)
+        {
+            await source.OpenAsync([_left, _right], _token);
+            await target.OpenAsync([], _token);
+            _ = await Assert.That(_trace.Serve(Cache, Key, Source, 1)).IsTrue();
+            _ = await Assert.That(_trace.Serve(Cache, Anchor, Source, 1)).IsTrue();
+            _ = await Assert.That(_trace.Serve(Cache, _companion, Source, 1)).IsTrue();
+            _ = await source.ApplySetAsync(source.Set(Anchor, 9), 1, 0, _token);
+            _ = await source.ApplySetAsync(source.Set(_companion, 10), 2, 0, _token);
+            if (_hit)
+                _ = await source.ApplySetAsync(source.Set(Key, 11), 3, 0, _token);
+            Decide(new RangeCatalogCommand(RangeCatalogAction.Reserve, _state.Revision, _change));
+        }
+
+        private async Task VerifyFreshAsync(ResponseLog target, RangeResponseRound overwrite)
+        {
+            var current = new ReplicaReadIndexRound(target.Term, 3, 0);
+            var read = current.ConfirmAsync(target.Index, static i => i, static _ => { }, _token);
+            var now = await target.HeartbeatAsync(_token);
+            current.Observe(current.Ticket(), 1, in now);
+            var observed = Write(Target, target.Term, 2, overwrite.Sequence + 2, await read, "fresh", null);
+            _ = await Assert.That(_trace.Read(observed, in Voters[0], Votes(observed), target.Index, null)).IsFalse();
+            _ = await Assert.That(_trace.Read(observed, in Voters[0], Votes(observed), target.Index, target.Lookup(Key, _token))).IsTrue();
+        }
+
         private async Task VerifyRetirementAsync(ResponseLog source, ResponseLog target, RangeResponseRound held, ulong index, string? prior, bool linearized)
         {
             _ = await Assert.That(_mirror.Revision).IsLessThan(_state.Revision);
@@ -253,41 +279,22 @@ public sealed partial class RangeServingResponseTests
             _ = await Assert.That(_trace.Read(held, in Voters[0], Votes(held), source.Index, prior)).IsFalse();
             _ = await Assert.That(linearized).IsTrue();
         }
-
-        private async Task VerifyFreshAsync(ResponseLog target, RangeResponseRound overwrite)
-        {
-            var current = new ReplicaReadIndexRound(target.Term, 3, 0);
-            var read = current.ConfirmAsync(target.Index, static i => i, static _ => { }, _token);
-            var now = await target.HeartbeatAsync(_token);
-            current.Observe(current.Ticket(), 1, in now);
-            var observed = Write(Target, target.Term, 2, overwrite.Sequence + 2, await read, "fresh", null);
-            _ = await Assert.That(_trace.Read(observed, in Voters[0], Votes(observed), target.Index, null)).IsFalse();
-            _ = await Assert.That(_trace.Read(observed, in Voters[0], Votes(observed), target.Index, target.Lookup(Key, _token))).IsTrue();
-        }
-
-        private void Decide(RangeCatalogCommand command)
-        {
-            var next = RangeDecisionLedger.Apply(_state, command, _state.Revision + 1, 1);
-            if (next.Revision <= _state.Revision)
-                throw new InvalidDataException("Rejected catalog transition.");
-            _state = _mirror = next;
-        }
     }
 
     /// <summary>Three durable voters share a materialized cache. The fixture controls deliveries and leader selection.</summary>
     private sealed class ResponseLog : IAsyncDisposable, IReplicaCacheMutations<StoredValue>
     {
         private static readonly string[] Members = ["a", "b", "c"];
+        private readonly RequestCacheAdapter<StoredValue> _cache;
         private readonly Guid _group;
         private readonly FollowerLog[] _logs = new FollowerLog[3];
-        private readonly RangeResponseTrace _trace;
         private readonly ICacheRawReader<StoredValue> _raw;
-        private readonly RequestCacheAdapter<StoredValue> _cache;
         private readonly FollowerLogAppendResult[] _responses = new FollowerLogAppendResult[3];
+        private readonly RangeResponseTrace _trace;
         private int _leader;
-        private ulong _previousTerm;
 
         private RangeServingPrefix? _prefix;
+        private ulong _previousTerm;
 
         internal ResponseLog(string root, Guid group, Func<CatalogCheckpoint> catalog, RangeResponseTrace trace)
         {
@@ -313,36 +320,28 @@ public sealed partial class RangeServingResponseTests
             var physical = new AcorinCacheAdapter<StoredValue>(inventory, TimeProvider.System);
             _raw = physical;
             _cache = new RequestCacheAdapter<StoredValue>(physical);
-            Participant = new RangeParticipant(
-                Cluster,
-                group,
-                catalog,
-                new RangeTransferPayload(inventory.RangeKeys(), physical, this),
-                static (_, _) => Task.CompletedTask);
+            Participant = new RangeParticipant(Cluster, group, catalog, new RangeTransferPayload(inventory.RangeKeys(), physical, this), static (_, _) => Task.CompletedTask);
         }
+
+        internal ulong Index { get; private set; }
 
         internal RangeParticipant Participant { get; }
 
         internal RangeServingPrefix Prefix
         {
-            get => _prefix ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
+            get => _prefix ?? ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
             private set => _prefix = value;
         }
-
-        internal ulong Index { get; private set; }
 
         internal ulong Term { get; private set; } = 1;
 
         private string Name => _group.ToString("N");
 
-        public ValueTask SetEntryAsync(
-            string operationId,
-            CacheKey cacheKey,
-            NodeCacheEntry<StoredValue> entry,
-            int? encodedLength,
-            (bool ReplicaApply, object? Scope) mutation,
-            CancellationToken cancellationToken) =>
-            _cache.SetEntryAsync(operationId, cacheKey, entry, encodedLength, cancellationToken);
+        public async ValueTask DisposeAsync()
+        {
+            foreach (var log in _logs)
+                await log.DisposeAsync();
+        }
 
         public ValueTask<bool> RemoveAsync(
             string operationId,
@@ -358,111 +357,13 @@ public sealed partial class RangeServingResponseTests
                 : ValueTask.FromResult(false);
         }
 
-        public async ValueTask DisposeAsync()
-        {
-            foreach (var log in _logs)
-                await log.DisposeAsync();
-        }
-
-        internal async Task OpenAsync(RangeRoute[] routes, CancellationToken token)
-        {
-            foreach (var log in _logs)
-                await log.OpenSeededAsync(token);
-            var voting = new ReplicaVotingConfiguration(3, 7, 7);
-            _ = await CommitAsync(ReplicaVotingRecordCodec.Encode(new ReplicaVotingRecord(1, 1, [.. Members], in voting)), token);
-            await AppliedAsync(token);
-            var seed = Image(_group, new HandoffLogPosition(1, 1), routes, []);
-            Func<ulong, ReadOnlyMemory<byte>> capture = _ => seed.Pack();
-            foreach (IFollowerLog log in _logs)
-            {
-                log.BindRangeCapture(Cluster, capture);
-                _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
-            }
-
-            await ElectAsync(0, token);
-        }
-
-        internal async Task ElectAsync(int candidate, CancellationToken token)
-        {
-            var status = await _logs[candidate].GetStatusAsync(token);
-            var ballot = new ElectionVoteRequest(Members[candidate], Term + 1, status.LastLogIndex, status.LastLogTerm);
-            foreach (var i in new[] { candidate, (candidate + 1) % Members.Length })
-                _ = await Assert.That((await _logs[i].RequestVoteAsync(ballot, token)).Granted).IsTrue();
-
-            _leader = candidate;
-            Term = ballot.Term;
-            var noop = new ReplicaLogRecord(
-                Index + 1,
-                Term,
-                ReplicaLeaderOperationId.Create(Term, Index + 1),
-                ReplicaLeaderOperationId.OperationScope,
-                ReplicaLeaderOperationId.Fingerprint(Name, Term),
-                GroupRecordKinds.LeaderTerm,
-                string.Empty,
-                default,
-                ReplicaLeaderOperationId.MutationKind,
-                default,
-                ReplicaOutcomeCodec.NotApplied,
-                0,
-                DateTime.UnixEpoch.Ticks,
-                0);
-            _ = await CommitAsync(ReplicaLogCodec.Encode(in noop), token);
-            Prefix = await Participant.RestoreAsync(_logs[_leader], Index, token) ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
-            await AppliedAsync(token);
-            _ = await Assert.That(_trace.Establish(_group, Term, 1, in Voters[_leader], Voters)).IsTrue();
-        }
-
-        internal Task<FollowerLogAppendResult> HeartbeatAsync(CancellationToken token) =>
-            _logs[1].AppendAsync(new FollowerLogAppendRequest(Members[_leader], Term, Index, _previousTerm, Index, default), token);
-
-        internal async Task CompactAsync(CancellationToken token)
-        {
-            foreach (IFollowerLog log in _logs)
-            {
-                log.BindRangeCapture(Cluster, Participant.Capture);
-                _ = await Assert.That(await log.CompactThroughAsync(Index, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
-            }
-        }
-
-        internal string? Lookup(string key, CancellationToken token) =>
-            _raw.GetEntryRaw(new CacheKey(Cache, key), token)?.Value.Integer.ToString(System.Globalization.CultureInfo.InvariantCulture);
-
-        internal ReplicaLogRecord Set(string key, long number)
-        {
-            var time = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000 + Convert.ToInt64(Index));
-            var operation = Guid.CreateVersion7(time).ToString("N");
-            var value = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(number), Convert.ToInt64(Index) + 1);
-            return new ReplicaLogRecord(
-                Index + 1,
-                Term,
-                operation,
-                Cache,
-                ReplicaOperationFingerprints.Set(operation, Cache, key, value),
-                GroupRecordKinds.UserMutation,
-                Cache,
-                Encoding.UTF8.GetBytes(key),
-                ReplicaMutationKinds.Set,
-                ReplicaCacheApplier.EncodeEntry(value),
-                ReplicaOutcomeCodec.Applied,
-                0,
-                time.UtcTicks,
-                0);
-        }
-
-        internal ReplicaLogRecord Atomic(string member, int count)
-        {
-            var record = Set(member, 0);
-            var keys = ReplicaAtomicRemove.ValidateKeys([member, Key]);
-            var payload = ReplicaAtomicRemove.EncodeKeys(keys);
-            return record with
-            {
-                RangeFramed = true,
-                OperationFingerprint = ReplicaOperationFingerprints.RemoveMany(record.OperationId, Cache, keys, payload),
-                MutationKind = ReplicaAtomicRemove.Kind,
-                MutationPayload = payload,
-                OutcomePayload = ReplicaAtomicRemove.EncodeRemoved(count),
-            };
-        }
+        public ValueTask SetEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            int? encodedLength,
+            (bool ReplicaApply, object? Scope) mutation,
+            CancellationToken cancellationToken) => _cache.SetEntryAsync(operationId, cacheKey, entry, encodedLength, cancellationToken);
 
         internal async Task<RangeResponseRound> AppendUncommittedAsync(ReplicaLogRecord record, CancellationToken token)
         {
@@ -506,6 +407,106 @@ public sealed partial class RangeServingResponseTests
             return round;
         }
 
+        internal ReplicaLogRecord Atomic(string member, int count)
+        {
+            var record = Set(member, 0);
+            var keys = ReplicaAtomicRemove.ValidateKeys([member, Key]);
+            var payload = ReplicaAtomicRemove.EncodeKeys(keys);
+            return record with
+            {
+                RangeFramed = true,
+                OperationFingerprint = ReplicaOperationFingerprints.RemoveMany(record.OperationId, Cache, keys, payload),
+                MutationKind = ReplicaAtomicRemove.Kind,
+                MutationPayload = payload,
+                OutcomePayload = ReplicaAtomicRemove.EncodeRemoved(count),
+            };
+        }
+
+        internal async Task CompactAsync(CancellationToken token)
+        {
+            foreach (IFollowerLog log in _logs)
+            {
+                log.BindRangeCapture(Cluster, Participant.Capture);
+                _ = await Assert.That(await log.CompactThroughAsync(Index, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+            }
+        }
+
+        internal async Task ElectAsync(int candidate, CancellationToken token)
+        {
+            var status = await _logs[candidate].GetStatusAsync(token);
+            var ballot = new ElectionVoteRequest(Members[candidate], Term + 1, status.LastLogIndex, status.LastLogTerm);
+            foreach (var i in new[] { candidate, (candidate + 1) % Members.Length })
+                _ = await Assert.That((await _logs[i].RequestVoteAsync(ballot, token)).Granted).IsTrue();
+
+            _leader = candidate;
+            Term = ballot.Term;
+            var noop = new ReplicaLogRecord(
+                Index + 1,
+                Term,
+                ReplicaLeaderOperationId.Create(Term, Index + 1),
+                ReplicaLeaderOperationId.OperationScope,
+                ReplicaLeaderOperationId.Fingerprint(Name, Term),
+                GroupRecordKinds.LeaderTerm,
+                string.Empty,
+                default,
+                ReplicaLeaderOperationId.MutationKind,
+                default,
+                ReplicaOutcomeCodec.NotApplied,
+                0,
+                DateTime.UnixEpoch.Ticks,
+                0);
+            _ = await CommitAsync(ReplicaLogCodec.Encode(in noop), token);
+            Prefix = await Participant.RestoreAsync(_logs[_leader], Index, token) ?? ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
+            await AppliedAsync(token);
+            _ = await Assert.That(_trace.Establish(_group, Term, 1, in Voters[_leader], Voters)).IsTrue();
+        }
+
+        internal Task<FollowerLogAppendResult> HeartbeatAsync(CancellationToken token) => _logs[1].AppendAsync(
+            new FollowerLogAppendRequest(Members[_leader], Term, Index, _previousTerm, Index, default),
+            token);
+
+        internal string? Lookup(string key, CancellationToken token) => _raw.GetEntryRaw(new CacheKey(Cache, key), token)?.Value.Integer.ToString(CultureInfo.InvariantCulture);
+
+        internal async Task OpenAsync(RangeRoute[] routes, CancellationToken token)
+        {
+            foreach (var log in _logs)
+                await log.OpenSeededAsync(token);
+            var voting = new ReplicaVotingConfiguration(3, 7, 7);
+            _ = await CommitAsync(ReplicaVotingRecordCodec.Encode(new ReplicaVotingRecord(1, 1, [.. Members], in voting)), token);
+            await AppliedAsync(token);
+            var seed = Image(_group, new HandoffLogPosition(1, 1), routes, []);
+            Func<ulong, ReadOnlyMemory<byte>> capture = _ => seed.Pack();
+            foreach (IFollowerLog log in _logs)
+            {
+                log.BindRangeCapture(Cluster, capture);
+                _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+            }
+
+            await ElectAsync(0, token);
+        }
+
+        internal ReplicaLogRecord Set(string key, long number)
+        {
+            var time = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000 + Convert.ToInt64(Index));
+            var operation = Guid.CreateVersion7(time).ToString("N");
+            var value = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(number), Convert.ToInt64(Index) + 1);
+            return new ReplicaLogRecord(
+                Index + 1,
+                Term,
+                operation,
+                Cache,
+                ReplicaOperationFingerprints.Set(operation, Cache, key, value),
+                GroupRecordKinds.UserMutation,
+                Cache,
+                Encoding.UTF8.GetBytes(key),
+                ReplicaMutationKinds.Set,
+                ReplicaCacheApplier.EncodeEntry(value),
+                ReplicaOutcomeCodec.Applied,
+                0,
+                time.UtcTicks,
+                0);
+        }
+
         internal async Task<RangeTransferRecord> TransferAsync(RangeTransferRecord command, CancellationToken token)
         {
             var stamp = new HandoffLogPosition(Index + 1, Term);
@@ -520,6 +521,12 @@ public sealed partial class RangeServingResponseTests
             Prefix = await Participant.ApplyAsync(RangeTransferRecord.Decode(entry.PayloadSpan), token);
             await AppliedAsync(token);
             return Prefix.ForkReplay().Latest(record.Identity.Attempt)!;
+        }
+
+        private async Task AppliedAsync(CancellationToken token)
+        {
+            foreach (var log in _logs)
+                _ = await Assert.That((await log.AdvanceAppliedAsync(Index, token)).Success).IsTrue();
         }
 
         private async Task<FollowerLogEntry> CommitAsync(byte[] bytes, CancellationToken token)
@@ -538,12 +545,6 @@ public sealed partial class RangeServingResponseTests
             Index = entry.LogIndex;
             _previousTerm = Term;
             return (await _logs[_leader].ReadEntriesAsync(Index, 1, token)).Entries[0];
-        }
-
-        private async Task AppliedAsync(CancellationToken token)
-        {
-            foreach (var log in _logs)
-                _ = await Assert.That((await log.AdvanceAppliedAsync(Index, token)).Success).IsTrue();
         }
     }
 }

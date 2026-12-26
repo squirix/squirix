@@ -15,30 +15,30 @@ namespace Squirix.Server.Cluster.Dynamic;
 internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArray<CatalogNodeIdentity> Voters)
 {
     internal const int CurrentVersion = 1;
-    internal const int RangeVersion = 2;
     internal const int MetadataVoters = 3;
+    internal const int RangeVersion = 2;
 
     [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal ImmutableArray<CatalogNodeIdentity> DataMembers { get; init; }
 
-    [JsonInclude]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    internal RangePlacementBudget? PlacementBudget { get; init; }
+    [JsonIgnore]
+    internal int DataReplicaCount => Voters.Length + (DataMembers.IsDefault ? 0 : DataMembers.Length);
 
     [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal int? InitialGroups { get; init; }
 
+    [JsonIgnore]
+    internal ImmutableArray<CatalogNodeIdentity> Members => DataMembers.IsDefaultOrEmpty ? Voters : Voters.AddRange(DataMembers);
+
     [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal int? NamespaceCapacity { get; init; }
 
-    [JsonIgnore]
-    internal int DataReplicaCount => Voters.Length + (DataMembers.IsDefault ? 0 : DataMembers.Length);
-
-    [JsonIgnore]
-    internal ImmutableArray<CatalogNodeIdentity> Members => DataMembers.IsDefaultOrEmpty ? Voters : Voters.AddRange(DataMembers);
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal RangePlacementBudget? PlacementBudget { get; init; }
 
     internal GenesisManifest Canonicalize()
     {
@@ -105,22 +105,6 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
             throw new InvalidDataException("Catalog checkpoint omitted a genesis member identity.");
     }
 
-    private void ValidatePlacement()
-    {
-        PlacementBudget?.Validate();
-        if (PlacementBudget != null)
-        {
-            foreach (var host in PlacementBudget.Hosts)
-            {
-                if (host.EnrolledAt != 0)
-                    throw new InvalidDataException("A genesis host cannot claim a later placement decision.");
-            }
-        }
-
-        if (PlacementBudget != null && PlacementBudget.ReplicaCount != DataReplicaCount)
-            throw new InvalidDataException("Genesis data members do not match the placement replication factor.");
-    }
-
     private void ValidateIdentities()
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -135,5 +119,21 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
             if (!ids.Add(voter.NodeId) || !incarnations.Add(voter.Incarnation))
                 throw new InvalidDataException("Cluster genesis repeats a voter identity or disk incarnation.");
         }
+    }
+
+    private void ValidatePlacement()
+    {
+        PlacementBudget?.Validate();
+        if (PlacementBudget != null)
+        {
+            foreach (var host in PlacementBudget.Hosts)
+            {
+                if (host.EnrolledAt != 0)
+                    throw new InvalidDataException("A genesis host cannot claim a later placement decision.");
+            }
+        }
+
+        if (PlacementBudget != null && PlacementBudget.ReplicaCount != DataReplicaCount)
+            throw new InvalidDataException("Genesis data members do not match the placement replication factor.");
     }
 }

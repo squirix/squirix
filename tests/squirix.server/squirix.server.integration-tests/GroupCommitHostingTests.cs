@@ -29,6 +29,41 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
     private const int MaxBursts = 20;
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(60);
 
+    /// <summary>Concurrent writes on distinct keys over gRPC share journal flushes.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DistinctKeyWritesShareFlushes(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-group-commit-distinct");
+        var (app, uri) = await StartAsync(dir, ConfigureGroupCommit, cancellationToken);
+        await using (app)
+        {
+            _ = await Assert.That(GetJournal(app).IsJournalGroupCommitEnabled).IsTrue();
+
+            using var channel = CreateBinaryChannel(uri);
+            var client = new CacheWireClient(channel);
+
+            // The first call opens the connection and the segment, so the measured writes arrive together.
+            _ = await client.SetEntryAsync(CreateSet("warm-up", "warm"), cancellationToken: cancellationToken);
+            var flushesBefore = GetJournal(app).FlushCount;
+
+            // The public window is capped at 100 ms, so a starved burst can spread its writes past it; bursts repeat until one batch holds two writes.
+            var written = 0;
+            for (var round = 0; round < MaxBursts && (GetJournal(app).GroupCommit?.LargestBatch ?? 0) < 2; round++)
+            {
+                await WriteBurstAsync(client, round, cancellationToken);
+                written += Concurrency;
+            }
+
+            var flushes = GetJournal(app).FlushCount - flushesBefore;
+            _ = await Assert.That(flushes).IsGreaterThan(0L);
+            _ = await Assert.That(flushes).IsLessThan(written);
+
+            // Ungrouped checkpoints coalesce as well, so only the group commit batch size proves that writes were held and flushed together.
+            _ = await Assert.That(GetJournal(app).GroupCommit?.LargestBatch ?? 0).IsGreaterThanOrEqualTo(2);
+        }
+    }
+
     /// <summary>Checks the effective window on the running host and writes a value through its endpoint.</summary>
     /// <param name="persistent">Whether the node opens persistent storage.</param>
     /// <param name="configuredMs">Explicit window, or null to keep the default.</param>
@@ -92,41 +127,6 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
         }
     }
 
-    /// <summary>Concurrent writes on distinct keys over gRPC share journal flushes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DistinctKeyWritesShareFlushes(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-group-commit-distinct");
-        var (app, uri) = await StartAsync(dir, ConfigureGroupCommit, cancellationToken);
-        await using (app)
-        {
-            _ = await Assert.That(GetJournal(app).IsJournalGroupCommitEnabled).IsTrue();
-
-            using var channel = CreateBinaryChannel(uri);
-            var client = new CacheWireClient(channel);
-
-            // The first call opens the connection and the segment, so the measured writes arrive together.
-            _ = await client.SetEntryAsync(CreateSet("warm-up", "warm"), cancellationToken: cancellationToken);
-            var flushesBefore = GetJournal(app).FlushCount;
-
-            // The public window is capped at 100 ms, so a starved burst can spread its writes past it; bursts repeat until one batch holds two writes.
-            var written = 0;
-            for (var round = 0; round < MaxBursts && (GetJournal(app).GroupCommit?.LargestBatch ?? 0) < 2; round++)
-            {
-                await WriteBurstAsync(client, round, cancellationToken);
-                written += Concurrency;
-            }
-
-            var flushes = GetJournal(app).FlushCount - flushesBefore;
-            _ = await Assert.That(flushes).IsGreaterThan(0L);
-            _ = await Assert.That(flushes).IsLessThan(written);
-
-            // Ungrouped checkpoints coalesce as well, so only the group commit batch size proves that writes were held and flushed together.
-            _ = await Assert.That(GetJournal(app).GroupCommit?.LargestBatch ?? 0).IsGreaterThanOrEqualTo(2);
-        }
-    }
-
     /// <summary>Concurrent mutations of one key all complete, and a restart on the same directory recovers the state they left.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -171,15 +171,6 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
         options.Journal.GroupCommitMaxBatch = Concurrency;
     }
 
-    private static Task WriteBurstAsync(CacheWireClient client, int round, CancellationToken cancellationToken)
-    {
-        var writes = new Task[Concurrency];
-        for (var i = 0; i < Concurrency; i++)
-            writes[i] = client.SetEntryAsync(CreateSet($"distinct-{round}-{i}", "value"), cancellationToken: cancellationToken);
-
-        return Task.WhenAll(writes).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-    }
-
     private static SetEntryAsyncRequest CreateSet(string key, string value) => new()
     {
         OperationId = Guid.NewGuid().ToString("N"),
@@ -188,8 +179,9 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
         Entry = new NodeCacheEntry<object?> { Value = value, Version = 1 }.MapToWire(),
     };
 
-    private static JournalCoordinator GetJournal(ServerApplication app) =>
-        ThrowHelper.Required(app.Services.GetRequiredService<JournalCoordinatorHost>().Coordinator as JournalCoordinator, "The hosted journal is not a JournalCoordinator.");
+    private static JournalCoordinator GetJournal(ServerApplication app) => ThrowHelper.Required(
+        app.Services.GetRequiredService<JournalCoordinatorHost>().Coordinator as JournalCoordinator,
+        "The hosted journal is not a JournalCoordinator.");
 
     private static Task MutateAsync(CacheWireClient client, string key, int index, CancellationToken cancellationToken)
     {
@@ -222,7 +214,19 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
             cancellationToken: cancellationToken);
 
         var app = services.BuildNode();
-        await SquirixServer.ApplicationHandle.StartWithRollbackAsync(app, static (node, token) => ServerHostingComposition.OpenStorageAsync(node.Services, token), cancellationToken);
+        await SquirixServer.ApplicationHandle.StartWithRollbackAsync(
+            app,
+            static (node, token) => ServerHostingComposition.OpenStorageAsync(node.Services, token),
+            cancellationToken);
         return (app, uri);
+    }
+
+    private static Task WriteBurstAsync(CacheWireClient client, int round, CancellationToken cancellationToken)
+    {
+        var writes = new Task[Concurrency];
+        for (var i = 0; i < Concurrency; i++)
+            writes[i] = client.SetEntryAsync(CreateSet($"distinct-{round}-{i}", "value"), cancellationToken: cancellationToken);
+
+        return Task.WhenAll(writes).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
     }
 }

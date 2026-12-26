@@ -20,14 +20,15 @@ internal static class Program
         private const string DoctorReplicaMismatch =
             "Durable replica state in the data directory does not match the configured topology; see the MISMATCH, UNREADABLE, or MISSING lines above.";
 
-        private const string RuntimeOptionsHelp =
-            "  --resp-port PORT                        RESP TCP port (0..65535; 0 allocates a port).\n" +
-            "  --expiration-sweep-interval-ms MS       Background TTL sweep interval in milliseconds (-1 disables; otherwise positive).\n" +
-            "  --journal-group-commit-max-wait-ms MS   Journal batching wait in whole milliseconds (0..100; 0 adds no delay).\n";
-
-        private const string HelpText = "Squirix.Server.Host\n\n" + "Commands:\n" + "  run [--expansion-request PATH] [--strict] [--tls] [--persist] [--enable-replication] [--metrics] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" +
+        private const string HelpText = "Squirix.Server.Host\n\n" + "Commands:\n" +
+                                        "  run [--expansion-request PATH] [--strict] [--tls] [--persist] [--enable-replication] [--metrics] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" +
                                         "  pair | pair list | pair revoke <id>\n" + "  init [--settings PATH]\n" + "  validate-config --settings PATH [--strict]\n" +
-                                        "  doctor [--strict] [--tls] [--persist] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" + "  version\n" + "  help\n\nRuntime options for run and doctor:\n" + RuntimeOptionsHelp;
+                                        "  doctor [--strict] [--tls] [--persist] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" +
+                                        "  version\n" + "  help\n\nRuntime options for run and doctor:\n" + RuntimeOptionsHelp;
+
+        private const string RuntimeOptionsHelp = "  --resp-port PORT                        RESP TCP port (0..65535; 0 allocates a port).\n" +
+                                                  "  --expiration-sweep-interval-ms MS       Background TTL sweep interval in milliseconds (-1 disables; otherwise positive).\n" +
+                                                  "  --journal-group-commit-max-wait-ms MS   Journal batching wait in whole milliseconds (0..100; 0 adds no delay).\n";
 
         internal static async Task<int> RunAsync(string[] args)
         {
@@ -47,37 +48,12 @@ internal static class Program
                     _ => throw new InvalidOperationException($"Unknown command '{command.Name}'. Run 'squirix-server help'."),
                 };
             }
-            catch (Exception ex) when (ex is InvalidOperationException or PlatformNotSupportedException or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception ex) when (ex is InvalidOperationException or PlatformNotSupportedException or IOException or InvalidDataException or UnauthorizedAccessException
+                                           or ArgumentException)
             {
                 await WriteConsoleLineAsync(Console.Error, $"[Squirix.Server] Error: {ex.Message}").ConfigureAwait(false);
                 return 1;
             }
-        }
-
-        private static PairingStore PairingDisabled() => throw new InvalidOperationException("Pairing is disabled.");
-
-        private static int Pair(string[] args)
-        {
-            var store = PairingStore.FromEnvironment() ?? PairingDisabled();
-            if (args.Length == 1)
-            {
-                Console.Out.WriteLine(store.Issue());
-            }
-            else if (args is [_, "list"])
-            {
-                foreach (var id in store.List())
-                    Console.Out.WriteLine(id);
-            }
-            else if (args is [_, "revoke", var id])
-            {
-                return store.Revoke(id) ? 0 : 1;
-            }
-            else
-            {
-                throw new InvalidOperationException("Usage: pair | pair list | pair revoke <id>");
-            }
-
-            return 0;
         }
 
         private static async Task<int> DoctorAsync(SquirixServerCommand command)
@@ -92,14 +68,18 @@ internal static class Program
             await WriteConsoleLineAsync(Console.Out, options.ReplicationEnabled ? "  Mode: dynamic cluster" : "  Mode: standalone").ConfigureAwait(false);
 
             await WriteConsoleLineAsync(Console.Out, string.Create(CultureInfo.InvariantCulture, $"  RESP port: {options.Resp.Port}")).ConfigureAwait(false);
-            await WriteConsoleLineAsync(Console.Out, string.Create(CultureInfo.InvariantCulture, $"  Expiration sweep interval (ms): {options.ExpirationSweepIntervalMilliseconds}")).ConfigureAwait(false);
-            await WriteConsoleLineAsync(Console.Out, string.Create(CultureInfo.InvariantCulture, $"  Journal group commit max wait (ms): {options.Journal.GroupCommitMaxWait.TotalMilliseconds}")).ConfigureAwait(false);
+            await WriteConsoleLineAsync(
+                Console.Out,
+                string.Create(CultureInfo.InvariantCulture, $"  Expiration sweep interval (ms): {options.ExpirationSweepIntervalMilliseconds}")).ConfigureAwait(false);
+            await WriteConsoleLineAsync(
+                Console.Out,
+                string.Create(CultureInfo.InvariantCulture, $"  Journal group commit max wait (ms): {options.Journal.GroupCommitMaxWait.TotalMilliseconds}")).ConfigureAwait(false);
 
             // Reported with the settings it describes, before the data directory checks: a replica mismatch error must not
             // follow a "valid" line that only means the settings loaded.
             await WriteConsoleLineAsync(Console.Out, "  Configuration: valid").ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, Configurator.IsListenPortAvailable(options.Uri) ? "  Listen port: available" : "  Listen port: NOT available (already in use)")
-                         .ConfigureAwait(false);
+               .ConfigureAwait(false);
             var dataDirectory = await WritePersistenceStatusAsync(options).ConfigureAwait(false);
 
             // Hosting fails startup when it cannot resolve the default data directory, so doctor fails the same way.
@@ -131,13 +111,38 @@ internal static class Program
             return 0;
         }
 
-        private static Task<SquirixServerOptions> LoadOptionsAsync(SquirixServerCommand command) =>
-            Configurator.CreateHostingOptionsAsync(command.ApplyOverrides, command.SettingsPath, cancellationToken: CancellationToken.None);
+        private static Task<SquirixServerOptions> LoadOptionsAsync(SquirixServerCommand command) => Configurator.CreateHostingOptionsAsync(
+            command.ApplyOverrides,
+            command.SettingsPath,
+            cancellationToken: CancellationToken.None);
 
-        private static Task<SquirixServerOptions> LoadSettingsAsync(string path, CancellationToken cancellationToken = default) =>
-            Configurator.LoadAsync(path, cancellationToken);
+        private static Task<SquirixServerOptions> LoadSettingsAsync(string path, CancellationToken cancellationToken = default) => Configurator.LoadAsync(path, cancellationToken);
 
-        private static Task WriteConsoleLineAsync(TextWriter writer, string? line = null) => writer.WriteLineAsync(line.AsMemory(), CancellationToken.None);
+        private static int Pair(string[] args)
+        {
+            var store = PairingStore.FromEnvironment() ?? PairingDisabled();
+            if (args.Length == 1)
+            {
+                Console.Out.WriteLine(store.Issue());
+            }
+            else if (args is [_, "list"])
+            {
+                foreach (var id in store.List())
+                    Console.Out.WriteLine(id);
+            }
+            else if (args is [_, "revoke", var id])
+            {
+                return store.Revoke(id) ? 0 : 1;
+            }
+            else
+            {
+                throw new InvalidOperationException("Usage: pair | pair list | pair revoke <id>");
+            }
+
+            return 0;
+        }
+
+        private static PairingStore PairingDisabled() => throw new InvalidOperationException("Pairing is disabled.");
 
         private static string? ResolveSettingsPath(SquirixServerCommand command) => Configurator.ResolveSettingsPath(command.SettingsPath);
 
@@ -174,6 +179,8 @@ internal static class Program
             Console.Out.WriteLine(BuildMetadata.InformationalVersion);
             return 0;
         }
+
+        private static Task WriteConsoleLineAsync(TextWriter writer, string? line = null) => writer.WriteLineAsync(line.AsMemory(), CancellationToken.None);
 
         /// <summary>Reports the effective persistence directory without creating or changing any files.</summary>
         /// <param name="options">The loaded server options.</param>
@@ -252,23 +259,31 @@ internal static class Program
         /// <param name="EnableMetrics">Whether server metrics collection was requested via <c language="csharp">--metrics</c>.</param>
         /// <param name="SettingsPath">Optional settings file path from <c language="csharp">--settings</c>.</param>
         [Immutable]
-        private sealed record SquirixServerCommand(string Name, bool Strict, Uri? Uri, string? DataDirectory, bool Persist, bool EnableReplication, bool EnableMetrics, string? SettingsPath)
+        private sealed record SquirixServerCommand(
+            string Name,
+            bool Strict,
+            Uri? Uri,
+            string? DataDirectory,
+            bool Persist,
+            bool EnableReplication,
+            bool EnableMetrics,
+            string? SettingsPath)
         {
             internal string? ExpansionPath { get; init; }
 
             private string? EvictionMode { get; init; }
 
-            private bool Tls { get; init; }
-
-            private int? MaxKeys { get; init; }
-
-            private int? RespPort { get; init; }
-
             private int? ExpirationSweepInterval { get; init; }
 
             private int? JournalGroupCommitMaxWait { get; init; }
 
+            private int? MaxKeys { get; init; }
+
             private bool MemoryAccountingEnabled { get; init; }
+
+            private int? RespPort { get; init; }
+
+            private bool Tls { get; init; }
 
             internal static SquirixServerCommand Parse(string[] args)
             {
@@ -321,24 +336,6 @@ internal static class Program
                 };
             }
 
-            private static void ValidateCommandFlags(string name, FlagState state)
-            {
-                if (state.ExpansionPath != null && !string.Equals(name, "run", StringComparison.Ordinal))
-                    throw new InvalidOperationException("--expansion-request applies only to run.");
-                if (string.Equals(name, "run", StringComparison.Ordinal) || string.Equals(name, "doctor", StringComparison.Ordinal))
-                    return;
-                if (state.Tls)
-                    throw new InvalidOperationException("--tls applies only to run and doctor.");
-                if (state.MemoryAccountingEnabled)
-                    throw new InvalidOperationException("--memory-accounting applies only to run and doctor.");
-
-                if (state is { RespPort: not null } or { ExpirationSweepInterval: not null } or { JournalGroupCommitMaxWait: not null })
-                    throw new InvalidOperationException("RESP port, expiration sweep and journal wait flags apply only to run and doctor.");
-
-                if (state.EvictionMode != null || state.MaxKeys != null)
-                    throw new InvalidOperationException("Cache eviction flags apply only to run and doctor.");
-            }
-
             private static SquirixServerCommand HelpCommand() => new("help", false, null, null, false, false, false, null);
 
             private static bool IsHelpFlag(string flag) => string.Equals(flag, "--help", StringComparison.Ordinal) || string.Equals(flag, "-h", StringComparison.Ordinal);
@@ -360,6 +357,14 @@ internal static class Program
                     : throw new InvalidOperationException($"Argument '{flag}' requires a 32-bit integer.");
             }
 
+            private static int ReadMaxKeys(string[] args, ref int index)
+            {
+                var value = ReadFlagValue(args, ref index);
+                return int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count > 0
+                    ? count
+                    : throw new InvalidOperationException("--max-keys requires a positive 32-bit integer.");
+            }
+
             private static int ResolveFlagStart(string[] args, string name)
             {
                 var isImplicitRun = string.Equals(name, "run", StringComparison.OrdinalIgnoreCase) && (args.Length == 0 || args[0].StartsWith("--", StringComparison.Ordinal));
@@ -367,6 +372,39 @@ internal static class Program
             }
 
             private static string ResolveName(string[] args) => args.Length == 0 || args[0].StartsWith("--", StringComparison.Ordinal) ? "run" : args[0];
+
+            private static bool TryApplyFlag(string[] args, FlagState state, ref int index)
+            {
+                var flag = args[index];
+                return IsHelpFlag(flag) switch
+                {
+                    true => false,
+                    false when TryApplySwitchFlag(flag, state) => true,
+                    false when TryApplyValueFlag(args, flag, state, ref index) => true,
+                    _ => throw new InvalidOperationException($"Unknown argument '{flag}'."),
+                };
+            }
+
+            private static bool TryApplyHostFlag(string[] args, string flag, FlagState state, ref int index)
+            {
+                switch (flag)
+                {
+                    case "--urls":
+                        state.SetUri(new Uri(ReadFlagValue(args, ref index), UriKind.Absolute));
+                        return true;
+                    case "--data-dir":
+                        state.SetDataDirectory(ReadFlagValue(args, ref index));
+                        return true;
+                    case "--expansion-request":
+                        state.ExpansionPath = Path.GetFullPath(ReadFlagValue(args, ref index));
+                        return true;
+                    case "--settings":
+                        state.SetSettingsPath(ReadFlagValue(args, ref index));
+                        return true;
+                    default:
+                        return false;
+                }
+            }
 
             /// <summary>Applies switches that take no value.</summary>
             /// <param name="flag">The raw command-line argument.</param>
@@ -397,18 +435,6 @@ internal static class Program
                     default:
                         return false;
                 }
-            }
-
-            private static bool TryApplyFlag(string[] args, FlagState state, ref int index)
-            {
-                var flag = args[index];
-                return IsHelpFlag(flag) switch
-                {
-                    true => false,
-                    false when TryApplySwitchFlag(flag, state) => true,
-                    false when TryApplyValueFlag(args, flag, state, ref index) => true,
-                    _ => throw new InvalidOperationException($"Unknown argument '{flag}'."),
-                };
             }
 
             /// <summary>Applies value flags: <c language="csharp">--urls</c>, <c language="csharp">--data-dir</c>, <c language="csharp">--settings</c>.</summary>
@@ -442,33 +468,22 @@ internal static class Program
                 }
             }
 
-            private static bool TryApplyHostFlag(string[] args, string flag, FlagState state, ref int index)
+            private static void ValidateCommandFlags(string name, FlagState state)
             {
-                switch (flag)
-                {
-                    case "--urls":
-                        state.SetUri(new Uri(ReadFlagValue(args, ref index), UriKind.Absolute));
-                        return true;
-                    case "--data-dir":
-                        state.SetDataDirectory(ReadFlagValue(args, ref index));
-                        return true;
-                    case "--expansion-request":
-                        state.ExpansionPath = Path.GetFullPath(ReadFlagValue(args, ref index));
-                        return true;
-                    case "--settings":
-                        state.SetSettingsPath(ReadFlagValue(args, ref index));
-                        return true;
-                    default:
-                        return false;
-                }
-            }
+                if (state.ExpansionPath != null && !string.Equals(name, "run", StringComparison.Ordinal))
+                    throw new InvalidOperationException("--expansion-request applies only to run.");
+                if (string.Equals(name, "run", StringComparison.Ordinal) || string.Equals(name, "doctor", StringComparison.Ordinal))
+                    return;
+                if (state.Tls)
+                    throw new InvalidOperationException("--tls applies only to run and doctor.");
+                if (state.MemoryAccountingEnabled)
+                    throw new InvalidOperationException("--memory-accounting applies only to run and doctor.");
 
-            private static int ReadMaxKeys(string[] args, ref int index)
-            {
-                var value = ReadFlagValue(args, ref index);
-                return int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count > 0
-                    ? count
-                    : throw new InvalidOperationException("--max-keys requires a positive 32-bit integer.");
+                if (state is { RespPort: not null } or { ExpirationSweepInterval: not null } or { JournalGroupCommitMaxWait: not null })
+                    throw new InvalidOperationException("RESP port, expiration sweep and journal wait flags apply only to run and doctor.");
+
+                if (state.EvictionMode != null || state.MaxKeys != null)
+                    throw new InvalidOperationException("Cache eviction flags apply only to run and doctor.");
             }
 
             private sealed class FlagState
@@ -481,24 +496,25 @@ internal static class Program
 
                 internal string? EvictionMode { get; set; }
 
-                internal int? MaxKeys { get; set; }
-
-                internal int? RespPort { get; set; }
+                internal string? ExpansionPath { get; set; }
 
                 internal int? ExpirationSweepInterval { get; set; }
 
                 internal int? JournalGroupCommitMaxWait { get; set; }
 
+                internal int? MaxKeys { get; set; }
+
                 internal bool MemoryAccountingEnabled { get; private set; }
 
                 internal bool Persist { get; private set; }
 
-                internal string? ExpansionPath { get; set; }
+                internal int? RespPort { get; set; }
+
                 internal string? SettingsPath { get; private set; }
 
-                internal bool Tls { get; set; }
-
                 internal bool Strict { get; private set; }
+
+                internal bool Tls { get; set; }
 
                 internal Uri? Uri { get; private set; }
 

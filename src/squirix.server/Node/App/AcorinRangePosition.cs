@@ -18,16 +18,6 @@ internal readonly record struct AcorinRangePosition : IComparable<AcorinRangePos
 
     internal CacheKey Key => _position.Key.ToCore();
 
-    public static bool operator <(in AcorinRangePosition left, in AcorinRangePosition right)
-    {
-        return left.CompareTo(right) < 0;
-    }
-
-    public static bool operator <=(in AcorinRangePosition left, in AcorinRangePosition right)
-    {
-        return left.CompareTo(right) <= 0;
-    }
-
     public static bool operator >(in AcorinRangePosition left, in AcorinRangePosition right)
     {
         return left.CompareTo(right) > 0;
@@ -38,9 +28,19 @@ internal readonly record struct AcorinRangePosition : IComparable<AcorinRangePos
         return left.CompareTo(right) >= 0;
     }
 
+    public static bool operator <(in AcorinRangePosition left, in AcorinRangePosition right)
+    {
+        return left.CompareTo(right) < 0;
+    }
+
+    public static bool operator <=(in AcorinRangePosition left, in AcorinRangePosition right)
+    {
+        return left.CompareTo(right) <= 0;
+    }
+
     public int CompareTo(AcorinRangePosition other) => _position.CompareTo(other._position);
 
-    internal static AcorinRangePosition For(CacheKey key) => new(key);
-
     internal static int Compare(CacheKey left, CacheKey right) => RangeKeyInventory.Compare(left.ToSlot(), right.ToSlot());
+
+    internal static AcorinRangePosition For(CacheKey key) => new(key);
 }

@@ -25,17 +25,18 @@ public sealed class DynamicRespSamplingTests
         _ = await Assert.That((refusals, command.Calls)).IsEqualTo((1, 2));
     }
 
-    /// <summary>Reports an ambiguous write without issuing another command.</summary>
-    /// <param name="token">The test cancellation token.</param>
+    /// <summary>A missing node response invalidates the whole sample even if all other counters are present.</summary>
+    /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task UnknownWriteOutcomeIsNeverRepeated(CancellationToken token)
+    public async Task FailedScrapeCannotProducePartialTraffic(CancellationToken token)
     {
-        const string detail = "ERR commit outcome unknown";
-        var command = new Command(RedisErrorKind.UnknownError, detail);
-        var sample = DynamicRespHandoff.MeasureCommandAsync(command, static (state, _) => state.ExecuteAsync(), token);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<RedisServerException>(sample, TimeSpan.FromSeconds(10), TimeProvider.System, token);
-        _ = await Assert.That((failure.Message, command.Calls)).IsEqualTo((detail, 1));
+        var slow = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string>[] replies = [Task.FromException<string>(new InvalidOperationException("unavailable")), slow.Task];
+        var sample = DynamicRouteMetrics.CollectAsync(replies, null, static (reply, _) => reply, token);
+        _ = await Assert.That(sample.IsCompleted).IsFalse();
+        slow.SetResult(Metrics(1));
+        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(sample, TimeSpan.FromSeconds(2), TimeProvider.System, token);
+        _ = await Assert.That(failure.Message).IsEqualTo("unavailable");
     }
 
     /// <summary>All five live requests start before any reply, and the final reply is required for both totals.</summary>
@@ -73,18 +74,17 @@ public sealed class DynamicRespSamplingTests
         _ = await Assert.That(DynamicRouteMetrics.SumNative(responses)).IsEqualTo((114L, 57L));
     }
 
-    /// <summary>A missing node response invalidates the whole sample even if all other counters are present.</summary>
-    /// <param name="token">Test cancellation.</param>
+    /// <summary>Reports an ambiguous write without issuing another command.</summary>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
-    public async Task FailedScrapeCannotProducePartialTraffic(CancellationToken token)
+    public async Task UnknownWriteOutcomeIsNeverRepeated(CancellationToken token)
     {
-        var slow = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task<string>[] replies = [Task.FromException<string>(new InvalidOperationException("unavailable")), slow.Task];
-        var sample = DynamicRouteMetrics.CollectAsync(replies, null, static (reply, _) => reply, token);
-        _ = await Assert.That(sample.IsCompleted).IsFalse();
-        slow.SetResult(Metrics(1));
-        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(sample, TimeSpan.FromSeconds(2), TimeProvider.System, token);
-        _ = await Assert.That(failure.Message).IsEqualTo("unavailable");
+        const string detail = "ERR commit outcome unknown";
+        var command = new Command(RedisErrorKind.UnknownError, detail);
+        var sample = DynamicRespHandoff.MeasureCommandAsync(command, static (state, _) => state.ExecuteAsync(), token);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<RedisServerException>(sample, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = await Assert.That((failure.Message, command.Calls)).IsEqualTo((detail, 1));
     }
 
     private static string Metrics(int count) => string.Create(
@@ -104,8 +104,6 @@ public sealed class DynamicRespSamplingTests
 
         internal int Calls { get; private set; }
 
-        internal Task ExecuteAsync() => ++Calls == 1
-            ? Task.FromException(new RedisServerException(_kind, CommandFlags.None, _message))
-            : Task.CompletedTask;
+        internal Task ExecuteAsync() => ++Calls == 1 ? Task.FromException(new RedisServerException(_kind, CommandFlags.None, _message)) : Task.CompletedTask;
     }
 }

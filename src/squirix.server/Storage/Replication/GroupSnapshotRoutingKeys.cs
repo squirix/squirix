@@ -22,28 +22,6 @@ internal static class GroupSnapshotRoutingKeys
         return length == 0 ? 0L : length + sizeof(int);
     }
 
-    internal static void Write(Span<byte> buffer, ref int offset, IReadOnlyList<GroupIdempotencyRecord> outcomes)
-    {
-        var countOffset = offset;
-        offset += sizeof(int);
-        var count = 0;
-        for (var ordinal = 0; ordinal < outcomes.Count; ordinal++)
-        {
-            var key = outcomes[ordinal].RoutingKey;
-            if (key.IsEmpty)
-                continue;
-
-            BinaryPrimitives.WriteInt32LittleEndian(buffer[offset..], ordinal);
-            BinaryPrimitives.WriteInt32LittleEndian(buffer[(offset + sizeof(int))..], key.Length);
-            offset += EntryPrefixLength;
-            key.Span.CopyTo(buffer[offset..]);
-            offset += key.Length;
-            count++;
-        }
-
-        BinaryPrimitives.WriteInt32LittleEndian(buffer[countOffset..], count);
-    }
-
     internal static bool TryRead(ReadOnlySpan<byte> buffer, ref int offset, int outcomeCount, List<GroupIdempotencyRecord>? outcomes, bool allowEmpty = false)
     {
         if (buffer.Length - offset < sizeof(int))
@@ -66,6 +44,28 @@ internal static class GroupSnapshotRoutingKeys
         }
 
         return true;
+    }
+
+    internal static void Write(Span<byte> buffer, ref int offset, IReadOnlyList<GroupIdempotencyRecord> outcomes)
+    {
+        var countOffset = offset;
+        offset += sizeof(int);
+        var count = 0;
+        for (var ordinal = 0; ordinal < outcomes.Count; ordinal++)
+        {
+            var key = outcomes[ordinal].RoutingKey;
+            if (key.IsEmpty)
+                continue;
+
+            BinaryPrimitives.WriteInt32LittleEndian(buffer[offset..], ordinal);
+            BinaryPrimitives.WriteInt32LittleEndian(buffer[(offset + sizeof(int))..], key.Length);
+            offset += EntryPrefixLength;
+            key.Span.CopyTo(buffer[offset..]);
+            offset += key.Length;
+            count++;
+        }
+
+        BinaryPrimitives.WriteInt32LittleEndian(buffer[countOffset..], count);
     }
 
     private static bool TryReadKey(ReadOnlySpan<byte> buffer, scoped ref int offset, int count, int previous, out int ordinal, out ReadOnlySpan<byte> key)

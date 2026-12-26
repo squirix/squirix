@@ -12,11 +12,11 @@ namespace Squirix.Server.Cluster.Dynamic;
 internal sealed class CatalogMembership
 {
     internal const int AdmissionVersion = 1;
+    private readonly ImmutableHashSet<(string Host, int Port)> _addresses;
 
     private readonly ImmutableDictionary<string, CatalogAdmission> _byNode;
     private readonly ImmutableDictionary<Guid, CatalogAdmission> _byOperation;
     private readonly ImmutableHashSet<Guid> _incarnations;
-    private readonly ImmutableHashSet<(string Host, int Port)> _addresses;
     private readonly bool _rangeFormat;
     private readonly int _replicaCount;
 
@@ -59,11 +59,11 @@ internal sealed class CatalogMembership
         _addresses = [.. addresses];
     }
 
+    internal ImmutableArray<CatalogAdmission> Admissions { get; }
+
     internal Guid ClusterId { get; }
 
     internal ulong Revision { get; }
-
-    internal ImmutableArray<CatalogAdmission> Admissions { get; }
 
     internal static CatalogMembership Bootstrap(GenesisManifest manifest, ulong committedIndex)
     {
@@ -82,8 +82,7 @@ internal sealed class CatalogMembership
 
         if (TryFind(request, out var previous))
             return Repeat(previous, request.Node);
-        if (committedIndex <= Revision || _incarnations.Contains(request.Node.Incarnation) ||
-            !request.Node.TryAddAddresses([.. _addresses]))
+        if (committedIndex <= Revision || _incarnations.Contains(request.Node.Incarnation) || !request.Node.TryAddAddresses([.. _addresses]))
             return (this, null);
 
         var admitted = new CatalogAdmission(request.Node, request.OperationId, committedIndex);
@@ -91,19 +90,17 @@ internal sealed class CatalogMembership
         return (updated, admitted);
     }
 
-    internal CatalogAdmission? FindReceipt(CatalogJoinRequest request, string authenticatedNode) =>
-        IsAuthenticated(request, authenticatedNode) && TryFind(request, out var admission) && admission.Node == request.Node
-            ? admission
-            : null;
+    internal bool Contains(string nodeId) => _byNode.ContainsKey(nodeId);
+
+    internal CatalogAdmission? FindAdmission(string nodeId) => _byNode.GetValueOrDefault(nodeId);
 
     internal CatalogAdmission? FindGenesisAdmission(CatalogNodeIdentity node) =>
         _byNode.TryGetValue(node.NodeId, out var entry) && entry.OperationId == Guid.Empty && entry.Node == node ? entry : null;
 
-    internal CatalogAdmission? FindAdmission(string nodeId) => _byNode.GetValueOrDefault(nodeId);
-
     internal CatalogNodeIdentity? FindNode(string nodeId) => _byNode.GetValueOrDefault(nodeId)?.Node;
 
-    internal bool Contains(string nodeId) => _byNode.ContainsKey(nodeId);
+    internal CatalogAdmission? FindReceipt(CatalogJoinRequest request, string authenticatedNode) =>
+        IsAuthenticated(request, authenticatedNode) && TryFind(request, out var admission) && admission.Node == request.Node ? admission : null;
 
     internal void ValidateSuccessor(CatalogMembership next, ulong previousCheckpointRevision)
     {
@@ -130,15 +127,16 @@ internal sealed class CatalogMembership
         }
     }
 
-    private bool IsAuthenticated(CatalogJoinRequest request, string authenticatedNode) =>
-        request.Matches(ClusterId, _rangeFormat, _replicaCount) && request.OperationId != Guid.Empty &&
-        request.Node != null && !string.IsNullOrEmpty(authenticatedNode) && string.Equals(request.Node.NodeId, authenticatedNode, StringComparison.Ordinal);
+    private bool IsAuthenticated(CatalogJoinRequest request, string authenticatedNode) => request.Matches(ClusterId, _rangeFormat, _replicaCount) &&
+                                                                                          request.OperationId != Guid.Empty && request.Node != null &&
+                                                                                          !string.IsNullOrEmpty(authenticatedNode) && string.Equals(
+                                                                                              request.Node.NodeId,
+                                                                                              authenticatedNode,
+                                                                                              StringComparison.Ordinal);
+
+    private (CatalogMembership Membership, CatalogAdmission? Admission) Repeat(CatalogAdmission admission, CatalogNodeIdentity requested) =>
+        admission.Node == requested ? (this, admission) : (this, null);
 
     private bool TryFind(CatalogJoinRequest request, [NotNullWhen(true)] out CatalogAdmission? admission) =>
         _byOperation.TryGetValue(request.OperationId, out admission) || _byNode.TryGetValue(request.Node.NodeId, out admission);
-
-    private (CatalogMembership Membership, CatalogAdmission? Admission) Repeat(CatalogAdmission admission, CatalogNodeIdentity requested) =>
-        admission.Node == requested
-            ? (this, admission)
-            : (this, null);
 }

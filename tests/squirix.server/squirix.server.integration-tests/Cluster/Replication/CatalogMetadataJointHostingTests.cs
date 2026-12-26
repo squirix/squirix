@@ -21,11 +21,13 @@ using Squirix.Server.Utils;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Core.Enums;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Exercises separate old and new majorities while real metadata WALs hold the same joint configuration.</summary>
+[ExecutionPriority(Priority.High)]
 public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Neither half majority can re-elect or commit, while the two common voters can finish the transition.</summary>
@@ -82,6 +84,32 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         }
     }
 
+    private static async Task<ulong> IsolateJointAsync(ServerApplication[] hosts, ReplicaNetworkFaults fault, ReplicaVotingRecord joint, CancellationToken token)
+    {
+        // A joint quorum can still commit between reading the logs and cutting the links.
+        fault.Isolate();
+        await hosts.WaitUntilAsync(
+            static current => Array.TrueForAll(current, static host => host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) == null),
+            TimeSpan.FromSeconds(12),
+            TimeProvider.System,
+            token);
+        return await ReadJointCommitAsync(hosts, joint, token);
+    }
+
+    private static async Task<ulong> ReadJointCommitAsync(ServerApplication[] hosts, ReplicaVotingRecord joint, CancellationToken token)
+    {
+        var commit = joint.Index;
+        foreach (var host in hosts)
+        {
+            var log = await WaitForJointAsync(host, token);
+            var status = await log.GetStatusAsync(token);
+            _ = await Assert.That(ReplicaVotingRecord.Matches(joint, status.VotingConfiguration)).IsTrue();
+            commit = Math.Max(commit, status.EffectiveCommitIndex);
+        }
+
+        return commit;
+    }
+
     private static async Task RestartJointAsync(
         ClusterIdentity identity,
         (ClusterNode[] Nodes, ServerPeer[] Peers) members,
@@ -135,41 +163,6 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
             token);
     }
 
-    private static async Task VerifyRecoveredSnapshotAsync(
-        ServerApplication[] hosts, (string NodeId, ulong SnapshotIndex) expected, CancellationToken token)
-    {
-        var owner = Array.Find(hosts, host => string.Equals(host.Services.Require<CatalogHostState>().LocalNodeId, expected.NodeId, StringComparison.Ordinal));
-        var log = await WaitForJointAsync(ThrowHelper.Required(owner, "The compacted voter did not restart."), token);
-        _ = await Assert.That((await log.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(expected.SnapshotIndex);
-    }
-
-    private static async Task<ulong> IsolateJointAsync(
-        ServerApplication[] hosts, ReplicaNetworkFaults fault, ReplicaVotingRecord joint, CancellationToken token)
-    {
-        // A joint quorum can still commit between reading the logs and cutting the links.
-        fault.Isolate();
-        await hosts.WaitUntilAsync(
-            static current => Array.TrueForAll(current, static host => host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) == null),
-            TimeSpan.FromSeconds(12),
-            TimeProvider.System,
-            token);
-        return await ReadJointCommitAsync(hosts, joint, token);
-    }
-
-    private static async Task<ulong> ReadJointCommitAsync(ServerApplication[] hosts, ReplicaVotingRecord joint, CancellationToken token)
-    {
-        var commit = joint.Index;
-        foreach (var host in hosts)
-        {
-            var log = await WaitForJointAsync(host, token);
-            var status = await log.GetStatusAsync(token);
-            _ = await Assert.That(ReplicaVotingRecord.Matches(joint, status.VotingConfiguration)).IsTrue();
-            commit = Math.Max(commit, status.EffectiveCommitIndex);
-        }
-
-        return commit;
-    }
-
     private static async Task TestMajoritiesAsync(
         ServerApplication[] hosts,
         (ReplicaNetworkFaults Fault, Guid Operation, ReplicaVotingRecord Joint) scenario,
@@ -182,7 +175,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
 
         var joint = scenario.Joint;
         _ = await Assert.That((joint.IsJoint, joint.CanVote("n3"), joint.CanVoteInNewConfiguration("n3"), joint.CanVoteInNewConfiguration("n4")))
-            .IsEqualTo((true, true, false, true));
+                        .IsEqualTo((true, true, false, true));
         var ceiling = beforeRestart ?? await IsolateJointAsync(hosts, scenario.Fault, joint, token);
         var observed = await ReadJointCommitAsync(hosts, joint, token);
         _ = await Assert.That(observed).IsLessThanOrEqualTo(ceiling);
@@ -195,26 +188,11 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         await VotingProgress.AdvanceAsync([hosts[0], hosts[1]], false, token);
         var shared = hosts[0].Services.Require<CatalogHostState>();
         await (Catalog: shared, scenario.Operation).WaitUntilAsync(
-            static state => state.Catalog.Current?.MetadataLearners is { IsEmpty: false } changes &&
-                            changes[^1].Promotion?.OperationId == state.Operation,
+            static state => state.Catalog.Current?.MetadataLearners is { IsEmpty: false } changes && changes[^1].Promotion?.OperationId == state.Operation,
             TimeSpan.FromSeconds(45),
             TimeProvider.System,
             token);
         _ = await Assert.That(shared.Current!.MetadataVoting!.Voters.AsSpan().SequenceEqual(["n1", "n2", "n4"])).IsTrue();
-    }
-
-    private static async Task<IFollowerLog> WaitForJointAsync(ServerApplication host, CancellationToken token)
-    {
-        var registry = host.Services.Require<ReplicaGroupRegistry>();
-        await registry.WaitUntilValueAsync(
-            static async (current, stopping) => current.TryGetLog(CatalogLogCommand.GroupId, out var log) &&
-                (await log.GetStatusAsync(stopping)) is { VotingConfiguration: { IsJoint: true } voting } status &&
-                status.CommitIndex >= voting.Index,
-            TimeSpan.FromSeconds(50),
-            token);
-        return registry.TryGetLog(CatalogLogCommand.GroupId, out var found)
-            ? found
-            : ThrowHelper.Throw<IFollowerLog>(new InvalidOperationException("The metadata WAL disappeared before partitioning."));
     }
 
     private static async Task VerifyIsolatedPairAsync(
@@ -235,22 +213,42 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         _ = await Assert.That((await logs.Second.GetStatusAsync(token)).EffectiveCommitIndex).IsLessThanOrEqualTo(expected.Index);
     }
 
+    private static async Task VerifyRecoveredSnapshotAsync(ServerApplication[] hosts, (string NodeId, ulong SnapshotIndex) expected, CancellationToken token)
+    {
+        var owner = Array.Find(hosts, host => string.Equals(host.Services.Require<CatalogHostState>().LocalNodeId, expected.NodeId, StringComparison.Ordinal));
+        var log = await WaitForJointAsync(ThrowHelper.Required(owner, "The compacted voter did not restart."), token);
+        _ = await Assert.That((await log.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(expected.SnapshotIndex);
+    }
+
+    private static async Task<IFollowerLog> WaitForJointAsync(ServerApplication host, CancellationToken token)
+    {
+        var registry = host.Services.Require<ReplicaGroupRegistry>();
+        await registry.WaitUntilValueAsync(
+            static async (current, stopping) => current.TryGetLog(CatalogLogCommand.GroupId, out var log) &&
+                                                await log.GetStatusAsync(stopping) is { VotingConfiguration: { IsJoint: true } voting } status &&
+                                                status.CommitIndex >= voting.Index,
+            TimeSpan.FromSeconds(50),
+            token);
+        return registry.TryGetLog(CatalogLogCommand.GroupId, out var found)
+            ? found
+            : ThrowHelper.Throw<IFollowerLog>(new InvalidOperationException("The metadata WAL disappeared before partitioning."));
+    }
+
     private static class VotingProgress
     {
-        internal static Task AdvanceAsync(ServerApplication[] hosts, bool joint, CancellationToken token) =>
-            (Hosts: hosts, Joint: joint).WaitUntilValueAsync(
-                static async (state, stopping) =>
+        internal static Task AdvanceAsync(ServerApplication[] hosts, bool joint, CancellationToken token) => (Hosts: hosts, Joint: joint).WaitUntilValueAsync(
+            static async (state, stopping) =>
+            {
+                foreach (var host in state.Hosts)
                 {
-                    foreach (var host in state.Hosts)
-                    {
-                        if (await ProgressAsync(host, state.Joint, stopping))
-                            return true;
-                    }
+                    if (await ProgressAsync(host, state.Joint, stopping))
+                        return true;
+                }
 
-                    return false;
-                },
-                TimeSpan.FromSeconds(60),
-                token);
+                return false;
+            },
+            TimeSpan.FromSeconds(60),
+            token);
 
         internal static async Task<(string NodeId, ulong SnapshotIndex)> CompactAsync(ServerApplication[] hosts, ulong joint, CancellationToken token)
         {

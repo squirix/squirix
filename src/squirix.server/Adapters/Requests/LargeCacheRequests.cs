@@ -12,8 +12,8 @@ internal sealed class LargeCacheRequests
 {
     private readonly long _budget;
     private readonly int _peerFrameLimit;
-    private long _pending;
     private long _peerPending;
+    private long _pending;
 
     internal LargeCacheRequests(bool replicated, long memoryBudget)
     {
@@ -42,6 +42,8 @@ internal sealed class LargeCacheRequests
 
     internal void Release(int size) => _ = Interlocked.Add(ref _pending, -size);
 
+    internal void ReleasePeerFrame(int size) => _ = Interlocked.Add(ref _peerPending, -size);
+
     internal bool TryReservePeerFrame(int size)
     {
         if (size > _peerFrameLimit)
@@ -54,6 +56,4 @@ internal sealed class LargeCacheRequests
         ReleasePeerFrame(size);
         return false;
     }
-
-    internal void ReleasePeerFrame(int size) => _ = Interlocked.Add(ref _peerPending, -size);
 }

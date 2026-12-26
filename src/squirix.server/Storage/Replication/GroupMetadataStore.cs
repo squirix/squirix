@@ -65,13 +65,11 @@ internal sealed class GroupMetadataStore : IDisposable
         _log = log;
     }
 
-    /// <summary>Gets the number of record flushes completed by <see cref="Publish" />, the first publish that creates the file included. Written under the log gate; read cross-thread.</summary>
-    internal long FlushCount => Volatile.Read(ref _flushCount);
-
-    internal GroupResourceCounters? Resources { get; init; }
-
     /// <summary>Gets the commit index in the last successfully published record.</summary>
     internal ulong DurableCommitIndex => Volatile.Read(ref _durableCommitIndex);
+
+    /// <summary>Gets the number of record flushes completed by <see cref="Publish" />, the first publish that creates the file included. Written under the log gate; read cross-thread.</summary>
+    internal long FlushCount => Volatile.Read(ref _flushCount);
 
     /// <summary>Gets or sets the mirror copy of the last deferred mirrored publish, or <see langword="null" /> when none is pending.</summary>
     /// <remarks>
@@ -79,6 +77,8 @@ internal sealed class GroupMetadataStore : IDisposable
     /// written concurrently; every later publish waits for this task first, and the shutdown drain waits for it before the handle closes.
     /// </remarks>
     internal Task? PendingMirror { get; set; }
+
+    internal GroupResourceCounters? Resources { get; init; }
 
     /// <inheritdoc />
     public void Dispose()
@@ -91,10 +91,9 @@ internal sealed class GroupMetadataStore : IDisposable
     /// <param name="status">The status of the read; not <see cref="GroupMetadataReadStatus.Valid" />.</param>
     /// <param name="groupId">The replica group identifier.</param>
     /// <returns>The message.</returns>
-    internal static string DescribeFailure(GroupMetadataReadStatus status, string groupId) =>
-        status == GroupMetadataReadStatus.Unsupported
-            ? $"Replica group '{groupId}' metadata was written by an earlier build and is not supported; the file was left unchanged."
-            : $"Replica group '{groupId}' metadata is corrupt.";
+    internal static string DescribeFailure(GroupMetadataReadStatus status, string groupId) => status == GroupMetadataReadStatus.Unsupported
+        ? $"Replica group '{groupId}' metadata was written by an earlier build and is not supported; the file was left unchanged."
+        : $"Replica group '{groupId}' metadata is corrupt.";
 
     /// <summary>Reads a metadata file without owning it, also while a node holds it open for writing.</summary>
     /// <param name="path">The metadata file path.</param>

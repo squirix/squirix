@@ -21,40 +21,6 @@ namespace Squirix.Server.UnitTests.Acorin;
 /// <summary>Exercises range traversal through the physical cache APIs.</summary>
 public sealed class RangeTraversalTests
 {
-    /// <summary>Invalid writes and replay cannot displace an acknowledged key or enter either index.</summary>
-    /// <param name="backed">Whether to store values through the keyed index.</param>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task RejectionPreservesCapacityAndInventory(bool backed, CancellationToken token)
-    {
-        using var payloads = backed ? PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance)) : null;
-        var cache = new NodeCache<SlotValue>(
-            TimeProvider.System,
-            null,
-            (payloads, true),
-            new AdmissionBounds { Capacity = 1, Policy = ReplacementPolicy.Fifo });
-        var kept = SlotKey.Default("existing");
-        var entry = new SlotEntry<SlotValue>(SlotValue.FromText("value"));
-        cache.Set(kept, entry, token);
-        var invalid = SlotKey.Default("invalid\u0001");
-        _ = NodeExceptionAssert.For<ArgumentException>().Throws((cache, invalid, entry, token), static state => state.cache.Set(state.invalid, state.entry, state.token));
-        _ = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(RecoverAsync(), TimeSpan.FromSeconds(5), TimeProvider.System, token);
-        _ = await Assert.That(cache.EntryCount).IsEqualTo(1);
-        _ = await Assert.That(cache.GetValue(kept, token).Found).IsTrue();
-        _ = await Assert.That(cache.SelectCapacityVictim(invalid)).IsEqualTo(kept);
-        var inventory = await ReadAsync(cache.Inventory, token);
-        _ = await Assert.That(inventory.Count).IsEqualTo(1);
-        _ = await Assert.That(inventory[0]).IsEqualTo(kept);
-        return;
-
-        async Task RecoverAsync()
-        {
-            await cache.InsertRecoveryAsync(invalid, entry, token);
-        }
-    }
-
     /// <summary>Moving a co-located entry preserves direct reads and exactly one capacity charge.</summary>
     /// <param name="backed">Whether to store values through the keyed index.</param>
     /// <param name="token">Test cancellation.</param>
@@ -121,6 +87,36 @@ public sealed class RangeTraversalTests
 
         _ = await Assert.That(position).IsEqualTo(keys.Count);
         _ = await Assert.That(cache.EntryCount).IsEqualTo(520);
+    }
+
+    /// <summary>Invalid writes and replay cannot displace an acknowledged key or enter either index.</summary>
+    /// <param name="backed">Whether to store values through the keyed index.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RejectionPreservesCapacityAndInventory(bool backed, CancellationToken token)
+    {
+        using var payloads = backed ? PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance)) : null;
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, (payloads, true), new AdmissionBounds { Capacity = 1, Policy = ReplacementPolicy.Fifo });
+        var kept = SlotKey.Default("existing");
+        var entry = new SlotEntry<SlotValue>(SlotValue.FromText("value"));
+        cache.Set(kept, entry, token);
+        var invalid = SlotKey.Default("invalid\u0001");
+        _ = NodeExceptionAssert.For<ArgumentException>().Throws((cache, invalid, entry, token), static state => state.cache.Set(state.invalid, state.entry, state.token));
+        _ = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(RecoverAsync(), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(cache.EntryCount).IsEqualTo(1);
+        _ = await Assert.That(cache.GetValue(kept, token).Found).IsTrue();
+        _ = await Assert.That(cache.SelectCapacityVictim(invalid)).IsEqualTo(kept);
+        var inventory = await ReadAsync(cache.Inventory, token);
+        _ = await Assert.That(inventory.Count).IsEqualTo(1);
+        _ = await Assert.That(inventory[0]).IsEqualTo(kept);
+        return;
+
+        async Task RecoverAsync()
+        {
+            await cache.InsertRecoveryAsync(invalid, entry, token);
+        }
     }
 
     private static async Task<List<SlotKey>> ReadAsync(NodeCache<SlotValue>.InventoryTraversal inventory, CancellationToken token)

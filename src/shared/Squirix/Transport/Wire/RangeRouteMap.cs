@@ -8,15 +8,10 @@ namespace Squirix.Transport.Wire;
 internal sealed class RangeRouteMap
 {
     private static readonly UInt128 EndOfSpace = (UInt128)ulong.MaxValue + 1;
-    private readonly RangeRoute[] _ranges;
     private readonly ImmutableHashSet<Guid> _identities;
+    private readonly RangeRoute[] _ranges;
 
-    private RangeRouteMap(
-        Guid cluster,
-        ulong revision,
-        RangeRoute[] ranges,
-        ImmutableHashSet<Guid> identities,
-        ImmutableList<RangeRouteEdge> lineage)
+    private RangeRouteMap(Guid cluster, ulong revision, RangeRoute[] ranges, ImmutableHashSet<Guid> identities, ImmutableList<RangeRouteEdge> lineage)
     {
         Cluster = cluster;
         Revision = revision;
@@ -27,19 +22,15 @@ internal sealed class RangeRouteMap
 
     internal Guid Cluster { get; }
 
-    internal ulong Revision { get; }
-
     internal int Count => _ranges.Length;
 
     internal ImmutableList<RangeRouteEdge> Lineage { get; }
 
+    internal ulong Revision { get; }
+
     internal RangeRoute this[int index] => _ranges[index];
 
-    internal static bool TryCreate(
-        Guid cluster,
-        ulong revision,
-        ReadOnlySpan<RangeRoute> ranges,
-        [NotNullWhen(true)] out RangeRouteMap? map)
+    internal static bool TryCreate(Guid cluster, ulong revision, ReadOnlySpan<RangeRoute> ranges, [NotNullWhen(true)] out RangeRouteMap? map)
     {
         map = null;
         if (cluster == Guid.Empty || revision == 0 || ranges.IsEmpty)
@@ -54,6 +45,50 @@ internal sealed class RangeRouteMap
         return true;
     }
 
+    internal static bool TryInstall(
+        ref RangeRouteMap current,
+        Guid cluster,
+        ulong baseRevision,
+        ulong revision,
+        ReadOnlySpan<RangeRoute> parents,
+        ReadOnlySpan<RangeRoute> replacements)
+    {
+        var before = Volatile.Read(ref current);
+        if (cluster != before.Cluster || baseRevision != before.Revision || revision <= baseRevision || parents.Length is < 1 or > 2 || replacements.Length is < 1 or > 2 ||
+            parents.Length + replacements.Length > 3)
+            return false;
+
+        var first = parents[0];
+        var last = parents.Length == 1 ? first : parents[1];
+        var index = before.Find(first.Start);
+        if (before._ranges.Length - index < parents.Length || before._ranges[index] != first || before._ranges[index + parents.Length - 1] != last || first.Owner != last.Owner)
+            return false;
+
+        var next = new RangeRoute[before.Count - parents.Length + replacements.Length];
+        var changed = next.AsSpan(index, replacements.Length);
+        replacements.CopyTo(changed);
+        var ids = before._identities.ToBuilder();
+        if (!Validate(changed, first.Start, last.End, Math.Max(first.Epoch, last.Epoch), ids))
+            return false;
+
+        var transfer = parents.Length == 1 && changed.Length == 1;
+        foreach (var route in changed)
+        {
+            if (route.Owner != first.Owner != transfer)
+                return false;
+        }
+
+        before._ranges.AsSpan(0, index).CopyTo(next);
+        before._ranges.AsSpan(index + parents.Length).CopyTo(next.AsSpan(index + changed.Length));
+        var lineage = before.Lineage.ToBuilder();
+        foreach (var parent in before._ranges.AsSpan(index, parents.Length))
+            foreach (var successor in changed)
+                lineage.Add(new RangeRouteEdge(parent, successor, baseRevision, revision, true));
+
+        var after = new RangeRouteMap(cluster, revision, next, ids.ToImmutable(), lineage.ToImmutable());
+        return ReferenceEquals(Interlocked.CompareExchange(ref current, after, before), before);
+    }
+
     /// <summary>
     /// The catalog authenticates the complete view and supplies any IDs retired between observed views.
     /// Overlap across a gap describes ancestry only, never proof of a direct catalog transition.
@@ -64,12 +99,7 @@ internal sealed class RangeRouteMap
     /// <param name="ranges">Complete ordered keyspace partition.</param>
     /// <param name="retiredIds">Retired identities excluded from the new partition.</param>
     /// <returns>True if the new view was validated and installed.</returns>
-    internal static bool TryRefresh(
-        ref RangeRouteMap current,
-        Guid cluster,
-        ulong revision,
-        ReadOnlySpan<RangeRoute> ranges,
-        ReadOnlySpan<Guid> retiredIds)
+    internal static bool TryRefresh(ref RangeRouteMap current, Guid cluster, ulong revision, ReadOnlySpan<RangeRoute> ranges, ReadOnlySpan<Guid> retiredIds)
     {
         var before = Volatile.Read(ref current);
         if (cluster != before.Cluster || revision <= before.Revision || ranges.IsEmpty)
@@ -95,65 +125,15 @@ internal sealed class RangeRouteMap
         return ReferenceEquals(Interlocked.CompareExchange(ref current, after, before), before);
     }
 
-    internal static bool TryInstall(
-        ref RangeRouteMap current,
-        Guid cluster,
-        ulong baseRevision,
-        ulong revision,
-        ReadOnlySpan<RangeRoute> parents,
-        ReadOnlySpan<RangeRoute> replacements)
-    {
-        var before = Volatile.Read(ref current);
-        if (cluster != before.Cluster || baseRevision != before.Revision || revision <= baseRevision ||
-            parents.Length is < 1 or > 2 || replacements.Length is < 1 or > 2 || parents.Length + replacements.Length > 3)
-            return false;
-
-        var first = parents[0];
-        var last = parents.Length == 1 ? first : parents[1];
-        var index = before.Find(first.Start);
-        if (before._ranges.Length - index < parents.Length || before._ranges[index] != first ||
-            before._ranges[index + parents.Length - 1] != last || first.Owner != last.Owner)
-            return false;
-
-        var next = new RangeRoute[before.Count - parents.Length + replacements.Length];
-        var changed = next.AsSpan(index, replacements.Length);
-        replacements.CopyTo(changed);
-        var ids = before._identities.ToBuilder();
-        if (!Validate(changed, first.Start, last.End, Math.Max(first.Epoch, last.Epoch), ids))
-            return false;
-
-        var transfer = parents.Length == 1 && changed.Length == 1;
-        foreach (var route in changed)
-        {
-            if ((route.Owner != first.Owner) != transfer)
-                return false;
-        }
-
-        before._ranges.AsSpan(0, index).CopyTo(next);
-        before._ranges.AsSpan(index + parents.Length).CopyTo(next.AsSpan(index + changed.Length));
-        var lineage = before.Lineage.ToBuilder();
-        foreach (var parent in before._ranges.AsSpan(index, parents.Length))
-            foreach (var successor in changed)
-                lineage.Add(new RangeRouteEdge(parent, successor, baseRevision, revision, true));
-
-        var after = new RangeRouteMap(cluster, revision, next, ids.ToImmutable(), lineage.ToImmutable());
-        return ReferenceEquals(Interlocked.CompareExchange(ref current, after, before), before);
-    }
-
     internal RangeRoute Lookup(ulong hash) => _ranges[Find(hash)];
 
-    private static bool Validate(
-        ReadOnlySpan<RangeRoute> routes,
-        ulong start,
-        UInt128 end,
-        ulong epochFloor,
-        ImmutableHashSet<Guid>.Builder ids)
+    private static bool Validate(ReadOnlySpan<RangeRoute> routes, ulong start, UInt128 end, ulong epochFloor, ImmutableHashSet<Guid>.Builder ids)
     {
         UInt128 cursor = start;
         foreach (var route in routes)
         {
-            if (route.Start != cursor || route.End <= cursor || route.End > end || route.Epoch <= epochFloor ||
-                route.Id == Guid.Empty || route.Owner == Guid.Empty || route.Owner == Guid.AllBitsSet || !ids.Add(route.Id))
+            if (route.Start != cursor || route.End <= cursor || route.End > end || route.Epoch <= epochFloor || route.Id == Guid.Empty || route.Owner == Guid.Empty ||
+                route.Owner == Guid.AllBitsSet || !ids.Add(route.Id))
                 return false;
 
             cursor = route.End;
@@ -162,10 +142,23 @@ internal sealed class RangeRouteMap
         return cursor == end;
     }
 
-    private bool TryAppendLineage(
-        RangeRoute[] snapshot,
-        ulong revision,
-        ImmutableList<RangeRouteEdge>.Builder lineage)
+    private int Find(ulong hash)
+    {
+        var low = 0;
+        var high = _ranges.Length;
+        while (high - low > 1)
+        {
+            var middle = low + ((high - low) / 2);
+            if (_ranges[middle].Start <= hash)
+                low = middle;
+            else
+                high = middle;
+        }
+
+        return low;
+    }
+
+    private bool TryAppendLineage(RangeRoute[] snapshot, ulong revision, ImmutableList<RangeRouteEdge>.Builder lineage)
     {
         var index = 0;
         foreach (var successor in snapshot)
@@ -180,11 +173,7 @@ internal sealed class RangeRouteMap
         return true;
     }
 
-    private bool TryAppendParents(
-        in RangeRoute successor,
-        ulong revision,
-        ImmutableList<RangeRouteEdge>.Builder lineage,
-        ref int index)
+    private bool TryAppendParents(in RangeRoute successor, ulong revision, ImmutableList<RangeRouteEdge>.Builder lineage, ref int index)
     {
         while (true)
         {
@@ -203,21 +192,5 @@ internal sealed class RangeRouteMap
             if (parent.End >= successor.End)
                 return true;
         }
-    }
-
-    private int Find(ulong hash)
-    {
-        var low = 0;
-        var high = _ranges.Length;
-        while (high - low > 1)
-        {
-            var middle = low + ((high - low) / 2);
-            if (_ranges[middle].Start <= hash)
-                low = middle;
-            else
-                high = middle;
-        }
-
-        return low;
     }
 }

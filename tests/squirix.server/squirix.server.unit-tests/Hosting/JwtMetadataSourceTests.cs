@@ -61,8 +61,44 @@ public sealed class JwtMetadataSourceTests
         using var handler = new DowngradeHandler(redirect);
         using var client = new HttpClient(handler);
         var source = new JwtMetadataSource("https://issuer.test/discovery", true, client);
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException, JwtMetadata>(new ValueTask<JwtMetadata>(source.GetConfigurationAsync(cancellationToken)), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException, JwtMetadata>(
+            new ValueTask<JwtMetadata>(source.GetConfigurationAsync(cancellationToken)),
+            TimeSpan.FromSeconds(10),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(handler.Requests).IsEqualTo(1);
+    }
+
+    private sealed class DiscoveryHandler : HttpMessageHandler
+    {
+        private readonly TaskCompletionSource _allowRefresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly string _jwks;
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _discoveryRequests;
+
+        internal DiscoveryHandler(string jwks)
+        {
+            _jwks = jwks;
+        }
+
+        internal int DiscoveryRequests => Volatile.Read(ref _discoveryRequests);
+
+        internal Task Started => _started.Task;
+
+        internal void Release() => _ = _allowRefresh.TrySetResult();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var discovery = string.Equals(request.RequestUri!.AbsolutePath, "/discovery", StringComparison.Ordinal);
+            if (discovery && Interlocked.Increment(ref _discoveryRequests) == 2)
+            {
+                _ = _started.TrySetResult();
+                await _allowRefresh.Task.WaitAsync(cancellationToken);
+            }
+
+            var json = discovery ? """{"issuer":"issuer","jwks_uri":"https://issuer.test/keys"}""" : _jwks;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) };
+        }
     }
 
     private sealed class DowngradeHandler : HttpMessageHandler
@@ -88,38 +124,6 @@ public sealed class JwtMetadataSourceTests
 
             const string discovery = """{"issuer":"issuer","jwks_uri":"http://issuer.test/keys"}""";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(discovery) });
-        }
-    }
-
-    private sealed class DiscoveryHandler : HttpMessageHandler
-    {
-        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource _allowRefresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly string _jwks;
-        private int _discoveryRequests;
-
-        internal DiscoveryHandler(string jwks)
-        {
-            _jwks = jwks;
-        }
-
-        internal int DiscoveryRequests => Volatile.Read(ref _discoveryRequests);
-
-        internal Task Started => _started.Task;
-
-        internal void Release() => _ = _allowRefresh.TrySetResult();
-
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            var discovery = string.Equals(request.RequestUri!.AbsolutePath, "/discovery", StringComparison.Ordinal);
-            if (discovery && Interlocked.Increment(ref _discoveryRequests) == 2)
-            {
-                _ = _started.TrySetResult();
-                await _allowRefresh.Task.WaitAsync(cancellationToken);
-            }
-
-            var json = discovery ? """{"issuer":"issuer","jwks_uri":"https://issuer.test/keys"}""" : _jwks;
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) };
         }
     }
 }

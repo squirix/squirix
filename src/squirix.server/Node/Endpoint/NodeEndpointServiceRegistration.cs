@@ -26,8 +26,7 @@ internal static class NodeEndpointServiceRegistration
         /// <returns><paramref name="services" /> for chaining.</returns>
         internal NodeServices AddSquirixNodeEndpointServices(bool persistenceEnabled = false)
         {
-            _ = services.Own<IInboundEndpointCacheOperations<StoredValue>>(static sp =>
-                new InboundEndpointCacheOperations<StoredValue>(sp.Require<IRequestCache<StoredValue>>()));
+            _ = services.Own<IInboundEndpointCacheOperations<StoredValue>>(static sp => new InboundEndpointCacheOperations<StoredValue>(sp.Require<IRequestCache<StoredValue>>()));
             if (persistenceEnabled)
             {
                 _ = services.Own<IHealthReadyDetailsProvider>(static sp => new HealthReadyDetailsProvider(
@@ -43,23 +42,11 @@ internal static class NodeEndpointServiceRegistration
             }
             else
             {
-                _ = services.Own<IHealthReadyDetailsProvider>(static sp => new EphemeralHealthReadyDetailsProvider(
-                    sp.Require<TopologyOptions>(),
-                    FindMemoryPressureReader(sp)));
+                _ = services.Own<IHealthReadyDetailsProvider>(static sp => new EphemeralHealthReadyDetailsProvider(sp.Require<TopologyOptions>(), FindMemoryPressureReader(sp)));
             }
 
             return services;
         }
-    }
-
-    private static Func<HealthMemoryPressureSnapshot>? FindMemoryPressureReader(IServiceProvider services)
-    {
-        if (services.Find<IMemoryUsageAccounting>() is not { } accounting)
-            return null;
-
-        var evaluator = services.Require<IMemoryPressureStateEvaluator>();
-        var options = services.Require<PressureOptions>();
-        return () => BuildMemoryPressureSnapshot(accounting, evaluator, options);
     }
 
     private static HealthMemoryPressureSnapshot BuildMemoryPressureSnapshot(
@@ -84,6 +71,16 @@ internal static class NodeEndpointServiceRegistration
             memoryAccounting.ReadEntryCount(),
             memoryAccounting.ReadRejectedWriteCount(),
             true);
+    }
+
+    private static Func<HealthMemoryPressureSnapshot>? FindMemoryPressureReader(IServiceProvider services)
+    {
+        if (services.Find<IMemoryUsageAccounting>() is not { } accounting)
+            return null;
+
+        var evaluator = services.Require<IMemoryPressureStateEvaluator>();
+        var options = services.Require<PressureOptions>();
+        return () => BuildMemoryPressureSnapshot(accounting, evaluator, options);
     }
 
     /// <summary>Builds health-ready diagnostics when persistence is disabled.</summary>
@@ -223,6 +220,21 @@ internal static class NodeEndpointServiceRegistration
             };
         }
 
+        private HealthJournalDiskSnapshot BuildJournalDiskSnapshot()
+        {
+            var usedBytes = _journal.UsedBytes;
+            var maxBytes = _journal.MaxBytes;
+            var highWaterBytes = _journal.HighWaterBytes;
+            var state = JournalSegmentPolicy.EvaluatePressureState(usedBytes, highWaterBytes, maxBytes);
+            return new HealthJournalDiskSnapshot(state, maxBytes, usedBytes, highWaterBytes, usedBytes >= maxBytes);
+        }
+
+        private HealthRetentionCleanupSnapshot BuildRetentionCleanupSnapshot() => new(
+            _retentionCleanup.IsDegraded,
+            _retentionCleanup.ConsecutiveWriteFailures,
+            _retentionCleanup.RecentFailureCount,
+            _retentionCleanup.LastFailureUtc);
+
         /// <summary>Reads the retained size of every served replica group log.</summary>
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>One entry per served group; empty when replication is not configured.</returns>
@@ -238,20 +250,5 @@ internal static class NodeEndpointServiceRegistration
 
             return result;
         }
-
-        private HealthJournalDiskSnapshot BuildJournalDiskSnapshot()
-        {
-            var usedBytes = _journal.UsedBytes;
-            var maxBytes = _journal.MaxBytes;
-            var highWaterBytes = _journal.HighWaterBytes;
-            var state = JournalSegmentPolicy.EvaluatePressureState(usedBytes, highWaterBytes, maxBytes);
-            return new HealthJournalDiskSnapshot(state, maxBytes, usedBytes, highWaterBytes, usedBytes >= maxBytes);
-        }
-
-        private HealthRetentionCleanupSnapshot BuildRetentionCleanupSnapshot() => new(
-            _retentionCleanup.IsDegraded,
-            _retentionCleanup.ConsecutiveWriteFailures,
-            _retentionCleanup.RecentFailureCount,
-            _retentionCleanup.LastFailureUtc);
     }
 }

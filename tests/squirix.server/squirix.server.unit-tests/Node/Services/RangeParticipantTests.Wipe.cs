@@ -29,64 +29,6 @@ public sealed partial class RangeParticipantTests
 {
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
-    /// <summary>An empty target snapshot absorbs a historical write that was paused before reaching physical storage.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    public async Task WipeWaitsForReplayAdmittedUnderOldOwner(CancellationToken token)
-    {
-        const string ns = "cache";
-        const string key = "{had-value}deleted-before-cutover";
-        using var directory = new TempDirectory("squirix-replay-and-target-wipe");
-        var source = Source.StorageId;
-        var target = Target.StorageId;
-        await using var journal = await StallableJournal.CreateAsync(directory, false, token);
-        var storage = new FusedWriteHarness(directory, journal);
-        await using var writer = Registry(Path.Join(directory, "source"));
-        var log = await OpenAsync(writer, Source, token);
-        await SeedAsync(log, Source, token);
-        var owners = new ReceiverView(storage);
-        var (entered, release) = Wipe.Signals();
-        var paused = PauseReplicaApply(storage, (ns, key), (entered, release));
-
-        owners.Track(ns, key, token);
-        await using var registry = Wipe.CreateRegistry(directory, source, target);
-        using var meter = new Meter("replay-and-wipe");
-        var appliers = new ReplicaGroupAppliers(
-            registry, paused, "n1", NullLogger<ReplicaGroupAppliers>.Instance, new ReplicationMetrics(meter), owners, (owners.Read, owners.Payload, null));
-        await using var committers = new ReplicaGroupCommitters([], "n1", owners, TimeProvider.System);
-        var snapshots = ISnapshotReadinessStatus.Mock(MockBehavior.Strict);
-        _ = snapshots.HasFatalFailure.Returns(false);
-        var sink = new ReplicaStateSink(
-            appliers, committers, storage.Cache, owners.Entries, journal.Journal, snapshots.Object);
-
-        await Wipe.CommitObsoleteAsync(log, owners, storage, registry, (ns, key), token);
-        _ = await Assert.That(await sink.EnterAsync(target, token)).IsTrue();
-
-        try
-        {
-            var replay = appliers.For(source).CatchUpAsync(log, 1, 2, token);
-            await entered.Task.WaitAsync(Bound, TimeProvider.System, token);
-            var image = await owners.PublishAsync(sink, token);
-            var wipe = sink.WipeStepAsync(target, 10, token).AsTask();
-            var wipedWhilePaused = wipe.IsCompleted;
-            _ = release.TrySetResult();
-            await replay.WaitAsync(Bound, TimeProvider.System, token);
-            _ = await Assert.That(await wipe.WaitAsync(Bound, TimeProvider.System, token)).IsEqualTo(ReplicaWipeStep.Done);
-            _ = await sink.SealAsync(target, token);
-            _ = await Assert.That(sink.ValidatesRange(in image)).IsTrue();
-
-            _ = await Assert.That(storage.Physical.GetEntry(new CacheKey(ns, key), token)).IsNull();
-            _ = await Assert.That(wipedWhilePaused).IsFalse();
-            await journal.ShutdownAsync();
-            _ = await Assert.That((await storage.RecoverAsync(token)).GetEntry(new CacheKey(ns, key), token)).IsNull();
-        }
-        finally
-        {
-            _ = release.TrySetResult();
-            sink.Leave(target);
-        }
-    }
-
     /// <summary>Concurrent snapshot installs cannot delete or resurrect a value after ownership changes.</summary>
     /// <param name="pendingWipe">Whether journal pressure delayed the old removal instead of an old write.</param>
     /// <param name="token">The test cancellation token.</param>
@@ -105,7 +47,13 @@ public sealed partial class RangeParticipantTests
         await using var registry = Wipe.CreateRegistry(directory, source, target);
         using var meter = new Meter("overlapping-installs");
         var appliers = new ReplicaGroupAppliers(
-            registry, storage.Cache, "n1", NullLogger<ReplicaGroupAppliers>.Instance, new ReplicationMetrics(meter), owners, (owners.Read, owners.Payload, null));
+            registry,
+            storage.Cache,
+            "n1",
+            NullLogger<ReplicaGroupAppliers>.Instance,
+            new ReplicationMetrics(meter),
+            owners,
+            (owners.Read, owners.Payload, null));
         await using var committers = new ReplicaGroupCommitters([], "n1", owners, TimeProvider.System);
         var snapshots = ISnapshotReadinessStatus.Mock(MockBehavior.Strict);
         var pressure = IJournalCoordinator.Mock(MockBehavior.Strict);
@@ -147,7 +95,70 @@ public sealed partial class RangeParticipantTests
             old.Leave(source);
         }
 
-        await Wipe.CompleteWipeAsync((old, current), owners, storage, (address, original), pendingWipe, token);
+        await Wipe.CompleteWipeAsync((old, current), storage, (address, original), pendingWipe, token);
+    }
+
+    /// <summary>An empty target snapshot absorbs a historical write that was paused before reaching physical storage.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task WipeWaitsForReplayAdmittedUnderOldOwner(CancellationToken token)
+    {
+        const string ns = "cache";
+        const string key = "{had-value}deleted-before-cutover";
+        using var directory = new TempDirectory("squirix-replay-and-target-wipe");
+        var source = Source.StorageId;
+        var target = Target.StorageId;
+        await using var journal = await StallableJournal.CreateAsync(directory, false, token);
+        var storage = new FusedWriteHarness(directory, journal);
+        await using var writer = Registry(Path.Join(directory, "source"));
+        var log = await OpenAsync(writer, Source, token);
+        await SeedAsync(log, Source, token);
+        var owners = new ReceiverView(storage);
+        var (entered, release) = Wipe.Signals();
+        var paused = PauseReplicaApply(storage, (ns, key), (entered, release));
+
+        owners.Track(ns, key, token);
+        await using var registry = Wipe.CreateRegistry(directory, source, target);
+        using var meter = new Meter("replay-and-wipe");
+        var appliers = new ReplicaGroupAppliers(
+            registry,
+            paused,
+            "n1",
+            NullLogger<ReplicaGroupAppliers>.Instance,
+            new ReplicationMetrics(meter),
+            owners,
+            (owners.Read, owners.Payload, null));
+        await using var committers = new ReplicaGroupCommitters([], "n1", owners, TimeProvider.System);
+        var snapshots = ISnapshotReadinessStatus.Mock(MockBehavior.Strict);
+        _ = snapshots.HasFatalFailure.Returns(false);
+        var sink = new ReplicaStateSink(appliers, committers, storage.Cache, owners.Entries, journal.Journal, snapshots.Object);
+
+        await Wipe.CommitObsoleteAsync(log, owners, storage, registry, (ns, key), token);
+        _ = await Assert.That(await sink.EnterAsync(target, token)).IsTrue();
+
+        try
+        {
+            var replay = appliers.For(source).CatchUpAsync(log, 1, 2, token);
+            await entered.Task.WaitAsync(Bound, TimeProvider.System, token);
+            var image = await owners.PublishAsync(sink, token);
+            var wipe = sink.WipeStepAsync(target, 10, token).AsTask();
+            var wipedWhilePaused = wipe.IsCompleted;
+            _ = release.TrySetResult();
+            await replay.WaitAsync(Bound, TimeProvider.System, token);
+            _ = await Assert.That(await wipe.WaitAsync(Bound, TimeProvider.System, token)).IsEqualTo(ReplicaWipeStep.Done);
+            _ = await sink.SealAsync(target, token);
+            _ = await Assert.That(sink.ValidatesRange(in image)).IsTrue();
+
+            _ = await Assert.That(storage.Physical.GetEntry(new CacheKey(ns, key), token)).IsNull();
+            _ = await Assert.That(wipedWhilePaused).IsFalse();
+            await journal.ShutdownAsync();
+            _ = await Assert.That((await storage.RecoverAsync(token)).GetEntry(new CacheKey(ns, key), token)).IsNull();
+        }
+        finally
+        {
+            _ = release.TrySetResult();
+            sink.Leave(target);
+        }
     }
 
     private static IRequestCache<StoredValue> PauseReplicaApply(
@@ -156,22 +167,24 @@ public sealed partial class RangeParticipantTests
         (TaskCompletionSource Entered, TaskCompletionSource Release) gate)
     {
         var paused = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
-        _ = paused.SetEntryAsync(Arg.Any<string>(), new CacheKey(key.Namespace, key.Key), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-            .ReturnsAsync(async (operationId, actualKey, entry, length, stopping, request) =>
-            {
-                _ = await Assert.That(request).IsNull();
-                _ = gate.Entered.TrySetResult();
-                await gate.Release.Task.WaitAsync(stopping);
-                await storage.Cache.SetEntryAsync(operationId, actualKey, entry, length, (true, null), stopping);
-            });
+        _ = paused.SetEntryAsync(
+            Arg.Any<string>(),
+            new CacheKey(key.Namespace, key.Key),
+            Arg.Any<NodeCacheEntry<StoredValue>>(),
+            Arg.Any<int?>(),
+            Arg.Any<CancellationToken>(),
+            Arg.Any<ICacheRequestContext?>()).ReturnsAsync(async (operationId, actualKey, entry, length, stopping, request) =>
+        {
+            _ = await Assert.That(request).IsNull();
+            _ = gate.Entered.TrySetResult();
+            await gate.Release.Task.WaitAsync(stopping);
+            await storage.Cache.SetEntryAsync(operationId, actualKey, entry, length, (true, null), stopping);
+        });
         return paused.Object;
     }
 
     private static class Wipe
     {
-        internal static (TaskCompletionSource Entered, TaskCompletionSource Release) Signals() =>
-            (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
-
         internal static async Task CommitObsoleteAsync(
             IFollowerLog log,
             ReceiverView owners,
@@ -196,7 +209,6 @@ public sealed partial class RangeParticipantTests
 
         internal static async Task CompleteWipeAsync(
             (ReplicaStateSink Old, ReplicaStateSink Current) sinks,
-            ReceiverView owners,
             FusedWriteHarness storage,
             (CacheKey Address, GroupSnapshot Original) snapshot,
             bool pendingWipe,
@@ -209,7 +221,7 @@ public sealed partial class RangeParticipantTests
             _ = await Assert.That(await current.EnterAsync(target, token)).IsTrue();
             try
             {
-                var baseline = owners.TargetSnapshot();
+                var baseline = ReceiverView.TargetSnapshot();
                 _ = await Assert.That(current.ValidatesRange(in baseline)).IsTrue();
                 _ = await Assert.That(await current.PrepareRangeAsync(target, token)).IsTrue();
                 _ = await Assert.That(await current.WipeStepAsync(target, 10, token)).IsEqualTo(ReplicaWipeStep.Done);
@@ -235,13 +247,28 @@ public sealed partial class RangeParticipantTests
                 _ = await Assert.That(old.ValidatesRange(in original)).IsFalse();
                 _ = await Assert.That(await old.PrepareRangeAsync(source, token)).IsFalse();
                 var final = storage.Physical.GetEntry(address, token);
-                _ = await Assert.That(final == null ? null : Encoding.UTF8.GetString(final.Value.Memory.Span))
-                    .IsEqualTo(pendingWipe ? "replacement" : null);
+                _ = await Assert.That(final == null ? null : Encoding.UTF8.GetString(final.Value.Memory.Span)).IsEqualTo(pendingWipe ? "replacement" : null);
             }
             finally
             {
                 old.Leave(source);
             }
+        }
+
+        internal static ReplicaGroupRegistry CreateRegistry(string directory, string source, string target)
+        {
+            return new ReplicaGroupRegistry(
+                Path.Join(directory, "groups"),
+                [source, target],
+                3,
+                new byte[] { 1 },
+                1,
+                NullLoggerFactory.Instance,
+                new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
+            {
+                ElectionClock = TimeProvider.System,
+                EntryPolicy = new ReplicaEntryPolicy(ClusterId, true, 3),
+            };
         }
 
         internal static async Task PublishWhileWritingAsync(
@@ -268,14 +295,7 @@ public sealed partial class RangeParticipantTests
             _ = await Assert.That(await write.WaitAsync(Bound, TimeProvider.System, token)).IsEqualTo(1);
         }
 
-        internal static ReplicaGroupRegistry CreateRegistry(string directory, string source, string target)
-        {
-            return new ReplicaGroupRegistry(
-                Path.Join(directory, "groups"), [source, target], 3, new byte[] { 1 }, 1, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
-            {
-                ElectionClock = TimeProvider.System,
-                EntryPolicy = new ReplicaEntryPolicy(ClusterId, true, 3),
-            };
-        }
+        internal static (TaskCompletionSource Entered, TaskCompletionSource Release) Signals() => (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
     }
 }

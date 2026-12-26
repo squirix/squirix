@@ -44,7 +44,7 @@ public sealed class ReplicaVotingTailTests
         await queue.ApplyThroughAsync(2);
 
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(2UL);
-        _ = await Assert.That(cache.Applied.ToArray()).IsEmpty();
+        _ = await Assert.That([.. cache.Applied]).IsEmpty();
         _ = await Assert.That(log.Idempotency.Lookup(voting.OperationScope, voting.OperationId, voting.OperationFingerprint.Span, out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
         _ = await Assert.That(queue.IsEmpty).IsTrue();
     }
@@ -63,6 +63,8 @@ public sealed class ReplicaVotingTailTests
         return pipeline;
     }
 
+    private static FollowerLog Create(string directory) => new(directory, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+
     private static async Task SeedVotingTailAsync(string directory, CancellationToken cancellationToken)
     {
         await using var log = Create(directory);
@@ -74,7 +76,4 @@ public sealed class ReplicaVotingTailTests
         var append = new FollowerLogAppendRequest("n1", 1, 0, 0, 0, new[] { new FollowerLogEntry(1, 1, payload) });
         _ = await Assert.That((await log.AppendAsync(append, cancellationToken)).Success).IsTrue();
     }
-
-    private static FollowerLog Create(string directory) =>
-        new(directory, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
 }

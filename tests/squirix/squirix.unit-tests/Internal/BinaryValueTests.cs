@@ -37,23 +37,15 @@ public sealed class BinaryValueTests
         _ = await Assert.That(typed[1]).IsEqualTo(byte.MaxValue);
     }
 
-    /// <summary>Typed and object reads take the owned array of a native result after the input frame becomes reusable.</summary>
-    /// <param name="typed">Whether the caller requested a byte array directly.</param>
+    /// <summary>Reading an opaque binary value as another CLR type fails explicitly.</summary>
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task NativeBinaryReadTransfersDecodedArray(bool typed)
+    public async Task BinaryTypeMismatchIsProtocolFailure()
     {
         var serializer = ISquirixSerializer.Mock(MockBehavior.Strict).Object;
-        byte[] frame = [31, 19, 42];
-        var wire = GetValueAsyncResponse.Parser.ParseFrom(frame).Value!;
-        _ = await Assert.That(MemoryMarshal.TryGetArray(wire.BinaryValue, out var original)).IsTrue();
-        var bytes = typed ? WireMapping.Read<byte[]>(wire, serializer)! : (await Assert.That(WireMapping.Read<object>(wire, serializer)).IsTypeOf<byte[]>())!;
-        _ = await Assert.That(ReferenceEquals(original.Array, bytes)).IsTrue();
-        frame[1] = 0;
-        _ = await Assert.That(bytes[0]).IsEqualTo(byte.CreateChecked(19));
-        bytes[1] = 0;
-        _ = await Assert.That(frame[^1]).IsEqualTo(byte.CreateChecked(42));
+        var failure = ExceptionAssert.For<SquirixTransportException>().Throws(
+            serializer,
+            static value => _ = WireMapping.Read<string>(new CacheValue { BinaryValue = ReadOnlyMemory<byte>.Empty }, value));
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(CacheTransportStatusCode.Internal);
     }
 
     /// <summary>Borrowing a native frame keeps its binary bytes isolated from a caller's mutable result.</summary>
@@ -81,15 +73,23 @@ public sealed class BinaryValueTests
         _ = await Assert.That(payloadBytes.Length).IsEqualTo(0);
     }
 
-    /// <summary>Reading an opaque binary value as another CLR type fails explicitly.</summary>
+    /// <summary>Typed and object reads take the owned array of a native result after the input frame becomes reusable.</summary>
+    /// <param name="typed">Whether the caller requested a byte array directly.</param>
     [Test]
-    public async Task BinaryTypeMismatchIsProtocolFailure()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task NativeBinaryReadTransfersDecodedArray(bool typed)
     {
         var serializer = ISquirixSerializer.Mock(MockBehavior.Strict).Object;
-        var failure = ExceptionAssert.For<SquirixTransportException>().Throws(
-            serializer,
-            static value => _ = WireMapping.Read<string>(new CacheValue { BinaryValue = ReadOnlyMemory<byte>.Empty }, value));
-        _ = await Assert.That(failure.StatusCode).IsEqualTo(CacheTransportStatusCode.Internal);
+        byte[] frame = [31, 19, 42];
+        var wire = GetValueAsyncResponse.Parser.ParseFrom(frame).Value!;
+        _ = await Assert.That(MemoryMarshal.TryGetArray(wire.BinaryValue, out var original)).IsTrue();
+        var bytes = typed ? WireMapping.Read<byte[]>(wire, serializer)! : (await Assert.That(WireMapping.Read<object>(wire, serializer)).IsTypeOf<byte[]>())!;
+        _ = await Assert.That(ReferenceEquals(original.Array, bytes)).IsTrue();
+        frame[1] = 0;
+        _ = await Assert.That(bytes[0]).IsEqualTo(byte.CreateChecked(19));
+        bytes[1] = 0;
+        _ = await Assert.That(frame[^1]).IsEqualTo(byte.CreateChecked(42));
     }
 
     /// <summary>Existing typed byte-array writes continue to use the configured serializer.</summary>

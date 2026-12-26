@@ -38,6 +38,10 @@ public sealed class CatalogListenPortTests
         _ = await Assert.That(pool.AllocatePort()).IsGreaterThanOrEqualTo(range[0]);
     }
 
-    private static CatalogNodeIdentity Member(ClusterNode node, int respPort) =>
-        new(node.NodeId, Guid.NewGuid(), node.Uri, node.Uri, new UriBuilder("rediss", node.Uri.Host, respPort).Uri);
+    private static CatalogNodeIdentity Member(ClusterNode node, int respPort) => new(
+        node.NodeId,
+        Guid.NewGuid(),
+        node.Uri,
+        node.Uri,
+        new UriBuilder("rediss", node.Uri.Host, respPort).Uri);
 }

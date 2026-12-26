@@ -70,7 +70,8 @@ public sealed class RangeVoluntaryTransferTests
 
         bool Authorized(string group, string source, string target, ulong term, Guid id)
         {
-            return pending && string.Equals(group, "range", StringComparison.Ordinal) && string.Equals(source, "n1", StringComparison.Ordinal) && string.Equals(target, "n3", StringComparison.Ordinal) && term == 2 && id == Intent;
+            return pending && string.Equals(group, "range", StringComparison.Ordinal) && string.Equals(source, "n1", StringComparison.Ordinal) &&
+                   string.Equals(target, "n3", StringComparison.Ordinal) && term == 2 && id == Intent;
         }
 
         bool Request(ulong configuration = 1)
@@ -103,21 +104,6 @@ public sealed class RangeVoluntaryTransferTests
         _ = await Assert.That(votes.TransferTargets).IsEmpty();
     }
 
-    private static async Task VerifyLeaderRetainedAsync(ElectionScope scope, ReplicaGroupElection election, ScriptedVotes votes, CancellationToken token)
-    {
-        _ = await election.StepAsync(token);
-        _ = await Assert.That(scope.State.HasAuthority).IsTrue();
-        _ = await Assert.That(votes.TransferTargets).IsEmpty();
-    }
-
-    private static void SetFollowerProgress(ElectionScope scope)
-    {
-        _ = scope.State.RecordFollowerContact(1, 2, canStand: true);
-        _ = scope.State.RecordFollowerContact(2, 2, canStand: true);
-        scope.Leadership.MatchIndexes[1] = 2;
-        scope.Leadership.MatchIndexes[2] = 1;
-    }
-
     private static async Task AssertHintAsync(bool closeDuringRetirement, ReplicaRpcHeader hint)
     {
         if (!closeDuringRetirement)
@@ -139,5 +125,20 @@ public sealed class RangeVoluntaryTransferTests
         _ = await Assert.That(appended.Success).IsTrue();
         _ = await Assert.That((await scope.Log.AdvanceCommitAsync(2, token)).Success).IsTrue();
         return election;
+    }
+
+    private static void SetFollowerProgress(ElectionScope scope)
+    {
+        _ = scope.State.RecordFollowerContact(1, 2, canStand: true);
+        _ = scope.State.RecordFollowerContact(2, 2, canStand: true);
+        scope.Leadership.MatchIndexes[1] = 2;
+        scope.Leadership.MatchIndexes[2] = 1;
+    }
+
+    private static async Task VerifyLeaderRetainedAsync(ElectionScope scope, ReplicaGroupElection election, ScriptedVotes votes, CancellationToken token)
+    {
+        _ = await election.StepAsync(token);
+        _ = await Assert.That(scope.State.HasAuthority).IsTrue();
+        _ = await Assert.That(votes.TransferTargets).IsEmpty();
     }
 }

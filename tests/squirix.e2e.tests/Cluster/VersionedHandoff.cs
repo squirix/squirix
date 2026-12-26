@@ -14,8 +14,8 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Tracks independent versions and expiry deadlines for the same key in two namespaces across a range transfer.</summary>
 internal sealed class VersionedHandoff
 {
-    private readonly string _key;
     private readonly NamespaceEntry _first;
+    private readonly string _key;
     private readonly NamespaceEntry _second;
 
     private VersionedHandoff(string key, NamespaceEntry first, NamespaceEntry second)
@@ -32,12 +32,6 @@ internal sealed class VersionedHandoff
         _ = await Assert.That(first.Version).IsNotEqualTo(second.Version);
         _ = await Assert.That(second.Deadline - first.Deadline).IsGreaterThan(TimeSpan.FromMinutes(9));
         return new VersionedHandoff(key, first, second);
-    }
-
-    internal async Task VerifyUnchangedAsync(CancellationToken token)
-    {
-        await VerifyOneAsync(_first, token);
-        await VerifyOneAsync(_second, token);
     }
 
     internal async Task VerifyAfterRestartAsync(CancellationToken token)
@@ -76,7 +70,8 @@ internal sealed class VersionedHandoff
             if (written[index].Error is { } failure)
             {
                 var (key, value) = entries[index];
-                Console.WriteLine($"SetMany failed after restart index={index} key={key} value={value} started={started} finished={Stopwatch.GetTimestamp()} {DescribeError(failure)}");
+                Console.WriteLine(
+                    $"SetMany failed after restart index={index} key={key} value={value} started={started} finished={Stopwatch.GetTimestamp()} {DescribeError(failure)}");
             }
         }
 
@@ -90,6 +85,36 @@ internal sealed class VersionedHandoff
         _ = await Assert.That((read[0].Succeeded, read[0].Result.Value)).IsEqualTo((true, _second.Value));
         _ = await Assert.That((read[1].Succeeded, read[1].Result.Value)).IsEqualTo((true, 21L));
         _ = await Assert.That((read[2].Succeeded, read[2].Result.Value)).IsEqualTo((true, _second.Value));
+    }
+
+    internal async Task VerifyUnchangedAsync(CancellationToken token)
+    {
+        await VerifyOneAsync(_first, token);
+        await VerifyOneAsync(_second, token);
+    }
+
+    private static string DescribeError(Exception error) => error is SquirixTransportException transport ? $"status={transport.StatusCode}, error={error}" : $"error={error}";
+
+    private static Task<(CacheEntryResult<long> Entry, TimeSpan Elapsed)> ReadAsync(ICache<long> cache, string key, CancellationToken token) => Eventually.SucceedsAsync(
+        (Cache: cache, Key: key),
+        static async (state, stopping) =>
+        {
+            var started = Stopwatch.GetTimestamp();
+            var entry = await state.Cache.GetEntryAsync(state.Key, stopping);
+            return (entry, Stopwatch.GetElapsedTime(started));
+        },
+        TimeSpan.FromSeconds(20),
+        [],
+        token);
+
+    private static async Task<NamespaceEntry> SeedAsync(ICache<long> cache, string key, long value, TimeSpan ttl, CancellationToken token)
+    {
+        await cache.SetAsync(key, value, new CacheEntryOptions { Expiration = ttl }, token);
+        var (entry, elapsed) = await ReadAsync(cache, key, token);
+        _ = await Assert.That((entry.Found, entry.Value)).IsEqualTo((true, value));
+        var version = await Assert.That(entry.VersionToken).IsNotNull();
+        var expiresUtc = await Assert.That(entry.ExpiresUtc).IsNotNull();
+        return new NamespaceEntry(cache, value, version, expiresUtc, elapsed);
     }
 
     private static async Task TraceStationaryReadFailureAsync(ICache<long> cache, string key, Exception batchError, CancellationToken token)
@@ -109,32 +134,6 @@ internal sealed class VersionedHandoff
 
         await Console.Out.WriteLineAsync($"GetValue after the GetMany failure for '{key}': {outcome}".AsMemory(), token);
     }
-
-    private static string DescribeError(Exception error) =>
-        error is SquirixTransportException transport ? $"status={transport.StatusCode}, error={error}" : $"error={error}";
-
-    private static async Task<NamespaceEntry> SeedAsync(ICache<long> cache, string key, long value, TimeSpan ttl, CancellationToken token)
-    {
-        await cache.SetAsync(key, value, new CacheEntryOptions { Expiration = ttl }, token);
-        var (entry, elapsed) = await ReadAsync(cache, key, token);
-        _ = await Assert.That((entry.Found, entry.Value)).IsEqualTo((true, value));
-        var version = await Assert.That(entry.VersionToken).IsNotNull();
-        var expiresUtc = await Assert.That(entry.ExpiresUtc).IsNotNull();
-        return new NamespaceEntry(cache, value, version, expiresUtc, elapsed);
-    }
-
-    private static Task<(CacheEntryResult<long> Entry, TimeSpan Elapsed)> ReadAsync(ICache<long> cache, string key, CancellationToken token) =>
-        Eventually.SucceedsAsync(
-            (Cache: cache, Key: key),
-            static async (state, stopping) =>
-            {
-                var started = Stopwatch.GetTimestamp();
-                var entry = await state.Cache.GetEntryAsync(state.Key, stopping);
-                return (entry, Stopwatch.GetElapsedTime(started));
-            },
-            TimeSpan.FromSeconds(20),
-            [],
-            token);
 
     private static async Task VerifyDeadlineAsync(DateTime? deadline, TimeSpan elapsed, NamespaceEntry expected)
     {

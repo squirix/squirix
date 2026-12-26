@@ -91,19 +91,7 @@ public sealed class NodeCacheEntry<T>
         }
     }
 
-    internal bool HasOptionalMetadata => _metadata != null || _expires != EntryDeadline.None || Expiration != null;
-
-    internal ReplicaEntryOrigin ReplicaOrigin
-    {
-        get => _metadata?.Origin ?? default;
-        init => _metadata = WithOrigin(in value);
-    }
-
-    internal ReplicaEntryVersion? InheritedVersion
-    {
-        get => Details?.Inherited;
-        init => _metadata = value == null ? _metadata : WithInherited(value);
-    }
+    internal ReplicaEntryOrigin CurrentVersion => InheritedVersion?.Origin ?? ReplicaOrigin;
 
     internal ReplicaEntryVersion? ExpectedVersion
     {
@@ -111,9 +99,21 @@ public sealed class NodeCacheEntry<T>
         init => _metadata = value == null ? _metadata : WithExpected(value);
     }
 
-    internal ReplicaEntryOrigin CurrentVersion => InheritedVersion?.Origin ?? ReplicaOrigin;
+    internal bool HasOptionalMetadata => _metadata != null || _expires != EntryDeadline.None || Expiration != null;
+
+    internal ReplicaEntryVersion? InheritedVersion
+    {
+        get => Details?.Inherited;
+        init => _metadata = value == null ? _metadata : WithInherited(value);
+    }
 
     internal DistributedCacheWrite? PendingWrite => Details?.PendingWrite;
+
+    internal ReplicaEntryOrigin ReplicaOrigin
+    {
+        get => _metadata?.Origin ?? default;
+        init => _metadata = WithOrigin(in value);
+    }
 
     private EntryDetails? Details => _metadata as EntryDetails;
 
@@ -129,13 +129,21 @@ public sealed class NodeCacheEntry<T>
         };
     }
 
-    internal NodeCacheEntry<T> WithReplicaOrigin(in ReplicaEntryOrigin origin) =>
-        new(Value, Version, ExpiresUtc, Expiration, Tags) { ReplicaOrigin = origin };
-
     internal NodeCacheEntry<T> MoveToReplica(in ReplicaEntryOrigin origin) =>
         new(Value, Version, ExpiresUtc, Expiration, Tags) { ReplicaOrigin = origin, InheritedVersion = InheritedVersion ?? new ReplicaEntryVersion(ReplicaOrigin) };
 
     internal object? Normalize() => NormalizeValue(Value);
+
+    internal NodeCacheEntry<T> WithReplicaOrigin(in ReplicaEntryOrigin origin) => new(Value, Version, ExpiresUtc, Expiration, Tags) { ReplicaOrigin = origin };
+
+    private static object? NormalizeElement(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.Null or JsonValueKind.Undefined => null,
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        JsonValueKind.String => element.GetString(),
+        _ => JsonUtf8Value.FromElement(element),
+    };
 
     /// <summary>Normalizes a non-primitive cache value.</summary>
     /// <param name="value">The value.</param>
@@ -152,14 +160,11 @@ public sealed class NodeCacheEntry<T>
         _ => ServerJsonSerializer.SerializeToJsonValue<object?>(value),
     };
 
-    private static object? NormalizeElement(JsonElement element) => element.ValueKind switch
-    {
-        JsonValueKind.Null or JsonValueKind.Undefined => null,
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
-        JsonValueKind.String => element.GetString(),
-        _ => JsonUtf8Value.FromElement(element),
-    };
+    private EntryDetails WithExpected(ReplicaEntryVersion expected) =>
+        Details is { } details ? details with { Expected = expected } : new EntryDetails { Origin = ReplicaOrigin, Expected = expected };
+
+    private EntryDetails WithInherited(ReplicaEntryVersion inherited) =>
+        Details is { } details ? details with { Inherited = inherited } : new EntryDetails { Origin = ReplicaOrigin, Inherited = inherited };
 
     private EntryMetadata? WithOrigin(in ReplicaEntryOrigin origin) => _metadata switch
     {
@@ -168,27 +173,21 @@ public sealed class NodeCacheEntry<T>
         _ => _metadata with { Origin = origin },
     };
 
-    private EntryDetails WithInherited(ReplicaEntryVersion inherited) =>
-        Details is { } details ? details with { Inherited = inherited } : new EntryDetails { Origin = ReplicaOrigin, Inherited = inherited };
+    [Immutable]
+    private sealed record EntryDetails : EntryMetadata
+    {
+        internal ReplicaEntryVersion? Expected { get; init; }
 
-    private EntryDetails WithExpected(ReplicaEntryVersion expected) =>
-        Details is { } details ? details with { Expected = expected } : new EntryDetails { Origin = ReplicaOrigin, Expected = expected };
+        internal ReplicaEntryVersion? Inherited { get; init; }
+
+        internal DistributedCacheWrite? PendingWrite { get; init; }
+
+        internal FrozenDictionary<string, string>? Tags { get; init; }
+    }
 
     [Immutable]
     private record EntryMetadata
     {
         internal ReplicaEntryOrigin Origin { get; init; }
-    }
-
-    [Immutable]
-    private sealed record EntryDetails : EntryMetadata
-    {
-        internal FrozenDictionary<string, string>? Tags { get; init; }
-
-        internal DistributedCacheWrite? PendingWrite { get; init; }
-
-        internal ReplicaEntryVersion? Inherited { get; init; }
-
-        internal ReplicaEntryVersion? Expected { get; init; }
     }
 }

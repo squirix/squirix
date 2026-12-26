@@ -14,17 +14,27 @@ internal sealed class PeerExchangeTiming
         Operation = operation;
     }
 
-    internal string Peer { get; }
-    internal PeerOperation Operation { get; }
-    internal long Started { get; } = Stopwatch.GetTimestamp();
-    internal long Dial { get; set; }
-    internal long Tls { get; set; }
-    internal long Ready { get; set; }
-    internal long Write { get; set; }
-    internal long Read { get; set; }
-    internal long Finished { get; private set; }
-    internal bool Replied { get; set; }
     internal bool CallerCancelled { get; private set; }
+
+    internal long Dial { get; set; }
+
+    internal long Finished { get; private set; }
+
+    internal PeerOperation Operation { get; }
+
+    internal string Peer { get; }
+
+    internal long Read { get; set; }
+
+    internal long Ready { get; set; }
+
+    internal bool Replied { get; set; }
+
+    internal long Started { get; } = Stopwatch.GetTimestamp();
+
+    internal long Tls { get; set; }
+
+    internal long Write { get; set; }
 
     internal void Finish(bool cancelled)
     {

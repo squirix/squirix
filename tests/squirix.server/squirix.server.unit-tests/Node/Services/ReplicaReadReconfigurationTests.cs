@@ -77,8 +77,8 @@ public sealed class ReplicaReadReconfigurationTests : ServerUnitTestBase
 
     private sealed class PendingRead : IAsyncDisposable, IReplicaRpcGateway
     {
-        private readonly string[] _members;
         private readonly Heartbeat[] _heartbeats;
+        private readonly string[] _members;
         private readonly ReplicaGroupCommitPipeline _pipeline;
 
         internal PendingRead(in FollowerLogStatus status, CancellationToken token)
@@ -124,11 +124,13 @@ public sealed class ReplicaReadReconfigurationTests : ServerUnitTestBase
             _ = await _pipeline.CloseAsync();
         }
 
-        internal async Task WaitForHeartbeatsAsync(CancellationToken token)
+        internal async Task DeliverAllAsync(CancellationToken token)
         {
             foreach (var beat in _heartbeats)
-                await beat.Arrived.Task.WaitAsync(HangGuard, TimeProvider.System, token);
+                await DeliverAsync(beat, token);
         }
+
+        internal Task DeliverAsync(string node, CancellationToken token) => DeliverAsync(_heartbeats[Array.IndexOf(_members, node) - 1], token);
 
         internal async Task RetireAsync(CancellationToken token)
         {
@@ -137,13 +139,10 @@ public sealed class ReplicaReadReconfigurationTests : ServerUnitTestBase
             _ = await Assert.That((failure.StatusCode, failure.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadQuorumUnconfirmedDetail));
         }
 
-        internal Task DeliverAsync(string node, CancellationToken token) =>
-            DeliverAsync(_heartbeats[Array.IndexOf(_members, node) - 1], token);
-
-        internal async Task DeliverAllAsync(CancellationToken token)
+        internal async Task WaitForHeartbeatsAsync(CancellationToken token)
         {
             foreach (var beat in _heartbeats)
-                await DeliverAsync(beat, token);
+                await beat.Arrived.Task.WaitAsync(HangGuard, TimeProvider.System, token);
         }
 
         private Task DeliverAsync(Heartbeat beat, CancellationToken token)
@@ -154,9 +153,9 @@ public sealed class ReplicaReadReconfigurationTests : ServerUnitTestBase
 
         private sealed class Heartbeat
         {
-            internal TaskCompletionSource Arrived { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
             internal TaskCompletionSource<FollowerLogAppendResult> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            internal TaskCompletionSource Arrived { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
             internal TaskCompletionSource Observed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }

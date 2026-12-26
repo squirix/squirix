@@ -18,7 +18,8 @@ namespace Squirix.Server.Cluster.Transport;
 /// A peer that keeps retrying with a refused certificate would flood the log, so a refusal is logged when its certificate, reason and
 /// expected peer were not logged yet, again after the relog interval, and again when the clock steps back. The table of logged refusals
 /// starts over when it is full. At most <see cref="DefaultMaxRefusalLogsPerInterval" /> refusal lines are written per relog interval, however many distinct certificates
-/// are refused; the refusals beyond that are counted and reported by one summary line when the next interval begins. Logging never changes the verdict. A refusal is decided under the lock; the message is formatted and written outside it.
+/// are refused; the refusals beyond that are counted and reported by one summary line when the next interval begins. Logging never changes the verdict. A refusal is decided under the
+/// lock; the message is formatted and written outside it.
 /// </remarks>
 [ThreadSafe]
 internal sealed class PeerHandshakeVerifier
@@ -33,8 +34,8 @@ internal sealed class PeerHandshakeVerifier
     private const int DefaultMaxRefusalLogsPerInterval = 32;
     private const int DefaultRelogHours = 1;
     private const string Ellipsis = "...";
-    private const string UnknownEndpoint = "unknown";
     private const string TimestampFormat = "O";
+    private const string UnknownEndpoint = "unknown";
     private const string UsageHint = " (an extended key usage must list both serverAuth and clientAuth)";
 
     private readonly int _capacity;
@@ -107,7 +108,10 @@ internal sealed class PeerHandshakeVerifier
     /// <summary>Checks the certificate of an inbound peer connection: it must chain to the trust root and name a configured peer unless the listener offers restricted admission.</summary>
     /// <param name="certificate">The client certificate of the connection.</param>
     /// <param name="nodeIds">Configured remote peer node identifiers.</param>
-    /// <param name="remoteEndpoint">The remote endpoint of the connection for the refusal log line, formatted only when a refusal is written; <see langword="null" /> when it is not known.</param>
+    /// <param name="remoteEndpoint">
+    /// The remote endpoint of the connection for the refusal log line, formatted only when a refusal is written; <see langword="null" /> when it is not
+    /// known.
+    /// </param>
     /// <param name="allowsCatalogJoin">Allows a chain-trusted candidate onto the TLS connection so it can use the catalog admission protocol.</param>
     /// <returns><see langword="true" /> when the certificate is trusted and names a peer or a candidate for restricted admission.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="certificate" /> or <paramref name="nodeIds" /> is <see langword="null" />.</exception>

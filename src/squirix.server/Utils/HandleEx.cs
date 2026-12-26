@@ -9,6 +9,27 @@ namespace Squirix.Server.Utils;
 /// <summary>Exact-read helpers over <see cref="SafeFileHandle" /> with explicit offsets (no shared position state).</summary>
 internal static class HandleEx
 {
+    /// <summary>Asynchronously reads exactly <paramref name="buffer.Length" /> bytes at <paramref name="offset" />.</summary>
+    /// <param name="handle">The file handle to read from.</param>
+    /// <param name="buffer">The memory to fill.</param>
+    /// <param name="offset">The file offset to start reading at.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The end offset on success; <see langword="null" /> when the file ends before the buffer is filled.</returns>
+    internal static async ValueTask<long?> ReadExactAsync(SafeFileHandle handle, Memory<byte> buffer, long offset, CancellationToken cancellationToken)
+    {
+        var total = 0;
+        while (total < buffer.Length)
+        {
+            var read = await RandomAccess.ReadAsync(handle, buffer[total..], offset + total, cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+                return null;
+
+            total += read;
+        }
+
+        return offset + buffer.Length;
+    }
+
     /// <summary>Reads exactly <paramref name="buffer.Length" /> bytes at <paramref name="offset" />, advancing it.</summary>
     /// <param name="handle">The file handle to read from.</param>
     /// <param name="buffer">The span to fill.</param>
@@ -43,26 +64,5 @@ internal static class HandleEx
         }
 
         return true;
-    }
-
-    /// <summary>Asynchronously reads exactly <paramref name="buffer.Length" /> bytes at <paramref name="offset" />.</summary>
-    /// <param name="handle">The file handle to read from.</param>
-    /// <param name="buffer">The memory to fill.</param>
-    /// <param name="offset">The file offset to start reading at.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The end offset on success; <see langword="null" /> when the file ends before the buffer is filled.</returns>
-    internal static async ValueTask<long?> ReadExactAsync(SafeFileHandle handle, Memory<byte> buffer, long offset, CancellationToken cancellationToken)
-    {
-        var total = 0;
-        while (total < buffer.Length)
-        {
-            var read = await RandomAccess.ReadAsync(handle, buffer[total..], offset + total, cancellationToken).ConfigureAwait(false);
-            if (read == 0)
-                return null;
-
-            total += read;
-        }
-
-        return offset + buffer.Length;
     }
 }

@@ -14,8 +14,8 @@ namespace Squirix.RegisterTestKit;
 internal sealed class GeometryRegisters
 {
     private readonly RegisterHistory _history;
-    private readonly ICache<long> _writer;
     private readonly ICache<long> _reader;
+    private readonly ICache<long> _writer;
     private long _value;
 
     private GeometryRegisters(ICache<long> writer, ICache<long> reader, string[] keys)
@@ -58,20 +58,7 @@ internal sealed class GeometryRegisters
         }
 
         var violations = await RegisterHistoryFile.CheckAsync(path, token);
-        return violations.Count == 0
-            ? registers._history
-            : throw new InvalidDataException(string.Join(Environment.NewLine, violations));
-    }
-
-    internal async Task VerifyAsync(CancellationToken token)
-    {
-        foreach (var key in _history.Keys)
-        {
-            await _history.WriteRegisterAsync(_writer, key, ++_value, token);
-            var read = await _history.ReadRegisterAsync(_reader, key, token);
-            if (!read.Found || read.Value != _value)
-                throw new InvalidDataException("An acknowledged geometry write was not visible.");
-        }
+        return violations.Count == 0 ? registers._history : throw new InvalidDataException(string.Join(Environment.NewLine, violations));
     }
 
     internal async Task ExerciseFenceAsync(Func<Task> release, CancellationToken token)
@@ -95,14 +82,24 @@ internal sealed class GeometryRegisters
         }
     }
 
+    internal async Task VerifyAsync(CancellationToken token)
+    {
+        foreach (var key in _history.Keys)
+        {
+            await _history.WriteRegisterAsync(_writer, key, ++_value, token);
+            var read = await _history.ReadRegisterAsync(_reader, key, token);
+            if (!read.Found || read.Value != _value)
+                throw new InvalidDataException("An acknowledged geometry write was not visible.");
+        }
+    }
+
     private static async Task ObserveCallAsync(Task call)
     {
         try
         {
             await call;
         }
-        catch (Exception error) when (error is CommitOutcomeUnknownException ||
-            (error is SquirixTransportException failure && RegisterWorkload.ExpectedFailure(failure)))
+        catch (Exception error) when (error is CommitOutcomeUnknownException || (error is SquirixTransportException failure && RegisterWorkload.ExpectedFailure(failure)))
         {
             // RegisterCapture retains the outcome for the complete search.
         }

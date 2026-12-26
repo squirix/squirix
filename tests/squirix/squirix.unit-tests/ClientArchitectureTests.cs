@@ -75,8 +75,7 @@ public sealed class ClientArchitectureTests
             if (parent.Kind != HandleKind.TypeReference)
                 continue;
             var type = reader.GetTypeReference((TypeReferenceHandle)parent);
-            if (!reader.StringComparer.Equals(type.Namespace, "System.Runtime.CompilerServices") ||
-                !reader.StringComparer.Equals(type.Name, "InternalsVisibleToAttribute"))
+            if (!reader.StringComparer.Equals(type.Namespace, "System.Runtime.CompilerServices") || !reader.StringComparer.Equals(type.Name, "InternalsVisibleToAttribute"))
                 continue;
 
             var value = reader.GetBlobReader(attribute.Value);
@@ -95,13 +94,12 @@ public sealed class ClientArchitectureTests
     public async Task ShouldNotReferenceServerHosting()
     {
         var packageReferences = GetIncludes("PackageReference");
-        _ = await Assert.That(packageReferences).DoesNotContain(static include => include.Equals("Grpc.AspNetCore", StringComparison.Ordinal) || include.StartsWith("Microsoft.AspNetCore.", StringComparison.Ordinal));
+        _ = await Assert.That(packageReferences).DoesNotContain(static include =>
+            include.Equals("Grpc.AspNetCore", StringComparison.Ordinal) || include.StartsWith("Microsoft.AspNetCore.", StringComparison.Ordinal));
 
         var frameworkReferences = GetIncludes("FrameworkReference");
         _ = await Assert.That(frameworkReferences).DoesNotContain(static include => include.StartsWith("Microsoft.AspNetCore", StringComparison.Ordinal));
     }
-
-    private static bool UsesExternalWireCodec(string name) => name.StartsWith("Grpc.", StringComparison.Ordinal) || string.Equals(name, "Google.Protobuf", StringComparison.Ordinal);
 
     private static List<string> GetIncludes(string itemName)
     {
@@ -121,8 +119,7 @@ public sealed class ClientArchitectureTests
         return includes;
     }
 
-    private static XPathNodeIterator ProjectElements() =>
-        (_clientProject ?? ThrowProjectNotLoaded()).CreateNavigator().SelectDescendants(XPathNodeType.Element, false);
+    private static XPathNodeIterator ProjectElements() => (_clientProject ?? ThrowProjectNotLoaded()).CreateNavigator().SelectDescendants(XPathNodeType.Element, false);
 
     private static string ResolveRepositoryRoot()
     {
@@ -139,4 +136,7 @@ public sealed class ClientArchitectureTests
     }
 
     private static XPathDocument ThrowProjectNotLoaded() => throw new InvalidOperationException("Client project model is not initialized.");
+
+    private static bool UsesExternalWireCodec(string name) =>
+        name.StartsWith("Grpc.", StringComparison.Ordinal) || string.Equals(name, "Google.Protobuf", StringComparison.Ordinal);
 }

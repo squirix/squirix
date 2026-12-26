@@ -14,6 +14,5 @@ public sealed class DynamicDocumentationTests
     /// <returns>The deployment and verification task.</returns>
     [Test]
     [Timeout(55_000)]
-    public Task DocumentedBootstrapAndFailover(CancellationToken token) =>
-        DynamicProcessScenario.RunAsync(3, DynamicProcessScenario.Scenario.Documentation, token);
+    public Task DocumentedBootstrapAndFailover(CancellationToken token) => DynamicProcessScenario.RunAsync(3, DynamicProcessScenario.Scenario.Documentation, token);
 }

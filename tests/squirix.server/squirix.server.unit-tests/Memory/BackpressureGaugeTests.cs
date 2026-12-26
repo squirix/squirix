@@ -25,6 +25,33 @@ public sealed class BackpressureGaugeTests : ServerUnitTestBase
     private const string BackpressureTrackedClientsInstrumentName = "squirix_backpressure_tracked_clients";
     private const string MeterName = "Squirix";
 
+    /// <summary>Verifies a gate without per-client limits keeps no client entries while callers with different ids hold leases.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task GateWithoutClientLimitsTracksNoClients(CancellationToken cancellationToken)
+    {
+        using var meter = new Meter(MeterName);
+        var inFlight = new List<int>();
+        var trackedClients = new List<int>();
+        var measurements = new Dictionary<string, List<int>>(StringComparer.Ordinal)
+        {
+            [BackpressureInFlightInstrumentName] = inFlight,
+            [BackpressureTrackedClientsInstrumentName] = trackedClients,
+        }.ToFrozenDictionary(StringComparer.Ordinal);
+
+        using var listener = CreateListenerFor(meter, measurements);
+        using var gate = new AdmissionGate(new AdmissionOptions(), new BackpressureMetrics(meter), TimeProvider.System);
+        var (_, first) = await gate.AcquireAsync("rest", "get", "rest:client-a", cancellationToken);
+        var (_, second) = await gate.AcquireAsync("rest", "get", "rest:client-b", cancellationToken);
+        listener.RecordObservableInstruments();
+        first.Dispose();
+        second.Dispose();
+
+        _ = await Assert.That(inFlight).Contains(2);
+        _ = await Assert.That(trackedClients).IsNotEmpty();
+        _ = await Assert.That(trackedClients.TrueForAll(static count => count == 0)).IsTrue();
+    }
+
     /// <summary>Verifies observable gauges report both in-flight work and queued requests.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -59,33 +86,6 @@ public sealed class BackpressureGaugeTests : ServerUnitTestBase
 
         var (_, secondLease) = await secondAcquire;
         secondLease.Dispose();
-    }
-
-    /// <summary>Verifies a gate without per-client limits keeps no client entries while callers with different ids hold leases.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task GateWithoutClientLimitsTracksNoClients(CancellationToken cancellationToken)
-    {
-        using var meter = new Meter(MeterName);
-        var inFlight = new List<int>();
-        var trackedClients = new List<int>();
-        var measurements = new Dictionary<string, List<int>>(StringComparer.Ordinal)
-        {
-            [BackpressureInFlightInstrumentName] = inFlight,
-            [BackpressureTrackedClientsInstrumentName] = trackedClients,
-        }.ToFrozenDictionary(StringComparer.Ordinal);
-
-        using var listener = CreateListenerFor(meter, measurements);
-        using var gate = new AdmissionGate(new AdmissionOptions(), new BackpressureMetrics(meter), TimeProvider.System);
-        var (_, first) = await gate.AcquireAsync("rest", "get", "rest:client-a", cancellationToken);
-        var (_, second) = await gate.AcquireAsync("rest", "get", "rest:client-b", cancellationToken);
-        listener.RecordObservableInstruments();
-        first.Dispose();
-        second.Dispose();
-
-        _ = await Assert.That(inFlight).Contains(2);
-        _ = await Assert.That(trackedClients).IsNotEmpty();
-        _ = await Assert.That(trackedClients.TrueForAll(static count => count == 0)).IsTrue();
     }
 
     /// <summary>Verifies internal owner-routed calls are not counted as tracked clients.</summary>
@@ -137,6 +137,22 @@ public sealed class BackpressureGaugeTests : ServerUnitTestBase
         _ = await Assert.That(inFlight).Contains(1);
     }
 
+    private static MeterListener CreateBackpressureGaugeListener(FrozenDictionary<string, List<int>> measurements)
+    {
+        var subscription = new BackpressureGaugeSubscription(measurements);
+        var listener = new MeterListener
+        {
+            InstrumentPublished = subscription.OnInstrumentPublished,
+        };
+        listener.SetMeasurementEventCallback<int>(static (instrument, measurement, _, state) =>
+        {
+            if (state is FrozenDictionary<string, List<int>> map && map.TryGetValue(instrument.Name, out var target))
+                target.Add(measurement);
+        });
+        listener.Start();
+        return listener;
+    }
+
     /// <summary>Listens to the gauges of <paramref name="meter" /> only; other tests publish the same gauges under the same meter name in parallel.</summary>
     /// <param name="meter">The meter whose gauges are read.</param>
     /// <param name="measurements">Measurement lists keyed by instrument name.</param>
@@ -155,22 +171,6 @@ public sealed class BackpressureGaugeTests : ServerUnitTestBase
         {
             if (state is FrozenDictionary<string, List<int>> map)
                 map[instrument.Name].Add(measurement);
-        });
-        listener.Start();
-        return listener;
-    }
-
-    private static MeterListener CreateBackpressureGaugeListener(FrozenDictionary<string, List<int>> measurements)
-    {
-        var subscription = new BackpressureGaugeSubscription(measurements);
-        var listener = new MeterListener
-        {
-            InstrumentPublished = subscription.OnInstrumentPublished,
-        };
-        listener.SetMeasurementEventCallback<int>(static (instrument, measurement, _, state) =>
-        {
-            if (state is FrozenDictionary<string, List<int>> map && map.TryGetValue(instrument.Name, out var target))
-                target.Add(measurement);
         });
         listener.Start();
         return listener;

@@ -12,8 +12,8 @@ namespace Squirix.E2ETests.Fixtures.ProcessHosting;
 internal sealed class DynamicJoinWriteProbe : IAsyncDisposable
 {
     private const string DefinitiveRouteRefusal = "cluster_route_unavailable";
-    private readonly TaskCompletionSource _firstWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ICache<string> _cache;
+    private readonly TaskCompletionSource _firstWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly string _key;
     private readonly Task _writer;
     private long _acknowledged;
@@ -35,12 +35,6 @@ internal sealed class DynamicJoinWriteProbe : IAsyncDisposable
         await _writer.ConfigureAwait(false);
     }
 
-    internal async Task WaitForFirstWriteAsync(CancellationToken token)
-    {
-        var completed = await Task.WhenAny(_firstWrite.Task, _writer).WaitAsync(token).ConfigureAwait(false);
-        await completed.ConfigureAwait(false);
-    }
-
     internal async Task VerifyAdvancedAsync(long before, CancellationToken token)
     {
         _ = await Assert.That(Acknowledged).IsGreaterThan(before);
@@ -50,6 +44,12 @@ internal sealed class DynamicJoinWriteProbe : IAsyncDisposable
         _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, through.ToString(CultureInfo.InvariantCulture)));
         var progress = $"Stationary writes before join {before}, after join {through}, definite preflight refusals {_preflightRefusals}";
         await Console.Out.WriteLineAsync(progress.AsMemory(), token);
+    }
+
+    internal async Task WaitForFirstWriteAsync(CancellationToken token)
+    {
+        var completed = await Task.WhenAny(_firstWrite.Task, _writer).WaitAsync(token).ConfigureAwait(false);
+        await completed.ConfigureAwait(false);
     }
 
     private async Task WriteUntilStoppedAsync(CancellationToken cancellationToken)
@@ -66,7 +66,7 @@ internal sealed class DynamicJoinWriteProbe : IAsyncDisposable
                 _ = _firstWrite.TrySetResult();
             }
             catch (SquirixTransportException error) when (error.StatusCode == CacheTransportStatusCode.Unavailable &&
-                string.Equals(error.Status.Detail, DefinitiveRouteRefusal, StringComparison.Ordinal))
+                                                          string.Equals(error.Status.Detail, DefinitiveRouteRefusal, StringComparison.Ordinal))
             {
                 // This refusal occurs before append. Preserve the last observed acknowledgement.
                 _preflightRefusals++;

@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.IO;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,34 +12,34 @@ namespace Squirix.Server.Networking.Resp;
 
 internal sealed class RequestReader : IDisposable
 {
+    internal const int MaxArguments = RespForwardFrame.MaxArguments;
     internal const int MaxBulkBytes = EntryLimits.MaxRespBulkBytes;
     internal const int MaxFrameBytes = RespForwardFrame.MaxFrameBytes;
-    internal const int MaxArguments = RespForwardFrame.MaxArguments;
 
     private const byte Cr = 13;
-    private const byte Lf = 10;
     private const int InitialBufferBytes = 4096;
+    private const byte Lf = 10;
     private const int MaxReadAheadBytes = 64 * 1024;
     private readonly Range[] _arguments = new Range[MaxArguments];
     private readonly ArrayPool<byte> _pool;
     private byte[] _buffer = [];
     private int _capacity = InitialBufferBytes;
-    private int _workingCapacity;
-    private byte[]? _workingBuffer;
-    private int _minimumFrameBytes;
-    private int _start;
     private int _end;
     private int _frameBytes;
+    private int _minimumFrameBytes;
     private ValueReadBuffer? _readBuffer;
+    private int _start;
+    private byte[]? _workingBuffer;
+    private int _workingCapacity;
 
     internal RequestReader(ArrayPool<byte>? pool = null)
     {
         _pool = pool ?? ArrayPool<byte>.Shared;
     }
 
-    internal bool HasFollowingBytes => _end - _start > _frameBytes;
-
     internal int Count { get; private set; }
+
+    internal bool HasFollowingBytes => _end - _start > _frameBytes;
 
     internal ValueReadBuffer ReadBuffer => _readBuffer ??= new ValueReadBuffer();
 
@@ -90,7 +91,7 @@ internal sealed class RequestReader : IDisposable
             return ParseStatus.NeedMoreData;
 
         var status = ParseFrame();
-        if (status != ParseStatus.NeedMoreData || stream is not System.Net.Sockets.NetworkStream { DataAvailable: true } network)
+        if (status != ParseStatus.NeedMoreData || stream is not NetworkStream { DataAvailable: true } network)
             return status;
 
         if (!TryMakeReadSpace())
@@ -135,15 +136,78 @@ internal sealed class RequestReader : IDisposable
         return valid ? ParseStatus.Done : ParseStatus.Invalid;
     }
 
-    private void ReleaseOverflow()
+    private void AdvanceFrame()
     {
-        if (_workingBuffer == null)
-            return;
+        _start += _frameBytes;
+        _frameBytes = 0;
+        Count = 0;
+    }
 
+    private void AppendBytes(int count) => _end += count;
+
+    private void GrowOverflow()
+    {
+        // Avoid intermediate arrays for a large bulk. Bound the first rental even for a maximum-size declaration.
+        var size = Math.Min(MaxFrameBytes, Math.Max(2 * MaxReadAheadBytes, _capacity * 2));
+        var next = _pool.Rent(size);
+        _buffer.AsSpan(0, _end).CopyTo(next);
+        if (_workingBuffer == null)
+        {
+            _workingBuffer = _buffer;
+            _workingCapacity = _capacity;
+        }
+        else
+        {
+            _pool.Return(_buffer, true);
+        }
+
+        _buffer = next;
+        _capacity = size;
+    }
+
+    private void GrowWorkingBuffer(int start, int count)
+    {
+        var capacity = _capacity * 2;
+        var next = _pool.Rent(capacity);
+        _buffer.AsSpan(start, count).CopyTo(next);
         _pool.Return(_buffer, true);
-        _buffer = _workingBuffer;
-        _capacity = _workingCapacity;
-        _workingBuffer = null;
+        _buffer = next;
+        _capacity = capacity;
+    }
+
+    private ParseStatus ParseFrame()
+    {
+        _minimumFrameBytes = 0;
+        var bytes = _buffer.AsSpan(_start, _end - _start);
+        var position = 0;
+        var status = ReadHeader(bytes, ref position, "*"u8[0], MaxArguments, out var count);
+        if (status != ParseStatus.Done)
+            return status;
+        if (count == 0)
+            return ParseStatus.Invalid;
+
+        for (var index = 0; index < count; index++)
+        {
+            status = ReadBulk(bytes, ref position, out _arguments[index]);
+            if (status != ParseStatus.Done)
+                return status;
+        }
+
+        Count = count;
+        _frameBytes = position;
+        return ParseStatus.Done;
+    }
+
+    private void PrepareReadBuffer()
+    {
+        if (_start == _end)
+        {
+            if (_workingBuffer != null)
+                ReleaseOverflow();
+            else if (_end == _capacity && _capacity < MaxReadAheadBytes)
+                GrowWorkingBuffer(0, 0);
+            ResetWindow(0);
+        }
     }
 
     private ParseStatus ReadBulk(ReadOnlySpan<byte> bytes, ref int position, out Range argument)
@@ -170,54 +234,21 @@ internal sealed class RequestReader : IDisposable
         return ParseStatus.Done;
     }
 
-    private void AdvanceFrame()
+    private void ReleaseOverflow()
     {
-        _start += _frameBytes;
-        _frameBytes = 0;
-        Count = 0;
-    }
+        if (_workingBuffer == null)
+            return;
 
-    private void AppendBytes(int count) => _end += count;
+        _pool.Return(_buffer, true);
+        _buffer = _workingBuffer;
+        _capacity = _workingCapacity;
+        _workingBuffer = null;
+    }
 
     private void ResetWindow(int count)
     {
         _start = 0;
         _end = count;
-    }
-
-    private void PrepareReadBuffer()
-    {
-        if (_start == _end)
-        {
-            if (_workingBuffer != null)
-                ReleaseOverflow();
-            else if (_end == _capacity && _capacity < MaxReadAheadBytes)
-                GrowWorkingBuffer(0, 0);
-            ResetWindow(0);
-        }
-    }
-
-    private ParseStatus ParseFrame()
-    {
-        _minimumFrameBytes = 0;
-        var bytes = _buffer.AsSpan(_start, _end - _start);
-        var position = 0;
-        var status = ReadHeader(bytes, ref position, "*"u8[0], MaxArguments, out var count);
-        if (status != ParseStatus.Done)
-            return status;
-        if (count == 0)
-            return ParseStatus.Invalid;
-
-        for (var index = 0; index < count; index++)
-        {
-            status = ReadBulk(bytes, ref position, out _arguments[index]);
-            if (status != ParseStatus.Done)
-                return status;
-        }
-
-        Count = count;
-        _frameBytes = position;
-        return ParseStatus.Done;
     }
 
     private bool TryMakeReadSpace()
@@ -244,35 +275,5 @@ internal sealed class RequestReader : IDisposable
         else
             GrowWorkingBuffer(0, _end);
         return true;
-    }
-
-    private void GrowWorkingBuffer(int start, int count)
-    {
-        var capacity = _capacity * 2;
-        var next = _pool.Rent(capacity);
-        _buffer.AsSpan(start, count).CopyTo(next);
-        _pool.Return(_buffer, true);
-        _buffer = next;
-        _capacity = capacity;
-    }
-
-    private void GrowOverflow()
-    {
-        // Avoid intermediate arrays for a large bulk. Bound the first rental even for a maximum-size declaration.
-        var size = Math.Min(MaxFrameBytes, Math.Max(2 * MaxReadAheadBytes, _capacity * 2));
-        var next = _pool.Rent(size);
-        _buffer.AsSpan(0, _end).CopyTo(next);
-        if (_workingBuffer == null)
-        {
-            _workingBuffer = _buffer;
-            _workingCapacity = _capacity;
-        }
-        else
-        {
-            _pool.Return(_buffer, true);
-        }
-
-        _buffer = next;
-        _capacity = size;
     }
 }

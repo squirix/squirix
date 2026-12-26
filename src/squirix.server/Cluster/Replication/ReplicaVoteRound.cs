@@ -24,8 +24,8 @@ internal sealed class ReplicaVoteRound
     private readonly string[] _members;
     private readonly int _selfSlot;
     private readonly ReplicaGroupState _state;
-    private readonly ReplicaVotingConfiguration _voting;
     private readonly IReplicaVoteGateway _votes;
+    private readonly ReplicaVotingConfiguration _voting;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaVoteRound" /> class.</summary>
     /// <param name="votes">The vote RPCs.</param>

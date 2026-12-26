@@ -10,8 +10,8 @@ namespace Squirix.Server.TestKit;
 [Immutable]
 internal sealed class FixtureRangeLocator : INodeLocator
 {
-    private readonly string[] _owners;
     private readonly UInt128[] _ends;
+    private readonly string[] _owners;
 
     internal FixtureRangeLocator(ReadOnlySpan<string> owners)
     {

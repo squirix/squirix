@@ -62,14 +62,6 @@ public sealed class CatalogSnapshotHostingTests : NodeIntegrationTestBase
         }
     }
 
-    private static async Task<ServerApplication> LeaderAsync((ServerApplication First, ServerApplication Second) nodes, CancellationToken token)
-    {
-        await nodes.WaitUntilAsync(static view => Authorized(view.First) || Authorized(view.Second), token);
-        return Authorized(nodes.First) ? nodes.First : nodes.Second;
-    }
-
-    private static bool Authorized(ServerApplication node) => node.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) != null;
-
     private static async Task<ulong> AdmitAsync(ReplicaGroupCommitter metadata, Guid cluster, CatalogNodeIdentity node, CancellationToken token)
     {
         var request = CatalogJoinRequest.ForRange(cluster, Guid.NewGuid(), node, 3);
@@ -78,6 +70,8 @@ public sealed class CatalogSnapshotHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(result.Membership!.FindNode(node.NodeId)).IsEqualTo(node);
         return result.Revision;
     }
+
+    private static bool Authorized(ServerApplication node) => node.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) != null;
 
     private static async Task<ulong> CompactAsync(ServerApplication leader, ReplicaGroupCommitter committer, ulong through, CancellationToken token)
     {
@@ -92,6 +86,12 @@ public sealed class CatalogSnapshotHostingTests : NodeIntegrationTestBase
             TimeSpan.FromSeconds(30),
             token);
         return (await log!.GetRetentionAsync(token)).SnapshotIndex;
+    }
+
+    private static async Task<ServerApplication> LeaderAsync((ServerApplication First, ServerApplication Second) nodes, CancellationToken token)
+    {
+        await nodes.WaitUntilAsync(static view => Authorized(view.First) || Authorized(view.Second), token);
+        return Authorized(nodes.First) ? nodes.First : nodes.Second;
     }
 
     private static async Task VerifyInstalledPrefixAsync(ServerApplication voter, ulong compactedThrough, CatalogNodeIdentity expected, CancellationToken token)

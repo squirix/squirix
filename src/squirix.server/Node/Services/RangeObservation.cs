@@ -11,10 +11,34 @@ namespace Squirix.Server.Node.Services;
 /// <param name="MapRevision">Routing map revision.</param>
 /// <param name="Demand">Observed client demand.</param>
 /// <param name="Resources">Local resource measurements.</param>
-internal sealed record RangeObservation(
-    string Node, Guid Cluster, ulong Revision, ulong MapRevision, RangeDemandWindow Demand, RangeHostResources Resources)
+internal sealed record RangeObservation(string Node, Guid Cluster, ulong Revision, ulong MapRevision, RangeDemandWindow Demand, RangeHostResources Resources)
 {
     internal RangeStorageEstimate[]? Storage { get; init; }
+
+    internal RangeConfidence Confidence(CatalogCheckpoint? current, Guid group, Guid range, TimeProvider clock, in GroupLeaderView live)
+    {
+        if (!live.Served || !live.HasAuthority || live.LedWithoutAuthority || live.HighestObservedTerm > live.Term || current?.Ranges is not { } ranges ||
+            current.ClusterId != Cluster || current.Revision != Revision || ranges.Revision != MapRevision || Demand.Policy != RangeSamplingPolicy.From(ranges.Metadata.Policy) ||
+            !Resources.Complete || Resources.WindowTicks < RangeSamplingPolicy.Duration.Ticks || Resources.WindowTicks >= RangeSamplingPolicy.MaximumAge.Ticks ||
+            RangeDecisionLedger.Uses(current, group))
+            return RangeConfidence.Missing;
+
+        foreach (var route in ranges.Routes)
+        {
+            if (route.Id != range || route.Owner != group)
+                continue;
+            foreach (var replica in Resources.Groups)
+            {
+                if (replica.GroupId != group || !replica.Complete || replica.Term == 0 || replica.Term != live.Term ||
+                    !string.Equals(replica.LeaderId, Node, StringComparison.Ordinal))
+                    continue;
+
+                return Demand.Confidence(FindCounter(group, range), clock, clock.GetTimestamp());
+            }
+        }
+
+        return RangeConfidence.Missing;
+    }
 
     internal bool TryStorage(Guid group, Guid? range, TimeProvider clock, out RangeStorageEstimate estimate)
     {
@@ -45,31 +69,6 @@ internal sealed record RangeObservation(
         }
 
         return found && (estimate.Entries != 0 || estimate.StableMembership);
-    }
-
-    internal RangeConfidence Confidence(CatalogCheckpoint? current, Guid group, Guid range, TimeProvider clock, in GroupLeaderView live)
-    {
-        if (!live.Served || !live.HasAuthority || live.LedWithoutAuthority || live.HighestObservedTerm > live.Term ||
-            current?.Ranges is not { } ranges || current.ClusterId != Cluster || current.Revision != Revision ||
-            ranges.Revision != MapRevision || Demand.Policy != RangeSamplingPolicy.From(ranges.Metadata.Policy) ||
-            !Resources.Complete || Resources.WindowTicks < RangeSamplingPolicy.Duration.Ticks ||
-            Resources.WindowTicks >= RangeSamplingPolicy.MaximumAge.Ticks || RangeDecisionLedger.Uses(current, group))
-            return RangeConfidence.Missing;
-
-        foreach (var route in ranges.Routes)
-        {
-            if (route.Id != range || route.Owner != group)
-                continue;
-            foreach (var replica in Resources.Groups)
-            {
-                if (replica.GroupId != group || !replica.Complete || replica.Term == 0 || replica.Term != live.Term || !string.Equals(replica.LeaderId, Node, StringComparison.Ordinal))
-                    continue;
-
-                return Demand.Confidence(FindCounter(group, range), clock, clock.GetTimestamp());
-            }
-        }
-
-        return RangeConfidence.Missing;
     }
 
     private RangeDemand? FindCounter(Guid group, Guid range)

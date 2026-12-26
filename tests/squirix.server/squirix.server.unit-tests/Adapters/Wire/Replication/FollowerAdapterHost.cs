@@ -20,20 +20,6 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 
 internal static class FollowerAdapterHost
 {
-    /// <summary>Gets the log of the group served by the scope.</summary>
-    /// <param name="follower">The follower scope.</param>
-    /// <returns>The group log.</returns>
-    /// <exception cref="InvalidOperationException">The registry serves no log for the scope group.</exception>
-    internal static IFollowerLog GroupLog(FollowerScope follower) =>
-        follower.Registry.TryGetLog(follower.Header.GroupId, out var log) ? log : throw new InvalidOperationException("The scope serves no group log.");
-
-    /// <summary>Reads the durable status of the group served by the scope.</summary>
-    /// <param name="follower">The follower scope.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The group log status.</returns>
-    internal static ValueTask<FollowerLogStatus> GroupStatusAsync(FollowerScope follower, CancellationToken cancellationToken) =>
-        GroupLog(follower).GetStatusAsync(cancellationToken);
-
     /// <summary>Creates an adapter backed by an opened single-group registry, with automatic failover off.</summary>
     /// <param name="groupId">The replica group identifier served by the registry.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -116,6 +102,21 @@ internal static class FollowerAdapterHost
     internal static Task<FollowerScope> CreateFollowerScopeAsync(string groupId, bool votesEnabled, IReplicaMembership? members, CancellationToken cancellationToken) =>
         CreateFollowerScopeAsync(groupId, votesEnabled, members, null, cancellationToken);
 
+    /// <summary>Gets the log of the group served by the scope.</summary>
+    /// <param name="follower">The follower scope.</param>
+    /// <returns>The group log.</returns>
+    /// <exception cref="InvalidOperationException">The registry serves no log for the scope group.</exception>
+    internal static IFollowerLog GroupLog(FollowerScope follower) => follower.Registry.TryGetLog(follower.Header.GroupId, out var log)
+        ? log
+        : throw new InvalidOperationException("The scope serves no group log.");
+
+    /// <summary>Reads the durable status of the group served by the scope.</summary>
+    /// <param name="follower">The follower scope.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The group log status.</returns>
+    internal static ValueTask<FollowerLogStatus> GroupStatusAsync(FollowerScope follower, CancellationToken cancellationToken) =>
+        GroupLog(follower).GetStatusAsync(cancellationToken);
+
     [Immutable]
     internal sealed class FollowerScope : IAsyncDisposable
     {
@@ -123,11 +124,11 @@ internal static class FollowerAdapterHost
 
         internal required MtlsTestCertificateBundle Bundle { get; init; }
 
+        internal required PeerCallContext Context { get; init; }
+
         internal required TempDirectory Dir { get; init; }
 
         internal required EnvelopeHeader Header { get; init; }
-
-        internal required PeerCallContext Context { get; init; }
 
         internal required IDisposable Material { get; init; }
 

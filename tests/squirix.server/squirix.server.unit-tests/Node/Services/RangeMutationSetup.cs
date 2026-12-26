@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
@@ -22,7 +23,7 @@ internal static class RangeMutationSetup
             ReplicaOperationFingerprints.Remove(operation, "cache", "gone"),
             GroupRecordKinds.UserMutation,
             "cache",
-            System.Text.Encoding.UTF8.GetBytes("gone"),
+            Encoding.UTF8.GetBytes("gone"),
             ReplicaMutationKinds.Remove,
             default,
             ReplicaOutcomeCodec.Applied,
@@ -31,11 +32,7 @@ internal static class RangeMutationSetup
             0);
     }
 
-    internal static async Task<bool> TryAppendAsync(
-        ReplicaGroupRegistry registry,
-        RangeMutationCodec authority,
-        ReplicaLogRecord mutation,
-        CancellationToken token)
+    internal static async Task<bool> TryAppendAsync(ReplicaGroupRegistry registry, RangeMutationCodec authority, ReplicaLogRecord mutation, CancellationToken token)
     {
         var index = mutation.LogIndex;
         var entry = new FollowerLogEntry(index, 2, authority.Encode(in mutation));
@@ -47,6 +44,7 @@ internal static class RangeMutationSetup
     private sealed class SourceMembers : IReplicaMembership
     {
         public bool IsMember(string groupId, string nodeId) => string.Equals(groupId, Source.StorageId, StringComparison.Ordinal) &&
-            (string.Equals(nodeId, "a", StringComparison.Ordinal) || string.Equals(nodeId, "b", StringComparison.Ordinal) || string.Equals(nodeId, "c", StringComparison.Ordinal));
+                                                               (string.Equals(nodeId, "a", StringComparison.Ordinal) || string.Equals(nodeId, "b", StringComparison.Ordinal) ||
+                                                                string.Equals(nodeId, "c", StringComparison.Ordinal));
     }
 }

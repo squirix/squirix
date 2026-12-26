@@ -35,10 +35,6 @@ public class ManifestSegmentRollBenchmarks
         _host = null;
     }
 
-    /// <summary>Creates journal host configured for 1 MiB segments.</summary>
-    [IterationSetup]
-    public void Setup() => CreateHostAsync().GetAwaiter().GetResult();
-
     /// <summary>Forces segment rolls via oversized append frames (production roll + manifest path).</summary>
     /// <exception cref="InvalidOperationException">Thrown when the benchmark host was not initialized.</exception>
     /// <exception cref="InvalidOperationException">Thrown when the journal coordinator is not pipelined.</exception>
@@ -57,6 +53,10 @@ public class ManifestSegmentRollBenchmarks
             await coordinator.AwaitDurabilityCommitAsync(CancellationToken.None).ConfigureAwait(false);
         }
     }
+
+    /// <summary>Creates journal host configured for 1 MiB segments.</summary>
+    [IterationSetup]
+    public void Setup() => CreateHostAsync().GetAwaiter().GetResult();
 
     private static async Task FillActiveSegmentNearCapacityAsync(JournalCoordinator pipelined, int overflowFrameLen, CancellationToken cancellationToken)
     {

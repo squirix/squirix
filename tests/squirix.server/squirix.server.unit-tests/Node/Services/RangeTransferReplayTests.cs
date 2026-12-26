@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -24,9 +25,11 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class RangeTransferReplayTests
 {
     private static readonly Guid Cluster = Guid.NewGuid();
+    private static readonly HandoffLogPosition Freeze = new(45, 10);
     private static readonly Guid Source = Guid.NewGuid();
-    private static readonly Guid Target = Guid.NewGuid();
     private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Source, 1);
+    private static readonly Guid Target = Guid.NewGuid();
+
     private static readonly RangeTransferIdentity Intent = new(
         Cluster,
         Guid.NewGuid(),
@@ -40,8 +43,8 @@ public sealed class RangeTransferReplayTests
         null,
         HandoffBoundary.FromKey("cache", "abc"u8));
 
-    private static readonly HandoffLogPosition Freeze = new(45, 10);
     private static readonly RangeTransferRecord First = Chunk(1, 0, [1, 2]);
+
     private static readonly RangeTransferRecord Second = Chunk(6, 1, [3, 4]);
 
     /// <summary>A delayed coordinator can retry a committed chunk after a leader change without invalidating the WAL.</summary>
@@ -63,60 +66,6 @@ public sealed class RangeTransferReplayTests
         _ = await Assert.That(prefix.ForkReplay().Latest(Intent.Attempt)!.Sequence).IsEqualTo(1);
     }
 
-    /// <summary>A valid non-range generation cannot authorize rollback to a mirrored range checkpoint.</summary>
-    /// <param name="version">The foreign image format.</param>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    [Arguments(6)]
-    [Arguments(12)]
-    public async Task WrongGenerationRejectsOlderMirror(int version, CancellationToken token)
-    {
-        using var directory = new TempDirectory("range-incompatible-mirror");
-        var snapshot = Snapshot();
-        var store = new GroupSnapshotStore(directory, snapshot.GroupId, rangeCluster: Cluster);
-        await store.PublishAsync(snapshot, token);
-        var pointerPath = GroupSnapshotFile.PointerPath(directory, snapshot.GroupId);
-        var pointers = GroupSnapshotPointers.Read(pointerPath);
-        var path = GroupSnapshotFile.SlotPath(directory, snapshot.GroupId, pointers[0].Slot);
-        var mirror = GroupSnapshotFile.SlotPath(directory, snapshot.GroupId, pointers[1].Slot);
-        var previous = await File.ReadAllBytesAsync(mirror, token);
-        var metadata = await File.ReadAllBytesAsync(pointerPath, token);
-        const int limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
-        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(previous, limit, Cluster, out _, out _)).IsTrue();
-
-        var foreign = new GroupSnapshot(snapshot.GroupId, ReadOnlyMemory<byte>.Empty, 0, 1, 1, 1, [], DateTime.UnixEpoch);
-        var bytes = new byte[GroupSnapshotStore.ComputePublishedLength(in foreign, limit)];
-        GroupSnapshotStore.EncodePublished(bytes, in foreign);
-        if (version == 12)
-        {
-            // Historical fixture only: zero routing keys, one ten-byte fence and two empty reserved fields.
-            const int header = sizeof(uint) + sizeof(byte) + sizeof(int);
-            var offset = bytes.Length - sizeof(uint);
-            Array.Resize(ref bytes, bytes.Length + (4 * sizeof(int)) + 10);
-            bytes[sizeof(uint)] = 12;
-            bytes.AsSpan(offset).Clear();
-            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(offset + sizeof(int)), 10);
-            var length = bytes.Length - header - sizeof(uint);
-            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(header - sizeof(int)), length);
-            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(header + length), Crc32C.Compute(bytes.AsSpan(header, length)));
-        }
-
-        _ = await Assert.That(int.CreateChecked(bytes[sizeof(uint)])).IsEqualTo(version);
-        await File.WriteAllBytesAsync(path, bytes, token);
-
-        var reopened = new GroupSnapshotStore(directory, snapshot.GroupId, rangeCluster: Cluster);
-        var error = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
-            reopened.ReadPublishedAsync(token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
-        _ = await Assert.That(error.Message).Contains($"format version {version}", StringComparison.Ordinal);
-        _ = await Assert.That(error.Message).Contains("range", StringComparison.Ordinal);
-        var after = await File.ReadAllBytesAsync(path, token);
-        var mirrored = await File.ReadAllBytesAsync(mirror, token);
-        var pointersAfter = await File.ReadAllBytesAsync(pointerPath, token);
-        _ = await Assert.That(after.AsSpan().SequenceEqual(bytes)).IsTrue();
-        _ = await Assert.That(mirrored.AsSpan().SequenceEqual(previous)).IsTrue();
-        _ = await Assert.That(pointersAfter.AsSpan().SequenceEqual(metadata)).IsTrue();
-    }
-
     /// <summary>A restored cursor cannot accept an old suffix, missing chunk or unconfirmed activation.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -136,16 +85,15 @@ public sealed class RangeTransferReplayTests
             Receipts =
             [
                 new GroupIdempotencyRecord(
-                "scope",
-                "00000000000a70008000000000000000",
-                System.Text.Encoding.UTF8.GetBytes("identity"),
-                System.Text.Encoding.UTF8.GetBytes("removed"),
-                GroupRecordKind.UserMutation,
-                DateTime.UnixEpoch,
-                DateTime.UnixEpoch,
-                44,
-                10)
-                { RoutingKey = System.Text.Encoding.UTF8.GetBytes("abc") },
+                    "scope",
+                    "00000000000a70008000000000000000",
+                    Encoding.UTF8.GetBytes("identity"),
+                    Encoding.UTF8.GetBytes("removed"),
+                    GroupRecordKind.UserMutation,
+                    DateTime.UnixEpoch,
+                    DateTime.UnixEpoch,
+                    44,
+                    10) { RoutingKey = Encoding.UTF8.GetBytes("abc") },
             ],
             Imports = [new RangeReceiptImport(0, Intent.Attempt, Source, activation.Position)],
             History = [First.Encode(), Second.Encode(), seal.Encode(), activation.Encode(), publish.Encode()],
@@ -162,7 +110,9 @@ public sealed class RangeTransferReplayTests
         var broad = serving with { Owned = [Parent with { Owner = Target }] };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(broad, static input => input.Pack());
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(complete, static input => (input with { Imports = [] }).Pack());
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((complete, activation), static input => (input.complete with { Imports = [new RangeReceiptImport(0, Intent.Attempt, Target, input.activation.Position)] }).Pack());
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (complete, activation),
+            static input => (input.complete with { Imports = [new RangeReceiptImport(0, Intent.Attempt, Target, input.activation.Position)] }).Pack());
         IFollowerLogSnapshotStore compact = reopened;
         var replacement = snapshot with { LastIncludedIndex = 9, CommitIndex = 9, LastIncludedTerm = 3, RangeImage = complete.Pack() };
         _ = await compact.PublishVerifiedAsync(replacement, token, 5);
@@ -174,45 +124,23 @@ public sealed class RangeTransferReplayTests
         _ = await Assert.That(terminal.Pins(9)).IsFalse();
     }
 
-    /// <summary>Rejects format confusion, corrupted records and incomplete retry coverage.</summary>
+    /// <summary>Only a bounded suffix may be reused. A committed abort never reopens for late bytes.</summary>
     [Test]
-    public async Task SnapshotRequiresExactCoverage()
+    public async Task PrecopyBudgetAndAbortAreIrrevocable()
     {
-        var snapshot = Snapshot();
-        const int limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
-        var file = new byte[GroupSnapshotStore.ComputePublishedLength(in snapshot, limit)];
-        GroupSnapshotStore.EncodePublished(file, in snapshot);
-        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, limit, Cluster, out _, out var version)).IsTrue();
-        _ = await Assert.That(version).IsEqualTo(byte.CreateChecked(13));
-        _ = await Assert.That(GroupSnapshotStore.TryDecodePublished(file, limit, out _)).IsFalse();
-        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, limit, Source, out _, out _)).IsFalse();
-        file[4] = 11;
-        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, limit, Cluster, out _, out _)).IsFalse();
-        _ = await Assert.That(GroupSnapshotStore.TryDecodePublished(file, limit, out _)).IsFalse();
-        var image = RangeGroupImage.Unpack(snapshot.RangeImage.Span);
-        var invalid = image with { Owned = [Parent with { Owner = Target }], Floors = [new RangeRejectionFloor(0, ulong.MaxValue, -1)] };
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static input => input.Pack());
-        var missing = image with { Applied = Second.Position, History = [Second.Encode()] };
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(missing, static input => input.Pack());
-        var frame = First.Encode();
-        frame[5] = 9;
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(frame, static input => RangeTransferRecord.Decode(input));
-    }
-
-    /// <summary>Only the exact release can unpin the source or allow another overlapping attempt.</summary>
-    [Test]
-    public async Task SourceFenceSurvivesUntilExactRelease()
-    {
-        var replay = new RangeTransferReplay(Cluster, Source, 1);
-        var fence = new RangeTransferRecord(Intent, Freeze, RangeTransferStep.Freeze, Freeze, 0, ReplicaTargetStageDigest.Empty);
-        Append(replay, fence);
-        var next = fence with { Position = new HandoffLogPosition(46, 10), Freeze = new HandoffLogPosition(46, 10), Identity = Intent with { Attempt = Guid.NewGuid() } };
-        Reject(replay, next);
-        _ = await Assert.That(replay.Pins(45)).IsTrue();
-        Append(replay, fence with { Position = new HandoffLogPosition(46, 10), Step = RangeTransferStep.ReleaseFence, Decision = new HandoffLogPosition(82, 5) });
-        _ = await Assert.That(replay.Pins(46)).IsFalse();
-        Append(replay, next with { Position = new HandoffLogPosition(47, 10), Freeze = new HandoffLogPosition(47, 10) });
-        _ = await Assert.That(replay.Pins(47)).IsTrue();
+        _ = await Assert.That(HandoffPrecopy.WithinRetention(2, 1UL + HandoffPrecopy.MaximumEntries)).IsTrue();
+        _ = await Assert.That(HandoffPrecopy.WithinRetention(2, 2UL + HandoffPrecopy.MaximumEntries)).IsFalse();
+        var replay = Snapshot().RangeImage;
+        var state = RangeGroupImage.Unpack(replay.Span).Restore();
+        _ = await Assert.That(state.Pins(5)).IsTrue();
+        var digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, First.Digest);
+        var abort = new RangeTransferRecord(Intent, new HandoffLogPosition(6, 3), RangeTransferStep.Abort, Freeze, 1, digest, Decision: new HandoffLogPosition(92, 12));
+        Append(state, abort);
+        _ = await Assert.That(state.Pins(6)).IsFalse();
+        Reject(state, Second with { Position = new HandoffLogPosition(7, 3) });
+        Reject(state, new RangeTransferRecord(Intent, new HandoffLogPosition(7, 3), RangeTransferStep.Seal, Freeze, 1, digest, Seal: new HandoffLogPosition(7, 3)));
+        _ = await Assert.That(state.Latest(Intent.Attempt)).IsEqualTo(abort);
+        _ = await Assert.That(state.Pins(7)).IsFalse();
     }
 
     /// <summary>A restored fence refuses the transferred prefix without disabling the rest of the owner.</summary>
@@ -265,23 +193,124 @@ public sealed class RangeTransferReplayTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(stale, static input => GroupSnapshotStore.ComputePublishedLength(in input, limit));
     }
 
-    /// <summary>Only a bounded suffix may be reused. A committed abort never reopens for late bytes.</summary>
+    /// <summary>Rejects format confusion, corrupted records and incomplete retry coverage.</summary>
     [Test]
-    public async Task PrecopyBudgetAndAbortAreIrrevocable()
+    public async Task SnapshotRequiresExactCoverage()
     {
-        _ = await Assert.That(HandoffPrecopy.WithinRetention(2, 1UL + HandoffPrecopy.MaximumEntries)).IsTrue();
-        _ = await Assert.That(HandoffPrecopy.WithinRetention(2, 2UL + HandoffPrecopy.MaximumEntries)).IsFalse();
-        var replay = Snapshot().RangeImage;
-        var state = RangeGroupImage.Unpack(replay.Span).Restore();
-        _ = await Assert.That(state.Pins(5)).IsTrue();
-        var digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, First.Digest);
-        var abort = new RangeTransferRecord(Intent, new HandoffLogPosition(6, 3), RangeTransferStep.Abort, Freeze, 1, digest, Decision: new HandoffLogPosition(92, 12));
-        Append(state, abort);
-        _ = await Assert.That(state.Pins(6)).IsFalse();
-        Reject(state, Second with { Position = new HandoffLogPosition(7, 3) });
-        Reject(state, new RangeTransferRecord(Intent, new HandoffLogPosition(7, 3), RangeTransferStep.Seal, Freeze, 1, digest, Seal: new HandoffLogPosition(7, 3)));
-        _ = await Assert.That(state.Latest(Intent.Attempt)).IsEqualTo(abort);
-        _ = await Assert.That(state.Pins(7)).IsFalse();
+        var snapshot = Snapshot();
+        const int limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
+        var file = new byte[GroupSnapshotStore.ComputePublishedLength(in snapshot, limit)];
+        GroupSnapshotStore.EncodePublished(file, in snapshot);
+        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, limit, Cluster, out _, out var version)).IsTrue();
+        _ = await Assert.That(version).IsEqualTo(byte.CreateChecked(13));
+        _ = await Assert.That(GroupSnapshotStore.TryDecodePublished(file, limit, out _)).IsFalse();
+        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, limit, Source, out _, out _)).IsFalse();
+        file[4] = 11;
+        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, limit, Cluster, out _, out _)).IsFalse();
+        _ = await Assert.That(GroupSnapshotStore.TryDecodePublished(file, limit, out _)).IsFalse();
+        var image = RangeGroupImage.Unpack(snapshot.RangeImage.Span);
+        var invalid = image with { Owned = [Parent with { Owner = Target }], Floors = [new RangeRejectionFloor(0, ulong.MaxValue, -1)] };
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static input => input.Pack());
+        var missing = image with { Applied = Second.Position, History = [Second.Encode()] };
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(missing, static input => input.Pack());
+        var frame = First.Encode();
+        frame[5] = 9;
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(frame, static input => RangeTransferRecord.Decode(input));
+    }
+
+    /// <summary>Only the exact release can unpin the source or allow another overlapping attempt.</summary>
+    [Test]
+    public async Task SourceFenceSurvivesUntilExactRelease()
+    {
+        var replay = new RangeTransferReplay(Cluster, Source, 1);
+        var fence = new RangeTransferRecord(Intent, Freeze, RangeTransferStep.Freeze, Freeze, 0, ReplicaTargetStageDigest.Empty);
+        Append(replay, fence);
+        var next = fence with { Position = new HandoffLogPosition(46, 10), Freeze = new HandoffLogPosition(46, 10), Identity = Intent with { Attempt = Guid.NewGuid() } };
+        Reject(replay, next);
+        _ = await Assert.That(replay.Pins(45)).IsTrue();
+        Append(replay, fence with { Position = new HandoffLogPosition(46, 10), Step = RangeTransferStep.ReleaseFence, Decision = new HandoffLogPosition(82, 5) });
+        _ = await Assert.That(replay.Pins(46)).IsFalse();
+        Append(replay, next with { Position = new HandoffLogPosition(47, 10), Freeze = new HandoffLogPosition(47, 10) });
+        _ = await Assert.That(replay.Pins(47)).IsTrue();
+    }
+
+    /// <summary>A valid non-range generation cannot authorize rollback to a mirrored range checkpoint.</summary>
+    /// <param name="version">The foreign image format.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(6)]
+    [Arguments(12)]
+    public async Task WrongGenerationRejectsOlderMirror(int version, CancellationToken token)
+    {
+        using var directory = new TempDirectory("range-incompatible-mirror");
+        var snapshot = Snapshot();
+        var store = new GroupSnapshotStore(directory, snapshot.GroupId, rangeCluster: Cluster);
+        await store.PublishAsync(snapshot, token);
+        var pointerPath = GroupSnapshotFile.PointerPath(directory, snapshot.GroupId);
+        var pointers = GroupSnapshotPointers.Read(pointerPath);
+        var path = GroupSnapshotFile.SlotPath(directory, snapshot.GroupId, pointers[0].Slot);
+        var mirror = GroupSnapshotFile.SlotPath(directory, snapshot.GroupId, pointers[1].Slot);
+        var previous = await File.ReadAllBytesAsync(mirror, token);
+        var metadata = await File.ReadAllBytesAsync(pointerPath, token);
+        const int limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
+        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(previous, limit, Cluster, out _, out _)).IsTrue();
+
+        var foreign = new GroupSnapshot(snapshot.GroupId, ReadOnlyMemory<byte>.Empty, 0, 1, 1, 1, [], DateTime.UnixEpoch);
+        var bytes = new byte[GroupSnapshotStore.ComputePublishedLength(in foreign, limit)];
+        GroupSnapshotStore.EncodePublished(bytes, in foreign);
+        if (version == 12)
+        {
+            // Historical fixture only: zero routing keys, one ten-byte fence and two empty reserved fields.
+            const int header = sizeof(uint) + sizeof(byte) + sizeof(int);
+            var offset = bytes.Length - sizeof(uint);
+            Array.Resize(ref bytes, bytes.Length + (4 * sizeof(int)) + 10);
+            bytes[sizeof(uint)] = 12;
+            bytes.AsSpan(offset).Clear();
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(offset + sizeof(int)), 10);
+            var length = bytes.Length - header - sizeof(uint);
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(header - sizeof(int)), length);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(header + length), Crc32C.Compute(bytes.AsSpan(header, length)));
+        }
+
+        _ = await Assert.That(int.CreateChecked(bytes[sizeof(uint)])).IsEqualTo(version);
+        await File.WriteAllBytesAsync(path, bytes, token);
+
+        var reopened = new GroupSnapshotStore(directory, snapshot.GroupId, rangeCluster: Cluster);
+        var error = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(reopened.ReadPublishedAsync(token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(error.Message).Contains($"format version {version}", StringComparison.Ordinal);
+        _ = await Assert.That(error.Message).Contains("range", StringComparison.Ordinal);
+        var after = await File.ReadAllBytesAsync(path, token);
+        var mirrored = await File.ReadAllBytesAsync(mirror, token);
+        var pointersAfter = await File.ReadAllBytesAsync(pointerPath, token);
+        _ = await Assert.That(after.AsSpan().SequenceEqual(bytes)).IsTrue();
+        _ = await Assert.That(mirrored.AsSpan().SequenceEqual(previous)).IsTrue();
+        _ = await Assert.That(pointersAfter.AsSpan().SequenceEqual(metadata)).IsTrue();
+    }
+
+    private static void Append(RangeTransferReplay replay, RangeTransferRecord record) => replay.Append(record.Encode(), record.Position);
+
+    private static RangeTransferRecord Chunk(ulong index, int sequence, byte[] bytes) => new(
+        Intent,
+        new HandoffLogPosition(index, 2),
+        RangeTransferStep.Chunk,
+        Freeze,
+        sequence,
+        ReplicaTargetStageDigest.Hash(bytes),
+        bytes);
+
+    private static void Reject(RangeTransferReplay replay, RangeTransferRecord record)
+    {
+        var frame = record.Encode();
+        try
+        {
+            replay.Append(frame, record.Position);
+        }
+        catch (InvalidDataException)
+        {
+            return;
+        }
+
+        throw new InvalidOperationException("Accepted an invalid committed suffix.");
     }
 
     private static async Task<(RangeTransferRecord Seal, RangeTransferRecord Activation, RangeTransferRecord Publish)> ReplayToPublicationAsync(RangeGroupImage image)
@@ -318,25 +347,5 @@ public sealed class RangeTransferReplayTests
             RangeImage = image.Pack(),
             VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
         };
-    }
-
-    private static RangeTransferRecord Chunk(ulong index, int sequence, byte[] bytes) =>
-        new(Intent, new HandoffLogPosition(index, 2), RangeTransferStep.Chunk, Freeze, sequence, ReplicaTargetStageDigest.Hash(bytes), bytes);
-
-    private static void Append(RangeTransferReplay replay, RangeTransferRecord record) => replay.Append(record.Encode(), record.Position);
-
-    private static void Reject(RangeTransferReplay replay, RangeTransferRecord record)
-    {
-        var frame = record.Encode();
-        try
-        {
-            replay.Append(frame, record.Position);
-        }
-        catch (InvalidDataException)
-        {
-            return;
-        }
-
-        throw new InvalidOperationException("Accepted an invalid committed suffix.");
     }
 }

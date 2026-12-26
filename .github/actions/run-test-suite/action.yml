@@ -104,6 +104,8 @@ runs:
               server-unit|server-integration) group=server ;;
               *) group=client ;;
             esac
+            # Keep process clusters off the runner while in-process RF5 elections are active.
+            if [[ "$RUNNER_OS/$name" == macOS/dynamic-process ]]; then group=process; fi
             if [[ "$lane" != all && "$group" != "$lane" ]]; then continue; fi
             echo "Suite '$name': project '$project', filter '${filter:-<none>}'."
             # Each Windows cluster shares the runner's flush queue. A process scenario also
@@ -203,6 +205,11 @@ runs:
         result=0
         wait "$client_pid" || result=1
         wait "$server_pid" || result=1
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          run_suites process "$client" &
+          process_pid=$!
+          wait "$process_pid" || result=1
+        fi
         exit "$result"
 
     - name: Check test selection

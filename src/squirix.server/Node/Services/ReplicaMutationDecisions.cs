@@ -35,6 +35,42 @@ internal static class ReplicaMutationDecisions
             : new ReplicaDecision(null, outcome, 0);
     }
 
+    /// <summary>Decides an expiration tombstone: when the stored entry is expired, a record that deletes it and reports nothing applied.</summary>
+    /// <param name="current">The stored entry the leader observed, or <see langword="null" /> when the key is absent.</param>
+    /// <param name="now">The prepare time.</param>
+    /// <returns>The decision, or <see langword="null" /> when the key is absent or live and no tombstone is needed.</returns>
+    internal static ReplicaDecision? DecideExpire(NodeCacheEntry<StoredValue>? current, DateTime now) => current != null && IsExpired(current, now) ? Expired(current) : null;
+
+    /// <summary>Decides a remove: applied when the key is live, with only its applied flag as the outcome; the effect deletes the key either way.</summary>
+    /// <param name="current">The stored entry the leader observed, or <see langword="null" /> when the key is absent.</param>
+    /// <param name="now">The prepare time.</param>
+    /// <returns>The decision.</returns>
+    internal static ReplicaDecision DecideRemove(NodeCacheEntry<StoredValue>? current, DateTime now)
+    {
+        var outcome = current == null || IsExpired(current, now) ? ReplicaOutcomeCodec.NotApplied : ReplicaOutcomeCodec.Applied;
+        return new ReplicaDecision(null, outcome, 0);
+    }
+
+    /// <summary>Decides an expiration removal: applied, writing the observed entry without a deadline, when the live entry has one.</summary>
+    /// <param name="current">The stored entry the leader observed, or <see langword="null" /> when the key is absent.</param>
+    /// <param name="now">The prepare time.</param>
+    /// <returns>The decision; an expired key is deleted and nothing else changes.</returns>
+    internal static ReplicaDecision DecideRemoveExpiration(NodeCacheEntry<StoredValue>? current, DateTime now) => current switch
+    {
+        null or { ExpiresUtc: null } => Unchanged(),
+        _ when IsExpired(current, now) => Expired(current),
+        _ => Upsert(current.Value, current.Version, current.Tags, 0),
+    };
+
+    internal static ReplicaDecision DecideReplaceEntry(NodeCacheEntry<StoredValue>? current, NodeCacheEntry<StoredValue> entry, DateTime now) => current switch
+    {
+        null => Unchanged(),
+        _ when IsExpired(current, now) => Expired(current),
+        _ when entry.ExpectedVersion is { } version && current.CurrentVersion != version.Origin => Unchanged(),
+        _ when entry.ExpectedVersion != null => Upsert(entry.Value, current.Version, current.Tags, PinnedTicks(current.ExpiresUtc)),
+        _ => DecideSet(entry, now),
+    };
+
     /// <summary>Decides an unconditional write: applied, writing the requested entry under its resolved deadline.</summary>
     /// <param name="entry">The requested entry.</param>
     /// <param name="now">The prepare time.</param>
@@ -46,6 +82,18 @@ internal static class ReplicaMutationDecisions
 
         return Upsert(entry.Value, entry.Version, entry.Tags, DeadlineTicks(entry, now));
     }
+
+    /// <summary>Decides an expiration refresh: applied, writing the observed entry under the new deadline, when the key is live.</summary>
+    /// <param name="current">The stored entry the leader observed, or <see langword="null" /> when the key is absent.</param>
+    /// <param name="now">The prepare time.</param>
+    /// <param name="expiration">The new expiration, measured from <paramref name="now" />.</param>
+    /// <returns>The decision; an expired key is deleted and nothing else changes.</returns>
+    internal static ReplicaDecision DecideTouch(NodeCacheEntry<StoredValue>? current, DateTime now, TimeSpan expiration) => current switch
+    {
+        null => Unchanged(),
+        _ when IsExpired(current, now) => Expired(current),
+        _ => Upsert(current.Value, current.Version, current.Tags, PinnedTicks(ExpiresAt(now, expiration))),
+    };
 
     /// <summary>Decides a conditional add: applied, writing the requested entry, when the key is absent or expired; otherwise nothing changes.</summary>
     /// <param name="current">The stored entry the leader observed, or <see langword="null" /> when the key is absent.</param>
@@ -66,62 +114,6 @@ internal static class ReplicaMutationDecisions
         _ when IsExpired(current, now) => Expired(current),
         _ => Upsert(in value, current.Version, current.Tags, PinnedTicks(current.ExpiresUtc)),
     };
-
-    internal static ReplicaDecision DecideReplaceEntry(NodeCacheEntry<StoredValue>? current, NodeCacheEntry<StoredValue> entry, DateTime now) => current switch
-    {
-        null => Unchanged(),
-        _ when IsExpired(current, now) => Expired(current),
-        _ when entry.ExpectedVersion is { } version && current.CurrentVersion != version.Origin => Unchanged(),
-        _ when entry.ExpectedVersion != null => Upsert(entry.Value, current.Version, current.Tags, PinnedTicks(current.ExpiresUtc)),
-        _ => DecideSet(entry, now),
-    };
-
-    /// <summary>Decides an expiration refresh: applied, writing the observed entry under the new deadline, when the key is live.</summary>
-    /// <param name="current">The stored entry the leader observed, or <see langword="null" /> when the key is absent.</param>
-    /// <param name="now">The prepare time.</param>
-    /// <param name="expiration">The new expiration, measured from <paramref name="now" />.</param>
-    /// <returns>The decision; an expired key is deleted and nothing else changes.</returns>
-    internal static ReplicaDecision DecideTouch(NodeCacheEntry<StoredValue>? current, DateTime now, TimeSpan expiration) => current switch
-    {
-        null => Unchanged(),
-        _ when IsExpired(current, now) => Expired(current),
-        _ => Upsert(current.Value, current.Version, current.Tags, PinnedTicks(ExpiresAt(now, expiration))),
-    };
-
-    /// <summary>Decides an expiration removal: applied, writing the observed entry without a deadline, when the live entry has one.</summary>
-    /// <param name="current">The stored entry the leader observed, or <see langword="null" /> when the key is absent.</param>
-    /// <param name="now">The prepare time.</param>
-    /// <returns>The decision; an expired key is deleted and nothing else changes.</returns>
-    internal static ReplicaDecision DecideRemoveExpiration(NodeCacheEntry<StoredValue>? current, DateTime now) => current switch
-    {
-        null or { ExpiresUtc: null } => Unchanged(),
-        _ when IsExpired(current, now) => Expired(current),
-        _ => Upsert(current.Value, current.Version, current.Tags, 0),
-    };
-
-    /// <summary>Decides a remove: applied when the key is live, with only its applied flag as the outcome; the effect deletes the key either way.</summary>
-    /// <param name="current">The stored entry the leader observed, or <see langword="null" /> when the key is absent.</param>
-    /// <param name="now">The prepare time.</param>
-    /// <returns>The decision.</returns>
-    internal static ReplicaDecision DecideRemove(NodeCacheEntry<StoredValue>? current, DateTime now)
-    {
-        var outcome = current == null || IsExpired(current, now)
-            ? ReplicaOutcomeCodec.NotApplied
-            : ReplicaOutcomeCodec.Applied;
-        return new ReplicaDecision(null, outcome, 0);
-    }
-
-    /// <summary>Decides an expiration tombstone: when the stored entry is expired, a record that deletes it and reports nothing applied.</summary>
-    /// <param name="current">The stored entry the leader observed, or <see langword="null" /> when the key is absent.</param>
-    /// <param name="now">The prepare time.</param>
-    /// <returns>The decision, or <see langword="null" /> when the key is absent or live and no tombstone is needed.</returns>
-    internal static ReplicaDecision? DecideExpire(NodeCacheEntry<StoredValue>? current, DateTime now) =>
-        current != null && IsExpired(current, now) ? Expired(current) : null;
-
-    /// <summary>Returns the passed deadline of an expired entry as the UTC ticks an expiring record carries.</summary>
-    /// <param name="current">The expired entry.</param>
-    /// <returns>The deadline ticks, at least one, so the record always carries a deadline.</returns>
-    private static long ExpiredTicks(NodeCacheEntry<StoredValue> current) => Math.Max(1L, current.ExpiresUtc.GetValueOrDefault().Ticks);
 
     /// <summary>Returns the effective absolute deadline of an entry written at <paramref name="now" />.</summary>
     /// <param name="entry">The entry to write.</param>
@@ -147,6 +139,11 @@ internal static class ReplicaMutationDecisions
     /// <param name="current">The expired entry.</param>
     /// <returns>The decision.</returns>
     private static ReplicaDecision Expired(NodeCacheEntry<StoredValue> current) => new(null, ReplicaOutcomeCodec.NotApplied, ExpiredTicks(current));
+
+    /// <summary>Returns the passed deadline of an expired entry as the UTC ticks an expiring record carries.</summary>
+    /// <param name="current">The expired entry.</param>
+    /// <returns>The deadline ticks, at least one, so the record always carries a deadline.</returns>
+    private static long ExpiredTicks(NodeCacheEntry<StoredValue> current) => Math.Max(1L, current.ExpiresUtc.GetValueOrDefault().Ticks);
 
     private static DateTime ExpiresAt(DateTime now, TimeSpan expiration) => now.SaturatedAdd(expiration);
 

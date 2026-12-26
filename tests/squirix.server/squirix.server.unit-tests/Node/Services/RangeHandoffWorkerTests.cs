@@ -25,19 +25,8 @@ public sealed class RangeHandoffWorkerTests
     private static readonly RangeRoute Parent = new(Id(4), 0, RangeBoundaryCodec.EndOfSpace, Source, 1);
     private static readonly RangeRoute Successor = Parent with { Id = Id(5), Owner = Target, Epoch = 2 };
     private static readonly RangeChange Change = new(Id(6), Id(7), 1, 1, [Parent], [Successor]);
-    private static readonly RangeTransferIdentity Identity = RangeHandoffProof.Identity(Cluster, Change);
 
-    /// <summary>A retry reports the actual resource signal and the last durable transition separately.</summary>
-    [Test]
-    public async Task ReportSeparatesPressureFromRetry()
-    {
-        var logger = new EventRecordingLogger();
-        var events = new RangeHandoffEvents(logger);
-        events.Report(Reserve(), (0, 1, false), new CatalogHandoffLoad.Sample(HandoffPressure.Storage, new CatalogHandoffLoad.StorageSignal("metadata", "append-refused")), true, nameof(TimeoutException));
-        _ = await Assert.That(logger.Count(4103, "storage=append-refused group=metadata")).IsEqualTo(1);
-        _ = await Assert.That(logger.Count(4103, "pressure=Storage retry=True lastError=TimeoutException")).IsEqualTo(1);
-        _ = await Assert.That(logger.Count(4103, $"[{Change.Attempt:N} transfer=True reserved=9")).IsEqualTo(1);
-    }
+    private static readonly RangeTransferIdentity Identity = RangeHandoffProof.Identity(Cluster, Change);
 
     /// <summary>Age since the slow append and its actual duration are distinct in both scheduler diagnostics.</summary>
     [Test]
@@ -52,35 +41,6 @@ public sealed class RangeHandoffWorkerTests
         _ = await Assert.That(logger.Count(4103, expected)).IsEqualTo(1);
         _ = await Assert.That(logger.Count(4103, "timestamp=")).IsEqualTo(1);
         _ = await Assert.That(logger.Count(4105, expected + " timestamp=")).IsEqualTo(1);
-    }
-
-    /// <summary>Planning reports the original journal sample even if pressure changes before logging.</summary>
-    [Test]
-    public async Task DeferredPlanKeepsAdmissionSample()
-    {
-        var clock = new FakeTimeProvider();
-        var load = new CatalogHandoffLoad(clock);
-        await using var journal = new SnapshotCutJournal(1, 1) { RecentAppendLatencyMs = 12.5, AppendedOps = 42 };
-        var host = new RangeHostWork(
-            _ =>
-            {
-                var signal = load.ObserveJournal(journal, "other-group");
-                return new CatalogHandoffLoad.Sample(signal.Pressure, signal);
-            },
-            clock);
-        var logger = new EventRecordingLogger();
-        var events = new RangeHandoffEvents(logger);
-        using var permit = host.AcquirePlan(out var sample);
-        _ = await Assert.That(permit).IsNull();
-        clock.Advance(TimeSpan.FromSeconds(2));
-        journal.AtHighWater = true;
-        events.Deferred(Identity, "admission", in sample);
-        _ = await Assert.That(logger.Count(4105, "storage=journal-latency group=other-group ageMs=0.00 journalLatencyMs=12.50 journalAppends=42")).IsEqualTo(1);
-        using var next = host.AcquirePlan(out var fresh);
-        _ = await Assert.That(next).IsNull();
-        events.Deferred(Identity, "admission", in fresh);
-        _ = await Assert.That(logger.Count(4105, "storage=journal-high-water group=other-group journalAppends=42")).IsEqualTo(1);
-        _ = await Assert.That(fresh.Pressure).IsEqualTo(HandoffPressure.StorageBlocked);
     }
 
     /// <summary>Every observation is a new slow append. The host must still admit a plan and veto a late refusal.</summary>
@@ -113,13 +73,33 @@ public sealed class RangeHandoffWorkerTests
         _ = await Assert.That(veto.Pressure).IsEqualTo(HandoffPressure.StorageBlocked);
     }
 
-    /// <summary>Retry diagnostics distinguish the failing phase and status without copying request details.</summary>
+    /// <summary>Planning reports the original journal sample even if pressure changes before logging.</summary>
     [Test]
-    public async Task RetryReportsPhaseWithoutPayload()
+    public async Task DeferredPlanKeepsAdmissionSample()
     {
-        var failure = new ServerCallException(FrameStatus.Unavailable, "private key name") { RefusedBeforeAppend = true };
-        var report = RangeHandoffEvents.DescribeRetry("transfer", 53, failure);
-        _ = await Assert.That(report).IsEqualTo("transfer@53:Unavailable beforeAppend=True");
+        var clock = new FakeTimeProvider();
+        var load = new CatalogHandoffLoad(clock);
+        await using var journal = new SnapshotCutJournal(1, 1) { RecentAppendLatencyMs = 12.5, AppendedOps = 42 };
+        var host = new RangeHostWork(
+            _ =>
+            {
+                var signal = load.ObserveJournal(journal, "other-group");
+                return new CatalogHandoffLoad.Sample(signal.Pressure, signal);
+            },
+            clock);
+        var logger = new EventRecordingLogger();
+        var events = new RangeHandoffEvents(logger);
+        using var permit = host.AcquirePlan(out var sample);
+        _ = await Assert.That(permit).IsNull();
+        clock.Advance(TimeSpan.FromSeconds(2));
+        journal.AtHighWater = true;
+        events.Deferred(Identity, "admission", in sample);
+        _ = await Assert.That(logger.Count(4105, "storage=journal-latency group=other-group ageMs=0.00 journalLatencyMs=12.50 journalAppends=42")).IsEqualTo(1);
+        using var next = host.AcquirePlan(out var fresh);
+        _ = await Assert.That(next).IsNull();
+        events.Deferred(Identity, "admission", in fresh);
+        _ = await Assert.That(logger.Count(4105, "storage=journal-high-water group=other-group journalAppends=42")).IsEqualTo(1);
+        _ = await Assert.That(fresh.Pressure).IsEqualTo(HandoffPressure.StorageBlocked);
     }
 
     /// <summary>Only new journal samples renew a latency pause. High water remains blocking until cleared.</summary>
@@ -146,79 +126,21 @@ public sealed class RangeHandoffWorkerTests
         _ = await Assert.That(load.JournalBusy(journal)).IsFalse();
     }
 
-    /// <summary>A transient read failure must never be treated as an absent participant record.</summary>
-    /// <param name="token">Test cancellation.</param>
-    /// <exception cref="InvalidOperationException">The worker reads the participants out of order.</exception>
-    /// <exception cref="IOException">The simulated source fails its first read to exercise the retry path.</exception>
+    /// <summary>A retry reports the actual resource signal and the last durable transition separately.</summary>
     [Test]
-    public async Task TenureLossJoinsRetryingSender(CancellationToken token)
+    public async Task ReportSeparatesPressureFromRetry()
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var catalog = Reserve();
-        using var term = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var targetReads = 0;
-        var reads = 0;
-        var stopped = false;
-        var peers = new RangeHandoffDriver.Peers(
-            ReadAsync,
-            static (_, _, _) => throw new InvalidOperationException(),
-            static (_, _) => throw new InvalidOperationException(),
-            static (_, _) => throw new InvalidOperationException());
-        var worker = new RangeHandoffWorker(clock, "a", 0, peers);
-        var running = worker.RunAsync(() => catalog, static () => new CatalogHandoffLoad.Sample(HandoffPressure.Foreground), term.Token);
-        _ = await Assert.That(reads).IsEqualTo(1);
-        clock.Advance(TimeSpan.FromSeconds(1));
-        _ = await Task.WhenAny(entered.Task, running).WaitAsync(token);
-        await term.CancelAsync();
-        await running;
-        _ = await Assert.That(targetReads).IsEqualTo(2);
-        _ = await Assert.That(reads).IsEqualTo(2);
-        _ = await Assert.That(stopped).IsTrue();
-        return;
-
-        async Task<RangeTransferRecord?> ReadAsync(Guid group, RangeTransferIdentity id, CancellationToken cancellation)
-        {
-            if (group == Target && id == Identity)
-            {
-                targetReads++;
-                return null;
-            }
-
-            if (group != Source || id != Identity || targetReads != reads + 1)
-                throw new InvalidOperationException();
-
-            if (++reads == 1)
-                throw new IOException("Leader unavailable.");
-
-            entered.SetResult();
-            try
-            {
-                await Task.Delay(Timeout.Infinite, cancellation);
-                return null;
-            }
-            finally
-            {
-                stopped = true;
-            }
-        }
-    }
-
-    /// <summary>Committed aborts still need cleanup, while a released reservation is terminal.</summary>
-    [Test]
-    public async Task ResumesOnlyOutstandingCatalogWork()
-    {
-        var reserved = Reserve();
-        var pending = RangeHandoffWorker.Pending(reserved);
-        _ = await Assert.That(pending.Count).IsEqualTo(1);
-        _ = await Assert.That(pending[0]).IsEqualTo(new RangeBatchScheduler.Work(Identity, RangeBatchScheduler.Phase.Frozen));
-        var aborted = RangeDecisionLedger.Apply(reserved, new RangeCatalogCommand(RangeCatalogAction.Abort, 9, Change), 10, 3);
-        _ = await Assert.That(RangeHandoffWorker.Pending(aborted)[0].Phase).IsEqualTo(RangeBatchScheduler.Phase.Decided);
-        var ranges = aborted.Ranges!;
-        var metadata = ranges.Metadata with { Decisions = [ranges.Metadata.Decisions[0] with { Released = 11 }] };
-        var released = aborted with { Ranges = ranges with { Metadata = metadata } };
-        _ = await Assert.That(RangeHandoffWorker.Pending(released).Count).IsEqualTo(0);
-        _ = await Assert.That(RangeHandoffWorker.Pending(reserved with { Ranges = null }).Count).IsEqualTo(0);
+        var logger = new EventRecordingLogger();
+        var events = new RangeHandoffEvents(logger);
+        events.Report(
+            Reserve(),
+            (0, 1, false),
+            new CatalogHandoffLoad.Sample(HandoffPressure.Storage, new CatalogHandoffLoad.StorageSignal("metadata", "append-refused")),
+            true,
+            nameof(TimeoutException));
+        _ = await Assert.That(logger.Count(4103, "storage=append-refused group=metadata")).IsEqualTo(1);
+        _ = await Assert.That(logger.Count(4103, "pressure=Storage retry=True lastError=TimeoutException")).IsEqualTo(1);
+        _ = await Assert.That(logger.Count(4103, $"[{Change.Attempt:N} transfer=True reserved=9")).IsEqualTo(1);
     }
 
     /// <summary>A replacement metadata leader resumes from the applied owner record at every lost reply.</summary>
@@ -288,17 +210,104 @@ public sealed class RangeHandoffWorkerTests
         }
     }
 
-    private static RangeChange Split() =>
-        Change with
+    /// <summary>Committed aborts still need cleanup, while a released reservation is terminal.</summary>
+    [Test]
+    public async Task ResumesOnlyOutstandingCatalogWork()
+    {
+        var reserved = Reserve();
+        var pending = RangeHandoffWorker.Pending(reserved);
+        _ = await Assert.That(pending.Count).IsEqualTo(1);
+        _ = await Assert.That(pending[0]).IsEqualTo(new RangeBatchScheduler.Work(Identity, RangeBatchScheduler.Phase.Frozen));
+        var aborted = RangeDecisionLedger.Apply(reserved, new RangeCatalogCommand(RangeCatalogAction.Abort, 9, Change), 10, 3);
+        _ = await Assert.That(RangeHandoffWorker.Pending(aborted)[0].Phase).IsEqualTo(RangeBatchScheduler.Phase.Decided);
+        var ranges = aborted.Ranges!;
+        var metadata = ranges.Metadata with { Decisions = [ranges.Metadata.Decisions[0] with { Released = 11 }] };
+        var released = aborted with { Ranges = ranges with { Metadata = metadata } };
+        _ = await Assert.That(RangeHandoffWorker.Pending(released).Count).IsEqualTo(0);
+        _ = await Assert.That(RangeHandoffWorker.Pending(reserved with { Ranges = null }).Count).IsEqualTo(0);
+    }
+
+    /// <summary>Retry diagnostics distinguish the failing phase and status without copying request details.</summary>
+    [Test]
+    public async Task RetryReportsPhaseWithoutPayload()
+    {
+        var failure = new ServerCallException(FrameStatus.Unavailable, "private key name") { RefusedBeforeAppend = true };
+        var report = RangeHandoffEvents.DescribeRetry("transfer", 53, failure);
+        _ = await Assert.That(report).IsEqualTo("transfer@53:Unavailable beforeAppend=True");
+    }
+
+    /// <summary>A transient read failure must never be treated as an absent participant record.</summary>
+    /// <param name="token">Test cancellation.</param>
+    /// <exception cref="InvalidOperationException">The worker reads the participants out of order.</exception>
+    /// <exception cref="IOException">The simulated source fails its first read to exercise the retry path.</exception>
+    [Test]
+    public async Task TenureLossJoinsRetryingSender(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var catalog = Reserve();
+        using var term = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var targetReads = 0;
+        var reads = 0;
+        var stopped = false;
+        var peers = new RangeHandoffDriver.Peers(
+            ReadAsync,
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _) => throw new InvalidOperationException(),
+            static (_, _) => throw new InvalidOperationException());
+        var worker = new RangeHandoffWorker(clock, "a", 0, peers);
+        var running = worker.RunAsync(() => catalog, static () => new CatalogHandoffLoad.Sample(HandoffPressure.Foreground), term.Token);
+        _ = await Assert.That(reads).IsEqualTo(1);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        _ = await Task.WhenAny(entered.Task, running).WaitAsync(token);
+        await term.CancelAsync();
+        await running;
+        _ = await Assert.That(targetReads).IsEqualTo(2);
+        _ = await Assert.That(reads).IsEqualTo(2);
+        _ = await Assert.That(stopped).IsTrue();
+        return;
+
+        async Task<RangeTransferRecord?> ReadAsync(Guid group, RangeTransferIdentity id, CancellationToken cancellation)
         {
-            Successors =
-            [
-                Parent with { Id = Id(101), Epoch = 2, End = 1UL << 63 },
-                Parent with { Id = Id(102), Epoch = 2, Start = 1UL << 63 },
-            ],
-        };
+            if (group == Target && id == Identity)
+            {
+                targetReads++;
+                return null;
+            }
+
+            if (group != Source || id != Identity || targetReads != reads + 1)
+                throw new InvalidOperationException();
+
+            if (++reads == 1)
+                throw new IOException("Leader unavailable.");
+
+            entered.SetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellation);
+                return null;
+            }
+            finally
+            {
+                stopped = true;
+            }
+        }
+    }
 
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
+    private static CatalogNodeIdentity Node(string name) => new(
+        name,
+        Id(name[0]),
+        new Uri($"https://{name}.example:5100"),
+        new Uri($"https://{name}.example:6100"),
+        new Uri($"rediss://{name}.example:7100"));
+
+    private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) => new(
+        new CatalogGroupPlan(operation, group, "a", ["a", "b", "c"]),
+        revision,
+        new CatalogGroupProof(group, operation, 2, 2, 1),
+        revision + 1);
 
     private static CatalogCheckpoint Reserve(RangeChange? change = null)
     {
@@ -310,13 +319,12 @@ public sealed class RangeHandoffWorkerTests
         return RangeDecisionLedger.Apply(state, new RangeCatalogCommand(RangeCatalogAction.Reserve, 8, change ?? Change), 9, 2);
     }
 
-    private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>
-        new(
-            new CatalogGroupPlan(operation, group, "a", ["a", "b", "c"]),
-            revision,
-            new CatalogGroupProof(group, operation, 2, 2, 1),
-            revision + 1);
-
-    private static CatalogNodeIdentity Node(string name) =>
-        new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+    private static RangeChange Split() => Change with
+    {
+        Successors =
+        [
+            Parent with { Id = Id(101), Epoch = 2, End = 1UL << 63 },
+            Parent with { Id = Id(102), Epoch = 2, Start = 1UL << 63 },
+        ],
+    };
 }

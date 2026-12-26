@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Unicode;
 using Squirix.Server.Core;
 using Squirix.Server.Utils;
 
@@ -37,10 +38,7 @@ internal static partial class CacheEntryCodec
         {
             value = default;
             if (typeof(T) != typeof(StoredValue) || !materialize)
-            {
-                return TryReadInternal(source, materialize, out var decoded, out bytesRead) &&
-                       (!materialize || TryCoerceTo(decoded, out value));
-            }
+                return TryReadInternal(source, materialize, out var decoded, out bytesRead) && (!materialize || TryCoerceTo(decoded, out value));
 
             if (!TryReadStored(source, out var stored, out bytesRead))
                 return false;
@@ -71,6 +69,70 @@ internal static partial class CacheEntryCodec
             StoredValueKind.Json => CacheEntryValueWriteCodec.WritePayload(ValueKind.Json, value.Memory.Span, destination),
             _ => throw new InvalidOperationException("Invalid stored cache value."),
         };
+
+        private static int ComputeDecimalOrStructuredLength(object value) => value switch
+        {
+            decimal m => 1 + 2 + Encoding.UTF8.GetByteCount(m.ToString(CultureInfo.InvariantCulture)),
+            JsonUtf8Value json => 1 + 4 + json.Length,
+            _ => ComputeLength(NodeCacheEntry<object?>.NormalizeValue(value)),
+        };
+
+        private static TTarget Reinterpret<TTarget, TValue>(TValue value)
+            where TValue : struct => Unsafe.As<TValue, TTarget>(ref value);
+
+        private static bool TryCoerceFloatingPoint<T>(object value, out T? result)
+        {
+            if (value is not double number)
+            {
+                result = default;
+                return false;
+            }
+
+            if (typeof(T) == typeof(double))
+            {
+                result = Reinterpret<T, double>(number);
+                return true;
+            }
+
+            result = Reinterpret<T, float>(Convert.ToSingle(number));
+            return true;
+        }
+
+        private static bool TryCoerceInteger<T>(object value, out T? result)
+        {
+            if (value is not long number)
+            {
+                result = default;
+                return false;
+            }
+
+            if (typeof(T) == typeof(long))
+            {
+                result = Reinterpret<T, long>(number);
+                return true;
+            }
+
+            if (number is < int.MinValue or > int.MaxValue)
+            {
+                result = default;
+                return false;
+            }
+
+            result = Reinterpret<T, int>(int.CreateTruncating(number));
+            return true;
+        }
+
+        private static bool TryCoerceNumeric<T>(object value, out T? result)
+        {
+            if (typeof(T) == typeof(int) || typeof(T) == typeof(long))
+                return TryCoerceInteger(value, out result);
+
+            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+                return TryCoerceFloatingPoint(value, out result);
+
+            result = default;
+            return false;
+        }
 
         private static bool TryCoerceTo<T>(object? value, out T? result)
         {
@@ -147,20 +209,11 @@ internal static partial class CacheEntryCodec
             {
                 ValueKind.Json => StoredValue.FromJson(BufferEx.CopyToOwned(payload)),
                 ValueKind.Bytes => StoredValue.FromBinary(BufferEx.CopyToOwned(payload)),
-                _ => System.Text.Unicode.Utf8.IsValid(payload)
-                    ? StoredValue.FromText(BufferEx.CopyToOwned(payload))
-                    : StoredValue.FromText(Encoding.UTF8.GetString(payload)),
+                _ => Utf8.IsValid(payload) ? StoredValue.FromText(BufferEx.CopyToOwned(payload)) : StoredValue.FromText(Encoding.UTF8.GetString(payload)),
             };
             bytesRead = 1 + length;
             return true;
         }
-
-        private static int ComputeDecimalOrStructuredLength(object value) => value switch
-        {
-            decimal m => 1 + 2 + Encoding.UTF8.GetByteCount(m.ToString(CultureInfo.InvariantCulture)),
-            JsonUtf8Value json => 1 + 4 + json.Length,
-            _ => ComputeLength(NodeCacheEntry<object?>.NormalizeValue(value)),
-        };
 
         private static int WriteDecimalOrStructuredValue(object value, Span<byte> destination) => value switch
         {
@@ -168,63 +221,6 @@ internal static partial class CacheEntryCodec
             JsonUtf8Value json => CacheEntryValueWriteCodec.WritePayload(ValueKind.Json, json.Bytes.Span, destination),
             _ => WriteInternal(NodeCacheEntry<object?>.NormalizeValue(value), destination),
         };
-
-        private static TTarget Reinterpret<TTarget, TValue>(TValue value)
-            where TValue : struct => Unsafe.As<TValue, TTarget>(ref value);
-
-        private static bool TryCoerceFloatingPoint<T>(object value, out T? result)
-        {
-            if (value is not double number)
-            {
-                result = default;
-                return false;
-            }
-
-            if (typeof(T) == typeof(double))
-            {
-                result = Reinterpret<T, double>(number);
-                return true;
-            }
-
-            result = Reinterpret<T, float>(Convert.ToSingle(number));
-            return true;
-        }
-
-        private static bool TryCoerceInteger<T>(object value, out T? result)
-        {
-            if (value is not long number)
-            {
-                result = default;
-                return false;
-            }
-
-            if (typeof(T) == typeof(long))
-            {
-                result = Reinterpret<T, long>(number);
-                return true;
-            }
-
-            if (number is < int.MinValue or > int.MaxValue)
-            {
-                result = default;
-                return false;
-            }
-
-            result = Reinterpret<T, int>(int.CreateTruncating(number));
-            return true;
-        }
-
-        private static bool TryCoerceNumeric<T>(object value, out T? result)
-        {
-            if (typeof(T) == typeof(int) || typeof(T) == typeof(long))
-                return TryCoerceInteger(value, out result);
-
-            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
-                return TryCoerceFloatingPoint(value, out result);
-
-            result = default;
-            return false;
-        }
     }
 
     /// <summary>Read-side value decoding helpers for <see cref="CacheEntryCodec" />.</summary>
@@ -338,14 +334,6 @@ internal static partial class CacheEntryCodec
     /// <summary>Write-side value encoding helpers for <see cref="CacheEntryCodec" />.</summary>
     private static class CacheEntryValueWriteCodec
     {
-        internal static int WriteBool(bool value, Span<byte> destination)
-        {
-            destination[0] = ValueKind.Bool;
-            destination[1] = value ? True : False;
-
-            return 2;
-        }
-
         internal static int WriteBits(byte kind, long bits, Span<byte> destination)
         {
             destination[0] = kind;
@@ -353,10 +341,12 @@ internal static partial class CacheEntryCodec
             return 1 + sizeof(long);
         }
 
-        internal static int WritePayload(byte kind, ReadOnlySpan<byte> bytes, Span<byte> destination)
+        internal static int WriteBool(bool value, Span<byte> destination)
         {
-            destination[0] = kind;
-            return 1 + TagEncoding.WriteUtf32Prefixed(bytes, destination[1..]);
+            destination[0] = ValueKind.Bool;
+            destination[1] = value ? True : False;
+
+            return 2;
         }
 
         internal static int WriteDecimal(decimal value, Span<byte> destination)
@@ -383,6 +373,12 @@ internal static partial class CacheEntryCodec
         {
             destination[0] = ValueKind.Null;
             return 1;
+        }
+
+        internal static int WritePayload(byte kind, ReadOnlySpan<byte> bytes, Span<byte> destination)
+        {
+            destination[0] = kind;
+            return 1 + TagEncoding.WriteUtf32Prefixed(bytes, destination[1..]);
         }
 
         internal static int WriteString(string value, Span<byte> destination)

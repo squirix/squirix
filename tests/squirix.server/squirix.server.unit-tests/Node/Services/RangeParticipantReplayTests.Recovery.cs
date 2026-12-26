@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -27,70 +28,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Verifies durable recovery, replay ordering, and quota enforcement.</summary>
 public sealed partial class RangeParticipantReplayTests
 {
-    /// <summary>X08/X10/X18/X24. Discard the sealing journal, interrupt a survivor at an item boundary, and replay its committed activation.</summary>
-    /// <param name="stopAfter">Number of installed values before the interrupted apply returns.</param>
-    /// <param name="token">Test cancellation.</param>
-    /// <exception cref="InvalidOperationException">The expected installation boundary was skipped.</exception>
-    [Test]
-    [Arguments(0)]
-    [Arguments(1)]
-    [Arguments(2)]
-    public async Task SurvivorReplaysUnpublishedActivation(int stopAfter, CancellationToken token)
-    {
-        using var root = new TempDirectory("range-survivor");
-        using var data = new TempDirectory("range-survivor-cache");
-        await using var journal = await StallableJournal.CreateAsync(data, false, token);
-        var harness = new FusedWriteHarness(data, journal);
-        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
-        var interrupted = new InterruptedInstall(harness.Cache, stopAfter);
-        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, interrupted);
-        var bytes = await ExportValuesAsync(token, includeTail: true);
-        var previous = Entry("prior").WithReplicaOrigin(new ReplicaEntryOrigin(Target.GroupId, 1));
-        inventory.Set(new SlotKey("cache", "first"), new SlotEntry<SlotValue>(SlotValue.FromText("first")), token);
-        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "first"), previous, null, (true, null), token);
-        var (chunk, seal) = Recovery.CreateRecords(bytes);
-        var activate = seal with { Position = new HandoffLogPosition(4, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(8, 3) };
-        var publish = activate with { Position = new HandoffLogPosition(5, 2), Step = RangeTransferStep.Publish, Publication = new HandoffLogPosition(10, 3) };
-        var decision = new RangeDecision(Change, 6);
-        decision = await Recovery.StageLeaderAsync(root, decision, (chunk, seal, bytes), Create, token);
-
-        await Recovery.InterruptInstallAsync(root, Create, (seal, activate), interrupted, stopAfter, token);
-
-        await Recovery.ReplayActivationAsync(root, (Create, Publish), (activate, publish), inventory, harness, token);
-
-        var key = new CacheKey("cache", "first");
-        var overwrite = new NodeCacheEntry<StoredValue>(StoredValue.FromText("newer"), 13)
-            .WithReplicaOrigin(new ReplicaEntryOrigin(Target.GroupId, 6));
-        await harness.Cache.SetEntryAsync(NewOperationId(), key, overwrite, null, (true, null), token);
-        await using var reopened = Registry(root);
-        var compacted = await OpenAsync(reopened, Target, token);
-        var published = decision;
-        decision = new RangeDecision(Change, 6);
-        _ = await Assert.That(Create().RestoreAsync(compacted, 5, token).AsTask()).Throws<ReplicaUnseededException>();
-        decision = published;
-        var restored = await Create().RestoreAsync(compacted, 5, token);
-        _ = await Assert.That(restored!.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(publish);
-        await VerifyImportedOutcomeAsync(restored.Image);
-        _ = await Assert.That(restored.Image.Receipts[0].OperationId).IsEqualTo("00000000000a70008000000000000000");
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((restored, activate), static input => input.restored.ForkReplay().Append(input.activate.Encode(), input.activate.Position));
-        var duplicate = activate with { Position = new HandoffLogPosition(7, 3) };
-        _ = NodeExceptionAssert.For<ServerCallException>().Throws((restored, duplicate), static input => ReplicaGroupCommitterCommits.PreviewRangeProposal(input.restored, input.duplicate.Encode(), input.duplicate.Position));
-        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)!.Version).IsEqualTo(13L);
-
-        await Recovery.VerifyObsoleteAsync((harness, journal), (inventory, payload), previous, restored, publish, token);
-        return;
-
-        void Publish()
-        {
-            decision = decision with { Applied = activate.Position, Published = 10, PublicationTerm = 3 };
-        }
-
-        RangeParticipant Create()
-        {
-            return new RangeParticipant(ClusterId, Target.GroupId, () => Catalog(decision), payload, static (_, _) => Task.CompletedTask);
-        }
-    }
-
     /// <summary>X09/X11. Releasing a later transfer never releases the earlier journal pin or permits a voting generation change.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -168,15 +105,15 @@ public sealed partial class RangeParticipantReplayTests
             ReadOnlyMemory<byte>.Of(1),
             "kind",
             "cache",
-            System.Text.Encoding.UTF8.GetBytes("first"),
+            Encoding.UTF8.GetBytes("first"),
             "set",
-            System.Text.Encoding.UTF8.GetBytes("new"),
+            Encoding.UTF8.GetBytes("new"),
             ReadOnlyMemory<byte>.Of(4),
             5,
             6,
             7);
-        var deleted = write with { LogIndex = 3, OperationId = "delete", KeyPayload = System.Text.Encoding.UTF8.GetBytes("gone"), MutationKind = "remove" };
-        var last = write with { LogIndex = 4, Term = 3, OperationId = "latest", MutationPayload = System.Text.Encoding.UTF8.GetBytes("latest") };
+        var deleted = write with { LogIndex = 3, OperationId = "delete", KeyPayload = Encoding.UTF8.GetBytes("gone"), MutationKind = "remove" };
+        var last = write with { LogIndex = 4, Term = 3, OperationId = "latest", MutationPayload = Encoding.UTF8.GetBytes("latest") };
         FollowerLogEntry[] suffix =
         [
             new(2, 2, codec.Encode(in write)), new(3, 2, codec.Encode(in deleted)), new(4, 3, codec.Encode(in last)), new(5, 3, fence.Encode()),
@@ -245,9 +182,75 @@ public sealed partial class RangeParticipantReplayTests
 
         async Task SeedKeyAsync(CacheKey key, Guid group, long number)
         {
-            var value = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(number), 1)
-                .WithReplicaOrigin(new ReplicaEntryOrigin(group, Convert.ToUInt64(number)));
+            var value = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(number)).WithReplicaOrigin(new ReplicaEntryOrigin(group, Convert.ToUInt64(number)));
             await ReplicaCacheApplier.SetReplicaEntryAsync(harness.Cache, Guid.NewGuid().ToString("N"), key, value, null, token);
+        }
+    }
+
+    /// <summary>X08/X10/X18/X24. Discard the sealing journal, interrupt a survivor at an item boundary, and replay its committed activation.</summary>
+    /// <param name="stopAfter">Number of installed values before the interrupted apply returns.</param>
+    /// <param name="token">Test cancellation.</param>
+    /// <exception cref="InvalidOperationException">The expected installation boundary was skipped.</exception>
+    [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    [Arguments(2)]
+    public async Task SurvivorReplaysUnpublishedActivation(int stopAfter, CancellationToken token)
+    {
+        using var root = new TempDirectory("range-survivor");
+        using var data = new TempDirectory("range-survivor-cache");
+        await using var journal = await StallableJournal.CreateAsync(data, false, token);
+        var harness = new FusedWriteHarness(data, journal);
+        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
+        var interrupted = new InterruptedInstall(harness.Cache, stopAfter);
+        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, interrupted);
+        var bytes = await ExportValuesAsync(token, includeTail: true);
+        var previous = Entry("prior").WithReplicaOrigin(new ReplicaEntryOrigin(Target.GroupId, 1));
+        inventory.Set(new SlotKey("cache", "first"), new SlotEntry<SlotValue>(SlotValue.FromText("first")), token);
+        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "first"), previous, null, (true, null), token);
+        var (chunk, seal) = Recovery.CreateRecords(bytes);
+        var activate = seal with { Position = new HandoffLogPosition(4, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(8, 3) };
+        var publish = activate with { Position = new HandoffLogPosition(5, 2), Step = RangeTransferStep.Publish, Publication = new HandoffLogPosition(10, 3) };
+        var decision = new RangeDecision(Change, 6);
+        decision = await Recovery.StageLeaderAsync(root, decision, (chunk, seal, bytes), Create, token);
+
+        await Recovery.InterruptInstallAsync(root, Create, (seal, activate), interrupted, stopAfter, token);
+
+        await Recovery.ReplayActivationAsync(root, (Create, Publish), (activate, publish), inventory, harness, token);
+
+        var key = new CacheKey("cache", "first");
+        var overwrite = new NodeCacheEntry<StoredValue>(StoredValue.FromText("newer"), 13).WithReplicaOrigin(new ReplicaEntryOrigin(Target.GroupId, 6));
+        await harness.Cache.SetEntryAsync(NewOperationId(), key, overwrite, null, (true, null), token);
+        await using var reopened = Registry(root);
+        var compacted = await OpenAsync(reopened, Target, token);
+        var published = decision;
+        decision = new RangeDecision(Change, 6);
+        _ = await Assert.That(Create().RestoreAsync(compacted, 5, token).AsTask()).Throws<ReplicaUnseededException>();
+        decision = published;
+        var restored = await Create().RestoreAsync(compacted, 5, token);
+        _ = await Assert.That(restored!.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(publish);
+        await VerifyImportedOutcomeAsync(restored.Image);
+        _ = await Assert.That(restored.Image.Receipts[0].OperationId).IsEqualTo("00000000000a70008000000000000000");
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (restored, activate),
+            static input => input.restored.ForkReplay().Append(input.activate.Encode(), input.activate.Position));
+        var duplicate = activate with { Position = new HandoffLogPosition(7, 3) };
+        _ = NodeExceptionAssert.For<ServerCallException>().Throws(
+            (restored, duplicate),
+            static input => ReplicaGroupCommitterCommits.PreviewRangeProposal(input.restored, input.duplicate.Encode(), input.duplicate.Position));
+        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)!.Version).IsEqualTo(13L);
+
+        await Recovery.VerifyObsoleteAsync((harness, journal), (inventory, payload), previous, restored, publish, token);
+        return;
+
+        void Publish()
+        {
+            decision = decision with { Applied = activate.Position, Published = 10, PublicationTerm = 3 };
+        }
+
+        RangeParticipant Create()
+        {
+            return new RangeParticipant(ClusterId, Target.GroupId, () => Catalog(decision), payload, static (_, _) => Task.CompletedTask);
         }
     }
 }

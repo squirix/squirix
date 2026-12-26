@@ -31,6 +31,85 @@ internal static partial class CatalogHandoffHost
                     ? RunSealerAsync(root, replicas, applying, token)
                     : RunSingleParentAsync(replicas, applying, filter, token);
 
+            private static async Task DecideSingleAsync((ServerApplication App, Uri Address)[] live, Guid target, ReplicaNetworkFaults network, CancellationToken token)
+            {
+                // The child signalled ready. All candidates are eligible before any writes or range reservation.
+                network.RestoreCandidates();
+                var metadata = await FindLeaderAsync(live, CatalogLogCommand.GroupId, null, token);
+                var catalog = metadata.App.Services.Require<CatalogHostState>();
+                await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, token);
+                var before = catalog.Current!;
+                var parent = Resolve(before, Primary).Parent;
+                _ = await Assert.That(parent.Owner).IsNotEqualTo(target);
+                var source = await FindLeaderAsync(live, parent.Owner.ToString("N"), null, token);
+                await WaitForCatalogAsync(source, before.Revision, token);
+                await PutAsync(source, Primary, "catalog-ready", token);
+                await PutAsync(source, KeyInRange(in parent, "second"), "second-confirmed", token);
+                var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
+                await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Decided, token);
+            }
+
+            private static async Task RunSealerAsync(string root, int replicas, bool applying, CancellationToken token)
+            {
+                var path = Path.Join(root, "genesis.json");
+                var manifest = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(path, token), CatalogGenesisJsonContext.Default.GenesisManifest)!;
+                var members = manifest.Members;
+                var peers = new ServerPeer[replicas];
+                for (var i = 0; i < replicas; i++)
+                    peers[i] = new ServerPeer { NodeId = members[i].NodeId, Uri = members[i].NativeAddress, InterNodeUri = members[i].PeerAddress };
+
+                _ = await Assert.That(members.Length).IsEqualTo(replicas);
+                var victimIndex = SelectVoter(replicas);
+                var self = members[victimIndex];
+                var node = new ClusterNode(self.NodeId, self.NativeAddress);
+                var tls = new MtlsOptions
+                {
+                    InternalListenPort = self.PeerAddress.Port,
+                    CaPath = Path.Join(root, "ca.pem"),
+                    CertPfxPath = Path.Join(root, "voter.pfx"),
+                };
+                using var identity = new ClusterIdentity();
+                await using var app = await VoterHost.StartBoundVoterAsync(
+                    identity,
+                    (node, peers, replicas, null),
+                    (path, Path.Join(root, node.NodeId)),
+                    token,
+                    configuration: (null, null, null, ManualWorker.Suppress<CatalogHandoffWorker>, null),
+                    childTls: tls);
+                var group = RangeGroupAllocation.InitialGroupId(manifest.ClusterId, victimIndex);
+                var leader = await FindLeaderAsync([(app, node.Uri)], group.ToString("N"), null, token, TimeSpan.FromSeconds(25));
+                await using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+                await output.WriteLineAsync((Marker + "ready").AsMemory(), token);
+                var catalog = app.Services.Require<CatalogHostState>();
+                await catalog.WaitUntilAsync(static host => host.Current?.Ranges?.Metadata.Decisions is [{ Decision: > 0 }], token);
+                var view = catalog.Current!;
+                var decision = Decision(view);
+                _ = await Assert.That(decision.Ready!.Value.Term).IsEqualTo(leader.Term);
+                _ = await Assert.That(decision.Applied).IsNull();
+                _ = await Assert.That(decision.Published).IsEqualTo(0UL);
+                var claim = RangeHandoffProof.Identity(manifest.ClusterId, decision.Change);
+                var image = await ReadSealedAsync(leader, claim, token, Primary);
+                var evidence = node.NodeId + "," + Convert.ToBase64String(image.Bytes.Span);
+                if (applying)
+                {
+                    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    if (leader.Committer.Applier.RangeParticipant is not RangeParticipant participant)
+                        throw new InvalidOperationException("The replica must have an active range participant.");
+                    participant.ItemApplied = async stopping =>
+                    {
+                        entered.SetResult();
+                        await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, stopping);
+                    };
+                    await output.WriteLineAsync((Marker + "armed").AsMemory(), token);
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
+                    evidence += "," + await VerifyStoppedPrefixAsync(leader, claim, token);
+                    _ = await Assert.That(Decision(catalog.Current!)).IsEqualTo(decision);
+                }
+
+                await SignalAsync(decision.DecisionTerm, evidence, view, token);
+                await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, token);
+            }
+
             private static async Task RunSingleParentAsync(int replicas, bool applying, string filter, CancellationToken token)
             {
                 using var directory = new TempDirectory("single-sealer");
@@ -85,6 +164,13 @@ internal static partial class CatalogHandoffHost
                 }
             }
 
+            private static int SelectVoter(int replicas)
+            {
+                // Leave the first catalog voter online. The victim must prefer a group other than the source.
+                var last = RangeInitialPlacement.Route(Guid.Empty, Guid.Empty, replicas - 1, replicas);
+                return RangePartitioner.Hash(Primary) >= last.Start ? replicas - 2 : replicas - 1;
+            }
+
             private static async Task<(ServerApplication App, Uri Address)[]> StartSurvivorsAsync(
                 (ServerApplication App, Uri Address)[] hosts,
                 CursorHosts control,
@@ -105,24 +191,6 @@ internal static partial class CatalogHandoffHost
                 return live;
             }
 
-            private static async Task DecideSingleAsync((ServerApplication App, Uri Address)[] live, Guid target, ReplicaNetworkFaults network, CancellationToken token)
-            {
-                // The child signalled ready. All candidates are eligible before any writes or range reservation.
-                network.RestoreCandidates();
-                var metadata = await FindLeaderAsync(live, CatalogLogCommand.GroupId, null, token);
-                var catalog = metadata.App.Services.Require<CatalogHostState>();
-                await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, token);
-                var before = catalog.Current!;
-                var parent = Resolve(before, Primary).Parent;
-                _ = await Assert.That(parent.Owner).IsNotEqualTo(target);
-                var source = await FindLeaderAsync(live, parent.Owner.ToString("N"), null, token);
-                await WaitForCatalogAsync(source, before.Revision, token);
-                await PutAsync(source, Primary, "catalog-ready", token);
-                await PutAsync(source, KeyInRange(in parent, "second"), "second-confirmed", token);
-                var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
-                await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Decided, token);
-            }
-
             private static async Task VerifyReopenedAsync(ServerApplication app, Guid cluster, Observation observed, CancellationToken token)
             {
                 var claim = RangeHandoffProof.Identity(cluster, Decision(observed.View).Change);
@@ -135,75 +203,6 @@ internal static partial class CatalogHandoffHost
                     TimeProvider.System,
                     token);
                 await VerifyRestartedAsync(app, claim, observed.Loss!.Interrupted!.Value, token, Primary);
-            }
-
-            private static int SelectVoter(int replicas)
-            {
-                // Leave the first catalog voter online. The victim must prefer a group other than the source.
-                var last = RangeInitialPlacement.Route(Guid.Empty, Guid.Empty, replicas - 1, replicas);
-                return RangePartitioner.Hash(Primary) >= last.Start ? replicas - 2 : replicas - 1;
-            }
-
-            private static async Task RunSealerAsync(string root, int replicas, bool applying, CancellationToken token)
-            {
-                var path = Path.Join(root, "genesis.json");
-                var manifest = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(path, token), CatalogGenesisJsonContext.Default.GenesisManifest)!;
-                var members = manifest.Members;
-                var peers = new ServerPeer[replicas];
-                for (var i = 0; i < replicas; i++)
-                    peers[i] = new ServerPeer { NodeId = members[i].NodeId, Uri = members[i].NativeAddress, InterNodeUri = members[i].PeerAddress };
-
-                _ = await Assert.That(members.Length).IsEqualTo(replicas);
-                var victimIndex = SelectVoter(replicas);
-                var self = members[victimIndex];
-                var node = new ClusterNode(self.NodeId, self.NativeAddress);
-                var tls = new MtlsOptions
-                {
-                    InternalListenPort = self.PeerAddress.Port,
-                    CaPath = Path.Join(root, "ca.pem"),
-                    CertPfxPath = Path.Join(root, "voter.pfx"),
-                };
-                using var identity = new ClusterIdentity();
-                await using var app = await VoterHost.StartBoundVoterAsync(
-                    identity,
-                    (node, peers, replicas, null),
-                    (path, Path.Join(root, node.NodeId)),
-                    token,
-                    configuration: (null, null, null, ManualWorker.Suppress<CatalogHandoffWorker>, null),
-                    childTls: tls);
-                var group = RangeGroupAllocation.InitialGroupId(manifest.ClusterId, victimIndex);
-                var leader = await FindLeaderAsync([(app, node.Uri)], group.ToString("N"), null, token, TimeSpan.FromSeconds(25));
-                await using var output = new StreamWriter(Console.OpenStandardOutput());
-                output.AutoFlush = true;
-                await output.WriteLineAsync((Marker + "ready").AsMemory(), token);
-                var catalog = app.Services.Require<CatalogHostState>();
-                await catalog.WaitUntilAsync(static host => host.Current?.Ranges?.Metadata.Decisions is [{ Decision: > 0 }], token);
-                var view = catalog.Current!;
-                var decision = Decision(view);
-                _ = await Assert.That(decision.Ready!.Value.Term).IsEqualTo(leader.Term);
-                _ = await Assert.That(decision.Applied).IsNull();
-                _ = await Assert.That(decision.Published).IsEqualTo(0UL);
-                var claim = RangeHandoffProof.Identity(manifest.ClusterId, decision.Change);
-                var image = await ReadSealedAsync(leader, claim, token, Primary);
-                var evidence = node.NodeId + "," + Convert.ToBase64String(image.Bytes.Span);
-                if (applying)
-                {
-                    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    if (leader.Committer.Applier.RangeParticipant is not RangeParticipant participant)
-                        throw new InvalidOperationException("The replica must have an active range participant.");
-                    participant.ItemApplied = async stopping =>
-                    {
-                        entered.SetResult();
-                        await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, stopping);
-                    };
-                    await output.WriteLineAsync((Marker + "armed").AsMemory(), token);
-                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
-                    evidence += "," + await VerifyStoppedPrefixAsync(leader, claim, token);
-                    _ = await Assert.That(Decision(catalog.Current!)).IsEqualTo(decision);
-                }
-
-                await SignalAsync(decision.DecisionTerm, evidence, view, token);
-                await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, token);
             }
         }
     }

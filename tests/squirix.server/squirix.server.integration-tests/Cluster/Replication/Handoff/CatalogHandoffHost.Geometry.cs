@@ -35,8 +35,52 @@ internal static partial class CatalogHandoffHost
         Guid Owner,
         ulong Boundary)
     {
+        internal static async Task<CatalogCheckpoint> AdvanceAsync(
+            (ServerApplication App, Uri Address)[] nodes,
+            CatalogCheckpoint before,
+            RangeChange change,
+            bool release,
+            CancellationToken token)
+        {
+            CatalogCheckpoint? completed = null;
+            await nodes.WaitUntilValueAsync(
+                async (hosts, stopping) =>
+                {
+                    // A catalog election can replace the command endpoint while the owner fence is held.
+                    if (CurrentLeader(hosts, before) is not { } leader)
+                        return false;
+
+                    var (current, peers) = leader;
+                    var proof = current.Ranges!.Metadata.Decisions.Single(item => item.Change.SameAs(change));
+                    if (proof.Aborted || (!release && proof.Published != 0))
+                        throw new InvalidDataException("Geometry transition missed its committed fence.");
+                    if (release ? proof.Released != 0 : proof.Decision != 0)
+                    {
+                        completed = current;
+                        return true;
+                    }
+
+                    try
+                    {
+                        _ = await RangeGeometryDriver.AdvanceAsync(current, proof, peers, stopping);
+                    }
+                    catch (Exception error) when (CatalogHandoffWorker.Retryable(error))
+                    {
+                        // Resolve authority and the exact committed attempt again on the next pass.
+                    }
+
+                    return false;
+                },
+                TimeSpan.FromSeconds(10),
+                token);
+            return completed!;
+        }
+
         internal static async Task VerifyGeometryAsync(
-            (ServerApplication App, Uri Address)[] nodes, CursorHosts control, CancellationToken token, ReplicaNetworkFaults? election = null)
+            (ServerApplication App, Uri Address)[] nodes,
+            CursorHosts control,
+            CancellationToken token,
+            ReplicaNetworkFaults? election = null)
         {
             var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
             var services = metadata.App.Services;
@@ -79,43 +123,6 @@ internal static partial class CatalogHandoffHost
 
             var volumes = await control.StopVotersAsync();
             await RegisterEffects.VerifyAsync(prefix + ".effects.json", volumes, history, token);
-        }
-
-        internal static async Task<CatalogCheckpoint> AdvanceAsync(
-            (ServerApplication App, Uri Address)[] nodes, CatalogCheckpoint before, RangeChange change, bool release, CancellationToken token)
-        {
-            CatalogCheckpoint? completed = null;
-            await nodes.WaitUntilValueAsync(
-                async (hosts, stopping) =>
-                {
-                    // A catalog election can replace the command endpoint while the owner fence is held.
-                    if (CurrentLeader(hosts, before) is not { } leader)
-                        return false;
-
-                    var (current, peers) = leader;
-                    var proof = current.Ranges!.Metadata.Decisions.Single(item => item.Change.SameAs(change));
-                    if (proof.Aborted || (!release && proof.Published != 0))
-                        throw new InvalidDataException("Geometry transition missed its committed fence.");
-                    if (release ? proof.Released != 0 : proof.Decision != 0)
-                    {
-                        completed = current;
-                        return true;
-                    }
-
-                    try
-                    {
-                        _ = await RangeGeometryDriver.AdvanceAsync(current, proof, peers, stopping);
-                    }
-                    catch (Exception error) when (CatalogHandoffWorker.Retryable(error))
-                    {
-                        // Resolve authority and the exact committed attempt again on the next pass.
-                    }
-
-                    return false;
-                },
-                TimeSpan.FromSeconds(10),
-                token);
-            return completed!;
         }
 
         internal async Task RunAsync(RangeRoute[] parents, RangeRoute[] successors, string value, GeometryRegisters registers, CancellationToken token)
@@ -169,8 +176,7 @@ internal static partial class CatalogHandoffHost
             await VerifyAsync(published, change, oldHints, value, registers, (active, releasing, released), token);
         }
 
-        private static (CatalogCheckpoint Current, RangeHandoffDriver.Peers Peers)? CurrentLeader(
-            (ServerApplication App, Uri Address)[] hosts, CatalogCheckpoint before)
+        private static (CatalogCheckpoint Current, RangeHandoffDriver.Peers Peers)? CurrentLeader((ServerApplication App, Uri Address)[] hosts, CatalogCheckpoint before)
         {
             foreach (var (app, _) in hosts)
             {
@@ -215,8 +221,7 @@ internal static partial class CatalogHandoffHost
                 _ = await Assert.That(published.Ranges!.Routes.Contains(route)).IsFalse();
             var result = published.Ranges!.Metadata.Decisions.Single(item => item.Change.SameAs(change));
             if (!(result.Reservation < result.Decision && result.Decision < result.Published && result.Published < result.Released &&
-                  result is { Barrier: { } fence, Applied: { } applied, Cleanup: { } cleanup } &&
-                  fence.Index < applied.Index && applied.Index < cleanup.Index))
+                  result is { Barrier: { } fence, Applied: { } applied, Cleanup: { } cleanup } && fence.Index < applied.Index && applied.Index < cleanup.Index))
                 throw new InvalidDataException("Missing or unordered catalog and owner geometry evidence.");
 
             using var channel = CreateBinaryChannel(Source.Address);

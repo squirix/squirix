@@ -62,19 +62,6 @@ internal static class JournalStallMeasurement
         return cells;
     }
 
-    private static async Task<StallCellResult> RunCellAsync(string root, StallCellSpec cell, string outDir)
-    {
-        var host = await JournalMeasurementHost.CreateAsync(root, cell.GroupCommit).ConfigureAwait(false);
-        try
-        {
-            return await MeasureAsync(host, cell, outDir).ConfigureAwait(false);
-        }
-        finally
-        {
-            await host.DisposeAsync().ConfigureAwait(false);
-        }
-    }
-
     private static async Task<StallCellResult> MeasureAsync(JournalMeasurementHost host, StallCellSpec cell, string outDir)
     {
         var run = new StallRun(host, cell);
@@ -104,6 +91,19 @@ internal static class JournalStallMeasurement
             await StallReport.WriteTimelineAsync(outDir, cell, timeline, stallStartMs, stallEndMs).ConfigureAwait(false);
 
         return result;
+    }
+
+    private static async Task<StallCellResult> RunCellAsync(string root, StallCellSpec cell, string outDir)
+    {
+        var host = await JournalMeasurementHost.CreateAsync(root, cell.GroupCommit).ConfigureAwait(false);
+        try
+        {
+            return await MeasureAsync(host, cell, outDir).ConfigureAwait(false);
+        }
+        finally
+        {
+            await host.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private static async Task SampleLoopAsync(StallRun run, JournalMeasurementHost host, List<StallSample> timeline, CancellationToken cancellationToken)

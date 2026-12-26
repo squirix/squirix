@@ -30,13 +30,6 @@ public sealed class LeaderStopTests
     [Timeout(120_000)]
     public Task MajorityRecoversAfterLeaderStop(CancellationToken cancellationToken) => LeaderStopRecoversAsync(nameof(MajorityRecoversAfterLeaderStop), false, cancellationToken);
 
-    /// <summary>An abrupt shutdown of the leader, found at run time, without a graceful drain, under a register workload.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>A task that represents the asynchronous test.</returns>
-    [Test]
-    [Timeout(120_000)]
-    public Task RfThreeLeaderStopRecovers(CancellationToken cancellationToken) => LeaderStopRecoversAsync(nameof(RfThreeLeaderStopRecovers), true, cancellationToken);
-
     /// <summary>
     /// After the leader stops and the majority recovers, the former leader rejoins; then a follower stops, so the new leader and the rejoined
     /// node form the majority. Writes and reads continue through both faults, the second without a leader change, and a write commits while
@@ -69,8 +62,10 @@ public sealed class LeaderStopTests
 
                 // Stop the member that is neither the leader nor the rejoined node, so the majority needs the rejoined node; when the rejoined
                 // node leads again, stop either other member: the remaining majority still holds the rejoined node, now as its leader.
-                var follower = Array.Find(FailoverSteps.ThreeNodes, id => !string.Equals(id, leader.NodeId, StringComparison.Ordinal) && !string.Equals(id, former, StringComparison.Ordinal))
-                               ?? FailoverSteps.Except(FailoverSteps.ThreeNodes, leader.NodeId)[0];
+                var follower = Array.Find(
+                                   FailoverSteps.ThreeNodes,
+                                   id => !string.Equals(id, leader.NodeId, StringComparison.Ordinal) && !string.Equals(id, former, StringComparison.Ordinal)) ??
+                               FailoverSteps.Except(FailoverSteps.ThreeNodes, leader.NodeId)[0];
                 var majority = FailoverSteps.Except(FailoverSteps.ThreeNodes, follower);
                 const bool retryPendingReplicaApply = true;
                 var second = await FailoverFault.RunAsync(scene, majority, "second", (follower, $"follower {follower} stops", null), cancellationToken, retryPendingReplicaApply);
@@ -101,12 +96,20 @@ public sealed class LeaderStopTests
         }
     }
 
+    /// <summary>An abrupt shutdown of the leader, found at run time, without a graceful drain, under a register workload.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>A task that represents the asynchronous test.</returns>
+    [Test]
+    [Timeout(120_000)]
+    public Task RfThreeLeaderStopRecovers(CancellationToken cancellationToken) => LeaderStopRecoversAsync(nameof(RfThreeLeaderStopRecovers), true, cancellationToken);
+
     /// <summary>Adds the failover timeline to a failure that is not an assertion, so a slow or stuck phase shows where it stood.</summary>
     /// <param name="timeline">The timeline.</param>
     /// <param name="failure">The failure.</param>
     /// <returns>The failure to throw.</returns>
-    private static InvalidOperationException Dumped(FailoverTimeline<ClusterStartOptions> timeline, Exception failure) =>
-        new($"The failover scenario failed: {failure.Message}{Environment.NewLine}{timeline.Dump()}", failure);
+    private static InvalidOperationException Dumped(FailoverTimeline<ClusterStartOptions> timeline, Exception failure) => new(
+        $"The failover scenario failed: {failure.Message}{Environment.NewLine}{timeline.Dump()}",
+        failure);
 
     /// <summary>Stops the leader of the group under a register workload, then checks the recovery bound, the history, the ledger and the log audit.</summary>
     /// <param name="testName">The test name, which names the data directory and seeds the election jitter.</param>
@@ -127,7 +130,12 @@ public sealed class LeaderStopTests
             {
                 Func<HostedCluster, string, ValueTask>? stop = abrupt ? ShutDownAbruptlyAsync : null;
                 var what = abrupt ? $"leader {former} shuts down abruptly" : $"leader {former} stops";
-                var run = await FailoverFault.RunAsync(new FailoverFault.Scene(cluster, probe, timeline, CacheName, Group, KeyOwnerHelper.ThreeNode), survivors, "registers", (former, what, stop), cancellationToken);
+                var run = await FailoverFault.RunAsync(
+                    new FailoverFault.Scene(cluster, probe, timeline, CacheName, Group, KeyOwnerHelper.ThreeNode),
+                    survivors,
+                    "registers",
+                    (former, what, stop),
+                    cancellationToken);
                 _ = await Assert.That(run.Elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound).Because(timeline.Dump() + Eventually.Dump(run.Attempts));
                 var (leader, term) = await probe.WaitForStableLeaderAsync(Group, survivors, FailoverSteps.Bound, cancellationToken);
                 await FailoverSteps.ReadFinalAsync(run.Workload.History, run.Reader, run.Keys, cancellationToken);
@@ -139,7 +147,8 @@ public sealed class LeaderStopTests
                 _ = await Assert.That(run.Acked.Term).IsGreaterThan(formerTerm).Because(dump);
                 _ = await Assert.That(survivors).Contains(run.Acked.NodeId).Because(dump);
                 _ = await Assert.That(history.Check(cancellationToken)).IsEmpty().Because(history.Summary());
-                _ = await Assert.That(FailoverFault.CoversAfter(history, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue().Because(history.Summary() + dump);
+                _ = await Assert.That(FailoverFault.CoversAfter(history, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue()
+                                .Because(history.Summary() + dump);
                 _ = await Assert.That(survivors).Contains(leader).Because(dump);
                 _ = await Assert.That(term).IsGreaterThan(formerTerm).Because(dump);
                 _ = await Assert.That(report.ClientEntries).IsGreaterThan(0);

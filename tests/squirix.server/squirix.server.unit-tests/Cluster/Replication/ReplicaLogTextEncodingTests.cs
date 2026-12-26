@@ -40,21 +40,6 @@ public sealed class ReplicaLogTextEncodingTests : ServerUnitTestBase
         _ = await Assert.That(second.MutationKind).IsSameReferenceAs(first.MutationKind);
     }
 
-    /// <summary>Unknown values remain ordinary strings and are not globally interned.</summary>
-    [Test]
-    public async Task UnknownKindsRemainUnchanged()
-    {
-        var record = Record() with { RecordKind = "custom-record", MutationKind = "custom-mutation" };
-        var bytes = ReplicaLogCodec.Encode(in record);
-        var first = ReplicaLogCodec.DecodeBorrowed(bytes).GetValueOrDefault();
-        var second = ReplicaLogCodec.DecodeBorrowed(bytes).GetValueOrDefault();
-
-        _ = await Assert.That(first.RecordKind).IsEqualTo(record.RecordKind);
-        _ = await Assert.That(first.MutationKind).IsEqualTo(record.MutationKind);
-        _ = await Assert.That(ReferenceEquals(first.RecordKind, second.RecordKind)).IsFalse();
-        _ = await Assert.That(ReferenceEquals(first.MutationKind, second.MutationKind)).IsFalse();
-    }
-
     /// <summary>The textual key path has exactly the existing binary key encoding.</summary>
     /// <param name="key">The textual key.</param>
     [Test]
@@ -74,5 +59,34 @@ public sealed class ReplicaLogTextEncodingTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaLogCodec.IsWellFormed(actual, 1, 2)).IsTrue();
     }
 
-    private static ReplicaLogRecord Record() => new(1, 2, "op", "cache", new byte[] { 1 }, "user-mutation", "cache", new byte[] { 2 }, "set", new byte[] { 3 }, new byte[] { 4 }, 0, 0, 0);
+    /// <summary>Unknown values remain ordinary strings and are not globally interned.</summary>
+    [Test]
+    public async Task UnknownKindsRemainUnchanged()
+    {
+        var record = Record() with { RecordKind = "custom-record", MutationKind = "custom-mutation" };
+        var bytes = ReplicaLogCodec.Encode(in record);
+        var first = ReplicaLogCodec.DecodeBorrowed(bytes).GetValueOrDefault();
+        var second = ReplicaLogCodec.DecodeBorrowed(bytes).GetValueOrDefault();
+
+        _ = await Assert.That(first.RecordKind).IsEqualTo(record.RecordKind);
+        _ = await Assert.That(first.MutationKind).IsEqualTo(record.MutationKind);
+        _ = await Assert.That(ReferenceEquals(first.RecordKind, second.RecordKind)).IsFalse();
+        _ = await Assert.That(ReferenceEquals(first.MutationKind, second.MutationKind)).IsFalse();
+    }
+
+    private static ReplicaLogRecord Record() => new(
+        1,
+        2,
+        "op",
+        "cache",
+        new byte[] { 1 },
+        "user-mutation",
+        "cache",
+        new byte[] { 2 },
+        "set",
+        new byte[] { 3 },
+        new byte[] { 4 },
+        0,
+        0,
+        0);
 }

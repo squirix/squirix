@@ -19,39 +19,6 @@ internal sealed class DynamicCopyProbe
     private int _changes;
     private string? _last;
 
-    internal static async Task WaitAsync(
-        (ServerProcess Leader, string Group, string Peer) follower,
-        ServerProcess[] observers,
-        CancellationToken token)
-    {
-        var probe = new DynamicCopyProbe();
-        try
-        {
-            await follower.WaitUntilValueAsync(probe.CheckAsync, TimeSpan.FromSeconds(25), token);
-        }
-        catch (TimeoutException)
-        {
-            Console.WriteLine($"Copy timeout: leader={follower.Leader.Uri} group={follower.Group} peer={follower.Peer} attempts={probe._attempts} changes={probe._changes} last={probe._last}{probe._history}");
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
-            budget.CancelAfter(TimeSpan.FromSeconds(2));
-            ServerProcess[] nodes = [follower.Leader, .. observers];
-            var snapshots = new Task<string>[nodes.Length];
-            for (var i = 0; i < nodes.Length; i++)
-                snapshots[i] = DescribeAsync(nodes[i], follower.Group, budget.Token);
-
-            Task completed = Task.WhenAll(snapshots);
-            await completed.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            for (var i = 0; i < nodes.Length; i++)
-            {
-                var snapshot = snapshots[i];
-                var details = snapshot.IsCompletedSuccessfully ? await snapshot : snapshot.Exception?.GetBaseException().Message ?? "metrics timed out";
-                Console.WriteLine($"Copy timeout at {nodes[i].Uri}: {details}");
-            }
-
-            throw;
-        }
-    }
-
     internal static (bool Current, string Status) Inspect(JsonElement details, string groupId, string nodeId)
     {
         foreach (var group in details.GetProperty("replicaGroups").EnumerateArray())
@@ -74,6 +41,37 @@ internal sealed class DynamicCopyProbe
         }
 
         return (false, "group absent");
+    }
+
+    internal static async Task WaitAsync((ServerProcess Leader, string Group, string Peer) follower, ServerProcess[] observers, CancellationToken token)
+    {
+        var probe = new DynamicCopyProbe();
+        try
+        {
+            await follower.WaitUntilValueAsync(probe.CheckAsync, TimeSpan.FromSeconds(25), token);
+        }
+        catch (TimeoutException)
+        {
+            Console.WriteLine(
+                $"Copy timeout: leader={follower.Leader.Uri} group={follower.Group} peer={follower.Peer} attempts={probe._attempts} changes={probe._changes} last={probe._last}{probe._history}");
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+            budget.CancelAfter(TimeSpan.FromSeconds(2));
+            ServerProcess[] nodes = [follower.Leader, .. observers];
+            var snapshots = new Task<string>[nodes.Length];
+            for (var i = 0; i < nodes.Length; i++)
+                snapshots[i] = DescribeAsync(nodes[i], follower.Group, budget.Token);
+
+            Task completed = Task.WhenAll(snapshots);
+            await completed.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            for (var i = 0; i < nodes.Length; i++)
+            {
+                var snapshot = snapshots[i];
+                var details = snapshot.IsCompletedSuccessfully ? await snapshot : snapshot.Exception?.GetBaseException().Message ?? "metrics timed out";
+                Console.WriteLine($"Copy timeout at {nodes[i].Uri}: {details}");
+            }
+
+            throw;
+        }
     }
 
     private static async Task<string> DescribeAsync(ServerProcess node, string group, CancellationToken token)

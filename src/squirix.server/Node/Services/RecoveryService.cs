@@ -283,7 +283,8 @@ internal sealed class RecoveryService<T> : INodeService
                 DateTime? expiredAsOf = _expiry == CacheExpiryAuthority.LocalClock ? _timeProvider.GetUtcNow().UtcDateTime : null;
                 snapshot = await _snapshotReader.LoadStrictAsync<T>(snapshotPath, expiredAsOf, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is (IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException) and not UnsupportedSnapshotVersionException)
+            catch (Exception ex) when (ex is (IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException)
+                                           and not UnsupportedSnapshotVersionException)
             {
                 HandleSnapshotLoadFailure(context, snapshotPath, out fromSegment, out lastAppliedSeq);
             }

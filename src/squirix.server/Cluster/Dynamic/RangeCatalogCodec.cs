@@ -34,8 +34,11 @@ internal static class RangeCatalogCodec
             _ = route.Id.TryWriteBytes(rest, true, out _);
             _ = route.Owner.TryWriteBytes(rest[16..], true, out _);
             BinaryPrimitives.WriteUInt64BigEndian(rest[32..], route.Epoch);
-            if (!RangeBoundaryCodec.TryWrite(rest[40..], route.Start, false, out var first) ||
-                !RangeBoundaryCodec.TryWrite(rest[(40 + first)..], route.End, route.End == RangeBoundaryCodec.EndOfSpace, out var last))
+            if (!RangeBoundaryCodec.TryWrite(rest[40..], route.Start, false, out var first) || !RangeBoundaryCodec.TryWrite(
+                    rest[(40 + first)..],
+                    route.End,
+                    route.End == RangeBoundaryCodec.EndOfSpace,
+                    out var last))
                 throw new InvalidDataException("Invalid range boundary.");
 
             rest = rest[(40 + first + last)..];
@@ -48,8 +51,7 @@ internal static class RangeCatalogCodec
 
     internal static RangeCatalogState Read(ReadOnlySpan<byte> bytes, int count, ulong revision, out int consumed)
     {
-        if (bytes.Length < Header || !bytes.StartsWith("SQR3"u8) || bytes[4] != 1 || bytes[5] != 1 ||
-            count < 0 || count > (bytes.Length - Header + sizeof(ulong)) / Width)
+        if (bytes.Length < Header || !bytes.StartsWith("SQR3"u8) || bytes[4] != 1 || bytes[5] != 1 || count < 0 || count > (bytes.Length - Header + sizeof(ulong)) / Width)
             throw new InvalidDataException("Invalid range checkpoint header.");
 
         var length = BinaryPrimitives.ReadInt32BigEndian(bytes[6..]);
@@ -59,16 +61,10 @@ internal static class RangeCatalogCodec
         {
             var final = i == count - 1;
             var size = final ? Width - sizeof(ulong) : Width;
-            if (!RangeBoundaryCodec.TryRead(rest.Slice(40, 9), false, out var start) ||
-                !RangeBoundaryCodec.TryRead(rest[49..size], final, out var end))
+            if (!RangeBoundaryCodec.TryRead(rest.Slice(40, 9), false, out var start) || !RangeBoundaryCodec.TryRead(rest[49..size], final, out var end))
                 throw new InvalidDataException("Malformed range checkpoint boundary.");
 
-            routes.Add(new RangeRoute(
-                new Guid(rest[..16], true),
-                (ulong)start,
-                end,
-                new Guid(rest.Slice(16, 16), true),
-                BinaryPrimitives.ReadUInt64BigEndian(rest[32..])));
+            routes.Add(new RangeRoute(new Guid(rest[..16], true), (ulong)start, end, new Guid(rest.Slice(16, 16), true), BinaryPrimitives.ReadUInt64BigEndian(rest[32..])));
             rest = rest[size..];
         }
 
@@ -78,8 +74,7 @@ internal static class RangeCatalogCodec
         consumed = bytes.Length - rest.Length + length;
         try
         {
-            var metadata = JsonSerializer.Deserialize(rest[..length], RangeCatalogJsonContext.Default.Metadata)
-                ?? ThrowMissingMetadata();
+            var metadata = JsonSerializer.Deserialize(rest[..length], RangeCatalogJsonContext.Default.Metadata) ?? ThrowMissingMetadata();
             return new RangeCatalogState(revision, routes.MoveToImmutable(), metadata);
         }
         catch (JsonException error)

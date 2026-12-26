@@ -11,20 +11,6 @@ internal static class LeaderApplySetup
 {
     internal const string HeartbeatCall = "heartbeat";
 
-    internal static int CountHeartbeats(ElectionScope scope)
-    {
-        var calls = scope.Leadership.Calls;
-        var count = 0;
-        var at = calls.IndexOf(HeartbeatCall, StringComparison.Ordinal);
-        while (at >= 0)
-        {
-            count++;
-            at = calls.IndexOf(HeartbeatCall, at + HeartbeatCall.Length, StringComparison.Ordinal);
-        }
-
-        return count;
-    }
-
     /// <summary>Starts a driver of a three-member group and runs it until its leader-term entry is committed and it has authority.</summary>
     /// <param name="scope">The driver parts.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -38,5 +24,19 @@ internal static class LeaderApplySetup
         return authorized.Event == ElectionEvent.Authorized
             ? election
             : throw new InvalidOperationException($"The leader must be authorized, but the step was {authorized.Event}.");
+    }
+
+    internal static int CountHeartbeats(ElectionScope scope)
+    {
+        var calls = scope.Leadership.Calls;
+        var count = 0;
+        var at = calls.IndexOf(HeartbeatCall, StringComparison.Ordinal);
+        while (at >= 0)
+        {
+            count++;
+            at = calls.IndexOf(HeartbeatCall, at + HeartbeatCall.Length, StringComparison.Ordinal);
+        }
+
+        return count;
     }
 }

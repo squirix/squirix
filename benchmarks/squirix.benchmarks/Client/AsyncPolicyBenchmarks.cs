@@ -14,19 +14,19 @@ namespace Squirix.Benchmarks.Client;
 [IterationCount(5)]
 public class AsyncPolicyBenchmarks
 {
-    private CallPolicy? _policy;
     private EndpointFailover? _failover;
+    private CallPolicy? _policy;
 
     /// <summary>Gets or sets a value indicating whether bootstrap failover supplies the overall deadline.</summary>
     [Params(false, true)]
     public bool WithDeadline { get; set; }
 
-    /// <summary>Creates reusable client wrappers.</summary>
-    [GlobalSetup]
-    public void Setup()
+    /// <summary>Drains and disposes the policy.</summary>
+    [GlobalCleanup]
+    public async Task CleanupAsync()
     {
-        _policy = new CallPolicy(TimeProvider.System, peer: "async-benchmark");
-        _failover = new EndpointFailover(["node-a"], "node-a", TimeSpan.FromSeconds(30), TimeProvider.System);
+        if (_policy != null)
+            await _policy.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>Executes one asynchronously completing request.</summary>
@@ -36,12 +36,12 @@ public class AsyncPolicyBenchmarks
         ? _failover!.ExecuteAsync(static (_, policy, budget, ct) => policy.ExecuteAsync(static (_, token) => SuspendAsync(token), 0, ct, budget), _policy!, CancellationToken.None)
         : _policy!.ExecuteAsync(static (_, token) => SuspendAsync(token), 0, CancellationToken.None);
 
-    /// <summary>Drains and disposes the policy.</summary>
-    [GlobalCleanup]
-    public async Task CleanupAsync()
+    /// <summary>Creates reusable client wrappers.</summary>
+    [GlobalSetup]
+    public void Setup()
     {
-        if (_policy != null)
-            await _policy.DisposeAsync().ConfigureAwait(false);
+        _policy = new CallPolicy(TimeProvider.System, peer: "async-benchmark");
+        _failover = new EndpointFailover(["node-a"], "node-a", TimeSpan.FromSeconds(30), TimeProvider.System);
     }
 
     private static async ValueTask<int> SuspendAsync(CancellationToken cancellationToken)

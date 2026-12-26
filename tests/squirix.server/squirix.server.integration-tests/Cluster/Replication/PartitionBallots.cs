@@ -8,8 +8,8 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Retains the latest result and outstanding calls per directed voting link across a network heal.</summary>
 internal sealed class PartitionBallots
 {
-    private readonly Dictionary<(string Group, string Path), Link> _links = [];
     private readonly Lock _gate = new();
+    private readonly Dictionary<(string Group, string Path), Link> _links = [];
     private long _heal;
 
     internal Action<string> Begin(string group, string path, CancellationToken token)
@@ -37,21 +37,12 @@ internal sealed class PartitionBallots
         }
     }
 
-    internal void MarkHeal()
-    {
-        lock (_gate)
-        {
-            _heal = Stopwatch.GetTimestamp();
-            foreach (var link in _links.Values)
-                link.AtHeal = link.Started;
-        }
-    }
-
     internal string Describe(string dataGroup, string catalogGroup)
     {
         lock (_gate)
         {
-            var lines = new List<string> { $"Peer RPCs since recovery ({Stopwatch.GetElapsedTime(_heal)}) threads={ThreadPool.ThreadCount} queued={ThreadPool.PendingWorkItemCount}" };
+            var lines = new List<string>
+                { $"Peer RPCs since recovery ({Stopwatch.GetElapsedTime(_heal)}) threads={ThreadPool.ThreadCount} queued={ThreadPool.PendingWorkItemCount}" };
             foreach (var (key, link) in _links)
             {
                 if (!string.Equals(key.Group, dataGroup, StringComparison.Ordinal) && !string.Equals(key.Group, catalogGroup, StringComparison.Ordinal))
@@ -67,16 +58,26 @@ internal sealed class PartitionBallots
         }
     }
 
+    internal void MarkHeal()
+    {
+        lock (_gate)
+        {
+            _heal = Stopwatch.GetTimestamp();
+            foreach (var link in _links.Values)
+                link.AtHeal = link.Started;
+        }
+    }
+
     private sealed class Link
     {
-        internal Dictionary<int, (long Start, CancellationToken Token)> Pending { get; } = [];
-
-        internal int Started { get; set; }
-
         internal int AtHeal { get; set; }
 
         internal long Finished { get; set; }
 
         internal string? Last { get; set; }
+
+        internal Dictionary<int, (long Start, CancellationToken Token)> Pending { get; } = [];
+
+        internal int Started { get; set; }
     }
 }

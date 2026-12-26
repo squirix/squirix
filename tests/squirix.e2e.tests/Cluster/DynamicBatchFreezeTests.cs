@@ -22,33 +22,31 @@ public sealed class DynamicBatchFreezeTests
     [Test]
     [Explicit]
     [Timeout(120_000)]
-    public Task HealthyBatchItemsContinueDuringFreeze(CancellationToken token) =>
-        HeldCatalogHandoff.RunAsync(Moving, VerifyAsync, token);
+    public Task HealthyBatchItemsContinueDuringFreeze(CancellationToken token) => HeldCatalogHandoff.RunAsync(Moving, VerifyAsync, token);
 
     /// <summary>An interrupted source image is aborted and a later attempt preserves the acknowledged value.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(120_000)]
-    public Task RecoversInterruptedSourceImage(CancellationToken token) =>
-        HeldCatalogHandoff.RunAsync(
-            Moving,
-            static async (handoff, seed, stable, stopping) =>
-            {
-                const string cacheName = "interrupted-source";
-                var options = new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { seed } };
-                await using var client = await SquirixClient.ConnectAsync(options, HeldCatalogHandoff.ClientTls(), stopping);
-                var cache = await client.GetCacheAsync<string>(cacheName, stopping);
-                await cache.SetAsync(Moving, "acknowledged-before-freeze", cancellationToken: stopping);
-                await cache.SetAsync(stable, "stationary", cancellationToken: stopping);
-                var (interrupted, aborted, retried) = await handoff.RecoverIncompleteSourceAsync(cacheName, Moving, stopping);
-                _ = await Assert.That(aborted).IsGreaterThan(interrupted);
-                _ = await Assert.That(retried).IsGreaterThan(aborted);
-                var recovered = await cache.GetValueAsync(Moving, stopping);
-                _ = await Assert.That((recovered.Found, recovered.Value)).IsEqualTo((true, "acknowledged-before-freeze"));
-                _ = await Assert.That((await cache.GetValueAsync(stable, stopping)).Value).IsEqualTo("stationary");
-            },
-            token);
+    public Task RecoversInterruptedSourceImage(CancellationToken token) => HeldCatalogHandoff.RunAsync(
+        Moving,
+        static async (handoff, seed, stable, stopping) =>
+        {
+            const string cacheName = "interrupted-source";
+            var options = new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { seed } };
+            await using var client = await SquirixClient.ConnectAsync(options, HeldCatalogHandoff.ClientTls(), stopping);
+            var cache = await client.GetCacheAsync<string>(cacheName, stopping);
+            await cache.SetAsync(Moving, "acknowledged-before-freeze", cancellationToken: stopping);
+            await cache.SetAsync(stable, "stationary", cancellationToken: stopping);
+            var (interrupted, aborted, retried) = await handoff.RecoverIncompleteSourceAsync(cacheName, Moving, stopping);
+            _ = await Assert.That(aborted).IsGreaterThan(interrupted);
+            _ = await Assert.That(retried).IsGreaterThan(aborted);
+            var recovered = await cache.GetValueAsync(Moving, stopping);
+            _ = await Assert.That((recovered.Found, recovered.Value)).IsEqualTo((true, "acknowledged-before-freeze"));
+            _ = await Assert.That((await cache.GetValueAsync(stable, stopping)).Value).IsEqualTo("stationary");
+        },
+        token);
 
     private static async Task VerifyAsync(HeldCatalogHandoff handoff, Uri seed, string stable, CancellationToken token)
     {
@@ -61,7 +59,10 @@ public sealed class DynamicBatchFreezeTests
         await handoff.FreezeAsync(token);
 
         var writes = await cache.SetManyAsync(
-            [new KeyValuePair<string, string?>(stable, "first"), new KeyValuePair<string, string?>(Moving, "forbidden"), new KeyValuePair<string, string?>(stable, "last"), new KeyValuePair<string, string?>(handoff.Missing, "forbidden-create")],
+            [
+                new KeyValuePair<string, string?>(stable, "first"), new KeyValuePair<string, string?>(Moving, "forbidden"), new KeyValuePair<string, string?>(stable, "last"),
+                new KeyValuePair<string, string?>(handoff.Missing, "forbidden-create"),
+            ],
             cancellationToken: token);
         await handoff.VerifyFrozenAsync(token);
         _ = await Assert.That(writes.Count).IsEqualTo(4);
@@ -85,8 +86,7 @@ public sealed class DynamicBatchFreezeTests
 
     private static async Task VerifyRefusalAsync(Exception? error)
     {
-        _ = await Assert.That(error is SquirixTransportException failure &&
-            string.Equals(failure.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal)).IsTrue()
-            .Because(error?.Message ?? "The frozen operation unexpectedly succeeded.");
+        _ = await Assert.That(error is SquirixTransportException failure && string.Equals(failure.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal)).IsTrue()
+                        .Because(error?.Message ?? "The frozen operation unexpectedly succeeded.");
     }
 }

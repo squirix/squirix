@@ -19,47 +19,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 
 internal static class ReplicaApplySetup
 {
-    /// <summary>Leads the own group n1 with a committer driving the applier of that group.</summary>
-    /// <param name="registry">The registry of node n1.</param>
-    /// <param name="appliers">The appliers of the served groups.</param>
-    /// <returns>The committers of the led groups.</returns>
-    internal static ReplicaGroupCommitters LeadOwnGroup(ReplicaGroupRegistry registry, ReplicaGroupAppliers appliers)
-    {
-        var led = new ReplicaGroupCommitter[1];
-        led[0] = CreateGroupCommitter(registry, "n1", new ScriptedGateway(), new StubCache(), TimeProvider.System, (TimeProvider.System, null), appliers.For("n1"));
-        return new ReplicaGroupCommitters(led, "n1", Owners(), TimeProvider.System);
-    }
-
-    /// <summary>Returns a task that completes once the cache applied at least <paramref name="count" /> writes.</summary>
-    /// <param name="cache">The local cache double.</param>
-    /// <param name="count">The number of applied writes to wait for.</param>
-    /// <returns>The task completing on the write that reaches the count.</returns>
-    internal static Task WhenAppliedAsync(StubCache cache, int count)
-    {
-        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        cache.OnApplied = () =>
-        {
-            if (cache.Applied.Count >= count)
-                _ = reached.TrySetResult();
-        };
-        if (cache.Applied.Count >= count)
-            _ = reached.TrySetResult();
-
-        return reached.Task;
-    }
-
-    /// <summary>Prepares a record that sets <paramref name="key" /> at <paramref name="logIndex" />.</summary>
-    /// <param name="key">The key the record writes.</param>
-    /// <param name="logIndex">The log index of the record.</param>
-    /// <returns>The decoded record.</returns>
-    /// <exception cref="InvalidOperationException">The prepared record does not decode.</exception>
-    internal static ReplicaLogRecord Prepare(string key, ulong logIndex)
-    {
-        var factory = new ReplicaMutationFactory(new StubCache(), "n1", 1UL, TimeProvider.System, NullLogger.Instance);
-        var prepared = factory.PrepareSet(NewOperationId(), "cache", key, Entry(key), logIndex);
-        return ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record does not decode."));
-    }
-
     internal static FollowerBatch Batch(in ReplicaLogRecord record, ulong prevLogIndex, ulong leaderCommitIndex) => new(
         [FollowerLogEntry.Of(in record)],
         "n2",
@@ -74,6 +33,30 @@ internal static class ReplicaApplySetup
         "n1",
         NullLogger<ReplicaGroupAppliers>.Instance,
         new ReplicationMetrics(meter));
+
+    /// <summary>Leads the own group n1 with a committer driving the applier of that group.</summary>
+    /// <param name="registry">The registry of node n1.</param>
+    /// <param name="appliers">The appliers of the served groups.</param>
+    /// <returns>The committers of the led groups.</returns>
+    internal static ReplicaGroupCommitters LeadOwnGroup(ReplicaGroupRegistry registry, ReplicaGroupAppliers appliers)
+    {
+        var led = new ReplicaGroupCommitter[1];
+        led[0] = CreateGroupCommitter(registry, "n1", new ScriptedGateway(), new StubCache(), TimeProvider.System, (TimeProvider.System, null), appliers.For("n1"));
+        return new ReplicaGroupCommitters(led, "n1", Owners(), TimeProvider.System);
+    }
+
+    /// <summary>Prepares a record that sets <paramref name="key" /> at <paramref name="logIndex" />.</summary>
+    /// <param name="key">The key the record writes.</param>
+    /// <param name="logIndex">The log index of the record.</param>
+    /// <returns>The decoded record.</returns>
+    /// <exception cref="InvalidOperationException">The prepared record does not decode.</exception>
+    internal static ReplicaLogRecord Prepare(string key, ulong logIndex)
+    {
+        var factory = new ReplicaMutationFactory(new StubCache(), "n1", 1UL, TimeProvider.System, NullLogger.Instance);
+        var prepared = factory.PrepareSet(NewOperationId(), "cache", key, Entry(key), logIndex);
+        return ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ??
+               ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record does not decode."));
+    }
 
     internal static Task SeedAsync(ReplicaGroupRegistry registry, string groupId, ulong commitIndex, CancellationToken cancellationToken, params string[] keys)
     {
@@ -110,5 +93,23 @@ internal static class ReplicaApplySetup
             throw new InvalidOperationException($"The group log {groupId} refused the records: {appended.RefusalCode}.");
 
         await FollowerLogTestKit.MakeCommitDurableAsync(log, cancellationToken);
+    }
+
+    /// <summary>Returns a task that completes once the cache applied at least <paramref name="count" /> writes.</summary>
+    /// <param name="cache">The local cache double.</param>
+    /// <param name="count">The number of applied writes to wait for.</param>
+    /// <returns>The task completing on the write that reaches the count.</returns>
+    internal static Task WhenAppliedAsync(StubCache cache, int count)
+    {
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cache.OnApplied = () =>
+        {
+            if (cache.Applied.Count >= count)
+                _ = reached.TrySetResult();
+        };
+        if (cache.Applied.Count >= count)
+            _ = reached.TrySetResult();
+
+        return reached.Task;
     }
 }

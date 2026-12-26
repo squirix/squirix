@@ -27,38 +27,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 
 public sealed partial class RangeParticipantGrantTests
 {
-    /// <summary>Checks that split uses distinct hashes within owner barrier.</summary>
-    /// <param name="token">Cancels the scenario.</param>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task OwnerBarrierSplitsDistinctHashes(CancellationToken token)
-    {
-        using var data = new TempDirectory("range-split-check");
-        await using var journal = await StallableJournal.CreateAsync(data, false, token);
-        var harness = new FusedWriteHarness(data, journal);
-        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
-        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
-        await AddAsync("cache", "one");
-        await AddAsync("other", "one");
-        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent, 2, token)).IsFalse();
-        await AddAsync("cache", "two");
-        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent, 2, token)).IsTrue();
-        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent, 1, token)).IsFalse();
-        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent with { Owner = Guid.NewGuid() }, 2, token)).IsFalse();
-        var boundary = Math.Max(RangePartitioner.Hash("one"), RangePartitioner.Hash("two"));
-        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent with { End = boundary }, 2, token)).IsFalse();
-        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent with { Start = boundary }, 2, token)).IsFalse();
-        return;
-
-        async Task AddAsync(string scope, string name)
-        {
-            var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText(name), 1)
-                .WithReplicaOrigin(new ReplicaEntryOrigin(Source.GroupId, 1));
-            inventory.Set(new SlotKey(scope, name), new SlotEntry<SlotValue>(SlotValue.FromText(name)), token);
-            await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey(scope, name), entry, null, (true, null), token);
-        }
-    }
-
     /// <summary>A frozen tuple stays exportable across unrelated writes, but not across a reload of the same WAL position.</summary>
     /// <param name="restore">Reload the frozen prefix instead of applying an adjacent removal.</param>
     /// <param name="token">Test cancellation.</param>
@@ -128,53 +96,39 @@ public sealed partial class RangeParticipantGrantTests
         await ExportChecks.VerifyExportAsync(restore, pending, freeze, participant, token);
     }
 
+    /// <summary>Checks that split uses distinct hashes within owner barrier.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task OwnerBarrierSplitsDistinctHashes(CancellationToken token)
+    {
+        using var data = new TempDirectory("range-split-check");
+        await using var journal = await StallableJournal.CreateAsync(data, false, token);
+        var harness = new FusedWriteHarness(data, journal);
+        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
+        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
+        await AddAsync("cache", "one");
+        await AddAsync("other", "one");
+        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent, 2, token)).IsFalse();
+        await AddAsync("cache", "two");
+        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent, 2, token)).IsTrue();
+        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent, 1, token)).IsFalse();
+        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent with { Owner = Guid.NewGuid() }, 2, token)).IsFalse();
+        var boundary = Math.Max(RangePartitioner.Hash("one"), RangePartitioner.Hash("two"));
+        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent with { End = boundary }, 2, token)).IsFalse();
+        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent with { Start = boundary }, 2, token)).IsFalse();
+        return;
+
+        async Task AddAsync(string scope, string name)
+        {
+            var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText(name)).WithReplicaOrigin(new ReplicaEntryOrigin(Source.GroupId, 1));
+            inventory.Set(new SlotKey(scope, name), new SlotEntry<SlotValue>(SlotValue.FromText(name)), token);
+            await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey(scope, name), entry, null, (true, null), token);
+        }
+    }
+
     private static class ExportChecks
     {
-        internal static async Task VerifyExportAsync(
-            bool restore,
-            Task<Stream> pending,
-            RangeTransferRecord freeze,
-            RangeParticipant participant,
-            CancellationToken token)
-        {
-            if (restore)
-            {
-                try
-                {
-                    await using var unexpected = await pending;
-                    throw new InvalidOperationException("A previous generation returned a successful export after restore.");
-                }
-                catch (ServerCallException error)
-                {
-                    _ = await Assert.That(error.Message).IsEqualTo(ServerOpContract.SlotTransferInProgressDetail);
-                    return;
-                }
-            }
-
-            await using var stream = await pending;
-            var manifest = await RangeTransferChunks.SendAsync(
-                freeze,
-                stream,
-                stream.Length,
-                static (_, _, _, _) => ValueTask.CompletedTask,
-                token);
-            _ = await Assert.That(manifest.Count).IsEqualTo(1);
-            var activation = new RangeTransferRecord(
-                freeze.Identity,
-                new HandoffLogPosition(4, 2),
-                RangeTransferStep.Activate,
-                Cut,
-                manifest.Count,
-                manifest.Digest,
-                Seal: new HandoffLogPosition(3, 2),
-                Decision: new HandoffLogPosition(8, 3));
-            var metadata = await RangeTransferPayload.ReadMetadataAsync(manifest, activation, stream, token);
-            _ = await Assert.That(metadata.Receipts.Length).IsEqualTo(0);
-            _ = await Assert.That(stream.Position).IsLessThan(stream.Length);
-            await using var retry = await participant.ExportAsync(freeze, token);
-            _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest, retry, token)).IsTrue();
-        }
-
         internal static async Task ApplyAdjacentAsync(
             ReplicaGroupRegistry registry,
             IFollowerLog log,
@@ -198,18 +152,52 @@ public sealed partial class RangeParticipantGrantTests
         {
             foreach (var name in new[] { "held", "gone" })
             {
-                var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText(name), 1)
-                    .WithReplicaOrigin(new ReplicaEntryOrigin(Source.GroupId, 1));
+                var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText(name)).WithReplicaOrigin(new ReplicaEntryOrigin(Source.GroupId, 1));
                 inventory.Set(new SlotKey("cache", name), new SlotEntry<SlotValue>(SlotValue.FromText(name)), token);
                 await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", name), entry, null, (true, null), token);
             }
+        }
+
+        internal static async Task VerifyExportAsync(bool restore, Task<Stream> pending, RangeTransferRecord freeze, RangeParticipant participant, CancellationToken token)
+        {
+            if (restore)
+            {
+                try
+                {
+                    await using var unexpected = await pending;
+                    throw new InvalidOperationException("A previous generation returned a successful export after restore.");
+                }
+                catch (ServerCallException error)
+                {
+                    _ = await Assert.That(error.Message).IsEqualTo(ServerOpContract.SlotTransferInProgressDetail);
+                    return;
+                }
+            }
+
+            await using var stream = await pending;
+            var manifest = await RangeTransferChunks.SendAsync(freeze, stream, stream.Length, static (_, _, _, _) => ValueTask.CompletedTask, token);
+            _ = await Assert.That(manifest.Count).IsEqualTo(1);
+            var activation = new RangeTransferRecord(
+                freeze.Identity,
+                new HandoffLogPosition(4, 2),
+                RangeTransferStep.Activate,
+                Cut,
+                manifest.Count,
+                manifest.Digest,
+                Seal: new HandoffLogPosition(3, 2),
+                Decision: new HandoffLogPosition(8, 3));
+            var metadata = await RangeTransferPayload.ReadMetadataAsync(manifest, activation, stream, token);
+            _ = await Assert.That(metadata.Receipts.Length).IsEqualTo(0);
+            _ = await Assert.That(stream.Position).IsLessThan(stream.Length);
+            await using var retry = await participant.ExportAsync(freeze, token);
+            _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest, retry, token)).IsTrue();
         }
     }
 
     private sealed class PausedRangeReader : ICacheRawReader<StoredValue>
     {
-        private readonly ICacheRawReader<StoredValue> _inner;
         private readonly TaskCompletionSource _entered;
+        private readonly ICacheRawReader<StoredValue> _inner;
         private readonly ManualResetEventSlim _resume;
 
         internal PausedRangeReader(ICacheRawReader<StoredValue> inner, TaskCompletionSource entered, ManualResetEventSlim resume)

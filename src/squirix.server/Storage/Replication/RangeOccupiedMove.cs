@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Storage.Replication;
@@ -10,7 +11,7 @@ namespace Squirix.Server.Storage.Replication;
 /// <param name="Position">The committed log position.</param>
 /// <param name="Step">The movement recorded at this position.</param>
 /// <param name="Units">The number of capacity units.</param>
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+[StructLayout(LayoutKind.Auto)]
 internal readonly record struct RangeOccupiedMove(Guid Attempt, HandoffLogPosition Position, RangeTransferStep Step, int Units)
 {
     internal static long Validate(RangeGrantState grant, HandoffLogPosition applied)
@@ -24,13 +25,11 @@ internal readonly record struct RangeOccupiedMove(Guid Attempt, HandoffLogPositi
 
             if (move.Step == RangeTransferStep.ReleaseFence)
             {
-                if (!attempts.TryGetValue(move.Attempt, out var debit) ||
-                    debit.Step != RangeTransferStep.Freeze || debit.Units != move.Units)
+                if (!attempts.TryGetValue(move.Attempt, out var debit) || debit.Step != RangeTransferStep.Freeze || debit.Units != move.Units)
                     throw Invalid();
                 attempts[move.Attempt] = move;
             }
-            else if (move.Step is not (RangeTransferStep.Freeze or RangeTransferStep.Activate) ||
-                !attempts.TryAdd(move.Attempt, move))
+            else if (move.Step is not (RangeTransferStep.Freeze or RangeTransferStep.Activate) || !attempts.TryAdd(move.Attempt, move))
             {
                 throw Invalid();
             }
@@ -42,17 +41,13 @@ internal readonly record struct RangeOccupiedMove(Guid Attempt, HandoffLogPositi
         return delta;
     }
 
-    internal static void VerifyHistory(
-        RangeGrantState grant,
-        RangeTransferReplay replay,
-        Dictionary<ulong, RangeTransferRecord> evidence)
+    internal static void VerifyHistory(RangeGrantState grant, RangeTransferReplay replay, Dictionary<ulong, RangeTransferRecord> evidence)
     {
         var frozen = 0;
         foreach (var move in grant.Occupied)
         {
-            if (!evidence.TryGetValue(move.Position.Index, out var record) || record.Identity.Attempt != move.Attempt ||
-                record.Position != move.Position || record.Step != move.Step ||
-                record is { Step: RangeTransferStep.Activate, Sequence: 0 })
+            if (!evidence.TryGetValue(move.Position.Index, out var record) || record.Identity.Attempt != move.Attempt || record.Position != move.Position ||
+                record.Step != move.Step || record is { Step: RangeTransferStep.Activate, Sequence: 0 })
                 throw Invalid();
 
             if (move.Step == RangeTransferStep.Freeze && replay.Latest(move.Attempt)?.Step == RangeTransferStep.Freeze)
@@ -63,13 +58,12 @@ internal readonly record struct RangeOccupiedMove(Guid Attempt, HandoffLogPositi
             throw Invalid();
     }
 
+    private static InvalidDataException Invalid() => new("Occupied capacity does not match the durable handoff.");
+
     private static void ValidatePosition(in RangeOccupiedMove move, HandoffLogPosition applied, HandoffLogPosition? last, int capacity)
     {
-        if (move.Attempt == Guid.Empty || !move.Position.IsValid() ||
-            (move.Position != applied && !applied.Follows(move.Position)) ||
+        if (move.Attempt == Guid.Empty || !move.Position.IsValid() || (move.Position != applied && !applied.Follows(move.Position)) ||
             (last is { } previous && !move.Position.Follows(in previous)) || move.Units <= 0 || move.Units > capacity)
             throw Invalid();
     }
-
-    private static InvalidDataException Invalid() => new("Occupied capacity does not match the durable handoff.");
 }

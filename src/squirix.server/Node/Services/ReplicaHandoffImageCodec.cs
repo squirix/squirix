@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.Text.Unicode;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Storage.Journaling;
@@ -15,24 +16,8 @@ internal static class ReplicaHandoffImageCodec
     internal const int PrefixLength = sizeof(int);
 
     private const byte Entry = 1;
-    private const byte Outcome = 2;
     private const byte Floor = 3;
-
-    internal static byte[] Encode(in ReplicaHandoffImageItem item)
-    {
-        var bytes = GC.AllocateUninitializedArray<byte>(MeasureBytes(in item));
-        BinaryPrimitives.WriteInt32LittleEndian(bytes, bytes.Length - PrefixLength);
-        var writer = new WireWriter(bytes.AsSpan(PrefixLength));
-        Write(ref writer, in item);
-        return bytes;
-    }
-
-    internal static int MeasureBytes(in ReplicaHandoffImageItem item)
-    {
-        var measure = default(WireWriter);
-        Write(ref measure, in item);
-        return CheckedLength(measure.Written) + PrefixLength;
-    }
+    private const byte Outcome = 2;
 
     internal static int CheckedLength(int bytes) => bytes is > 0 and <= ReplicaTransferOptions.MessageBudgetBytes
         ? bytes
@@ -52,7 +37,7 @@ internal static class ReplicaHandoffImageCodec
 
         var cache = reader.Text();
         var key = reader.Bytes(out _);
-        if (string.IsNullOrWhiteSpace(cache) || key.IsEmpty || !System.Text.Unicode.Utf8.IsValid(key.Span))
+        if (string.IsNullOrWhiteSpace(cache) || key.IsEmpty || !Utf8.IsValid(key.Span))
             throw new InvalidDataException("An interval image item has an invalid routing key.");
 
         var item = kind switch
@@ -62,6 +47,54 @@ internal static class ReplicaHandoffImageCodec
             _ => throw new InvalidDataException("Unknown interval image item."),
         };
         return reader.Remaining == 0 ? item : throw new InvalidDataException("An interval image item has trailing data.");
+    }
+
+    internal static byte[] Encode(in ReplicaHandoffImageItem item)
+    {
+        var bytes = GC.AllocateUninitializedArray<byte>(MeasureBytes(in item));
+        BinaryPrimitives.WriteInt32LittleEndian(bytes, bytes.Length - PrefixLength);
+        var writer = new WireWriter(bytes.AsSpan(PrefixLength));
+        Write(ref writer, in item);
+        return bytes;
+    }
+
+    internal static int MeasureBytes(in ReplicaHandoffImageItem item)
+    {
+        var measure = default(WireWriter);
+        Write(ref measure, in item);
+        return CheckedLength(measure.Written) + PrefixLength;
+    }
+
+    private static ReplicaStateEntry ReadEntry(ref WireReader reader, string cache, ReadOnlyMemory<byte> key)
+    {
+        var payload = reader.Bytes(out _);
+        var expiry = reader.Signed();
+        return WireBounds.IsUtcTicks(expiry) && JournalEntryPayload.IsWellFormed(payload.Span)
+            ? new ReplicaStateEntry(cache, key, payload, expiry)
+            : throw new InvalidDataException("An interval image value or expiry is invalid.");
+    }
+
+    private static GroupIdempotencyRecord ReadOutcome(ref WireReader reader, string cache, ReadOnlyMemory<byte> key)
+    {
+        var operation = reader.OperationId();
+        var fingerprint = reader.Bytes(out _);
+        var outcome = reader.Bytes(out _);
+        var kind = reader.Byte() switch
+        {
+            1 => GroupRecordKind.UserMutation,
+            2 => GroupRecordKind.Metadata,
+            _ => throw new InvalidDataException("This outcome kind cannot move."),
+        };
+        var created = reader.Timestamp();
+        var resolved = reader.Timestamp();
+        var sourceIndex = reader.Unsigned();
+        var sourceTerm = reader.Unsigned();
+        return string.IsNullOrWhiteSpace(operation) || fingerprint.IsEmpty || sourceIndex == 0 || sourceTerm == 0
+            ? throw new InvalidDataException("An interval image outcome is invalid.")
+            : new GroupIdempotencyRecord(cache, operation, fingerprint, outcome, kind, created, resolved, sourceIndex, sourceTerm)
+            {
+                RoutingKey = key,
+            };
     }
 
     private static void Write(ref WireWriter writer, in ReplicaHandoffImageItem item)
@@ -95,47 +128,16 @@ internal static class ReplicaHandoffImageCodec
         writer.OperationId(outcome.OperationId);
         writer.Bytes(outcome.OperationFingerprint);
         writer.Bytes(outcome.OutcomePayload);
-        writer.Byte(outcome.Kind switch
-        {
-            GroupRecordKind.UserMutation => 1,
-            GroupRecordKind.Metadata => 2,
-            _ => throw new InvalidDataException("This outcome kind cannot move."),
-        });
+        writer.Byte(
+            outcome.Kind switch
+            {
+                GroupRecordKind.UserMutation => 1,
+                GroupRecordKind.Metadata => 2,
+                _ => throw new InvalidDataException("This outcome kind cannot move."),
+            });
         writer.Timestamp(outcome.CreatedUtc);
         writer.Timestamp(resolved);
         writer.Unsigned(outcome.LogIndex);
         writer.Unsigned(outcome.Term);
-    }
-
-    private static ReplicaStateEntry ReadEntry(ref WireReader reader, string cache, ReadOnlyMemory<byte> key)
-    {
-        var payload = reader.Bytes(out _);
-        var expiry = reader.Signed();
-        return WireBounds.IsUtcTicks(expiry) && JournalEntryPayload.IsWellFormed(payload.Span)
-            ? new ReplicaStateEntry(cache, key, payload, expiry)
-            : throw new InvalidDataException("An interval image value or expiry is invalid.");
-    }
-
-    private static GroupIdempotencyRecord ReadOutcome(ref WireReader reader, string cache, ReadOnlyMemory<byte> key)
-    {
-        var operation = reader.OperationId();
-        var fingerprint = reader.Bytes(out _);
-        var outcome = reader.Bytes(out _);
-        var kind = reader.Byte() switch
-        {
-            1 => GroupRecordKind.UserMutation,
-            2 => GroupRecordKind.Metadata,
-            _ => throw new InvalidDataException("This outcome kind cannot move."),
-        };
-        var created = reader.Timestamp();
-        var resolved = reader.Timestamp();
-        var sourceIndex = reader.Unsigned();
-        var sourceTerm = reader.Unsigned();
-        return string.IsNullOrWhiteSpace(operation) || fingerprint.IsEmpty || sourceIndex == 0 || sourceTerm == 0
-            ? throw new InvalidDataException("An interval image outcome is invalid.")
-            : new GroupIdempotencyRecord(cache, operation, fingerprint, outcome, kind, created, resolved, sourceIndex, sourceTerm)
-            {
-                RoutingKey = key,
-            };
     }
 }

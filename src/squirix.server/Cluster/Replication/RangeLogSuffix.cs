@@ -29,9 +29,8 @@ internal static class RangeLogSuffix
         CancellationToken token)
     {
         RangeTransferChunks.RequireFence(fence);
-        if (pinned != fence.Identity || !Guid.TryParseExact(log.GroupId, "N", out var group) || group != pinned.Parent.Owner ||
-            !anchor.IsValid() || !fence.Position.Follows(in anchor) || fence.Position.Index > applied ||
-            !HandoffPrecopy.WithinRetention(anchor.Index + 1, fence.Position.Index))
+        if (pinned != fence.Identity || !Guid.TryParseExact(log.GroupId, "N", out var group) || group != pinned.Parent.Owner || !anchor.IsValid() ||
+            !fence.Position.Follows(in anchor) || fence.Position.Index > applied || !HandoffPrecopy.WithinRetention(anchor.Index + 1, fence.Position.Index))
             return null;
 
         var count = int.CreateChecked(fence.Position.Index - anchor.Index);
@@ -39,14 +38,11 @@ internal static class RangeLogSuffix
         return ValidateSuffix(in prefix, anchor, fence);
     }
 
-    internal static IReadOnlyList<FollowerLogEntry>? ValidateSuffix(
-        in FollowerLogEntriesRead prefix, HandoffLogPosition anchor, RangeTransferRecord fence)
+    internal static IReadOnlyList<FollowerLogEntry>? ValidateSuffix(in FollowerLogEntriesRead prefix, HandoffLogPosition anchor, RangeTransferRecord fence)
     {
         RangeTransferChunks.RequireFence(fence);
-        if (!anchor.IsValid() || !fence.Position.Follows(in anchor) || !prefix.Retained ||
-            prefix.PrevLogIndex != anchor.Index || prefix.PrevLogTerm != anchor.Term ||
-            prefix.CommitIndex < fence.Position.Index || prefix.LastLogIndex < prefix.CommitIndex ||
-            prefix.Entries.Count > HandoffPrecopy.MaximumEntries ||
+        if (!anchor.IsValid() || !fence.Position.Follows(in anchor) || !prefix.Retained || prefix.PrevLogIndex != anchor.Index || prefix.PrevLogTerm != anchor.Term ||
+            prefix.CommitIndex < fence.Position.Index || prefix.LastLogIndex < prefix.CommitIndex || prefix.Entries.Count > HandoffPrecopy.MaximumEntries ||
             ulong.CreateTruncating(prefix.Entries.Count) != fence.Position.Index - anchor.Index)
             return null;
 

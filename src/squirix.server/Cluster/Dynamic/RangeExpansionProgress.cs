@@ -24,8 +24,7 @@ internal static class RangeExpansionProgress
         Done = 3,
     }
 
-    internal static Step Resolve(CatalogCheckpoint state, Guid target, out RangeExpansionPlan.Move move, out RangeRoute right) =>
-        Replay(state, target, null, out move, out right);
+    internal static Step Resolve(CatalogCheckpoint state, Guid target, out RangeExpansionPlan.Move move, out RangeRoute right) => Replay(state, target, null, out move, out right);
 
     internal static void ValidateHistory(CatalogCheckpoint state, RangeExpansion expansion)
     {
@@ -33,18 +32,119 @@ internal static class RangeExpansionProgress
             throw new InvalidDataException("Range expansion history does not match the accepted plan.");
     }
 
-    private static Step Replay(
-        CatalogCheckpoint state,
-        Guid target,
-        RangeExpansion? history,
-        out RangeExpansionPlan.Move move,
-        out RangeRoute right)
+    private static bool Collect(RangeCatalogMetadata metadata, RangeExpansion? history, List<RangeDecision> records, out ulong previousRelease, out bool laterPublication)
+    {
+        // Only a final publication replaces a parent. Partial batches leave the right
+        // child in place until the last batch has committed the new ownership.
+        previousRelease = history?.Accepted ?? 0;
+        laterPublication = false;
+        foreach (var decision in metadata.Decisions)
+        {
+            if (decision?.Change is not { } entry)
+                return false;
+            var replaces = decision.Published != 0 && entry.Through == null;
+            if (history == null)
+            {
+                if (replaces)
+                    records.Add(decision);
+                continue;
+            }
+
+            if (!CollectInterval(decision, history, records, replaces, ref previousRelease, ref laterPublication))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool CollectInterval(
+        RangeDecision decision,
+        RangeExpansion history,
+        List<RangeDecision> records,
+        bool replaces,
+        ref ulong previousRelease,
+        ref bool laterPublication)
+    {
+        var entry = decision.Change;
+        if (decision.Reservation <= history.Accepted)
+            return entry.Plan != history.Plan && decision.Reservation != history.Accepted && !replaces && decision.Released != 0 && decision.Released < history.Accepted;
+
+        // Later plans may split or move any of the completed children. Replay only
+        // the interval whose exclusive reservation was granted to this operator.
+        if (history.Completed != 0 && decision.Reservation > history.Completed)
+        {
+            if (entry.Plan == history.Plan)
+                return false;
+            laterPublication |= replaces;
+            return true;
+        }
+
+        if (entry.Plan != history.Plan || previousRelease == 0 || decision.Reservation <= previousRelease ||
+            (history.Completed != 0 && (decision.Released == 0 || decision.Released > history.Completed)))
+            return false;
+        previousRelease = decision.Released;
+        records.Add(decision);
+        return true;
+    }
+
+    private static void InitializeFounders(CatalogCheckpoint state, RangeRoute[] founders, HashSet<Guid> identities)
+    {
+        for (var i = 0; i < founders.Length; i++)
+        {
+            var id = RangeGroupAllocation.InitialRangeId(state.ClusterId, i);
+            var owner = RangeGroupAllocation.InitialGroupId(state.ClusterId, i);
+            founders[i] = RangeInitialPlacement.Route(id, owner, i, founders.Length);
+            _ = identities.Add(id);
+        }
+    }
+
+    private static bool Matches(RangeDecision decision, in RangeRoute parent, bool split, ulong cut, Guid target, HashSet<Guid> identities)
+    {
+        var change = decision.Change;
+        if (change.Parents.IsDefault || change.Parents.Length != 1 || change.Parents[0] != parent || change.Successors.IsDefault || change.Successors.Length != (split ? 2 : 1))
+            return false;
+
+        foreach (var child in change.Successors)
+        {
+            if (child.Id == Guid.Empty || !identities.Add(child.Id))
+                return false;
+        }
+
+        var first = change.Successors[0];
+        var next = parent with { Id = first.Id, Epoch = parent.Epoch + 1 };
+        if (split)
+        {
+            var second = change.Successors[1];
+            if (first != next with { End = cut } || second != next with { Id = second.Id, Start = cut })
+                return false;
+        }
+        else if (first != next with { Owner = target })
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool MatchesPublished(RangeCatalogState map, List<RangeRoute> expected, ulong revision, int published)
+    {
+        if (published != map.Metadata.Retired.Length || (revision != 0 && revision != map.Revision) || expected.Count != map.Routes.Length)
+            return false;
+        for (var i = 0; i < expected.Count; i++)
+        {
+            if (expected[i] != map.Routes[i])
+                return false;
+        }
+
+        return true;
+    }
+
+    private static Step Replay(CatalogCheckpoint state, Guid target, RangeExpansion? history, out RangeExpansionPlan.Move move, out RangeRoute right)
     {
         move = default;
         right = default;
-        if (state.ClusterId == Guid.Empty || state.Ranges is not { Revision: > 0, Metadata.NamespaceQuota: { } quota } map ||
-            map.Revision > state.Revision || quota.InitialGroups is < 1 or > 256 || map.Routes.IsDefault ||
-            map.Metadata.Decisions.IsDefault || map.Metadata.Retired.IsDefault)
+        if (state.ClusterId == Guid.Empty || state.Ranges is not { Revision: > 0, Metadata.NamespaceQuota: { } quota } map || map.Revision > state.Revision ||
+            quota.InitialGroups is < 1 or > 256 || map.Routes.IsDefault || map.Metadata.Decisions.IsDefault || map.Metadata.Retired.IsDefault)
             return Step.Invalid;
 
         var founders = new RangeRoute[quota.InitialGroups];
@@ -83,93 +183,6 @@ internal static class RangeExpansionProgress
         return Step.Transfer;
     }
 
-    private static void InitializeFounders(CatalogCheckpoint state, RangeRoute[] founders, HashSet<Guid> identities)
-    {
-        for (var i = 0; i < founders.Length; i++)
-        {
-            var id = RangeGroupAllocation.InitialRangeId(state.ClusterId, i);
-            var owner = RangeGroupAllocation.InitialGroupId(state.ClusterId, i);
-            founders[i] = RangeInitialPlacement.Route(id, owner, i, founders.Length);
-            _ = identities.Add(id);
-        }
-    }
-
-    private static bool MatchesPublished(RangeCatalogState map, List<RangeRoute> expected, ulong revision, int published)
-    {
-        if (published != map.Metadata.Retired.Length || (revision != 0 && revision != map.Revision) || expected.Count != map.Routes.Length)
-            return false;
-        for (var i = 0; i < expected.Count; i++)
-        {
-            if (expected[i] != map.Routes[i])
-                return false;
-        }
-
-        return true;
-    }
-
-    private static bool Collect(
-        RangeCatalogMetadata metadata,
-        RangeExpansion? history,
-        List<RangeDecision> records,
-        out ulong previousRelease,
-        out bool laterPublication)
-    {
-        // Only a final publication replaces a parent. Partial batches leave the right
-        // child in place until the last batch has committed the new ownership.
-        previousRelease = history?.Accepted ?? 0;
-        laterPublication = false;
-        foreach (var decision in metadata.Decisions)
-        {
-            if (decision?.Change is not { } entry)
-                return false;
-            var replaces = decision.Published != 0 && entry.Through == null;
-            if (history == null)
-            {
-                if (replaces)
-                    records.Add(decision);
-                continue;
-            }
-
-            if (!CollectInterval(decision, history, records, replaces, ref previousRelease, ref laterPublication))
-                return false;
-        }
-
-        return true;
-    }
-
-    private static bool CollectInterval(
-        RangeDecision decision,
-        RangeExpansion history,
-        List<RangeDecision> records,
-        bool replaces,
-        ref ulong previousRelease,
-        ref bool laterPublication)
-    {
-        var entry = decision.Change;
-        if (decision.Reservation <= history.Accepted)
-        {
-            return entry.Plan != history.Plan && decision.Reservation != history.Accepted && !replaces &&
-                decision.Released != 0 && decision.Released < history.Accepted;
-        }
-
-        // Later plans may split or move any of the completed children. Replay only
-        // the interval whose exclusive reservation was granted to this operator.
-        if (history.Completed != 0 && decision.Reservation > history.Completed)
-        {
-            if (entry.Plan == history.Plan)
-                return false;
-            laterPublication |= replaces;
-            return true;
-        }
-
-        if (entry.Plan != history.Plan || previousRelease == 0 || decision.Reservation <= previousRelease ||
-            (history.Completed != 0 && (decision.Released == 0 || decision.Released > history.Completed)))
-            return false;
-        previousRelease = decision.Released;
-        records.Add(decision);
-        return true;
-    }
-
     private static bool ReplayRecords(
         RangeCatalogState map,
         ReadOnlySpan<RangeExpansionPlan.Move> plan,
@@ -202,35 +215,6 @@ internal static class RangeExpansionProgress
                 expected.Insert(i + 1, change.Successors[1]);
             expected[i] = change.Successors[0];
             published++;
-        }
-
-        return true;
-    }
-
-    private static bool Matches(RangeDecision decision, in RangeRoute parent, bool split, ulong cut, Guid target, HashSet<Guid> identities)
-    {
-        var change = decision.Change;
-        if (change.Parents.IsDefault || change.Parents.Length != 1 || change.Parents[0] != parent ||
-            change.Successors.IsDefault || change.Successors.Length != (split ? 2 : 1))
-            return false;
-
-        foreach (var child in change.Successors)
-        {
-            if (child.Id == Guid.Empty || !identities.Add(child.Id))
-                return false;
-        }
-
-        var first = change.Successors[0];
-        var next = parent with { Id = first.Id, Epoch = parent.Epoch + 1 };
-        if (split)
-        {
-            var second = change.Successors[1];
-            if (first != next with { End = cut } || second != next with { Id = second.Id, Start = cut })
-                return false;
-        }
-        else if (first != next with { Owner = target })
-        {
-            return false;
         }
 
         return true;

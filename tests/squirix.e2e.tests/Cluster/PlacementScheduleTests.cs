@@ -11,33 +11,6 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Checks the common input schedule for placement comparisons without running a workload.</summary>
 public sealed class PlacementScheduleTests
 {
-    /// <summary>A Windows lane can rearm after a signal and cancel an outstanding wait.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Timeout(5000)]
-    public async Task RearmAndCancelLaneTimer(CancellationToken token)
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-
-        using var timer = new PlacementTimer();
-        await timer.DelayAsync(TimeSpan.FromMilliseconds(1), token);
-        await timer.DelayAsync(TimeSpan.FromMilliseconds(2), token);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var pending = timer.DelayAsync(TimeSpan.FromMinutes(1), stop.Token);
-        await stop.CancelAsync();
-        try
-        {
-            await pending;
-        }
-        catch (OperationCanceledException ex) when (ex.CancellationToken == stop.Token)
-        {
-            token.ThrowIfCancellationRequested();
-        }
-
-        _ = await Assert.That(pending.IsCanceled).IsTrue();
-    }
-
     /// <summary>Fractional periods retain the exact warm-up and measurement boundaries.</summary>
     [Test]
     public async Task DeadlinesStayOnTheGlobalTimeline()
@@ -77,13 +50,31 @@ public sealed class PlacementScheduleTests
         _ = await Assert.That(schedule.IsWrite(1)).IsTrue();
     }
 
-    /// <summary>Intermediate multiplication can exceed a signed long even when the deadline fits.</summary>
+    /// <summary>A Windows lane can rearm after a signal and cancel an outstanding wait.</summary>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
-    public async Task WideProductsKeepExactDeadlines()
+    [Timeout(5000)]
+    public async Task RearmAndCancelLaneTimer(CancellationToken token)
     {
-        var schedule = new PlacementSchedule(3, 1);
-        _ = await Assert.That(schedule.DueTicks(3, long.MaxValue)).IsEqualTo(long.MaxValue);
-        _ = NodeExceptionAssert.For<OverflowException>().Throws(schedule, static plan => _ = plan.DueTicks(4, long.MaxValue));
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var timer = new PlacementTimer();
+        await timer.DelayAsync(TimeSpan.FromMilliseconds(1), token);
+        await timer.DelayAsync(TimeSpan.FromMilliseconds(2), token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var pending = timer.DelayAsync(TimeSpan.FromMinutes(1), stop.Token);
+        await stop.CancelAsync();
+        try
+        {
+            await pending;
+        }
+        catch (OperationCanceledException ex) when (ex.CancellationToken == stop.Token)
+        {
+            token.ThrowIfCancellationRequested();
+        }
+
+        _ = await Assert.That(pending.IsCanceled).IsTrue();
     }
 
     /// <summary>Impossible schedules and out-of-window slots cannot silently wrap.</summary>
@@ -100,5 +91,14 @@ public sealed class PlacementScheduleTests
         _ = invalid.Throws(schedule, static plan => _ = plan.DueTicks(plan.Count, 1));
         _ = invalid.Throws(schedule, static plan => _ = plan.KeyIndex(-1));
         _ = invalid.Throws(schedule, static plan => _ = plan.IsWrite(plan.Count));
+    }
+
+    /// <summary>Intermediate multiplication can exceed a signed long even when the deadline fits.</summary>
+    [Test]
+    public async Task WideProductsKeepExactDeadlines()
+    {
+        var schedule = new PlacementSchedule(3, 1);
+        _ = await Assert.That(schedule.DueTicks(3, long.MaxValue)).IsEqualTo(long.MaxValue);
+        _ = NodeExceptionAssert.For<OverflowException>().Throws(schedule, static plan => _ = plan.DueTicks(4, long.MaxValue));
     }
 }

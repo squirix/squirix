@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -25,71 +26,8 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class RangePlanPeerTests
 {
     private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
-    private static readonly RangeTransferIdentity Interval = new(
-        Guid.NewGuid(),
-        Guid.NewGuid(),
-        Guid.NewGuid(),
-        Parent,
-        0,
-        Parent.End,
-        Guid.NewGuid(),
-        1,
-        1,
-        null,
-        null);
 
-    /// <summary>A receipt without a physical key must sort before the neighboring cache entry with the same hash.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    public async Task RoundTripAndContinueAfterReceipt(CancellationToken token)
-    {
-        using var root = new TempDirectory("range-plan");
-        await using var journal = await StallableJournal.CreateAsync(root, false, token);
-        var harness = new FusedWriteHarness(root, journal);
-        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
-        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
-        var key = new CacheKey("b", "shared");
-        inventory.Set(new SlotKey(key.Namespace, key.Key), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("value")).WithReplicaOrigin(new ReplicaEntryOrigin(Parent.Owner, 5));
-        await harness.Cache.SetEntryAsync(NewOperationId(), key, entry, null, (true, null), token);
-        var receipt = new GroupIdempotencyRecord(
-            "a",
-            "00000000000a70008000000000000000",
-            System.Text.Encoding.UTF8.GetBytes("identity"),
-            System.Text.Encoding.UTF8.GetBytes("gone"),
-            GroupRecordKind.Expiration,
-            DateTime.UnixEpoch,
-            DateTime.UnixEpoch,
-            4,
-            1)
-        {
-            RoutingKey = System.Text.Encoding.UTF8.GetBytes("shared"),
-        };
-        var image = new RangeGroupImage(Interval.Cluster, Parent.Owner, 1, new HandoffLogPosition(5, 1), [Parent], [new RangeRejectionFloor(0, Parent.End, -1)], [receipt], []);
-        var request = Wire(Frame(Interval));
-        _ = await Assert.That(request.IsRequest()).IsTrue();
-        var page = await payload.PlanBatchAsync(request.Identity, image, request.MaximumKeys, request.ByteBudget, token);
-        var reply = Wire(Frame(Interval, 1, page.Through, page.Count, page.Bytes));
-        _ = await Assert.That(reply.IsRequest()).IsFalse();
-        var first = CatalogHandoffPeerClient.Planned(request, reply);
-        _ = await Assert.That(first).IsEqualTo(page);
-        _ = await Assert.That(first.Through).IsEqualTo(HandoffBoundary.FromKey("a", "shared"u8));
-        _ = await Assert.That(first.More).IsTrue();
-        var next = Wire(Frame(Interval with { After = first.Through }));
-        var last = await payload.PlanBatchAsync(next.Identity, image, next.MaximumKeys, next.ByteBudget, token);
-        _ = await Assert.That(last.Count).IsEqualTo(1);
-        _ = await Assert.That(last.More).IsFalse();
-        _ = await Assert.That(last.Through).IsNull();
-        _ = await Assert.That(CatalogHandoffPeerClient.Planned(next, Wire(Frame(next.Identity, 2, null, 1, last.Bytes)))).IsEqualTo(last);
-
-        _ = await Assert.That(PlanInvalidBatchAsync()).Throws<ServerCallException>();
-        return;
-
-        async Task PlanInvalidBatchAsync()
-        {
-            _ = await payload.PlanBatchAsync(next.Identity, image with { Applied = new HandoffLogPosition(4, 1) }, 1, next.ByteBudget, token);
-        }
-    }
+    private static readonly RangeTransferIdentity Interval = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Parent, 0, Parent.End, Guid.NewGuid(), 1, 1, null, null);
 
     /// <summary>Wrong group, recycled attempt, backwards cursor and forged budgets cannot advance the reservation.</summary>
     [Test]
@@ -118,7 +56,58 @@ public sealed class RangePlanPeerTests
         }
     }
 
-    private static RangePeerFrame Wire(RangePeerFrame frame) => RangePeerFrame.Parser.ParseFrom(frame.ToByteArray());
+    /// <summary>A receipt without a physical key must sort before the neighboring cache entry with the same hash.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task RoundTripAndContinueAfterReceipt(CancellationToken token)
+    {
+        using var root = new TempDirectory("range-plan");
+        await using var journal = await StallableJournal.CreateAsync(root, false, token);
+        var harness = new FusedWriteHarness(root, journal);
+        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
+        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
+        var key = new CacheKey("b", "shared");
+        inventory.Set(new SlotKey(key.Namespace, key.Key), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("value")).WithReplicaOrigin(new ReplicaEntryOrigin(Parent.Owner, 5));
+        await harness.Cache.SetEntryAsync(NewOperationId(), key, entry, null, (true, null), token);
+        var receipt = new GroupIdempotencyRecord(
+            "a",
+            "00000000000a70008000000000000000",
+            Encoding.UTF8.GetBytes("identity"),
+            Encoding.UTF8.GetBytes("gone"),
+            GroupRecordKind.Expiration,
+            DateTime.UnixEpoch,
+            DateTime.UnixEpoch,
+            4,
+            1)
+        {
+            RoutingKey = Encoding.UTF8.GetBytes("shared"),
+        };
+        var image = new RangeGroupImage(Interval.Cluster, Parent.Owner, 1, new HandoffLogPosition(5, 1), [Parent], [new RangeRejectionFloor(0, Parent.End, -1)], [receipt], []);
+        var request = Wire(Frame(Interval));
+        _ = await Assert.That(request.IsRequest()).IsTrue();
+        var page = await payload.PlanBatchAsync(request.Identity, image, request.MaximumKeys, request.ByteBudget, token);
+        var reply = Wire(Frame(Interval, 1, page.Through, page.Count, page.Bytes));
+        _ = await Assert.That(reply.IsRequest()).IsFalse();
+        var first = CatalogHandoffPeerClient.Planned(request, reply);
+        _ = await Assert.That(first).IsEqualTo(page);
+        _ = await Assert.That(first.Through).IsEqualTo(HandoffBoundary.FromKey("a", "shared"u8));
+        _ = await Assert.That(first.More).IsTrue();
+        var next = Wire(Frame(Interval with { After = first.Through }));
+        var last = await payload.PlanBatchAsync(next.Identity, image, next.MaximumKeys, next.ByteBudget, token);
+        _ = await Assert.That(last.Count).IsEqualTo(1);
+        _ = await Assert.That(last.More).IsFalse();
+        _ = await Assert.That(last.Through).IsNull();
+        _ = await Assert.That(CatalogHandoffPeerClient.Planned(next, Wire(Frame(next.Identity, 2, null, 1, last.Bytes)))).IsEqualTo(last);
+
+        _ = await Assert.That(PlanInvalidBatchAsync()).Throws<ServerCallException>();
+        return;
+
+        async Task PlanInvalidBatchAsync()
+        {
+            _ = await payload.PlanBatchAsync(next.Identity, image with { Applied = new HandoffLogPosition(4, 1) }, 1, next.ByteBudget, token);
+        }
+    }
 
     private static RangePeerFrame Frame(
         RangeTransferIdentity id,
@@ -139,4 +128,6 @@ public sealed class RangePlanPeerTests
             PlannedKeys = count,
             Length = bytes,
         };
+
+    private static RangePeerFrame Wire(RangePeerFrame frame) => RangePeerFrame.Parser.ParseFrom(frame.ToByteArray());
 }

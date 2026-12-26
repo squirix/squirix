@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace Squirix.Server.Node.Services;
 
 /// <summary>Inclusive observed bounds and unweighted client demand. PeakBytes is the largest individual sample.</summary>
@@ -7,5 +9,5 @@ namespace Squirix.Server.Node.Services;
 /// <param name="Writes">Write count.</param>
 /// <param name="Bytes">Total observed bytes.</param>
 /// <param name="PeakBytes">Largest observed value in bytes.</param>
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+[StructLayout(LayoutKind.Auto)]
 internal readonly record struct RangeLoadBin(ulong Hash, ulong Last, long Reads, long Writes, long Bytes, long PeakBytes);

@@ -14,12 +14,16 @@ namespace Squirix.Internal;
 /// flight finished always starts a new one.
 /// </summary>
 /// <remarks>
-/// <list type="bullet">
-/// <item>A caller that arrives after the request was sent reuses the produced value and sends its own request, so its reply is never older
-/// than its call.</item>
-/// <item>Each caller waits with its own token. The shared work runs with a token that is canceled only when every waiting caller has
-/// canceled; a caller whose token cannot be canceled keeps the flight running to the end.</item>
-/// </list>
+///     <list type="bullet">
+///         <item>
+///         A caller that arrives after the request was sent reuses the produced value and sends its own request, so its reply is never older
+///         than its call.
+///         </item>
+///         <item>
+///         Each caller waits with its own token. The shared work runs with a token that is canceled only when every waiting caller has
+///         canceled; a caller whose token cannot be canceled keeps the flight running to the end.
+///         </item>
+///     </list>
 /// </remarks>
 /// <typeparam name="TValue">The value the produce step creates and the send step carries.</typeparam>
 /// <typeparam name="TResult">The result the send step returns.</typeparam>
@@ -88,46 +92,6 @@ internal sealed class KeyedSingleFlight<TValue, TResult>
         }
     }
 
-    /// <summary>Waits for the flight with the caller token, and leaves the flight when that token cancels the wait.</summary>
-    /// <param name="flight">The flight the caller joined or started.</param>
-    /// <param name="cancellationToken">The caller token.</param>
-    /// <returns>The flight result, or a task canceled with the caller token.</returns>
-    private static Task<TResult> WaitAsync(Flight flight, CancellationToken cancellationToken) =>
-        cancellationToken.CanBeCanceled && !flight.Completion.IsCompleted ? WaitOrLeaveAsync(flight, cancellationToken) : flight.Completion;
-
-    /// <summary>Awaits the flight until it completes or the caller token is canceled.</summary>
-    /// <param name="flight">The flight the caller waits for.</param>
-    /// <param name="cancellationToken">The caller token.</param>
-    /// <returns>The flight result.</returns>
-    private static async Task<TResult> WaitOrLeaveAsync(Flight flight, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await flight.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            flight.Leave();
-            throw;
-        }
-    }
-
-    /// <summary>Sends the request of a caller that arrived after the flight sent its own, so a synchronous throw surfaces as a faulted task.</summary>
-    /// <typeparam name="TState">The caller state type.</typeparam>
-    /// <param name="state">The caller state.</param>
-    /// <param name="produced">The value the flight produced.</param>
-    /// <param name="send">The send step.</param>
-    /// <param name="cancellationToken">The caller token.</param>
-    /// <returns>The result of the caller's own request.</returns>
-#pragma warning disable ZA1101, MA0215, VSTHRD202 // The async state machine is what turns a synchronous throw into a faulted task.
-    private static async Task<TResult> SendAsync<TState>(
-        TState state,
-        TValue? produced,
-        Func<TState, TValue?, CancellationToken, Task<TResult>> send,
-        CancellationToken cancellationToken) =>
-        await send(state, produced, cancellationToken).ConfigureAwait(false);
-#pragma warning restore ZA1101, MA0215, VSTHRD202
-
     /// <summary>Produces the value, marks the flight as sent and sends the request, all with the shared token of the flight.</summary>
     /// <typeparam name="TState">The caller state type.</typeparam>
     /// <param name="flight">The flight.</param>
@@ -150,25 +114,43 @@ internal sealed class KeyedSingleFlight<TValue, TResult>
         return flight.TryMarkSending(produced) ? await send(state, produced, token).ConfigureAwait(false) : throw new OperationCanceledException(token);
     }
 
-    /// <summary>Starts a published flight and returns the wait of the caller that started it.</summary>
+    /// <summary>Sends the request of a caller that arrived after the flight sent its own, so a synchronous throw surfaces as a faulted task.</summary>
     /// <typeparam name="TState">The caller state type.</typeparam>
-    /// <param name="key">The flight key.</param>
-    /// <param name="flight">The published flight.</param>
     /// <param name="state">The caller state.</param>
-    /// <param name="produce">The produce step.</param>
+    /// <param name="produced">The value the flight produced.</param>
     /// <param name="send">The send step.</param>
     /// <param name="cancellationToken">The caller token.</param>
-    /// <returns>The wait of the caller that started the flight.</returns>
-    private Task<TResult> StartAsync<TState>(
-        string key,
-        Flight flight,
+    /// <returns>The result of the caller's own request.</returns>
+#pragma warning disable ZA1101, MA0215, VSTHRD202 // The async state machine is what turns a synchronous throw into a faulted task.
+    private static async Task<TResult> SendAsync<TState>(
         TState state,
-        Func<TState, CancellationToken, Task<TValue>> produce,
+        TValue? produced,
         Func<TState, TValue?, CancellationToken, Task<TResult>> send,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) => await send(state, produced, cancellationToken).ConfigureAwait(false);
+#pragma warning restore ZA1101, MA0215, VSTHRD202
+
+    /// <summary>Waits for the flight with the caller token, and leaves the flight when that token cancels the wait.</summary>
+    /// <param name="flight">The flight the caller joined or started.</param>
+    /// <param name="cancellationToken">The caller token.</param>
+    /// <returns>The flight result, or a task canceled with the caller token.</returns>
+    private static Task<TResult> WaitAsync(Flight flight, CancellationToken cancellationToken) =>
+        cancellationToken.CanBeCanceled && !flight.Completion.IsCompleted ? WaitOrLeaveAsync(flight, cancellationToken) : flight.Completion;
+
+    /// <summary>Awaits the flight until it completes or the caller token is canceled.</summary>
+    /// <param name="flight">The flight the caller waits for.</param>
+    /// <param name="cancellationToken">The caller token.</param>
+    /// <returns>The flight result.</returns>
+    private static async Task<TResult> WaitOrLeaveAsync(Flight flight, CancellationToken cancellationToken)
     {
-        _ = DriveAsync(key, flight, state, produce, send);
-        return WaitAsync(flight, cancellationToken);
+        try
+        {
+            return await flight.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            flight.Leave();
+            throw;
+        }
     }
 
     /// <summary>Runs the flight on the calling thread until its first suspension, then completes it; never throws.</summary>
@@ -206,15 +188,35 @@ internal sealed class KeyedSingleFlight<TValue, TResult>
     /// <param name="flight">The finished flight.</param>
     private void Remove(string key, Flight flight) => _ = _flights.TryRemove(new KeyValuePair<string, Flight>(key, flight));
 
+    /// <summary>Starts a published flight and returns the wait of the caller that started it.</summary>
+    /// <typeparam name="TState">The caller state type.</typeparam>
+    /// <param name="key">The flight key.</param>
+    /// <param name="flight">The published flight.</param>
+    /// <param name="state">The caller state.</param>
+    /// <param name="produce">The produce step.</param>
+    /// <param name="send">The send step.</param>
+    /// <param name="cancellationToken">The caller token.</param>
+    /// <returns>The wait of the caller that started the flight.</returns>
+    private Task<TResult> StartAsync<TState>(
+        string key,
+        Flight flight,
+        TState state,
+        Func<TState, CancellationToken, Task<TValue>> produce,
+        Func<TState, TValue?, CancellationToken, Task<TResult>> send,
+        CancellationToken cancellationToken)
+    {
+        _ = DriveAsync(key, flight, state, produce, send);
+        return WaitAsync(flight, cancellationToken);
+    }
+
     /// <summary>The shared state of one flight: its phase, its waiting callers, its shared token and its result.</summary>
     private sealed class Flight : IDisposable
     {
-        private readonly Lock _gate = new();
-
         /// <summary>The source of the shared token; <see langword="null" /> when the caller that started the flight cannot leave it.</summary>
         private readonly CancellationTokenSource? _cancellation;
 
         private readonly TaskCompletionSource<TResult> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Lock _gate = new();
 
         /// <summary>The number of callers that wait for the shared request; guarded by <see cref="_gate" />.</summary>
         private int _callers = 1;
@@ -244,12 +246,12 @@ internal sealed class KeyedSingleFlight<TValue, TResult>
             Token = _cancellation.Token;
         }
 
-        /// <summary>Gets the token of the shared work; kept so it stays readable after the source is disposed.</summary>
-        internal CancellationToken Token { get; }
-
         /// <summary>Gets the task every waiting caller observes.</summary>
         [SuppressMessage("Usage", "VSTHRD003", Justification = "The flight creates this task and completes it only from its own work.")]
         internal Task<TResult> Completion => _completion.Task;
+
+        /// <summary>Gets the token of the shared work; kept so it stays readable after the source is disposed.</summary>
+        internal CancellationToken Token { get; }
 
         /// <summary>Closes the flight before it is removed and completed, and disposes the token source unless a cancel is running.</summary>
         public void Dispose()
@@ -283,22 +285,6 @@ internal sealed class KeyedSingleFlight<TValue, TResult>
 
                 _callers++;
                 return JoinOutcome.Joined;
-            }
-        }
-
-        /// <summary>Records the produced value and closes the flight to new callers, unless every caller left while it was producing.</summary>
-        /// <param name="produced">The produced value.</param>
-        /// <returns><see langword="true" /> when the flight goes on to send its request.</returns>
-        internal bool TryMarkSending(TValue produced)
-        {
-            lock (_gate)
-            {
-                if (_phase != Phase.Producing)
-                    return false;
-
-                _produced = produced;
-                _phase = Phase.Sending;
-                return true;
             }
         }
 
@@ -355,5 +341,21 @@ internal sealed class KeyedSingleFlight<TValue, TResult>
         /// <summary>Completes the flight with its result.</summary>
         /// <param name="result">The result.</param>
         internal void SetResult(TResult result) => _ = _completion.TrySetResult(result);
+
+        /// <summary>Records the produced value and closes the flight to new callers, unless every caller left while it was producing.</summary>
+        /// <param name="produced">The produced value.</param>
+        /// <returns><see langword="true" /> when the flight goes on to send its request.</returns>
+        internal bool TryMarkSending(TValue produced)
+        {
+            lock (_gate)
+            {
+                if (_phase != Phase.Producing)
+                    return false;
+
+                _produced = produced;
+                _phase = Phase.Sending;
+                return true;
+            }
+        }
     }
 }

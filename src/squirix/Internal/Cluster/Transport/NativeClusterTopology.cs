@@ -11,10 +11,10 @@ namespace Squirix.Internal.Cluster.Transport;
 /// <summary>A validated, complete catalog and the data leader hints that were available when it was read.</summary>
 internal sealed partial class NativeClusterTopology
 {
-    private readonly RangeView _view;
+    private readonly FrozenSet<Uri> _endpoints;
     private readonly FrozenDictionary<string, Group> _groups;
     private readonly FrozenDictionary<string, Uri> _nodes;
-    private readonly FrozenSet<Uri> _endpoints;
+    private readonly RangeView _view;
 
     private NativeClusterTopology(
         Guid cluster,
@@ -33,8 +33,10 @@ internal sealed partial class NativeClusterTopology
     }
 
     internal Guid Cluster { get; }
-    internal ulong Revision { get; }
+
     internal ImmutableArray<Uri> Endpoints => _nodes.Values;
+
+    internal ulong Revision { get; }
 
     internal static NativeClusterTopology Parse(ClusterTopologyResponse response)
     {
@@ -52,34 +54,6 @@ internal sealed partial class NativeClusterTopology
             RangeView.Create(response, cluster, groups));
     }
 
-    internal bool ContainsEndpoint(Uri address) => _endpoints.Contains(address);
-
-    internal Uri? LeaderFor(string group) => _groups.GetValueOrDefault(group)?.Leader;
-
-    internal string[] ServingGroups()
-    {
-        var groups = new HashSet<string>(StringComparer.Ordinal);
-        _view.AddServingGroups(groups);
-
-        var ordered = new string[groups.Count];
-        groups.CopyTo(ordered);
-        Array.Sort(ordered, StringComparer.Ordinal);
-        return ordered;
-    }
-
-    internal NativeClusterTopology WithLeader(in NativeClusterRoute route)
-    {
-        var group = _groups[route.Hint.GroupId];
-        if (group.Term == route.Hint.Term && group.Leader == route.Address)
-            return this;
-
-        var groups = new Dictionary<string, Group>(_groups, StringComparer.Ordinal)
-        {
-            [route.Hint.GroupId] = group with { Leader = route.Address, Term = route.Hint.Term },
-        };
-        return new NativeClusterTopology(Cluster, Revision, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes, _endpoints, _view);
-    }
-
     internal bool CanReplace(NativeClusterTopology prior)
     {
         if (prior.Cluster != Cluster || Revision < prior.Revision)
@@ -90,16 +64,18 @@ internal sealed partial class NativeClusterTopology
             if (!_groups.TryGetValue(id, out var known))
                 continue;
 
-            if ((known.Term != 0 && known.Term < group.Term) ||
-                known.Configuration < group.Configuration ||
-                    (known.Configuration == group.Configuration && !known.Voters.SetEquals(group.Voters)) ||
-                    (known.Term == group.Term && known.Leader != null && group.Leader != null && known.Leader != group.Leader))
+            if ((known.Term != 0 && known.Term < group.Term) || known.Configuration < group.Configuration ||
+                (known.Configuration == group.Configuration && !known.Voters.SetEquals(group.Voters)) ||
+                (known.Term == group.Term && known.Leader != null && group.Leader != null && known.Leader != group.Leader))
                 return false;
         }
 
-        return (Revision != prior.Revision || HasSameMembers(prior)) &&
-            _view.CanReplace(prior._view, Revision == prior.Revision);
+        return (Revision != prior.Revision || HasSameMembers(prior)) && _view.CanReplace(prior._view, Revision == prior.Revision);
     }
+
+    internal bool ContainsEndpoint(Uri address) => _endpoints.Contains(address);
+
+    internal Uri? LeaderFor(string group) => _groups.GetValueOrDefault(group)?.Leader;
 
     internal NativeClusterTopology RetainTermBounds(NativeClusterTopology? prior)
     {
@@ -133,26 +109,34 @@ internal sealed partial class NativeClusterTopology
             groups[id] = group with { Term = previous.Term, Leader = retained };
         }
 
-        return groups == null
-            ? this
-            : new NativeClusterTopology(Cluster, Revision, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes, _endpoints, _view);
+        return groups == null ? this : new NativeClusterTopology(Cluster, Revision, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes, _endpoints, _view);
     }
 
-    private static Dictionary<string, Uri> ReadNodes(List<ClusterTopologyNode> entries)
+    internal string[] ServingGroups()
     {
-        var nodes = new Dictionary<string, Uri>(entries.Count, StringComparer.Ordinal);
-        var addresses = new HashSet<Uri>();
-        foreach (var node in CollectionsMarshal.AsSpan(entries))
-        {
-            if (node.NodeId.Length == 0 || !Uri.TryCreate(node.NativeAddress, UriKind.Absolute, out var address) ||
-                !string.Equals(address.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal) || address.UserInfo.Length != 0 ||
-                address.AbsolutePath.Length != 1 || address.Query.Length != 0 || address.Fragment.Length != 0 ||
-                !addresses.Add(address) || !nodes.TryAdd(node.NodeId, address))
-                throw InvalidTopology();
-        }
+        var groups = new HashSet<string>(StringComparer.Ordinal);
+        _view.AddServingGroups(groups);
 
-        return nodes;
+        var ordered = new string[groups.Count];
+        groups.CopyTo(ordered);
+        Array.Sort(ordered, StringComparer.Ordinal);
+        return ordered;
     }
+
+    internal NativeClusterTopology WithLeader(in NativeClusterRoute route)
+    {
+        var group = _groups[route.Hint.GroupId];
+        if (group.Term == route.Hint.Term && group.Leader == route.Address)
+            return this;
+
+        var groups = new Dictionary<string, Group>(_groups, StringComparer.Ordinal)
+        {
+            [route.Hint.GroupId] = group with { Leader = route.Address, Term = route.Hint.Term },
+        };
+        return new NativeClusterTopology(Cluster, Revision, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes, _endpoints, _view);
+    }
+
+    private static SquirixTransportException InvalidTopology() => new(new CallStatus(CacheTransportStatusCode.DataLoss, "Invalid native cluster topology."));
 
     private static Dictionary<string, Group> ReadGroups(List<ClusterTopologyGroup> entries, Dictionary<string, Uri> nodes)
     {
@@ -163,13 +147,27 @@ internal sealed partial class NativeClusterTopology
 
             var leader = group.LeaderNodeId;
             var leading = group.LeaderTerm >= 2 && voters.Contains(leader);
-            if (!Guid.TryParseExact(group.GroupId, "N", out var id) || id == Guid.Empty || voters.Count < 3 ||
-                (!leading && (leader.Length != 0 || group.LeaderTerm != 0)) ||
+            if (!Guid.TryParseExact(group.GroupId, "N", out var id) || id == Guid.Empty || voters.Count < 3 || (!leading && (leader.Length != 0 || group.LeaderTerm != 0)) ||
                 !groups.TryAdd(group.GroupId, new Group(leading ? nodes[leader] : null, group.LeaderTerm, voters, group.Configuration)))
                 throw InvalidTopology();
         }
 
         return groups;
+    }
+
+    private static Dictionary<string, Uri> ReadNodes(List<ClusterTopologyNode> entries)
+    {
+        var nodes = new Dictionary<string, Uri>(entries.Count, StringComparer.Ordinal);
+        var addresses = new HashSet<Uri>();
+        foreach (var node in CollectionsMarshal.AsSpan(entries))
+        {
+            if (node.NodeId.Length == 0 || !Uri.TryCreate(node.NativeAddress, UriKind.Absolute, out var address) ||
+                !string.Equals(address.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal) || address.UserInfo.Length != 0 || address.AbsolutePath.Length != 1 ||
+                address.Query.Length != 0 || address.Fragment.Length != 0 || !addresses.Add(address) || !nodes.TryAdd(node.NodeId, address))
+                throw InvalidTopology();
+        }
+
+        return nodes;
     }
 
     private static HashSet<string> ReadVoters(List<ClusterTopologyVoter> entries, Dictionary<string, Uri> nodes)
@@ -183,8 +181,6 @@ internal sealed partial class NativeClusterTopology
 
         return voters;
     }
-
-    private static SquirixTransportException InvalidTopology() => new(new CallStatus(CacheTransportStatusCode.DataLoss, "Invalid native cluster topology."));
 
     private bool HasSameMembers(NativeClusterTopology prior)
     {

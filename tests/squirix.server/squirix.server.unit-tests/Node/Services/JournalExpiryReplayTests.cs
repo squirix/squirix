@@ -46,7 +46,11 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     public async Task AddReplaysWriteTimeDeadline(CancellationToken cancellationToken)
     {
         var written = await WriteAsync(
-            static async (cache, ct) => _ = await cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiration: Ttl), ct),
+            static async (cache, ct) => _ = await cache.TryAddEntryAsync(
+                UnitMutationOpIds.Default,
+                new CacheKey(CacheName, Key),
+                new NodeCacheEntry<string>("v", expiration: Ttl),
+                ct),
             TimeSpan.Zero,
             cancellationToken);
 
@@ -72,7 +76,10 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
                 TimeProvider.System,
                 out _);
             await journal.AppendPutUnderGateAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(new NodeCacheEntry<object?>("earlier")), cancellationToken);
-            await journal.AppendPutUnderGateAsync(new CacheKey(CacheName, Key), JournalEntryPayloadKit.Encode(new NodeCacheEntry<object?>("later", expiresUtc: deadline)), cancellationToken);
+            await journal.AppendPutUnderGateAsync(
+                new CacheKey(CacheName, Key),
+                JournalEntryPayloadKit.Encode(new NodeCacheEntry<object?>("later", expiresUtc: deadline)),
+                cancellationToken);
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 

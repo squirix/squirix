@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Cluster.Dynamic;
@@ -55,8 +56,7 @@ internal static class RangeExpansionPlan
         for (var i = 0; i < sources.Length; i++)
         {
             var parent = sources[i];
-            if (parent.Id == Guid.Empty || !ids.Add(parent.Id) || parent.Owner == Guid.Empty ||
-                parent.Epoch == 0 || parent.Epoch > ulong.MaxValue - 2 || parent.Start != cursor ||
+            if (parent.Id == Guid.Empty || !ids.Add(parent.Id) || parent.Owner == Guid.Empty || parent.Epoch == 0 || parent.Epoch > ulong.MaxValue - 2 || parent.Start != cursor ||
                 parent.End <= cursor || parent.End > space || parent.End - cursor < minimum || parent.End - cursor > maximum)
                 return false;
 
@@ -74,6 +74,6 @@ internal static class RangeExpansionPlan
     /// <param name="Parent">The original range descriptor.</param>
     /// <param name="Cut">The boundary between the child ranges.</param>
     /// <param name="Target">The destination of the operation.</param>
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+    [StructLayout(LayoutKind.Auto)]
     internal readonly record struct Move(RangeRoute Parent, ulong Cut, Guid Target);
 }

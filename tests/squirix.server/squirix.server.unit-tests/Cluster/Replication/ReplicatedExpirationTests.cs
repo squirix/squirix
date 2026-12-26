@@ -29,17 +29,21 @@ public sealed class ReplicatedExpirationTests : ServerUnitTestBase
         var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var runs = 0;
         await using var expiration = new ReplicaExpirationCoordinator<string>(
-                PerKey((_, _) =>
-                {
-                    _ = Interlocked.Increment(ref runs);
-                    return release.Task;
-                }))
+            PerKey((_, _) =>
+            {
+                _ = Interlocked.Increment(ref runs);
+                return release.Task;
+            }))
         { ShutdownTimeProvider = TimeProvider.System };
         using var leaving = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
         var first = expiration.ExpireAsync("default", "key-a", leaving.Token);
         await leaving.CancelAsync();
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException, string?>(new ValueTask<string?>(first), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException, string?>(
+            new ValueTask<string?>(first),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var second = expiration.ExpireAsync("default", "key-a", cancellationToken);
         release.SetResult("live");
 

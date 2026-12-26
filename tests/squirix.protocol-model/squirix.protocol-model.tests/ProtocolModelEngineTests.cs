@@ -9,18 +9,18 @@ namespace Squirix.ProtocolModel.Tests;
 
 public sealed class ProtocolModelEngineTests
 {
-    private const int ReceiverId = 0;
-    private const int SenderId = 1;
-    private const int ReceiverTerm = 1;
-    private const int HigherTerm = 2;
+    private const int ClusterSize = 3;
     private const int FirstMessageId = 1;
-    private const int ReadIndexInRound = 1;
+    private const int HigherTerm = 2;
+    private const int NewerTermNodeId = 1;
     private const int NoVote = -1;
+    private const int ReadIndexInRound = 1;
+    private const int ReceiverId = 0;
+    private const int ReceiverTerm = 1;
+    private const int SenderId = 1;
 
     private const int StaleLeaderId = 0;
-    private const int NewerTermNodeId = 1;
     private const int ThirdNodeId = 2;
-    private const int ClusterSize = 3;
 
     private static readonly LogEntry[] SingleEntryLog = [new(1, 1)];
 
@@ -55,18 +55,12 @@ public sealed class ProtocolModelEngineTests
     }
 
     [Test]
-    public async Task TraceFingerprintPrefixesRawFingerprint()
+    public Task HigherTermAppendReplyStepsDown()
     {
-        var state = ClusterState.CreateInitial(3).WithNodes(
-        [
-            new NodeState(0, NodeRole.Leader, 1, 0, SingleEntryLog, NodeRuntime.Create(1, 1, 0b110, 0, 0, false), false),
-            new NodeState(1, NodeRole.Follower, 1, 0, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
-            new NodeState(2, NodeRole.Follower, 1, -1, [], NodeRuntime.Create(0, 0, 0, 0, 0, false), true),
-        ]);
+        var reply = MessagePayload.AppendResponse(SenderId, ReceiverId, HigherTerm, 1, 1, false, 0);
+        var delivered = DeliverSingleReply(NodeRole.Follower, 0, in reply);
 
-        const string expected = "0#C1@1:1;#0,2,1,0,1,1,1,6,0,0,0,0,0,0,-1,[1@1]|0|0;1,0,1,0,1,1,1,0,0,0,0,0,0,0,-1,[1@1]|0|0;2,0,1,-1,0,0,0,0,0,0,0,0,1,0,-1,[]|0|0;E1@0;";
-        _ = await Assert.That(state.Fingerprint(false)).IsEqualTo(expected, StringComparer.Ordinal);
-        _ = await Assert.That(state.TraceFingerprint(12)).IsEqualTo("12:" + expected, StringComparer.Ordinal);
+        return AssertSteppedDownAsync(delivered);
     }
 
     [Test]
@@ -74,15 +68,6 @@ public sealed class ProtocolModelEngineTests
     {
         var reply = MessagePayload.ReadResponse(SenderId, ReceiverId, HigherTerm, true, ReadIndexInRound);
         var delivered = DeliverSingleReply(NodeRole.Leader, ReadIndexInRound, in reply);
-
-        return AssertSteppedDownAsync(delivered);
-    }
-
-    [Test]
-    public Task HigherTermAppendReplyStepsDown()
-    {
-        var reply = MessagePayload.AppendResponse(SenderId, ReceiverId, HigherTerm, 1, 1, false, 0);
-        var delivered = DeliverSingleReply(NodeRole.Follower, 0, in reply);
 
         return AssertSteppedDownAsync(delivered);
     }
@@ -120,7 +105,14 @@ public sealed class ProtocolModelEngineTests
         var state = ClusterState.CreateInitial(ClusterSize).WithNodes(
         [
             new NodeState(StaleLeaderId, NodeRole.Leader, ReceiverTerm, StaleLeaderId, SingleEntryLog, NodeRuntime.Create(0, 0, 0b110, 0, 0, false), false),
-            new NodeState(NewerTermNodeId, newerTermIsLeader ? NodeRole.Leader : NodeRole.Candidate, HigherTerm, NewerTermNodeId, SingleEntryLog, NodeRuntime.Create(0, 0, 0b110, 0, 0, false), false),
+            new NodeState(
+                NewerTermNodeId,
+                newerTermIsLeader ? NodeRole.Leader : NodeRole.Candidate,
+                HigherTerm,
+                NewerTermNodeId,
+                SingleEntryLog,
+                NodeRuntime.Create(0, 0, 0b110, 0, 0, false),
+                false),
             new NodeState(ThirdNodeId, NodeRole.Follower, ReceiverTerm, NoVote, [], in NodeRuntime.Initial, false),
         ]).WithMessages([new InFlightMessage(FirstMessageId, in ack)], FirstMessageId + 1);
 
@@ -136,6 +128,21 @@ public sealed class ProtocolModelEngineTests
         }
 
         _ = await Assert.That(committing).IsGreaterThan(0);
+    }
+
+    [Test]
+    public async Task TraceFingerprintPrefixesRawFingerprint()
+    {
+        var state = ClusterState.CreateInitial(3).WithNodes(
+        [
+            new NodeState(0, NodeRole.Leader, 1, 0, SingleEntryLog, NodeRuntime.Create(1, 1, 0b110, 0, 0, false), false),
+            new NodeState(1, NodeRole.Follower, 1, 0, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
+            new NodeState(2, NodeRole.Follower, 1, -1, [], NodeRuntime.Create(0, 0, 0, 0, 0, false), true),
+        ]);
+
+        const string expected = "0#C1@1:1;#0,2,1,0,1,1,1,6,0,0,0,0,0,0,-1,[1@1]|0|0;1,0,1,0,1,1,1,0,0,0,0,0,0,0,-1,[1@1]|0|0;2,0,1,-1,0,0,0,0,0,0,0,0,1,0,-1,[]|0|0;E1@0;";
+        _ = await Assert.That(state.Fingerprint(false)).IsEqualTo(expected, StringComparer.Ordinal);
+        _ = await Assert.That(state.TraceFingerprint(12)).IsEqualTo("12:" + expected, StringComparer.Ordinal);
     }
 
     [Test]
@@ -177,17 +184,6 @@ public sealed class ProtocolModelEngineTests
         return consuming;
     }
 
-    private static ClusterState ReplyState(NodeRole receiverRole, int readIndex, bool unseeded, in MessagePayload reply)
-    {
-        var runtime = NodeRuntime.Create(1, 1, 0, readIndex, 0, false);
-        return ClusterState.CreateInitial(3).WithNodes(
-        [
-            new NodeState(ReceiverId, receiverRole, ReceiverTerm, ReceiverId, SingleEntryLog, in runtime, unseeded),
-            new NodeState(SenderId, NodeRole.Follower, HigherTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
-            new NodeState(2, NodeRole.Follower, ReceiverTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
-        ]).WithMessages([new InFlightMessage(FirstMessageId, in reply)], FirstMessageId + 1);
-    }
-
     private static ClusterState DeliverSingleReply(NodeRole receiverRole, int readIndex, in MessagePayload reply)
     {
         var state = ReplyState(receiverRole, readIndex, false, in reply);
@@ -204,5 +200,16 @@ public sealed class ProtocolModelEngineTests
         }
 
         return consumedCount == 1 ? consumed! : throw new InvalidOperationException("Expected exactly one delivery successor.");
+    }
+
+    private static ClusterState ReplyState(NodeRole receiverRole, int readIndex, bool unseeded, in MessagePayload reply)
+    {
+        var runtime = NodeRuntime.Create(1, 1, 0, readIndex, 0, false);
+        return ClusterState.CreateInitial(3).WithNodes(
+        [
+            new NodeState(ReceiverId, receiverRole, ReceiverTerm, ReceiverId, SingleEntryLog, in runtime, unseeded),
+            new NodeState(SenderId, NodeRole.Follower, HigherTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
+            new NodeState(2, NodeRole.Follower, ReceiverTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
+        ]).WithMessages([new InFlightMessage(FirstMessageId, in reply)], FirstMessageId + 1);
     }
 }

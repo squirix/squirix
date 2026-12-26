@@ -17,18 +17,28 @@ namespace Squirix.Server.UnitTests;
 [Immutable]
 public sealed class FileExTests : ServerUnitTestBase
 {
-    /// <summary>FlushDirectoryEntry succeeds on an existing file and flushes the parent directory.</summary>
+    /// <summary>A checkpoint keeps the existing temp file untouched while another Windows handle has it open.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task FlushDirectoryEntrySucceedsForFile(CancellationToken cancellationToken)
+    public async Task CheckpointOpenWaitsForSharingViolation(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-fileex-flush");
-        var filePath = Path.Join(dir, "test.bin");
-        await File.WriteAllBytesAsync(filePath, ReadOnlyMemory<byte>.Of(1, 2, 3), cancellationToken);
+        if (!OperatingSystem.IsWindows())
+            return;
 
-        FileEx.FlushDirectoryEntry(filePath);
+        using var dir = new TempDirectory("squirix-fileex-checkpoint");
+        var path = Path.Join(dir, "checkpoint.tmp");
+        await File.WriteAllBytesAsync(path, ReadOnlyMemory<byte>.Of(1, 2, 3), cancellationToken);
+        using var holder = File.OpenHandle(path);
+        var clock = new DueTimerClock(FileEx.PublishRetryDelay);
+        var opening = FileEx.OpenCheckpointTempAsync(path, clock, cancellationToken).AsTask();
+        _ = await Assert.That(opening.IsCompleted).IsFalse();
+        _ = await Assert.That(RandomAccess.GetLength(holder)).IsEqualTo(3L);
+        await clock.TimerCreated.WaitAsync(cancellationToken);
+        holder.Dispose();
+        clock.Advance(FileEx.PublishRetryDelay);
 
-        _ = await Assert.That(File.Exists(filePath)).IsTrue();
+        using var opened = await opening.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(RandomAccess.GetLength(opened)).IsEqualTo(0L);
     }
 
     /// <summary>On Unix, FlushDirectoryEntry surfaces a failure to open the directory instead of ignoring it.</summary>
@@ -46,26 +56,18 @@ public sealed class FileExTests : ServerUnitTestBase
         _ = await Assert.That(Directory.Exists(Path.GetDirectoryName(filePath))).IsFalse();
     }
 
-    /// <summary>PublishFile refuses an existing final without waiting and leaves temp and final untouched.</summary>
+    /// <summary>FlushDirectoryEntry succeeds on an existing file and flushes the parent directory.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task PublishFileRefusesExistingFinal(CancellationToken cancellationToken)
+    public async Task FlushDirectoryEntrySucceedsForFile(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-fileex-existing-final");
-        var tempPath = Path.Join(dir, "temp.bin");
-        var finalPath = Path.Join(dir, "final.bin");
-        await File.WriteAllBytesAsync(finalPath, ReadOnlyMemory<byte>.Of(1, 2), cancellationToken);
-        await File.WriteAllBytesAsync(tempPath, ReadOnlyMemory<byte>.Of(3, 4), cancellationToken);
-        var clock = new DueTimerClock(FileEx.PublishRetryDelay);
-        var publish = StartPublishAsync(tempPath, finalPath, clock, cancellationToken);
+        using var dir = new TempDirectory("squirix-fileex-flush");
+        var filePath = Path.Join(dir, "test.bin");
+        await File.WriteAllBytesAsync(filePath, ReadOnlyMemory<byte>.Of(1, 2, 3), cancellationToken);
 
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(publish, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        FileEx.FlushDirectoryEntry(filePath);
 
-        _ = await Assert.That(clock.TimerCreated.CurrentCount).IsEqualTo(0);
-        var finalBytes = await File.ReadAllBytesAsync(finalPath, cancellationToken);
-        await SequenceAssert.EqualAsync<byte>([1, 2], finalBytes);
-        var tempBytes = await File.ReadAllBytesAsync(tempPath, cancellationToken);
-        await SequenceAssert.EqualAsync<byte>([3, 4], tempBytes);
+        _ = await Assert.That(File.Exists(filePath)).IsTrue();
     }
 
     /// <summary>PublishFile surfaces a missing temp file immediately without waiting.</summary>
@@ -119,30 +121,6 @@ public sealed class FileExTests : ServerUnitTestBase
         _ = await Assert.That(File.Exists(finalPath)).IsFalse();
     }
 
-    /// <summary>A checkpoint keeps the existing temp file untouched while another Windows handle has it open.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CheckpointOpenWaitsForSharingViolation(CancellationToken cancellationToken)
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-
-        using var dir = new TempDirectory("squirix-fileex-checkpoint");
-        var path = Path.Join(dir, "checkpoint.tmp");
-        await File.WriteAllBytesAsync(path, ReadOnlyMemory<byte>.Of(1, 2, 3), cancellationToken);
-        using var holder = File.OpenHandle(path);
-        var clock = new DueTimerClock(FileEx.PublishRetryDelay);
-        var opening = FileEx.OpenCheckpointTempAsync(path, clock, cancellationToken).AsTask();
-        _ = await Assert.That(opening.IsCompleted).IsFalse();
-        _ = await Assert.That(RandomAccess.GetLength(holder)).IsEqualTo(3L);
-        await clock.TimerCreated.WaitAsync(cancellationToken);
-        holder.Dispose();
-        clock.Advance(FileEx.PublishRetryDelay);
-
-        using var opened = await opening.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(RandomAccess.GetLength(opened)).IsEqualTo(0L);
-    }
-
     /// <summary>PublishFile moves a temp file to its final location and flushes the directory.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -161,6 +139,28 @@ public sealed class FileExTests : ServerUnitTestBase
         _ = await Assert.That(File.Exists(finalPath)).IsTrue();
         var finalBytes = await File.ReadAllBytesAsync(finalPath, cancellationToken);
         await SequenceAssert.EqualAsync<byte>([7, 8, 9], finalBytes);
+    }
+
+    /// <summary>PublishFile refuses an existing final without waiting and leaves temp and final untouched.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PublishFileRefusesExistingFinal(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-fileex-existing-final");
+        var tempPath = Path.Join(dir, "temp.bin");
+        var finalPath = Path.Join(dir, "final.bin");
+        await File.WriteAllBytesAsync(finalPath, ReadOnlyMemory<byte>.Of(1, 2), cancellationToken);
+        await File.WriteAllBytesAsync(tempPath, ReadOnlyMemory<byte>.Of(3, 4), cancellationToken);
+        var clock = new DueTimerClock(FileEx.PublishRetryDelay);
+        var publish = StartPublishAsync(tempPath, finalPath, clock, cancellationToken);
+
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(publish, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(clock.TimerCreated.CurrentCount).IsEqualTo(0);
+        var finalBytes = await File.ReadAllBytesAsync(finalPath, cancellationToken);
+        await SequenceAssert.EqualAsync<byte>([1, 2], finalBytes);
+        var tempBytes = await File.ReadAllBytesAsync(tempPath, cancellationToken);
+        await SequenceAssert.EqualAsync<byte>([3, 4], tempBytes);
     }
 
     /// <summary>PublishFile waits out a transient Windows sharing violation and then publishes.</summary>

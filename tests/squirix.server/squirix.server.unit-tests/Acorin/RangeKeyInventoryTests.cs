@@ -36,6 +36,16 @@ public sealed class RangeKeyInventoryTests
             _ = await Assert.That(page[i]).IsEqualTo(ordered[i]);
     }
 
+    /// <summary>Checks invalid bounds even when no data is present.</summary>
+    [Test]
+    public void InvalidIntervalsCannotAppearEmpty()
+    {
+        var index = new RangeKeyInventory();
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(index, static input => _ = input.CopyRangeKeys(1, 1, null, []));
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(index, static input => _ = input.CopyRangeKeys(1, 0, null, []));
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(index, static input => _ = input.CopyRangeKeys(0, ((UInt128)1 << 64) + 1, null, []));
+    }
+
     /// <summary>Deletion of the cursor and repeated insertion do not skip or duplicate its successor.</summary>
     [Test]
     public async Task ResumesAfterDeletedCursorWithinCollision()
@@ -56,15 +66,5 @@ public sealed class RangeKeyInventoryTests
         _ = await Assert.That(index.CopyRangeKeys(1, hash, hash + 1, next, page)).IsEqualTo(0);
         index.Remove(next);
         _ = await Assert.That(index.CopyRangeKeys(0, hash, hash + 1, null, page)).IsEqualTo(0);
-    }
-
-    /// <summary>Checks invalid bounds even when no data is present.</summary>
-    [Test]
-    public void InvalidIntervalsCannotAppearEmpty()
-    {
-        var index = new RangeKeyInventory();
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(index, static input => _ = input.CopyRangeKeys(1, 1, null, []));
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(index, static input => _ = input.CopyRangeKeys(1, 0, null, []));
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(index, static input => _ = input.CopyRangeKeys(0, ((UInt128)1 << 64) + 1, null, []));
     }
 }

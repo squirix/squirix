@@ -12,9 +12,9 @@ namespace Squirix.Server.TestKit.Networking;
 /// <summary>Keeps one real RESP connection open to observe raw redirect and ASKING behavior.</summary>
 internal sealed class RespSocketProbe : IAsyncDisposable
 {
+    private readonly StreamReader _reply;
     private readonly TcpClient _socket;
     private readonly SslStream _stream;
-    private readonly StreamReader _reply;
 
     private RespSocketProbe(TcpClient socket, SslStream stream)
     {

@@ -45,29 +45,10 @@ internal sealed class CatalogGenesisStore
         return Convert.ToHexString(digest);
     }
 
-    internal static Task<GenesisManifest> ReadExplicitManifestAsync(string path, CancellationToken cancellationToken) =>
-        ReadFileAsync(FilePathValidator.ResolveValidatedFilePath(path), static bytes => DecodeExplicit(bytes.Span), cancellationToken);
-
-    internal static async Task<T?> ReadOptionalIdentityFileAsync<T>(
-        string path, Func<ReadOnlyMemory<byte>, T> decode, CancellationToken cancellationToken)
-        where T : class
-    {
-        try
-        {
-            return await ReadFileAsync(path, decode, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return null;
-        }
-    }
-
     internal static void EnsureFreshDirectory(string directory)
     {
-        var hasLegacyState = File.Exists(PathEx.Combine(directory, ActivatedTopologyStampStore.StampFileName)) ||
-                             File.Exists(PathEx.Combine(directory, Ledger.CurrentFileName)) ||
-                             Directory.Exists(PathEx.Combine(directory, GroupStoragePaths.RootSegment)) ||
-                             ActivatedTopologyStampStore.HasDurableCacheJournalState(directory);
+        var hasLegacyState = File.Exists(PathEx.Combine(directory, ActivatedTopologyStampStore.StampFileName)) || File.Exists(PathEx.Combine(directory, Ledger.CurrentFileName)) ||
+                             Directory.Exists(PathEx.Combine(directory, GroupStoragePaths.RootSegment)) || ActivatedTopologyStampStore.HasDurableCacheJournalState(directory);
         var hasOrphanCatalog = File.Exists(PathEx.Combine(directory, CatalogCheckpointStore.FirstName)) ||
                                File.Exists(PathEx.Combine(directory, CatalogCheckpointStore.SecondName));
         if (hasLegacyState || hasOrphanCatalog)
@@ -99,10 +80,25 @@ internal sealed class CatalogGenesisStore
         }
     }
 
-    internal async Task<CatalogGenesisFile> AuthorizeAsync(
-        string localNodeId,
-        GenesisManifest? explicitGenesis,
-        CancellationToken cancellationToken)
+    internal static Task<GenesisManifest> ReadExplicitManifestAsync(string path, CancellationToken cancellationToken) => ReadFileAsync(
+        FilePathValidator.ResolveValidatedFilePath(path),
+        static bytes => DecodeExplicit(bytes.Span),
+        cancellationToken);
+
+    internal static async Task<T?> ReadOptionalIdentityFileAsync<T>(string path, Func<ReadOnlyMemory<byte>, T> decode, CancellationToken cancellationToken)
+        where T : class
+    {
+        try
+        {
+            return await ReadFileAsync(path, decode, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    internal async Task<CatalogGenesisFile> AuthorizeAsync(string localNodeId, GenesisManifest? explicitGenesis, CancellationToken cancellationToken)
     {
         var previous = await ReadAsync(cancellationToken).ConfigureAwait(false);
         if (previous != null)
@@ -134,41 +130,6 @@ internal sealed class CatalogGenesisStore
     internal Task<CatalogGenesisFile?> ReadAsync(CancellationToken cancellationToken) =>
         ReadOptionalIdentityFileAsync(_path, static bytes => Decode(bytes.Span), cancellationToken);
 
-    private static async Task<T> ReadFileAsync<T>(string path, Func<ReadOnlyMemory<byte>, T> decode, CancellationToken cancellationToken)
-    {
-        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan);
-        var size = RandomAccess.GetLength(handle);
-        if (size is <= 0 or > MaximumBytes)
-            throw new InvalidDataException("Cluster identity file length is invalid.");
-
-        var count = int.CreateChecked(size);
-        var bytes = ArrayPool<byte>.Shared.Rent(count);
-        try
-        {
-            var read = await HandleEx.ReadExactAsync(handle, bytes.AsMemory(0, count), 0, cancellationToken).ConfigureAwait(false);
-            return read != null
-                ? decode(bytes.AsMemory(0, count))
-                : throw new InvalidDataException("Cluster identity file was truncated.");
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.ReturnCleared(bytes);
-        }
-    }
-
-    private static GenesisManifest DecodeExplicit(ReadOnlySpan<byte> bytes)
-    {
-        try
-        {
-            var manifest = JsonSerializer.Deserialize(bytes, CatalogGenesisJsonContext.Default.GenesisManifest);
-            return manifest != null ? manifest.Canonicalize() : throw new InvalidDataException("Explicit genesis manifest is empty.");
-        }
-        catch (JsonException exception)
-        {
-            throw new InvalidDataException("Explicit genesis manifest format is invalid.", exception);
-        }
-    }
-
     private static CatalogGenesisFile Decode(ReadOnlySpan<byte> bytes)
     {
         CatalogGenesisFile? genesis;
@@ -189,6 +150,39 @@ internal sealed class CatalogGenesisStore
         return voter.Incarnation == genesis.LocalIncarnation && string.Equals(genesis.Digest, ComputeDigest(manifest), StringComparison.Ordinal)
             ? genesis with { Manifest = manifest }
             : throw new InvalidDataException("Local voter identity or manifest digest differs from the committed genesis.");
+    }
+
+    private static GenesisManifest DecodeExplicit(ReadOnlySpan<byte> bytes)
+    {
+        try
+        {
+            var manifest = JsonSerializer.Deserialize(bytes, CatalogGenesisJsonContext.Default.GenesisManifest);
+            return manifest != null ? manifest.Canonicalize() : throw new InvalidDataException("Explicit genesis manifest is empty.");
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("Explicit genesis manifest format is invalid.", exception);
+        }
+    }
+
+    private static async Task<T> ReadFileAsync<T>(string path, Func<ReadOnlyMemory<byte>, T> decode, CancellationToken cancellationToken)
+    {
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan);
+        var size = RandomAccess.GetLength(handle);
+        if (size is <= 0 or > MaximumBytes)
+            throw new InvalidDataException("Cluster identity file length is invalid.");
+
+        var count = int.CreateChecked(size);
+        var bytes = ArrayPool<byte>.Shared.Rent(count);
+        try
+        {
+            var read = await HandleEx.ReadExactAsync(handle, bytes.AsMemory(0, count), 0, cancellationToken).ConfigureAwait(false);
+            return read != null ? decode(bytes.AsMemory(0, count)) : throw new InvalidDataException("Cluster identity file was truncated.");
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.ReturnCleared(bytes);
+        }
     }
 
     private static CatalogGenesisFile Restore(CatalogGenesisFile previous, string localNodeId, GenesisManifest? configured)

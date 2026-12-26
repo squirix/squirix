@@ -17,6 +17,7 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class RangeReplicaRelocationTests
 {
     private static readonly Guid Group = Guid.NewGuid();
+
     private static readonly RangePlacementIntent Intent = new(
         Guid.NewGuid(),
         1,
@@ -37,28 +38,26 @@ public sealed class RangeReplicaRelocationTests
 
     private static readonly CatalogLearnerPromotion Promotion = new(Group, Intent.Id, 10, 4);
 
-    /// <summary>Checks that delayed assignment cannot cross pause or another intent.</summary>
+    /// <summary>Checks that final majority requires one current leader and exact stable voters.</summary>
     /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task PauseOrNewIntentBlocksAssignment(CancellationToken token)
+    public async Task MajorityNeedsLeaderAndStableVoters(CancellationToken token)
     {
         var (state, genesis) = Pending();
-        _ = await Assert.That(await NextAsync(state, token, Intent with { Id = Guid.NewGuid() })).IsNull();
-        var proposal = await NextAsync(state, token);
-        _ = await Assert.That(proposal!.Intent!.AssignReplica).IsTrue();
-        var paused = Pause(state);
-        var delayed = Replay(paused, genesis, proposal);
-        _ = await Assert.That(Placement(delayed).Learner).IsNull();
-        var restamped = proposal with { Intent = proposal.Intent with { ExpectedRevision = delayed.Revision } };
-        var rejected = Replay(delayed, genesis, restamped);
-        _ = await Assert.That(Placement(rejected).Learner).IsNull();
-        var abandon = await NextAsync(rejected, token);
-        var closed = Replay(rejected, genesis, abandon!);
-        _ = await Assert.That(closed.Ranges!.Metadata.Placement.Completed).IsEqualTo(Intent);
-        _ = await Assert.That(closed.Ranges.Metadata.Placement.Promotion).IsNull();
-        _ = await Assert.That(Placement(closed).Learner).IsNull();
-        _ = await Assert.That(await NextAsync(closed, token)).IsNull();
+        var assignment = await NextAsync(state, token);
+        var group = Placement(Ready(Replay(state, genesis, assignment!), genesis));
+        var leader = Status(true);
+        var voter = Status(false);
+        var joint = new ReplicaVotingRecord(9, 4, ["alpha", "bravo", "charlie", "delta"], new ReplicaVotingConfiguration(4, 7, 11));
+        var old = new ReplicaVotingRecord(8, 3, ["alpha", "bravo", "charlie"], ReplicaVotingConfiguration.Stable(3));
+        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [leader, null, voter])).IsEqualTo(Promotion);
+        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [voter, null, voter])).IsNull();
+        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [leader, leader, voter])).IsNull();
+        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [leader, voter, voter with { Term = 6 }])).IsNull();
+        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [leader, voter with { CommitIndex = 9 }, null])).IsNull();
+        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [leader with { CommittedVoting = joint }, voter with { CommittedVoting = joint }, null])).IsNull();
+        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [leader with { CommittedVoting = old }, voter with { CommittedVoting = old }, null])).IsNull();
     }
 
     /// <summary>Checks that resume after lost replies with new leader and promoted replica unavailable.</summary>
@@ -118,60 +117,46 @@ public sealed class RangeReplicaRelocationTests
         }
     }
 
-    /// <summary>Checks that final majority requires one current leader and exact stable voters.</summary>
+    /// <summary>Checks that delayed assignment cannot cross pause or another intent.</summary>
     /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task MajorityNeedsLeaderAndStableVoters(CancellationToken token)
+    public async Task PauseOrNewIntentBlocksAssignment(CancellationToken token)
     {
         var (state, genesis) = Pending();
-        var assignment = await NextAsync(state, token);
-        var group = Placement(Ready(Replay(state, genesis, assignment!), genesis));
-        var leader = Status(true);
-        var voter = Status(false);
-        var joint = new ReplicaVotingRecord(9, 4, ["alpha", "bravo", "charlie", "delta"], new ReplicaVotingConfiguration(4, 7, 11));
-        var old = new ReplicaVotingRecord(8, 3, ["alpha", "bravo", "charlie"], ReplicaVotingConfiguration.Stable(3));
-        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [leader, null, voter])).IsEqualTo(Promotion);
-        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [voter, null, voter])).IsNull();
-        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [leader, leader, voter])).IsNull();
-        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [leader, voter, voter with { Term = 6 }])).IsNull();
-        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [leader, voter with { CommitIndex = 9 }, null])).IsNull();
-        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [leader with { CommittedVoting = joint }, voter with { CommittedVoting = joint }, null])).IsNull();
-        _ = await Assert.That(RangeReplicaRelocation.Confirm(group, [leader with { CommittedVoting = old }, voter with { CommittedVoting = old }, null])).IsNull();
+        _ = await Assert.That(await NextAsync(state, token, Intent with { Id = Guid.NewGuid() })).IsNull();
+        var proposal = await NextAsync(state, token);
+        _ = await Assert.That(proposal!.Intent!.AssignReplica).IsTrue();
+        var paused = Pause(state);
+        var delayed = Replay(paused, genesis, proposal);
+        _ = await Assert.That(Placement(delayed).Learner).IsNull();
+        var restamped = proposal with { Intent = proposal.Intent with { ExpectedRevision = delayed.Revision } };
+        var rejected = Replay(delayed, genesis, restamped);
+        _ = await Assert.That(Placement(rejected).Learner).IsNull();
+        var abandon = await NextAsync(rejected, token);
+        var closed = Replay(rejected, genesis, abandon!);
+        _ = await Assert.That(closed.Ranges!.Metadata.Placement.Completed).IsEqualTo(Intent);
+        _ = await Assert.That(closed.Ranges.Metadata.Placement.Promotion).IsNull();
+        _ = await Assert.That(Placement(closed).Learner).IsNull();
+        _ = await Assert.That(await NextAsync(closed, token)).IsNull();
     }
 
-    private static ReplicaMemberStatus Status(bool leads) =>
-        new(GroupMemberState.Complete, true, default, 1, string.Empty, 5)
-        {
-            Leads = leads,
-            CommittedVoting = new ReplicaVotingRecord(10, 4, ["alpha", "bravo", "charlie", "delta"], new ReplicaVotingConfiguration(4, 11, 11)),
-            CommitIndex = 11,
-            LastLogIndex = 11,
-            LastLogTerm = 5,
-        };
+    private static CatalogLogCommand Command(CatalogCheckpoint state, RangePlacementIntentCommand command) => new(
+        CatalogLogCommand.RangeVersion,
+        state.ClusterId,
+        0,
+        0,
+        CatalogOperation.PlacementIntent,
+        null,
+        null,
+        null,
+        Intent: command);
 
-    private static Task<CatalogLogCommand?> NextAsync(CatalogCheckpoint state, CancellationToken token, RangePlacementIntent? intent = null) =>
-        RangeReplicaRelocation.NextAsync(
-            state,
-            intent ?? Intent,
-            static (_, _) =>
-                throw new InvalidOperationException("The assignment has no committed catch-up proof."),
-            token);
-
-    private static CatalogGroupPlacement Placement(CatalogCheckpoint state) => state.Groups!.FindPlacement(Group)!;
-
-    private static CatalogCheckpoint Restore(CatalogCheckpoint state) =>
-        CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(state));
-
-    private static CatalogLogCommand Command(CatalogCheckpoint state, RangePlacementIntentCommand command) =>
-        new(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.PlacementIntent, null, null, null, Intent: command);
-
-    private static CatalogCheckpoint Replay(CatalogCheckpoint state, CatalogGenesisFile genesis, CatalogLogCommand command)
-    {
-        var log = command with { Index = state.Revision + 1, Term = 3 };
-        var entry = new FollowerLogEntry(log.Index, log.Term, CatalogLogCodec.Encode(log));
-        return CatalogLogApply.Apply(state, genesis, in entry, true);
-    }
+    private static Task<CatalogLogCommand?> NextAsync(CatalogCheckpoint state, CancellationToken token, RangePlacementIntent? intent = null) => RangeReplicaRelocation.NextAsync(
+        state,
+        intent ?? Intent,
+        static (_, _) => throw new InvalidOperationException("The assignment has no committed catch-up proof."),
+        token);
 
     private static CatalogCheckpoint Pause(CatalogCheckpoint state)
     {
@@ -179,18 +164,6 @@ public sealed class RangeReplicaRelocationTests
         var policy = current.Metadata.Policy with { Revision = state.Revision + 1, Paused = true };
         return state with { Revision = policy.Revision, Ranges = current with { Metadata = current.Metadata with { Policy = policy } } };
     }
-
-    private static CatalogCheckpoint Ready(CatalogCheckpoint state, CatalogGenesisFile genesis) =>
-        Replay(state, genesis, new CatalogLogCommand(
-            CatalogLogCommand.RangeVersion,
-            state.ClusterId,
-            0,
-            0,
-            CatalogOperation.LearnerReady,
-            null,
-            null,
-            null,
-            LearnerProof: new CatalogLearnerProof(Group, Intent.Id, 3, 7)));
 
     private static (CatalogCheckpoint State, CatalogGenesisFile Genesis) Pending()
     {
@@ -224,12 +197,61 @@ public sealed class RangeReplicaRelocationTests
 
         static CatalogNodeIdentity Node(string name)
         {
-            return new CatalogNodeIdentity(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+            return new CatalogNodeIdentity(
+                name,
+                Guid.NewGuid(),
+                new Uri($"https://{name}.example:5100"),
+                new Uri($"https://{name}.example:6100"),
+                new Uri($"rediss://{name}.example:7100"));
         }
 
         static RangePlacementBudgetHost Host(CatalogNodeIdentity node)
         {
-            return new RangePlacementBudgetHost(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32, new RangePlacementResources(100, 100, 100, 100, 100), default, new RangePlacementResources(1, 1, 1, 1, 1));
+            return new RangePlacementBudgetHost(
+                node.NodeId,
+                node.Incarnation,
+                node.NodeId,
+                node.NodeId,
+                true,
+                64,
+                32,
+                new RangePlacementResources(100, 100, 100, 100, 100),
+                default,
+                new RangePlacementResources(1, 1, 1, 1, 1));
         }
     }
+
+    private static CatalogGroupPlacement Placement(CatalogCheckpoint state) => state.Groups!.FindPlacement(Group)!;
+
+    private static CatalogCheckpoint Ready(CatalogCheckpoint state, CatalogGenesisFile genesis) => Replay(
+        state,
+        genesis,
+        new CatalogLogCommand(
+            CatalogLogCommand.RangeVersion,
+            state.ClusterId,
+            0,
+            0,
+            CatalogOperation.LearnerReady,
+            null,
+            null,
+            null,
+            LearnerProof: new CatalogLearnerProof(Group, Intent.Id, 3, 7)));
+
+    private static CatalogCheckpoint Replay(CatalogCheckpoint state, CatalogGenesisFile genesis, CatalogLogCommand command)
+    {
+        var log = command with { Index = state.Revision + 1, Term = 3 };
+        var entry = new FollowerLogEntry(log.Index, log.Term, CatalogLogCodec.Encode(log));
+        return CatalogLogApply.Apply(state, genesis, in entry, true);
+    }
+
+    private static CatalogCheckpoint Restore(CatalogCheckpoint state) => CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(state));
+
+    private static ReplicaMemberStatus Status(bool leads) => new(GroupMemberState.Complete, true, default, 1, string.Empty, 5)
+    {
+        Leads = leads,
+        CommittedVoting = new ReplicaVotingRecord(10, 4, ["alpha", "bravo", "charlie", "delta"], new ReplicaVotingConfiguration(4, 11, 11)),
+        CommitIndex = 11,
+        LastLogIndex = 11,
+        LastLogTerm = 5,
+    };
 }

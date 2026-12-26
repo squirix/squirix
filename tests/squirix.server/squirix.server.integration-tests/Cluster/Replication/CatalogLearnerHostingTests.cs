@@ -21,16 +21,20 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Core.Enums;
+using Uri = System.Uri;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Verifies recovery of an interrupted learner on real mTLS listeners.</summary>
+[ExecutionPriority(Priority.High)]
 public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
 {
     /// <summary>A learner cannot replace a voter while its installation or committed suffix is interrupted.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(125_000)]
+    [ExecutionPriority(Priority.Critical)]
     public async Task RecoversInterruptedSnapshotAndSuffix(CancellationToken token)
     {
         ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri()), new("n4", GetNextHttpUri())];
@@ -47,8 +51,20 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.GenesisManifest), token);
             var started = await CatalogTestHost.VoterHost.StartVotersAsync(
-                CatalogTestHost.StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(volumes, "a"), token, configuration: (null, null, null, network.Bind("n1", install.Bind))),
-                CatalogTestHost.StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(volumes, "b"), token, configuration: (null, null, null, network.Bind("n2", install.Bind))));
+                CatalogTestHost.StartVoterAsync(
+                    owned,
+                    (nodes[0], peers),
+                    path,
+                    Path.Join(volumes, "a"),
+                    token,
+                    configuration: (null, null, null, network.Bind("n1", install.Bind))),
+                CatalogTestHost.StartVoterAsync(
+                    owned,
+                    (nodes[1], peers),
+                    path,
+                    Path.Join(volumes, "b"),
+                    token,
+                    configuration: (null, null, null, network.Bind("n2", install.Bind))));
             await using var a = started[0];
             await using var b = started[1];
             var originals = (First: a, Second: b);
@@ -122,19 +138,12 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
             TimeSpan.FromSeconds(35),
             token);
         await (local, suffixKey).WaitUntilValueAsync(
-            static async (state, stopping) =>
-                string.Equals(StoredValueProbe.Text((await state.local.GetEntryAsync(new CacheKey("default", state.suffixKey), stopping))?.Value), "catalog-ready", StringComparison.Ordinal),
+            static async (state, stopping) => string.Equals(
+                StoredValueProbe.Text((await state.local.GetEntryAsync(new CacheKey("default", state.suffixKey), stopping))?.Value),
+                "catalog-ready",
+                StringComparison.Ordinal),
             token);
         await CatalogTestHost.VerifyCatchUpBarrierAsync((originals.First, candidate), data.Range.Owner, learner, token);
-    }
-
-    private static async Task VerifyLearnerIsNonvoterAsync(ServerApplication candidate, IFollowerLog log, string group, CancellationToken token)
-    {
-        var registry = candidate.Services.Require<ReplicaGroupRegistry>();
-        _ = await Assert.That(registry.IsLearner(group)).IsTrue();
-        _ = await Assert.That(candidate.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group)).IsNull();
-        var status = await log.GetStatusAsync(token);
-        _ = await Assert.That(status.VotingConfiguration?.CanVote("n4")).IsNotEqualTo(true);
     }
 
     private static async Task VerifyLearnerCannotReplaceQuorumAsync(
@@ -173,15 +182,24 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
         }
     }
 
+    private static async Task VerifyLearnerIsNonvoterAsync(ServerApplication candidate, IFollowerLog log, string group, CancellationToken token)
+    {
+        var registry = candidate.Services.Require<ReplicaGroupRegistry>();
+        _ = await Assert.That(registry.IsLearner(group)).IsTrue();
+        _ = await Assert.That(candidate.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group)).IsNull();
+        var status = await log.GetStatusAsync(token);
+        _ = await Assert.That(status.VotingConfiguration?.CanVote("n4")).IsNotEqualTo(true);
+    }
+
     private sealed class InterruptedInstall : IDisposable
     {
-        private readonly string _node;
-        private readonly TaskCompletionSource<string> _interrupted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource<string> _retried = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _installed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<string> _interrupted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly string _node;
         private readonly TaskCompletionSource _resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private string? _group;
+        private readonly TaskCompletionSource<string> _retried = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _acceptedChunks;
+        private string? _group;
 
         internal InterruptedInstall(string node)
         {
@@ -194,14 +212,14 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
 
         internal void Arm(Guid group) => Volatile.Write(ref _group, group.ToString("N"));
 
-        internal void Bind(TestServiceCollection services) =>
-            _ = services.RemoveAll<IReplicaTransferGateway>().AddSingleton<IReplicaTransferGateway>(
-                sp => new Gateway(new ReplicaTransferRpcGateway(sp.Require<IServerClientPool>()), this));
+        internal void Bind(TestServiceCollection services) => _ = services.RemoveAll<IReplicaTransferGateway>()
+                                                                          .AddSingleton<IReplicaTransferGateway>(sp => new Gateway(
+                                                                               new ReplicaTransferRpcGateway(sp.Require<IServerClientPool>()),
+                                                                               this));
 
         internal void Resume() => _ = _resume.TrySetResult();
 
-        internal Task WaitForInstalledAsync(CancellationToken token) =>
-            _installed.Task.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, token);
+        internal Task WaitForInstalledAsync(CancellationToken token) => _installed.Task.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, token);
 
         internal async Task<(string First, string Retry)> WaitForRetryAsync(CancellationToken token)
         {
@@ -215,8 +233,8 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
 
         private sealed class Gateway : IReplicaTransferGateway
         {
-            private readonly IReplicaTransferGateway _inner;
             private readonly InterruptedInstall _fault;
+            private readonly IReplicaTransferGateway _inner;
 
             internal Gateway(IReplicaTransferGateway inner, InterruptedInstall fault)
             {
@@ -224,8 +242,15 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
                 _fault = fault;
             }
 
-            public Task<ReplicaTransferReply> BeginAsync(string nodeId, ReplicaRpcHeader header, string transferId, ReplicaTransferBaseline baseline, CancellationToken cancellationToken) =>
-                _inner.BeginAsync(nodeId, header, transferId, baseline, cancellationToken);
+            public Task<ReplicaTransferReply> AbortAsync(string nodeId, ReplicaRpcHeader header, string transferId, CancellationToken cancellationToken) =>
+                _inner.AbortAsync(nodeId, header, transferId, cancellationToken);
+
+            public Task<ReplicaTransferReply> BeginAsync(
+                string nodeId,
+                ReplicaRpcHeader header,
+                string transferId,
+                ReplicaTransferBaseline baseline,
+                CancellationToken cancellationToken) => _inner.BeginAsync(nodeId, header, transferId, baseline, cancellationToken);
 
             public async Task<ReplicaTransferReply> SendAsync(string nodeId, ReplicaRpcHeader header, ReplicaTransferMessage message, CancellationToken cancellationToken)
             {
@@ -253,9 +278,6 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
 
                 return reply;
             }
-
-            public Task<ReplicaTransferReply> AbortAsync(string nodeId, ReplicaRpcHeader header, string transferId, CancellationToken cancellationToken) =>
-                _inner.AbortAsync(nodeId, header, transferId, cancellationToken);
         }
     }
 }

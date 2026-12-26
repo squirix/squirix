@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using Squirix.Server.Cluster.Dynamic;
 
 namespace Squirix.Server.Node.Services;
@@ -7,7 +8,7 @@ namespace Squirix.Server.Node.Services;
 /// <param name="Version">Sampling algorithm version.</param>
 /// <param name="Revision">Policy revision.</param>
 /// <param name="MaximumRanges">Maximum number of ranges to observe.</param>
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+[StructLayout(LayoutKind.Auto)]
 internal readonly record struct RangeSamplingPolicy(int Version, ulong Revision, int MaximumRanges)
 {
     internal const int MaximumCardinality = RangeCatalogPolicy.MaximumObservedRanges;
@@ -17,6 +18,5 @@ internal readonly record struct RangeSamplingPolicy(int Version, ulong Revision,
 
     internal bool Valid => Version == 1 && Revision > 0 && MaximumRanges is > 0 and <= MaximumCardinality;
 
-    internal static RangeSamplingPolicy From(in RangeCatalogPolicy policy) =>
-        new(policy.Version, policy.Revision, MaximumCardinality);
+    internal static RangeSamplingPolicy From(in RangeCatalogPolicy policy) => new(policy.Version, policy.Revision, MaximumCardinality);
 }

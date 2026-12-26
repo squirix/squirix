@@ -19,23 +19,6 @@ namespace Squirix.Server.UnitTests.Persistence.Replication;
 /// <summary>Idempotency reservation, retention, and truncation semantics.</summary>
 public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
 {
-    /// <summary>Replay releases only the matching control pin, never another term or a client mutation.</summary>
-    [Test]
-    public async Task ControlReplayRequiresExactReservation()
-    {
-        var state = new GroupIdempotencyState(4, TimeSpan.FromHours(1), TimeProvider.System);
-        var fingerprint = new byte[] { 1, 2, 3 };
-        _ = state.Reserve("scope", "entry", fingerprint, GroupRecordKind.Control, 4, 2, GroupReserveKit.Unlogged);
-        _ = await Assert.That(state.TryReleaseUnresolved("scope", "entry", 4, 3, GroupRecordKind.Control)).IsFalse();
-        _ = await Assert.That(state.TryReleaseUnresolved("scope", "entry", 5, 2, GroupRecordKind.Control)).IsFalse();
-        _ = await Assert.That(state.HasUnresolvedThrough(4)).IsTrue();
-        _ = await Assert.That(state.TryReleaseUnresolved("scope", "entry", 4, 2, GroupRecordKind.Control)).IsTrue();
-        _ = await Assert.That(state.HasUnresolvedThrough(4)).IsFalse();
-        _ = state.Reserve("scope", "entry", fingerprint, GroupRecordKind.UserMutation, 4, 2, GroupReserveKit.Unlogged);
-        _ = await Assert.That(state.TryReleaseUnresolved("scope", "entry", 4, 2, GroupRecordKind.Control)).IsFalse();
-        _ = await Assert.That(state.HasUnresolvedThrough(4)).IsTrue();
-    }
-
     /// <summary>Reservation owns its fingerprint and resolution retains the supplied immutable outcome.</summary>
     [Test]
     public async Task CallerMutationDoesNotCorruptStoredRecord()
@@ -54,33 +37,6 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
         _ = await Assert.That(record.IsResolved).IsTrue();
     }
 
-    /// <summary>
-    /// An unresolved record counts for every index at or above its journal index and for none below it; resolved records never count,
-    /// and a record stops counting once it resolves.
-    /// </summary>
-    /// <param name="kindName">The record kind of the unresolved reservation.</param>
-    [Test]
-    [Arguments(nameof(GroupRecordKind.UserMutation))]
-    [Arguments(nameof(GroupRecordKind.Expiration))]
-    [Arguments(nameof(GroupRecordKind.LeaderTerm))]
-    public async Task UnresolvedThroughBoundaries(string kindName)
-    {
-        var state = new GroupIdempotencyState(4, TimeSpan.FromHours(1), TimeProvider.System);
-        _ = state.Reserve("client", "resolved", [1], GroupRecordKind.UserMutation, 2UL, 1UL, GroupReserveKit.Unlogged);
-        _ = state.TryResolve("client", "resolved", new byte[] { 2 }, 2UL, 1UL);
-        var kind = Enum.Parse<GroupRecordKind>(kindName);
-        _ = state.Reserve("client", "in-flight", [3], kind, 5UL, 1UL, GroupReserveKit.Unlogged);
-
-        _ = await Assert.That(state.HasUnresolvedThrough(0UL)).IsFalse();
-        _ = await Assert.That(state.HasUnresolvedThrough(4UL)).IsFalse();
-        _ = await Assert.That(state.HasUnresolvedThrough(5UL)).IsTrue();
-        _ = await Assert.That(state.HasUnresolvedThrough(ulong.MaxValue)).IsTrue();
-
-        _ = state.TryResolve("client", "in-flight", new byte[] { 4 }, 5UL, 1UL);
-
-        _ = await Assert.That(state.HasUnresolvedThrough(ulong.MaxValue)).IsFalse();
-    }
-
     /// <summary>Capacity never evicts an unexpired resolved outcome.</summary>
     [Test]
     public async Task CapacityDoesNotEvictUnexpiredOutcome()
@@ -90,31 +46,30 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
         _ = state.Reserve("client", "first", [1], GroupRecordKind.UserMutation, 1UL, 1UL, GroupReserveKit.Unlogged);
         _ = state.TryResolve("client", "first", new byte[] { 2 }, 1UL, 1UL);
 
-        _ = await Assert.That(state.Reserve("client", "second", [3], GroupRecordKind.UserMutation, 2UL, 1UL, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.CapacityExceeded);
+        _ = await Assert.That(state.Reserve("client", "second", [3], GroupRecordKind.UserMutation, 2UL, 1UL, GroupReserveKit.Unlogged))
+                        .IsEqualTo(GroupIdempotencyReserveResult.CapacityExceeded);
         clock.Advance(TimeSpan.FromMinutes(6));
         state.Expire();
-        _ = await Assert.That(state.Reserve("client", "second", [3], GroupRecordKind.UserMutation, 2UL, 1UL, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(state.Reserve("client", "second", [3], GroupRecordKind.UserMutation, 2UL, 1UL, GroupReserveKit.Unlogged))
+                        .IsEqualTo(GroupIdempotencyReserveResult.Success);
         _ = await Assert.That(state.Lookup("client", "first", [1], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
     }
 
-    /// <summary>An expiration tombstone is pinned past the capacity while in flight and leaves no outcome once it resolves.</summary>
+    /// <summary>Replay releases only the matching control pin, never another term or a client mutation.</summary>
     [Test]
-    public async Task ExpirationBypassesCapacity()
+    public async Task ControlReplayRequiresExactReservation()
     {
-        var state = new GroupIdempotencyState(1, TimeSpan.FromHours(1), new FakeTimeProvider(DateTimeOffset.UtcNow));
-        _ = state.Reserve("client", "first", [1], GroupRecordKind.UserMutation, 1UL, 1UL, GroupReserveKit.Unlogged);
-        _ = state.TryResolve("client", "first", new byte[] { 2 }, 1UL, 1UL);
-
-        var reserved = state.Reserve("expire", "tombstone", [3], GroupRecordKind.Expiration, 2UL, 1UL, GroupReserveKit.Unlogged);
-        var pinned = state.HasUnresolvedThrough(2UL);
-        var resolved = state.TryResolve("expire", "tombstone", new byte[] { 4 }, 2UL, 1UL);
-
-        _ = await Assert.That(reserved).IsEqualTo(GroupIdempotencyReserveResult.Success);
-        _ = await Assert.That(pinned).IsTrue();
-        _ = await Assert.That(resolved).IsTrue();
-        _ = await Assert.That(state.Lookup("expire", "tombstone", [3], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
-        _ = await Assert.That(state.HasUnresolvedThrough(2UL)).IsFalse();
-        _ = await Assert.That(state.ExportResolved(out _).Count).IsEqualTo(1);
+        var state = new GroupIdempotencyState(4, TimeSpan.FromHours(1), TimeProvider.System);
+        var fingerprint = new byte[] { 1, 2, 3 };
+        _ = state.Reserve("scope", "entry", fingerprint, GroupRecordKind.Control, 4, 2, GroupReserveKit.Unlogged);
+        _ = await Assert.That(state.TryReleaseUnresolved("scope", "entry", 4, 3, GroupRecordKind.Control)).IsFalse();
+        _ = await Assert.That(state.TryReleaseUnresolved("scope", "entry", 5, 2, GroupRecordKind.Control)).IsFalse();
+        _ = await Assert.That(state.HasUnresolvedThrough(4)).IsTrue();
+        _ = await Assert.That(state.TryReleaseUnresolved("scope", "entry", 4, 2, GroupRecordKind.Control)).IsTrue();
+        _ = await Assert.That(state.HasUnresolvedThrough(4)).IsFalse();
+        _ = state.Reserve("scope", "entry", fingerprint, GroupRecordKind.UserMutation, 4, 2, GroupReserveKit.Unlogged);
+        _ = await Assert.That(state.TryReleaseUnresolved("scope", "entry", 4, 2, GroupRecordKind.Control)).IsFalse();
+        _ = await Assert.That(state.HasUnresolvedThrough(4)).IsTrue();
     }
 
     /// <summary>A pin that answers no retry takes no capacity from a client operation, before or after it is dropped.</summary>
@@ -139,12 +94,41 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
         _ = await Assert.That(readmitted).IsEqualTo(GroupIdempotencyReserveResult.Success);
     }
 
+    /// <summary>An expiration tombstone is pinned past the capacity while in flight and leaves no outcome once it resolves.</summary>
+    [Test]
+    public async Task ExpirationBypassesCapacity()
+    {
+        var state = new GroupIdempotencyState(1, TimeSpan.FromHours(1), new FakeTimeProvider(DateTimeOffset.UtcNow));
+        _ = state.Reserve("client", "first", [1], GroupRecordKind.UserMutation, 1UL, 1UL, GroupReserveKit.Unlogged);
+        _ = state.TryResolve("client", "first", new byte[] { 2 }, 1UL, 1UL);
+
+        var reserved = state.Reserve("expire", "tombstone", [3], GroupRecordKind.Expiration, 2UL, 1UL, GroupReserveKit.Unlogged);
+        var pinned = state.HasUnresolvedThrough(2UL);
+        var resolved = state.TryResolve("expire", "tombstone", new byte[] { 4 }, 2UL, 1UL);
+
+        _ = await Assert.That(reserved).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(pinned).IsTrue();
+        _ = await Assert.That(resolved).IsTrue();
+        _ = await Assert.That(state.Lookup("expire", "tombstone", [3], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That(state.HasUnresolvedThrough(2UL)).IsFalse();
+        _ = await Assert.That(state.ExportResolved(out _).Count).IsEqualTo(1);
+    }
+
     /// <summary>An expiration outcome is neither restored by a rebuild nor kept by a follower apply, which drops its pin.</summary>
     [Test]
     public async Task ExpirationOutcomeIsNeverRetained()
     {
         var state = new GroupIdempotencyState(4, TimeSpan.FromHours(1), new FakeTimeProvider(DateTimeOffset.UtcNow));
-        var expiration = new GroupIdempotencyRecord("expire", "tombstone", new byte[] { 1 }, new byte[] { 2 }, GroupRecordKind.Expiration, DateTime.UnixEpoch, DateTime.UnixEpoch, 3UL, 1UL);
+        var expiration = new GroupIdempotencyRecord(
+            "expire",
+            "tombstone",
+            new byte[] { 1 },
+            new byte[] { 2 },
+            GroupRecordKind.Expiration,
+            DateTime.UnixEpoch,
+            DateTime.UnixEpoch,
+            3UL,
+            1UL);
         _ = state.Reserve("expire", "tombstone", [1], GroupRecordKind.Expiration, 3UL, 1UL, GroupReserveKit.Logged);
 
         var restored = state.RestoreOutcome(in expiration, TimeSpan.Zero);
@@ -164,10 +148,12 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
         var state = new GroupIdempotencyState(1, TimeSpan.FromHours(1), clock);
 
         // First reservation pins the only capacity slot at (4, 2).
-        _ = await Assert.That(state.Reserve("client", "operation", [1], GroupRecordKind.UserMutation, 4UL, 2UL, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(state.Reserve("client", "operation", [1], GroupRecordKind.UserMutation, 4UL, 2UL, GroupReserveKit.Unlogged))
+                        .IsEqualTo(GroupIdempotencyReserveResult.Success);
 
         // The operation is re-appended at new coordinates; the record must track them, not keep stale (4, 2).
-        _ = await Assert.That(state.Reserve("client", "operation", [1], GroupRecordKind.UserMutation, 10UL, 3UL, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(state.Reserve("client", "operation", [1], GroupRecordKind.UserMutation, 10UL, 3UL, GroupReserveKit.Unlogged))
+                        .IsEqualTo(GroupIdempotencyReserveResult.Success);
 
         // TryResolve against the new coordinates must succeed (previously failed on the stale coordinates).
         _ = await Assert.That(state.TryResolve("client", "operation", new byte[] { 7, 8 }, 10UL, 3UL)).IsTrue();
@@ -179,7 +165,8 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
         state.Expire();
         _ = await Assert.That(state.Lookup("client", "operation", [1], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
 
-        _ = await Assert.That(state.Reserve("client", "operation", [1], GroupRecordKind.UserMutation, 20UL, 4UL, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(state.Reserve("client", "operation", [1], GroupRecordKind.UserMutation, 20UL, 4UL, GroupReserveKit.Unlogged))
+                        .IsEqualTo(GroupIdempotencyReserveResult.Success);
     }
 
     /// <summary>Repeated resolution with identical coordinates fails and keeps the original outcome and resolution timestamp.</summary>
@@ -211,7 +198,8 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
         _ = await Assert.That(state.TryResolve("client", "operation", new byte[] { 7, 8 }, 4UL, 2UL)).IsTrue();
 
         // Re-reserving the same fingerprint at new coordinates must succeed without touching the resolved record's coordinates.
-        _ = await Assert.That(state.Reserve("client", "operation", [1], GroupRecordKind.UserMutation, 10UL, 3UL, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(state.Reserve("client", "operation", [1], GroupRecordKind.UserMutation, 10UL, 3UL, GroupReserveKit.Unlogged))
+                        .IsEqualTo(GroupIdempotencyReserveResult.Success);
 
         // TryResolve against the new coordinates must fail because the record never moved there.
         _ = await Assert.That(state.TryResolve("client", "operation", new byte[] { 9 }, 10UL, 3UL)).IsFalse();
@@ -256,7 +244,8 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
 
         _ = await Assert.That(state.Lookup("client", "op1", [1], out _)).IsEqualTo(GroupIdempotencyLookup.Found);
         _ = await Assert.That(state.Lookup("client", "op3", [3], out _)).IsEqualTo(GroupIdempotencyLookup.Found);
-        _ = await Assert.That(state.Reserve("client", "op4", [4], GroupRecordKind.UserMutation, 4UL, 1UL, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.CapacityExceeded);
+        _ = await Assert.That(state.Reserve("client", "op4", [4], GroupRecordKind.UserMutation, 4UL, 1UL, GroupReserveKit.Unlogged))
+                        .IsEqualTo(GroupIdempotencyReserveResult.CapacityExceeded);
     }
 
     /// <summary>RestoreFromSnapshot rejects unresolved records that violate the snapshot contract.</summary>
@@ -375,7 +364,8 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
         _ = await Assert.That(state.Lookup("client", "operation", [2], out _)).IsEqualTo(GroupIdempotencyLookup.Mismatch);
 
         // Re-reserving the same identity with a differing fingerprint must be rejected rather than treated as idempotent.
-        _ = await Assert.That(state.Reserve("client", "operation", [2], GroupRecordKind.UserMutation, 4UL, 2UL, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.FingerprintMismatch);
+        _ = await Assert.That(state.Reserve("client", "operation", [2], GroupRecordKind.UserMutation, 4UL, 2UL, GroupReserveKit.Unlogged))
+                        .IsEqualTo(GroupIdempotencyReserveResult.FingerprintMismatch);
     }
 
     /// <summary>Durable tail truncation releases reservations carried by the removed indexes.</summary>
@@ -408,10 +398,51 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
          */
         static FollowerLogAppendRequest Append(ulong index, ulong term, string payload)
         {
-            return new FollowerLogAppendRequest("leader", term, index - 1UL, index == 1UL ? 0UL : 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(index, term, Encoding.UTF8.GetBytes(payload))));
+            return new FollowerLogAppendRequest(
+                "leader",
+                term,
+                index - 1UL,
+                index == 1UL ? 0UL : 1UL,
+                0UL,
+                ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(index, term, Encoding.UTF8.GetBytes(payload))));
         }
     }
 
-    private static GroupIdempotencyRecord Outcome(string operationId, ulong logIndex) =>
-        new("client", operationId, new byte[] { 1 }, new byte[] { 200 }, GroupRecordKind.UserMutation, DateTime.UnixEpoch, DateTime.UnixEpoch, logIndex, 1UL);
+    /// <summary>
+    /// An unresolved record counts for every index at or above its journal index and for none below it; resolved records never count,
+    /// and a record stops counting once it resolves.
+    /// </summary>
+    /// <param name="kindName">The record kind of the unresolved reservation.</param>
+    [Test]
+    [Arguments(nameof(GroupRecordKind.UserMutation))]
+    [Arguments(nameof(GroupRecordKind.Expiration))]
+    [Arguments(nameof(GroupRecordKind.LeaderTerm))]
+    public async Task UnresolvedThroughBoundaries(string kindName)
+    {
+        var state = new GroupIdempotencyState(4, TimeSpan.FromHours(1), TimeProvider.System);
+        _ = state.Reserve("client", "resolved", [1], GroupRecordKind.UserMutation, 2UL, 1UL, GroupReserveKit.Unlogged);
+        _ = state.TryResolve("client", "resolved", new byte[] { 2 }, 2UL, 1UL);
+        var kind = Enum.Parse<GroupRecordKind>(kindName);
+        _ = state.Reserve("client", "in-flight", [3], kind, 5UL, 1UL, GroupReserveKit.Unlogged);
+
+        _ = await Assert.That(state.HasUnresolvedThrough(0UL)).IsFalse();
+        _ = await Assert.That(state.HasUnresolvedThrough(4UL)).IsFalse();
+        _ = await Assert.That(state.HasUnresolvedThrough(5UL)).IsTrue();
+        _ = await Assert.That(state.HasUnresolvedThrough(ulong.MaxValue)).IsTrue();
+
+        _ = state.TryResolve("client", "in-flight", new byte[] { 4 }, 5UL, 1UL);
+
+        _ = await Assert.That(state.HasUnresolvedThrough(ulong.MaxValue)).IsFalse();
+    }
+
+    private static GroupIdempotencyRecord Outcome(string operationId, ulong logIndex) => new(
+        "client",
+        operationId,
+        new byte[] { 1 },
+        new byte[] { 200 },
+        GroupRecordKind.UserMutation,
+        DateTime.UnixEpoch,
+        DateTime.UnixEpoch,
+        logIndex,
+        1UL);
 }

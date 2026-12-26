@@ -69,8 +69,8 @@ internal static class RegisterLinearizability
 
     private sealed class Search
     {
-        private readonly Operation[] _operations;
         private readonly CancellationToken _cancellationToken;
+        private readonly Operation[] _operations;
         private readonly HashSet<(BigInteger Remaining, long Value)> _rejected = [];
         private readonly bool[] _used;
 
@@ -148,13 +148,13 @@ internal static class RegisterLinearizability
                 Applied = applied;
             }
 
-            internal long Value { get; }
+            internal int Applied { get; }
 
             internal int First { get; }
 
-            internal int Applied { get; }
-
             internal int Next { get; set; }
+
+            internal long Value { get; }
         }
     }
 }

@@ -17,17 +17,17 @@ internal static class ConnectionPrefaceTransport
             Native = new SessionConnection("preface", Transport, null, null, CancellationToken.None, CancellationToken.None);
         }
 
-        internal Pipe Incoming { get; }
-
-        internal Pipe Outgoing { get; } = new();
-
-        internal SessionConnection Native { get; }
-
-        internal IDuplexPipe Transport { get; set; }
+        internal bool Aborted => Native.ConnectionClosed.IsCancellationRequested;
 
         internal CancellationToken ConnectionClosed => Native.ConnectionClosed;
 
-        internal bool Aborted => Native.ConnectionClosed.IsCancellationRequested;
+        internal Pipe Incoming { get; }
+
+        internal SessionConnection Native { get; }
+
+        internal Pipe Outgoing { get; } = new();
+
+        internal IDuplexPipe Transport { get; set; }
 
         public async ValueTask DisposeAsync()
         {

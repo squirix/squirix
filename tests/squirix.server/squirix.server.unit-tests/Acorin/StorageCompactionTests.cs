@@ -25,25 +25,51 @@ namespace Squirix.Server.UnitTests.Acorin;
 /// <summary>Verifies which files compaction owns and how it bounds backing storage.</summary>
 public sealed class StorageCompactionTests
 {
-    /// <summary>A similarly named independent store survives another store's recovery sweep.</summary>
+    /// <summary>When the backing write budget is exhausted the write fails before publishing a value.</summary>
     [Test]
-    public async Task RecoveryKeepsIndependentStore()
+    public async Task BudgetRejectsWriteWithoutDiskSpace()
+    {
+        const int budget = (128 << 20) + (128 << 10);
+        using var store = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), budget);
+        var original = store.Write(SlotValue.FromText("value"), default);
+        _ = await Assert.That(original.IsReference).IsTrue();
+
+        _ = NodeExceptionAssert.For<PressureException>().Throws(
+            (store, original),
+            static state =>
+            {
+                var oversized = SlotValue.FromBinary(GC.AllocateUninitializedArray<byte>(budget));
+                _ = state.store.Write(oversized, state.original);
+            });
+        _ = await Assert.That(store.Read(original).Memory.Span.SequenceEqual("value"u8)).IsTrue();
+    }
+
+    /// <summary>A committed replacement stays readable when the backing quota is full.</summary>
+    [Test]
+    public async Task CommittedValueCanStayInRam()
+    {
+        using var store = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), 128L << 20, true);
+        var value = store.Write(SlotValue.FromText("committed"), default);
+        _ = await Assert.That(value.IsReference).IsFalse();
+        _ = await Assert.That(value.Memory.Span.SequenceEqual("committed"u8)).IsTrue();
+    }
+
+    /// <summary>An expired dirty replacement masks its older backing value throughout scratch compaction.</summary>
+    [Test]
+    public async Task ExpiredReplacementMasksBackingValue()
     {
         using var directory = new TempDirectory("acorin");
-        var primary = Path.Join(directory, "cache");
-        var sibling = primary + ".compact-0123456789abcdef0123456789abcdef";
-        SaveValue(primary);
-        SaveValue(sibling);
-        using (var recovered = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), primary, 64, 128L << 20, 1))
-        {
-            _ = recovered.Compact(0);
-            _ = recovered.CreateRecoveryPoint();
-        }
+        using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "cache"), 64, 128L << 20, maxSets: 1);
+        store.Set("key"u8, "old"u8);
+        store.Flush();
+        store.Set("key"u8, "new"u8, 5);
+        _ = store.Compact(5, flushResidents: false);
+        _ = await Assert.That(store.Get("key"u8, [], 4, out var fromRam)).IsEqualTo(3);
+        _ = await Assert.That(fromRam).IsTrue();
 
-        using var other = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), sibling, 64, 128L << 20, 1);
-        var value = new byte["data"u8.Length];
-        _ = await Assert.That(other.Get("key"u8, value, 0, out _)).IsEqualTo(value.Length);
-        _ = await Assert.That(value.AsSpan().SequenceEqual("data"u8)).IsTrue();
+        _ = await Assert.That(store.Get("key"u8, [], 5, out fromRam)).IsEqualTo(-1);
+        _ = await Assert.That(fromRam).IsFalse();
+        _ = await Assert.That(store.Get("key"u8, [], 5, out _)).IsEqualTo(-1);
     }
 
     /// <summary>A failed copy closes its candidate index and leaves the active generation readable.</summary>
@@ -92,100 +118,25 @@ public sealed class StorageCompactionTests
         }
     }
 
-    /// <summary>A tombstone does not reference the end of the external value file.</summary>
+    /// <summary>A full compaction candidate leaves live backing data readable and allows retry.</summary>
+    /// <exception cref="IOException">The candidate factory simulates a full scratch volume.</exception>
     [Test]
-    public async Task TombstoneUsesZeroValueOffset()
-    {
-        using var directory = new TempDirectory("acorin");
-        var path = Path.Join(directory, "cache");
-        using (var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), path, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null))
-        {
-            store.Set(7, "external"u8, new byte[2048], 0);
-            store.Remove(7, "external"u8);
-        }
-
-        const long offset = (64 * sizeof(long)) + 40 + 8 + 32;
-        _ = await Assert.That(ReadOffset(path, offset)).IsEqualTo(0L);
-    }
-
-    /// <summary>Churning resident-only values leaves the on-disk directory unchanged.</summary>
-    [Test]
-    public async Task ResidentRemovalsLeaveNoTombstones()
+    public async Task FullCompactionKeepsActiveGeneration()
     {
         using var directory = new TempDirectory("acorin");
         using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "cache"), 64, 128L << 20, maxSets: 1);
-        var size = store.BackingBytes;
-        for (var i = 0; i < 128; i++)
-        {
-            store.Set("key"u8, "value"u8);
-            store.Remove("key"u8);
-        }
-
-        _ = await Assert.That(store.BackingBytes).IsEqualTo(size);
-    }
-
-    /// <summary>When the backing write budget is exhausted the write fails before publishing a value.</summary>
-    [Test]
-    public async Task BudgetRejectsWriteWithoutDiskSpace()
-    {
-        const int budget = (128 << 20) + (128 << 10);
-        using var store = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), budget);
-        var original = store.Write(SlotValue.FromText("value"), default);
-        _ = await Assert.That(original.IsReference).IsTrue();
-
-        _ = NodeExceptionAssert.For<PressureException>().Throws(
-            (store, original),
-            static state =>
-            {
-                var oversized = SlotValue.FromBinary(GC.AllocateUninitializedArray<byte>(budget));
-                _ = state.store.Write(oversized, state.original);
-            });
-        _ = await Assert.That(store.Read(original).Memory.Span.SequenceEqual("value"u8)).IsTrue();
-    }
-
-    /// <summary>A committed replacement stays readable when the backing quota is full.</summary>
-    [Test]
-    public async Task CommittedValueCanStayInRam()
-    {
-        using var store = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), 128L << 20, true);
-        var value = store.Write(SlotValue.FromText("committed"), default);
-        _ = await Assert.That(value.IsReference).IsFalse();
-        _ = await Assert.That(value.Memory.Span.SequenceEqual("committed"u8)).IsTrue();
-    }
-
-    /// <summary>An expired RAM-only value needs no tombstone or backing write.</summary>
-    /// <exception cref="IOException">The test unexpectedly reaches backing publication.</exception>
-    [Test]
-    public async Task ResidentOnlyExpirySkipsBackingWrite()
-    {
-        using var directory = new TempDirectory("acorin");
-        using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "cache"), 64, 128L << 20, maxSets: 1);
-        store.Set("key"u8, "value"u8, 5);
-        store.BeforeHeadPublication = static () => throw new IOException("Unexpected tombstone.");
-        var bytes = store.BackingBytes;
-        _ = await Assert.That(store.Get("key"u8, [], 5, out var resident)).IsEqualTo(-1);
-        _ = await Assert.That(resident).IsFalse();
-        _ = await Assert.That(store.BackingBytes).IsEqualTo(bytes);
-    }
-
-    /// <summary>Scratch cleanup removes abandoned data and preserves another active instance.</summary>
-    /// <exception cref="SkipTestException">Thrown when the platform does not enforce lease sharing.</exception>
-    [Test]
-    public async Task ReclaimKeepsOwnedScratchDirectory()
-    {
-        using var root = new TempDirectory("acorin");
-        using var active = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
-        ScratchLeaseProbe.RequireExclusiveLease(active.Path + ".lease");
-        var abandoned = Path.Join(root, "squirix-acorin-v2-" + Guid.NewGuid().ToString("N"));
-        _ = Directory.CreateDirectory(abandoned);
-        await File.WriteAllBytesAsync(abandoned + ".lease", [], CancellationToken.None);
-        await File.WriteAllBytesAsync(Path.Join(abandoned, "payloads"), [], CancellationToken.None);
-        await File.WriteAllBytesAsync(Path.Join(active.Path, "payloads"), [], CancellationToken.None);
-
-        using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
-        _ = await Assert.That(Directory.Exists(abandoned)).IsFalse();
-        _ = await Assert.That(File.Exists(abandoned + ".lease")).IsFalse();
-        _ = await Assert.That(File.Exists(Path.Join(active.Path, "payloads"))).IsTrue();
+        store.Set("key"u8, "backing"u8);
+        store.Flush();
+        _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws(
+            store,
+            static candidate => _ = candidate.Compact(
+                0,
+                static (_, _) => throw new IOException(
+                    "Scratch exhausted.",
+                    OperatingSystem.IsWindows() ? ScratchCapacityException.WindowsDiskFull : ScratchCapacityException.UnixNoSpace)));
+        _ = await Assert.That(ReadsExpectedBackingValue(store)).IsTrue();
+        _ = store.Compact(0);
+        _ = await Assert.That(store.Get("key"u8, [], 0, out _)).IsEqualTo(7);
     }
 
     /// <summary>LFU can decline an insertion without attempting to write an oversized value.</summary>
@@ -210,80 +161,6 @@ public sealed class StorageCompactionTests
         _ = await Assert.That(cache.GetValue(third, token).Found).IsFalse();
         _ = await Assert.That(cache.GetValue(first, token).Found).IsTrue();
         _ = await Assert.That(cache.GetValue(second, token).Found).IsTrue();
-    }
-
-    /// <summary>A committed RAM replacement retires the Acorin record previously owned by its slot.</summary>
-    [Test]
-    public async Task ReplacementRetiresAcorinRecord()
-    {
-        using var store = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), (128L << 20) + (128 << 10), true);
-        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, payloads: store);
-        var key = SlotKey.Default("key");
-        var token = CancellationToken.None;
-        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("before")), token);
-
-        _ = await Assert.That(FindKeyRecord(store, key)).IsNotNull();
-        _ = await Assert.That(cache.GetValue(key, token).Value.Memory.Span.SequenceEqual("before"u8)).IsTrue();
-        var pressure = store.Write(SlotValue.FromBinary(new byte[16 << 20]), default);
-        _ = await Assert.That(pressure.IsReference).IsTrue();
-
-        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("after")), token);
-        var result = cache.GetValue(key, token);
-        _ = await Assert.That(result.Found).IsTrue();
-        _ = await Assert.That(result.Value.Memory.Span.SequenceEqual("after"u8)).IsTrue();
-        _ = await Assert.That(FindKeyRecord(store, key)).IsNull();
-    }
-
-    /// <summary>A full compaction candidate leaves live backing data readable and allows retry.</summary>
-    /// <exception cref="IOException">The candidate factory simulates a full scratch volume.</exception>
-    [Test]
-    public async Task FullCompactionKeepsActiveGeneration()
-    {
-        using var directory = new TempDirectory("acorin");
-        using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "cache"), 64, 128L << 20, maxSets: 1);
-        store.Set("key"u8, "backing"u8);
-        store.Flush();
-        _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws(
-            store,
-            static candidate => _ = candidate.Compact(
-                0,
-                static (_, _) => throw new IOException(
-                    "Scratch exhausted.",
-                    OperatingSystem.IsWindows() ? ScratchCapacityException.WindowsDiskFull : ScratchCapacityException.UnixNoSpace)));
-        _ = await Assert.That(ReadsExpectedBackingValue(store)).IsTrue();
-        _ = store.Compact(0);
-        _ = await Assert.That(store.Get("key"u8, [], 0, out _)).IsEqualTo(7);
-    }
-
-    /// <summary>Recovery can restore a value when ordinary writes would exceed the backing quota.</summary>
-    [Test]
-    public async Task RecoveryCanRestoreBeyondQuota()
-    {
-        using var store = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), 128L << 20);
-        var physical = new NodeCache<SlotValue>(TimeProvider.System, null, payloads: store);
-        var key = SlotKey.Default("key");
-        await physical.InsertRecoveryAsync(key, new SlotEntry<SlotValue>(SlotValue.FromText("restored")), CancellationToken.None);
-        var restored = physical.GetValue(key, CancellationToken.None);
-        _ = await Assert.That(restored.Found).IsTrue();
-        _ = await Assert.That(restored.Value.Memory.Span.SequenceEqual("restored"u8)).IsTrue();
-    }
-
-    /// <summary>An expired dirty replacement masks its older backing value throughout scratch compaction.</summary>
-    [Test]
-    public async Task ExpiredReplacementMasksBackingValue()
-    {
-        using var directory = new TempDirectory("acorin");
-        using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "cache"), 64, 128L << 20, maxSets: 1);
-        store.Set("key"u8, "old"u8);
-        store.Flush();
-        store.Set("key"u8, "new"u8, 5);
-        _ = store.Compact(5, flushResidents: false);
-        _ = await Assert.That(store.Get("key"u8, [], 4, out var fromRam)).IsEqualTo(3);
-        _ = await Assert.That(fromRam).IsTrue();
-
-        _ = await Assert.That(store.Get("key"u8, [], 5, out fromRam)).IsEqualTo(-1);
-        _ = await Assert.That(fromRam).IsFalse();
-        _ = await Assert.That(store.Get("key"u8, [], 5, out _)).IsEqualTo(-1);
     }
 
     /// <summary>A locked obsolete checkpoint neither fails a new checkpoint nor prevents reopening.</summary>
@@ -315,6 +192,76 @@ public sealed class StorageCompactionTests
         _ = await Assert.That(File.Exists(oldCheckpoint)).IsFalse();
     }
 
+    /// <summary>Checkpoint publication accepts Windows paths beyond the legacy Win32 limit.</summary>
+    /// <exception cref="SkipTestException">This scenario applies only to Windows.</exception>
+    [Test]
+    public async Task PublishesWindowsLongPath()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new SkipTestException("The legacy path limit applies only to Windows.");
+
+        using var directory = new TempDirectory("acorin");
+        var nested = Directory.CreateDirectory(Path.Join(directory, new string('a', 130), new string('b', 130)));
+        var path = Path.Join(nested.FullName, "cache");
+        SaveValue(path);
+        using var restored = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
+        _ = await Assert.That(restored.Get("key"u8, [], 0, out _)).IsEqualTo(4);
+    }
+
+    /// <summary>Scratch cleanup removes abandoned data and preserves another active instance.</summary>
+    /// <exception cref="SkipTestException">Thrown when the platform does not enforce lease sharing.</exception>
+    [Test]
+    public async Task ReclaimKeepsOwnedScratchDirectory()
+    {
+        using var root = new TempDirectory("acorin");
+        using var active = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
+        ScratchLeaseProbe.RequireExclusiveLease(active.Path + ".lease");
+        var abandoned = Path.Join(root, "squirix-acorin-v2-" + Guid.NewGuid().ToString("N"));
+        _ = Directory.CreateDirectory(abandoned);
+        await File.WriteAllBytesAsync(abandoned + ".lease", [], CancellationToken.None);
+        await File.WriteAllBytesAsync(Path.Join(abandoned, "payloads"), [], CancellationToken.None);
+        await File.WriteAllBytesAsync(Path.Join(active.Path, "payloads"), [], CancellationToken.None);
+
+        using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
+        _ = await Assert.That(Directory.Exists(abandoned)).IsFalse();
+        _ = await Assert.That(File.Exists(abandoned + ".lease")).IsFalse();
+        _ = await Assert.That(File.Exists(Path.Join(active.Path, "payloads"))).IsTrue();
+    }
+
+    /// <summary>Recovery can restore a value when ordinary writes would exceed the backing quota.</summary>
+    [Test]
+    public async Task RecoveryCanRestoreBeyondQuota()
+    {
+        using var store = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), 128L << 20);
+        var physical = new NodeCache<SlotValue>(TimeProvider.System, null, payloads: store);
+        var key = SlotKey.Default("key");
+        await physical.InsertRecoveryAsync(key, new SlotEntry<SlotValue>(SlotValue.FromText("restored")), CancellationToken.None);
+        var restored = physical.GetValue(key, CancellationToken.None);
+        _ = await Assert.That(restored.Found).IsTrue();
+        _ = await Assert.That(restored.Value.Memory.Span.SequenceEqual("restored"u8)).IsTrue();
+    }
+
+    /// <summary>A similarly named independent store survives another store's recovery sweep.</summary>
+    [Test]
+    public async Task RecoveryKeepsIndependentStore()
+    {
+        using var directory = new TempDirectory("acorin");
+        var primary = Path.Join(directory, "cache");
+        var sibling = primary + ".compact-0123456789abcdef0123456789abcdef";
+        SaveValue(primary);
+        SaveValue(sibling);
+        using (var recovered = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), primary, 64, 128L << 20, 1))
+        {
+            _ = recovered.Compact(0);
+            _ = recovered.CreateRecoveryPoint();
+        }
+
+        using var other = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), sibling, 64, 128L << 20, 1);
+        var value = new byte["data"u8.Length];
+        _ = await Assert.That(other.Get("key"u8, value, 0, out _)).IsEqualTo(value.Length);
+        _ = await Assert.That(value.AsSpan().SequenceEqual("data"u8)).IsTrue();
+    }
+
     /// <summary>A store rejects an unsupported ancestor link before creating its backing files.</summary>
     /// <exception cref="SkipTestException">Creating symlinks requires privileges on some Windows hosts.</exception>
     [Test]
@@ -341,20 +288,73 @@ public sealed class StorageCompactionTests
         _ = await Assert.That(File.Exists(Path.Join(real, "cache"))).IsFalse();
     }
 
-    /// <summary>Checkpoint publication accepts Windows paths beyond the legacy Win32 limit.</summary>
-    /// <exception cref="SkipTestException">This scenario applies only to Windows.</exception>
+    /// <summary>A committed RAM replacement retires the Acorin record previously owned by its slot.</summary>
     [Test]
-    public async Task PublishesWindowsLongPath()
+    public async Task ReplacementRetiresAcorinRecord()
     {
-        if (!OperatingSystem.IsWindows())
-            throw new SkipTestException("The legacy path limit applies only to Windows.");
+        using var store = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), (128L << 20) + (128 << 10), true);
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, payloads: store);
+        var key = SlotKey.Default("key");
+        var token = CancellationToken.None;
+        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("before")), token);
 
+        _ = await Assert.That(FindKeyRecord(store, key)).IsNotNull();
+        _ = await Assert.That(cache.GetValue(key, token).Value.Memory.Span.SequenceEqual("before"u8)).IsTrue();
+        var pressure = store.Write(SlotValue.FromBinary(new byte[16 << 20]), default);
+        _ = await Assert.That(pressure.IsReference).IsTrue();
+
+        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("after")), token);
+        var result = cache.GetValue(key, token);
+        _ = await Assert.That(result.Found).IsTrue();
+        _ = await Assert.That(result.Value.Memory.Span.SequenceEqual("after"u8)).IsTrue();
+        _ = await Assert.That(FindKeyRecord(store, key)).IsNull();
+    }
+
+    /// <summary>An expired RAM-only value needs no tombstone or backing write.</summary>
+    /// <exception cref="IOException">The test unexpectedly reaches backing publication.</exception>
+    [Test]
+    public async Task ResidentOnlyExpirySkipsBackingWrite()
+    {
         using var directory = new TempDirectory("acorin");
-        var nested = Directory.CreateDirectory(Path.Join(directory, new string('a', 130), new string('b', 130)));
-        var path = Path.Join(nested.FullName, "cache");
-        SaveValue(path);
-        using var restored = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
-        _ = await Assert.That(restored.Get("key"u8, [], 0, out _)).IsEqualTo(4);
+        using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "cache"), 64, 128L << 20, maxSets: 1);
+        store.Set("key"u8, "value"u8, 5);
+        store.BeforeHeadPublication = static () => throw new IOException("Unexpected tombstone.");
+        var bytes = store.BackingBytes;
+        _ = await Assert.That(store.Get("key"u8, [], 5, out var resident)).IsEqualTo(-1);
+        _ = await Assert.That(resident).IsFalse();
+        _ = await Assert.That(store.BackingBytes).IsEqualTo(bytes);
+    }
+
+    /// <summary>Churning resident-only values leaves the on-disk directory unchanged.</summary>
+    [Test]
+    public async Task ResidentRemovalsLeaveNoTombstones()
+    {
+        using var directory = new TempDirectory("acorin");
+        using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory, "cache"), 64, 128L << 20, maxSets: 1);
+        var size = store.BackingBytes;
+        for (var i = 0; i < 128; i++)
+        {
+            store.Set("key"u8, "value"u8);
+            store.Remove("key"u8);
+        }
+
+        _ = await Assert.That(store.BackingBytes).IsEqualTo(size);
+    }
+
+    /// <summary>A tombstone does not reference the end of the external value file.</summary>
+    [Test]
+    public async Task TombstoneUsesZeroValueOffset()
+    {
+        using var directory = new TempDirectory("acorin");
+        var path = Path.Join(directory, "cache");
+        using (var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), path, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null))
+        {
+            store.Set(7, "external"u8, new byte[2048], 0);
+            store.Remove(7, "external"u8);
+        }
+
+        const long offset = (64 * sizeof(long)) + 40 + 8 + 32;
+        _ = await Assert.That(ReadOffset(path, offset)).IsEqualTo(0L);
     }
 
     private static byte[]? FindKeyRecord(PayloadStore store, SlotKey key)
@@ -362,12 +362,6 @@ public sealed class StorageCompactionTests
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
         using var encoded = new KeyedSlotIndex<SlotValue>.EncodedKey(in lookup, stackalloc byte[256]);
         return store.ReadKeyed(encoded.Bytes).Array;
-    }
-
-    private static bool ReadsExpectedBackingValue(MemoryStore store)
-    {
-        Span<byte> bytes = stackalloc byte[7];
-        return store.Get("key"u8, bytes, 0, out _) == bytes.Length && bytes.SequenceEqual("backing"u8);
     }
 
     private static long ReadOffset(string path, long offset)
@@ -383,6 +377,12 @@ public sealed class StorageCompactionTests
         }
 
         return BinaryPrimitives.ReadInt64LittleEndian(bytes);
+    }
+
+    private static bool ReadsExpectedBackingValue(MemoryStore store)
+    {
+        Span<byte> bytes = stackalloc byte[7];
+        return store.Get("key"u8, bytes, 0, out _) == bytes.Length && bytes.SequenceEqual("backing"u8);
     }
 
     private static void SaveValue(string path)

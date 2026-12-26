@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 
@@ -7,10 +8,10 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <summary>Proposes geometry from one bounded window. Placement feasibility and the committed reservation remain separate gates.</summary>
 internal static class RangeSplitPlanner
 {
-    private const int MinimumRequests = 100;
     private const int MaximumAgeMilliseconds = 20_000;
     private const int MaximumBins = 256;
     private const int MinimumHashes = 2;
+    private const int MinimumRequests = 100;
 
     internal enum Result
     {
@@ -69,35 +70,6 @@ internal static class RangeSplitPlanner
         return Result.Planned;
     }
 
-    private static Result Validate(CatalogCheckpoint state, in Request request, ReadOnlySpan<Sample> samples)
-    {
-        var parent = request.Parent;
-        if (state.ClusterId != request.Cluster || state.Revision != request.Revision ||
-            state.Ranges is not { Revision: > 0 } ranges || !ranges.Routes.AsSpan().Contains(parent) ||
-            request.AgeMilliseconds is < 0 or > MaximumAgeMilliseconds)
-            return Result.Stale;
-
-        if (state.Revision == ulong.MaxValue || parent.Epoch == ulong.MaxValue)
-            return Result.Overflow;
-
-        if (request.PlanId == Guid.Empty || request.Attempt == Guid.Empty || request.Configuration == 0 ||
-            request.Left == Guid.Empty || request.Right == Guid.Empty || request.Left == request.Right ||
-            request.Left == parent.Id || request.Right == parent.Id)
-            return Result.InvalidIdentity;
-
-        if (request.CompletedRequests < MinimumRequests || samples.IsEmpty)
-            return Result.InsufficientSamples;
-        if (samples.Length > MaximumBins)
-            return Result.InvalidSample;
-        foreach (var sample in samples)
-        {
-            if (sample.Weight <= 0 || sample.Hash < parent.Start || sample.Hash >= parent.End)
-                return Result.InvalidSample;
-        }
-
-        return Result.Planned;
-    }
-
     private static Result FindBoundary(Span<Sample> bins, out ulong boundary)
     {
         boundary = 0;
@@ -138,10 +110,34 @@ internal static class RangeSplitPlanner
         return best == long.MaxValue ? Result.InsufficientHashes : Result.Planned;
     }
 
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
-    internal readonly record struct Sample(ulong Hash, long Weight);
+    private static Result Validate(CatalogCheckpoint state, in Request request, ReadOnlySpan<Sample> samples)
+    {
+        var parent = request.Parent;
+        if (state.ClusterId != request.Cluster || state.Revision != request.Revision || state.Ranges is not { Revision: > 0 } ranges || !ranges.Routes.AsSpan().Contains(parent) ||
+            request.AgeMilliseconds is < 0 or > MaximumAgeMilliseconds)
+            return Result.Stale;
 
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+        if (state.Revision == ulong.MaxValue || parent.Epoch == ulong.MaxValue)
+            return Result.Overflow;
+
+        if (request.PlanId == Guid.Empty || request.Attempt == Guid.Empty || request.Configuration == 0 || request.Left == Guid.Empty || request.Right == Guid.Empty ||
+            request.Left == request.Right || request.Left == parent.Id || request.Right == parent.Id)
+            return Result.InvalidIdentity;
+
+        if (request.CompletedRequests < MinimumRequests || samples.IsEmpty)
+            return Result.InsufficientSamples;
+        if (samples.Length > MaximumBins)
+            return Result.InvalidSample;
+        foreach (var sample in samples)
+        {
+            if (sample.Weight <= 0 || sample.Hash < parent.Start || sample.Hash >= parent.End)
+                return Result.InvalidSample;
+        }
+
+        return Result.Planned;
+    }
+
+    [StructLayout(LayoutKind.Auto)]
     internal readonly record struct Request(
         Guid Cluster,
         ulong Revision,
@@ -153,4 +149,7 @@ internal static class RangeSplitPlanner
         Guid Right,
         long AgeMilliseconds,
         long CompletedRequests);
+
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct Sample(ulong Hash, long Weight);
 }

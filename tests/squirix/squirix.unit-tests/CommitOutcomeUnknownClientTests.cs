@@ -86,7 +86,11 @@ public sealed class CommitOutcomeUnknownClientTests
         if (expireBudget)
             clock.Advance(TimeSpan.FromHours(1));
         _ = release.TrySetResult();
-        var error = await AsyncAssert.ThrowsAsync<CommitOutcomeUnknownException, bool>(new ValueTask<bool>(operation), TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+        var error = await AsyncAssert.ThrowsAsync<CommitOutcomeUnknownException, bool>(
+            new ValueTask<bool>(operation),
+            TimeSpan.FromSeconds(5),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(pending).IsEqualTo(suspend);
         _ = await Assert.That(error.Message).IsEqualTo(CommitOutcomeUnknownException.StableDetail);
@@ -112,10 +116,9 @@ public sealed class CommitOutcomeUnknownClientTests
 
         internal List<SquirixTransportException> Failures { get; } = [];
 
-        internal List<string> OperationIds { get; } = [];
+        internal Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>> InvokeAsync => (_, request, _, _) => HandleAsync(request);
 
-        internal Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>> InvokeAsync =>
-            (_, request, _, _) => HandleAsync(request);
+        internal List<string> OperationIds { get; } = [];
 
         private static string ExtractOperationId<TRequest>(TRequest request) => request switch
         {

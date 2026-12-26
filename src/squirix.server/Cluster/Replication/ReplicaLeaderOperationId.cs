@@ -13,14 +13,14 @@ namespace Squirix.Server.Cluster.Replication;
 /// </remarks>
 internal static class ReplicaLeaderOperationId
 {
+    internal const string MutationKind = "leader-noop";
+
     /// <summary>The operation scope reserved for leader-term no-ops.</summary>
     /// <remarks>
     /// Client mutations use their cache name as the scope. A cache name cannot contain a colon, so no client operation can occupy this
     /// scope or collide with a leader-term identity.
     /// </remarks>
     internal const string OperationScope = "squirix:leader-term";
-
-    internal const string MutationKind = "leader-noop";
 
     private const string Domain = "squirix:leader-term:v1";
 
@@ -56,8 +56,6 @@ internal static class ReplicaLeaderOperationId
         return hash.GetHashAndReset();
     }
 
-    private static void AppendUtf8(IncrementalHash hash, string value) => AppendBytes(hash, Encoding.UTF8.GetBytes(value));
-
     private static void AppendBytes(IncrementalHash hash, ReadOnlySpan<byte> value)
     {
         Span<byte> length = stackalloc byte[sizeof(int)];
@@ -65,4 +63,6 @@ internal static class ReplicaLeaderOperationId
         hash.AppendData(length);
         hash.AppendData(value);
     }
+
+    private static void AppendUtf8(IncrementalHash hash, string value) => AppendBytes(hash, Encoding.UTF8.GetBytes(value));
 }

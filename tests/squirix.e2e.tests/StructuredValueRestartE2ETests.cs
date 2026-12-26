@@ -14,8 +14,8 @@ namespace Squirix.E2ETests;
 [Immutable]
 public sealed class StructuredValueRestartE2ETests
 {
-    private const decimal PreciseDecimal = 12345678901234567.123456789m;
     private const string BigNumber = "12345678901234567890";
+    private const decimal PreciseDecimal = 12345678901234567.123456789m;
     private const string SpacedObject = """{"id": 1,"id": 2, "n":1.2345678901234567890123,"nested":{"a":[1, 2 ,3]}}""";
 
     /// <summary>Decimals and JSON elements retain their exact values before and after restart.</summary>
@@ -25,7 +25,11 @@ public sealed class StructuredValueRestartE2ETests
     {
         const string decimalCacheName = "fidelity-decimal";
         const string elementCacheName = "fidelity-element";
-        await using var cluster = await HostedCluster.StartSingleNodeAsync(nameof(ExactValuesSurviveRestart), persistence: true, timeProvider: TimeProvider.System, cancellationToken: cancellationToken);
+        await using var cluster = await HostedCluster.StartSingleNodeAsync(
+            nameof(ExactValuesSurviveRestart),
+            persistence: true,
+            timeProvider: TimeProvider.System,
+            cancellationToken: cancellationToken);
         var decimals = await cluster.GetCacheAsync<decimal>(decimalCacheName, cancellationToken: cancellationToken);
         var elements = await cluster.GetCacheAsync<JsonElement>(elementCacheName, cancellationToken: cancellationToken);
         await decimals.SetAsync("k", PreciseDecimal, cancellationToken: cancellationToken);

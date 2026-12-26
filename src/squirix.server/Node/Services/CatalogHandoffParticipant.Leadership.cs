@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -14,20 +15,17 @@ internal sealed partial class CatalogHandoffParticipant : IRangeLeadershipHandle
         if (!_catalog.IsMetadataVoter(peer))
             throw new ServerCallException(FrameStatus.PermissionDenied, "Leadership probes require a metadata voter.");
         if (_catalog.Manifest.Version != GenesisManifest.RangeVersion || request.Find(_catalog.Current) is not { } intent ||
-            _committers.FindAuthorized(intent.Group.ToString("N")) is not { } leader ||
-            leader.RunningPipeline is not { } pipeline || leader.Election is not { } election)
+            _committers.FindAuthorized(intent.Group.ToString("N")) is not { } leader || leader.RunningPipeline is not { } pipeline || leader.Election is not { } election)
             return null;
 
         await leader.ConfirmReadAsync(token).ConfigureAwait(false);
         using var guard = await leader.Gate.LockAsync(token).ConfigureAwait(false);
-        if (!ReferenceEquals(pipeline, leader.RunningPipeline) || leader.IsRetiring ||
-            pipeline.VotingConfiguration is not { IsJoint: false } voting || voting.Index != request.Configuration ||
-            election.ReadRoute() is not { HasAuthority: true } view || view.Term != pipeline.Term ||
-            view.HighestObservedTerm > view.Term || view.Term < intent.LeaderTerm ||
-            !_catalog.IsMetadataVoter(peer) || request.Find(_catalog.Current) != intent)
+        if (!ReferenceEquals(pipeline, leader.RunningPipeline) || leader.IsRetiring || pipeline.VotingConfiguration is not { IsJoint: false } voting ||
+            voting.Index != request.Configuration || election.ReadRoute() is not { HasAuthority: true } view || view.Term != pipeline.Term ||
+            view.HighestObservedTerm > view.Term || view.Term < intent.LeaderTerm || !_catalog.IsMetadataVoter(peer) || request.Find(_catalog.Current) != intent)
             return null;
 
-        if (request.RequestElection && view.Term == intent.LeaderTerm && string.Equals(intent.SourceNode, _catalog.LocalNodeId, System.StringComparison.Ordinal))
+        if (request.RequestElection && view.Term == intent.LeaderTerm && string.Equals(intent.SourceNode, _catalog.LocalNodeId, StringComparison.Ordinal))
         {
             token.ThrowIfCancellationRequested();
             _ = RangeVoluntaryTransfer.TryRequest(

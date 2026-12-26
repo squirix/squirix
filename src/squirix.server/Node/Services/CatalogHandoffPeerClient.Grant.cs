@@ -47,15 +47,7 @@ internal sealed partial class CatalogHandoffPeerClient
         throw ServerOpContract.SlotTransferInProgress();
     }
 
-    private bool CurrentGrant(CatalogHostState catalog, RangeGrantFrame request, RangeGrantDecision proof, CatalogCheckpoint? view) =>
-        catalog.IsMetadataVoter(_self) && request.Find(view) == proof;
-
-    private async Task<RangeGrantResult?> ContactGrantAsync(
-        CatalogHostState catalog,
-        RangeGrantFrame request,
-        RangeGrantDecision proof,
-        string node,
-        CancellationToken token)
+    private async Task<RangeGrantResult?> ContactGrantAsync(CatalogHostState catalog, RangeGrantFrame request, RangeGrantDecision proof, string node, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!CurrentGrant(catalog, request, proof, catalog.Current))
@@ -66,9 +58,7 @@ internal sealed partial class CatalogHandoffPeerClient
             PeerOperation.RangeGrant,
             request,
             RangeGrantFrame.Parser,
-            ct => _local is IRangeGrantHandler handler
-                ? handler.ExecuteGrantAsync(node, request, ct)
-                : Task.FromResult<RangeGrantFrame?>(null),
+            ct => _local is IRangeGrantHandler handler ? handler.ExecuteGrantAsync(node, request, ct) : Task.FromResult<RangeGrantFrame?>(null),
             token).ConfigureAwait(false);
         if (reply == null)
             return null;
@@ -82,4 +72,7 @@ internal sealed partial class CatalogHandoffPeerClient
                 ? throw ServerOpContract.SlotTransferInProgress()
                 : reply.Record;
     }
+
+    private bool CurrentGrant(CatalogHostState catalog, RangeGrantFrame request, RangeGrantDecision proof, CatalogCheckpoint? view) =>
+        catalog.IsMetadataVoter(_self) && request.Find(view) == proof;
 }

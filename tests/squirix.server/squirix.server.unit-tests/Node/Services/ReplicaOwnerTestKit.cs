@@ -96,7 +96,8 @@ internal static class ReplicaOwnerTestKit
             _ = await log.AppendAsync(new FollowerLogAppendRequest("n1", currentTerm, index, 1, status.CommitIndex, ReadOnlyMemory<FollowerLogEntry>.Empty), cancellationToken);
     }
 
-    internal static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway) => CreateCommitter(registry, gateway, new StubCache(), NullLogger<ReplicaGroupCommitter>.Instance);
+    internal static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway) =>
+        CreateCommitter(registry, gateway, new StubCache(), NullLogger<ReplicaGroupCommitter>.Instance);
 
     internal static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway, IRequestCache<StoredValue> cache, IServerLogger<ReplicaGroupCommitter> log) =>
         new(registry, new ThreeNodeLocator(), gateway, cache, ("n1", "n1"), new ReplicaTopologyStamp(Fingerprint, 1), log)
@@ -111,7 +112,14 @@ internal static class ReplicaOwnerTestKit
     internal static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway, TimeSpan commitBudget)
     {
         var cache = new StubCache();
-        return new ReplicaGroupCommitter(registry, new ThreeNodeLocator(), gateway, cache, ("n1", "n1"), new ReplicaTopologyStamp(Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
+        return new ReplicaGroupCommitter(
+            registry,
+            new ThreeNodeLocator(),
+            gateway,
+            cache,
+            ("n1", "n1"),
+            new ReplicaTopologyStamp(Fingerprint, 1),
+            NullLogger<ReplicaGroupCommitter>.Instance)
         {
             Clock = TimeProvider.System,
             ShutdownTimeProvider = TimeProvider.System,
@@ -168,10 +176,21 @@ internal static class ReplicaOwnerTestKit
     /// <param name="budgetClock">The time source of the commit budget and of the follower request timeouts.</param>
     /// <param name="trackMemberPressure">Whether the leader uses reported member pressure for admission.</param>
     /// <returns>The committer.</returns>
-    internal static ReplicaGroupCommitter CreateCommitterOnBudgetClock(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway, TimeProvider budgetClock, bool trackMemberPressure = true)
+    internal static ReplicaGroupCommitter CreateCommitterOnBudgetClock(
+        ReplicaGroupRegistry registry,
+        IReplicaRpcGateway gateway,
+        TimeProvider budgetClock,
+        bool trackMemberPressure = true)
     {
         var cache = new StubCache();
-        return new ReplicaGroupCommitter(registry, new ThreeNodeLocator(), gateway, cache, ("n1", "n1"), new ReplicaTopologyStamp(Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
+        return new ReplicaGroupCommitter(
+            registry,
+            new ThreeNodeLocator(),
+            gateway,
+            cache,
+            ("n1", "n1"),
+            new ReplicaTopologyStamp(Fingerprint, 1),
+            NullLogger<ReplicaGroupCommitter>.Instance)
         {
             Clock = TimeProvider.System,
             ShutdownTimeProvider = TimeProvider.System,
@@ -197,7 +216,14 @@ internal static class ReplicaOwnerTestKit
         TimeSpan shutdownBudget)
     {
         var cache = new StubCache();
-        return new ReplicaGroupCommitter(registry, new ThreeNodeLocator(), gateway, cache, ("n1", "n1"), new ReplicaTopologyStamp(Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
+        return new ReplicaGroupCommitter(
+            registry,
+            new ThreeNodeLocator(),
+            gateway,
+            cache,
+            ("n1", "n1"),
+            new ReplicaTopologyStamp(Fingerprint, 1),
+            NullLogger<ReplicaGroupCommitter>.Instance)
         {
             Clock = TimeProvider.System,
             ShutdownTimeProvider = TimeProvider.System,
@@ -336,10 +362,9 @@ internal static class ReplicaOwnerTestKit
         await AppendTailAsync(registry, currentTerm, decisionCache, cancellationToken, keys);
     }
 
-    internal static async Task<FollowerLogStatus> StatusAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken) =>
-        registry.TryGetLog("n1", out var log)
-            ? await log.GetStatusAsync(cancellationToken)
-            : throw new InvalidOperationException("The owned group log is not open.");
+    internal static async Task<FollowerLogStatus> StatusAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken) => registry.TryGetLog("n1", out var log)
+        ? await log.GetStatusAsync(cancellationToken)
+        : throw new InvalidOperationException("The owned group log is not open.");
 
     internal static string TailOperationId(string key) => "tail-" + key;
 
@@ -400,30 +425,32 @@ internal static class ReplicaOwnerTestKit
         /// <param name="pressured"><see langword="true" /> to report critical pressure.</param>
         internal void SetMemoryPressure(string nodeId, bool pressured) => _pressured[nodeId] = pressured;
 
-        private static FollowerLogAppendResult AppendBehindLonger(in FollowerBatch batch, ulong last) =>
-            batch.Entries.Count == 0
-                ? new FollowerLogAppendResult(false, RefusalCodes.LogMismatch, batch.LeaderTerm, 0)
-                : new FollowerLogAppendResult(true, string.Empty, batch.LeaderTerm, last + 5);
+        private static FollowerLogAppendResult AppendBehindLonger(in FollowerBatch batch, ulong last) => batch.Entries.Count == 0
+            ? new FollowerLogAppendResult(false, RefusalCodes.LogMismatch, batch.LeaderTerm, 0)
+            : new FollowerLogAppendResult(true, string.Empty, batch.LeaderTerm, last + 5);
 
-        private static async Task<FollowerLogAppendResult> ReportPressureAsync(Task<FollowerLogAppendResult> answer) => await answer.ConfigureAwait(false) with { MemoryPressure = true };
+        private static async Task<FollowerLogAppendResult> ReportPressureAsync(Task<FollowerLogAppendResult> answer) =>
+            await answer.ConfigureAwait(false) with { MemoryPressure = true };
 
-        private Task<FollowerLogAppendResult> AnswerForAsync(FollowerMode mode, string nodeId, in FollowerBatch batch, ulong last, CancellationToken cancellationToken) => mode switch
-        {
-            FollowerMode.Match => Task.FromResult(new FollowerLogAppendResult(true, string.Empty, batch.LeaderTerm, last)),
-            FollowerMode.Mismatch => Task.FromResult(new FollowerLogAppendResult(false, RefusalCodes.LogMismatch, batch.LeaderTerm, 0)),
-            FollowerMode.Down => Task.FromException<FollowerLogAppendResult>(new IOException("follower is down")),
-            FollowerMode.Longer => Task.FromResult(new FollowerLogAppendResult(true, string.Empty, batch.LeaderTerm, last + 5)),
-            FollowerMode.Refused => Task.FromResult(new FollowerLogAppendResult(false, RefusalCodes.StaleTerm, batch.LeaderTerm + 1, last)),
-            FollowerMode.Behind => Task.FromResult(AppendBehind(nodeId, in batch, last)),
-            FollowerMode.Silent when batch.Entries.Count > 0 => new TaskCompletionSource<FollowerLogAppendResult>(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(cancellationToken),
-            FollowerMode.Silent => Task.FromResult(new FollowerLogAppendResult(true, string.Empty, batch.LeaderTerm, last)),
-            FollowerMode.BehindLonger => Task.FromResult(AppendBehindLonger(in batch, last)),
-            FollowerMode.Incomplete => Task.FromResult(new FollowerLogAppendResult(false, RefusalCodes.Incomplete, 0, 0)),
-            FollowerMode.Unseeded => Task.FromResult(new FollowerLogAppendResult(false, RefusalCodes.Unseeded, 0, 0)),
-            FollowerMode.Stalled when batch.Entries.Count > 0 => Task.FromException<FollowerLogAppendResult>(new IOException("follower stores no entry")),
-            FollowerMode.Stalled => Task.FromResult(AppendBehind(nodeId, in batch, last)),
-            _ => throw new ArgumentOutOfRangeException(nameof(nodeId)),
-        };
+        private Task<FollowerLogAppendResult> AnswerForAsync(FollowerMode mode, string nodeId, in FollowerBatch batch, ulong last, CancellationToken cancellationToken) =>
+            mode switch
+            {
+                FollowerMode.Match => Task.FromResult(new FollowerLogAppendResult(true, string.Empty, batch.LeaderTerm, last)),
+                FollowerMode.Mismatch => Task.FromResult(new FollowerLogAppendResult(false, RefusalCodes.LogMismatch, batch.LeaderTerm, 0)),
+                FollowerMode.Down => Task.FromException<FollowerLogAppendResult>(new IOException("follower is down")),
+                FollowerMode.Longer => Task.FromResult(new FollowerLogAppendResult(true, string.Empty, batch.LeaderTerm, last + 5)),
+                FollowerMode.Refused => Task.FromResult(new FollowerLogAppendResult(false, RefusalCodes.StaleTerm, batch.LeaderTerm + 1, last)),
+                FollowerMode.Behind => Task.FromResult(AppendBehind(nodeId, in batch, last)),
+                FollowerMode.Silent when batch.Entries.Count > 0 => new TaskCompletionSource<FollowerLogAppendResult>(TaskCreationOptions.RunContinuationsAsynchronously).Task
+                   .WaitAsync(cancellationToken),
+                FollowerMode.Silent => Task.FromResult(new FollowerLogAppendResult(true, string.Empty, batch.LeaderTerm, last)),
+                FollowerMode.BehindLonger => Task.FromResult(AppendBehindLonger(in batch, last)),
+                FollowerMode.Incomplete => Task.FromResult(new FollowerLogAppendResult(false, RefusalCodes.Incomplete, 0, 0)),
+                FollowerMode.Unseeded => Task.FromResult(new FollowerLogAppendResult(false, RefusalCodes.Unseeded, 0, 0)),
+                FollowerMode.Stalled when batch.Entries.Count > 0 => Task.FromException<FollowerLogAppendResult>(new IOException("follower stores no entry")),
+                FollowerMode.Stalled => Task.FromResult(AppendBehind(nodeId, in batch, last)),
+                _ => throw new ArgumentOutOfRangeException(nameof(nodeId)),
+            };
 
         private FollowerLogAppendResult AppendBehind(string nodeId, in FollowerBatch batch, ulong last)
         {
@@ -461,9 +488,6 @@ internal static class ReplicaOwnerTestKit
 
         internal Action? OnLookup { get; set; }
 
-        public NodeCacheEntry<StoredValue>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken) =>
-            _entries.TryGetValue(key.Key, out var entry) ? entry : null;
-
         public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
             var key = cacheKey.Key;
@@ -472,15 +496,23 @@ internal static class ReplicaOwnerTestKit
             return ValueTask.FromResult(entry);
         }
 
+        public NodeCacheEntry<StoredValue>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken) => _entries.TryGetValue(key.Key, out var entry) ? entry : null;
+
         public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(new NodeCacheValueResult<StoredValue>(false, default));
 
         public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(false);
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            ValueTask.FromResult(false);
 
-        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        public ValueTask SetEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null)
         {
             var key = cacheKey.Key;
             _entries[key] = entry;
@@ -489,9 +521,15 @@ internal static class ReplicaOwnerTestKit
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
+        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            ValueTask.FromResult(false);
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        public ValueTask<bool> TryAddEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null)
         {
             var key = cacheKey.Key;
             Applied.Enqueue(key);
@@ -500,7 +538,8 @@ internal static class ReplicaOwnerTestKit
             return ValueTask.FromResult(added);
         }
 
-        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            ValueTask.FromResult(false);
     }
 
     private sealed class ThreeNodeLocator : IReplicaGroupLocator

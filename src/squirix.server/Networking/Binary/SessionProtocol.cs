@@ -27,7 +27,12 @@ internal static class SessionProtocol
         return connection => AcceptAsync(connection, auth, services, validator != null, accepted);
     }
 
-    private static async Task AcceptAsync(SessionConnection connection, ConnectionAuthenticationMiddleware authenticate, IServiceProvider services, bool requiresCredentials, byte accepted)
+    private static async Task AcceptAsync(
+        SessionConnection connection,
+        ConnectionAuthenticationMiddleware authenticate,
+        IServiceProvider services,
+        bool requiresCredentials,
+        byte accepted)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed, connection.CloseRequested);
         using var timeout = new TimedCancellation(TimeSpan.FromSeconds(5), TimeProvider.System, stop.Token);
@@ -56,27 +61,19 @@ internal static class SessionProtocol
             await ServeAsync(connection, services, null).ConfigureAwait(false);
     }
 
-    private static async ValueTask<(bool HasPreface, byte Mode)> ReadPrefaceAsync(PipeReader reader, CancellationToken cancellationToken)
+    private static CacheRequestContext CreateRequestContext(
+        SessionConnection connection,
+        IServiceProvider? requestServices,
+        int operationId,
+        CancellationToken cancellationToken)
     {
-        var result = await reader.ReadAtLeastAsync(Frames.PrefaceBytes, cancellationToken).ConfigureAwait(false);
-        var buffer = result.Buffer;
-        var consumed = buffer.Start;
-        try
+        return new CacheRequestContext
         {
-            if (buffer.Length < Frames.PrefaceBytes)
-                return default;
-
-            var mode = ParsePreface(buffer);
-            if (mode == null)
-                return default;
-
-            consumed = buffer.GetPosition(Frames.PrefaceBytes);
-            return (true, mode.Value);
-        }
-        finally
-        {
-            reader.AdvanceTo(consumed, consumed);
-        }
+            Connection = connection,
+            RequestServices = requestServices,
+            RequestAborted = cancellationToken,
+            Path = CacheOperationPaths.Get(operationId),
+        };
     }
 
     private static byte? ParsePreface(ReadOnlySequence<byte> buffer)
@@ -84,33 +81,6 @@ internal static class SessionProtocol
         Span<byte> preface = stackalloc byte[Frames.PrefaceBytes];
         buffer.Slice(0, preface.Length).CopyTo(preface);
         return BinaryPrimitives.ReadUInt32BigEndian(preface) == Frames.Preface ? preface[4] : null;
-    }
-
-    private static async Task ServeAsync(SessionConnection connection, IServiceProvider services, NativeConnectionAuthenticationValidator? validator)
-    {
-        if (validator != null && connection.Identity == null)
-        {
-            connection.Abort();
-            return;
-        }
-
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed, connection.CloseRequested);
-        var operations = services.Require<CacheRequestDispatcher>();
-        using var deadlines = new RequestDeadlines(TimeProvider.System, connection.ConnectionClosed);
-        var state = new CallState(connection, validator, operations, deadlines);
-        var log = services.Require<IServerLoggerFactory>().CreateLogger(ConnectionPump.LogCategory);
-        var pump = new ConnectionPump(
-            connection.Transport,
-            connection.Abort,
-            (frame, bytes, elapsed, predecessor) => ProcessAsync(state, frame, bytes, elapsed, predecessor),
-            log,
-            TimeProvider.System,
-            connection.ConnectionClosed,
-            connection.SupportsExtendedFrames ? services.Require<LargeCacheRequests>() : null);
-#if SQUIRIX_RPC_TRACE
-        pump.TracePort = connection.RemoteEndPoint?.Port ?? 0;
-#endif
-        await pump.RunAsync(lifetime.Token).ConfigureAwait(false);
     }
 
     private static async ValueTask<BinaryResponse> ProcessAsync(CallState state, ConnectionPump.RequestFrame frame, ReadOnlyMemory<byte> body, TimeSpan elapsed, Task predecessor)
@@ -173,27 +143,54 @@ internal static class SessionProtocol
         }
     }
 
-    private static CacheRequestContext CreateRequestContext(SessionConnection connection, IServiceProvider? requestServices, int operationId, CancellationToken cancellationToken) =>
-        new()
-        {
-            Connection = connection,
-            RequestServices = requestServices,
-            RequestAborted = cancellationToken,
-            Path = CacheOperationPaths.Get(operationId),
-        };
-
-    private static bool TryUnwrapDirect(CacheRequestContext call, int control, ref ReadOnlyMemory<byte> body, out int operationId)
+    private static async ValueTask<(bool HasPreface, byte Mode)> ReadPrefaceAsync(PipeReader reader, CancellationToken cancellationToken)
     {
-        operationId = 0;
-        if (!TryReadTrace(call, control, ref body))
-            return false;
+        var result = await reader.ReadAtLeastAsync(Frames.PrefaceBytes, cancellationToken).ConfigureAwait(false);
+        var buffer = result.Buffer;
+        var consumed = buffer.Start;
+        try
+        {
+            if (buffer.Length < Frames.PrefaceBytes)
+                return default;
 
-        var direct = ClusterDirectCall.Parser.ParseBorrowed(body);
-        operationId = Unsafe.BitCast<BinaryOperation, int>(direct.Operation);
-        call.Path = CacheOperationPaths.Get(operationId);
-        call.DirectCall = direct;
-        body = direct.Body;
-        return true;
+            var mode = ParsePreface(buffer);
+            if (mode == null)
+                return default;
+
+            consumed = buffer.GetPosition(Frames.PrefaceBytes);
+            return (true, mode.Value);
+        }
+        finally
+        {
+            reader.AdvanceTo(consumed, consumed);
+        }
+    }
+
+    private static async Task ServeAsync(SessionConnection connection, IServiceProvider services, NativeConnectionAuthenticationValidator? validator)
+    {
+        if (validator != null && connection.Identity == null)
+        {
+            connection.Abort();
+            return;
+        }
+
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed, connection.CloseRequested);
+        var operations = services.Require<CacheRequestDispatcher>();
+        using var deadlines = new RequestDeadlines(TimeProvider.System, connection.ConnectionClosed);
+        var state = new CallState(connection, validator, operations, deadlines);
+        var log = services.Require<IServerLoggerFactory>().CreateLogger(ConnectionPump.LogCategory);
+        var pump = new ConnectionPump(
+            connection.Transport,
+            connection.Abort,
+            (frame, bytes, elapsed, predecessor) => ProcessAsync(state, frame, bytes, elapsed, predecessor),
+            log,
+            TimeProvider.System,
+            connection.ConnectionClosed,
+            connection.SupportsExtendedFrames ? services.Require<LargeCacheRequests>() : null);
+#if SQUIRIX_RPC_TRACE
+        pump.TracePort = connection.RemoteEndPoint?.Port ?? 0;
+#endif
+        await pump.RunAsync(lifetime.Token).ConfigureAwait(false);
     }
 
     private static bool TryReadTrace(CacheRequestContext call, int control, ref ReadOnlyMemory<byte> body)
@@ -208,6 +205,20 @@ internal static class SessionProtocol
         call.TraceParent = traced.TraceParent;
         call.TraceState = traced.TraceState.Length == 0 ? null : traced.TraceState;
         body = traced.Payload;
+        return true;
+    }
+
+    private static bool TryUnwrapDirect(CacheRequestContext call, int control, ref ReadOnlyMemory<byte> body, out int operationId)
+    {
+        operationId = 0;
+        if (!TryReadTrace(call, control, ref body))
+            return false;
+
+        var direct = ClusterDirectCall.Parser.ParseBorrowed(body);
+        operationId = Unsafe.BitCast<BinaryOperation, int>(direct.Operation);
+        call.Path = CacheOperationPaths.Get(operationId);
+        call.DirectCall = direct;
+        body = direct.Body;
         return true;
     }
 

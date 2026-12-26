@@ -58,42 +58,6 @@ public sealed class ReplicaBoundaryRecoveryTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaLogSetup.IndexesOf(pending)).IsEqualTo("3,4,5,6");
     }
 
-    /// <summary>Truncating a conflicting tail and appending in the already observed term publishes nothing, and a restart recovers the post-truncation log.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task TruncationWithoutPublishSurvivesRestart(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-boundary-truncate-no-publish");
-        var composition = GroupComposition.Create(GroupId);
-        var hooks = new CountingFollowerLogFaultHooks();
-
-        await using (var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks }))
-        {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.AppendAsync(ReplicaLogSetup.Append(1UL, "a"), cancellationToken);
-            _ = await log.AppendAsync(ReplicaLogSetup.Append(2UL, "b"), cancellationToken);
-            _ = await log.AppendAsync(ReplicaLogSetup.Append(3UL, "c"), cancellationToken);
-
-            // An empty append of the new leader term makes the log adopt the term, which is the only publish of the new term.
-            var adopt = await log.AppendAsync(new FollowerLogAppendRequest("leader-2", 2UL, 3UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Empty), cancellationToken);
-            _ = await Assert.That(adopt.Success).IsTrue();
-
-            var before = hooks.Snapshot();
-            var conflict = new FollowerLogAppendRequest("leader-2", 2UL, 1UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 2UL, Encoding.UTF8.GetBytes("B"))));
-            _ = await Assert.That((await log.AppendAsync(conflict, cancellationToken)).Success).IsTrue();
-            _ = await Assert.That(hooks.Snapshot().Since(in before).MetaWrites).IsEqualTo(0L);
-        }
-
-        await using var reopened = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await reopened.OpenAsync(cancellationToken);
-        _ = await Assert.That(reopened.Readiness).IsEqualTo(FollowerLogReadiness.Ready);
-        var status = await reopened.GetStatusAsync(cancellationToken);
-        _ = await Assert.That((status.LastLogIndex, status.LastLogTerm)).IsEqualTo((2UL, 2UL));
-        var tail = await reopened.GetUncommittedTailAsync(cancellationToken);
-        _ = await Assert.That(ReplicaLogSetup.IndexesOf(tail)).IsEqualTo("1,2");
-        _ = await Assert.That(FollowerLogTestKit.Payload(tail)).IsEqualTo("aB");
-    }
-
     /// <summary>A fault at the publish of the applied raise fails readiness, and a fresh open without the fault raises applied and is ready.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -121,7 +85,12 @@ public sealed class ReplicaBoundaryRecoveryTests : ServerUnitTestBase
         _ = faults.OnFlushed();
         _ = faults.OnBeforeMemoryApply();
 
-        await using (var failing = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = faults.Object }))
+        await using (var failing = new FollowerLog(
+                         dir,
+                         GroupId,
+                         composition,
+                         NullLogger<FollowerLog>.Instance,
+                         new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = faults.Object }))
         {
             _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(failing.OpenAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
             _ = await Assert.That(failing.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
@@ -136,8 +105,52 @@ public sealed class ReplicaBoundaryRecoveryTests : ServerUnitTestBase
         _ = await Assert.That((status.CommitIndex, status.LastAppliedIndex)).IsEqualTo((4UL, 4UL));
     }
 
-    private static Task WriteMetadataAsync(TempDirectory dir, in GroupLogMetadata metadata, CancellationToken cancellationToken) =>
-        GroupMetadataFile.WriteAsync(GroupStoragePaths.GetMetadataPath(dir, GroupId), in metadata, cancellationToken);
+    /// <summary>Truncating a conflicting tail and appending in the already observed term publishes nothing, and a restart recovers the post-truncation log.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task TruncationWithoutPublishSurvivesRestart(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-boundary-truncate-no-publish");
+        var composition = GroupComposition.Create(GroupId);
+        var hooks = new CountingFollowerLogFaultHooks();
+
+        await using (var log = new FollowerLog(
+                         dir,
+                         GroupId,
+                         composition,
+                         NullLogger<FollowerLog>.Instance,
+                         new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks }))
+        {
+            await log.OpenSeededAsync(cancellationToken);
+            _ = await log.AppendAsync(ReplicaLogSetup.Append(1UL, "a"), cancellationToken);
+            _ = await log.AppendAsync(ReplicaLogSetup.Append(2UL, "b"), cancellationToken);
+            _ = await log.AppendAsync(ReplicaLogSetup.Append(3UL, "c"), cancellationToken);
+
+            // An empty append of the new leader term makes the log adopt the term, which is the only publish of the new term.
+            var adopt = await log.AppendAsync(new FollowerLogAppendRequest("leader-2", 2UL, 3UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Empty), cancellationToken);
+            _ = await Assert.That(adopt.Success).IsTrue();
+
+            var before = hooks.Snapshot();
+            var conflict = new FollowerLogAppendRequest(
+                "leader-2",
+                2UL,
+                1UL,
+                1UL,
+                0UL,
+                ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 2UL, Encoding.UTF8.GetBytes("B"))));
+            _ = await Assert.That((await log.AppendAsync(conflict, cancellationToken)).Success).IsTrue();
+            _ = await Assert.That(hooks.Snapshot().Since(in before).MetaWrites).IsEqualTo(0L);
+        }
+
+        await using var reopened = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await reopened.OpenAsync(cancellationToken);
+        _ = await Assert.That(reopened.Readiness).IsEqualTo(FollowerLogReadiness.Ready);
+        var status = await reopened.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.LastLogIndex, status.LastLogTerm)).IsEqualTo((2UL, 2UL));
+        var tail = await reopened.GetUncommittedTailAsync(cancellationToken);
+        _ = await Assert.That(ReplicaLogSetup.IndexesOf(tail)).IsEqualTo("1,2");
+        _ = await Assert.That(FollowerLogTestKit.Payload(tail)).IsEqualTo("aB");
+    }
 
     /// <summary>Leaves a log compacted through index two, holding frames three to seven, of which the last metadata publish covered up to five.</summary>
     /// <param name="dir">The group directory.</param>
@@ -158,4 +171,7 @@ public sealed class ReplicaBoundaryRecoveryTests : ServerUnitTestBase
         _ = await log.AppendAsync(ReplicaLogSetup.Append(6UL, "e6"), cancellationToken);
         _ = await log.AppendAsync(ReplicaLogSetup.Append(7UL, "e7"), cancellationToken);
     }
+
+    private static Task WriteMetadataAsync(TempDirectory dir, in GroupLogMetadata metadata, CancellationToken cancellationToken) =>
+        GroupMetadataFile.WriteAsync(GroupStoragePaths.GetMetadataPath(dir, GroupId), in metadata, cancellationToken);
 }

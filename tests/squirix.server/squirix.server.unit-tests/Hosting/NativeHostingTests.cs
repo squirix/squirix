@@ -24,6 +24,37 @@ namespace Squirix.Server.UnitTests.Hosting;
 [Immutable]
 public sealed class NativeHostingTests : IsolatedStorageTestBase
 {
+    /// <summary>A configured directory retains the strict fsync persistence configuration.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DataDirOverrideKeepsStrictFsyncDefault(CancellationToken cancellationToken)
+    {
+        var services = TestNodeBuilder.CreateServices();
+        var options = new PersistenceOptionsConfigurator(ListenPortPool.ServerUnitTests.AllocatePort(), Dir);
+        _ = await services.ConfigureNodeAsync(options.Apply, loadDiscoveredSettings: false, cancellationToken: cancellationToken);
+        await using var host = services.BuildNode();
+        var persistence = host.Services.GetRequiredService<PersistenceOptions>();
+        _ = await Assert.That(persistence.DataDir).IsEqualTo(Dir);
+    }
+
+    /// <summary>The default management origin uses loopback and avoids the peer port.</summary>
+    /// <param name="clientPort">The configured client listener port.</param>
+    /// <param name="peerPort">The configured peer listener port.</param>
+    /// <param name="matchesLocalhost">Whether the certificate is valid for localhost.</param>
+    /// <param name="managementPort">The expected management port.</param>
+    /// <param name="managementHost">The expected management host.</param>
+    [Test]
+    [Arguments(7400, 0, true, 7402, "localhost")]
+    [Arguments(7400, 7402, false, 7403, "127.0.0.1")]
+    [Arguments(65535, 65533, true, 65532, "localhost")]
+    public async Task DefaultManagementOriginAvoidsPeerPort(int clientPort, int peerPort, bool matchesLocalhost, int managementPort, string managementHost)
+    {
+        var client = new UriBuilder(Uri.UriSchemeHttps, "node.example.org", clientPort).Uri;
+        var management = NativeClientService.ResolveDefaultManagementUri(client, peerPort, matchesLocalhost);
+        _ = await Assert.That(management.Port).IsEqualTo(managementPort);
+        _ = await Assert.That(management.Host).IsEqualTo(managementHost);
+    }
+
     /// <summary>A native host serves a cache call and provides a separate operational listener.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -32,7 +63,11 @@ public sealed class NativeHostingTests : IsolatedStorageTestBase
         using var held = ListenPortPool.ServerUnitTests.HoldPort();
         var uri = new Uri(NodeInvariantIndexStrings.FormatHttpsOrigin("localhost", held.Port));
         var services = TestNodeBuilder.CreateServices();
-        _ = await services.ConfigureNodeAsync(options => options.Uri = uri, loadDiscoveredSettings: false, configureComposition: static args => args.ManagementUri = new Uri("https://127.0.0.1:0"), cancellationToken: cancellationToken);
+        _ = await services.ConfigureNodeAsync(
+            options => options.Uri = uri,
+            loadDiscoveredSettings: false,
+            configureComposition: static args => args.ManagementUri = new Uri("https://127.0.0.1:0"),
+            cancellationToken: cancellationToken);
         await using var host = services.BuildNode();
         await ServerHostingComposition.OpenStorageAsync(host.Services, cancellationToken);
         held.Dispose();
@@ -86,37 +121,6 @@ public sealed class NativeHostingTests : IsolatedStorageTestBase
         _ = await Assert.That(opens).IsEqualTo(1);
         _ = host.Services.GetRequiredService<PayloadStore>();
         _ = await Assert.That(opens).IsEqualTo(1);
-    }
-
-    /// <summary>A configured directory retains the strict fsync persistence configuration.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DataDirOverrideKeepsStrictFsyncDefault(CancellationToken cancellationToken)
-    {
-        var services = TestNodeBuilder.CreateServices();
-        var options = new PersistenceOptionsConfigurator(ListenPortPool.ServerUnitTests.AllocatePort(), Dir);
-        _ = await services.ConfigureNodeAsync(options.Apply, loadDiscoveredSettings: false, cancellationToken: cancellationToken);
-        await using var host = services.BuildNode();
-        var persistence = host.Services.GetRequiredService<PersistenceOptions>();
-        _ = await Assert.That(persistence.DataDir).IsEqualTo(Dir);
-    }
-
-    /// <summary>The default management origin uses loopback and avoids the peer port.</summary>
-    /// <param name="clientPort">The configured client listener port.</param>
-    /// <param name="peerPort">The configured peer listener port.</param>
-    /// <param name="matchesLocalhost">Whether the certificate is valid for localhost.</param>
-    /// <param name="managementPort">The expected management port.</param>
-    /// <param name="managementHost">The expected management host.</param>
-    [Test]
-    [Arguments(7400, 0, true, 7402, "localhost")]
-    [Arguments(7400, 7402, false, 7403, "127.0.0.1")]
-    [Arguments(65535, 65533, true, 65532, "localhost")]
-    public async Task DefaultManagementOriginAvoidsPeerPort(int clientPort, int peerPort, bool matchesLocalhost, int managementPort, string managementHost)
-    {
-        var client = new UriBuilder(Uri.UriSchemeHttps, "node.example.org", clientPort).Uri;
-        var management = NativeClientService.ResolveDefaultManagementUri(client, peerPort, matchesLocalhost);
-        _ = await Assert.That(management.Port).IsEqualTo(managementPort);
-        _ = await Assert.That(management.Host).IsEqualTo(managementHost);
     }
 
     [Immutable]

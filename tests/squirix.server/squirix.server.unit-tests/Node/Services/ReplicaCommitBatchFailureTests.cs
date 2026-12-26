@@ -18,6 +18,27 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Writes of a group that give up, fail, or meet a full idempotency state while others queue for the same batch.</summary>
 public sealed class ReplicaCommitBatchFailureTests : IsolatedStorageTestBase
 {
+    /// <summary>A caller that gives up after a leader took its write does not stop the write: the commit is bounded by its budget only and the caller learns the outcome.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CancelAfterTheWriteIsTakenDoesNotStopIt(CancellationToken cancellationToken)
+    {
+        var local = RecoveredCache();
+        var gateway = new ParkingGateway();
+        gateway.ArmForEntries();
+        await using var registry = await OpenRegistryAsync(DefaultOptions(), cancellationToken);
+        await using var committer = CreateCommitter(registry, local, gateway, TimeProvider.System);
+        using var giveUp = new CancellationTokenSource();
+        var leader = SetAsync(committer, "k0", giveUp.Token);
+        await gateway.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        await giveUp.CancelAsync();
+        gateway.Release();
+
+        await leader.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(Applied(local)).IsEqualTo("k0");
+    }
+
     /// <summary>A caller that gives up while its write is queued leaves the queue: nothing of the write is appended and the other writes commit.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -41,98 +62,6 @@ public sealed class ReplicaCommitBatchFailureTests : IsolatedStorageTestBase
 
         _ = await Assert.That(Applied(local)).IsEqualTo("k0,k1");
         _ = await Assert.That((await GetOwnedLog(registry).GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(2UL);
-    }
-
-    /// <summary>A caller that gives up after a leader took its write does not stop the write: the commit is bounded by its budget only and the caller learns the outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CancelAfterTheWriteIsTakenDoesNotStopIt(CancellationToken cancellationToken)
-    {
-        var local = RecoveredCache();
-        var gateway = new ParkingGateway();
-        gateway.ArmForEntries();
-        await using var registry = await OpenRegistryAsync(DefaultOptions(), cancellationToken);
-        await using var committer = CreateCommitter(registry, local, gateway, TimeProvider.System);
-        using var giveUp = new CancellationTokenSource();
-        var leader = SetAsync(committer, "k0", giveUp.Token);
-        await gateway.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        await giveUp.CancelAsync();
-        gateway.Release();
-
-        await leader.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(Applied(local)).IsEqualTo("k0");
-    }
-
-    /// <summary>A leader whose caller gives up while it waits for the commit gate hands the leadership to the next write, which then commits.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LeaderCanceledOnTheGateHandsOver(CancellationToken cancellationToken)
-    {
-        var local = RecoveredCache();
-        await using var registry = await OpenRegistryAsync(DefaultOptions(), cancellationToken);
-        await using var committer = CreateCommitter(registry, local, new AcceptingGateway(), TimeProvider.System);
-        var held = await committer.Gate.LockAsync(cancellationToken);
-        using var giveUp = new CancellationTokenSource();
-        var leader = SetAsync(committer, "gone", giveUp.Token);
-        var next = SetAsync(committer, "k1", cancellationToken);
-        await giveUp.CancelAsync();
-
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(leader, StallTimeout, TimeProvider.System, cancellationToken);
-        held.Dispose();
-        await next.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(Applied(local)).IsEqualTo("k1");
-    }
-
-    /// <summary>A write whose prepare fails is refused alone and takes no log index: the writes around it commit and the log stays dense.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PrepareFailureRefusesOnlyThatWrite(CancellationToken cancellationToken)
-    {
-        var local = RecoveredCache();
-        var gateway = new ParkingGateway();
-        gateway.ArmForEntries();
-        await using var registry = await OpenRegistryAsync(DefaultOptions(), cancellationToken);
-        await using var committer = CreateCommitter(registry, local, gateway, TimeProvider.System);
-        var first = SetAsync(committer, "k0", cancellationToken);
-        await gateway.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        var before = SetAsync(committer, "k1", cancellationToken);
-        var failing = PrepareWriteAsync(committer, "bad", static (_, _, _) => ValueTask.FromException<PreparedReplicaMutation>(new InvalidOperationException("Injected prepare failure.")), cancellationToken);
-        var after = SetAsync(committer, "k2", cancellationToken);
-        gateway.Release();
-
-        await Task.WhenAll(first, before, after).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        var refused = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(failing, StallTimeout, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(refused.Message).IsEqualTo("Injected prepare failure.");
-        _ = await Assert.That(Applied(local)).IsEqualTo("k0,k1,k2");
-        _ = await Assert.That((await GetOwnedLog(registry).GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(3UL);
-    }
-
-    /// <summary>The prepare of a write runs on the commit budget, not on the token of its caller, so a caller that gives up during it cannot leave a batch half prepared.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PrepareRunsOnTheBudgetToken(CancellationToken cancellationToken)
-    {
-        var local = RecoveredCache();
-        await using var registry = await OpenRegistryAsync(DefaultOptions(), cancellationToken);
-        await using var committer = CreateCommitter(registry, local, new AcceptingGateway(), TimeProvider.System);
-        using var giveUp = new CancellationTokenSource();
-        var seen = CancellationToken.None;
-
-        _ = await PrepareWriteAsync(
-            committer,
-            "k0",
-            (factory, index, token) =>
-            {
-                seen = token;
-                return new ValueTask<PreparedReplicaMutation>(factory.PrepareSet(NewOperationId(), Cache, "k0", Entry(), index));
-            },
-            giveUp.Token).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(seen.CanBeCanceled).IsTrue();
-        _ = await Assert.That(seen).IsNotEqualTo(giveUp.Token);
     }
 
     /// <summary>
@@ -174,6 +103,27 @@ public sealed class ReplicaCommitBatchFailureTests : IsolatedStorageTestBase
         _ = await Assert.That(Applied(local)).IsEqualTo("k0,p0,k1");
     }
 
+    /// <summary>A leader whose caller gives up while it waits for the commit gate hands the leadership to the next write, which then commits.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LeaderCanceledOnTheGateHandsOver(CancellationToken cancellationToken)
+    {
+        var local = RecoveredCache();
+        await using var registry = await OpenRegistryAsync(DefaultOptions(), cancellationToken);
+        await using var committer = CreateCommitter(registry, local, new AcceptingGateway(), TimeProvider.System);
+        var held = await committer.Gate.LockAsync(cancellationToken);
+        using var giveUp = new CancellationTokenSource();
+        var leader = SetAsync(committer, "gone", giveUp.Token);
+        var next = SetAsync(committer, "k1", cancellationToken);
+        await giveUp.CancelAsync();
+
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(leader, StallTimeout, TimeProvider.System, cancellationToken);
+        held.Dispose();
+        await next.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(Applied(local)).IsEqualTo("k1");
+    }
+
     /// <summary>
     /// When the memory apply of a batch fails part-way, the entries applied before it are decided with their outcome and the others as an unknown outcome,
     /// each from the idempotency record of its own operation, instead of all of them as unknown.
@@ -203,5 +153,60 @@ public sealed class ReplicaCommitBatchFailureTests : IsolatedStorageTestBase
         _ = await Assert.That(Applied(local)).IsEqualTo("k0,p0,k1");
     }
 
-    private Task<ReplicaGroupRegistry> OpenRegistryAsync(FollowerLogOptions options, CancellationToken cancellationToken) => ReplicaCommitBatchKit.OpenRegistryAsync(Dir, options, cancellationToken);
+    /// <summary>A write whose prepare fails is refused alone and takes no log index: the writes around it commit and the log stays dense.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PrepareFailureRefusesOnlyThatWrite(CancellationToken cancellationToken)
+    {
+        var local = RecoveredCache();
+        var gateway = new ParkingGateway();
+        gateway.ArmForEntries();
+        await using var registry = await OpenRegistryAsync(DefaultOptions(), cancellationToken);
+        await using var committer = CreateCommitter(registry, local, gateway, TimeProvider.System);
+        var first = SetAsync(committer, "k0", cancellationToken);
+        await gateway.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        var before = SetAsync(committer, "k1", cancellationToken);
+        var failing = PrepareWriteAsync(
+            committer,
+            "bad",
+            static (_, _, _) => ValueTask.FromException<PreparedReplicaMutation>(new InvalidOperationException("Injected prepare failure.")),
+            cancellationToken);
+        var after = SetAsync(committer, "k2", cancellationToken);
+        gateway.Release();
+
+        await Task.WhenAll(first, before, after).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(failing, StallTimeout, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(refused.Message).IsEqualTo("Injected prepare failure.");
+        _ = await Assert.That(Applied(local)).IsEqualTo("k0,k1,k2");
+        _ = await Assert.That((await GetOwnedLog(registry).GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(3UL);
+    }
+
+    /// <summary>The prepare of a write runs on the commit budget, not on the token of its caller, so a caller that gives up during it cannot leave a batch half prepared.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PrepareRunsOnTheBudgetToken(CancellationToken cancellationToken)
+    {
+        var local = RecoveredCache();
+        await using var registry = await OpenRegistryAsync(DefaultOptions(), cancellationToken);
+        await using var committer = CreateCommitter(registry, local, new AcceptingGateway(), TimeProvider.System);
+        using var giveUp = new CancellationTokenSource();
+        var seen = CancellationToken.None;
+
+        _ = await PrepareWriteAsync(
+            committer,
+            "k0",
+            (factory, index, token) =>
+            {
+                seen = token;
+                return new ValueTask<PreparedReplicaMutation>(factory.PrepareSet(NewOperationId(), Cache, "k0", Entry(), index));
+            },
+            giveUp.Token).WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(seen.CanBeCanceled).IsTrue();
+        _ = await Assert.That(seen).IsNotEqualTo(giveUp.Token);
+    }
+
+    private Task<ReplicaGroupRegistry> OpenRegistryAsync(FollowerLogOptions options, CancellationToken cancellationToken) =>
+        ReplicaCommitBatchKit.OpenRegistryAsync(Dir, options, cancellationToken);
 }

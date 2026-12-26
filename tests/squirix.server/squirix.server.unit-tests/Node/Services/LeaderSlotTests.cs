@@ -30,28 +30,6 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
 {
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
-    /// <summary>The compaction check asks every follower slot but the leader's, which is not a follower of itself.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CompactionIgnoresLeaderSlot(CancellationToken cancellationToken)
-    {
-        var eligibility = new ReplicaEligibility(3);
-        var ready = new ReplicaProgress(1, 0, 0, 0, Fingerprint, 1);
-        _ = eligibility.TryMarkReady(0, in ready);
-        _ = eligibility.TryMarkReady(1, in ready);
-        var options = new ReplicaCommitCoordinatorOptions(3, 0, 0, 2);
-        var idempotency = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
-        await using var atTwo = new ReplicaCommitCoordinator(new ReplicaCommitCoordinatorOptions(3, 0, 0, 2, 2), new IdlePipeline(), ReplicaFaultHooks.CreateNoOp(), idempotency) { ObserveTimeProvider = TimeProvider.System, BudgetTimeProvider = TimeProvider.System };
-        await using var atZero = new ReplicaCommitCoordinator(options, new IdlePipeline(), ReplicaFaultHooks.CreateNoOp(), idempotency) { ObserveTimeProvider = TimeProvider.System, BudgetTimeProvider = TimeProvider.System };
-        var clock = new FakeTimeProvider();
-
-        var leaderAtTwo = await ReplicaLogCompactionStep.AwaitFollowersAsync(atTwo, eligibility, false, 0UL, clock, cancellationToken);
-        var leaderAtZero = await ReplicaLogCompactionStep.AwaitFollowersAsync(atZero, eligibility, false, 0UL, clock, cancellationToken);
-
-        _ = await Assert.That(leaderAtTwo).IsNull();
-        _ = await Assert.That(leaderAtZero).IsEqualTo(ReplicaLogCompactionOutcome.FollowerNotReady);
-    }
-
     /// <summary>Past the retention limit, leaving every follower behind would cost the write majority, so the advice refuses and names no slot.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -69,96 +47,6 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
 
         _ = await Assert.That(refusal).IsEqualTo(ReplicaLogCompactionOutcome.FollowerBehind);
         _ = await Assert.That(leaveBehind).IsEqualTo(0);
-    }
-
-    /// <summary>A node leading a group it does not own takes its own slot and names itself, not the group, as leader and sender.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ProbeHeaderNamesThisNode(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-leader-slot-probe");
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var probe = new ReplicaVerificationProbe(registry, new FixedLocator(), IReplicaRpcGateway.Mock(MockBehavior.Strict).Object, ("n1", "n2"), Fingerprint, 1, NullLogger.Instance);
-
-        var (members, header) = probe.BuildMembership(5UL);
-
-        _ = await Assert.That(probe.LeaderReplicaIndex).IsEqualTo(1);
-        _ = await Assert.That(members[1]).IsEqualTo("n2");
-        _ = await Assert.That((header.GroupId, header.LeaderNodeId, header.SenderNodeId, header.Term)).IsEqualTo(("n1", "n2", "n2", 5UL));
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(
-            registry,
-            static served => _ = new ReplicaVerificationProbe(served, new FixedLocator(), IReplicaRpcGateway.Mock(MockBehavior.Strict).Object, ("n1", "n9"), Fingerprint, 1, NullLogger.Instance));
-    }
-
-    /// <summary>Periodic verification renews quorum contact before admitting any follower to the write quorum.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task VerificationRenewsQuorumContact(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-verification-contact");
-        string[] groups = ["n1"];
-        await SeededLogs.SeedGroupsAsync(dir, groups, cancellationToken);
-        var clock = new FakeTimeProvider();
-        await using var registry = new ReplicaGroupRegistry(dir, groups, 3, Fingerprint, 1, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
-        {
-            ElectionClock = clock,
-        };
-        await registry.OpenAsync(cancellationToken);
-        ReplicaReadinessProbe.UnverifyFollowers(registry.EligibilityFor("n1"), 1);
-        var ready = new FollowerLogStatus("n1", Fingerprint, 1, 2, string.Empty, 1, 2, 0, 0, FollowerLogReadiness.Ready, GroupMemberState.Complete);
-        var log = IFollowerLog.Mock(MockBehavior.Strict);
-        _ = log.GetCommitReadinessAsync(2UL, cancellationToken)
-               .ReturnsAsync(new ValueTask<(FollowerLogStatus Status, bool CanCommit)>((ready, true)));
-
-        var state = registry.StateFor("n1");
-        state.SetElectionDriven(true);
-        _ = state.BecomeLeader(2UL);
-        clock.Advance(state.Options.ElectionTimeout);
-        _ = await Assert.That(state.HasQuorumContact(1, state.Options.ElectionTimeout)).IsFalse();
-
-        var gateway = new ScriptedGateway();
-        gateway.Set("n1", FollowerMode.Mismatch);
-        gateway.Set("n3", FollowerMode.Mismatch);
-        var probe = new ReplicaVerificationProbe(registry, new FixedLocator(), gateway, ("n1", "n2"), Fingerprint, 1, NullLogger.Instance);
-        var leaderLog = log.Object;
-        _ = await probe.ProbeAsync(leaderLog, 2UL, false, cancellationToken);
-
-        _ = await Assert.That(gateway.Requests).IsEqualTo(2);
-        _ = await Assert.That(state.HasQuorumContact(1, state.Options.ElectionTimeout)).IsTrue();
-        _ = await Assert.That(registry.EligibilityFor("n1").CanCountInWriteQuorum(0)).IsFalse();
-
-        _ = state.BecomeLeader(3UL);
-        clock.Advance(state.Options.ElectionTimeout);
-        _ = await probe.ProbeAsync(leaderLog, 2UL, false, cancellationToken);
-
-        _ = await Assert.That(gateway.Requests).IsEqualTo(4);
-        _ = await Assert.That(state.HasQuorumContact(1, state.Options.ElectionTimeout)).IsFalse();
-    }
-
-    /// <summary>The senders of a leader at slot 1 serve slots 0 and 2, in slot order.</summary>
-    [Test]
-    public async Task SendersServeFollowerSlots()
-    {
-        var header = new ReplicaRpcHeader("n1", Fingerprint, 1, 1, "n2", "n2");
-        var status = new FollowerLogStatus("n1", Fingerprint, 1, 1, string.Empty, 0, 0, 0, 0, FollowerLogReadiness.Ready, GroupMemberState.Complete);
-        var senders = ReplicaFollowerSenders.Create(
-            IReplicaRpcGateway.Mock(MockBehavior.Strict).Object,
-            ["n1", "n2", "n3"],
-            1,
-            in status,
-            in header,
-            new ReplicaFollowerSenders.SenderTiming(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5), TimeProvider.System),
-            static _ => { });
-        try
-        {
-            _ = await Assert.That(senders.Length).IsEqualTo(2);
-            _ = await Assert.That((senders[0].NodeId, senders[1].NodeId)).IsEqualTo(("n1", "n3"));
-        }
-        finally
-        {
-            foreach (var sender in senders)
-                await sender.DisposeAsync();
-        }
     }
 
     /// <summary>
@@ -205,6 +93,138 @@ public sealed class LeaderSlotTests : ServerUnitTestBase
         }
 
         _ = await Assert.That((toSelf, toThird)).IsEqualTo((0, 1));
+    }
+
+    /// <summary>The compaction check asks every follower slot but the leader's, which is not a follower of itself.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CompactionIgnoresLeaderSlot(CancellationToken cancellationToken)
+    {
+        var eligibility = new ReplicaEligibility(3);
+        var ready = new ReplicaProgress(1, 0, 0, 0, Fingerprint, 1);
+        _ = eligibility.TryMarkReady(0, in ready);
+        _ = eligibility.TryMarkReady(1, in ready);
+        var options = new ReplicaCommitCoordinatorOptions(3, 0, 0, 2);
+        var idempotency = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
+        await using var atTwo = new ReplicaCommitCoordinator(new ReplicaCommitCoordinatorOptions(3, 0, 0, 2, 2), new IdlePipeline(), ReplicaFaultHooks.CreateNoOp(), idempotency) { ObserveTimeProvider = TimeProvider.System, BudgetTimeProvider = TimeProvider.System };
+        await using var atZero = new ReplicaCommitCoordinator(options, new IdlePipeline(), ReplicaFaultHooks.CreateNoOp(), idempotency) { ObserveTimeProvider = TimeProvider.System, BudgetTimeProvider = TimeProvider.System };
+        var clock = new FakeTimeProvider();
+
+        var leaderAtTwo = await ReplicaLogCompactionStep.AwaitFollowersAsync(atTwo, eligibility, false, 0UL, clock, cancellationToken);
+        var leaderAtZero = await ReplicaLogCompactionStep.AwaitFollowersAsync(atZero, eligibility, false, 0UL, clock, cancellationToken);
+
+        _ = await Assert.That(leaderAtTwo).IsNull();
+        _ = await Assert.That(leaderAtZero).IsEqualTo(ReplicaLogCompactionOutcome.FollowerNotReady);
+    }
+
+    /// <summary>A node leading a group it does not own takes its own slot and names itself, not the group, as leader and sender.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ProbeHeaderNamesThisNode(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-leader-slot-probe");
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        var probe = new ReplicaVerificationProbe(
+            registry,
+            new FixedLocator(),
+            IReplicaRpcGateway.Mock(MockBehavior.Strict).Object,
+            ("n1", "n2"),
+            Fingerprint,
+            1,
+            NullLogger.Instance);
+
+        var (members, header) = probe.BuildMembership(5UL);
+
+        _ = await Assert.That(probe.LeaderReplicaIndex).IsEqualTo(1);
+        _ = await Assert.That(members[1]).IsEqualTo("n2");
+        _ = await Assert.That((header.GroupId, header.LeaderNodeId, header.SenderNodeId, header.Term)).IsEqualTo(("n1", "n2", "n2", 5UL));
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(
+            registry,
+            static served => _ = new ReplicaVerificationProbe(
+                served,
+                new FixedLocator(),
+                IReplicaRpcGateway.Mock(MockBehavior.Strict).Object,
+                ("n1", "n9"),
+                Fingerprint,
+                1,
+                NullLogger.Instance));
+    }
+
+    /// <summary>The senders of a leader at slot 1 serve slots 0 and 2, in slot order.</summary>
+    [Test]
+    public async Task SendersServeFollowerSlots()
+    {
+        var header = new ReplicaRpcHeader("n1", Fingerprint, 1, 1, "n2", "n2");
+        var status = new FollowerLogStatus("n1", Fingerprint, 1, 1, string.Empty, 0, 0, 0, 0, FollowerLogReadiness.Ready, GroupMemberState.Complete);
+        var senders = ReplicaFollowerSenders.Create(
+            IReplicaRpcGateway.Mock(MockBehavior.Strict).Object,
+            ["n1", "n2", "n3"],
+            1,
+            in status,
+            in header,
+            new ReplicaFollowerSenders.SenderTiming(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5), TimeProvider.System),
+            static _ => { });
+        try
+        {
+            _ = await Assert.That(senders.Length).IsEqualTo(2);
+            _ = await Assert.That((senders[0].NodeId, senders[1].NodeId)).IsEqualTo(("n1", "n3"));
+        }
+        finally
+        {
+            foreach (var sender in senders)
+                await sender.DisposeAsync();
+        }
+    }
+
+    /// <summary>Periodic verification renews quorum contact before admitting any follower to the write quorum.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task VerificationRenewsQuorumContact(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-verification-contact");
+        string[] groups = ["n1"];
+        await SeededLogs.SeedGroupsAsync(dir, groups, cancellationToken);
+        var clock = new FakeTimeProvider();
+        await using var registry = new ReplicaGroupRegistry(
+            dir,
+            groups,
+            3,
+            Fingerprint,
+            1,
+            NullLoggerFactory.Instance,
+            new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
+        {
+            ElectionClock = clock,
+        };
+        await registry.OpenAsync(cancellationToken);
+        ReplicaReadinessProbe.UnverifyFollowers(registry.EligibilityFor("n1"), 1);
+        var ready = new FollowerLogStatus("n1", Fingerprint, 1, 2, string.Empty, 1, 2, 0, 0, FollowerLogReadiness.Ready, GroupMemberState.Complete);
+        var log = IFollowerLog.Mock(MockBehavior.Strict);
+        _ = log.GetCommitReadinessAsync(2UL, cancellationToken).ReturnsAsync(new ValueTask<(FollowerLogStatus Status, bool CanCommit)>((ready, true)));
+
+        var state = registry.StateFor("n1");
+        state.SetElectionDriven(true);
+        _ = state.BecomeLeader(2UL);
+        clock.Advance(state.Options.ElectionTimeout);
+        _ = await Assert.That(state.HasQuorumContact(1, state.Options.ElectionTimeout)).IsFalse();
+
+        var gateway = new ScriptedGateway();
+        gateway.Set("n1", FollowerMode.Mismatch);
+        gateway.Set("n3", FollowerMode.Mismatch);
+        var probe = new ReplicaVerificationProbe(registry, new FixedLocator(), gateway, ("n1", "n2"), Fingerprint, 1, NullLogger.Instance);
+        var leaderLog = log.Object;
+        _ = await probe.ProbeAsync(leaderLog, 2UL, false, cancellationToken);
+
+        _ = await Assert.That(gateway.Requests).IsEqualTo(2);
+        _ = await Assert.That(state.HasQuorumContact(1, state.Options.ElectionTimeout)).IsTrue();
+        _ = await Assert.That(registry.EligibilityFor("n1").CanCountInWriteQuorum(0)).IsFalse();
+
+        _ = state.BecomeLeader(3UL);
+        clock.Advance(state.Options.ElectionTimeout);
+        _ = await probe.ProbeAsync(leaderLog, 2UL, false, cancellationToken);
+
+        _ = await Assert.That(gateway.Requests).IsEqualTo(4);
+        _ = await Assert.That(state.HasQuorumContact(1, state.Options.ElectionTimeout)).IsFalse();
     }
 
     /// <summary>Places n1, n2 and n3 in slots 0, 1 and 2 of every group.</summary>

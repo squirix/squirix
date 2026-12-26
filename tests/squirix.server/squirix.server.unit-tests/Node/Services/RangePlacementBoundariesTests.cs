@@ -11,12 +11,7 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Checks range placement boundaries.</summary>
 public sealed class RangePlacementBoundariesTests
 {
-    private static readonly RangeRoute Route = new(
-        new Guid(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
-        0,
-        RangeBoundaryCodec.EndOfSpace,
-        new Guid(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2),
-        1);
+    private static readonly RangeRoute Route = new(new Guid(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1), 0, RangeBoundaryCodec.EndOfSpace, new Guid(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2), 1);
 
     /// <summary>Checks that dominant resource changes median without inventing neighbors.</summary>
     /// <returns>The asynchronous test operation.</returns>
@@ -36,29 +31,6 @@ public sealed class RangePlacementBoundariesTests
         _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, false).AsSpan().SequenceEqual(requests)).IsTrue();
         _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, true).AsSpan().SequenceEqual(bytes)).IsTrue();
         _ = await Assert.That(row.Bins[0].Hash).IsEqualTo(7UL << 56);
-    }
-
-    /// <summary>Checks that two multihash bins prove two distinct witnesses per side.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task TwoBinsProveDistinctWitnesses()
-    {
-        var load = new RangeLoadBins(0, RangeBoundaryCodec.EndOfSpace);
-        for (var i = 0; i < 25; i++)
-        {
-            load.Observe(0, false, 1);
-            load.Observe(1, false, 1);
-            load.Observe(ulong.MaxValue - 1, true, 1);
-            load.Observe(ulong.MaxValue, true, 1);
-        }
-
-        var row = Demand(load);
-        _ = await Assert.That(row.Bins.Length).IsEqualTo(2);
-        var selected = RangePlacementBoundaries.Select(in Route, row, true);
-        _ = await Assert.That(selected.Length).IsEqualTo(1);
-        _ = await Assert.That(selected[0]).IsEqualTo(ulong.MaxValue - 1);
-        row.Bins[0] = row.Bins[0] with { Last = 0 };
-        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, true).Length).IsEqualTo(0);
     }
 
     /// <summary>Checks that refuse single hot hash and an unresolved dominant bin.</summary>
@@ -95,6 +67,29 @@ public sealed class RangePlacementBoundariesTests
         _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row with { Group = Guid.Empty }, true).Length).IsEqualTo(0);
         row.Bins[0] = row.Bins[0] with { Hash = row.Bins[1].Hash, Last = row.Bins[1].Hash };
         _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, false).Length).IsEqualTo(0);
+    }
+
+    /// <summary>Checks that two multihash bins prove two distinct witnesses per side.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task TwoBinsProveDistinctWitnesses()
+    {
+        var load = new RangeLoadBins(0, RangeBoundaryCodec.EndOfSpace);
+        for (var i = 0; i < 25; i++)
+        {
+            load.Observe(0, false, 1);
+            load.Observe(1, false, 1);
+            load.Observe(ulong.MaxValue - 1, true, 1);
+            load.Observe(ulong.MaxValue, true, 1);
+        }
+
+        var row = Demand(load);
+        _ = await Assert.That(row.Bins.Length).IsEqualTo(2);
+        var selected = RangePlacementBoundaries.Select(in Route, row, true);
+        _ = await Assert.That(selected.Length).IsEqualTo(1);
+        _ = await Assert.That(selected[0]).IsEqualTo(ulong.MaxValue - 1);
+        row.Bins[0] = row.Bins[0] with { Last = 0 };
+        _ = await Assert.That(RangePlacementBoundaries.Select(in Route, row, true).Length).IsEqualTo(0);
     }
 
     private static RangeDemand Demand(RangeLoadBins load)

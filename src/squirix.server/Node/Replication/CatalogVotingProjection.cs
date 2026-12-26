@@ -13,8 +13,7 @@ internal static class CatalogVotingProjection
 {
     internal static CatalogMetadataVoting Create(ReplicaVotingRecord record)
     {
-        if (BitOperations.PopCount(record.Voting.OldVoters) != GenesisManifest.MetadataVoters ||
-            BitOperations.PopCount(record.Voting.NewVoters) != GenesisManifest.MetadataVoters)
+        if (BitOperations.PopCount(record.Voting.OldVoters) != GenesisManifest.MetadataVoters || BitOperations.PopCount(record.Voting.NewVoters) != GenesisManifest.MetadataVoters)
             throw new InvalidDataException("The catalog requires two RF3 voter sets during replacement.");
 
         var remaining = record.Voting.Voters;
@@ -30,7 +29,5 @@ internal static class CatalogVotingProjection
     }
 
     internal static bool Matches(CatalogMetadataVoting? checkpoint, ReplicaVotingRecord? voting) =>
-        voting is { Index: > 1 }
-            ? checkpoint?.SameConfiguration(Create(voting)) == true
-            : checkpoint == null;
+        voting is { Index: > 1 } ? checkpoint?.SameConfiguration(Create(voting)) == true : checkpoint == null;
 }

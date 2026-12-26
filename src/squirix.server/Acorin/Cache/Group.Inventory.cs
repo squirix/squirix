@@ -11,18 +11,21 @@ namespace Squirix.Server.Acorin.Cache;
 
 internal sealed partial class Group<T>
 {
-    internal async IAsyncEnumerable<(SlotKey Key, SlotEntry<T> Entry)> EnumerateSlotAsync(int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
+    internal int CopyRangeKeys(ulong start, UInt128 end, SlotKey? after, Span<SlotKey> page)
     {
-        var produced = 0;
-        foreach (var key in CopyInventory(slot))
+        lock (_lock)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!Reader.TryRead(key, false, out var read) || IsExpired(read.ExpiresUtc))
-                continue;
+            var inventory = _store.Inventory ?? Guard.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Range traversal requires a complete catalog key index."));
+            return inventory.CopyRangeKeys(_store.Count, start, end, after, page);
+        }
+    }
 
-            yield return (key, read.ToSlotEntry());
-            if (++produced % 256 == 0)
-                await Task.Yield();
+    internal int CopyScanKeysAfter(string cacheName, string afterKey, Span<string> page)
+    {
+        lock (_lock)
+        {
+            var inventory = _store.Inventory ?? Guard.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Ordered traversal requires the dynamic catalog key index."));
+            return inventory.CopyScanKeysAfter(cacheName, afterKey, page);
         }
     }
 
@@ -41,23 +44,18 @@ internal sealed partial class Group<T>
         }
     }
 
-    internal int CopyRangeKeys(ulong start, UInt128 end, SlotKey? after, Span<SlotKey> page)
+    internal async IAsyncEnumerable<(SlotKey Key, SlotEntry<T> Entry)> EnumerateSlotAsync(int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        lock (_lock)
+        var produced = 0;
+        foreach (var key in CopyInventory(slot))
         {
-            var inventory = _store.Inventory ??
-                            Guard.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Range traversal requires a complete catalog key index."));
-            return inventory.CopyRangeKeys(_store.Count, start, end, after, page);
-        }
-    }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!Reader.TryRead(key, false, out var read) || IsExpired(read.ExpiresUtc))
+                continue;
 
-    internal int CopyScanKeysAfter(string cacheName, string afterKey, Span<string> page)
-    {
-        lock (_lock)
-        {
-            var inventory = _store.Inventory ??
-                            Guard.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Ordered traversal requires the dynamic catalog key index."));
-            return inventory.CopyScanKeysAfter(cacheName, afterKey, page);
+            yield return (key, read.ToSlotEntry());
+            if (++produced % 256 == 0)
+                await Task.Yield();
         }
     }
 

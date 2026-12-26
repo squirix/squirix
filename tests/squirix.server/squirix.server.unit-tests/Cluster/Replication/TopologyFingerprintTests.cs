@@ -12,6 +12,31 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class TopologyFingerprintTests
 {
+    /// <summary>The response-bearing preview schema cannot join the new compact-outcome topology.</summary>
+    [Test]
+    public async Task CompactOutcomesFencePreviousPreview()
+    {
+        var current = CreateInputs(CreatePeers());
+        var previous = new FingerprintInputs
+        {
+            ClusterId = current.ClusterId,
+            ConfigurationGeneration = current.ConfigurationGeneration,
+            ReplicaCount = current.ReplicaCount,
+            Peers = current.Peers,
+            Policy = current.Policy with { DurabilitySchemaVersion = 1 },
+            MinClusterPackageVersion = "0.1.0-preview.10",
+            QuorumAckMode = current.QuorumAckMode,
+            AutomaticFailoverEnabled = current.AutomaticFailoverEnabled,
+            QuorumReadsEnabled = current.QuorumReadsEnabled,
+        };
+
+        var currentFingerprint = TopologyFingerprint.Compute(current);
+        var previousFingerprint = TopologyFingerprint.Compute(previous);
+
+        _ = await Assert.That(currentFingerprint).IsNotEqualTo(previousFingerprint);
+        _ = await Assert.That(currentFingerprint.Bytes.SequenceEqual(previousFingerprint.Bytes)).IsFalse();
+    }
+
     /// <summary>Compute matches the independently derived golden digest for a fixed single-peer vector.</summary>
     /// <param name="failover">Whether automatic failover is enabled.</param>
     /// <param name="quorumReads">Whether quorum reads are enabled.</param>
@@ -138,28 +163,6 @@ public sealed class TopologyFingerprintTests
         _ = await Assert.That(right).IsNotEqualTo(left);
     }
 
-    /// <summary>Changing the minimum idempotency retention changes the fingerprint.</summary>
-    [Test]
-    public async Task FingerprintTracksMinRetentionChange()
-    {
-        var peers = CreatePeers();
-        var left = TopologyFingerprint.Compute(CreateInputs(peers));
-        var fingerprintInputs = new FingerprintInputs
-        {
-            ClusterId = "cluster",
-            ConfigurationGeneration = 1,
-            ReplicaCount = 2,
-            Peers = peers,
-            Policy = FingerprintPolicy.Default with { RfIdempotencyMinRetentionTicks = PolicyOptions.RfIdempotencyMinRetentionTicks + 1 },
-            MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,
-            QuorumAckMode = PolicyOptions.QuorumAckMode,
-            AutomaticFailoverEnabled = false,
-            QuorumReadsEnabled = false,
-        };
-        var right = TopologyFingerprint.Compute(fingerprintInputs);
-        _ = await Assert.That(right).IsNotEqualTo(left);
-    }
-
     /// <summary>Changing the bound on the outcome bytes of the idempotency store changes the fingerprint.</summary>
     [Test]
     public async Task FingerprintTracksMaxOutcomeBytesChange()
@@ -173,6 +176,28 @@ public sealed class TopologyFingerprintTests
             ReplicaCount = 2,
             Peers = peers,
             Policy = FingerprintPolicy.Default with { RfIdempotencyMaxOutcomeBytes = PolicyOptions.RfIdempotencyMaxOutcomeBytes + 1 },
+            MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,
+            QuorumAckMode = PolicyOptions.QuorumAckMode,
+            AutomaticFailoverEnabled = false,
+            QuorumReadsEnabled = false,
+        };
+        var right = TopologyFingerprint.Compute(fingerprintInputs);
+        _ = await Assert.That(right).IsNotEqualTo(left);
+    }
+
+    /// <summary>Changing the minimum idempotency retention changes the fingerprint.</summary>
+    [Test]
+    public async Task FingerprintTracksMinRetentionChange()
+    {
+        var peers = CreatePeers();
+        var left = TopologyFingerprint.Compute(CreateInputs(peers));
+        var fingerprintInputs = new FingerprintInputs
+        {
+            ClusterId = "cluster",
+            ConfigurationGeneration = 1,
+            ReplicaCount = 2,
+            Peers = peers,
+            Policy = FingerprintPolicy.Default with { RfIdempotencyMinRetentionTicks = PolicyOptions.RfIdempotencyMinRetentionTicks + 1 },
             MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,
             QuorumAckMode = PolicyOptions.QuorumAckMode,
             AutomaticFailoverEnabled = false,
@@ -279,31 +304,6 @@ public sealed class TopologyFingerprintTests
             ]));
         _ = await Assert.That(right).IsEqualTo(left);
         _ = await Assert.That(left.Bytes.SequenceEqual(right.Bytes)).IsTrue();
-    }
-
-    /// <summary>The response-bearing preview schema cannot join the new compact-outcome topology.</summary>
-    [Test]
-    public async Task CompactOutcomesFencePreviousPreview()
-    {
-        var current = CreateInputs(CreatePeers());
-        var previous = new FingerprintInputs
-        {
-            ClusterId = current.ClusterId,
-            ConfigurationGeneration = current.ConfigurationGeneration,
-            ReplicaCount = current.ReplicaCount,
-            Peers = current.Peers,
-            Policy = current.Policy with { DurabilitySchemaVersion = 1 },
-            MinClusterPackageVersion = "0.1.0-preview.10",
-            QuorumAckMode = current.QuorumAckMode,
-            AutomaticFailoverEnabled = current.AutomaticFailoverEnabled,
-            QuorumReadsEnabled = current.QuorumReadsEnabled,
-        };
-
-        var currentFingerprint = TopologyFingerprint.Compute(current);
-        var previousFingerprint = TopologyFingerprint.Compute(previous);
-
-        _ = await Assert.That(currentFingerprint).IsNotEqualTo(previousFingerprint);
-        _ = await Assert.That(currentFingerprint.Bytes.SequenceEqual(previousFingerprint.Bytes)).IsFalse();
     }
 
     private static FingerprintInputs CreateInputs(ReadOnlySpan<FingerprintPeer> peers, int replicaCount = 2, bool failover = false, bool quorumReads = false)

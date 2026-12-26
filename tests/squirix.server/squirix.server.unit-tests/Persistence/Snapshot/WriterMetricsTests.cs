@@ -22,20 +22,10 @@ public sealed class WriterMetricsTests : IsolatedStorageTestBase
 
     private const int SharedValueBytes = 4 * 1024 * 1024;
 
-    /// <summary>A snapshot whose encoded size passes the 32-bit range reports its size instead of failing.</summary>
-    [Test]
-    public async Task MetricsReportSizePastTwoGiB()
-    {
-        var items = BuildItems(EntryCountPastTwoGiB, new byte[SharedValueBytes]);
-
-        var (totalFileSize, maxRecordLength) = SnapshotFileEncoder.ComputeWriteMetrics(items, [], new int[items.Count]);
-
-        _ = await Assert.That(totalFileSize).IsGreaterThan(int.MaxValue);
-        _ = await Assert.That(maxRecordLength).IsGreaterThan(SharedValueBytes);
-        _ = await Assert.That(maxRecordLength).IsLessThan(SharedValueBytes + 1024);
-    }
-
-    /// <summary>A snapshot file past 2 GiB is written and loaded back with every entry and a valid footer checksum; it takes minutes and several GiB of disk and memory, so it runs only when selected.</summary>
+    /// <summary>
+    /// A snapshot file past 2 GiB is written and loaded back with every entry and a valid footer checksum; it takes minutes and several GiB of disk and memory, so it runs only
+    /// when selected.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Explicit]
@@ -45,7 +35,7 @@ public sealed class WriterMetricsTests : IsolatedStorageTestBase
         RandomNumberGenerator.Fill(value);
         var items = BuildItems(EntryCountPastTwoGiB, value);
         var path = Path.Join(Dir, "large-snapshot");
-        Directory.CreateDirectory(path);
+        _ = Directory.CreateDirectory(path);
         try
         {
             var writer = new SnapshotWriter(path);
@@ -70,6 +60,19 @@ public sealed class WriterMetricsTests : IsolatedStorageTestBase
         {
             Directory.Delete(path, true);
         }
+    }
+
+    /// <summary>A snapshot whose encoded size passes the 32-bit range reports its size instead of failing.</summary>
+    [Test]
+    public async Task MetricsReportSizePastTwoGiB()
+    {
+        var items = BuildItems(EntryCountPastTwoGiB, new byte[SharedValueBytes]);
+
+        var (totalFileSize, maxRecordLength) = SnapshotFileEncoder.ComputeWriteMetrics(items, [], new int[items.Count]);
+
+        _ = await Assert.That(totalFileSize).IsGreaterThan(int.MaxValue);
+        _ = await Assert.That(maxRecordLength).IsGreaterThan(SharedValueBytes);
+        _ = await Assert.That(maxRecordLength).IsLessThan(SharedValueBytes + 1024);
     }
 
     private static List<(CacheKey Key, NodeCacheEntry<object?> Entry)> BuildItems(int count, byte[] sharedValue)

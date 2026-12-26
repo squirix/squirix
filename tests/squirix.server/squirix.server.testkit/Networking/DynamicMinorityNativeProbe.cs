@@ -9,8 +9,12 @@ namespace Squirix.Server.TestKit.Networking;
 /// <summary>Checks that a reachable endpoint cannot serve or write through a specific stale route.</summary>
 internal static class DynamicMinorityNativeProbe
 {
-    internal static Task VerifyAsync(Uri endpoint, (string Group, ulong Epoch, ulong Term) route, string cache, string[] keys, CancellationToken token) =>
-        VerifyAsync(endpoint, new ClusterDirectHint(route.Group, route.Epoch, route.Term), cache, keys, token);
+    internal static Task VerifyAsync(Uri endpoint, (string Group, ulong Epoch, ulong Term) route, string cache, string[] keys, CancellationToken token) => VerifyAsync(
+        endpoint,
+        new ClusterDirectHint(route.Group, route.Epoch, route.Term),
+        cache,
+        keys,
+        token);
 
     internal static async Task VerifyAsync(Uri endpoint, ClusterDirectHint hint, string cache, string[] keys, CancellationToken token)
     {
@@ -19,8 +23,7 @@ internal static class DynamicMinorityNativeProbe
             await VerifyKeyAsync(channel, hint, cache, key, token).ConfigureAwait(false);
     }
 
-    internal static async Task<string[]> VerifyIsolatedAsync(
-        Uri endpoint, string? credential, string cache, string key, CancellationToken token)
+    internal static async Task<string[]> VerifyIsolatedAsync(Uri endpoint, string? credential, string cache, string key, CancellationToken token)
     {
         // A single socket endpoint, no SDK rerouting and no stale hint to reject in lieu of checking authority.
         using var channel = new PublicBinaryChannel(endpoint, credential);
@@ -34,6 +37,20 @@ internal static class DynamicMinorityNativeProbe
         ];
     }
 
+    private static Task<T> SendAsync<T>(
+        PublicBinaryChannel channel,
+        in ClusterDirectHint hint,
+        BinaryOperation operation,
+        WireMessage request,
+        WireParser<T> response,
+        CancellationToken token)
+        where T : WireMessage => channel.ExchangeAsync(
+        BinaryOperation.ClusterCall,
+        new ClusterDirectCall { Operation = operation, Hint = hint, PayloadMessage = request },
+        response,
+        null,
+        token);
+
     private static async Task VerifyKeyAsync(PublicBinaryChannel channel, ClusterDirectHint hint, string cache, string key, CancellationToken token)
     {
         var read = new GetValueAsyncRequest { CacheName = cache, Key = key };
@@ -41,19 +58,6 @@ internal static class DynamicMinorityNativeProbe
         _ = await VerifyRefusedAsync(SendAsync(channel, in hint, BinaryOperation.GetValue, read, GetValueAsyncResponse.Parser, token), token);
         _ = await VerifyRefusedAsync(SendAsync(channel, in hint, BinaryOperation.SetEntry, write, SetAsyncResponse.Parser, token), token);
     }
-
-    private static SetEntryAsyncRequest Write(string cache, string key, string value) => new()
-    {
-        CacheName = cache,
-        Key = key,
-        OperationId = RpcOperationIdentity.New(),
-        Entry = new CacheEntryWire { Value = new CacheValue { StringValue = value } },
-    };
-
-    private static Task<T> SendAsync<T>(
-        PublicBinaryChannel channel, in ClusterDirectHint hint, BinaryOperation operation, WireMessage request, WireParser<T> response, CancellationToken token)
-        where T : WireMessage =>
-        channel.ExchangeAsync(BinaryOperation.ClusterCall, new ClusterDirectCall { Operation = operation, Hint = hint, PayloadMessage = request }, response, null, token);
 
     private static async Task<string> VerifyRefusedAsync(Task attempt, CancellationToken token)
     {
@@ -68,6 +72,14 @@ internal static class DynamicMinorityNativeProbe
 
         throw new InvalidOperationException("A fenced native endpoint served a request.");
     }
+
+    private static SetEntryAsyncRequest Write(string cache, string key, string value) => new()
+    {
+        CacheName = cache,
+        Key = key,
+        OperationId = RpcOperationIdentity.New(),
+        Entry = new CacheEntryWire { Value = new CacheValue { StringValue = value } },
+    };
 
     /// <summary>Retains the key and stamp verified before leadership changed.</summary>
     internal sealed class VerifiedRoute

@@ -25,6 +25,7 @@ public sealed class RangeGeometryFrameTests
 {
     private static readonly Guid Cluster = Id(1);
     private static readonly RangeRoute Parent = new(Id(2), 0, RangeBoundaryCodec.EndOfSpace, Id(3), 1);
+
     private static readonly RangeChange Change = new(
         Id(4),
         Id(5),
@@ -33,8 +34,84 @@ public sealed class RangeGeometryFrameTests
         [Parent],
         [Parent with { Id = Id(6), Epoch = 2, End = 10 }, Parent with { Id = Id(7), Epoch = 2, Start = 10 }]);
 
-    private static readonly RangeDecision Reserved = new(Change, 4);
     private static readonly RangeGeometryRecord Fence = new(Cluster, Change, 4, RangeGeometryStep.Fence, new HandoffLogPosition(5, 2), new HandoffLogPosition(5, 2));
+
+    private static readonly RangeDecision Reserved = new(Change, 4);
+
+    /// <summary>Geometry has a dedicated replication opcode over the authenticated peer channel.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Timeout(10_000)]
+    public async Task GeometryUsesOwnPeerRoute(CancellationToken token)
+    {
+        var route = PeerProtocol.Route(PeerOperation.RangeGeometry);
+        _ = await Assert.That(route.Path).IsEqualTo(PeerProtocol.Prefix + "replication/RangeGeometry");
+        _ = await Assert.That(route.OwnerOperation).IsNull();
+        using var remote = new NativePeerFixture();
+        await using var pool = remote.CreatePool();
+        using var channel = pool.LeaseChannel(NativePeerFixture.Node, token);
+        var request = Frame(Reserved);
+        var call = channel.Client.SendAsync(PeerOperation.RangeGeometry, request, RangeGeometryFrame.Parser, channel.Token);
+        await using var stream = await remote.AcceptTlsAsync(token);
+        _ = await Assert.That((await NativePeerFixture.ReadAsync(stream, token)).Operation).IsEqualTo(PeerOperation.RangeGeometry);
+        await NativePeerFixture.ReplyAsync(stream, Frame(Reserved, Fence).ToByteArray(), token);
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, Reserved, await call.WaitAsync(token))).IsTrue();
+    }
+
+    /// <summary>Even with the same attempt, owner and position, another parent generation cannot provide the barrier.</summary>
+    [Test]
+    public async Task MergeRejectsMixedGeometryProof()
+    {
+        var merged = new RangeChange(Change.Plan, Change.Attempt, 1, 1, Change.Successors, [Parent with { Id = Id(8), Epoch = 4 }]);
+        var reserve = Reserved with { Change = merged };
+        var request = RoundTrip(Frame(reserve));
+        var fence = Fence with { Change = merged };
+        var response = RoundTrip(Frame(reserve, fence));
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, reserve, response)).IsTrue();
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, reserve, RoundTrip(Frame(Reserved, Fence)))).IsFalse();
+        var commit = reserve with { Barrier = fence.Position, Decision = 6, DecisionTerm = 4, Digest = fence.FenceDigest() };
+        var apply = fence with { Step = RangeGeometryStep.Apply, Position = new HandoffLogPosition(7, 3), Decision = new HandoffLogPosition(6, 4) };
+        var applied = RoundTrip(Frame(commit, apply));
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), commit, applied)).IsTrue();
+        foreach (var i in new[] { 0, 1 })
+        {
+            var changed = merged with { Parents = merged.Parents.SetItem(i, merged.Parents[i] with { Epoch = 3 }) };
+            var other = fence with { Change = changed };
+            var mixed = commit with { Digest = other.FenceDigest() };
+            _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, reserve, RoundTrip(Frame(reserve, other)))).IsFalse();
+            _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), mixed, applied)).IsFalse();
+        }
+    }
+
+    /// <summary>Authorization is checked before any leader or catalog access can dispatch a mutation.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task NonVoterCannotIssueGeometry(CancellationToken token)
+    {
+        using var root = new TempDirectory("geometry-rpc");
+        var manifest = new GenesisManifest(GenesisManifest.RangeVersion, Cluster, [Node("a"), Node("b"), Node("c")]);
+        var catalog = new CatalogHostState(root, manifest, "a", null);
+        await using var leaders = new ReplicaGroupCommitters([], "a", new FixtureRangeLocator(["a", "b", "c"]), TimeProvider.System);
+        using var participant = new CatalogHandoffParticipant(catalog, leaders);
+        var exception = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            participant.ExecuteGeometryAsync("other", Frame(Reserved), token),
+            TimeSpan.FromSeconds(5),
+            TimeProvider.System,
+            token);
+        _ = await Assert.That(exception.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
+        _ = await Assert.That(await participant.ExecuteGeometryAsync("a", Frame(Reserved), token)).IsNull();
+        return;
+
+        static CatalogNodeIdentity Node(string name)
+        {
+            return new CatalogNodeIdentity(
+                name,
+                Id(name[0]),
+                new Uri($"https://{name}.example:5100"),
+                new Uri($"https://{name}.example:6100"),
+                new Uri($"rediss://{name}.example:7100"));
+        }
+    }
 
     /// <summary>A new term may return a prior term's committed barrier. A different change may not.</summary>
     [Test]
@@ -61,37 +138,6 @@ public sealed class RangeGeometryFrameTests
         var abort = apply with { Step = RangeGeometryStep.Abort, Barrier = default };
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(cancelled), cancelled, RoundTrip(Frame(cancelled, abort)))).IsTrue();
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(cancelled), cancelled, applied)).IsFalse();
-    }
-
-    /// <summary>Even with the same attempt, owner and position, another parent generation cannot provide the barrier.</summary>
-    [Test]
-    public async Task MergeRejectsMixedGeometryProof()
-    {
-        var merged = new RangeChange(
-            Change.Plan,
-            Change.Attempt,
-            1,
-            1,
-            Change.Successors,
-            [Parent with { Id = Id(8), Epoch = 4 }]);
-        var reserve = Reserved with { Change = merged };
-        var request = RoundTrip(Frame(reserve));
-        var fence = Fence with { Change = merged };
-        var response = RoundTrip(Frame(reserve, fence));
-        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, reserve, response)).IsTrue();
-        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, reserve, RoundTrip(Frame(Reserved, Fence)))).IsFalse();
-        var commit = reserve with { Barrier = fence.Position, Decision = 6, DecisionTerm = 4, Digest = fence.FenceDigest() };
-        var apply = fence with { Step = RangeGeometryStep.Apply, Position = new HandoffLogPosition(7, 3), Decision = new HandoffLogPosition(6, 4) };
-        var applied = RoundTrip(Frame(commit, apply));
-        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), commit, applied)).IsTrue();
-        foreach (var i in new[] { 0, 1 })
-        {
-            var changed = merged with { Parents = merged.Parents.SetItem(i, merged.Parents[i] with { Epoch = 3 }) };
-            var other = fence with { Change = changed };
-            var mixed = commit with { Digest = other.FenceDigest() };
-            _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, reserve, RoundTrip(Frame(reserve, other)))).IsFalse();
-            _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), mixed, applied)).IsFalse();
-        }
     }
 
     /// <summary>A delayed step, a response or an unrelated change cannot drive the current reservation.</summary>
@@ -124,48 +170,6 @@ public sealed class RangeGeometryFrameTests
         }
     }
 
-    /// <summary>Authorization is checked before any leader or catalog access can dispatch a mutation.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    public async Task NonVoterCannotIssueGeometry(CancellationToken token)
-    {
-        using var root = new TempDirectory("geometry-rpc");
-        var manifest = new GenesisManifest(GenesisManifest.RangeVersion, Cluster, [Node("a"), Node("b"), Node("c")]);
-        var catalog = new CatalogHostState(root, manifest, "a", null);
-        await using var leaders = new ReplicaGroupCommitters([], "a", new FixtureRangeLocator(["a", "b", "c"]), TimeProvider.System);
-        using var participant = new CatalogHandoffParticipant(catalog, leaders);
-        var exception = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            participant.ExecuteGeometryAsync("other", Frame(Reserved), token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
-        _ = await Assert.That(exception.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
-        _ = await Assert.That(await participant.ExecuteGeometryAsync("a", Frame(Reserved), token)).IsNull();
-        return;
-
-        static CatalogNodeIdentity Node(string name)
-        {
-            return new CatalogNodeIdentity(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
-        }
-    }
-
-    /// <summary>Geometry has a dedicated replication opcode over the authenticated peer channel.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    [Timeout(10_000)]
-    public async Task GeometryUsesOwnPeerRoute(CancellationToken token)
-    {
-        var route = PeerProtocol.Route(PeerOperation.RangeGeometry);
-        _ = await Assert.That(route.Path).IsEqualTo(PeerProtocol.Prefix + "replication/RangeGeometry");
-        _ = await Assert.That(route.OwnerOperation).IsNull();
-        using var remote = new NativePeerFixture();
-        await using var pool = remote.CreatePool();
-        using var channel = pool.LeaseChannel(NativePeerFixture.Node, token);
-        var request = Frame(Reserved);
-        var call = channel.Client.SendAsync(PeerOperation.RangeGeometry, request, RangeGeometryFrame.Parser, channel.Token);
-        await using var stream = await remote.AcceptTlsAsync(token);
-        _ = await Assert.That((await NativePeerFixture.ReadAsync(stream, token)).Operation).IsEqualTo(PeerOperation.RangeGeometry);
-        await NativePeerFixture.ReplyAsync(stream, Frame(Reserved, Fence).ToByteArray(), token);
-        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, Reserved, await call.WaitAsync(token))).IsTrue();
-    }
-
     /// <summary>Checks that split observation is bound to fence.</summary>
     /// <param name="separable">Whether the keys can be separated by hash.</param>
     /// <returns>The asynchronous test operation.</returns>
@@ -180,12 +184,10 @@ public sealed class RangeGeometryFrameTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(separable, static input => _ = Frame(Reserved, separable: input).ToByteArray());
         var committed = Reserved with { Barrier = Fence.Position, Decision = 6, DecisionTerm = 4, Digest = Fence.FenceDigest() };
         var apply = Fence with { Step = RangeGeometryStep.Apply, Position = new HandoffLogPosition(7, 3), Decision = new HandoffLogPosition(6, 4) };
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((committed, apply, separable), static state => _ = Frame(state.committed, state.apply, separable: state.separable).ToByteArray());
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (committed, apply, separable),
+            static state => _ = Frame(state.committed, state.apply, separable: state.separable).ToByteArray());
     }
-
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
-
-    private static RangeGeometryFrame RoundTrip(RangeGeometryFrame frame) => RangeGeometryFrame.Parser.ParseFrom(frame.ToByteArray());
 
     private static RangeGeometryFrame Frame(RangeDecision proof, RangeGeometryRecord? item = null, ulong term = 3, bool? separable = null) => new()
     {
@@ -199,4 +201,8 @@ public sealed class RangeGeometryFrameTests
         Record = item,
         Separable = separable,
     };
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
+    private static RangeGeometryFrame RoundTrip(RangeGeometryFrame frame) => RangeGeometryFrame.Parser.ParseFrom(frame.ToByteArray());
 }

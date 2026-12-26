@@ -8,8 +8,10 @@ using Squirix.Transport.Wire.Primitives;
 namespace Squirix.Server.Storage.Replication;
 
 /// <summary>Exact rejection history for keyed log records outside a range image.</summary>
-/// <remarks>Without an ownership map the only proven interval is the single routed hash.
-/// Range participants instead collect their receipts and original interval boundaries in RangeGroupImage.</remarks>
+/// <remarks>
+/// Without an ownership map the only proven interval is the single routed hash.
+/// Range participants instead collect their receipts and original interval boundaries in RangeGroupImage.
+/// </remarks>
 [Mutable]
 internal sealed class GroupRetryHistory
 {
@@ -17,25 +19,6 @@ internal sealed class GroupRetryHistory
     private readonly SortedDictionary<ulong, long> _points = [];
 
     internal static bool IsValid(ReadOnlySpan<byte> image) => TryRead(image, out _);
-
-    internal long Read(ulong hash)
-    {
-        lock (_gate)
-            return _points.GetValueOrDefault(hash, -1L);
-    }
-
-    internal void Observe(in GroupIdempotencyRecord record)
-    {
-        if (record is { IsResolved: true, RoutingKey.IsEmpty: false })
-            Observe(record.OperationId, record.RoutingKey.Span);
-    }
-
-    internal void Observe(string id, ReadOnlySpan<byte> key)
-    {
-        var issued = RangeRejectionFloor.IssuedAt(id);
-        if (issued >= 0)
-            Advance(RangePartitioner.HashUtf8(key), issued);
-    }
 
     internal void Advance(ulong hash, long issued)
     {
@@ -81,6 +64,25 @@ internal sealed class GroupRetryHistory
                     _points[floor.Start] = floor.Issued;
             }
         }
+    }
+
+    internal void Observe(in GroupIdempotencyRecord record)
+    {
+        if (record is { IsResolved: true, RoutingKey.IsEmpty: false })
+            Observe(record.OperationId, record.RoutingKey.Span);
+    }
+
+    internal void Observe(string id, ReadOnlySpan<byte> key)
+    {
+        var issued = RangeRejectionFloor.IssuedAt(id);
+        if (issued >= 0)
+            Advance(RangePartitioner.HashUtf8(key), issued);
+    }
+
+    internal long Read(ulong hash)
+    {
+        lock (_gate)
+            return _points.GetValueOrDefault(hash, -1L);
     }
 
     private static bool TryRead(ReadOnlySpan<byte> image, out RangeRejectionFloor[] floors)

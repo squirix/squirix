@@ -15,43 +15,6 @@ internal static class RegisterCapture
     internal const string OwnerUnreachable = Frames.OwnerUnreachableDetail;
     internal const string Retry = ClusterNativeRedirect.Retry;
 
-    internal static async Task<(RegisterHistory History, string? Sent)> RecordRefusalAsync(
-        CacheTransportStatusCode code,
-        string detail,
-        string key,
-        CancellationToken token,
-        bool loseFirstReply = false)
-    {
-        string? sent = null;
-        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(5), loseFirstReply ? 2 : 1, TimeSpan.Zero, TimeSpan.Zero, peer: "register");
-        await using var client = new BinaryCacheClient(new Uri("https://localhost"), null, null, (_, request, _, _) =>
-        {
-            if (request is not SetEntryAsyncRequest write)
-                throw new InvalidOperationException("Expected a SET request.");
-
-            var first = sent == null;
-            sent = write.OperationId;
-            var status = first && loseFirstReply ? new CallStatus(CacheTransportStatusCode.Unavailable, "lost reply") : new CallStatus(code, detail);
-            return Task.FromException<WireMessage>(new SquirixTransportException(in status));
-        });
-        await using var pool = new RefusalPool(new NodeClient(client, policy));
-        var cache = new RemoteCache<long>(
-            "demo",
-            new EndpointFailover(["node"], "node", TimeSpan.FromSeconds(30), TimeProvider.System),
-            pool,
-            RemoteClientSessionFactory.CreateSerializer());
-        var workload = new RegisterWorkload(cache, cache, [key]);
-        await workload.RunAsync(1, 0, token);
-        var history = workload.History;
-        var (identity, invocation, start) = history.Begin(cache);
-        var (completion, end) = history.End();
-        history.RecordRead(new RegisterRead(key, start, end, 1)
-        {
-            Stamp = new RegisterStamp(identity, Guid.NewGuid().ToString("N"), invocation, completion, false),
-        });
-        return (history, sent);
-    }
-
     internal static async Task<CacheValueResult<long>> ReadRegisterAsync(this RegisterHistory history, ICache<long> cache, string key, CancellationToken token)
     {
         Validate(history, cache);
@@ -72,11 +35,54 @@ internal static class RegisterCapture
         var (completion, end) = history.End();
         if (read is { Found: true, Value: <= 0 })
             throw new InvalidOperationException("A present register must hold a positive value.");
-        history.RecordRead(new RegisterRead(key, start, end, read.Found ? read.Value : 0L)
-        {
-            Stamp = new RegisterStamp(client, id, invoke, completion, false),
-        });
+        history.RecordRead(
+            new RegisterRead(key, start, end, read.Found ? read.Value : 0L)
+            {
+                Stamp = new RegisterStamp(client, id, invoke, completion, false),
+            });
         return read;
+    }
+
+    internal static async Task<(RegisterHistory History, string? Sent)> RecordRefusalAsync(
+        CacheTransportStatusCode code,
+        string detail,
+        string key,
+        CancellationToken token,
+        bool loseFirstReply = false)
+    {
+        string? sent = null;
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(5), loseFirstReply ? 2 : 1, TimeSpan.Zero, TimeSpan.Zero, peer: "register");
+        await using var client = new BinaryCacheClient(
+            new Uri("https://localhost"),
+            null,
+            null,
+            (_, request, _, _) =>
+            {
+                if (request is not SetEntryAsyncRequest write)
+                    throw new InvalidOperationException("Expected a SET request.");
+
+                var first = sent == null;
+                sent = write.OperationId;
+                var status = first && loseFirstReply ? new CallStatus(CacheTransportStatusCode.Unavailable, "lost reply") : new CallStatus(code, detail);
+                return Task.FromException<WireMessage>(new SquirixTransportException(in status));
+            });
+        await using var pool = new RefusalPool(new NodeClient(client, policy));
+        var cache = new RemoteCache<long>(
+            "demo",
+            new EndpointFailover(["node"], "node", TimeSpan.FromSeconds(30), TimeProvider.System),
+            pool,
+            RemoteClientSessionFactory.CreateSerializer());
+        var workload = new RegisterWorkload(cache, cache, [key]);
+        await workload.RunAsync(1, 0, token);
+        var history = workload.History;
+        var (identity, invocation, start) = history.Begin(cache);
+        var (completion, end) = history.End();
+        history.RecordRead(
+            new RegisterRead(key, start, end, 1)
+            {
+                Stamp = new RegisterStamp(identity, Guid.NewGuid().ToString("N"), invocation, completion, false),
+            });
+        return (history, sent);
     }
 
     internal static async Task WriteRegisterAsync(this RegisterHistory history, ICache<long> cache, string key, long value, CancellationToken token)
@@ -104,11 +110,12 @@ internal static class RegisterCapture
         finally
         {
             var (completion, end) = history.End();
-            history.RecordWrite(new RegisterWrite(key, value, start, end, acked)
-            {
-                Attempts = attempts.ToImmutable(),
-                Stamp = new RegisterStamp(client, id, invoke, completion, refused),
-            });
+            history.RecordWrite(
+                new RegisterWrite(key, value, start, end, acked)
+                {
+                    Attempts = attempts.ToImmutable(),
+                    Stamp = new RegisterStamp(client, id, invoke, completion, refused),
+                });
         }
 
         return;
@@ -138,11 +145,9 @@ internal static class RegisterCapture
 
         public void BeginDrain() => throw new InvalidOperationException("Unexpected drain during the refusal probe.");
 
-        public NodeClient ForNode(string nodeId) =>
-            string.Equals(nodeId, "node", StringComparison.Ordinal)
-                ? _node
-                : throw new ArgumentException("Unexpected node.", nameof(nodeId));
-
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        public NodeClient ForNode(string nodeId) =>
+            string.Equals(nodeId, "node", StringComparison.Ordinal) ? _node : throw new ArgumentException("Unexpected node.", nameof(nodeId));
     }
 }

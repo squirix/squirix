@@ -19,8 +19,53 @@ namespace Squirix.Server.UnitTests.Acorin;
 public sealed class ScratchGenerationTests
 {
     private const int ExtentBytes = 4 << 20;
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
     private static readonly byte[] Key = [0x6b, 0x65, 0x79];
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>A failed candidate write leaves the original generation and releases its reserved bytes.</summary>
+    [Test]
+    public async Task FailedCandidateWriteReturnsQuota()
+    {
+        using var root = new TempDirectory("scratch-generation");
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
+        using var store = CreateStore(folder);
+        var hash = MemoryStore.OwnedRecords.Hash(store, Key);
+        var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
+        store.Set(Key, CreateValue(5));
+        var charged = store.AllocatedBackingBytes;
+        var candidate = new Candidate();
+        segment.BeforeScratchCandidateWrite = static () => throw new IOException("Injected candidate write failure.");
+        var error = NodeExceptionAssert.For<IOException>().Throws((Store: store, Candidate: candidate), static state => _ = state.Store.Compact(0, state.Candidate.Open, false));
+        segment.BeforeScratchCandidateWrite = null;
+
+        _ = await Assert.That(error.Message).IsEqualTo("Injected candidate write failure.");
+        _ = await Assert.That(candidate.Path).IsNotNull();
+        _ = await Assert.That(File.Exists(candidate.Path)).IsFalse();
+        _ = await Assert.That(File.Exists(candidate.Path + ".values")).IsFalse();
+        _ = await Assert.That(store.AllocatedBackingBytes).IsEqualTo(charged);
+        _ = await Assert.That(store.HasDeferredDeletions).IsFalse();
+        await VerifyPrefixAsync(store, hash, 5);
+        _ = await Assert.That(store.Compact(0, flushResidents: false).Published).IsTrue();
+    }
+
+    /// <summary>The actual generation fixture leaves neither compaction subdirectories nor a lease after disposal.</summary>
+    [Test]
+    public async Task GenerationStoreReleasesScratch()
+    {
+        using var root = new TempDirectory("scratch-generation");
+        string path;
+        using (var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root))
+        {
+            path = folder.Path;
+            using var store = CreateStore(folder);
+            store.Set(Key, CreateValue(1));
+            _ = await Assert.That(store.Compact(0, flushResidents: false).Published).IsTrue();
+            _ = await Assert.That(Directory.GetDirectories(path, "*-segment-*.compactions").Length).IsGreaterThan(0);
+        }
+
+        _ = await Assert.That(Directory.Exists(path)).IsFalse();
+        _ = await Assert.That(File.Exists(path + ".lease")).IsFalse();
+    }
 
     /// <summary>A reader delays publication and issued writes delay deletion after publication.</summary>
     [Test]
@@ -73,32 +118,6 @@ public sealed class ScratchGenerationTests
         _ = await Assert.That(store.AllocatedBackingBytes).IsEqualTo(store.BackingBytes);
     }
 
-    /// <summary>A failed candidate write leaves the original generation and releases its reserved bytes.</summary>
-    [Test]
-    public async Task FailedCandidateWriteReturnsQuota()
-    {
-        using var root = new TempDirectory("scratch-generation");
-        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
-        using var store = CreateStore(folder);
-        var hash = MemoryStore.OwnedRecords.Hash(store, Key);
-        var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
-        store.Set(Key, CreateValue(5));
-        var charged = store.AllocatedBackingBytes;
-        var candidate = new Candidate();
-        segment.BeforeScratchCandidateWrite = static () => throw new IOException("Injected candidate write failure.");
-        var error = NodeExceptionAssert.For<IOException>().Throws((Store: store, Candidate: candidate), static state => _ = state.Store.Compact(0, state.Candidate.Open, false));
-        segment.BeforeScratchCandidateWrite = null;
-
-        _ = await Assert.That(error.Message).IsEqualTo("Injected candidate write failure.");
-        _ = await Assert.That(candidate.Path).IsNotNull();
-        _ = await Assert.That(File.Exists(candidate.Path)).IsFalse();
-        _ = await Assert.That(File.Exists(candidate.Path + ".values")).IsFalse();
-        _ = await Assert.That(store.AllocatedBackingBytes).IsEqualTo(charged);
-        _ = await Assert.That(store.HasDeferredDeletions).IsFalse();
-        await VerifyPrefixAsync(store, hash, 5);
-        _ = await Assert.That(store.Compact(0, flushResidents: false).Published).IsTrue();
-    }
-
     /// <summary>A failed retiring flush remains visible during sync and shutdown while the replacement stays usable.</summary>
     [Test]
     public async Task RetiredFlushFailureKeepsNewGeneration()
@@ -140,25 +159,6 @@ public sealed class ScratchGenerationTests
         _ = await Assert.That(disposeError.Message).IsEqualTo(failure);
     }
 
-    /// <summary>The actual generation fixture leaves neither compaction subdirectories nor a lease after disposal.</summary>
-    [Test]
-    public async Task GenerationStoreReleasesScratch()
-    {
-        using var root = new TempDirectory("scratch-generation");
-        string path;
-        using (var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root))
-        {
-            path = folder.Path;
-            using var store = CreateStore(folder);
-            store.Set(Key, CreateValue(1));
-            _ = await Assert.That(store.Compact(0, flushResidents: false).Published).IsTrue();
-            _ = await Assert.That(Directory.GetDirectories(path, "*-segment-*.compactions").Length).IsGreaterThan(0);
-        }
-
-        _ = await Assert.That(Directory.Exists(path)).IsFalse();
-        _ = await Assert.That(File.Exists(path + ".lease")).IsFalse();
-    }
-
     private static MemoryStore CreateStore(ScratchDirectory folder) => MemoryStore.CreateScratch(
         new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance),
         folder.PayloadPath,
@@ -167,12 +167,34 @@ public sealed class ScratchGenerationTests
         1,
         256L << 20);
 
-    private static Task<T> RunAsync<T>(Func<T> action) => Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    private static byte[] CreateValue(byte first, byte last = 0)
+    {
+        var value = new byte[ExtentBytes];
+        value[0] = first;
+        value[^1] = last;
+        return value;
+    }
 
     private static SafeFileHandle OpenCandidate(string path, FileOptions options, BlockingPoint copy)
     {
         copy.SignalAndWait();
         return File.OpenHandle(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete, options);
+    }
+
+    private static (bool Found, byte Value) ReadPrefix(MemoryStore store, ulong hash)
+    {
+        Span<byte> prefix = stackalloc byte[1];
+        var found = MemoryStore.OwnedRecords.TryReadPrefix(store, Key, prefix, hash);
+        return (found, prefix[0]);
+    }
+
+    private static Task<T> RunAsync<T>(Func<T> action) => Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private static async Task VerifyPrefixAsync(MemoryStore store, ulong hash, byte expected)
+    {
+        var (found, actual) = ReadPrefix(store, hash);
+        _ = await Assert.That(found).IsTrue();
+        _ = await Assert.That(actual).IsEqualTo(expected);
     }
 
     private static async Task VerifyPublishedAsync(MemoryStore store, DiskStore segment, Task<DiskStore.CompactionResult> compaction, ulong hash, string oldExtent)
@@ -185,32 +207,10 @@ public sealed class ScratchGenerationTests
         await VerifyPrefixAsync(store, hash, 3);
     }
 
-    private static async Task VerifyPrefixAsync(MemoryStore store, ulong hash, byte expected)
-    {
-        var (found, actual) = ReadPrefix(store, hash);
-        _ = await Assert.That(found).IsTrue();
-        _ = await Assert.That(actual).IsEqualTo(expected);
-    }
-
-    private static (bool Found, byte Value) ReadPrefix(MemoryStore store, ulong hash)
-    {
-        Span<byte> prefix = stackalloc byte[1];
-        var found = MemoryStore.OwnedRecords.TryReadPrefix(store, Key, prefix, hash);
-        return (found, prefix[0]);
-    }
-
-    private static byte[] CreateValue(byte first, byte last = 0)
-    {
-        var value = new byte[ExtentBytes];
-        value[0] = first;
-        value[^1] = last;
-        return value;
-    }
-
     private sealed class BlockingPoint : IDisposable
     {
-        private readonly ManualResetEventSlim _release = new();
         private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _release = new();
 
         internal Task Entered => _entered.Task;
 

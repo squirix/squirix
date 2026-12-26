@@ -74,10 +74,6 @@ internal sealed class ReplicaRouteSignal
             changed = _changed.Task;
         }
 
-        return TimedWait.WaitAsync(
-            changed,
-            delay,
-            timeProvider,
-            cancellationToken);
+        return TimedWait.WaitAsync(changed, delay, timeProvider, cancellationToken);
     }
 }

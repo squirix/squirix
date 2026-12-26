@@ -16,8 +16,8 @@ namespace Squirix.Server.TestKit.Mtls;
 [ThreadSafe]
 internal static class SharedClusterCertificates
 {
-    private const int ValidityDays = 30;
     private const string AuthoritySubject = "CN=Squirix Cluster Test CA";
+    private const int ValidityDays = 30;
 
     private static readonly Lazy<X509Certificate2> Authority = new(CreateAuthority, LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly ConcurrentDictionary<string, Lazy<NodeMaterial>> Nodes = new(StringComparer.Ordinal);
@@ -31,26 +31,21 @@ internal static class SharedClusterCertificates
     /// <summary>Gets the shared cluster CA, including its private key; callers must not dispose it.</summary>
     internal static X509Certificate2 ClusterAuthority => Authority.Value;
 
-    /// <summary>Creates a copy of the shared CA public certificate for use as a trust anchor.</summary>
-    /// <returns>A certificate without a private key that the caller owns.</returns>
-    internal static X509Certificate2 CreateTrustAnchor() => X509CertificateLoader.LoadCertificate(Authority.Value.RawData);
-
     /// <summary>Creates a copy of the shared certificate of a node, including its private key.</summary>
     /// <param name="nodeId">Node identifier the certificate names.</param>
     /// <param name="rsaKey">Whether the node key is RSA instead of ECDSA P-256.</param>
     /// <returns>A certificate the caller owns.</returns>
     internal static X509Certificate2 CreateNodeCertificate(string nodeId, bool rsaKey = false) => new(GetNode(nodeId, rsaKey).Certificate);
 
+    /// <summary>Creates a copy of the shared CA public certificate for use as a trust anchor.</summary>
+    /// <returns>A certificate without a private key that the caller owns.</returns>
+    internal static X509Certificate2 CreateTrustAnchor() => X509CertificateLoader.LoadCertificate(Authority.Value.RawData);
+
     /// <summary>Gets the PFX bytes of the shared certificate of a node.</summary>
     /// <param name="nodeId">Node identifier the certificate names.</param>
     /// <param name="rsaKey">Whether the node key is RSA instead of ECDSA P-256.</param>
     /// <returns>PFX content without a password; the caller must not modify it.</returns>
     internal static byte[] GetNodePfx(string nodeId, bool rsaKey = false) => GetNode(nodeId, rsaKey).Pfx;
-
-    private static NodeMaterial GetNode(string nodeId, bool rsaKey) =>
-        (rsaKey ? RsaNodes : Nodes).GetOrAdd(nodeId, rsaKey ? static id => CreateLazyNode(id, true) : static id => CreateLazyNode(id, false)).Value;
-
-    private static Lazy<NodeMaterial> CreateLazyNode(string nodeId, bool rsaKey) => new(() => NodeMaterial.Create(nodeId, rsaKey), LazyThreadSafetyMode.ExecutionAndPublication);
 
     private static X509Certificate2 CreateAuthority()
     {
@@ -60,6 +55,8 @@ internal static class SharedClusterCertificates
         var notBefore = DateTimeOffset.UtcNow.AddDays(-1);
         return request.CreateSelfSigned(notBefore, notBefore.AddDays(ValidityDays));
     }
+
+    private static Lazy<NodeMaterial> CreateLazyNode(string nodeId, bool rsaKey) => new(() => NodeMaterial.Create(nodeId, rsaKey), LazyThreadSafetyMode.ExecutionAndPublication);
 
     private static void DisposeAll()
     {
@@ -78,6 +75,10 @@ internal static class SharedClusterCertificates
                 node.Value.Value.Certificate.Dispose();
         }
     }
+
+    private static NodeMaterial GetNode(string nodeId, bool rsaKey) => (rsaKey ? RsaNodes : Nodes).GetOrAdd(
+        nodeId,
+        rsaKey ? static id => CreateLazyNode(id, true) : static id => CreateLazyNode(id, false)).Value;
 
     [Immutable]
     private sealed class NodeMaterial

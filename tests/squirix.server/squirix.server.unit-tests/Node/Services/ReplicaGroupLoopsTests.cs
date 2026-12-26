@@ -40,6 +40,25 @@ public sealed class ReplicaGroupLoopsTests
         await VerifyWorkerStopsAsync(registry, host, GroupStoragePaths.GetLogSlotPath(directory, "first", 0), token);
     }
 
+    private static async Task RunLoopAsync(
+        (TaskCompletionSource Started, TaskCompletionSource Ending, TaskCompletionSource Ended, TaskCompletionSource Release) signal,
+        CancellationToken token)
+    {
+        signal.Started.SetResult();
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, token);
+        }
+        finally
+        {
+            signal.Ending.SetResult();
+            await signal.Release.Task;
+            signal.Ended.SetResult();
+        }
+    }
+
+    private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     private static async Task VerifyWorkerStopsAsync(ReplicaGroupRegistry registry, CancellationTokenSource host, string wal, CancellationToken token)
     {
         var first = (Started: Signal(), Ending: Signal(), Ended: Signal(), Release: Signal());
@@ -52,10 +71,12 @@ public sealed class ReplicaGroupLoopsTests
         try
         {
             await Task.WhenAll(first.Started.Task, second.Started.Task).WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, token);
-            _ = NodeExceptionAssert.For<IOException>().Throws(wal, static path =>
-            {
-                using var opened = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            });
+            _ = NodeExceptionAssert.For<IOException>().Throws(
+                wal,
+                static path =>
+                {
+                    using var opened = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                });
             var retiring = registry.RetireCatalogGroupAsync("first", static (_, _) => Task.FromResult(true), token).AsTask();
             await first.Ending.Task.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, token);
             _ = await Assert.That(retiring.IsCompleted).IsFalse();
@@ -77,24 +98,5 @@ public sealed class ReplicaGroupLoopsTests
         }
 
         _ = await Assert.That(second.Ended.Task.IsCompletedSuccessfully).IsTrue();
-    }
-
-    private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    private static async Task RunLoopAsync(
-        (TaskCompletionSource Started, TaskCompletionSource Ending, TaskCompletionSource Ended, TaskCompletionSource Release) signal,
-        CancellationToken token)
-    {
-        signal.Started.SetResult();
-        try
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, token);
-        }
-        finally
-        {
-            signal.Ending.SetResult();
-            await signal.Release.Task;
-            signal.Ended.SetResult();
-        }
     }
 }

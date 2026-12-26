@@ -55,6 +55,94 @@ public sealed class RegisterHistoryFileTests
         _ = await Assert.That(history.Check(token).Count > 0).IsEqualTo(refused);
     }
 
+    /// <summary>Cleanup preserves a controller failure, while independent workload cancellation still propagates.</summary>
+    /// <param name="alreadyFailed">Whether a controller error is already propagating.</param>
+    /// <param name="saveFails">Whether the history path has an absent parent directory.</param>
+    /// <exception cref="InvalidOperationException">The simulated controller failure, caught by the test.</exception>
+    [Test]
+    [Arguments(true, false)]
+    [Arguments(false, false)]
+    [Arguments(true, true)]
+    [Arguments(false, true)]
+    public async Task CleanupPreservesFailureAndHistory(bool alreadyFailed, bool saveFails)
+    {
+        using var directory = new TempDirectory("history");
+        var path = saveFails ? Path.Join(directory, "missing", "history.json") : Path.Join(directory, "history.json");
+        var history = new RegisterHistory();
+        history.RecordWrite(new RegisterWrite("k", 1, 10, 20, true));
+        var primary = new InvalidOperationException("controller aborted");
+        var running = Task.FromCanceled(new CancellationToken(true));
+        Exception? observed = null;
+        try
+        {
+            try
+            {
+                if (alreadyFailed)
+                    throw primary;
+            }
+            finally
+            {
+                await RegisterHistoryFile.SaveAfterAsync(running, alreadyFailed ? primary : null, (path, history));
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or OperationCanceledException)
+        {
+            observed = exception;
+        }
+
+        _ = await Assert.That(alreadyFailed ? ReferenceEquals(observed, primary) : observed is OperationCanceledException).IsTrue();
+        if (saveFails)
+        {
+            _ = await Assert.That(observed!.Data["ChaosHistorySaveFailure"] is DirectoryNotFoundException).IsTrue();
+            return;
+        }
+
+        using var json = JsonDocument.Parse(await File.ReadAllBytesAsync(path, CancellationToken.None));
+        _ = await Assert.That(json.RootElement.GetProperty("writes")[0][4].GetBoolean()).IsTrue();
+    }
+
+    /// <summary>Empty histories and histories spanning several output buffers preserve every event in order.</summary>
+    /// <param name="count">The number of events in each category.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(0)]
+    [Arguments(1024)]
+    public async Task ExportPreservesAllEvents(int count, CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("history");
+        var path = Path.Join(directory, "history.json");
+        var history = new RegisterHistory();
+        const string key = "key-ключ-\"";
+        for (var i = 0; i < count; i++)
+        {
+            history.RecordWrite(new RegisterWrite(key, i + 1L, i * 4L, (i * 4L) + 1, i % 2 == 0));
+            history.RecordRead(new RegisterRead(key, (i * 4L) + 2, (i * 4L) + 3, i + 1L));
+            history.RecordReadFailure(key, (i * 4L) + 4, (i * 4L) + 5);
+        }
+
+        await File.WriteAllTextAsync(path, new string('x', 256 * 1024), cancellationToken);
+        await RegisterHistoryFile.SaveAsync(path, history, cancellationToken);
+
+        using var json = JsonDocument.Parse(await File.ReadAllBytesAsync(path, cancellationToken));
+        var root = json.RootElement;
+        _ = await Assert.That(root.GetProperty("version").GetInt32()).IsEqualTo(1);
+        _ = await Assert.That(root.GetProperty("failedReads").GetInt32()).IsEqualTo(count);
+        var writes = root.GetProperty("writes");
+        var reads = root.GetProperty("reads");
+        var failed = root.GetProperty("failedReadCalls");
+        _ = await Assert.That((writes.GetArrayLength(), reads.GetArrayLength(), failed.GetArrayLength())).IsEqualTo((count, count, count));
+        for (var i = 0; i < count; i++)
+        {
+            var write = writes[i];
+            var read = reads[i];
+            var failure = failed[i];
+            _ = await Assert.That((write[0].GetString(), write[1].GetInt64(), write[2].GetInt64(), write[3].GetInt64(), write[4].GetBoolean()))
+                            .IsEqualTo((key, i + 1L, i * 4L, (i * 4L) + 1, i % 2 == 0));
+            _ = await Assert.That((read[0].GetString(), read[1].GetInt64(), read[2].GetInt64(), read[3].GetInt64())).IsEqualTo((key, (i * 4L) + 2, (i * 4L) + 3, i + 1L));
+            _ = await Assert.That((failure[0].GetString(), failure[1].GetInt64(), failure[2].GetInt64())).IsEqualTo((key, (i * 4L) + 4, (i * 4L) + 5));
+        }
+    }
+
     /// <summary>Reject invalid observer evidence even if every value alone is consistent.</summary>
     /// <param name="overlap">Overlap the writer's calls instead of regressing the clock.</param>
     /// <param name="token">Test cancellation.</param>
@@ -102,52 +190,6 @@ public sealed class RegisterHistoryFileTests
         }
     }
 
-    /// <summary>Cleanup preserves a controller failure, while independent workload cancellation still propagates.</summary>
-    /// <param name="alreadyFailed">Whether a controller error is already propagating.</param>
-    /// <param name="saveFails">Whether the history path has an absent parent directory.</param>
-    /// <exception cref="InvalidOperationException">The simulated controller failure, caught by the test.</exception>
-    [Test]
-    [Arguments(true, false)]
-    [Arguments(false, false)]
-    [Arguments(true, true)]
-    [Arguments(false, true)]
-    public async Task CleanupPreservesFailureAndHistory(bool alreadyFailed, bool saveFails)
-    {
-        using var directory = new TempDirectory("history");
-        var path = saveFails ? Path.Join(directory, "missing", "history.json") : Path.Join(directory, "history.json");
-        var history = new RegisterHistory();
-        history.RecordWrite(new RegisterWrite("k", 1, 10, 20, true));
-        var primary = new InvalidOperationException("controller aborted");
-        var running = Task.FromCanceled(new CancellationToken(true));
-        Exception? observed = null;
-        try
-        {
-            try
-            {
-                if (alreadyFailed)
-                    throw primary;
-            }
-            finally
-            {
-                await RegisterHistoryFile.SaveAfterAsync(running, alreadyFailed ? primary : null, (path, history));
-            }
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or OperationCanceledException)
-        {
-            observed = exception;
-        }
-
-        _ = await Assert.That(alreadyFailed ? ReferenceEquals(observed, primary) : observed is OperationCanceledException).IsTrue();
-        if (saveFails)
-        {
-            _ = await Assert.That(observed!.Data["ChaosHistorySaveFailure"] is DirectoryNotFoundException).IsTrue();
-            return;
-        }
-
-        using var json = JsonDocument.Parse(await File.ReadAllBytesAsync(path, CancellationToken.None));
-        _ = await Assert.That(json.RootElement.GetProperty("writes")[0][4].GetBoolean()).IsTrue();
-    }
-
     /// <summary>The same artifact can reproduce both a legal late write and the resurrection anomaly.</summary>
     /// <param name="finalValue">The final observation.</param>
     /// <param name="valid">Whether the saved history is linearizable.</param>
@@ -176,47 +218,5 @@ public sealed class RegisterHistoryFileTests
         _ = await Assert.That(root.GetProperty("failedReads").GetInt32()).IsEqualTo(1);
         _ = await Assert.That(root.GetProperty("failedReadCalls")[0][1].GetInt64()).IsEqualTo(101L);
         _ = await Assert.That(root.GetProperty("failedReadCalls")[0][2].GetInt64()).IsEqualTo(102L);
-    }
-
-    /// <summary>Empty histories and histories spanning several output buffers preserve every event in order.</summary>
-    /// <param name="count">The number of events in each category.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(0)]
-    [Arguments(1024)]
-    public async Task ExportPreservesAllEvents(int count, CancellationToken cancellationToken)
-    {
-        using var directory = new TempDirectory("history");
-        var path = Path.Join(directory, "history.json");
-        var history = new RegisterHistory();
-        const string key = "key-ключ-\"";
-        for (var i = 0; i < count; i++)
-        {
-            history.RecordWrite(new RegisterWrite(key, i + 1L, i * 4L, (i * 4L) + 1, i % 2 == 0));
-            history.RecordRead(new RegisterRead(key, (i * 4L) + 2, (i * 4L) + 3, i + 1L));
-            history.RecordReadFailure(key, (i * 4L) + 4, (i * 4L) + 5);
-        }
-
-        await File.WriteAllTextAsync(path, new string('x', 256 * 1024), cancellationToken);
-        await RegisterHistoryFile.SaveAsync(path, history, cancellationToken);
-
-        using var json = JsonDocument.Parse(await File.ReadAllBytesAsync(path, cancellationToken));
-        var root = json.RootElement;
-        _ = await Assert.That(root.GetProperty("version").GetInt32()).IsEqualTo(1);
-        _ = await Assert.That(root.GetProperty("failedReads").GetInt32()).IsEqualTo(count);
-        var writes = root.GetProperty("writes");
-        var reads = root.GetProperty("reads");
-        var failed = root.GetProperty("failedReadCalls");
-        _ = await Assert.That((writes.GetArrayLength(), reads.GetArrayLength(), failed.GetArrayLength())).IsEqualTo((count, count, count));
-        for (var i = 0; i < count; i++)
-        {
-            var write = writes[i];
-            var read = reads[i];
-            var failure = failed[i];
-            _ = await Assert.That((write[0].GetString(), write[1].GetInt64(), write[2].GetInt64(), write[3].GetInt64(), write[4].GetBoolean()))
-                            .IsEqualTo((key, i + 1L, i * 4L, (i * 4L) + 1, i % 2 == 0));
-            _ = await Assert.That((read[0].GetString(), read[1].GetInt64(), read[2].GetInt64(), read[3].GetInt64())).IsEqualTo((key, (i * 4L) + 2, (i * 4L) + 3, i + 1L));
-            _ = await Assert.That((failure[0].GetString(), failure[1].GetInt64(), failure[2].GetInt64())).IsEqualTo((key, (i * 4L) + 4, (i * 4L) + 5));
-        }
     }
 }

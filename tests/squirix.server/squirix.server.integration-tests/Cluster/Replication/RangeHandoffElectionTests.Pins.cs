@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
@@ -13,6 +14,7 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
+using Squirix.Server.Utils;
 using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -45,8 +47,8 @@ public sealed partial class RangeHandoffElectionTests
         var receipt = new GroupIdempotencyRecord(
             "cache",
             "00000000000a70008000000000000000",
-            System.Text.Encoding.UTF8.GetBytes("identity"),
-            System.Text.Encoding.UTF8.GetBytes("removed"),
+            Encoding.UTF8.GetBytes("identity"),
+            Encoding.UTF8.GetBytes("removed"),
             GroupRecordKind.UserMutation,
             DateTime.UnixEpoch,
             DateTime.UnixEpoch,
@@ -70,18 +72,73 @@ public sealed partial class RangeHandoffElectionTests
         await new PinRecovery(groups, catalog, state, later, token).RunAsync(projection);
     }
 
+    private sealed class EmptyInventory : ICacheRawReader<StoredValue>, IReplicaCacheMutations<StoredValue>
+    {
+        public NodeCacheEntry<StoredValue>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Receipt replay must not read physical entries.");
+
+        public ValueTask<bool> RemoveAsync(
+            string operationId,
+            CacheKey cacheKey,
+            bool replicaApply,
+            CancellationToken cancellationToken,
+            object? scope = null,
+            ReplicaEntryOrigin retiredThrough = default) => throw new InvalidOperationException("Receipt replay must not remove physical entries.");
+
+        public ValueTask SetEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            int? encodedLength,
+            (bool ReplicaApply, object? Scope) mutation,
+            CancellationToken cancellationToken) => throw new InvalidOperationException("Receipt replay must not write physical entries.");
+    }
+
+    private sealed partial class Group
+    {
+        internal IFollowerLog LeaderLog => Logs[Leader];
+
+        internal async Task RejectLaggingVoteAsync(HandoffLogPosition last, CancellationToken token)
+        {
+            var lagging = await Logs[0].GetStatusAsync(token);
+            _ = await Assert.That(lagging.LastLogIndex).IsEqualTo(last.Index);
+            _ = await Assert.That(lagging.LastLogTerm).IsEqualTo(last.Term);
+            _ = await Assert.That(lagging.LastLogIndex).IsLessThan(Index);
+            var vote = new ElectionVoteRequest(Members[0], Term + 1, lagging.LastLogIndex, lagging.LastLogTerm);
+            _ = await Assert.That((await Logs[2].CheckPreVoteAsync(vote, token)).Granted).IsFalse();
+        }
+
+        internal async Task SeedPinsAsync(RangeGroupImage image, CancellationToken token)
+        {
+            var seed = image with { Grants = [new RangeGrantState("cache", 1, 20, 2, 2, 0, [])] };
+
+            foreach (IFollowerLog log in Logs)
+            {
+                log.BindRangeCapture(Cluster, Capture);
+                _ = await Assert.That(await log.CompactThroughAsync(Index, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+            }
+
+            return;
+
+            ReadOnlyMemory<byte> Capture(ulong index)
+            {
+                return index == seed.Applied.Index ? seed.Pack() : default;
+            }
+        }
+    }
+
     private sealed class PinRecovery
     {
-        private readonly IReadOnlyDictionary<Guid, Group> _groups;
         private readonly Group _catalog;
+        private readonly RangeHandoffDriver _driver;
+        private readonly IReadOnlyDictionary<Guid, Group> _groups;
+        private readonly RangeTransferIdentity _id;
         private readonly RangeChange _later;
-        private readonly CancellationToken _token;
+        private readonly RangeTransferIdentity _other;
+        private readonly RangeTransferPayload _payload;
         private readonly Group _source;
         private readonly Group _target;
-        private readonly RangeTransferPayload _payload;
-        private readonly RangeTransferIdentity _id;
-        private readonly RangeTransferIdentity _other;
-        private readonly RangeHandoffDriver _driver;
+        private readonly CancellationToken _token;
         private CatalogCheckpoint _state;
 
         internal PinRecovery(IReadOnlyDictionary<Guid, Group> groups, Group catalog, CatalogCheckpoint state, RangeChange later, CancellationToken token)
@@ -156,6 +213,53 @@ public sealed partial class RangeHandoffElectionTests
             await VerifyRetentionAsync(projection);
         }
 
+        private async Task AdvanceAsync(RangeTransferIdentity attempt)
+        {
+            foreach (var work in RangeHandoffWorker.Pending(_state))
+            {
+                if (work.Identity == attempt && await _driver.AdvanceAsync(_state, [work], _token))
+                    return;
+            }
+
+            throw new InvalidDataException("No progress on a committed reservation.");
+        }
+
+        private async Task<RangeTransferRecord> AppendAsync(RangeTransferRecord command, bool precopy, CancellationToken ct)
+        {
+            _ = precopy;
+            var group = _groups[command.Group];
+            var stamp = new HandoffLogPosition(group.Index + 1, group.Term);
+            var record = command with
+            {
+                Position = stamp,
+                Freeze = command.Step == RangeTransferStep.Freeze ? stamp : command.Freeze,
+                Seal = command.Step == RangeTransferStep.Seal ? stamp : command.Seal,
+            };
+            if (!RangeHandoffProof.Matches(RangeHandoffProof.Find(_state, record.Identity)!, record, true))
+                throw new InvalidDataException("Missing committed catalog evidence.");
+            await group.AppendAsync(record, ct);
+            return record;
+        }
+
+        private async Task FinishAsync(RangeTransferIdentity attempt)
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                if (RangeHandoffProof.Find(_state, attempt) is { Released: > 0 })
+                    return;
+                await AdvanceAsync(attempt);
+            }
+
+            throw new InvalidDataException("Transfer did not release its reservation.");
+        }
+
+        private RangeParticipant Participant(Guid key) => new(
+            Cluster,
+            key,
+            () => _state,
+            _payload,
+            static (_, _) => throw new InvalidOperationException("Unexpected physical activation on replay."));
+
         private async Task ReopenTargetAsync()
         {
             await AdvanceAsync(_id);
@@ -202,6 +306,13 @@ public sealed partial class RangeHandoffElectionTests
             _ = await Assert.That(restored.Image.Owned.Length).IsEqualTo(0);
         }
 
+        private async Task<RangeServingPrefix> RestoreAsync(Group group, Guid key)
+        {
+            var participant = Participant(key);
+            group.LeaderLog.BindRangeCapture(Cluster, participant.Capture);
+            return await participant.RestoreAsync(group.LeaderLog, group.Index, _token) ?? ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
+        }
+
         private async Task VerifyRetentionAsync(ElectionProjection projection)
         {
             await FinishAsync(_id);
@@ -216,120 +327,6 @@ public sealed partial class RangeHandoffElectionTests
             _ = await Assert.That(published.Image.Receipts[0].OutcomePayload.Span.SequenceEqual("removed"u8)).IsTrue();
             _ = await Assert.That(RangeHandoffWorker.Pending(_state).Count).IsEqualTo(0);
             await projection.VerifyAsync(26, true);
-        }
-
-        private RangeParticipant Participant(Guid key)
-        {
-            return new RangeParticipant(
-            Cluster,
-            key,
-            () => _state,
-            _payload,
-            static (_, _) => throw new InvalidOperationException("Unexpected physical activation on replay."));
-        }
-
-        private async Task<RangeServingPrefix> RestoreAsync(Group group, Guid key)
-        {
-            var participant = Participant(key);
-            group.LeaderLog.BindRangeCapture(Cluster, participant.Capture);
-            return await participant.RestoreAsync(group.LeaderLog, group.Index, _token) ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
-        }
-
-        private async Task FinishAsync(RangeTransferIdentity attempt)
-        {
-            for (var i = 0; i < 10; i++)
-            {
-                if (RangeHandoffProof.Find(_state, attempt) is { Released: > 0 })
-                    return;
-                await AdvanceAsync(attempt);
-            }
-
-            throw new InvalidDataException("Transfer did not release its reservation.");
-        }
-
-        private async Task AdvanceAsync(RangeTransferIdentity attempt)
-        {
-            foreach (var work in RangeHandoffWorker.Pending(_state))
-            {
-                if (work.Identity == attempt && await _driver.AdvanceAsync(_state, [work], _token))
-                    return;
-            }
-
-            throw new InvalidDataException("No progress on a committed reservation.");
-        }
-
-        private async Task<RangeTransferRecord> AppendAsync(RangeTransferRecord command, bool precopy, CancellationToken ct)
-        {
-            _ = precopy;
-            var group = _groups[command.Group];
-            var stamp = new HandoffLogPosition(group.Index + 1, group.Term);
-            var record = command with
-            {
-                Position = stamp,
-                Freeze = command.Step == RangeTransferStep.Freeze ? stamp : command.Freeze,
-                Seal = command.Step == RangeTransferStep.Seal ? stamp : command.Seal,
-            };
-            if (!RangeHandoffProof.Matches(RangeHandoffProof.Find(_state, record.Identity)!, record, true))
-                throw new InvalidDataException("Missing committed catalog evidence.");
-            await group.AppendAsync(record, ct);
-            return record;
-        }
-    }
-
-    private sealed class EmptyInventory : ICacheRawReader<StoredValue>, IReplicaCacheMutations<StoredValue>
-    {
-        public NodeCacheEntry<StoredValue>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("Receipt replay must not read physical entries.");
-
-        public ValueTask<bool> RemoveAsync(
-            string operationId,
-            CacheKey cacheKey,
-            bool replicaApply,
-            CancellationToken cancellationToken,
-            object? scope = null,
-            ReplicaEntryOrigin retiredThrough = default) =>
-            throw new InvalidOperationException("Receipt replay must not remove physical entries.");
-
-        public ValueTask SetEntryAsync(
-            string operationId,
-            CacheKey cacheKey,
-            NodeCacheEntry<StoredValue> entry,
-            int? encodedLength,
-            (bool ReplicaApply, object? Scope) mutation,
-            CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("Receipt replay must not write physical entries.");
-    }
-
-    private sealed partial class Group
-    {
-        internal IFollowerLog LeaderLog => Logs[Leader];
-
-        internal async Task SeedPinsAsync(RangeGroupImage image, CancellationToken token)
-        {
-            var seed = image with { Grants = [new RangeGrantState("cache", 1, 20, 2, 2, 0, [])] };
-
-            foreach (IFollowerLog log in Logs)
-            {
-                log.BindRangeCapture(Cluster, Capture);
-                _ = await Assert.That(await log.CompactThroughAsync(Index, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
-            }
-
-            return;
-
-            ReadOnlyMemory<byte> Capture(ulong index)
-            {
-                return index == seed.Applied.Index ? seed.Pack() : default;
-            }
-        }
-
-        internal async Task RejectLaggingVoteAsync(HandoffLogPosition last, CancellationToken token)
-        {
-            var lagging = await Logs[0].GetStatusAsync(token);
-            _ = await Assert.That(lagging.LastLogIndex).IsEqualTo(last.Index);
-            _ = await Assert.That(lagging.LastLogTerm).IsEqualTo(last.Term);
-            _ = await Assert.That(lagging.LastLogIndex).IsLessThan(Index);
-            var vote = new ElectionVoteRequest(Members[0], Term + 1, lagging.LastLogIndex, lagging.LastLogTerm);
-            _ = await Assert.That((await Logs[2].CheckPreVoteAsync(vote, token)).Granted).IsFalse();
         }
     }
 }

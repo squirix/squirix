@@ -18,7 +18,5 @@ internal sealed class CatalogOwnerLocator : INodeLocator
     public string GetOwner(string cacheName, string key) => ResolveOwner(_catalog.Current, cacheName, key);
 
     internal static string ResolveOwner(CatalogCheckpoint? current, string cacheName, string key) =>
-        current?.Ranges != null && NativeRangeAuthority.TryResolve(current, cacheName, key, out var owner)
-            ? owner.Placement.StorageId
-            : throw ServerOpContract.NoLeaderAuthority();
+        current?.Ranges != null && NativeRangeAuthority.TryResolve(current, cacheName, key, out var owner) ? owner.Placement.StorageId : throw ServerOpContract.NoLeaderAuthority();
 }

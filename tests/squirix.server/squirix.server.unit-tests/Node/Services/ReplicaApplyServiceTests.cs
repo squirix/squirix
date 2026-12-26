@@ -30,12 +30,11 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// </summary>
 public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
 {
-    private const int StoppedEventId = 4028;
-
-    private const int RetryEventId = 4029;
-
     /// <summary>The event id of the passes a leadership skips.</summary>
     private const int PassSkippedEventId = 4047;
+
+    private const int RetryEventId = 4029;
+    private const int StoppedEventId = 4028;
 
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
@@ -84,50 +83,48 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync(["k1", "k2", "m1"], keys, StringComparer.Ordinal);
     }
 
-    /// <summary>
-    /// A group this node leads gets no apply loop: its committer is the one driver of its applier, so a committed entry of it stays for
-    /// the committer while the other groups apply theirs.
-    /// </summary>
+    /// <summary>The loop rebuilds the outcomes of a follower group before its first catch-up and records the outcome of every entry it applies.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ApplyServiceSkipsLedGroups(CancellationToken cancellationToken)
+    public async Task ApplyLoopKeepsFollowerOutcomes(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-apply-service-led");
+        using var dir = new TempDirectory("squirix-apply-service-outcomes");
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        await SeedAsync(registry, "n1", 1UL, cancellationToken, "o1");
-        await SeedAsync(registry, "n3", 1UL, cancellationToken, "m1");
+        var committed = Prepare("k1", 1UL);
+        var appended = Prepare("k2", 2UL);
+        await SeedAsync(registry, "n2", 1UL, [committed], cancellationToken);
         var cache = new StubCache();
         using var meter = new Meter("test");
         var appliers = CreateAppliers(registry, cache, meter);
-        var fallback = new FakeTimeProvider();
         using var service = new ReplicaApplyService(
             registry,
             appliers,
             LeadOwnGroup(registry, appliers),
             ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
             NullLogger<ReplicaApplyService>.Instance,
-            fallback);
+            new FakeTimeProvider());
         var first = WhenAppliedAsync(cache, 1);
 
         await service.StartAsync(cancellationToken);
         try
         {
             await first.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-
-            // A loop of the led group would wake on its signal or on the fallback pass; the next entry of n3 passes after both.
-            registry.ApplySignalFor("n1").Notify();
-            fallback.Advance(TimeSpan.FromSeconds(2));
             var second = WhenAppliedAsync(cache, 2);
-            _ = await new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers()).AppendAsync("n3", Fingerprint, 1, Batch(Prepare("m2", 2UL), 1UL, 2UL), cancellationToken);
+            _ = await new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers()).AppendAsync("n2", Fingerprint, 1, Batch(in appended, 1UL, 2UL), cancellationToken);
             await second.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
         }
         finally
         {
+            // The stop waits for the pass in flight, whose applies are not canceled, so the outcome of the last entry is recorded.
             await service.StopAsync(cancellationToken);
         }
 
-        await SequenceAssert.EqualAsync(["m1", "m2"], cache.Applied.ToArray(), StringComparer.Ordinal);
-        _ = await Assert.That((appliers.For("n1").AppliedIndex, appliers.For("n3").AppliedIndex)).IsEqualTo((0UL, 2UL));
+        _ = await Assert.That(registry.TryGetLog("n2", out var log)).IsTrue();
+        _ = await Assert.That(log!.Idempotency.OutcomesRebuilt).IsTrue();
+        _ = await Assert.That(log.Idempotency.Lookup(committed.OperationScope, committed.OperationId, committed.OperationFingerprint.Span, out _))
+                        .IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(log.Idempotency.Lookup(appended.OperationScope, appended.OperationId, appended.OperationFingerprint.Span, out _))
+                        .IsEqualTo(GroupIdempotencyLookup.Found);
     }
 
     /// <summary>
@@ -178,6 +175,52 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync(["m1", "k1"], cache.Applied.ToArray(), StringComparer.Ordinal);
     }
 
+    /// <summary>
+    /// A group this node leads gets no apply loop: its committer is the one driver of its applier, so a committed entry of it stays for
+    /// the committer while the other groups apply theirs.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ApplyServiceSkipsLedGroups(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-apply-service-led");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        await SeedAsync(registry, "n1", 1UL, cancellationToken, "o1");
+        await SeedAsync(registry, "n3", 1UL, cancellationToken, "m1");
+        var cache = new StubCache();
+        using var meter = new Meter("test");
+        var appliers = CreateAppliers(registry, cache, meter);
+        var fallback = new FakeTimeProvider();
+        using var service = new ReplicaApplyService(
+            registry,
+            appliers,
+            LeadOwnGroup(registry, appliers),
+            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
+            NullLogger<ReplicaApplyService>.Instance,
+            fallback);
+        var first = WhenAppliedAsync(cache, 1);
+
+        await service.StartAsync(cancellationToken);
+        try
+        {
+            await first.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+            // A loop of the led group would wake on its signal or on the fallback pass; the next entry of n3 passes after both.
+            registry.ApplySignalFor("n1").Notify();
+            fallback.Advance(TimeSpan.FromSeconds(2));
+            var second = WhenAppliedAsync(cache, 2);
+            _ = await new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers()).AppendAsync("n3", Fingerprint, 1, Batch(Prepare("m2", 2UL), 1UL, 2UL), cancellationToken);
+            await second.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            await service.StopAsync(cancellationToken);
+        }
+
+        await SequenceAssert.EqualAsync(["m1", "m2"], cache.Applied.ToArray(), StringComparer.Ordinal);
+        _ = await Assert.That((appliers.For("n1").AppliedIndex, appliers.For("n3").AppliedIndex)).IsEqualTo((0UL, 2UL));
+    }
+
     /// <summary>An entry the follower path appends and commits wakes the apply loop of its group, with no fallback pass.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -215,126 +258,6 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
 
         await SequenceAssert.EqualAsync(["k1", "k2"], cache.Applied.ToArray(), StringComparer.Ordinal);
         _ = await Assert.That(appliers.For("n2").AppliedIndex).IsEqualTo(2UL);
-    }
-
-    /// <summary>An inconsistent committed record stops only its group: it and every later entry stay unapplied, and the other group goes on.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task InconsistentRecordStopsOnlyItsGroup(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-apply-service-inconsistent");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        await SeedAsync(registry, "n2", 2UL, [await InconsistentAsync(cancellationToken), Prepare("k2", 2UL)], cancellationToken);
-        await SeedAsync(registry, "n3", 1UL, cancellationToken, "m1");
-        var cache = new StubCache();
-        var events = new EventRecordingLogger();
-        using var meter = new Meter("test");
-        var appliers = CreateAppliers(registry, cache, meter);
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            events,
-            new FakeTimeProvider());
-        var first = WhenAppliedAsync(cache, 1);
-
-        await service.StartAsync(cancellationToken);
-        try
-        {
-            await events.WhenLoggedAsync(StoppedEventId).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-            await first.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-            var second = WhenAppliedAsync(cache, 2);
-            _ = await new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers()).AppendAsync("n3", Fingerprint, 1, Batch(Prepare("m2", 2UL), 1UL, 2UL), cancellationToken);
-            await second.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-            _ = await Assert.That(service.ExecuteTask?.IsCompleted).IsFalse().Because("A stopped group must not end the service.");
-        }
-        finally
-        {
-            await service.StopAsync(cancellationToken);
-        }
-
-        await SequenceAssert.EqualAsync(["m1", "m2"], cache.Applied.ToArray(), StringComparer.Ordinal);
-        _ = await Assert.That(appliers.For("n2").AppliedIndex).IsEqualTo(0UL);
-        _ = await Assert.That(events.Count(StoppedEventId)).IsEqualTo(1);
-    }
-
-    /// <summary>The loop rebuilds the outcomes of a follower group before its first catch-up and records the outcome of every entry it applies.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ApplyLoopKeepsFollowerOutcomes(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-apply-service-outcomes");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var committed = Prepare("k1", 1UL);
-        var appended = Prepare("k2", 2UL);
-        await SeedAsync(registry, "n2", 1UL, [committed], cancellationToken);
-        var cache = new StubCache();
-        using var meter = new Meter("test");
-        var appliers = CreateAppliers(registry, cache, meter);
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            new FakeTimeProvider());
-        var first = WhenAppliedAsync(cache, 1);
-
-        await service.StartAsync(cancellationToken);
-        try
-        {
-            await first.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-            var second = WhenAppliedAsync(cache, 2);
-            _ = await new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers()).AppendAsync("n2", Fingerprint, 1, Batch(in appended, 1UL, 2UL), cancellationToken);
-            await second.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            // The stop waits for the pass in flight, whose applies are not canceled, so the outcome of the last entry is recorded.
-            await service.StopAsync(cancellationToken);
-        }
-
-        _ = await Assert.That(registry.TryGetLog("n2", out var log)).IsTrue();
-        _ = await Assert.That(log!.Idempotency.OutcomesRebuilt).IsTrue();
-        _ = await Assert.That(log.Idempotency.Lookup(committed.OperationScope, committed.OperationId, committed.OperationFingerprint.Span, out _))
-                        .IsEqualTo(GroupIdempotencyLookup.Found);
-        _ = await Assert.That(log.Idempotency.Lookup(appended.OperationScope, appended.OperationId, appended.OperationFingerprint.Span, out _))
-                        .IsEqualTo(GroupIdempotencyLookup.Found);
-    }
-
-    /// <summary>A fault outside the retried storage and journal faults ends the service with that fault.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task UnexpectedFaultFaultsTheService(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-apply-service-fault");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        await SeedAsync(registry, "n2", 1UL, cancellationToken, "k1");
-        var cache = TestDoubles.CreateCacheWithEntryWriteOverloads<StoredValue>();
-        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-                 .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(new NotSupportedException("unexpected cache failure")));
-        using var meter = new Meter("test");
-        var appliers = CreateAppliers(registry, cache.Object, meter);
-        using var service = new ReplicaApplyService(
-            registry,
-            appliers,
-            LeadOwnGroup(registry, appliers),
-            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            NullLogger<ReplicaApplyService>.Instance,
-            new FakeTimeProvider());
-
-        await service.StartAsync(cancellationToken);
-        try
-        {
-            _ = await NodeAsyncAssert.ThrowsAsync<NotSupportedException>(service.ExecuteTask!, HangGuard, TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            await service.StopAsync(cancellationToken);
-        }
-
-        _ = await Assert.That(appliers.For("n2").AppliedIndex).IsEqualTo(0UL);
     }
 
     /// <summary>A full journal leaves the group pending instead of ending the service, and the next pass applies the entry.</summary>
@@ -385,6 +308,48 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
         }
 
         _ = await Assert.That(appliers.For("n2").AppliedIndex).IsEqualTo(2UL);
+    }
+
+    /// <summary>An inconsistent committed record stops only its group: it and every later entry stay unapplied, and the other group goes on.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task InconsistentRecordStopsOnlyItsGroup(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-apply-service-inconsistent");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        await SeedAsync(registry, "n2", 2UL, [await InconsistentAsync(cancellationToken), Prepare("k2", 2UL)], cancellationToken);
+        await SeedAsync(registry, "n3", 1UL, cancellationToken, "m1");
+        var cache = new StubCache();
+        var events = new EventRecordingLogger();
+        using var meter = new Meter("test");
+        var appliers = CreateAppliers(registry, cache, meter);
+        using var service = new ReplicaApplyService(
+            registry,
+            appliers,
+            LeadOwnGroup(registry, appliers),
+            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
+            events,
+            new FakeTimeProvider());
+        var first = WhenAppliedAsync(cache, 1);
+
+        await service.StartAsync(cancellationToken);
+        try
+        {
+            await events.WhenLoggedAsync(StoppedEventId).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            await first.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            var second = WhenAppliedAsync(cache, 2);
+            _ = await new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers()).AppendAsync("n3", Fingerprint, 1, Batch(Prepare("m2", 2UL), 1UL, 2UL), cancellationToken);
+            await second.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(service.ExecuteTask?.IsCompleted).IsFalse().Because("A stopped group must not end the service.");
+        }
+        finally
+        {
+            await service.StopAsync(cancellationToken);
+        }
+
+        await SequenceAssert.EqualAsync(["m1", "m2"], cache.Applied.ToArray(), StringComparer.Ordinal);
+        _ = await Assert.That(appliers.For("n2").AppliedIndex).IsEqualTo(0UL);
+        _ = await Assert.That(events.Count(StoppedEventId)).IsEqualTo(1);
     }
 
     /// <summary>The stop waits for the loop of every group, including one still applying an entry after the others ended with the host.</summary>
@@ -442,6 +407,40 @@ public sealed class ReplicaApplyServiceTests : ServerUnitTestBase
 
         _ = await Assert.That(service.ExecuteTask.IsCompletedSuccessfully).IsTrue();
         _ = await Assert.That((appliers.For("n2").AppliedIndex, appliers.For("n3").AppliedIndex)).IsEqualTo((0UL, 1UL));
+    }
+
+    /// <summary>A fault outside the retried storage and journal faults ends the service with that fault.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UnexpectedFaultFaultsTheService(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-apply-service-fault");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        await SeedAsync(registry, "n2", 1UL, cancellationToken, "k1");
+        var cache = TestDoubles.CreateCacheWithEntryWriteOverloads<StoredValue>();
+        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(new NotSupportedException("unexpected cache failure")));
+        using var meter = new Meter("test");
+        var appliers = CreateAppliers(registry, cache.Object, meter);
+        using var service = new ReplicaApplyService(
+            registry,
+            appliers,
+            LeadOwnGroup(registry, appliers),
+            ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
+            NullLogger<ReplicaApplyService>.Instance,
+            new FakeTimeProvider());
+
+        await service.StartAsync(cancellationToken);
+        try
+        {
+            _ = await NodeAsyncAssert.ThrowsAsync<NotSupportedException>(service.ExecuteTask!, HangGuard, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            await service.StopAsync(cancellationToken);
+        }
+
+        _ = await Assert.That(appliers.For("n2").AppliedIndex).IsEqualTo(0UL);
     }
 
     /// <summary>Prepares a record that writes an entry while its outcome says the add was rejected.</summary>

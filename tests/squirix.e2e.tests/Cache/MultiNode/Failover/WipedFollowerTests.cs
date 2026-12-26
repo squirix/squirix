@@ -43,12 +43,19 @@ public sealed class WipedFollowerTests
         await cache.SetAsync(key, 1L, cancellationToken: cancellationToken);
 
         await cluster.RestartWipedNodeAsync(follower, cancellationToken);
-        await Eventually.SucceedsAsync((Cache: cache, Key: key), static (s, token) => s.Cache.SetAsync(s.Key, 2L, cancellationToken: token), FailoverSteps.Bound, attempts, cancellationToken);
-        var read = await Eventually.SucceedsAsync((Cache: cache, Key: key), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
-        await cluster.Cluster[follower].WaitUntilValueAsync(
-            static (host, token) => host.ReplicaGroupsReadyAsync(token),
+        await Eventually.SucceedsAsync(
+            (Cache: cache, Key: key),
+            static (s, token) => s.Cache.SetAsync(s.Key, 2L, cancellationToken: token),
             FailoverSteps.Bound,
+            attempts,
             cancellationToken);
+        var read = await Eventually.SucceedsAsync(
+            (Cache: cache, Key: key),
+            static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
+        await cluster.Cluster[follower].WaitUntilValueAsync(static (host, token) => host.ReplicaGroupsReadyAsync(token), FailoverSteps.Bound, cancellationToken);
         using var handler = LoopbackHttp.CreateHandler();
         using var invoker = new HttpMessageInvoker(handler, false);
         using var readiness = new HttpRequestMessage(HttpMethod.Get, new Uri(cluster.GetManagementUri(follower), "/health/ready"));

@@ -37,7 +37,7 @@ public sealed class RangePartitionerTests
             _ = await Assert.That(RangeBoundaryCodec.TryWrite(field, expected, false, out var size)).IsTrue();
             _ = await Assert.That(size).IsEqualTo(9);
             _ = await Assert.That(RangeBoundaryCodec.TryRead(field, false, out var stored)).IsTrue();
-            _ = await Assert.That(stored).IsEqualTo((UInt128)expected);
+            _ = await Assert.That(stored).IsEqualTo(expected);
         }
     }
 
@@ -57,11 +57,11 @@ public sealed class RangePartitionerTests
             _ = await Assert.That(RejectsBytes(invalid)).IsTrue();
     }
 
-    private static bool RejectsText(string key)
+    private static bool RejectsBytes(byte[] bytes)
     {
         try
         {
-            _ = RangePartitioner.Hash(key);
+            _ = RangePartitioner.HashUtf8(bytes);
             return false;
         }
         catch (ArgumentException)
@@ -70,11 +70,11 @@ public sealed class RangePartitionerTests
         }
     }
 
-    private static bool RejectsBytes(byte[] bytes)
+    private static bool RejectsText(string key)
     {
         try
         {
-            _ = RangePartitioner.HashUtf8(bytes);
+            _ = RangePartitioner.Hash(key);
             return false;
         }
         catch (ArgumentException)

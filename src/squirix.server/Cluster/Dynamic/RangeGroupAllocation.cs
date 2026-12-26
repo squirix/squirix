@@ -11,6 +11,14 @@ internal static class RangeGroupAllocation
 {
     private const int MaximumGroups = 256;
 
+    internal static CatalogGroupPlan CreateOnline(Guid clusterId, Guid operationId, string preferred, ImmutableArray<string> voters)
+    {
+        var ordered = OrderedVoters(voters);
+        return operationId == Guid.Empty || !ordered.AsSpan().Contains(preferred)
+            ? throw new InvalidDataException("Group creation requires an operation identity and a preferred voter.")
+            : new CatalogGroupPlan(operationId, GroupId(clusterId, operationId), preferred, ordered);
+    }
+
     internal static ImmutableArray<CatalogGroupPlan> CreatePlans(GenesisManifest manifest, int? initialCount = null)
     {
         var canonical = manifest.Canonicalize();
@@ -38,46 +46,6 @@ internal static class RangeGroupAllocation
 
     internal static Guid InitialRangeId(Guid clusterId, int ordinal) => InitialId(clusterId, ordinal, 2);
 
-    internal static CatalogGroupPlan CreateOnline(Guid clusterId, Guid operationId, string preferred, ImmutableArray<string> voters)
-    {
-        var ordered = OrderedVoters(voters);
-        return operationId == Guid.Empty || !ordered.AsSpan().Contains(preferred)
-            ? throw new InvalidDataException("Group creation requires an operation identity and a preferred voter.")
-            : new CatalogGroupPlan(operationId, GroupId(clusterId, operationId), preferred, ordered);
-    }
-
-    private static ImmutableArray<string> OrderedVoters(ImmutableArray<string> voters)
-    {
-        if (voters.IsDefault || voters.Length is < 3 or > TopologyConstraints.MaxReplicaCount)
-            throw new InvalidDataException("Invalid data voter count.");
-
-        var ordered = voters.Sort(StringComparer.Ordinal);
-        for (var i = 0; i < ordered.Length; i++)
-        {
-            if (string.IsNullOrWhiteSpace(ordered[i]) || (i > 0 && string.Equals(ordered[i - 1], ordered[i], StringComparison.Ordinal)))
-                throw new InvalidDataException("Data voters must be distinct admitted nodes.");
-        }
-
-        return ordered;
-    }
-
-    private static Guid InitialId(Guid cluster, int ordinal, byte purpose)
-    {
-        if (ordinal is < 0 or >= MaximumGroups)
-            throw new InvalidDataException("Invalid initial group ordinal.");
-
-        Span<byte> bytes = stackalloc byte[sizeof(int)];
-        BinaryPrimitives.WriteInt32BigEndian(bytes, ordinal);
-        return Derive(cluster, purpose, bytes);
-    }
-
-    private static Guid GroupId(Guid cluster, Guid operation)
-    {
-        Span<byte> bytes = stackalloc byte[16];
-        _ = operation.TryWriteBytes(bytes, true, out _);
-        return Derive(cluster, 3, bytes);
-    }
-
     private static Guid Derive(Guid cluster, byte purpose, ReadOnlySpan<byte> identity)
     {
         if (cluster == Guid.Empty)
@@ -95,5 +63,37 @@ internal static class RangeGroupAllocation
         digest[6] = byte.CreateChecked((digest[6] & 15) | 0x80);
         digest[8] = byte.CreateChecked((digest[8] & 63) | 0x80);
         return new Guid(digest[..16], true);
+    }
+
+    private static Guid GroupId(Guid cluster, Guid operation)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        _ = operation.TryWriteBytes(bytes, true, out _);
+        return Derive(cluster, 3, bytes);
+    }
+
+    private static Guid InitialId(Guid cluster, int ordinal, byte purpose)
+    {
+        if (ordinal is < 0 or >= MaximumGroups)
+            throw new InvalidDataException("Invalid initial group ordinal.");
+
+        Span<byte> bytes = stackalloc byte[sizeof(int)];
+        BinaryPrimitives.WriteInt32BigEndian(bytes, ordinal);
+        return Derive(cluster, purpose, bytes);
+    }
+
+    private static ImmutableArray<string> OrderedVoters(ImmutableArray<string> voters)
+    {
+        if (voters.IsDefault || voters.Length is < 3 or > TopologyConstraints.MaxReplicaCount)
+            throw new InvalidDataException("Invalid data voter count.");
+
+        var ordered = voters.Sort(StringComparer.Ordinal);
+        for (var i = 0; i < ordered.Length; i++)
+        {
+            if (string.IsNullOrWhiteSpace(ordered[i]) || (i > 0 && string.Equals(ordered[i - 1], ordered[i], StringComparison.Ordinal)))
+                throw new InvalidDataException("Data voters must be distinct admitted nodes.");
+        }
+
+        return ordered;
     }
 }

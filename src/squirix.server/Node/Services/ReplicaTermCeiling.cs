@@ -14,17 +14,17 @@ namespace Squirix.Server.Node.Services;
 
 /// <summary>Reads the term ceiling a leader needs before it repairs a member that lost its disk.</summary>
 /// <remarks>
-/// <para>
-/// The leader asks every other member, without the wiped one, for its durable current term. With the leader itself, the members that answered
-/// from a copy that kept its term must form a majority of the group: the other one at three replicas, two of the three others at five. A copy
-/// that lost its disk too has no term to tell and is not counted.
-/// </para>
-/// <para>
-/// Why it is enough: a vote in a term was asked by a candidate that holds that term durably, and a candidate that won it is held at that term by a
-/// majority. The answers and the leader form a majority as well, so they meet every majority that elected someone with the wiped member's lost vote:
-/// some answer carries a term at least that high. When no answer is above the leader's term, the wiped member never helped elect anyone in a higher
-/// term, and recording its vote for the leader in the leader's term keeps it from voting twice there.
-/// </para>
+///     <para>
+///     The leader asks every other member, without the wiped one, for its durable current term. With the leader itself, the members that answered
+///     from a copy that kept its term must form a majority of the group: the other one at three replicas, two of the three others at five. A copy
+///     that lost its disk too has no term to tell and is not counted.
+///     </para>
+///     <para>
+///     Why it is enough: a vote in a term was asked by a candidate that holds that term durably, and a candidate that won it is held at that term by a
+///     majority. The answers and the leader form a majority as well, so they meet every majority that elected someone with the wiped member's lost vote:
+///     some answer carries a term at least that high. When no answer is above the leader's term, the wiped member never helped elect anyone in a higher
+///     term, and recording its vote for the leader in the leader's term keeps it from voting twice there.
+///     </para>
 /// </remarks>
 [Immutable]
 internal sealed class ReplicaTermCeiling

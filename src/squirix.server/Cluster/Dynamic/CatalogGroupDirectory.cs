@@ -42,35 +42,10 @@ internal sealed class CatalogGroupDirectory
 
     internal ImmutableArray<CatalogGroupPlacement> Placements { get; }
 
-    internal string StorageIdFor(Guid groupId) => _groups[groupId].StorageId;
-
-    internal CatalogGroupPlan? FindPlan(Guid groupId) => FindPlacement(groupId)?.Plan;
-
-    internal CatalogGroupPlacement? FindPlacement(Guid groupId) =>
-        _groups.TryGetValue(groupId, out var placement) ? placement : null;
-
-    internal bool HasProof(Guid groupId) =>
-        _groups.TryGetValue(groupId, out var placement) && placement.Proof != null;
-
-    internal CatalogGroupDirectory Declare(CatalogGroupPlan plan, CatalogMembership membership, ulong revision) =>
-        !_groups.ContainsKey(plan.GroupId) && !_operations.Contains(plan.OperationId) && plan.IsValid(membership)
-            ? new CatalogGroupDirectory(Placements.Add(new CatalogGroupPlacement(plan, revision, null, 0)), membership, revision)
-            : this;
-
-    internal CatalogGroupDirectory MarkReady(CatalogGroupProof proof, CatalogMembership membership, ulong revision)
-    {
-        if (!_groups.TryGetValue(proof.GroupId, out var placement) || placement.Proof != null || !proof.Matches(placement.Plan))
-            return this;
-
-        var ready = placement with { Proof = proof, ReadyRevision = revision };
-        return new CatalogGroupDirectory(Placements.Replace(placement, ready), membership, revision);
-    }
-
     internal CatalogGroupDirectory AssignLearner(CatalogLearnerPlan plan, CatalogMembership membership, ulong revision)
     {
         if (!_groups.TryGetValue(plan.GroupId, out var placement) || !placement.CanAssign(plan, membership) ||
-            revision <= (placement.Learner?.PromotionRevision ?? placement.ReadyRevision) ||
-            _operations.Contains(plan.OperationId))
+            revision <= (placement.Learner?.PromotionRevision ?? placement.ReadyRevision) || _operations.Contains(plan.OperationId))
             return this;
 
         var assigned = placement with
@@ -81,25 +56,47 @@ internal sealed class CatalogGroupDirectory
         return new CatalogGroupDirectory(Placements.Replace(placement, assigned), membership, revision);
     }
 
+    internal CatalogGroupDirectory Declare(CatalogGroupPlan plan, CatalogMembership membership, ulong revision) =>
+        !_groups.ContainsKey(plan.GroupId) && !_operations.Contains(plan.OperationId) && plan.IsValid(membership)
+            ? new CatalogGroupDirectory(Placements.Add(new CatalogGroupPlacement(plan, revision, null, 0)), membership, revision)
+            : this;
+
+    internal CatalogGroupPlacement? FindPlacement(Guid groupId) => _groups.TryGetValue(groupId, out var placement) ? placement : null;
+
+    internal CatalogGroupPlan? FindPlan(Guid groupId) => FindPlacement(groupId)?.Plan;
+
+    internal bool HasProof(Guid groupId) => _groups.TryGetValue(groupId, out var placement) && placement.Proof != null;
+
+    internal CatalogGroupDirectory MarkReady(CatalogGroupProof proof, CatalogMembership membership, ulong revision)
+    {
+        if (!_groups.TryGetValue(proof.GroupId, out var placement) || placement.Proof != null || !proof.Matches(placement.Plan))
+            return this;
+
+        var ready = placement with { Proof = proof, ReadyRevision = revision };
+        return new CatalogGroupDirectory(Placements.Replace(placement, ready), membership, revision);
+    }
+
+    internal CatalogGroupDirectory RecordLearnerPromotion(CatalogLearnerPromotion promotion, CatalogMembership membership, ulong revision)
+    {
+        if (!_groups.TryGetValue(promotion.GroupId, out var placement) || placement.Learner is not { Promotion: null } learner || revision <= learner.ProofRevision ||
+            !promotion.Matches(learner))
+            return this;
+
+        var finalized = placement with { Learner = learner with { Promotion = promotion, PromotionRevision = revision } };
+        return new CatalogGroupDirectory(Placements.Replace(placement, finalized), membership, revision);
+    }
+
     internal CatalogGroupDirectory RecordLearnerProof(CatalogLearnerProof proof, CatalogMembership membership, ulong revision)
     {
-        if (!_groups.TryGetValue(proof.GroupId, out var placement) || placement.Learner is not { Proof: null } learner ||
-            revision <= learner.Revision || !proof.Matches(learner.Plan) || !placement.AcceptsProof(proof))
+        if (!_groups.TryGetValue(proof.GroupId, out var placement) || placement.Learner is not { Proof: null } learner || revision <= learner.Revision ||
+            !proof.Matches(learner.Plan) || !placement.AcceptsProof(proof))
             return this;
 
         var verified = placement with { Learner = learner with { Proof = proof, ProofRevision = revision } };
         return new CatalogGroupDirectory(Placements.Replace(placement, verified), membership, revision);
     }
 
-    internal CatalogGroupDirectory RecordLearnerPromotion(CatalogLearnerPromotion promotion, CatalogMembership membership, ulong revision)
-    {
-        if (!_groups.TryGetValue(promotion.GroupId, out var placement) || placement.Learner is not { Promotion: null } learner ||
-            revision <= learner.ProofRevision || !promotion.Matches(learner))
-            return this;
-
-        var finalized = placement with { Learner = learner with { Promotion = promotion, PromotionRevision = revision } };
-        return new CatalogGroupDirectory(Placements.Replace(placement, finalized), membership, revision);
-    }
+    internal string StorageIdFor(Guid groupId) => _groups[groupId].StorageId;
 
     internal void Validate(CatalogMembership membership, ulong revision)
     {
@@ -134,6 +131,11 @@ internal sealed class CatalogGroupDirectory
         }
     }
 
+    private static bool IsSuccessor(CatalogGroupPlacement current, CatalogGroupPlacement next, ulong previousRevision) => current.DeclaringRevision == next.DeclaringRevision &&
+        current.Plan.Matches(next.Plan) && current.RetainsHistory(next, previousRevision) && (current.Proof == null
+            ? next.Proof == null || next.ReadyRevision > previousRevision
+            : current.Proof == next.Proof && current.ReadyRevision == next.ReadyRevision);
+
     private static bool IsValid(CatalogGroupPlacement placement, CatalogMembership membership, ulong revision) =>
         placement?.Plan is { } plan && plan.IsValid(membership) &&
         placement.DeclaringRevision > 0 && placement.DeclaringRevision <= revision &&
@@ -141,11 +143,4 @@ internal sealed class CatalogGroupDirectory
             ? placement.ReadyRevision == 0
             : placement.ReadyRevision > placement.DeclaringRevision && placement.ReadyRevision <= revision && placement.Proof.Matches(plan)) &&
         placement.ValidHistory(membership, revision);
-
-    private static bool IsSuccessor(CatalogGroupPlacement current, CatalogGroupPlacement next, ulong previousRevision) =>
-        current.DeclaringRevision == next.DeclaringRevision && current.Plan.Matches(next.Plan) &&
-        current.RetainsHistory(next, previousRevision) &&
-        (current.Proof == null
-            ? next.Proof == null || next.ReadyRevision > previousRevision
-            : current.Proof == next.Proof && current.ReadyRevision == next.ReadyRevision);
 }

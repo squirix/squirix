@@ -21,6 +21,31 @@ public sealed class PrometheusMetricsScraperTests
 {
     private const int ConcurrentIterations = 20000;
 
+    /// <summary>Verifies that the cached and generic tag layouts update the same canonical series.</summary>
+    /// <param name="operation">The literal operation name recorded by the cache metrics.</param>
+    /// <param name="escapedOperation">The expected label value in Prometheus text format.</param>
+    [Test]
+    [Arguments("set", "set")]
+    [Arguments("a\"b\nc\\d", "a\\\"b\\nc\\\\d")]
+    public async Task CacheSeriesMergeEquivalentTagLayouts(string operation, string escapedOperation)
+    {
+        using var meter = new Meter("Squirix");
+        using var scraper = new PrometheusMetricsScraper(meter);
+        var metrics = new CacheMetrics(meter);
+        var reordered = new KeyValuePair<string, object?>[] { new("result", "ok"), new("exception_type", "secret"), new("operation", operation) };
+
+        metrics.RecordOperation("first-private-cache", operation, "ok", 0.25d);
+        metrics.RecordOperation("second-private-cache", operation, "ok", 0.25d);
+        scraper.RecordMeasurement("squirix_ops_total", false, reordered, 3d);
+        scraper.RecordMeasurement("squirix_op_latency_seconds", false, reordered, 0.5d);
+        metrics.RecordOperation("third-private-cache", operation, "ok", 0.125d);
+
+        var labels = "{operation=\"" + escapedOperation + "\",result=\"ok\"}";
+        var body = scraper.Scrape();
+        _ = await Assert.That(body).IsEqualTo(
+            $"squirix_ops_total{labels} 6\nsquirix_op_latency_seconds{labels} 1.125\nsquirix_ops_total_last{labels} 1\nsquirix_op_latency_seconds_last{labels} 0.125\n");
+    }
+
     /// <summary>
     /// Verifies concurrent recording from several threads into shared and distinct label sets loses no update:
     /// each series sum equals the number of additions, and its last value is the last recorded one.
@@ -48,8 +73,7 @@ public sealed class PrometheusMetricsScraperTests
         const int expectedPerShard = threadCount * ConcurrentIterations / shardCount;
         for (var shard = 0; shard < shardCount; shard++)
         {
-            var expectedLine = metricName + "{shard=\"" + shard.ToString(CultureInfo.InvariantCulture) + "\"} "
-                + expectedPerShard.ToString(CultureInfo.InvariantCulture) + "\n";
+            var expectedLine = metricName + "{shard=\"" + shard.ToString(CultureInfo.InvariantCulture) + "\"} " + expectedPerShard.ToString(CultureInfo.InvariantCulture) + "\n";
             _ = await Assert.That(body).Contains(expectedLine, StringComparison.Ordinal);
         }
 
@@ -120,32 +144,6 @@ public sealed class PrometheusMetricsScraperTests
         }
     }
 
-    /// <summary>Verifies that the cached and generic tag layouts update the same canonical series.</summary>
-    /// <param name="operation">The literal operation name recorded by the cache metrics.</param>
-    /// <param name="escapedOperation">The expected label value in Prometheus text format.</param>
-    [Test]
-    [Arguments("set", "set")]
-    [Arguments("a\"b\nc\\d", "a\\\"b\\nc\\\\d")]
-    public async Task CacheSeriesMergeEquivalentTagLayouts(string operation, string escapedOperation)
-    {
-        using var meter = new Meter("Squirix");
-        using var scraper = new PrometheusMetricsScraper(meter);
-        var metrics = new CacheMetrics(meter);
-        var reordered = new KeyValuePair<string, object?>[] { new("result", "ok"), new("exception_type", "secret"), new("operation", operation) };
-
-        metrics.RecordOperation("first-private-cache", operation, "ok", 0.25d);
-        metrics.RecordOperation("second-private-cache", operation, "ok", 0.25d);
-        scraper.RecordMeasurement("squirix_ops_total", false, reordered, 3d);
-        scraper.RecordMeasurement("squirix_op_latency_seconds", false, reordered, 0.5d);
-        metrics.RecordOperation("third-private-cache", operation, "ok", 0.125d);
-
-        var labels = "{operation=\"" + escapedOperation + "\",result=\"ok\"}";
-        var body = scraper.Scrape();
-        _ = await Assert.That(body).IsEqualTo(
-            $"squirix_ops_total{labels} 6\nsquirix_op_latency_seconds{labels} 1.125\n" +
-            $"squirix_ops_total_last{labels} 1\nsquirix_op_latency_seconds_last{labels} 0.125\n");
-    }
-
     /// <summary>
     /// Verifies the label key renders each value type exactly as invariant-culture string conversion would:
     /// escaped strings, numbers, booleans, enums and null, sorted by key with excluded and unsafe names handled.
@@ -174,8 +172,8 @@ public sealed class PrometheusMetricsScraperTests
         scraper.RecordMeasurement(metricName, false, tags, 1d);
         var body = scraper.Scrape();
 
-        const string expectedLabels = "a_str=\"say \\\"hi\\\"\\nend\\\\\",b_int=\"-42\",c_long=\"9876543210\",d_double=\"1234.5\","
-            + "e_bool=\"True\",f_null=\"\",g_enum=\"Friday\",h_x=\"v\",i_char=\"\\\"\",j_false=\"False\"";
+        const string expectedLabels = "a_str=\"say \\\"hi\\\"\\nend\\\\\",b_int=\"-42\",c_long=\"9876543210\",d_double=\"1234.5\"," +
+                                      "e_bool=\"True\",f_null=\"\",g_enum=\"Friday\",h_x=\"v\",i_char=\"\\\"\",j_false=\"False\"";
         _ = await Assert.That(body).Contains(metricName + "{" + expectedLabels + "} 1\n", StringComparison.Ordinal);
     }
 
@@ -194,7 +192,9 @@ public sealed class PrometheusMetricsScraperTests
         for (var i = 0; i < tagCount; i++)
         {
             var index = tagCount - 1 - i;
-            tags[i] = new KeyValuePair<string, object?>("k" + index.ToString("D2", CultureInfo.InvariantCulture), new string('v', 20) + index.ToString(CultureInfo.InvariantCulture));
+            tags[i] = new KeyValuePair<string, object?>(
+                "k" + index.ToString("D2", CultureInfo.InvariantCulture),
+                new string('v', 20) + index.ToString(CultureInfo.InvariantCulture));
         }
 
         tags[tagCount] = new KeyValuePair<string, object?>("k00", "duplicate");
@@ -203,7 +203,8 @@ public sealed class PrometheusMetricsScraperTests
         {
             if (i > 0)
                 _ = expected.Append(',');
-            _ = expected.Append('k').Append(i.ToString("D2", CultureInfo.InvariantCulture)).Append("=\"").Append('v', 20).Append(i.ToString(CultureInfo.InvariantCulture)).Append('"');
+            _ = expected.Append('k').Append(i.ToString("D2", CultureInfo.InvariantCulture)).Append("=\"").Append('v', 20).Append(i.ToString(CultureInfo.InvariantCulture))
+                        .Append('"');
             if (i == 0)
                 _ = expected.Append(",k00=\"duplicate\"");
         }
@@ -278,72 +279,6 @@ public sealed class PrometheusMetricsScraperTests
         var body = scraper.Scrape();
 
         _ = await Assert.That(body).Contains(metricName + "_last " + expected, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Verifies a label value containing a tab is preserved literally rather than emitted with the
-    /// unsupported <c language="csharp">\t</c> escape, keeping the exported exposition valid.
-    /// </summary>
-    [Test]
-    public async Task ScrapePreservesTabInLabelValueLiterally()
-    {
-        const string metricName = "squirix_test_tab_label";
-        using var meter = new Meter("Squirix");
-        using var scraper = new PrometheusMetricsScraper(meter);
-        var counter = meter.CreateCounter<double>(metricName);
-        var measurementTags = new KeyValuePair<string, object?>[] { new("scheme", "a\tb") };
-
-        counter.Add(1, measurementTags);
-
-        var body = scraper.Scrape();
-
-        _ = await Assert.That(body).Contains(metricName + "{scheme=\"a\tb\"} ", StringComparison.Ordinal);
-        _ = await Assert.That(body).DoesNotContain(@"\t", StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Verifies the <c language="csharp">_last</c> series records the latest observed value rather than the
-    /// running maximum, so a decreasing gauge is reflected in the scrape output.
-    /// </summary>
-    [Test]
-    public async Task ScrapeReflectsDecreasedGaugeLastValue()
-    {
-        const string metricName = "squirix_test_gauge_last_delta";
-        using var meter = new Meter("Squirix");
-        using var scraper = new PrometheusMetricsScraper(meter);
-        var gauge = meter.CreateCounter<double>(metricName);
-
-        gauge.Add(5);
-        gauge.Add(3);
-
-        var body = scraper.Scrape();
-
-        var lastValue = await Assert.That(FindMetricLastValue(body, metricName)).IsNotNull();
-        _ = await Assert.That(lastValue).IsEqualTo(3d);
-    }
-
-    /// <summary>
-    /// Verifies metric and label names outside the Prometheus alphabet are sanitized on scrape
-    /// (colons preserved in metric names, dropped in label names), keeping the exposition valid.
-    /// </summary>
-    [Test]
-    public async Task ScrapeSanitizesNames()
-    {
-        using var meter = new Meter("Squirix");
-        using var scraper = new PrometheusMetricsScraper(meter);
-        var dotted = meter.CreateCounter<double>("squirix.Test.Sanitize.Upper9");
-        var colon = meter.CreateCounter<double>("squirix:test:sanitize");
-        var tagged = meter.CreateCounter<double>("squirix_test_sanitize_tags");
-        var taggedTags = new KeyValuePair<string, object?>[] { new("a:b", "v") };
-        dotted.Add(1);
-        colon.Add(2);
-        tagged.Add(3, taggedTags);
-
-        var body = scraper.Scrape();
-
-        _ = await Assert.That(body).Contains("squirix_Test_Sanitize_Upper9", StringComparison.Ordinal);
-        _ = await Assert.That(body).Contains("squirix:test:sanitize", StringComparison.Ordinal);
-        _ = await Assert.That(body).Contains("squirix_test_sanitize_tags{a_b=\"v\"} ", StringComparison.Ordinal);
     }
 
     /// <summary>Verifies that a scrape includes only measurements of the meter owned by that server.</summary>
@@ -424,10 +359,70 @@ public sealed class PrometheusMetricsScraperTests
         _ = await Assert.That(body).IsEqualTo($"number {expected}\nnumber_last {expected}\n");
     }
 
-    private static void WaitForRound(Barrier barrier)
+    /// <summary>
+    /// Verifies a label value containing a tab is preserved literally rather than emitted with the
+    /// unsupported <c language="csharp">\t</c> escape, keeping the exported exposition valid.
+    /// </summary>
+    [Test]
+    public async Task ScrapePreservesTabInLabelValueLiterally()
     {
-        if (!barrier.SignalAndWait(TimeSpan.FromSeconds(30), CancellationToken.None))
-            throw new TimeoutException("Timed out synchronizing metric writers and scraper.");
+        const string metricName = "squirix_test_tab_label";
+        using var meter = new Meter("Squirix");
+        using var scraper = new PrometheusMetricsScraper(meter);
+        var counter = meter.CreateCounter<double>(metricName);
+        var measurementTags = new KeyValuePair<string, object?>[] { new("scheme", "a\tb") };
+
+        counter.Add(1, measurementTags);
+
+        var body = scraper.Scrape();
+
+        _ = await Assert.That(body).Contains(metricName + "{scheme=\"a\tb\"} ", StringComparison.Ordinal);
+        _ = await Assert.That(body).DoesNotContain(@"\t", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Verifies the <c language="csharp">_last</c> series records the latest observed value rather than the
+    /// running maximum, so a decreasing gauge is reflected in the scrape output.
+    /// </summary>
+    [Test]
+    public async Task ScrapeReflectsDecreasedGaugeLastValue()
+    {
+        const string metricName = "squirix_test_gauge_last_delta";
+        using var meter = new Meter("Squirix");
+        using var scraper = new PrometheusMetricsScraper(meter);
+        var gauge = meter.CreateCounter<double>(metricName);
+
+        gauge.Add(5);
+        gauge.Add(3);
+
+        var body = scraper.Scrape();
+
+        var lastValue = await Assert.That(FindMetricLastValue(body, metricName)).IsNotNull();
+        _ = await Assert.That(lastValue).IsEqualTo(3d);
+    }
+
+    /// <summary>
+    /// Verifies metric and label names outside the Prometheus alphabet are sanitized on scrape
+    /// (colons preserved in metric names, dropped in label names), keeping the exposition valid.
+    /// </summary>
+    [Test]
+    public async Task ScrapeSanitizesNames()
+    {
+        using var meter = new Meter("Squirix");
+        using var scraper = new PrometheusMetricsScraper(meter);
+        var dotted = meter.CreateCounter<double>("squirix.Test.Sanitize.Upper9");
+        var colon = meter.CreateCounter<double>("squirix:test:sanitize");
+        var tagged = meter.CreateCounter<double>("squirix_test_sanitize_tags");
+        var taggedTags = new KeyValuePair<string, object?>[] { new("a:b", "v") };
+        dotted.Add(1);
+        colon.Add(2);
+        tagged.Add(3, taggedTags);
+
+        var body = scraper.Scrape();
+
+        _ = await Assert.That(body).Contains("squirix_Test_Sanitize_Upper9", StringComparison.Ordinal);
+        _ = await Assert.That(body).Contains("squirix:test:sanitize", StringComparison.Ordinal);
+        _ = await Assert.That(body).Contains("squirix_test_sanitize_tags{a_b=\"v\"} ", StringComparison.Ordinal);
     }
 
     private static int CountSeriesLines(string body, string metricName)
@@ -483,6 +478,12 @@ public sealed class PrometheusMetricsScraperTests
         }
 
         return null;
+    }
+
+    private static void WaitForRound(Barrier barrier)
+    {
+        if (!barrier.SignalAndWait(TimeSpan.FromSeconds(30), CancellationToken.None))
+            throw new TimeoutException("Timed out synchronizing metric writers and scraper.");
     }
 
     private sealed class RecordingWorker

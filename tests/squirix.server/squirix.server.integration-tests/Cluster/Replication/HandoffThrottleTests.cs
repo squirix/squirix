@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
@@ -17,45 +18,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Verifies adaptive handoff scheduling with deterministic pressure and clock samples.</summary>
 public sealed class HandoffThrottleTests
 {
-    /// <summary>Storage and CPU samples reduce different limits and recovery is gradual.</summary>
-    [Test]
-    public async Task LimitsRecoverIndependentlyAfterCooldown()
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var throttle = new CatalogHandoffThrottle(4, clock);
-        for (var i = 0; i < 3; i++)
-        {
-            clock.Advance(TimeSpan.FromSeconds(1));
-            throttle.Observe(true, HandoffPressure.None);
-        }
-
-        var maximumBytes = throttle.ByteBudget;
-        _ = await Assert.That((throttle.Limit, throttle.KeyBudget, throttle.ReadAhead)).IsEqualTo((4, 64, 3));
-        throttle.Observe(false, HandoffPressure.Storage);
-        _ = await Assert.That((throttle.Limit, throttle.KeyBudget, throttle.ByteBudget, throttle.ReadAhead))
-            .IsEqualTo((2, 64, maximumBytes / 2, 1));
-        _ = await Assert.That(throttle.CanPrecopy).IsFalse();
-
-        throttle.Observe(false, HandoffPressure.Storage);
-        _ = await Assert.That(throttle.ByteBudget).IsEqualTo(maximumBytes / 2);
-
-        clock.Advance(TimeSpan.FromSeconds(2));
-        throttle.Observe(true, HandoffPressure.Cpu);
-        _ = await Assert.That((throttle.Limit, throttle.KeyBudget, throttle.ByteBudget)).IsEqualTo((1, 32, maximumBytes / 2));
-
-        clock.Advance(TimeSpan.FromSeconds(1));
-        throttle.Observe(false, HandoffPressure.None);
-        _ = await Assert.That(throttle.ReadAhead).IsEqualTo(1);
-        throttle.Observe(true, HandoffPressure.None);
-        _ = await Assert.That((throttle.Limit, throttle.KeyBudget, throttle.ByteBudget, throttle.ReadAhead))
-            .IsEqualTo((1, 32, (maximumBytes / 2) + (1024 * 1024), 2));
-
-        clock.Advance(TimeSpan.FromSeconds(2));
-        throttle.Observe(true, HandoffPressure.None);
-        _ = await Assert.That((throttle.Limit, throttle.KeyBudget, throttle.ReadAhead)).IsEqualTo((2, 48, 3));
-        _ = await Assert.That(throttle.CanPrecopy).IsTrue();
-    }
-
     /// <summary>Foreground pressure and an operator pause only disable new work.</summary>
     [Test]
     public async Task DecidedWorkHasPriorityDuringPause()
@@ -75,14 +37,50 @@ public sealed class HandoffThrottleTests
         var cursor = change with { After = HandoffBoundary.FromKey("test", "a"u8) };
         var pending = new RangeDecision(cursor, 5);
         var aborted = pending with { Decision = 6, DecisionTerm = 1, Aborted = true };
-        _ = await Assert.That((Priority(cursor, aborted), Priority(cursor, pending), Priority(cursor, null), Priority(change, null)))
-            .IsEqualTo((0, 1, 2, 3));
+        _ = await Assert.That((Priority(cursor, aborted), Priority(cursor, pending), Priority(cursor, null), Priority(change, null))).IsEqualTo((0, 1, 2, 3));
         return;
 
         static int Priority(RangeChange work, RangeDecision? reservation)
         {
-            return Convert.ToInt32(RangeBatchScheduler.Classify(reservation?.Decision, work.After != null), System.Globalization.CultureInfo.InvariantCulture);
+            return Convert.ToInt32(RangeBatchScheduler.Classify(reservation?.Decision, work.After != null), CultureInfo.InvariantCulture);
         }
+    }
+
+    /// <summary>Storage and CPU samples reduce different limits and recovery is gradual.</summary>
+    [Test]
+    public async Task LimitsRecoverIndependentlyAfterCooldown()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var throttle = new CatalogHandoffThrottle(4, clock);
+        for (var i = 0; i < 3; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            throttle.Observe(true, HandoffPressure.None);
+        }
+
+        var maximumBytes = throttle.ByteBudget;
+        _ = await Assert.That((throttle.Limit, throttle.KeyBudget, throttle.ReadAhead)).IsEqualTo((4, 64, 3));
+        throttle.Observe(false, HandoffPressure.Storage);
+        _ = await Assert.That((throttle.Limit, throttle.KeyBudget, throttle.ByteBudget, throttle.ReadAhead)).IsEqualTo((2, 64, maximumBytes / 2, 1));
+        _ = await Assert.That(throttle.CanPrecopy).IsFalse();
+
+        throttle.Observe(false, HandoffPressure.Storage);
+        _ = await Assert.That(throttle.ByteBudget).IsEqualTo(maximumBytes / 2);
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        throttle.Observe(true, HandoffPressure.Cpu);
+        _ = await Assert.That((throttle.Limit, throttle.KeyBudget, throttle.ByteBudget)).IsEqualTo((1, 32, maximumBytes / 2));
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        throttle.Observe(false, HandoffPressure.None);
+        _ = await Assert.That(throttle.ReadAhead).IsEqualTo(1);
+        throttle.Observe(true, HandoffPressure.None);
+        _ = await Assert.That((throttle.Limit, throttle.KeyBudget, throttle.ByteBudget, throttle.ReadAhead)).IsEqualTo((1, 32, (maximumBytes / 2) + (1024 * 1024), 2));
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        throttle.Observe(true, HandoffPressure.None);
+        _ = await Assert.That((throttle.Limit, throttle.KeyBudget, throttle.ReadAhead)).IsEqualTo((2, 48, 3));
+        _ = await Assert.That(throttle.CanPrecopy).IsTrue();
     }
 
     /// <summary>The planning request carries distinct key and byte limits without changing the named transfer.</summary>

@@ -14,11 +14,13 @@ namespace Squirix.Server.Node.Services;
 internal sealed class CatalogNativeRangeAuthority : IClusterDirectAuthority
 {
     private readonly Func<CatalogCheckpoint?> _catalog;
-    private readonly Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> _observeLeader;
     private readonly IGroupLeaderTable _leaders;
+    private readonly Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> _observeLeader;
 
     internal CatalogNativeRangeAuthority(
-        Func<CatalogCheckpoint?> catalog, IGroupLeaderTable leaders, Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> observeLeader)
+        Func<CatalogCheckpoint?> catalog,
+        IGroupLeaderTable leaders,
+        Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> observeLeader)
     {
         _catalog = catalog;
         _leaders = leaders;
@@ -31,8 +33,7 @@ internal sealed class CatalogNativeRangeAuthority : IClusterDirectAuthority
         if (view?.Groups == null || view.Membership == null)
             throw new ServerCallException(FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable);
 
-        if (hint.Range is not { } stamp || stamp.Cluster != view.ClusterId ||
-            !NativeRangeAuthority.TryResolve(view, cache, key, out var owner) || stamp.Hash != owner.Hash)
+        if (hint.Range is not { } stamp || stamp.Cluster != view.ClusterId || !NativeRangeAuthority.TryResolve(view, cache, key, out var owner) || stamp.Hash != owner.Hash)
             throw ServerOpContract.SlotTransferInProgress();
 
         var group = owner.Placement;
@@ -68,15 +69,13 @@ internal sealed class CatalogNativeRangeAuthority : IClusterDirectAuthority
         throw new ServerCallException(FrameStatus.FailedPrecondition, error);
     }
 
-    private async ValueTask<LeaderRoute> ResolveLeaderAsync(
-        CatalogGroupPlacement group, string cache, string key, ClusterDirectHint expected, CancellationToken token)
+    private async ValueTask<LeaderRoute> ResolveLeaderAsync(CatalogGroupPlacement group, string cache, string key, ClusterDirectHint expected, CancellationToken token)
     {
         if (!_leaders.TryGetLeader(group.StorageId, out var leader) || leader.Term < 2 || !group.EffectiveVoters.AsSpan().Contains(leader.NodeId))
         {
             var observed = await _observeLeader(group, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            if (observed is not { Term: >= 2 } remote || !group.EffectiveVoters.AsSpan().Contains(remote.NodeId) ||
-                !StillCurrent(group, cache, key, in expected))
+            if (observed is not { Term: >= 2 } remote || !group.EffectiveVoters.AsSpan().Contains(remote.NodeId) || !StillCurrent(group, cache, key, in expected))
                 throw new ServerCallException(FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable);
 
             leader = remote;
@@ -88,7 +87,6 @@ internal sealed class CatalogNativeRangeAuthority : IClusterDirectAuthority
     private bool StillCurrent(CatalogGroupPlacement group, string cache, string key, in ClusterDirectHint expected)
     {
         var next = _catalog();
-        return NativeRangeAuthority.Matches(next, cache, key, in expected) &&
-            next?.Groups?.FindPlacement(group.Plan.GroupId) == group;
+        return NativeRangeAuthority.Matches(next, cache, key, in expected) && next?.Groups?.FindPlacement(group.Plan.GroupId) == group;
     }
 }

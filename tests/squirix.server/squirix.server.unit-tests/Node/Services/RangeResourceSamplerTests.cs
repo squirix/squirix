@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
@@ -16,52 +17,39 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Checks range resource sampler.</summary>
 public sealed class RangeResourceSamplerTests
 {
-    /// <summary>Checks that captures interval totals and peak without carrying prior traffic.</summary>
+    /// <summary>Checks that joined host separates metadata from zero data and discards skipped windows.</summary>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task WindowTotalsAndPeakExcludePastTraffic()
+    public async Task JoinedHostDiscardsSkippedWindows()
     {
         var clock = new FakeTimeProvider();
         var window = new RangeResourceWindow();
-        var first = Reading(1);
-        var second = Reading(2);
-        first.Counters.RecordWrite(9999);
-        var baseline = window.Capture(clock, 90, (100, 50), [first, second], 2, true);
-        _ = await Assert.That(baseline.Complete).IsFalse();
-        _ = await Assert.That(baseline.CpuTicks).IsEqualTo(-1L);
-        _ = await Assert.That(baseline.DiskBytes).IsEqualTo(-1L);
+        var catalog = new GroupResourceCounters();
+        _ = window.Capture(clock, 0, (100, 0), [], 0, true, catalog);
         clock.Advance(TimeSpan.FromSeconds(10));
-        first.Counters.RecordWrite(500);
-        first.Counters.RecordFlush(40);
-        first.Counters.RecordFlush(10);
-        second.Counters.RecordWrite(1000);
-        second.Counters.RecordFlush(15);
-        ReplicaTraffic.Record(
-            first.Counters,
-            [
-            new FollowerLogEntry(7, 3, new byte[8]),
-            new FollowerLogEntry(8, 3, System.Text.Encoding.UTF8.GetBytes("SQR3\u0001\u0001\u0001\u0002A")),
-            ]);
-        second.Counters.RecordReplication(4, 0);
-        var active = window.Capture(clock, 190, (120, 55), [second, first], 2, true);
-        _ = await Assert.That(active.Complete).IsTrue();
-        _ = await Assert.That(active.WindowTicks).IsEqualTo(TimeSpan.FromSeconds(10).Ticks);
-        _ = await Assert.That(active.CpuTicks).IsEqualTo(100L);
-        _ = await Assert.That(active.ResidentBytes).IsEqualTo(120L);
-        _ = await Assert.That(active.BackedBytes).IsEqualTo(55L);
-        _ = await Assert.That(active.DiskBytes).IsEqualTo(1500L);
-        _ = await Assert.That(active.FlushTicks).IsEqualTo(40L);
-        _ = await Assert.That(active.NetworkBytes).IsEqualTo(21L);
-        _ = await Assert.That(active.TransferBytes).IsEqualTo(9L);
-        _ = await Assert.That(active.Groups[0].GroupId).IsEqualTo(first.Id);
-        _ = await Assert.That(active.Groups[0].NetworkBytes).IsEqualTo(17L);
-        _ = await Assert.That(active.Groups[1].FlushTicks).IsEqualTo(15L);
+        catalog.RecordReplication(12, 0);
+        catalog.RecordWrite(32);
+        catalog.RecordFlush(8);
+        var joined = window.Capture(clock, 5, (100, 0), [], 0, true, catalog);
+        _ = await Assert.That(joined.Complete).IsTrue();
+        _ = await Assert.That(joined.Groups.Length).IsEqualTo(0);
+        _ = await Assert.That(joined.NetworkBytes).IsEqualTo(12L);
+        _ = await Assert.That(joined.CatalogNetworkBytes).IsEqualTo(12L);
+        _ = await Assert.That(joined.DiskBytes).IsEqualTo(32L);
+        _ = await Assert.That(joined.CatalogDiskBytes).IsEqualTo(32L);
+        _ = await Assert.That(joined.CatalogFlushTicks).IsEqualTo(8L);
+        catalog.RecordWrite(123);
+        clock.Advance(TimeSpan.FromSeconds(20));
+        var skipped = window.Capture(clock, 30, (100, 0), [], 0, true, catalog);
+        _ = await Assert.That(skipped.Complete).IsFalse();
+        _ = await Assert.That(skipped.DiskBytes).IsEqualTo(-1L);
         clock.Advance(TimeSpan.FromSeconds(10));
-        var quiet = window.Capture(clock, 191, (120, 55), [first, second], 2, true);
+        var quiet = window.Capture(clock, 32, (100, 0), [], 0, true, catalog);
         _ = await Assert.That(quiet.Complete).IsTrue();
-        _ = await Assert.That(quiet.NetworkBytes).IsEqualTo(0L);
         _ = await Assert.That(quiet.DiskBytes).IsEqualTo(0L);
-        _ = await Assert.That(quiet.FlushTicks).IsEqualTo(0L);
+        _ = await Assert.That(quiet.CpuTicks).IsEqualTo(2L);
+        window.Reset();
+        _ = await Assert.That(window.Capture(clock, 40, (100, 0), [], 0, true, catalog).Complete).IsFalse();
     }
 
     /// <summary>Checks that tracks worst lag since known clean sample and rejects term or log change.</summary>
@@ -173,39 +161,52 @@ public sealed class RangeResourceSamplerTests
         _ = await Assert.That(offline.Groups[0].NetworkBytes).IsEqualTo(-1L);
     }
 
-    /// <summary>Checks that joined host separates metadata from zero data and discards skipped windows.</summary>
+    /// <summary>Checks that captures interval totals and peak without carrying prior traffic.</summary>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task JoinedHostDiscardsSkippedWindows()
+    public async Task WindowTotalsAndPeakExcludePastTraffic()
     {
         var clock = new FakeTimeProvider();
         var window = new RangeResourceWindow();
-        var catalog = new GroupResourceCounters();
-        _ = window.Capture(clock, 0, (100, 0), [], 0, true, catalog);
+        var first = Reading(1);
+        var second = Reading(2);
+        first.Counters.RecordWrite(9999);
+        var baseline = window.Capture(clock, 90, (100, 50), [first, second], 2, true);
+        _ = await Assert.That(baseline.Complete).IsFalse();
+        _ = await Assert.That(baseline.CpuTicks).IsEqualTo(-1L);
+        _ = await Assert.That(baseline.DiskBytes).IsEqualTo(-1L);
         clock.Advance(TimeSpan.FromSeconds(10));
-        catalog.RecordReplication(12, 0);
-        catalog.RecordWrite(32);
-        catalog.RecordFlush(8);
-        var joined = window.Capture(clock, 5, (100, 0), [], 0, true, catalog);
-        _ = await Assert.That(joined.Complete).IsTrue();
-        _ = await Assert.That(joined.Groups.Length).IsEqualTo(0);
-        _ = await Assert.That(joined.NetworkBytes).IsEqualTo(12L);
-        _ = await Assert.That(joined.CatalogNetworkBytes).IsEqualTo(12L);
-        _ = await Assert.That(joined.DiskBytes).IsEqualTo(32L);
-        _ = await Assert.That(joined.CatalogDiskBytes).IsEqualTo(32L);
-        _ = await Assert.That(joined.CatalogFlushTicks).IsEqualTo(8L);
-        catalog.RecordWrite(123);
-        clock.Advance(TimeSpan.FromSeconds(20));
-        var skipped = window.Capture(clock, 30, (100, 0), [], 0, true, catalog);
-        _ = await Assert.That(skipped.Complete).IsFalse();
-        _ = await Assert.That(skipped.DiskBytes).IsEqualTo(-1L);
+        first.Counters.RecordWrite(500);
+        first.Counters.RecordFlush(40);
+        first.Counters.RecordFlush(10);
+        second.Counters.RecordWrite(1000);
+        second.Counters.RecordFlush(15);
+        ReplicaTraffic.Record(
+            first.Counters,
+            [
+                new FollowerLogEntry(7, 3, new byte[8]),
+                new FollowerLogEntry(8, 3, Encoding.UTF8.GetBytes("SQR3\u0001\u0001\u0001\u0002A")),
+            ]);
+        second.Counters.RecordReplication(4, 0);
+        var active = window.Capture(clock, 190, (120, 55), [second, first], 2, true);
+        _ = await Assert.That(active.Complete).IsTrue();
+        _ = await Assert.That(active.WindowTicks).IsEqualTo(TimeSpan.FromSeconds(10).Ticks);
+        _ = await Assert.That(active.CpuTicks).IsEqualTo(100L);
+        _ = await Assert.That(active.ResidentBytes).IsEqualTo(120L);
+        _ = await Assert.That(active.BackedBytes).IsEqualTo(55L);
+        _ = await Assert.That(active.DiskBytes).IsEqualTo(1500L);
+        _ = await Assert.That(active.FlushTicks).IsEqualTo(40L);
+        _ = await Assert.That(active.NetworkBytes).IsEqualTo(21L);
+        _ = await Assert.That(active.TransferBytes).IsEqualTo(9L);
+        _ = await Assert.That(active.Groups[0].GroupId).IsEqualTo(first.Id);
+        _ = await Assert.That(active.Groups[0].NetworkBytes).IsEqualTo(17L);
+        _ = await Assert.That(active.Groups[1].FlushTicks).IsEqualTo(15L);
         clock.Advance(TimeSpan.FromSeconds(10));
-        var quiet = window.Capture(clock, 32, (100, 0), [], 0, true, catalog);
+        var quiet = window.Capture(clock, 191, (120, 55), [first, second], 2, true);
         _ = await Assert.That(quiet.Complete).IsTrue();
+        _ = await Assert.That(quiet.NetworkBytes).IsEqualTo(0L);
         _ = await Assert.That(quiet.DiskBytes).IsEqualTo(0L);
-        _ = await Assert.That(quiet.CpuTicks).IsEqualTo(2L);
-        window.Reset();
-        _ = await Assert.That(window.Capture(clock, 40, (100, 0), [], 0, true, catalog).Complete).IsFalse();
+        _ = await Assert.That(quiet.FlushTicks).IsEqualTo(0L);
     }
 
     private static RangeResourceWindow.Input Reading(int number)

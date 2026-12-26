@@ -37,17 +37,6 @@ public sealed class ReplicaLogBorrowedDecodeTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(source[..^1])).IsNull();
     }
 
-    /// <summary>Borrowed decoding preserves empty fields and all scalar and string values.</summary>
-    [Test]
-    public async Task EmptyFieldsRoundTrip()
-    {
-        var record = Record() with { OperationFingerprint = default, KeyPayload = default, MutationPayload = default, OutcomePayload = default };
-        var encoded = ReplicaLogCodec.Encode(in record);
-        var decoded = await Assert.That(ReplicaLogCodec.DecodeBorrowed(encoded)).IsNotNull();
-
-        await SequenceAssert.EqualAsync(encoded, ReplicaLogCodec.Encode(in decoded));
-    }
-
     /// <summary>Every truncation, invalid version, invalid length, malformed UTF-8 and trailing byte is refused.</summary>
     [Test]
     public async Task BorrowedDecodeRejectsMalformedData()
@@ -64,6 +53,17 @@ public sealed class ReplicaLogBorrowedDecodeTests : ServerUnitTestBase
         encoded = ReplicaLogCodec.Encode(Record());
         BinaryPrimitives.WriteInt32LittleEndian(encoded.AsSpan(firstField), -1);
         _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(encoded)).IsNull();
+    }
+
+    /// <summary>Borrowed decoding preserves empty fields and all scalar and string values.</summary>
+    [Test]
+    public async Task EmptyFieldsRoundTrip()
+    {
+        var record = Record() with { OperationFingerprint = default, KeyPayload = default, MutationPayload = default, OutcomePayload = default };
+        var encoded = ReplicaLogCodec.Encode(in record);
+        var decoded = await Assert.That(ReplicaLogCodec.DecodeBorrowed(encoded)).IsNotNull();
+
+        await SequenceAssert.EqualAsync(encoded, ReplicaLogCodec.Encode(in decoded));
     }
 
     private static ReplicaLogRecord Record() => new(

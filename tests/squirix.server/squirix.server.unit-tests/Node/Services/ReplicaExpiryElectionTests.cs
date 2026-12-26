@@ -23,8 +23,8 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Exercises deadline decisions on leaders of successive terms with independent clocks and durable logs.</summary>
 public sealed class ReplicaExpiryElectionTests : ServerUnitTestBase
 {
-    private const string Group = "n2";
     private const string Cache = "cache";
+    private const string Group = "n2";
     private const string Key = "clock{election}";
 
     /// <summary>The next leader preserves an expired miss, or observes the original deadline while both clocks still precede it.</summary>
@@ -73,8 +73,7 @@ public sealed class ReplicaExpiryElectionTests : ServerUnitTestBase
             _ = await Assert.That(recovered?.ExpiresUtc).IsEqualTo(deadline.UtcDateTime);
     }
 
-    private static (ReplicaGroupCommitter Leader, ICacheOwner<StoredValue> Physical) Create(
-        ReplicaGroupRegistry registry, string node, FakeTimeProvider clock)
+    private static (ReplicaGroupCommitter Leader, ICacheOwner<StoredValue> Physical) Create(ReplicaGroupRegistry registry, string node, FakeTimeProvider clock)
     {
         var physical = new AcorinCacheAdapter<StoredValue>(new NodeCache<SlotValue>(clock, null, expiry: DeadlineAuthority.CommittedRecords), clock);
         var local = new RequestCacheAdapter<StoredValue>(physical);
@@ -108,8 +107,16 @@ public sealed class ReplicaExpiryElectionTests : ServerUnitTestBase
         _ = await Assert.That(state.GrantAuthority(term)).IsTrue();
     }
 
-    private static async Task ReplicateAsync(
-        ReplicaGroupCommitter leader, ReplicaGroupCommitter successor, ulong anchor, ulong committed, CancellationToken token)
+    private static async Task RecreateAsync(ReplicaGroupCommitter leader, CancellationToken token)
+    {
+        await leader.CommitSetAsync(NewOperationId(), Cache, Key, Entry("fresh"), token);
+        var index = leader.Applier.AppliedIndex;
+        var delayed = await leader.ExpireAsync(Cache, Key, token);
+        _ = await Assert.That(StoredValueProbe.Text(delayed?.Value)).IsEqualTo("fresh");
+        _ = await Assert.That(leader.Applier.AppliedIndex).IsEqualTo(index);
+    }
+
+    private static async Task ReplicateAsync(ReplicaGroupCommitter leader, ReplicaGroupCommitter successor, ulong anchor, ulong committed, CancellationToken token)
     {
         _ = await Assert.That(leader.Registry.TryGetLog(Group, out var source)).IsTrue();
         _ = await Assert.That(successor.Registry.TryGetLog(Group, out var target)).IsTrue();
@@ -122,14 +129,5 @@ public sealed class ReplicaExpiryElectionTests : ServerUnitTestBase
         _ = await Assert.That((await target.GetStatusAsync(token)).CommitIndex).IsEqualTo(committed);
         await successor.Applier.CatchUpAsync(target, 0, anchor, token);
         _ = await Assert.That((await target.AdvanceAppliedAsync(anchor, token)).Success).IsTrue();
-    }
-
-    private static async Task RecreateAsync(ReplicaGroupCommitter leader, CancellationToken token)
-    {
-        await leader.CommitSetAsync(NewOperationId(), Cache, Key, Entry("fresh"), token);
-        var index = leader.Applier.AppliedIndex;
-        var delayed = await leader.ExpireAsync(Cache, Key, token);
-        _ = await Assert.That(StoredValueProbe.Text(delayed?.Value)).IsEqualTo("fresh");
-        _ = await Assert.That(leader.Applier.AppliedIndex).IsEqualTo(index);
     }
 }

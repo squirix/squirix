@@ -18,8 +18,7 @@ public sealed class BinaryEncodingTests
     /// <summary>A malformed request writes no frame and the next large request and reply keep their identity.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public Task InvalidTextDoesNotBreakTheNextFrame(CancellationToken cancellationToken) =>
-        BinaryCompletionPeer.WithPeerAsync(VerifyFramesAsync, cancellationToken);
+    public Task InvalidTextDoesNotBreakTheNextFrame(CancellationToken cancellationToken) => BinaryCompletionPeer.WithPeerAsync(VerifyFramesAsync, cancellationToken);
 
     private static async Task VerifyFramesAsync(BinaryCacheClient client, SslStream peer, CancellationToken token)
     {

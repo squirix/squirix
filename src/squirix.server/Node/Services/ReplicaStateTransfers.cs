@@ -16,22 +16,22 @@ namespace Squirix.Server.Node.Services;
 
 /// <summary>Repairs a follower that cannot be caught up from the log of the leader by sending it the state of the group.</summary>
 /// <remarks>
-/// <para>
-/// Runs inside the catch-up pass of the follower, under the lease of its sender, when the entry session ended because the leader no longer
-/// retains the entries the follower needs, or because the follower answered that a transfer to it was interrupted. The state is captured under the
-/// commit gate at the applied index, without asking for authority, and the log is pinned at it; the stream then runs outside the gate. A
-/// transfer that reached the end is followed by a fresh entry session from the next index, which replays what was written meanwhile.
-/// </para>
-/// <para>
-/// Every accepted reply of the follower is a contact of the leader in its term and holds the authority deadline of the group; a reply of a
-/// higher term is observed by the election state. The pin is released by the caller, whatever way the pass ends. Each attempt is logged when it
-/// starts and when it ends, and counted by outcome.
-/// </para>
-/// <para>
-/// A journal-full refusal delays the next transfer by 30 seconds, doubling up to 10 minutes. A checksum-mismatch refusal instead follows
-/// the readiness retry intervals, so recovery remains automatic within the normal verification window. A completed transfer clears the wait;
-/// a different refusal policy starts at its first interval. A skipped attempt captures and counts nothing and does not delay other followers.
-/// </para>
+///     <para>
+///     Runs inside the catch-up pass of the follower, under the lease of its sender, when the entry session ended because the leader no longer
+///     retains the entries the follower needs, or because the follower answered that a transfer to it was interrupted. The state is captured under the
+///     commit gate at the applied index, without asking for authority, and the log is pinned at it; the stream then runs outside the gate. A
+///     transfer that reached the end is followed by a fresh entry session from the next index, which replays what was written meanwhile.
+///     </para>
+///     <para>
+///     Every accepted reply of the follower is a contact of the leader in its term and holds the authority deadline of the group; a reply of a
+///     higher term is observed by the election state. The pin is released by the caller, whatever way the pass ends. Each attempt is logged when it
+///     starts and when it ends, and counted by outcome.
+///     </para>
+///     <para>
+///     A journal-full refusal delays the next transfer by 30 seconds, doubling up to 10 minutes. A checksum-mismatch refusal instead follows
+///     the readiness retry intervals, so recovery remains automatic within the normal verification window. A completed transfer clears the wait;
+///     a different refusal policy starts at its first interval. A skipped attempt captures and counts nothing and does not delay other followers.
+///     </para>
 /// </remarks>
 [ThreadSafe]
 internal sealed class ReplicaStateTransfers
@@ -75,11 +75,11 @@ internal sealed class ReplicaStateTransfers
         _metrics = metrics;
     }
 
-    /// <summary>Initializes the reader of the term ceiling; a follower that lost its disk is repaired only when it is set (#1126).</summary>
-    internal ReplicaTermCeiling? TermCeiling { private get; init; }
-
     /// <summary>Initializes the checksum retry intervals, shared with follower readiness verification.</summary>
     internal ReplicaReadinessOptions ChecksumRetryOptions { private get; init; } = new();
+
+    /// <summary>Initializes the reader of the term ceiling; a follower that lost its disk is repaired only when it is set (#1126).</summary>
+    internal ReplicaTermCeiling? TermCeiling { private get; init; }
 
     /// <summary>Posts a reply of a follower to the election state of the group.</summary>
     /// <param name="election">The election state of the group.</param>
@@ -215,6 +215,29 @@ internal sealed class ReplicaStateTransfers
             await committer.ReconcileVotingAsync(assignment, (session, lease, copied.HeldThrough), term, token).ConfigureAwait(false);
     }
 
+    /// <summary>Reads the term ceiling before a follower that lost its disk is repaired.</summary>
+    /// <param name="committer">The committer of the led group.</param>
+    /// <param name="target">The follower that lost its disk.</param>
+    /// <param name="cancellationToken">Cancellation token of the pass.</param>
+    /// <returns>
+    /// <see cref="ReplicaTransferOutcome.Transferred" /> when the repair may go on; <see cref="ReplicaTransferOutcome.Superseded" /> when a member holds a
+    /// higher term, which the election state observes; <see cref="ReplicaTransferOutcome.CeilingUnavailable" /> when too few members answered or no
+    /// reader is set.
+    /// </returns>
+    private async Task<ReplicaTransferOutcome> CheckCeilingAsync(ReplicaGroupCommitter committer, ReplicaCatchUpTarget target, CancellationToken cancellationToken)
+    {
+        if (TermCeiling == null)
+            return ReplicaTransferOutcome.CeilingUnavailable;
+
+        var (members, header) = committer.Probe.BuildMembership(target.Term);
+        var read = await TermCeiling.ReadAsync(members, header, target.ReplicaIndex, committer.Probe.LeaderReplicaIndex, cancellationToken).ConfigureAwait(false);
+        ReplicaTransferLog.CeilingRead(_log, committer.GroupId, members[target.ReplicaIndex], target.Term, read.Answers, read.Needed, read.Highest);
+        if (read.Highest <= target.Term)
+            return read.Suffices ? ReplicaTransferOutcome.Transferred : ReplicaTransferOutcome.CeilingUnavailable;
+        committer.Election?.ObserveHigherTerm(read.Highest);
+        return ReplicaTransferOutcome.Superseded;
+    }
+
     private async Task<bool> InstallLearnerAsync(
         ReplicaGroupCommitter committer,
         (IReplicaCommitPipeline Pipeline, ReplicaRpcHeader Header) source,
@@ -258,53 +281,8 @@ internal sealed class ReplicaStateTransfers
         return result.Outcome == ReplicaTransferOutcome.Transferred;
     }
 
-    /// <summary>Reads the term ceiling before a follower that lost its disk is repaired.</summary>
-    /// <param name="committer">The committer of the led group.</param>
-    /// <param name="target">The follower that lost its disk.</param>
-    /// <param name="cancellationToken">Cancellation token of the pass.</param>
-    /// <returns>
-    /// <see cref="ReplicaTransferOutcome.Transferred" /> when the repair may go on; <see cref="ReplicaTransferOutcome.Superseded" /> when a member holds a
-    /// higher term, which the election state observes; <see cref="ReplicaTransferOutcome.CeilingUnavailable" /> when too few members answered or no
-    /// reader is set.
-    /// </returns>
-    private async Task<ReplicaTransferOutcome> CheckCeilingAsync(ReplicaGroupCommitter committer, ReplicaCatchUpTarget target, CancellationToken cancellationToken)
-    {
-        if (TermCeiling == null)
-            return ReplicaTransferOutcome.CeilingUnavailable;
-
-        var (members, header) = committer.Probe.BuildMembership(target.Term);
-        var read = await TermCeiling.ReadAsync(members, header, target.ReplicaIndex, committer.Probe.LeaderReplicaIndex, cancellationToken).ConfigureAwait(false);
-        ReplicaTransferLog.CeilingRead(_log, committer.GroupId, members[target.ReplicaIndex], target.Term, read.Answers, read.Needed, read.Highest);
-        if (read.Highest <= target.Term)
-            return read.Suffices ? ReplicaTransferOutcome.Transferred : ReplicaTransferOutcome.CeilingUnavailable;
-        committer.Election?.ObserveHigherTerm(read.Highest);
-        return ReplicaTransferOutcome.Superseded;
-    }
-
     private bool IsCoolingDown(string groupId, string nodeId, TimeProvider clock) =>
         _cooldowns.TryGetValue((groupId, nodeId), out var cooldown) && clock.GetElapsedTime(cooldown.Started) < cooldown.Length;
-
-    /// <summary>Starts or lengthens the wait after a journal-full or checksum-mismatch refusal, or ends it after a completed transfer.</summary>
-    /// <param name="groupId">Replica group identifier.</param>
-    /// <param name="nodeId">The follower.</param>
-    /// <param name="result">How the stream ended.</param>
-    /// <param name="clock">The time source of the wait.</param>
-    private void UpdateCooldown(string groupId, string nodeId, in ReplicaTransferStream.Result result, TimeProvider clock)
-    {
-        var key = (groupId, nodeId);
-        if (result.Outcome == ReplicaTransferOutcome.Transferred)
-        {
-            _ = _cooldowns.TryRemove(key, out _);
-            return;
-        }
-
-        if (result.Outcome != ReplicaTransferOutcome.FollowerRefused || result.Reason is not (RefusalCodes.JournalFull or RefusalCodes.ChecksumMismatch))
-            return;
-
-        var length = NextCooldown(key, result.Reason);
-        _cooldowns[key] = new Cooldown(clock.GetTimestamp(), length, result.Reason);
-        ReplicaTransferLog.CoolingDown(_log, groupId, nodeId, result.Reason, length);
-    }
 
     /// <summary>Chooses the first delay for a refusal policy or doubles its previous delay up to that policy's limit.</summary>
     /// <param name="key">The group and follower whose transfer was refused.</param>
@@ -363,6 +341,28 @@ internal sealed class ReplicaStateTransfers
         _metrics?.ReportTransfer(committer.Probe.SelfId, committer.GroupId, name, result.Reason);
         ReplicaTransferLog.Sent(_log, committer.GroupId, lease.NodeId, snapshot.LastIncludedIndex, name, elapsed, volume);
         return result.Outcome;
+    }
+
+    /// <summary>Starts or lengthens the wait after a journal-full or checksum-mismatch refusal, or ends it after a completed transfer.</summary>
+    /// <param name="groupId">Replica group identifier.</param>
+    /// <param name="nodeId">The follower.</param>
+    /// <param name="result">How the stream ended.</param>
+    /// <param name="clock">The time source of the wait.</param>
+    private void UpdateCooldown(string groupId, string nodeId, in ReplicaTransferStream.Result result, TimeProvider clock)
+    {
+        var key = (groupId, nodeId);
+        if (result.Outcome == ReplicaTransferOutcome.Transferred)
+        {
+            _ = _cooldowns.TryRemove(key, out _);
+            return;
+        }
+
+        if (result.Outcome != ReplicaTransferOutcome.FollowerRefused || result.Reason is not (RefusalCodes.JournalFull or RefusalCodes.ChecksumMismatch))
+            return;
+
+        var length = NextCooldown(key, result.Reason);
+        _cooldowns[key] = new Cooldown(clock.GetTimestamp(), length, result.Reason);
+        ReplicaTransferLog.CoolingDown(_log, groupId, nodeId, result.Reason, length);
     }
 
     /// <summary>The wait before the next transfer to a follower that refused as journal-full or checksum-mismatch.</summary>

@@ -11,15 +11,11 @@ internal sealed class RangeRetirementFrame : WireMessage
 {
     internal static WireParser<RangeRetirementFrame> Parser { get; } = new(Read);
 
-    internal required RangeGroupLifecycleProof Value { get; init; }
-
     internal bool IsRequest => ValidIdentity() && Value is { BarrierIndex: 0, BarrierTerm: 0 };
 
+    internal required RangeGroupLifecycleProof Value { get; init; }
+
     private bool IsProof => ValidIdentity() && Value.BarrierIndex > Value.Configuration && Value.BarrierTerm > 0;
-
-    internal bool Matches(RangeRetirementFrame reply) => IsRequest && reply.IsProof && reply.Value with { BarrierIndex = 0, BarrierTerm = 0 } == Value;
-
-    internal CatalogGroupPlacement? Find(CatalogCheckpoint? state) => !IsRequest || state?.Ranges == null || state.ClusterId != Value.Cluster || state.Revision != Value.Revision || !RangeGroupLifecycle.IsDraining(state, Value.Group) || RangeGroupLifecycle.IsRetired(state, Value.Group) || RangeGroupLifecycle.Referenced(state, Value.Group) || state.Groups?.FindPlacement(Value.Group) is not { Proof: { } proof } placement || placement.Learner is { Promotion: null } || (placement.EffectivePromotion?.ConfigurationIndex ?? proof.ConfigurationIndex) != Value.Configuration ? null : placement;
 
     internal override void Encode(ref WireWriter writer)
     {
@@ -34,12 +30,23 @@ internal sealed class RangeRetirementFrame : WireMessage
         WriteGuid(ref writer, Value.Group);
         writer.Unsigned(Value.Revision);
         writer.Unsigned(Value.Configuration);
-        if (IsProof)
-        {
-            writer.Unsigned(Value.BarrierIndex);
-            writer.Unsigned(Value.BarrierTerm);
-        }
+        if (!IsProof)
+            return;
+        writer.Unsigned(Value.BarrierIndex);
+        writer.Unsigned(Value.BarrierTerm);
     }
+
+    internal CatalogGroupPlacement? Find(CatalogCheckpoint? state) =>
+        !IsRequest || state?.Ranges == null || state.ClusterId != Value.Cluster || state.Revision != Value.Revision ||
+        !RangeGroupLifecycle.IsDraining(state, Value.Group) || RangeGroupLifecycle.IsRetired(state, Value.Group) ||
+        RangeGroupLifecycle.Referenced(state, Value.Group) ||
+        state.Groups?.FindPlacement(Value.Group) is not { Proof: { } proof } placement ||
+        placement.Learner is { Promotion: null } ||
+        (placement.EffectivePromotion?.ConfigurationIndex ?? proof.ConfigurationIndex) != Value.Configuration
+            ? null
+            : placement;
+
+    internal bool Matches(RangeRetirementFrame reply) => IsRequest && reply.IsProof && reply.Value with { BarrierIndex = 0, BarrierTerm = 0 } == Value;
 
     private static RangeRetirementFrame Read(ref WireReader reader)
     {

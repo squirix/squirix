@@ -11,11 +11,11 @@ namespace Squirix.Server.Storage.Replication;
 [Immutable]
 internal readonly record struct FollowerLogAppendResult(bool Success, string RefusalCode, ulong CurrentTerm, ulong LastLogIndex)
 {
-    /// <summary>Gets a value indicating whether the replying node reported critical memory pressure; an older node reports <see langword="false" />.</summary>
-    internal bool MemoryPressure { get; init; }
-
     /// <summary>Gets or initializes a value indicating whether the follower must defer its own campaign.</summary>
     internal bool CampaignDeferred { get; init; }
+
+    /// <summary>Gets a value indicating whether the replying node reported critical memory pressure; an older node reports <see langword="false" />.</summary>
+    internal bool MemoryPressure { get; init; }
 
     /// <summary>Gets the successful responder's observed UTC ticks, or zero when no usable sample was received.</summary>
     internal long ObservedUtcTicks { get; init; }

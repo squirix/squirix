@@ -41,14 +41,20 @@ internal sealed class ReplicaTransferTicket
     /// <summary>Gets who sends the transfer.</summary>
     internal ReplicaTransferHeader Header { get; }
 
-    /// <summary>Gets a value indicating whether the snapshot image is received completely.</summary>
-    internal bool IsImageComplete => _image != null && _received == _image.Length;
-
     /// <summary>Gets or sets a value indicating whether the copy was marked incomplete: from then on the transfer has changed the copy.</summary>
     internal bool InstallBegun { get; set; }
 
+    /// <summary>Gets a value indicating whether the snapshot image is received completely.</summary>
+    internal bool IsImageComplete => _image != null && _received == _image.Length;
+
+    /// <summary>Gets or sets the timestamp of the last accepted message.</summary>
+    internal long LastActivity { get; set; }
+
     /// <summary>Gets the leader that sends the transfer, as the group log takes it: its term, its node and whether it checked the term ceiling.</summary>
     internal StateInstallLeader Leader => new(Header.LeaderTerm, Header.LeaderNodeId, Baseline.CeilingChecked) { EffectiveVoting = Baseline.EffectiveVoting };
+
+    /// <summary>Gets or sets the step the transfer expects next.</summary>
+    internal ReplicaTransferPhase Phase { get; set; }
 
     /// <summary>Gets or sets the number of entries of the batch being resent that the sink already wrote; zero when no batch is half written.</summary>
     /// <remarks>
@@ -56,12 +62,6 @@ internal sealed class ReplicaTransferTicket
     /// changed only while the message gate of the group is held.
     /// </remarks>
     internal int ResumeAt { get; set; }
-
-    /// <summary>Gets or sets the timestamp of the last accepted message.</summary>
-    internal long LastActivity { get; set; }
-
-    /// <summary>Gets or sets the step the transfer expects next.</summary>
-    internal ReplicaTransferPhase Phase { get; set; }
 
     /// <summary>Gets the decoded snapshot; meaningful once <see cref="TryDecode" /> succeeded.</summary>
     internal GroupSnapshot Snapshot { get; private set; }
@@ -74,23 +74,6 @@ internal sealed class ReplicaTransferTicket
 
     /// <summary>Drops the snapshot image buffer.</summary>
     internal void ReleaseImage() => _image = null;
-
-    /// <summary>Appends a chunk of the snapshot image.</summary>
-    /// <param name="offset">The offset of the chunk in the image; it must be the number of bytes received so far.</param>
-    /// <param name="chunk">The chunk.</param>
-    /// <param name="overflow">Whether the chunk reaches beyond the declared image length.</param>
-    /// <returns><see langword="true" /> when the chunk was appended; otherwise nothing changed.</returns>
-    internal bool TryReceive(long offset, ReadOnlySpan<byte> chunk, out bool overflow)
-    {
-        overflow = chunk.Length > Baseline.SnapshotBytes - _received;
-        if (offset != _received || overflow)
-            return false;
-
-        _image ??= new byte[Baseline.SnapshotBytes];
-        chunk.CopyTo(_image.AsSpan(_received));
-        _received += chunk.Length;
-        return true;
-    }
 
     /// <summary>Decodes the received image and checks it against what the begin declared.</summary>
     /// <param name="maxSnapshotBytes">The largest image the decoder accepts.</param>
@@ -107,9 +90,8 @@ internal sealed class ReplicaTransferTicket
         if (rangeCluster is { } cluster)
         {
             failure = "range-snapshot-mismatch";
-            if (!GroupSnapshotStore.TryDecodeRange(_image, maxSnapshotBytes, cluster, out snapshot, out _) ||
-                snapshot.CommitIndex != Baseline.Index || snapshot.LastIncludedTerm > Header.LeaderTerm ||
-                snapshot.VotingConfiguration is not { IsJoint: false } voting || !voting.CanVote(Header.LeaderNodeId) ||
+            if (!GroupSnapshotStore.TryDecodeRange(_image, maxSnapshotBytes, cluster, out snapshot, out _) || snapshot.CommitIndex != Baseline.Index ||
+                snapshot.LastIncludedTerm > Header.LeaderTerm || snapshot.VotingConfiguration is not { IsJoint: false } voting || !voting.CanVote(Header.LeaderNodeId) ||
                 snapshot.ConfigurationGeneration != Baseline.Generation || !snapshot.TopologyFingerprint.Span.SequenceEqual(Baseline.Fingerprint.Span) ||
                 (Baseline.EffectiveVoting is { } effective && effective.Index <= Baseline.Index && !voting.SameConfiguration(effective)) ||
                 RangeGroupImage.ReadBaseline(snapshot.RangeImage).Restore().BlocksTransfer(Baseline.Index))
@@ -133,6 +115,23 @@ internal sealed class ReplicaTransferTicket
             return false;
 
         Snapshot = snapshot;
+        return true;
+    }
+
+    /// <summary>Appends a chunk of the snapshot image.</summary>
+    /// <param name="offset">The offset of the chunk in the image; it must be the number of bytes received so far.</param>
+    /// <param name="chunk">The chunk.</param>
+    /// <param name="overflow">Whether the chunk reaches beyond the declared image length.</param>
+    /// <returns><see langword="true" /> when the chunk was appended; otherwise nothing changed.</returns>
+    internal bool TryReceive(long offset, ReadOnlySpan<byte> chunk, out bool overflow)
+    {
+        overflow = chunk.Length > Baseline.SnapshotBytes - _received;
+        if (offset != _received || overflow)
+            return false;
+
+        _image ??= new byte[Baseline.SnapshotBytes];
+        chunk.CopyTo(_image.AsSpan(_received));
+        _received += chunk.Length;
         return true;
     }
 }

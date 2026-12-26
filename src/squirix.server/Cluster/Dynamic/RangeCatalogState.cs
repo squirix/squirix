@@ -10,17 +10,15 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
 {
     internal static void RequireReady(CatalogCheckpoint checkpoint, Guid group, ulong at)
     {
-        if (group == Guid.Empty || group == Guid.AllBitsSet || checkpoint.Groups?.FindPlacement(group) is not { Proof: not null } placement ||
-            placement.ReadyRevision >= at)
+        if (group == Guid.Empty || group == Guid.AllBitsSet || checkpoint.Groups?.FindPlacement(group) is not { Proof: not null } placement || placement.ReadyRevision >= at)
             throw new InvalidDataException("Range metadata refers to an unready group.");
     }
 
     internal void Validate(CatalogCheckpoint checkpoint)
     {
-        if ((checkpoint.Membership == null && (!Routes.IsEmpty || checkpoint.Groups != null || !Metadata.Capacity.IsEmpty ||
-                !Metadata.Overlays.IsEmpty || !Metadata.Decisions.IsEmpty || !Metadata.Retired.IsEmpty || !Metadata.Lifecycle.IsEmpty)) ||
-            Revision > checkpoint.Revision || Routes.IsDefault ||
-            Routes.IsEmpty != (Revision == 0) || (!Routes.IsEmpty && !RangeRouteMap.TryCreate(checkpoint.ClusterId, Revision, Routes.AsSpan(), out _)))
+        if ((checkpoint.Membership == null && (!Routes.IsEmpty || checkpoint.Groups != null || !Metadata.Capacity.IsEmpty || !Metadata.Overlays.IsEmpty ||
+                                               !Metadata.Decisions.IsEmpty || !Metadata.Retired.IsEmpty || !Metadata.Lifecycle.IsEmpty)) || Revision > checkpoint.Revision ||
+            Routes.IsDefault || Routes.IsEmpty != (Revision == 0) || (!Routes.IsEmpty && !RangeRouteMap.TryCreate(checkpoint.ClusterId, Revision, Routes.AsSpan(), out _)))
             throw new InvalidDataException("Invalid range catalog geometry.");
 
         if (Metadata.Budget is { } budget && !budget.FitsExisting(checkpoint))
@@ -51,8 +49,7 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
         if (Metadata.NamespaceQuota != next.Metadata.NamespaceQuota)
             throw new InvalidDataException("A catalog successor cannot reassign bootstrap capacity.");
 
-        if ((Metadata.Budget == null) != (next.Metadata.Budget == null) ||
-            (Metadata.Budget != null && !next.Metadata.Budget!.Extends(Metadata.Budget, previous)))
+        if (Metadata.Budget == null != (next.Metadata.Budget == null) || (Metadata.Budget != null && !next.Metadata.Budget!.Extends(Metadata.Budget, previous)))
             throw new InvalidDataException("The cluster placement budget changed without authorization.");
 
         var retired = new HashSet<Guid>(next.Metadata.Retired);
@@ -102,8 +99,12 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
                 throw new InvalidDataException("A range identity disappeared without retirement.");
         }
 
-        if (Revision != 0 && (!RangeRouteMap.TryCreate(cluster, Revision, Routes.AsSpan(), out var map) ||
-            !RangeRouteMap.TryRefresh(ref map, cluster, next.Revision, next.Routes.AsSpan(), next.Metadata.Retired.AsSpan())))
+        if (Revision != 0 && (!RangeRouteMap.TryCreate(cluster, Revision, Routes.AsSpan(), out var map) || !RangeRouteMap.TryRefresh(
+                ref map,
+                cluster,
+                next.Revision,
+                next.Routes.AsSpan(),
+                next.Metadata.Retired.AsSpan())))
             throw new InvalidDataException("Range checkpoint contains stale geometry.");
     }
 
@@ -124,9 +125,8 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
             foreach (var item in next.Metadata.Decisions)
             {
                 var change = item.Change;
-                if (change.IsTransfer && change.Parents[0].Id == overlay.Parent && change.Plan == overlay.Plan &&
-                    change.Successors[0].Owner == overlay.Target && change.Through == null && change.After != null &&
-                    item.Published > previous)
+                if (change.IsTransfer && change.Parents[0].Id == overlay.Parent && change.Plan == overlay.Plan && change.Successors[0].Owner == overlay.Target &&
+                    change.Through == null && change.After != null && item.Published > previous)
                 {
                     closed = true;
                     break;

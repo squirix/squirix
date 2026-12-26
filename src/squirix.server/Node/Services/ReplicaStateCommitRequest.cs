@@ -11,9 +11,9 @@ namespace Squirix.Server.Node.Services;
 [Immutable]
 internal sealed class ReplicaStateCommitRequest<TState> : ReplicaCommitRequestBase
 {
+    private readonly TState _arguments;
     private readonly Func<TState, byte[]> _fingerprint;
     private readonly Func<ReplicaMutationFactory, TState, ulong, CancellationToken, ValueTask<PreparedReplicaMutation>> _prepare;
-    private readonly TState _arguments;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaStateCommitRequest{TState}" /> class.</summary>
     /// <param name="write">The cache scope, the client operation identifier, and the cache key of the write.</param>
@@ -35,12 +35,8 @@ internal sealed class ReplicaStateCommitRequest<TState> : ReplicaCommitRequestBa
     }
 
     /// <inheritdoc />
-    internal override bool HasRangeAuthority(ReplicaGroupCommitter committer)
-    {
-        return _arguments is not ReplicaAtomicRemove.Request removal
-            ? base.HasRangeAuthority(committer)
-            : committer.HasRangeAuthority(Scope, Key, DirectHint, removal);
-    }
+    internal override bool HasRangeAuthority(ReplicaGroupCommitter committer) =>
+        _arguments is not ReplicaAtomicRemove.Request removal ? base.HasRangeAuthority(committer) : committer.HasRangeAuthority(Scope, Key, DirectHint, removal);
 
     /// <inheritdoc />
     internal override ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaMutationFactory factory, ulong index, CancellationToken cancellationToken) =>

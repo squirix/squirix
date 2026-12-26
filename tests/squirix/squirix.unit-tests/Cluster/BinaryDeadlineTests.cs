@@ -16,6 +16,50 @@ namespace Squirix.UnitTests.Cluster;
 /// <summary>Checks per-attempt timeouts on a shared binary connection.</summary>
 public sealed class BinaryDeadlineTests
 {
+    /// <summary>Expires one call while a later deadline keeps the same socket alive to consume its late reply.</summary>
+    /// <param name="read">Whether the shorter attempt is a replayable read or a single-copy mutation.</param>
+    /// <param name="cancelCaller">Whether caller cancellation wins before the attempt deadline.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    public Task ConnectionPreservesIndependentDeadlines(bool read, bool cancelCaller, CancellationToken cancellationToken) => BinaryCompletionPeer.WithPeerAsync(
+        (client, peer, token) => read
+            ? VerifyIndependentDeadlinesAsync(client, peer, BinaryCompletionPeer.ReadLifetime, cancelCaller, token)
+            : VerifyIndependentDeadlinesAsync(client, peer, BinaryCompletionPeer.MutationLifetime, cancelCaller, token),
+        cancellationToken);
+
+    /// <summary>Reuses one wire ID while an earlier response still belongs to its original caller.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public Task DelayedConsumerKeepsItsOwnReply(CancellationToken cancellationToken) => BinaryCompletionPeer.WithPeerAsync(VerifyDelayedConsumerAsync, cancellationToken);
+
+    /// <summary>Rejects an oversized single-copy write even if its attempt expires while the sender measures it.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public Task ExpiredOversizedWriteKeepsItsSizeError(CancellationToken cancellationToken) =>
+        BinaryCompletionPeer.WithPeerAsync(CheckOversizedWriteAsync, cancellationToken, legacy: true);
+
+    /// <summary>A timer observation from the previous use of a slot cannot cancel a later call.</summary>
+    [Test]
+    public async Task OldExpiryCannotCancelReusedCall()
+    {
+        var expires = 10L;
+        var prior = BinaryCallLifetime.ReadExpiry(in expires);
+        _ = await Assert.That(BinaryCallLifetime.TryComplete(ref expires)).IsTrue();
+        BinaryCallLifetime.Start(ref expires, 20);
+
+        _ = await Assert.That(BinaryCallLifetime.TryExpire(ref expires, prior)).IsFalse();
+        _ = await Assert.That(BinaryCallLifetime.ReadExpiry(in expires)).IsEqualTo(20L);
+        _ = await Assert.That(BinaryCallLifetime.TryExpire(ref expires, 20)).IsTrue();
+        _ = await Assert.That(BinaryCallLifetime.TryComplete(ref expires)).IsFalse();
+        BinaryCallLifetime.Start(ref expires, 0);
+        _ = await Assert.That(BinaryCallLifetime.TryExpire(ref expires, 0)).IsFalse();
+        _ = await Assert.That(BinaryCallLifetime.TryComplete(ref expires)).IsTrue();
+    }
+
     /// <summary>The timeout may retire the connection only if it wins admission against the next call.</summary>
     /// <param name="enterFirst">Whether the next call enters before the timeout retires the last call.</param>
     [Test]
@@ -40,50 +84,6 @@ public sealed class BinaryDeadlineTests
         _ = await Assert.That(BinaryConnectionLifetime.TryEnter(ref lifetime)).IsFalse();
         _ = await Assert.That(BinaryConnectionLifetime.TryClose(ref lifetime)).IsFalse();
     }
-
-    /// <summary>Rejects an oversized single-copy write even if its attempt expires while the sender measures it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public Task ExpiredOversizedWriteKeepsItsSizeError(CancellationToken cancellationToken) =>
-        BinaryCompletionPeer.WithPeerAsync(CheckOversizedWriteAsync, cancellationToken, legacy: true);
-
-    /// <summary>Reuses one wire ID while an earlier response still belongs to its original caller.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public Task DelayedConsumerKeepsItsOwnReply(CancellationToken cancellationToken) => BinaryCompletionPeer.WithPeerAsync(VerifyDelayedConsumerAsync, cancellationToken);
-
-    /// <summary>A timer observation from the previous use of a slot cannot cancel a later call.</summary>
-    [Test]
-    public async Task OldExpiryCannotCancelReusedCall()
-    {
-        var expires = 10L;
-        var prior = BinaryCallLifetime.ReadExpiry(in expires);
-        _ = await Assert.That(BinaryCallLifetime.TryComplete(ref expires)).IsTrue();
-        BinaryCallLifetime.Start(ref expires, 20);
-
-        _ = await Assert.That(BinaryCallLifetime.TryExpire(ref expires, prior)).IsFalse();
-        _ = await Assert.That(BinaryCallLifetime.ReadExpiry(in expires)).IsEqualTo(20L);
-        _ = await Assert.That(BinaryCallLifetime.TryExpire(ref expires, 20)).IsTrue();
-        _ = await Assert.That(BinaryCallLifetime.TryComplete(ref expires)).IsFalse();
-        BinaryCallLifetime.Start(ref expires, 0);
-        _ = await Assert.That(BinaryCallLifetime.TryExpire(ref expires, 0)).IsFalse();
-        _ = await Assert.That(BinaryCallLifetime.TryComplete(ref expires)).IsTrue();
-    }
-
-    /// <summary>Expires one call while a later deadline keeps the same socket alive to consume its late reply.</summary>
-    /// <param name="read">Whether the shorter attempt is a replayable read or a single-copy mutation.</param>
-    /// <param name="cancelCaller">Whether caller cancellation wins before the attempt deadline.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(true, false)]
-    [Arguments(true, true)]
-    [Arguments(false, false)]
-    [Arguments(false, true)]
-    public Task ConnectionPreservesIndependentDeadlines(bool read, bool cancelCaller, CancellationToken cancellationToken) => BinaryCompletionPeer.WithPeerAsync(
-        (client, peer, token) => read
-            ? VerifyIndependentDeadlinesAsync(client, peer, BinaryCompletionPeer.ReadLifetime, cancelCaller, token)
-            : VerifyIndependentDeadlinesAsync(client, peer, BinaryCompletionPeer.MutationLifetime, cancelCaller, token),
-        cancellationToken);
 
     private static async Task CheckOversizedWriteAsync(BinaryCacheClient client, SslStream peer, CancellationToken token)
     {

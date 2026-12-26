@@ -37,6 +37,8 @@ internal static class ForwardCommand
         return command;
     }
 
+    private static InvalidDataException Invalid() => new("Invalid RESP command.");
+
     private static int WriteNumber(Span<byte> destination, byte prefix, int value)
     {
         destination[0] = prefix;
@@ -46,6 +48,4 @@ internal static class ForwardCommand
         "\r\n"u8.CopyTo(destination[(written + 1)..]);
         return written + 3;
     }
-
-    private static InvalidDataException Invalid() => new("Invalid RESP command.");
 }

@@ -28,7 +28,13 @@ internal static partial class CatalogHandoffHost
             }
 
             internal async Task RunAsync(
-                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, Authority metadata, ParallelBatch first, ParallelBatch second, Keys[] keys, SlotRangeTrace model, CancellationToken token)
+                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster,
+                Authority metadata,
+                ParallelBatch first,
+                ParallelBatch second,
+                Keys[] keys,
+                SlotRangeTrace model,
+                CancellationToken token)
             {
                 var (hosts, control) = cluster;
                 var intent = first.Intent;
@@ -62,29 +68,13 @@ internal static partial class CatalogHandoffHost
                 await _scenario.ColdRestartAsync(cluster, revision, groups, keys, model, intent.Parent.Epoch, token);
             }
 
-            private static async Task<RangeTransferRecord> SealAsync(Authority metadata, ParallelBatch pending, CancellationToken token)
-            {
-                var freeze = await Batch.FreezeAsync(metadata, pending, token);
-                var target = await Batch.AdvanceAsync(metadata, pending, CursorHandoff.CursorCut.Sealed, token);
-                _ = await Assert.That(target!.Sequence).IsEqualTo(1);
-                _ = await Assert.That(target.Freeze).IsEqualTo(freeze.Position);
-                _ = await Assert.That(target.Identity).IsEqualTo(pending.Intent);
-                _ = await Assert.That(target.Seal).IsEqualTo(target.Position);
-                var services = metadata.App.Services;
-                var peers = ConnectParticipants(services).RangePeers(services.Require<CatalogHostState>(), services.Require<ReplicaGroupCommitters>(), null);
-                await using var stream = await peers.ExportAsync(freeze, token);
-                var source = await RangeTransferChunks.SendAsync(
-                    freeze,
-                    stream,
-                    stream.Length,
-                    static (_, _, _, _) => ValueTask.CompletedTask,
-                    token);
-                _ = await Assert.That((target.Sequence, target.Digest)).IsEqualTo((source.Count, source.Digest));
-                return target;
-            }
-
             private static async Task RejectMixedAsync(
-                Authority metadata, (Authority Source, Authority Target) pair, ParallelBatch pending, (RangeTransferRecord Own, RangeTransferRecord Other) proofs, Keys key, CancellationToken token)
+                Authority metadata,
+                (Authority Source, Authority Target) pair,
+                ParallelBatch pending,
+                (RangeTransferRecord Own, RangeTransferRecord Other) proofs,
+                Keys key,
+                CancellationToken token)
             {
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
                 var view = catalog.Current!;
@@ -126,6 +116,22 @@ internal static partial class CatalogHandoffHost
                 }
 
                 _ = await Assert.That(RangeHandoffProof.Find(catalog.Current, pending.Intent)).IsEqualTo(batch);
+            }
+
+            private static async Task<RangeTransferRecord> SealAsync(Authority metadata, ParallelBatch pending, CancellationToken token)
+            {
+                var freeze = await Batch.FreezeAsync(metadata, pending, token);
+                var target = await Batch.AdvanceAsync(metadata, pending, CursorHandoff.CursorCut.Sealed, token);
+                _ = await Assert.That(target!.Sequence).IsEqualTo(1);
+                _ = await Assert.That(target.Freeze).IsEqualTo(freeze.Position);
+                _ = await Assert.That(target.Identity).IsEqualTo(pending.Intent);
+                _ = await Assert.That(target.Seal).IsEqualTo(target.Position);
+                var services = metadata.App.Services;
+                var peers = ConnectParticipants(services).RangePeers(services.Require<CatalogHostState>(), services.Require<ReplicaGroupCommitters>(), null);
+                await using var stream = await peers.ExportAsync(freeze, token);
+                var source = await RangeTransferChunks.SendAsync(freeze, stream, stream.Length, static (_, _, _, _) => ValueTask.CompletedTask, token);
+                _ = await Assert.That((target.Sequence, target.Digest)).IsEqualTo((source.Count, source.Digest));
+                return target;
             }
         }
     }

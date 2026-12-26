@@ -7,9 +7,9 @@ internal static class BinaryCallLifetime
 {
     private const long Completed = -1;
 
-    internal static long ReadExpiry(in long expires) => Volatile.Read(in expires);
-
     internal static bool IsCompleted(in long expires) => ReadExpiry(in expires) == Completed;
+
+    internal static long ReadExpiry(in long expires) => Volatile.Read(in expires);
 
     internal static void Start(ref long expires, long deadline) => Volatile.Write(ref expires, deadline);
 
@@ -19,6 +19,5 @@ internal static class BinaryCallLifetime
     /// <param name="expires">The deadline stored by the pending call.</param>
     /// <param name="observed">The monotonic timestamp captured by the alarm.</param>
     /// <returns>True if this sweep claimed the call.</returns>
-    internal static bool TryExpire(ref long expires, long observed) =>
-        observed > 0 && Interlocked.CompareExchange(ref expires, Completed, observed) == observed;
+    internal static bool TryExpire(ref long expires, long observed) => observed > 0 && Interlocked.CompareExchange(ref expires, Completed, observed) == observed;
 }

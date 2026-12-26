@@ -17,17 +17,8 @@ namespace Squirix.Server.Cluster.Replication;
 [Immutable]
 internal static class ReplicaLogCodec
 {
-    /// <summary>The canonical encoding version.</summary>
-    /// <remarks>
-    /// Version 8 uses kebab-case record and mutation kinds and carries compact boolean outcomes for removal and distributed renewal, without response values. It carries the outcome and the effect the leader decided: the resulting entry of an upserting mutation and its pinned
-    /// absolute deadline, or the passed deadline of an entry the leader expired, and no payload checksum. Writers retain this encoding for records without an eviction.
-    /// </remarks>
-    private const ushort Version = 8;
-
     /// <summary>Version 9 extends version 8 by appending the UTF-8 key of a leader-selected victim after the timestamps.</summary>
     private const ushort EvictionVersion = 9;
-
-    private const int VersionSize = sizeof(ushort);
 
     private const int LengthPrefixSize = sizeof(int);
 
@@ -37,6 +28,58 @@ internal static class ReplicaLogCodec
     private const int StringFieldMask = 0b0101_1011;
 
     private const int TailSize = 3 * sizeof(long);
+
+    /// <summary>The canonical encoding version.</summary>
+    /// <remarks>
+    /// Version 8 uses kebab-case record and mutation kinds and carries compact boolean outcomes for removal and distributed renewal, without response values. It carries the outcome and
+    /// the effect the leader decided: the resulting entry of an upserting mutation and its pinned
+    /// absolute deadline, or the passed deadline of an entry the leader expired, and no payload checksum. Writers retain this encoding for records without an eviction.
+    /// </remarks>
+    private const ushort Version = 8;
+
+    private const int VersionSize = sizeof(ushort);
+
+    /// <summary>Writes the record envelope and reserves the mutation field for the caller to fill before publication.</summary>
+    /// <param name="record">The record supplying the envelope fields.</param>
+    /// <param name="key">The textual key, or null to use the key bytes in the record.</param>
+    /// <param name="mutationLength">The number of bytes reserved for the mutation.</param>
+    /// <param name="mutation">The entire mutation slot in the returned buffer.</param>
+    /// <returns>The canonical buffer with the mutation slot still uninitialized.</returns>
+    /// <exception cref="InvalidOperationException">The total encoded length exceeds the supported maximum.</exception>
+    internal static byte[] AllocateRecord(in ReplicaLogRecord record, string? key, int mutationLength, out Memory<byte> mutation)
+    {
+        // Measure each string once and project the exact payload length before allocating, so a
+        // pathological record is rejected before any buffer exists.
+        var operationIdLength = Encoding.UTF8.GetByteCount(record.OperationId);
+        var operationScopeLength = Encoding.UTF8.GetByteCount(record.OperationScope);
+        var recordKindLength = Encoding.UTF8.GetByteCount(record.RecordKind);
+        var cacheNameLength = Encoding.UTF8.GetByteCount(record.CacheName);
+        var mutationKindLength = Encoding.UTF8.GetByteCount(record.MutationKind);
+        var keyLength = key == null ? record.KeyPayload.Length : Encoding.UTF8.GetByteCount(key);
+
+        var length = VersionSize + (2L * sizeof(ulong)) + (LengthPrefixedFieldCount * LengthPrefixSize) + (3L * sizeof(long)) + operationIdLength + operationScopeLength +
+                     recordKindLength + cacheNameLength + mutationKindLength + record.OperationFingerprint.Length + keyLength + mutationLength + record.OutcomePayload.Length;
+        var victim = record.EvictedKey;
+        var victimBytes = victim == null ? 0 : Encoding.UTF8.GetByteCount(victim);
+        var buffer = AllocateBuffer(length + (victim == null ? 0L : long.CreateChecked(LengthPrefixSize) + victimBytes));
+        var span = buffer.AsSpan();
+
+        BinaryPrimitives.WriteUInt16LittleEndian(span, victim == null ? Version : EvictionVersion);
+        BinaryPrimitives.WriteUInt64LittleEndian(span[VersionSize..], record.LogIndex);
+        BinaryPrimitives.WriteUInt64LittleEndian(span[(VersionSize + sizeof(ulong))..], record.Term);
+        span = span[(VersionSize + (2 * sizeof(ulong)))..];
+        span = WriteString(span, record.OperationId, operationIdLength);
+        span = WriteString(span, record.OperationScope, operationScopeLength);
+        span = WriteBytes(span, record.OperationFingerprint.Span);
+        span = WriteString(span, record.RecordKind, recordKindLength);
+        span = WriteString(span, record.CacheName, cacheNameLength);
+        span = key == null ? WriteBytes(span, record.KeyPayload.Span) : WriteString(span, key, keyLength);
+        span = WriteString(span, record.MutationKind, mutationKindLength);
+        BinaryPrimitives.WriteInt32LittleEndian(span, mutationLength);
+        mutation = buffer.AsMemory(buffer.Length - span.Length + LengthPrefixSize, mutationLength);
+        WriteRecordTail(span[(LengthPrefixSize + mutationLength)..], in record, victim, victimBytes);
+        return buffer;
+    }
 
     /// <summary>Decodes a record for immediate use while the caller retains its unchanged canonical buffer.</summary>
     /// <param name="bytes">Canonical bytes whose lifetime covers consumption of the record.</param>
@@ -69,6 +112,18 @@ internal static class ReplicaLogCodec
         }
     }
 
+    /// <summary>Encodes a record to its canonical bytes.</summary>
+    /// <param name="record">The record to encode.</param>
+    /// <param name="key">The textual key to encode directly instead of <see cref="ReplicaLogRecord.KeyPayload" />, or null to use the record bytes.</param>
+    /// <returns>The canonical payload bytes.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when a field exceeds the 32-bit length prefix.</exception>
+    internal static byte[] Encode(in ReplicaLogRecord record, string? key = null)
+    {
+        var buffer = AllocateRecord(in record, key, record.MutationPayload.Length, out var mutation);
+        record.MutationPayload.CopyTo(mutation);
+        return buffer;
+    }
+
     /// <summary>Checks that canonical bytes would decode to a record at the given position, without decoding them.</summary>
     /// <param name="payload">The canonical payload bytes.</param>
     /// <param name="logIndex">The log index the embedded index must equal.</param>
@@ -87,87 +142,12 @@ internal static class ReplicaLogCodec
             return false;
 
         var rest = payload[VersionSize..];
-        return TrySkipRecordFields(ref rest, logIndex, term)
-            && (version == Version ? rest.Length == TailSize : HasValidEvictionTail(rest));
-    }
-
-    /// <summary>Encodes a record to its canonical bytes.</summary>
-    /// <param name="record">The record to encode.</param>
-    /// <param name="key">The textual key to encode directly instead of <see cref="ReplicaLogRecord.KeyPayload" />, or null to use the record bytes.</param>
-    /// <returns>The canonical payload bytes.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when a field exceeds the 32-bit length prefix.</exception>
-    internal static byte[] Encode(in ReplicaLogRecord record, string? key = null)
-    {
-        var buffer = AllocateRecord(in record, key, record.MutationPayload.Length, out var mutation);
-        record.MutationPayload.CopyTo(mutation);
-        return buffer;
-    }
-
-    /// <summary>Writes the record envelope and reserves the mutation field for the caller to fill before publication.</summary>
-    /// <param name="record">The record supplying the envelope fields.</param>
-    /// <param name="key">The textual key, or null to use the key bytes in the record.</param>
-    /// <param name="mutationLength">The number of bytes reserved for the mutation.</param>
-    /// <param name="mutation">The entire mutation slot in the returned buffer.</param>
-    /// <returns>The canonical buffer with the mutation slot still uninitialized.</returns>
-    /// <exception cref="InvalidOperationException">The total encoded length exceeds the supported maximum.</exception>
-    internal static byte[] AllocateRecord(in ReplicaLogRecord record, string? key, int mutationLength, out Memory<byte> mutation)
-    {
-        // Measure each string once and project the exact payload length before allocating, so a
-        // pathological record is rejected before any buffer exists.
-        var operationIdLength = Encoding.UTF8.GetByteCount(record.OperationId);
-        var operationScopeLength = Encoding.UTF8.GetByteCount(record.OperationScope);
-        var recordKindLength = Encoding.UTF8.GetByteCount(record.RecordKind);
-        var cacheNameLength = Encoding.UTF8.GetByteCount(record.CacheName);
-        var mutationKindLength = Encoding.UTF8.GetByteCount(record.MutationKind);
-        var keyLength = key == null ? record.KeyPayload.Length : Encoding.UTF8.GetByteCount(key);
-
-        var length = VersionSize + (2L * sizeof(ulong)) + (LengthPrefixedFieldCount * LengthPrefixSize) + (3L * sizeof(long))
-            + operationIdLength + operationScopeLength + recordKindLength + cacheNameLength + mutationKindLength
-            + record.OperationFingerprint.Length + keyLength + mutationLength + record.OutcomePayload.Length;
-        var victim = record.EvictedKey;
-        var victimBytes = victim == null ? 0 : Encoding.UTF8.GetByteCount(victim);
-        var buffer = AllocateBuffer(length + (victim == null ? 0L : long.CreateChecked(LengthPrefixSize) + victimBytes));
-        var span = buffer.AsSpan();
-
-        BinaryPrimitives.WriteUInt16LittleEndian(span, victim == null ? Version : EvictionVersion);
-        BinaryPrimitives.WriteUInt64LittleEndian(span[VersionSize..], record.LogIndex);
-        BinaryPrimitives.WriteUInt64LittleEndian(span[(VersionSize + sizeof(ulong))..], record.Term);
-        span = span[(VersionSize + (2 * sizeof(ulong)))..];
-        span = WriteString(span, record.OperationId, operationIdLength);
-        span = WriteString(span, record.OperationScope, operationScopeLength);
-        span = WriteBytes(span, record.OperationFingerprint.Span);
-        span = WriteString(span, record.RecordKind, recordKindLength);
-        span = WriteString(span, record.CacheName, cacheNameLength);
-        span = key == null ? WriteBytes(span, record.KeyPayload.Span) : WriteString(span, key, keyLength);
-        span = WriteString(span, record.MutationKind, mutationKindLength);
-        BinaryPrimitives.WriteInt32LittleEndian(span, mutationLength);
-        mutation = buffer.AsMemory(buffer.Length - span.Length + LengthPrefixSize, mutationLength);
-        WriteRecordTail(span[(LengthPrefixSize + mutationLength)..], in record, victim, victimBytes);
-        return buffer;
+        return TrySkipRecordFields(ref rest, logIndex, term) && (version == Version ? rest.Length == TailSize : HasValidEvictionTail(rest));
     }
 
     private static byte[] AllocateBuffer(long length) => length > int.MaxValue
         ? throw new InvalidOperationException("Replica log record exceeds the maximum encoded length.")
         : GC.AllocateUninitializedArray<byte>(int.CreateChecked(length));
-
-    private static bool TrySkipRecordFields(ref ReadOnlySpan<byte> rest, ulong logIndex, ulong term)
-    {
-        if (rest.Length < 2 * sizeof(ulong))
-            return false;
-
-        if (BinaryPrimitives.ReadUInt64LittleEndian(rest) != logIndex || BinaryPrimitives.ReadUInt64LittleEndian(rest[sizeof(ulong)..]) != term)
-            return false;
-
-        rest = rest[(2 * sizeof(ulong))..];
-
-        for (var field = 0; field < LengthPrefixedFieldCount; field++)
-        {
-            if (!TrySkipField(ref rest, ((StringFieldMask >> field) & 1) != 0))
-                return false;
-        }
-
-        return true;
-    }
 
     private static bool HasValidEvictionTail(ReadOnlySpan<byte> rest)
     {
@@ -195,18 +175,30 @@ internal static class ReplicaLogCodec
         return true;
     }
 
+    private static bool TrySkipRecordFields(ref ReadOnlySpan<byte> rest, ulong logIndex, ulong term)
+    {
+        if (rest.Length < 2 * sizeof(ulong))
+            return false;
+
+        if (BinaryPrimitives.ReadUInt64LittleEndian(rest) != logIndex || BinaryPrimitives.ReadUInt64LittleEndian(rest[sizeof(ulong)..]) != term)
+            return false;
+
+        rest = rest[(2 * sizeof(ulong))..];
+
+        for (var field = 0; field < LengthPrefixedFieldCount; field++)
+        {
+            if (!TrySkipField(ref rest, ((StringFieldMask >> field) & 1) != 0))
+                return false;
+        }
+
+        return true;
+    }
+
     private static Span<byte> WriteBytes(Span<byte> destination, ReadOnlySpan<byte> value)
     {
         BinaryPrimitives.WriteInt32LittleEndian(destination, value.Length);
         value.CopyTo(destination[LengthPrefixSize..]);
         return destination[(LengthPrefixSize + value.Length)..];
-    }
-
-    private static Span<byte> WriteString(Span<byte> destination, string value, int byteCount)
-    {
-        BinaryPrimitives.WriteInt32LittleEndian(destination, byteCount);
-        _ = Encoding.UTF8.GetBytes(value, destination.Slice(LengthPrefixSize, byteCount));
-        return destination[(LengthPrefixSize + byteCount)..];
     }
 
     private static void WriteRecordTail(Span<byte> span, in ReplicaLogRecord record, string? victim, int victimBytes)
@@ -215,6 +207,13 @@ internal static class ReplicaLogCodec
         WriteTimestamps(span, in record);
         if (victim != null)
             _ = WriteString(span[TailSize..], victim, victimBytes);
+    }
+
+    private static Span<byte> WriteString(Span<byte> destination, string value, int byteCount)
+    {
+        BinaryPrimitives.WriteInt32LittleEndian(destination, byteCount);
+        _ = Encoding.UTF8.GetBytes(value, destination.Slice(LengthPrefixSize, byteCount));
+        return destination[(LengthPrefixSize + byteCount)..];
     }
 
     private static void WriteTimestamps(Span<byte> destination, in ReplicaLogRecord record)
@@ -269,6 +268,24 @@ internal static class ReplicaLogCodec
                 tail.ResolvedUtcTicks);
         }
 
+        private static string DecodeLongKind(ReadOnlySpan<byte> bytes) => bytes.Length switch
+        {
+            15 when bytes.SequenceEqual("distributed-get"u8) => "distributed-get",
+            17 when bytes.SequenceEqual("remove-expiration"u8) => "remove-expiration",
+            19 when bytes.SequenceEqual("distributed-refresh"u8) => "distributed-refresh",
+            _ => StrictUtf8.GetString(bytes),
+        };
+
+        private static bool TryReadBytes(ref ReadOnlySpan<byte> rest, ReadOnlyMemory<byte> borrowedSource, out ReadOnlyMemory<byte> value)
+        {
+            value = default;
+            if (!TryTakeLengthPrefixed(ref rest, out var bytes))
+                return false;
+
+            value = borrowedSource.Slice(borrowedSource.Length - rest.Length - bytes.Length, bytes.Length);
+            return true;
+        }
+
         private static bool TryReadHead(ref ReadOnlySpan<byte> rest, ReadOnlyMemory<byte> borrowedSource, out HeadSection head)
         {
             head = default;
@@ -291,6 +308,39 @@ internal static class ReplicaLogCodec
             return true;
         }
 
+        private static bool TryReadInt64(ref ReadOnlySpan<byte> rest, out long value)
+        {
+            value = 0;
+            if (!TryTake(ref rest, 8, out var bytes))
+                return false;
+
+            value = BinaryPrimitives.ReadInt64LittleEndian(bytes);
+            return true;
+        }
+
+        private static bool TryReadKind(ref ReadOnlySpan<byte> rest, out string value)
+        {
+            value = string.Empty;
+            if (!TryTakeLengthPrefixed(ref rest, out var bytes))
+                return false;
+
+            value = bytes.Length switch
+            {
+                3 when bytes.SequenceEqual("set"u8) => "set",
+                5 when bytes.SequenceEqual("touch"u8) => "touch",
+                6 when bytes.SequenceEqual("expire"u8) => "expire",
+                6 when bytes.SequenceEqual("remove"u8) => "remove",
+                6 when bytes.SequenceEqual("update"u8) => "update",
+                7 when bytes.SequenceEqual("try-add"u8) => "try-add",
+                10 when bytes.SequenceEqual("expiration"u8) => "expiration",
+                11 when bytes.SequenceEqual("leader-noop"u8) => "leader-noop",
+                11 when bytes.SequenceEqual("leader-term"u8) => "leader-term",
+                13 when bytes.SequenceEqual("user-mutation"u8) => "user-mutation",
+                _ => DecodeLongKind(bytes),
+            };
+            return true;
+        }
+
         private static bool TryReadMiddle(ref ReadOnlySpan<byte> rest, ReadOnlyMemory<byte> borrowedSource, out MiddleSection middle)
         {
             middle = default;
@@ -304,6 +354,16 @@ internal static class ReplicaLogCodec
                 return false;
 
             middle = new MiddleSection(key, mutationKind, mutation, outcome);
+            return true;
+        }
+
+        private static bool TryReadString(ref ReadOnlySpan<byte> rest, out string value)
+        {
+            value = string.Empty;
+            if (!TryTakeLengthPrefixed(ref rest, out var bytes))
+                return false;
+
+            value = StrictUtf8.GetString(bytes);
             return true;
         }
 
@@ -331,67 +391,6 @@ internal static class ReplicaLogCodec
             return true;
         }
 
-        private static bool TryReadInt64(ref ReadOnlySpan<byte> rest, out long value)
-        {
-            value = 0;
-            if (!TryTake(ref rest, 8, out var bytes))
-                return false;
-
-            value = BinaryPrimitives.ReadInt64LittleEndian(bytes);
-            return true;
-        }
-
-        private static bool TryReadString(ref ReadOnlySpan<byte> rest, out string value)
-        {
-            value = string.Empty;
-            if (!TryTakeLengthPrefixed(ref rest, out var bytes))
-                return false;
-
-            value = StrictUtf8.GetString(bytes);
-            return true;
-        }
-
-        private static bool TryReadKind(ref ReadOnlySpan<byte> rest, out string value)
-        {
-            value = string.Empty;
-            if (!TryTakeLengthPrefixed(ref rest, out var bytes))
-                return false;
-
-            value = bytes.Length switch
-            {
-                3 when bytes.SequenceEqual("set"u8) => "set",
-                5 when bytes.SequenceEqual("touch"u8) => "touch",
-                6 when bytes.SequenceEqual("expire"u8) => "expire",
-                6 when bytes.SequenceEqual("remove"u8) => "remove",
-                6 when bytes.SequenceEqual("update"u8) => "update",
-                7 when bytes.SequenceEqual("try-add"u8) => "try-add",
-                10 when bytes.SequenceEqual("expiration"u8) => "expiration",
-                11 when bytes.SequenceEqual("leader-noop"u8) => "leader-noop",
-                11 when bytes.SequenceEqual("leader-term"u8) => "leader-term",
-                13 when bytes.SequenceEqual("user-mutation"u8) => "user-mutation",
-                _ => DecodeLongKind(bytes),
-            };
-            return true;
-        }
-
-        private static string DecodeLongKind(ReadOnlySpan<byte> bytes) => bytes.Length switch
-        {
-            15 when bytes.SequenceEqual("distributed-get"u8) => "distributed-get",
-            17 when bytes.SequenceEqual("remove-expiration"u8) => "remove-expiration",
-            19 when bytes.SequenceEqual("distributed-refresh"u8) => "distributed-refresh",
-            _ => StrictUtf8.GetString(bytes),
-        };
-
-        private static bool TryReadBytes(ref ReadOnlySpan<byte> rest, ReadOnlyMemory<byte> borrowedSource, out ReadOnlyMemory<byte> value)
-        {
-            value = default;
-            if (!TryTakeLengthPrefixed(ref rest, out var bytes))
-                return false;
-
-            value = borrowedSource.Slice(borrowedSource.Length - rest.Length - bytes.Length, bytes.Length);
-            return true;
-        }
-
         private static bool TryTake(ref ReadOnlySpan<byte> rest, int size, out ReadOnlySpan<byte> slice)
         {
             slice = default;
@@ -414,7 +413,14 @@ internal static class ReplicaLogCodec
         }
 
         [Immutable]
-        private readonly record struct HeadSection(ulong LogIndex, ulong Term, string OperationId, string OperationScope, ReadOnlyMemory<byte> Fingerprint, string RecordKind, string CacheName);
+        private readonly record struct HeadSection(
+            ulong LogIndex,
+            ulong Term,
+            string OperationId,
+            string OperationScope,
+            ReadOnlyMemory<byte> Fingerprint,
+            string RecordKind,
+            string CacheName);
 
         [Immutable]
         private readonly record struct MiddleSection(ReadOnlyMemory<byte> Key, string MutationKind, ReadOnlyMemory<byte> Mutation, ReadOnlyMemory<byte> Outcome);

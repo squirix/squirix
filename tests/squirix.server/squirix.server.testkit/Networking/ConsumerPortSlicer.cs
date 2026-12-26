@@ -37,33 +37,6 @@ internal static class ConsumerPortSlicer
 
     private static readonly int SliceIndex = SliceClaim.Index;
 
-    /// <summary>Returns a <see cref="ListenPortPool" /> for this process's exclusive slice of <paramref name="region" />.</summary>
-    /// <param name="region">The shared host port region to slice.</param>
-    /// <returns>A port pool backed by this process's disjoint sub-range of <paramref name="region" />.</returns>
-    internal static ListenPortPool PoolFor(HostPortRegion region)
-    {
-        var (start, end) = SliceForIndex(SliceIndex, region);
-        return ListenPortPool.ForRange(start, end);
-    }
-
-    internal static (int StartInclusive, int EndInclusive) Slice(HostPortRegion region) => SliceForIndex(SliceIndex, region);
-
-    internal static (int StartInclusive, int EndInclusive) SliceForIndex(int index, HostPortRegion region)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(index);
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, SliceCount);
-
-        var regionStart = HostPortRegions.StartInclusive(region);
-        var regionEndInclusive = HostPortRegions.EndExclusive(region) - 1;
-        var regionSize = regionEndInclusive - regionStart + 1;
-        var sliceSize = regionSize / SliceCount;
-
-        var start = regionStart + (index * sliceSize);
-        var end = index == SliceCount - 1 ? regionEndInclusive : start + sliceSize - 1;
-
-        return (start, end);
-    }
-
     /// <summary>Orders slice indexes oldest-claim-first, so quarantine prefers long-idle ranges.</summary>
     /// <param name="candidates">Slice indexes to order.</param>
     /// <param name="readLastClaimTicks">Reads the last-claim timestamp ticks per slice, or <see langword="null" /> when never claimed.</param>
@@ -95,6 +68,33 @@ internal static class ConsumerPortSlicer
         return order;
     }
 
+    /// <summary>Returns a <see cref="ListenPortPool" /> for this process's exclusive slice of <paramref name="region" />.</summary>
+    /// <param name="region">The shared host port region to slice.</param>
+    /// <returns>A port pool backed by this process's disjoint sub-range of <paramref name="region" />.</returns>
+    internal static ListenPortPool PoolFor(HostPortRegion region)
+    {
+        var (start, end) = SliceForIndex(SliceIndex, region);
+        return ListenPortPool.ForRange(start, end);
+    }
+
+    internal static (int StartInclusive, int EndInclusive) Slice(HostPortRegion region) => SliceForIndex(SliceIndex, region);
+
+    internal static (int StartInclusive, int EndInclusive) SliceForIndex(int index, HostPortRegion region)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, SliceCount);
+
+        var regionStart = HostPortRegions.StartInclusive(region);
+        var regionEndInclusive = HostPortRegions.EndExclusive(region) - 1;
+        var regionSize = regionEndInclusive - regionStart + 1;
+        var sliceSize = regionSize / SliceCount;
+
+        var start = regionStart + (index * sliceSize);
+        var end = index == SliceCount - 1 ? regionEndInclusive : start + sliceSize - 1;
+
+        return (start, end);
+    }
+
     private static (int Index, SafeFileHandle Lock) ClaimSlice()
     {
         var candidates = new int[SliceCount];
@@ -124,8 +124,7 @@ internal static class ConsumerPortSlicer
         // More than SliceCount test processes are running concurrently. Do not reuse a locked
         // slice: that would let two processes collide on the same ports. Fail loud instead.
         throw new InvalidOperationException(
-            $"All {SliceCount} test port slices are claimed by concurrent processes. Reduce test " +
-            $"parallelism to {SliceCount} or fewer concurrent test processes.");
+            $"All {SliceCount} test port slices are claimed by concurrent processes. Reduce test parallelism to {SliceCount} or fewer concurrent test processes.");
     }
 
     private static int CompareClaim(long? left, long? right)

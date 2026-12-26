@@ -19,9 +19,6 @@ internal readonly record struct RangeFreezeGrant(string Cache, ulong Configurati
 {
     private const byte Marker = 0xD1;
 
-    internal static RangeFreezeGrant Project(RangeGrantState grant, RangeTransferRecord freeze) =>
-        new(grant.Cache, grant.Configuration, grant.Capacity, RangeOccupiedCharges.Debit(grant, freeze));
-
     internal static byte[] Pack(RangeGrantState[] grants, RangeTransferRecord freeze, HashSet<string> namespaces)
     {
         var selected = new SortedDictionary<string, RangeFreezeGrant>(StringComparer.Ordinal);
@@ -54,32 +51,32 @@ internal readonly record struct RangeFreezeGrant(string Cache, ulong Configurati
         return [.. buffer.WrittenSpan];
     }
 
+    internal static RangeFreezeGrant Project(RangeGrantState grant, RangeTransferRecord freeze) => new(
+        grant.Cache,
+        grant.Configuration,
+        grant.Capacity,
+        RangeOccupiedCharges.Debit(grant, freeze));
+
     internal static RangeFreezeGrant[] Unpack(byte[] bytes, RangeTransferRecord freeze, HashSet<string> namespaces)
     {
         try
         {
             var reader = new WireReader(bytes);
-            if (reader.Byte() != Marker || ReadGuid(ref reader) != freeze.Identity.Attempt ||
-                ReadPosition(ref reader) != freeze.Position || reader.ItemCount(reader.Remaining / 5) != namespaces.Count)
+            if (reader.Byte() != Marker || ReadGuid(ref reader) != freeze.Identity.Attempt || ReadPosition(ref reader) != freeze.Position ||
+                reader.ItemCount(reader.Remaining / 5) != namespaces.Count)
                 throw Invalid();
 
             var grants = new RangeFreezeGrant[namespaces.Count];
             for (var i = 0; i < grants.Length; i++)
             {
-                var grant = new RangeFreezeGrant(
-                    reader.Text(),
-                    reader.Unsigned(),
-                    int.CreateChecked(reader.Unsigned()),
-                    int.CreateChecked(reader.Unsigned()));
+                var grant = new RangeFreezeGrant(reader.Text(), reader.Unsigned(), int.CreateChecked(reader.Unsigned()), int.CreateChecked(reader.Unsigned()));
                 grant.Validate();
                 if (!namespaces.Contains(grant.Cache) || (i > 0 && string.CompareOrdinal(grants[i - 1].Cache, grant.Cache) >= 0))
                     throw Invalid();
                 grants[i] = grant;
             }
 
-            return reader.Remaining != 0
-                ? throw Invalid()
-                : grants;
+            return reader.Remaining != 0 ? throw Invalid() : grants;
         }
         catch (Exception error) when (error is ArgumentException or OverflowException)
         {

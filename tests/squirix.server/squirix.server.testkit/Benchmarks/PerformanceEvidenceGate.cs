@@ -23,7 +23,11 @@ public static class PerformanceEvidenceGate
 
         var expectedBenchmark = ReplicationBenchmarkCatalog.GetBenchmarkForPhase(evidence.Phase);
         if (!string.Equals(evidence.BenchmarkName, expectedBenchmark, StringComparison.Ordinal))
-            throw new ArgumentException($"Evidence benchmark '{evidence.BenchmarkName}' does not match phase '{evidence.Phase}' benchmark '{expectedBenchmark}'.", nameof(evidence));
+        {
+            throw new ArgumentException(
+                $"Evidence benchmark '{evidence.BenchmarkName}' does not match phase '{evidence.Phase}' benchmark '{expectedBenchmark}'.",
+                nameof(evidence));
+        }
 
         if (!MachineFingerprint.Matches(evidence.Machine, currentMachine))
             throw new InvalidOperationException("Performance evidence machine fingerprint does not match the current host.");

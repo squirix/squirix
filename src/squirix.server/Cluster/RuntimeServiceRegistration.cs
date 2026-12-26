@@ -27,9 +27,7 @@ internal static class RuntimeServiceRegistration
             }
 
             _ = services.Own(static sp => new RingAgreement(sp.Require<RingFingerprint>(), sp.Require<IServerLoggerFactory>().CreateLogger<RingAgreement>()));
-            _ = services.Own<INodeOwnershipResolver>(static sp => new NodeOwnershipResolver(
-                sp.Require<INodeLocator>(),
-                sp.Require<TopologyOptions>()));
+            _ = services.Own<INodeOwnershipResolver>(static sp => new NodeOwnershipResolver(sp.Require<INodeLocator>(), sp.Require<TopologyOptions>()));
             return services;
         }
     }

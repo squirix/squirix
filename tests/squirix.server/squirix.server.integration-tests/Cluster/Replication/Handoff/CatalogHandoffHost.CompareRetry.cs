@@ -25,29 +25,6 @@ internal static partial class CatalogHandoffHost
         {
             private const string Applied = "source-cas";
 
-            internal static async Task RunAsync(
-                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster,
-                Authority metadata,
-                (ParallelBatch Held, ParallelBatch Moving) batches,
-                Keys[] keys,
-                SlotRangeTrace model,
-                (ParallelSlots Scenario, UpdateAsyncRequest Request) retry,
-                CancellationToken token)
-            {
-                var moving = batches.Moving;
-                var owner = moving.Intent.Parent;
-                var groups = (Source: owner.Owner.ToString("N"), Target: moving.Intent.Target.ToString("N"));
-                await retry.Scenario.FinishAsync(metadata, moving, model, keys, token);
-                var pair = await CreateRace.FindAsync(cluster.Hosts, groups, null, token);
-                var key = moving.Key;
-                await VerifyActiveAsync(pair, key, owner.Epoch, "before", token);
-                var successor = await retry.Scenario.ReplaceAsync(cluster.Hosts, cluster.Control, pair.Target, token);
-                await VerifyRetryAsync(successor.Address, retry.Request, token);
-                metadata = await FindLeaderAsync(cluster.Hosts, CatalogLogCommand.GroupId, null, token);
-                await retry.Scenario.EvidenceAsync(metadata, "compare-replayed", keys, model, token);
-                await retry.Scenario.FinishAsync(metadata, batches.Held, model, keys, token);
-            }
-
             internal static async Task<UpdateAsyncRequest> LoseReplyAsync(Uri source, string key, CancellationToken token)
             {
                 using var direct = CreateBinaryChannel(source);
@@ -79,6 +56,29 @@ internal static partial class CatalogHandoffHost
                 var lost = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(8), TimeProvider.System, token);
                 _ = await Assert.That(lost.StatusCode).IsEqualTo(FrameStatus.Unavailable);
                 return request;
+            }
+
+            internal static async Task RunAsync(
+                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster,
+                Authority metadata,
+                (ParallelBatch Held, ParallelBatch Moving) batches,
+                Keys[] keys,
+                SlotRangeTrace model,
+                (ParallelSlots Scenario, UpdateAsyncRequest Request) retry,
+                CancellationToken token)
+            {
+                var moving = batches.Moving;
+                var owner = moving.Intent.Parent;
+                var groups = (Source: owner.Owner.ToString("N"), Target: moving.Intent.Target.ToString("N"));
+                await retry.Scenario.FinishAsync(metadata, moving, model, keys, token);
+                var pair = await CreateRace.FindAsync(cluster.Hosts, groups, null, token);
+                var key = moving.Key;
+                await VerifyActiveAsync(pair, key, owner.Epoch, "before", token);
+                var successor = await retry.Scenario.ReplaceAsync(cluster.Hosts, cluster.Control, pair.Target, token);
+                await VerifyRetryAsync(successor.Address, retry.Request, token);
+                metadata = await FindLeaderAsync(cluster.Hosts, CatalogLogCommand.GroupId, null, token);
+                await retry.Scenario.EvidenceAsync(metadata, "compare-replayed", keys, model, token);
+                await retry.Scenario.FinishAsync(metadata, batches.Held, model, keys, token);
             }
 
             private static async Task VerifyRetryAsync(Uri successor, UpdateAsyncRequest request, CancellationToken token)

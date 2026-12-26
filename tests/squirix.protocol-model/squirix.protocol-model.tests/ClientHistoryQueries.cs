@@ -15,16 +15,16 @@ internal static class ClientHistoryQueries
         return false;
     }
 
-    internal static InFlightMessage Message(ClusterState state, MsgKind kind, int from, int to)
+    internal static bool HasAppend(ClusterState state, int from, int to, int index)
     {
         for (var i = 0; i < state.Messages.Count; i++)
         {
             var message = state.Messages[i];
-            if (message.Kind == kind && message.From == from && message.To == to)
-                return message;
+            if (message.Kind == MsgKind.AppendEntries && message.From == from && message.To == to && message.LastLogIndex == index)
+                return true;
         }
 
-        throw new InvalidOperationException("Expected message is absent");
+        return false;
     }
 
     internal static bool HasMessage(ClusterState state, int id)
@@ -38,16 +38,16 @@ internal static class ClientHistoryQueries
         return false;
     }
 
-    internal static bool HasAppend(ClusterState state, int from, int to, int index)
+    internal static InFlightMessage Message(ClusterState state, MsgKind kind, int from, int to)
     {
         for (var i = 0; i < state.Messages.Count; i++)
         {
             var message = state.Messages[i];
-            if (message.Kind == MsgKind.AppendEntries && message.From == from && message.To == to && message.LastLogIndex == index)
-                return true;
+            if (message.Kind == kind && message.From == from && message.To == to)
+                return message;
         }
 
-        return false;
+        throw new InvalidOperationException("Expected message is absent");
     }
 
     internal static bool SameNodes(ClusterState before, ClusterState after)

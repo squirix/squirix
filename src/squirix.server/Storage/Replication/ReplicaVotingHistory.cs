@@ -18,27 +18,23 @@ internal sealed class ReplicaVotingHistory
 
     internal SnapshotBaseline Baseline { get; private set; } = new(0, 0);
 
-    internal void RestoreBaseline(SnapshotBaseline baseline)
+    internal ReplicaVotingRecord? At(ulong index)
     {
         if (_records is { } entries)
         {
-            while (entries.Count > 0 && entries.Keys[0] <= baseline.LastIncludedIndex)
-                entries.RemoveAt(0);
+            for (var position = entries.Count - 1; position >= 0; position--)
+            {
+                if (entries.Keys[position] <= index)
+                    return entries.Values[position];
+            }
         }
 
-        Baseline = baseline;
+        return index >= Baseline.LastIncludedIndex ? Baseline.VotingConfiguration : null;
     }
 
     internal void ClearSuffix() => _records?.Clear();
 
-    internal void RemoveAbove(ulong index)
-    {
-        if (_records is { } entries)
-        {
-            while (entries.Count > 0 && entries.Keys[^1] > index)
-                entries.RemoveAt(entries.Count - 1);
-        }
-    }
+    internal bool ConflictsWith(ReplicaVotingRecord proposed, ulong commitIndex) => At(proposed.Index)?.ConflictsWith(proposed, commitIndex) == true;
 
     internal void Record(ulong index, ulong term, ReadOnlySpan<byte> payload)
     {
@@ -55,23 +51,25 @@ internal sealed class ReplicaVotingHistory
         _records[index] = record;
     }
 
-    internal bool RefusesLocalVote(ulong index) =>
-        At(index) is { } configuration && (_localNodeId == null || !configuration.CanVote(_localNodeId));
+    internal bool RefusesLocalVote(ulong index) => At(index) is { } configuration && (_localNodeId == null || !configuration.CanVote(_localNodeId));
 
-    internal bool ConflictsWith(ReplicaVotingRecord proposed, ulong commitIndex) =>
-        At(proposed.Index)?.ConflictsWith(proposed, commitIndex) == true;
-
-    internal ReplicaVotingRecord? At(ulong index)
+    internal void RemoveAbove(ulong index)
     {
         if (_records is { } entries)
         {
-            for (var position = entries.Count - 1; position >= 0; position--)
-            {
-                if (entries.Keys[position] <= index)
-                    return entries.Values[position];
-            }
+            while (entries.Count > 0 && entries.Keys[^1] > index)
+                entries.RemoveAt(entries.Count - 1);
+        }
+    }
+
+    internal void RestoreBaseline(SnapshotBaseline baseline)
+    {
+        if (_records is { } entries)
+        {
+            while (entries.Count > 0 && entries.Keys[0] <= baseline.LastIncludedIndex)
+                entries.RemoveAt(0);
         }
 
-        return index >= Baseline.LastIncludedIndex ? Baseline.VotingConfiguration : null;
+        Baseline = baseline;
     }
 }

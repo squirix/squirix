@@ -23,7 +23,14 @@ internal static class ExploreCliRunner
         _ = Directory.CreateDirectory(outputDir);
         var results = CollectResults(profileName, broken);
         var aggregate = AggregateResults(results);
-        var summary = new SummaryContent(profileName, broken, aggregate.TotalStates, aggregate.TotalTransitions, aggregate.FirstViolation, aggregate.FirstPolicy, aggregate.AllFixedPoint);
+        var summary = new SummaryContent(
+            profileName,
+            broken,
+            aggregate.TotalStates,
+            aggregate.TotalTransitions,
+            aggregate.FirstViolation,
+            aggregate.FirstPolicy,
+            aggregate.AllFixedPoint);
         await WriteSummaryAsync(outputDir, in summary, CancellationToken.None).ConfigureAwait(false);
 
         if (aggregate is { FirstPolicy: not null, FirstPolicyState: not null })
@@ -166,8 +173,10 @@ internal static class ExploreCliRunner
         for (var i = 0; i < results.Count; i++)
         {
             var result = results[i].Result;
-            if (result.PolicyViolation != null && string.Equals(result.PolicyViolation.Policy, policy.Policy, StringComparison.Ordinal) &&
-                string.Equals(result.PolicyViolation.StateFingerprint, policy.StateFingerprint, StringComparison.Ordinal))
+            if (result.PolicyViolation != null && string.Equals(result.PolicyViolation.Policy, policy.Policy, StringComparison.Ordinal) && string.Equals(
+                    result.PolicyViolation.StateFingerprint,
+                    policy.StateFingerprint,
+                    StringComparison.Ordinal))
                 return result.CounterexamplePaths;
         }
 

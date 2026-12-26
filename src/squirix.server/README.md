@@ -3,10 +3,10 @@
 The `squirix.server` NuGet package exposes the Squirix server runtime. Install `squirix.server.tool` for the
 standalone `squirix-server` CLI and `squirix` for client applications.
 
-| Type | Role |
-| --- | --- |
-| `SquirixServer` | Starts a node and owns its asynchronous disposal |
-| `Configurator` | Loads and validates node settings |
+| Type                                                  | Role                                                                          |
+|-------------------------------------------------------|-------------------------------------------------------------------------------|
+| `SquirixServer`                                       | Starts a node and owns its asynchronous disposal                              |
+| `Configurator`                                        | Loads and validates node settings                                             |
 | `SquirixServerOptions` and `SquirixServerPeerOptions` | Configure the listen origin, catalog bootstrap or join seeds, and persistence |
 
 Start a node with explicit options:

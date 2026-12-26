@@ -20,29 +20,12 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class RangeParticipantWalTests
 {
     private static readonly Guid Cluster = Guid.NewGuid();
-    private static readonly Guid Source = Guid.NewGuid();
-    private static readonly Guid Target = Guid.NewGuid();
-    private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Source, 1);
-    private static readonly RangeTransferIdentity Identity = new(Cluster, Guid.NewGuid(), Guid.NewGuid(), Parent, 0, Parent.End, Target, 1, 1, null, null);
     private static readonly HandoffLogPosition FreezeStamp = new(2, 1);
+    private static readonly Guid Source = Guid.NewGuid();
+    private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Source, 1);
+    private static readonly Guid Target = Guid.NewGuid();
+    private static readonly RangeTransferIdentity Identity = new(Cluster, Guid.NewGuid(), Guid.NewGuid(), Parent, 0, Parent.End, Target, 1, 1, null, null);
     private static readonly RangeTransferRecord Freeze = new(Identity, FreezeStamp, RangeTransferStep.Freeze, FreezeStamp, 0, ReplicaTargetStageDigest.Empty);
-
-    /// <summary>A frame for another term, node, or cluster must not enter the recovered proposal tail.</summary>
-    [Test]
-    public async Task TailRequiresExactParticipant()
-    {
-        var group = Source.ToString("N");
-        var policy = new ReplicaEntryPolicy(Cluster, true, 3);
-        var frame = new FollowerLogEntry(2, 1, Freeze.Encode());
-        var factory = new ReplicaMutationFactory(new StubCache(), group, 2, TimeProvider.System, NullLogger.Instance) { EntryPolicy = policy };
-        _ = await Assert.That(factory.Rebuild(frame).IsControlRecord).IsTrue();
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((factory, frame), static input => input.factory.Rebuild(input.frame with { Term = 2 }));
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((factory, frame), static input => input.factory.Rebuild(input.frame with { LogIndex = 3 }));
-        _ = await Assert.That(policy.IsWellFormed(Target.ToString("N"), in frame)).IsFalse();
-        _ = await Assert.That(new ReplicaEntryPolicy(Target, true, 3).IsWellFormed(group, in frame)).IsFalse();
-        _ = await Assert.That(new ReplicaEntryPolicy(Cluster).IsWellFormed(group, in frame)).IsFalse();
-        _ = await Assert.That(policy.IsWellFormed(group, frame with { Payload = frame.Payload[..10] })).IsFalse();
-    }
 
     /// <summary>Only a fully restored effect advances the applier. A retry of that position remains possible.</summary>
     /// <param name="token">Test cancellation.</param>
@@ -83,14 +66,38 @@ public sealed class RangeParticipantWalTests
         }
     }
 
-    private static RangeGroupImage Image(HandoffLogPosition applied, ReadOnlyMemory<byte>[] history) =>
-        new(Cluster, Source, 1, applied, [Parent], [new RangeRejectionFloor(0, Parent.End, -1)], [], history);
+    /// <summary>A frame for another term, node, or cluster must not enter the recovered proposal tail.</summary>
+    [Test]
+    public async Task TailRequiresExactParticipant()
+    {
+        var group = Source.ToString("N");
+        var policy = new ReplicaEntryPolicy(Cluster, true, 3);
+        var frame = new FollowerLogEntry(2, 1, Freeze.Encode());
+        var factory = new ReplicaMutationFactory(new StubCache(), group, 2, TimeProvider.System, NullLogger.Instance) { EntryPolicy = policy };
+        _ = await Assert.That(factory.Rebuild(frame).IsControlRecord).IsTrue();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((factory, frame), static input => input.factory.Rebuild(input.frame with { Term = 2 }));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((factory, frame), static input => input.factory.Rebuild(input.frame with { LogIndex = 3 }));
+        _ = await Assert.That(policy.IsWellFormed(Target.ToString("N"), in frame)).IsFalse();
+        _ = await Assert.That(new ReplicaEntryPolicy(Target, true, 3).IsWellFormed(group, in frame)).IsFalse();
+        _ = await Assert.That(new ReplicaEntryPolicy(Cluster).IsWellFormed(group, in frame)).IsFalse();
+        _ = await Assert.That(policy.IsWellFormed(group, frame with { Payload = frame.Payload[..10] })).IsFalse();
+    }
+
+    private static RangeGroupImage Image(HandoffLogPosition applied, ReadOnlyMemory<byte>[] history) => new(
+        Cluster,
+        Source,
+        1,
+        applied,
+        [Parent],
+        [new RangeRejectionFloor(0, Parent.End, -1)],
+        [],
+        history);
 
     private sealed class Participant : IRangeParticipant
     {
         internal int Calls { get; private set; }
 
-        public bool Authorizes(RangeTransferRecord record) => false;
+        public ValueTask<RangeServingPrefix?> AdvanceAsync(HandoffLogPosition applied, ReplicaVotingRecord? voting, CancellationToken token) => throw new NotSupportedException();
 
         public ValueTask<RangeServingPrefix> ApplyAsync(RangeTransferRecord record, CancellationToken token, ulong replayThrough = 0)
         {
@@ -98,10 +105,8 @@ public sealed class RangeParticipantWalTests
             return ValueTask.FromResult(RangeServingPrefix.Recover(Cluster, Source.ToString("N"), 1, record.Position, image.Pack()));
         }
 
-        public ValueTask<RangeServingPrefix?> RestoreAsync(IFollowerLog log, ulong appliedIndex, CancellationToken token) =>
-            throw new NotSupportedException();
+        public bool Authorizes(RangeTransferRecord record) => false;
 
-        public ValueTask<RangeServingPrefix?> AdvanceAsync(HandoffLogPosition applied, ReplicaVotingRecord? voting, CancellationToken token) =>
-            throw new NotSupportedException();
+        public ValueTask<RangeServingPrefix?> RestoreAsync(IFollowerLog log, ulong appliedIndex, CancellationToken token) => throw new NotSupportedException();
     }
 }

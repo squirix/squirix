@@ -30,7 +30,8 @@ internal sealed class SystemTextJsonSerializer : ISquirixSerializer
     }
 
     /// <inheritdoc />
-    public T? Deserialize<T>(ReadOnlySpan<byte> payload, JsonTypeInfo<T>? typeInfo = null) => JsonSerializer.Deserialize(payload, typeInfo ?? ClientSerializerMetadata.Resolve<T>());
+    public T? Deserialize<T>(ReadOnlySpan<byte> payload, JsonTypeInfo<T>? typeInfo = null) =>
+        JsonSerializer.Deserialize(payload, typeInfo ?? ClientSerializerMetadata.Resolve<T>());
 
     /// <inheritdoc />
     public T? Deserialize<T>(Stream payload, JsonTypeInfo<T>? typeInfo = null) => JsonSerializer.Deserialize(payload, typeInfo ?? ClientSerializerMetadata.Resolve<T>());
@@ -48,18 +49,10 @@ internal sealed class SystemTextJsonSerializer : ISquirixSerializer
     }
 
     /// <inheritdoc />
-    public JsonElement SerializeToElement<T>(T? value, JsonTypeInfo<T>? typeInfo = null)
-    {
-        return typeInfo != null
-            ? JsonSerializer.SerializeToElement(value!, typeInfo)
-            : ClientSerializerMetadata.SerializeToElement(value, typeof(T));
-    }
+    public JsonElement SerializeToElement<T>(T? value, JsonTypeInfo<T>? typeInfo = null) =>
+        typeInfo != null ? JsonSerializer.SerializeToElement(value!, typeInfo) : ClientSerializerMetadata.SerializeToElement(value, typeof(T));
 
     /// <inheritdoc />
-    public byte[] SerializeToUtf8Bytes<T>(T? value, JsonTypeInfo<T>? typeInfo = null)
-    {
-        return typeInfo != null
-            ? JsonSerializer.SerializeToUtf8Bytes(value!, typeInfo)
-            : ClientSerializerMetadata.SerializeToUtf8Bytes(value, typeof(T));
-    }
+    public byte[] SerializeToUtf8Bytes<T>(T? value, JsonTypeInfo<T>? typeInfo = null) =>
+        typeInfo != null ? JsonSerializer.SerializeToUtf8Bytes(value!, typeInfo) : ClientSerializerMetadata.SerializeToUtf8Bytes(value, typeof(T));
 }

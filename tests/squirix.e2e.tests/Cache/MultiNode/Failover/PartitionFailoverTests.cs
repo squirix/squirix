@@ -135,7 +135,11 @@ public sealed class PartitionFailoverTests
         var (holder, _) = scene.Probe.Ledger(Group).Observe([scene.Former.NodeId]);
         var writing = scene.Clients.Isolated.SetAsync(scene.Singles.Lost, 99L, cancellationToken: cancellationToken);
         var reading = scene.Clients.Isolated.GetValueAsync(scene.Singles.Stale, cancellationToken);
-        var write = await NodeAsyncAssert.ThrowsOneOfAsync<CommitOutcomeUnknownException, SquirixTransportException>(writing, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var write = await NodeAsyncAssert.ThrowsOneOfAsync<CommitOutcomeUnknownException, SquirixTransportException>(
+            writing,
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var read = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(reading, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
         var heldAuthority = string.Equals(holder, scene.Former.NodeId, StringComparison.Ordinal);
         var (probeRead, elapsed) = await recovery;
@@ -147,7 +151,11 @@ public sealed class PartitionFailoverTests
             FailoverSteps.Bound,
             attempts,
             cancellationToken);
-        var deposedRead = await NodeAsyncAssert.ThrowsAsync<WireCallException>(isolatedWire.ReadAsync(CacheName, scene.Singles.Stale, DeposedReadDeadline, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var deposedRead = await NodeAsyncAssert.ThrowsAsync<WireCallException>(
+            isolatedWire.ReadAsync(CacheName, scene.Singles.Stale, DeposedReadDeadline, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         recovered.SetResult();
         return new Cut(write, read, heldAuthority, deposedRead, probeRead, elapsed, leader, attempts);
     }
@@ -167,35 +175,21 @@ public sealed class PartitionFailoverTests
         scene.Fabric.HealAll();
         var (_, rejoinedTerm) = await scene.Probe.WaitForStableLeaderAsync(Group, FailoverSteps.ThreeNodes, FailoverSteps.Bound, cancellationToken);
         await FailoverSteps.ReadFinalAsync(history, scene.Clients.Isolated, scene.Keys, cancellationToken);
-        var lost = await Eventually.SucceedsAsync((Cache: scene.Clients.Isolated, Key: scene.Singles.Lost), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
-        var stale = await Eventually.SucceedsAsync((Cache: scene.Clients.Isolated, Key: scene.Singles.Stale), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
+        var lost = await Eventually.SucceedsAsync(
+            (Cache: scene.Clients.Isolated, Key: scene.Singles.Lost),
+            static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
+        var stale = await Eventually.SucceedsAsync(
+            (Cache: scene.Clients.Isolated, Key: scene.Singles.Stale),
+            static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
         var report = await GroupLogAudit.RunAsync(cluster.Cluster, Group, FailoverSteps.ThreeNodes, FailoverSteps.Bound, cancellationToken);
         return new Healed(rejoinedTerm, lost, stale, report.ClientEntries);
     }
-
-    /// <summary>The cluster, the clients and the keys of the test.</summary>
-    /// <param name="Fabric">The fabric the nodes dial each other through.</param>
-    /// <param name="Probe">The leader probe of the cluster.</param>
-    /// <param name="Former">The leader that is cut off, and its term.</param>
-    /// <param name="Clients">The cache of the cut-off node, and the caches the workload writes and reads through on the majority.</param>
-    /// <param name="Keys">The register keys.</param>
-    /// <param name="Singles">The keys of the stale read, of the refused write and of the recovery probe.</param>
-    [StructLayout(LayoutKind.Auto)]
-    private readonly record struct Scene(
-        PartitionFabric Fabric,
-        ClusterLeaderProbe<ClusterStartOptions> Probe,
-        (string NodeId, ulong Term) Former,
-        (ICache<long> Isolated, ICache<long> Writer, ICache<long> Reader) Clients,
-        string[] Keys,
-        (string Stale, string Lost, string Probe) Singles);
-
-    /// <summary>What the healed cluster reports.</summary>
-    /// <param name="RejoinedTerm">The term of the leader the three members follow.</param>
-    /// <param name="LostRead">The value of the key whose write the cut-off node refused, read through that node.</param>
-    /// <param name="StaleRead">The value of the key the majority overwrote, read through the former leader.</param>
-    /// <param name="ClientEntries">The number of client entries in the committed log the members share.</param>
-    [StructLayout(LayoutKind.Auto)]
-    private readonly record struct Healed(ulong RejoinedTerm, CacheValueResult<long> LostRead, CacheValueResult<long> StaleRead, int ClientEntries);
 
     /// <summary>What the cut recorded.</summary>
     /// <param name="Write">How the cut-off node refused the write.</param>
@@ -216,4 +210,28 @@ public sealed class PartitionFailoverTests
         TimeSpan Elapsed,
         (string NodeId, ulong Term) Leader,
         List<EventualAttempt> Attempts);
+
+    /// <summary>What the healed cluster reports.</summary>
+    /// <param name="RejoinedTerm">The term of the leader the three members follow.</param>
+    /// <param name="LostRead">The value of the key whose write the cut-off node refused, read through that node.</param>
+    /// <param name="StaleRead">The value of the key the majority overwrote, read through the former leader.</param>
+    /// <param name="ClientEntries">The number of client entries in the committed log the members share.</param>
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct Healed(ulong RejoinedTerm, CacheValueResult<long> LostRead, CacheValueResult<long> StaleRead, int ClientEntries);
+
+    /// <summary>The cluster, the clients and the keys of the test.</summary>
+    /// <param name="Fabric">The fabric the nodes dial each other through.</param>
+    /// <param name="Probe">The leader probe of the cluster.</param>
+    /// <param name="Former">The leader that is cut off, and its term.</param>
+    /// <param name="Clients">The cache of the cut-off node, and the caches the workload writes and reads through on the majority.</param>
+    /// <param name="Keys">The register keys.</param>
+    /// <param name="Singles">The keys of the stale read, of the refused write and of the recovery probe.</param>
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct Scene(
+        PartitionFabric Fabric,
+        ClusterLeaderProbe<ClusterStartOptions> Probe,
+        (string NodeId, ulong Term) Former,
+        (ICache<long> Isolated, ICache<long> Writer, ICache<long> Reader) Clients,
+        string[] Keys,
+        (string Stale, string Lost, string Probe) Singles);
 }

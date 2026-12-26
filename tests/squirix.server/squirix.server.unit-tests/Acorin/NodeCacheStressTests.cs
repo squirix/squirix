@@ -76,7 +76,8 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
 
         _ = await Assert.That(maxObserved).IsBetween(0, capacity);
         _ = await Assert.That(EntryCountOf(cache)).IsBetween(0, capacity);
-        _ = await Assert.That(BytesOf(cache)).IsEqualTo(await SumOfLiveEntriesAsync(cache, estimator, cancellationToken) + ((policy == ReplacementPolicy.Lru ? 52L : 40L) * EntryCountOf(cache)));
+        _ = await Assert.That(BytesOf(cache)).IsEqualTo(
+            await SumOfLiveEntriesAsync(cache, estimator, cancellationToken) + ((policy == ReplacementPolicy.Lru ? 52L : 40L) * EntryCountOf(cache)));
         _ = await Assert.That(EntryCountOf(cache)).IsEqualTo(await CountLiveEntriesAsync(cache, cancellationToken));
     }
 
@@ -231,14 +232,7 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
 
     private sealed class NodeCacheStressState
     {
-        internal NodeCacheStressState(
-            NodeCache<string> cache,
-            SlotKey[] keys,
-            int offset,
-            int iterations,
-            int[]? failures,
-            int failureSlot,
-            CancellationToken cancellationToken)
+        internal NodeCacheStressState(NodeCache<string> cache, SlotKey[] keys, int offset, int iterations, int[]? failures, int failureSlot, CancellationToken cancellationToken)
         {
             Cache = cache;
             Keys = keys;

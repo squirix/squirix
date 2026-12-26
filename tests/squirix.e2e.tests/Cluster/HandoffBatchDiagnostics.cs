@@ -10,8 +10,7 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Preserves all point outcomes in the failing assertion without issuing another read.</summary>
 internal static class HandoffBatchDiagnostics
 {
-    internal static JsonObject Describe(
-        IReadOnlyList<CacheBatchItemResult<CacheValueResult<long>>> results, bool afterExit, long started, long finished)
+    internal static JsonObject Describe(IReadOnlyList<CacheBatchItemResult<CacheValueResult<long>>> results, bool afterExit, long started, long finished)
     {
         var items = new JsonArray();
         for (var index = 0; index < results.Count; index++)
@@ -56,9 +55,8 @@ internal static class HandoffBatchDiagnostics
         report["connectTimeout"] = rpc.ConnectAttemptTimedOut;
         report["detail"] = rpc.Status.Detail switch
         {
-            ClusterNativeRedirect.Detail or ClusterNativeRedirect.RouteUnavailable or ClusterNativeRedirect.Retry or
-                ClusterNativeRedirect.ReadQuorumUnconfirmed or ClusterNativeRedirect.ReadIndexUnapplied or
-                ClusterNativeRedirect.ExpiryNotStarted or Frames.OwnerUnreachableDetail => rpc.Status.Detail,
+            ClusterNativeRedirect.Detail or ClusterNativeRedirect.RouteUnavailable or ClusterNativeRedirect.Retry or ClusterNativeRedirect.ReadQuorumUnconfirmed
+                or ClusterNativeRedirect.ReadIndexUnapplied or ClusterNativeRedirect.ExpiryNotStarted or Frames.OwnerUnreachableDetail => rpc.Status.Detail,
             _ => null,
         };
         if (rpc.Status.Redirect is { } redirect)

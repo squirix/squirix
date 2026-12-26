@@ -170,8 +170,7 @@ public sealed class BinaryAdmissionOperationTests : NodeIntegrationTestBase
         _ = await Assert.That(error.Message).IsEqualTo(expected);
     }
 
-    private static string ExpectedRefusal(bool direct) =>
-        direct ? ClusterNativeRedirect.RouteUnavailable : ServerOpContract.NoLeaderAuthorityDetail;
+    private static string ExpectedRefusal(bool direct) => direct ? ClusterNativeRedirect.RouteUnavailable : ServerOpContract.NoLeaderAuthorityDetail;
 
     private sealed class RejectingGate : IBackpressureGate
     {

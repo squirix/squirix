@@ -38,7 +38,10 @@ internal sealed class ScanHandoff
         _ = await Assert.That(first.Keys.Length).IsEqualTo(1);
         var bookmark = await Assert.That(first.NextCursor).IsNotNull();
         _ = await NodeAsyncAssert.ThrowsAsync<ArgumentException, CacheScanPage>(
-            new ValueTask<CacheScanPage>(other.ScanAsync(1, bookmark, token)), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            new ValueTask<CacheScanPage>(other.ScanAsync(1, bookmark, token)),
+            TimeSpan.FromSeconds(5),
+            TimeProvider.System,
+            token);
 
         var all = ImmutableArray.CreateBuilder<string>(2);
         all.AddRange(first.Keys);
@@ -61,7 +64,10 @@ internal sealed class ScanHandoff
     internal async Task VerifyStaleAsync(CancellationToken token)
     {
         var failure = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException, CacheScanPage>(
-            new ValueTask<CacheScanPage>(_cache.ScanAsync(1, _cursor, token)), TimeSpan.FromSeconds(15), TimeProvider.System, token);
+            new ValueTask<CacheScanPage>(_cache.ScanAsync(1, _cursor, token)),
+            TimeSpan.FromSeconds(15),
+            TimeProvider.System,
+            token);
         _ = await Assert.That(failure.StatusCode).IsEqualTo(CacheTransportStatusCode.FailedPrecondition);
     }
 

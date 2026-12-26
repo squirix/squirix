@@ -16,6 +16,42 @@ public sealed class RangeExpansionProgressTests
 {
     private static readonly Guid Target = Id(2);
 
+    /// <summary>Rejects inconsistent maps even if the first untouched founder appears ready for a split.</summary>
+    [Test]
+    public async Task RejectsOutOfOrderOrForgedOwnership()
+    {
+        var initial = Initial(3);
+        var map = initial.Ranges!;
+        _ = await Assert.That(RangeExpansionPlan.TryCreate(map.Routes.AsSpan(), Target, out var plan)).IsTrue();
+        await InvalidAsync(initial, plan[0].Parent.Owner);
+        await InvalidAsync(initial, Guid.Empty);
+        await InvalidAsync(initial with { Ranges = null }, Target);
+        await InvalidAsync(initial with { Ranges = map with { Routes = map.Routes.RemoveAt(2) } }, Target);
+        await InvalidAsync(initial with { Ranges = map with { Routes = map.Routes.SetItem(2, plan[2].Parent with { Id = Id(55) }) } }, Target);
+        var late = plan[1];
+        await InvalidAsync(
+            Publish(
+                initial,
+                1,
+                [
+                    late.Parent with { Id = Id(33), End = late.Cut, Epoch = 2 },
+                    late.Parent with { Id = Id(34), Start = late.Cut, Epoch = 2 },
+                ]),
+            Target);
+
+        var first = plan[0];
+        var left = first.Parent with { Id = Id(41), End = first.Cut, Epoch = 2 };
+        var right = first.Parent with { Id = Id(42), Start = first.Cut, Epoch = 2 };
+        await InvalidAsync(Publish(initial, 0, [left with { End = first.Cut - 1 }, right with { Start = first.Cut - 1 }]), Target);
+        await InvalidAsync(Publish(initial, 0, [left, right with { Id = left.Id }]), Target);
+        await InvalidAsync(Publish(initial, 0, [left, right with { Epoch = 3 }]), Target);
+        var split = Publish(initial, 0, [left, right]);
+        await InvalidAsync(split with { Ranges = split.Ranges! with { Routes = split.Ranges.Routes.SetItem(1, right with { Id = Id(99) }) } }, Target);
+        await InvalidAsync(Publish(split, 1, [right with { Id = first.Parent.Id, Owner = Target, Epoch = 3 }]), Target);
+        await InvalidAsync(Publish(split, 1, [right with { Id = Id(43), Owner = Id(4), Epoch = 3 }]), Target);
+        await InvalidAsync(Publish(split, 1, [right with { Id = Id(43), Owner = Target, Epoch = 2 }]), Target);
+    }
+
     /// <summary>Reconstructs the exact command input without an in-memory cursor.</summary>
     /// <param name="count">Number of founding groups.</param>
     [Test]
@@ -58,45 +94,7 @@ public sealed class RangeExpansionProgressTests
         _ = await Assert.That(child).IsEqualTo(default);
     }
 
-    /// <summary>Rejects inconsistent maps even if the first untouched founder appears ready for a split.</summary>
-    [Test]
-    public async Task RejectsOutOfOrderOrForgedOwnership()
-    {
-        var initial = Initial(3);
-        var map = initial.Ranges!;
-        _ = await Assert.That(RangeExpansionPlan.TryCreate(map.Routes.AsSpan(), Target, out var plan)).IsTrue();
-        await InvalidAsync(initial, plan[0].Parent.Owner);
-        await InvalidAsync(initial, Guid.Empty);
-        await InvalidAsync(initial with { Ranges = null }, Target);
-        await InvalidAsync(initial with { Ranges = map with { Routes = map.Routes.RemoveAt(2) } }, Target);
-        await InvalidAsync(initial with { Ranges = map with { Routes = map.Routes.SetItem(2, plan[2].Parent with { Id = Id(55) }) } }, Target);
-        var late = plan[1];
-        await InvalidAsync(
-            Publish(initial, 1, [
-                late.Parent with { Id = Id(33), End = late.Cut, Epoch = 2 },
-                late.Parent with { Id = Id(34), Start = late.Cut, Epoch = 2 },
-            ]),
-            Target);
-
-        var first = plan[0];
-        var left = first.Parent with { Id = Id(41), End = first.Cut, Epoch = 2 };
-        var right = first.Parent with { Id = Id(42), Start = first.Cut, Epoch = 2 };
-        await InvalidAsync(Publish(initial, 0, [left with { End = first.Cut - 1 }, right with { Start = first.Cut - 1 }]), Target);
-        await InvalidAsync(Publish(initial, 0, [left, right with { Id = left.Id }]), Target);
-        await InvalidAsync(Publish(initial, 0, [left, right with { Epoch = 3 }]), Target);
-        var split = Publish(initial, 0, [left, right]);
-        await InvalidAsync(split with { Ranges = split.Ranges! with { Routes = split.Ranges.Routes.SetItem(1, right with { Id = Id(99) }) } }, Target);
-        await InvalidAsync(Publish(split, 1, [right with { Id = first.Parent.Id, Owner = Target, Epoch = 3 }]), Target);
-        await InvalidAsync(Publish(split, 1, [right with { Id = Id(43), Owner = Id(4), Epoch = 3 }]), Target);
-        await InvalidAsync(Publish(split, 1, [right with { Id = Id(43), Owner = Target, Epoch = 2 }]), Target);
-    }
-
-    private static async Task InvalidAsync(CatalogCheckpoint state, Guid target)
-    {
-        _ = await Assert.That(Resolve(state, target, out var move, out var right)).IsEqualTo(Step.Invalid);
-        _ = await Assert.That(move).IsEqualTo(default);
-        _ = await Assert.That(right).IsEqualTo(default);
-    }
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 
     private static CatalogCheckpoint Initial(int count)
     {
@@ -110,6 +108,13 @@ public sealed class RangeExpansionProgressTests
             NamespaceQuota = new RangeNamespaceQuota(0, count),
         };
         return new CatalogCheckpoint(cluster, 10, null) { Ranges = new RangeCatalogState(10, routes.MoveToImmutable(), metadata) };
+    }
+
+    private static async Task InvalidAsync(CatalogCheckpoint state, Guid target)
+    {
+        _ = await Assert.That(Resolve(state, target, out var move, out var right)).IsEqualTo(Step.Invalid);
+        _ = await Assert.That(move).IsEqualTo(default);
+        _ = await Assert.That(right).IsEqualTo(default);
     }
 
     private static CatalogCheckpoint Publish(CatalogCheckpoint state, int index, ImmutableArray<RangeRoute> children)
@@ -126,6 +131,4 @@ public sealed class RangeExpansionProgressTests
         var routes = map.Routes.RemoveAt(index).InsertRange(index, children);
         return state with { Revision = revision, Ranges = new RangeCatalogState(revision, routes, metadata) };
     }
-
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 }

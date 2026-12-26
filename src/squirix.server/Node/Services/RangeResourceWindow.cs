@@ -11,17 +11,10 @@ namespace Squirix.Server.Node.Services;
 internal sealed class RangeResourceWindow
 {
     internal const int MaxGroups = 256;
+    private GroupResourceCounters? _catalog;
+    private long _cpu = -1;
     private Dictionary<Guid, Previous> _prior = [];
     private long _time;
-    private long _cpu = -1;
-    private GroupResourceCounters? _catalog;
-
-    internal void Reset()
-    {
-        _cpu = -1;
-        _prior.Clear();
-        _catalog = null;
-    }
 
     internal RangeHostResources Capture(
         TimeProvider clock,
@@ -79,47 +72,19 @@ internal sealed class RangeResourceWindow
         };
     }
 
-    private static bool Valid(long consumed, long resident, long backed, long network, long written, long flush, RangeGroupResources[] groups)
+    internal void Reset()
     {
-        var complete = consumed >= 0 && resident >= 0 && backed >= 0 && network >= 0 && written >= 0 && flush >= 0;
-        foreach (var group in groups)
-            complete &= group.Complete;
-        return complete;
+        _cpu = -1;
+        _prior.Clear();
+        _catalog = null;
     }
 
-    private static string? ResolveLeader(in ReplicaStatusSnapshot status, in GroupLeaderView view)
-    {
-        var leader = (view.HasAuthority, status.HasAuthority) switch
-        {
-            (true, true) => status.NodeId,
-            (false, false) when view.HasLeader && view.Known.Term == view.Term => view.Known.NodeId,
-            _ => null,
-        };
-        if (ReplicaReadiness.Evaluate(in status) != ReplicaReadinessVerdict.Ready || !status.HasMajorityContact ||
-            !view.Served || view.Term == 0 || view.Term != status.CurrentTerm ||
-            status.ObservedTerm > view.Term || view.HighestObservedTerm > view.Term)
-            leader = null;
-        return leader;
-    }
-
-    private static long? LastCaughtUp(long lag, long now, bool continuous, in Previous last, ulong term, string? leader)
-    {
-        // Elapsed since the last known caught-up sample is a conservative bound. Never infer
-        // seconds from an entry count, or carry a baseline across a change of leader or term.
-        if (lag == 0)
-            return now;
-
-        return lag > 0 && continuous && last.Term == term && string.Equals(last.Leader, leader, StringComparison.Ordinal)
-            ? last.CaughtUp
-            : null;
-    }
+    private static long Add(long left, long right) => left < 0 || right < 0 || long.MaxValue - left < right ? -1 : left + right;
 
     private static long Lag(in ReplicaStatusSnapshot status)
     {
-        if (status.LastAppliedIndex > status.CommitIndex || status.CommitIndex > status.LastLogIndex ||
-            status.IsLeader != status.HasAuthority ||
-            (status.HasAuthority && (!status.WriteQuorumAvailable || !status.ReportsCopies ||
-                status.Peers.Count != status.ReplicaCount - 1)))
+        if (status.LastAppliedIndex > status.CommitIndex || status.CommitIndex > status.LastLogIndex || status.IsLeader != status.HasAuthority ||
+            (status.HasAuthority && (!status.WriteQuorumAvailable || !status.ReportsCopies || status.Peers.Count != status.ReplicaCount - 1)))
             return -1;
 
         var lag = status.LastLogIndex - status.LastAppliedIndex;
@@ -138,8 +103,37 @@ internal sealed class RangeResourceWindow
         return long.CreateSaturating(lag);
     }
 
-    private static long Add(long left, long right) =>
-        left < 0 || right < 0 || long.MaxValue - left < right ? -1 : left + right;
+    private static long? LastCaughtUp(long lag, long now, bool continuous, in Previous last, ulong term, string? leader)
+    {
+        // Elapsed since the last known caught-up sample is a conservative bound. Never infer
+        // seconds from an entry count, or carry a baseline across a change of leader or term.
+        if (lag == 0)
+            return now;
+
+        return lag > 0 && continuous && last.Term == term && string.Equals(last.Leader, leader, StringComparison.Ordinal) ? last.CaughtUp : null;
+    }
+
+    private static string? ResolveLeader(in ReplicaStatusSnapshot status, in GroupLeaderView view)
+    {
+        var leader = (view.HasAuthority, status.HasAuthority) switch
+        {
+            (true, true) => status.NodeId,
+            (false, false) when view.HasLeader && view.Known.Term == view.Term => view.Known.NodeId,
+            _ => null,
+        };
+        if (ReplicaReadiness.Evaluate(in status) != ReplicaReadinessVerdict.Ready || !status.HasMajorityContact || !view.Served || view.Term == 0 ||
+            view.Term != status.CurrentTerm || status.ObservedTerm > view.Term || view.HighestObservedTerm > view.Term)
+            leader = null;
+        return leader;
+    }
+
+    private static bool Valid(long consumed, long resident, long backed, long network, long written, long flush, RangeGroupResources[] groups)
+    {
+        var complete = consumed >= 0 && resident >= 0 && backed >= 0 && network >= 0 && written >= 0 && flush >= 0;
+        foreach (var group in groups)
+            complete &= group.Complete;
+        return complete;
+    }
 
     private (long Now, long Elapsed, long Consumed) Interval(TimeProvider clock, long cpu)
     {
@@ -151,14 +145,7 @@ internal sealed class RangeResourceWindow
         return (now, elapsed, consumed);
     }
 
-    private bool TrySample(
-        in Input input,
-        TimeProvider clock,
-        long now,
-        long elapsed,
-        bool traffic,
-        Dictionary<Guid, Previous> next,
-        out RangeGroupResources group)
+    private bool TrySample(in Input input, TimeProvider clock, long now, long elapsed, bool traffic, Dictionary<Guid, Previous> next, out RangeGroupResources group)
     {
         group = default;
         var status = input.Status;

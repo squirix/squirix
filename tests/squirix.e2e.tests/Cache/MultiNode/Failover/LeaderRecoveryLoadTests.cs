@@ -31,7 +31,11 @@ public sealed class LeaderRecoveryLoadTests
     public async Task MixedLoadSurvivesLeaderLoss(CancellationToken cancellationToken)
     {
         const string testName = nameof(MixedLoadSurvivesLeaderLoss);
-        await using var cluster = await HostedCluster.StartThreeNodeAsync(testName, FailoverSteps.Options(testName, timing: FailoverTiming.ProductDefaults(testName)), true, cancellationToken);
+        await using var cluster = await HostedCluster.StartThreeNodeAsync(
+            testName,
+            FailoverSteps.Options(testName, timing: FailoverTiming.ProductDefaults(testName)),
+            true,
+            cancellationToken);
         var probe = new ClusterLeaderProbe<ClusterStartOptions>(cluster.Cluster);
         var (former, formerTerm) = await probe.WaitForStableLeaderAsync(Group, FailoverSteps.ThreeNodes, FailoverSteps.Bound, cancellationToken);
         var survivors = FailoverSteps.Except(FailoverSteps.ThreeNodes, former);
@@ -73,7 +77,8 @@ public sealed class LeaderRecoveryLoadTests
         var (leader, term) = await probe.WaitForStableLeaderAsync(Group, survivors, FailoverSteps.Bound, cancellationToken);
         var audit = await GroupLogAudit.RunAsync(cluster.Cluster, Group, survivors, FailoverSteps.Bound, cancellationToken);
         Array.Sort(durations);
-        Console.WriteLine($"requests={calls.Count}, failures={failures.Count}, offered_rps={calls.Count / generated.TotalSeconds:F1}, elapsed_s={elapsed.TotalSeconds:F2}, p99_ms={durations[(durations.Length * 99 / 100) - 1]:F2}, max_ms={durations[^1]:F2}");
+        Console.WriteLine(
+            $"requests={calls.Count}, failures={failures.Count}, offered_rps={calls.Count / generated.TotalSeconds:F1}, elapsed_s={elapsed.TotalSeconds:F2}, p99_ms={durations[(durations.Length * 99 / 100) - 1]:F2}, max_ms={durations[^1]:F2}");
 
         _ = await Assert.That(failures.Count).IsEqualTo(0).Because(string.Join(Environment.NewLine, failures));
         _ = await Assert.That(audit.ClientEntries).IsEqualTo(keys[0].Length + 1);
@@ -83,6 +88,51 @@ public sealed class LeaderRecoveryLoadTests
         // Keep independent readback outside the timed workload. Every even request wrote a unique key.
         var reader = await cluster.GetCacheAsync<long>(CacheName, survivors[1], cancellationToken);
         await VerifyConfirmedWritesAsync(reader, keys, cancellationToken);
+    }
+
+    private static async Task InvokeAsync(
+        ICache<long> cache,
+        (string Key, int Index, bool Write) operation,
+        double[] durations,
+        ConcurrentQueue<string> failures,
+        CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            if (operation.Write)
+            {
+                await cache.SetAsync(operation.Key, operation.Index, cancellationToken: cancellationToken);
+            }
+            else
+            {
+                var read = await cache.GetValueAsync(operation.Key, cancellationToken);
+                _ = await Assert.That(read).IsEqualTo(new CacheValueResult<long>(true, 1L));
+            }
+        }
+        catch (Exception exception) when (exception is SquirixTransportException or CommitOutcomeUnknownException)
+        {
+            failures.Enqueue(
+                $"{operation.Index}: write={operation.Write}, group={FailoverSteps.ThreeNodes[operation.Index % 3]}, ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F2}, {exception.GetType().Name}: {exception.Message}");
+        }
+        finally
+        {
+            durations[operation.Index] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        }
+    }
+
+    private static void ReportLoad(ClusterLeaderProbe<ClusterStartOptions> probe, IReadOnlyList<string> nodes, List<Task> calls, int failures, long started, TimeSpan gcPause)
+    {
+        var (observedLeader, observedTerm) = probe.Ledger(Group).Observe(nodes);
+        var pending = 0;
+        for (var i = 0; i < calls.Count; i++)
+        {
+            if (!calls[i].IsCompleted)
+                pending++;
+        }
+
+        Console.WriteLine(
+            $"elapsed_s={Stopwatch.GetElapsedTime(started).TotalSeconds:F2}, sent={calls.Count}, pending={pending}, failures={failures}, leader={observedLeader}, term={observedTerm}, queued={ThreadPool.PendingWorkItemCount}, threads={ThreadPool.ThreadCount}, gc_pause_ms={(GC.GetTotalPauseDuration() - gcPause).TotalMilliseconds:F2}");
     }
 
     private static void ScheduleBatch(
@@ -102,6 +152,21 @@ public sealed class LeaderRecoveryLoadTests
             var key = write ? data.Keys[group][index / 6] : data.Reads[group];
             calls.Add(InvokeAsync(cache, (key, index, write), durations, failures, cancellationToken));
         }
+    }
+
+    private static async Task<(string[][] Writes, string[] Reads)> SeedAsync(ICache<long> cache, CancellationToken cancellationToken)
+    {
+        var keys = new string[3][];
+        var reads = new string[3];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            var group = FailoverSteps.ThreeNodes[i];
+            keys[i] = FailoverSteps.KeysOf(CacheName, group, "write", Batches * BatchSize / 6);
+            reads[i] = FailoverSteps.KeysOf(CacheName, group, "read", 1)[0];
+            await cache.SetAsync(reads[i], 1L, cancellationToken: cancellationToken);
+        }
+
+        return (keys, reads);
     }
 
     private static async Task VerifyConfirmedWritesAsync(ICache<long> reader, string[][] keys, CancellationToken token)
@@ -129,64 +194,5 @@ public sealed class LeaderRecoveryLoadTests
 
         _ = await Assert.That(verified).IsEqualTo(Batches * BatchSize / 2);
         await Console.Out.WriteLineAsync($"mixed-load readback groups={keys.Length} verified={verified}".AsMemory(), token);
-    }
-
-    private static void ReportLoad(
-        ClusterLeaderProbe<ClusterStartOptions> probe,
-        IReadOnlyList<string> nodes,
-        List<Task> calls,
-        int failures,
-        long started,
-        TimeSpan gcPause)
-    {
-        var (observedLeader, observedTerm) = probe.Ledger(Group).Observe(nodes);
-        var pending = 0;
-        for (var i = 0; i < calls.Count; i++)
-        {
-            if (!calls[i].IsCompleted)
-                pending++;
-        }
-
-        Console.WriteLine($"elapsed_s={Stopwatch.GetElapsedTime(started).TotalSeconds:F2}, sent={calls.Count}, pending={pending}, failures={failures}, leader={observedLeader}, term={observedTerm}, queued={ThreadPool.PendingWorkItemCount}, threads={ThreadPool.ThreadCount}, gc_pause_ms={(GC.GetTotalPauseDuration() - gcPause).TotalMilliseconds:F2}");
-    }
-
-    private static async Task<(string[][] Writes, string[] Reads)> SeedAsync(ICache<long> cache, CancellationToken cancellationToken)
-    {
-        var keys = new string[3][];
-        var reads = new string[3];
-        for (var i = 0; i < keys.Length; i++)
-        {
-            var group = FailoverSteps.ThreeNodes[i];
-            keys[i] = FailoverSteps.KeysOf(CacheName, group, "write", Batches * BatchSize / 6);
-            reads[i] = FailoverSteps.KeysOf(CacheName, group, "read", 1)[0];
-            await cache.SetAsync(reads[i], 1L, cancellationToken: cancellationToken);
-        }
-
-        return (keys, reads);
-    }
-
-    private static async Task InvokeAsync(ICache<long> cache, (string Key, int Index, bool Write) operation, double[] durations, ConcurrentQueue<string> failures, CancellationToken cancellationToken)
-    {
-        var started = Stopwatch.GetTimestamp();
-        try
-        {
-            if (operation.Write)
-            {
-                await cache.SetAsync(operation.Key, operation.Index, cancellationToken: cancellationToken);
-            }
-            else
-            {
-                var read = await cache.GetValueAsync(operation.Key, cancellationToken);
-                _ = await Assert.That(read).IsEqualTo(new CacheValueResult<long>(true, 1L));
-            }
-        }
-        catch (Exception exception) when (exception is SquirixTransportException or CommitOutcomeUnknownException)
-        {
-            failures.Enqueue($"{operation.Index}: write={operation.Write}, group={FailoverSteps.ThreeNodes[operation.Index % 3]}, ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F2}, {exception.GetType().Name}: {exception.Message}");
-        }
-        finally
-        {
-            durations[operation.Index] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        }
     }
 }

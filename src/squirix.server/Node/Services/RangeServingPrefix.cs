@@ -26,24 +26,14 @@ internal sealed class RangeServingPrefix
         ControlPrefix = this;
     }
 
-    internal RangeReceiptBudget Retained { get; }
-
-    internal RangeReceiptBudget Used => Retained.Add(_replay.Incoming);
-
     /// <summary>Gets the preceding control boundary for validated data mutations. It cannot authorize reads or changes to frozen state.</summary>
     internal RangeServingPrefix ControlPrefix { get; private init; }
 
     internal RangeGroupImage Image { get; }
 
-    internal static RangeServingPrefix Recover(Guid cluster, string group, ulong configuration, HandoffLogPosition applied, ReadOnlySpan<byte> bytes)
-    {
-        var image = RangeGroupImage.Unpack(bytes);
-        var invalid = !Guid.TryParseExact(group, "N", out var id) || image.Cluster != cluster || image.Group != id ||
-            image.Configuration != configuration || image.Applied != applied;
-        return invalid
-            ? throw new InvalidDataException("Range ownership does not match the applied group boundary.")
-            : new RangeServingPrefix(image);
-    }
+    internal RangeReceiptBudget Retained { get; }
+
+    internal RangeReceiptBudget Used => Retained.Add(_replay.Incoming);
 
     internal static bool Inside(RangeTransferIdentity transfer, ulong hash, string cache, string key)
     {
@@ -52,31 +42,22 @@ internal sealed class RangeServingPrefix
 
         var name = WireReader.Utf8.GetBytes(cache);
         var bytes = WireReader.Utf8.GetBytes(key);
-        return (transfer.After == null || Compare(transfer.After) > 0) &&
-            (transfer.Through == null || Compare(transfer.Through) <= 0);
+        return (transfer.After == null || Compare(transfer.After) > 0) && (transfer.Through == null || Compare(transfer.Through) <= 0);
 
         int Compare(HandoffBoundary cursor)
         {
             var other = Convert.FromHexString(cursor.Key);
-            return RangeTupleComparer.Compare(
-                hash,
-                name,
-                bytes,
-                RangePartitioner.HashUtf8(other),
-                Convert.FromHexString(cursor.Namespace),
-                other);
+            return RangeTupleComparer.Compare(hash, name, bytes, RangePartitioner.HashUtf8(other), Convert.FromHexString(cursor.Namespace), other);
         }
     }
 
-    internal bool TryReserve(ReadOnlySpan<byte> firstChunk, out RangeReceiptBudget reservation)
+    internal static RangeServingPrefix Recover(Guid cluster, string group, ulong configuration, HandoffLogPosition applied, ReadOnlySpan<byte> bytes)
     {
-        var pending = _replay.Incoming;
-        return RangeRetryCheckpoint.TryMeasureImport(firstChunk, out reservation) &&
-            reservation.FitsImports(Image.Imports.Length, pending) && Retained.Add(pending).Add(reservation).Fits();
+        var image = RangeGroupImage.Unpack(bytes);
+        var invalid = !Guid.TryParseExact(group, "N", out var id) || image.Cluster != cluster || image.Group != id || image.Configuration != configuration ||
+                      image.Applied != applied;
+        return invalid ? throw new InvalidDataException("Range ownership does not match the applied group boundary.") : new RangeServingPrefix(image);
     }
-
-    internal RangeServingPrefix AfterTransfer(RangeGroupImage image, RangeTransferReplay replay) =>
-        ReferenceEquals(image.Receipts, Image.Receipts) ? new RangeServingPrefix(image, replay, Retained) : new RangeServingPrefix(image, replay);
 
     internal RangeServingPrefix AfterMutation(RangeGroupImage image, RangeTransferReplay replay)
     {
@@ -86,16 +67,20 @@ internal sealed class RangeServingPrefix
         return new RangeServingPrefix(image, replay, retained) { ControlPrefix = ControlPrefix };
     }
 
-    internal bool Matches(Guid cluster, Guid group, ulong configuration, HandoffLogPosition applied) =>
-        Image.Cluster == cluster && Image.Group == group && Image.Configuration == configuration && Image.Applied == applied;
+    internal RangeServingPrefix AfterTransfer(RangeGroupImage image, RangeTransferReplay replay) => ReferenceEquals(image.Receipts, Image.Receipts)
+        ? new RangeServingPrefix(image, replay, Retained)
+        : new RangeServingPrefix(image, replay);
 
-    internal bool CanReconfigure(ulong applied, ulong configuration) =>
-        Image.Applied.Index == applied && Image.Configuration == configuration && !_replay.Pins(applied);
+    internal bool CanReconfigure(ulong applied, ulong configuration) => Image.Applied.Index == applied && Image.Configuration == configuration && !_replay.Pins(applied);
 
-    internal RangeTransferReplay ForkReplay() => _replay.Fork();
-
-    internal bool Covers(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key, ClusterDirectHint? direct = null) =>
-        CoversCore(cluster, new HandoffLogPosition(applied, term), configuration, cache, key, false, direct);
+    internal bool Covers(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key, ClusterDirectHint? direct = null) => CoversCore(
+        cluster,
+        new HandoffLogPosition(applied, term),
+        configuration,
+        cache,
+        key,
+        false,
+        direct);
 
     /// <summary>
     /// A geometry barrier suspends serving without transferring the physical data to a different group.
@@ -108,8 +93,15 @@ internal sealed class RangeServingPrefix
     /// <param name="cache">The cache being inspected.</param>
     /// <param name="key">The cache key.</param>
     /// <returns>Whether the evidence covers the physical state.</returns>
-    internal bool CoversPhysical(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key) =>
-        CoversCore(cluster, new HandoffLogPosition(applied, term), configuration, cache, key, true);
+    internal bool CoversPhysical(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key) => CoversCore(
+        cluster,
+        new HandoffLogPosition(applied, term),
+        configuration,
+        cache,
+        key,
+        true);
+
+    internal RangeTransferReplay ForkReplay() => _replay.Fork();
 
     internal bool HasSourceFence(string cache, string key)
     {
@@ -117,29 +109,31 @@ internal sealed class RangeServingPrefix
         foreach (var record in _replay.Participants)
         {
             var transfer = record.Identity;
-            if (record.Step == RangeTransferStep.Freeze && transfer.Parent.Owner == Image.Group &&
-                transfer.Start <= hash && hash < transfer.End && Inside(transfer, hash, cache, key))
+            if (record.Step == RangeTransferStep.Freeze && transfer.Parent.Owner == Image.Group && transfer.Start <= hash && hash < transfer.End &&
+                Inside(transfer, hash, cache, key))
                 return true;
         }
 
         return false;
     }
 
-    private bool CoversCore(
-        Guid cluster,
-        HandoffLogPosition applied,
-        ulong configuration,
-        string cache,
-        string key,
-        bool physical,
-        ClusterDirectHint? direct = null)
+    internal bool Matches(Guid cluster, Guid group, ulong configuration, HandoffLogPosition applied) =>
+        Image.Cluster == cluster && Image.Group == group && Image.Configuration == configuration && Image.Applied == applied;
+
+    internal bool TryReserve(ReadOnlySpan<byte> firstChunk, out RangeReceiptBudget reservation)
     {
-        if (cluster != Image.Cluster || applied.Index != Image.Applied.Index || Image.Applied.Term != applied.Term ||
-            configuration != Image.Configuration || string.IsNullOrEmpty(key))
+        var pending = _replay.Incoming;
+        return RangeRetryCheckpoint.TryMeasureImport(firstChunk, out reservation) && reservation.FitsImports(Image.Imports.Length, pending) &&
+               Retained.Add(pending).Add(reservation).Fits();
+    }
+
+    private bool CoversCore(Guid cluster, HandoffLogPosition applied, ulong configuration, string cache, string key, bool physical, ClusterDirectHint? direct = null)
+    {
+        if (cluster != Image.Cluster || applied.Index != Image.Applied.Index || Image.Applied.Term != applied.Term || configuration != Image.Configuration ||
+            string.IsNullOrEmpty(key))
             return false;
 
-        if (direct is { } hint && (hint.Range is not { } stamp || stamp.Cluster != cluster ||
-            stamp.Configuration != configuration || hint.Term != applied.Term))
+        if (direct is { } hint && (hint.Range is not { } stamp || stamp.Cluster != cluster || stamp.Configuration != configuration || hint.Term != applied.Term))
             return false;
 
         if (Image.Quota != null)
@@ -149,41 +143,6 @@ internal sealed class RangeServingPrefix
         {
             if (string.Equals(grant.Cache, cache, StringComparison.Ordinal))
                 return Owns(cache, key, physical, direct);
-        }
-
-        return false;
-    }
-
-    private bool Owns(string cache, string key, bool physical, ClusterDirectHint? direct)
-    {
-        var hash = RangePartitioner.Hash(key);
-        if (!physical && _replay.GeometryBlocks(hash, (UInt128)hash + 1))
-            return false;
-        foreach (var record in _replay.Participants)
-        {
-            var transfer = record.Identity;
-            if (record.Step == RangeTransferStep.Publish && transfer.Through != null &&
-                hash >= transfer.Start && hash < transfer.End && !_replay.IsClosed(transfer) &&
-                Inside(transfer, hash, cache, key))
-            {
-                return direct == null || (direct is { Range: { } overlay } expected && overlay.Attempt == transfer.Attempt &&
-                    overlay.RangeId == transfer.Parent.Id && expected.Epoch == transfer.Parent.Epoch);
-            }
-        }
-
-        return OwnsRoute(hash, cache, key, direct);
-    }
-
-    private bool OwnsRoute(ulong hash, string cache, string key, ClusterDirectHint? direct)
-    {
-        foreach (var route in Image.Owned)
-        {
-            if (hash < route.Start || hash >= route.End)
-                continue;
-
-            var stale = direct is { } hint &&
-                (hint.Range is not { } stamp || stamp.Attempt != Guid.Empty || stamp.RangeId != route.Id || hint.Epoch != route.Epoch);
-            return !stale && !IsFenced(in route, hash, cache, key);
         }
 
         return false;
@@ -209,6 +168,39 @@ internal sealed class RangeServingPrefix
 
             if (Inside(transfer, hash, cache, key))
                 return true;
+        }
+
+        return false;
+    }
+
+    private bool Owns(string cache, string key, bool physical, ClusterDirectHint? direct)
+    {
+        var hash = RangePartitioner.Hash(key);
+        if (!physical && _replay.GeometryBlocks(hash, (UInt128)hash + 1))
+            return false;
+        foreach (var record in _replay.Participants)
+        {
+            var transfer = record.Identity;
+            if (record.Step == RangeTransferStep.Publish && transfer.Through != null && hash >= transfer.Start && hash < transfer.End && !_replay.IsClosed(transfer) &&
+                Inside(transfer, hash, cache, key))
+            {
+                return direct == null || (direct is { Range: { } overlay } expected && overlay.Attempt == transfer.Attempt && overlay.RangeId == transfer.Parent.Id &&
+                                          expected.Epoch == transfer.Parent.Epoch);
+            }
+        }
+
+        return OwnsRoute(hash, cache, key, direct);
+    }
+
+    private bool OwnsRoute(ulong hash, string cache, string key, ClusterDirectHint? direct)
+    {
+        foreach (var route in Image.Owned)
+        {
+            if (hash < route.Start || hash >= route.End)
+                continue;
+
+            var stale = direct is { } hint && (hint.Range is not { } stamp || stamp.Attempt != Guid.Empty || stamp.RangeId != route.Id || hint.Epoch != route.Epoch);
+            return !stale && !IsFenced(in route, hash, cache, key);
         }
 
         return false;

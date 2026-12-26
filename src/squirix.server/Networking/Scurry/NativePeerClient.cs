@@ -24,18 +24,18 @@ namespace Squirix.Server.Networking.Scurry;
 /// <summary>Multiplexes correlated requests over a bounded pool of mutually authenticated peer streams.</summary>
 internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposable
 {
+    private static readonly TimeSpan ElectionConnectTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan IdleScanInterval = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan ElectionConnectTimeout = TimeSpan.FromSeconds(3);
 
     private readonly PeerHostAddresses _addresses;
     private readonly TrackedConnections _connections;
     private readonly (TimeSpan Timeout, TimeProvider Clock) _dial;
     private readonly (byte[] Bytes, bool IsDigest) _fingerprint;
     private readonly (PeerLane Regular, PeerLane Delegated, PeerLane Transfer) _lanes = (new PeerLane(PeerFrames.MaxInFlight), new PeerLane(1), new PeerLane(1));
-    private readonly CancellationTokenSource _shutdown = new();
     private readonly string _peer;
     private readonly Func<CancellationToken, ValueTask<EndPoint>>? _resolveEndpoint;
+    private readonly CancellationTokenSource _shutdown = new();
     private readonly Lock _sync = new();
     private readonly SslClientAuthenticationOptions _tls;
     private readonly PeerHandshakeVerifier _verifier;
@@ -43,7 +43,14 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
     private ITimer? _idleMonitor;
     private long _lastDialTimeout;
 
-    internal NativePeerClient((Uri Address, string Id) target, MtlsCertificate material, PeerHandshakeVerifier verifier, TrackedConnections connections, (TimeSpan Timeout, TimeProvider Clock) dial, string? fingerprint, PeerSocketOptions? options = null)
+    internal NativePeerClient(
+        (Uri Address, string Id) target,
+        MtlsCertificate material,
+        PeerHandshakeVerifier verifier,
+        TrackedConnections connections,
+        (TimeSpan Timeout, TimeProvider Clock) dial,
+        string? fingerprint,
+        PeerSocketOptions? options = null)
     {
         var (address, peer) = target;
         _addresses = new PeerHostAddresses(new DnsEndPoint(address.DnsSafeHost, address.Port), Dns.GetHostAddressesAsync);
@@ -80,14 +87,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
     }
 
     public Task<T> SendAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, CancellationToken cancellationToken)
-        where T : WireMessage =>
-        SendWithDeadlineAsync(operation, request, parser, null, cancellationToken);
-
-    public Task<T> SendWithDeadlineAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, ServerDeadlineBudget? budget, CancellationToken cancellationToken)
-        where T : WireMessage =>
-        budget is { } deadline
-            ? SendWithinBudgetAsync(operation, request, parser, deadline, cancellationToken)
-            : ExchangeAsync(operation, request, parser, null, null, cancellationToken);
+        where T : WireMessage => SendWithDeadlineAsync(operation, request, parser, null, cancellationToken);
 
     /// <inheritdoc />
     public Task<T> SendElectionAsync<T>(
@@ -96,19 +96,22 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         WireParser<T> parser,
         (TimeSpan Timeout, TimeProvider Clock) replyBudget,
         CancellationToken cancellationToken)
-        where T : WireMessage =>
-        ExchangeAsync(operation, request, parser, replyBudget, null, cancellationToken);
+        where T : WireMessage => ExchangeAsync(operation, request, parser, replyBudget, null, cancellationToken);
 
-    internal static SslClientAuthenticationOptions CreateTlsOptions(string host, string peer, MtlsCertificate material, PeerHandshakeVerifier verifier) =>
-        PeerClientTls.Create(
-            host,
-            material,
-            PeerFrames.Protocol,
-            (_, presented, _, _) => presented is X509Certificate2 certificate && verifier.VerifyExpectedPeer(certificate, peer));
+    public Task<T> SendWithDeadlineAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, ServerDeadlineBudget? budget, CancellationToken cancellationToken)
+        where T : WireMessage =>
+        budget is { } deadline
+            ? SendWithinBudgetAsync(operation, request, parser, deadline, cancellationToken)
+            : ExchangeAsync(operation, request, parser, null, null, cancellationToken);
+
+    internal static SslClientAuthenticationOptions CreateTlsOptions(string host, string peer, MtlsCertificate material, PeerHandshakeVerifier verifier) => PeerClientTls.Create(
+        host,
+        material,
+        PeerFrames.Protocol,
+        (_, presented, _, _) => presented is X509Certificate2 certificate && verifier.VerifyExpectedPeer(certificate, peer));
 
     internal static Task<T> ReadReplyAsync<T>(Stream stream, WireParser<T> parser, Memory<byte> header, CancellationToken cancellationToken)
-        where T : WireMessage =>
-        ReplyReader.ReadAsync(stream, parser, header, cancellationToken);
+        where T : WireMessage => ReplyReader.ReadAsync(stream, parser, header, cancellationToken);
 
     internal static string TraceText(string? value, int limit, out int byteCount)
     {
@@ -133,13 +136,40 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         return string.Empty;
     }
 
-    private static TimedCancellation? StartReplyTimeout(PeerOperation operation, (TimeSpan Timeout, TimeProvider Clock)? vote, ServerDeadlineBudget? budget, CancellationToken parent)
+    private static TimedCancellation? StartReplyTimeout(
+        PeerOperation operation,
+        (TimeSpan Timeout, TimeProvider Clock)? vote,
+        ServerDeadlineBudget? budget,
+        CancellationToken parent)
     {
         if (vote == null && (budget != null || operation == PeerOperation.TransferReplicaState))
             return null;
 
         var (timeout, clock) = vote ?? (RpcAttemptTimeout.OperationDeadline, TimeProvider.System);
         return new TimedCancellation(timeout, clock, parent);
+    }
+
+    private async ValueTask<PeerLane> AcquireWriterAsync(PeerOperation operation, (TimeSpan Timeout, TimeProvider Clock)? election, CancellationToken token)
+    {
+        using var admission = election is { } vote ? new TimedCancellation(vote.Timeout, vote.Clock, token) : null;
+        var waiting = admission?.Token ?? token;
+        var lane = operation switch
+        {
+            PeerOperation.RespForward => _lanes.Delegated,
+            PeerOperation.TransferReplicaState or PeerOperation.RangeHandoff => _lanes.Transfer,
+            _ => _lanes.Regular,
+        };
+        await lane.Capacity.WaitAsync(waiting).ConfigureAwait(false);
+        try
+        {
+            await lane.Writer.WaitAsync(waiting).ConfigureAwait(false);
+            return lane;
+        }
+        catch
+        {
+            lane.Capacity.Release();
+            throw;
+        }
     }
 
     private ITimer CreateIdleMonitor()
@@ -155,18 +185,35 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         }
     }
 
-    private async Task<T> SendWithinBudgetAsync<T>(PeerOperation operation, WireMessage request, WireParser<T> parser, ServerDeadlineBudget budget, CancellationToken cancellationToken)
-        where T : WireMessage
+    private (PeerFrames.Request Frame, RequestMetadata Metadata) CreateRequest(PeerOperation operation, int size)
     {
-        var ticks = PeerDeadline.RemainingBudget(budget)!.Value;
-        using var timeout = new TimedCancellation(TimeSpan.FromTicks(ticks), budget.Clock, cancellationToken);
+        var activity = Activity.Current;
+        var context = activity is { IdFormat: ActivityIdFormat.W3C } ? activity.Context : default;
+        var binaryParent = context.TraceId != default && context.SpanId != default;
+        var parentBytes = WireTraceParent.ByteCount;
+        var parent = binaryParent ? string.Empty : TraceText(activity?.Id, Frames.MaxTraceParentLength, out parentBytes);
+        var state = TraceText(activity?.TraceStateString, Frames.MaxTraceStateLength, out var stateBytes);
+        var frame = new PeerFrames.Request(size, -1, operation, _fingerprint.Bytes.Length, parentBytes, stateBytes, _fingerprint.IsDigest, binaryParent);
+        return (frame, new RequestMetadata(parent, state, context));
+    }
+
+    private async ValueTask<Stream> DialAsync(CancellationToken handshake, CancellationToken cancellationToken)
+    {
+        using var dial = new TimedCancellation(_dial.Timeout, _dial.Clock, handshake);
+        var dialToken = dial.Token;
         try
         {
-            return await ExchangeAsync(operation, request, parser, null, budget, timeout.Token).ConfigureAwait(false);
+            var endpoint = _resolveEndpoint == null ? _addresses.Endpoint : await _resolveEndpoint(dialToken).ConfigureAwait(false);
+            var addresses = _resolveEndpoint == null ? await _addresses.ResolveAsync(dialToken).ConfigureAwait(false) : null;
+            var network = await TrackedConnectionStream.ConnectAsync(_connections, endpoint, dialToken, addresses).ConfigureAwait(false);
+            _ = Interlocked.Exchange(ref _lastDialTimeout, 0);
+            return network;
         }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new ServerCallException(FrameStatus.DeadlineExceeded, "Request deadline exceeded.");
+            if (_fingerprint.Bytes.Length != 0)
+                _ = Interlocked.Exchange(ref _lastDialTimeout, _dial.Clock.GetTimestamp());
+            throw new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.TimedOut));
         }
     }
 
@@ -239,16 +286,103 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         }
     }
 
-    private (PeerFrames.Request Frame, RequestMetadata Metadata) CreateRequest(PeerOperation operation, int size)
+    private async ValueTask<PeerSession> GetSessionAsync(PeerLane lane, TimeProvider? electionClock, PeerExchangeTiming? timing, CancellationToken cancellationToken)
     {
-        var activity = Activity.Current;
-        var context = activity is { IdFormat: ActivityIdFormat.W3C } ? activity.Context : default;
-        var binaryParent = context.TraceId != default && context.SpanId != default;
-        var parentBytes = WireTraceParent.ByteCount;
-        var parent = binaryParent ? string.Empty : TraceText(activity?.Id, Frames.MaxTraceParentLength, out parentBytes);
-        var state = TraceText(activity?.TraceStateString, Frames.MaxTraceStateLength, out var stateBytes);
-        var frame = new PeerFrames.Request(size, -1, operation, _fingerprint.Bytes.Length, parentBytes, stateBytes, _fingerprint.IsDigest, binaryParent);
-        return (frame, new RequestMetadata(parent, state, context));
+        CancellationToken shutdown;
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            if (lane.Session is { } session)
+            {
+                if (session is { CanReuse: true, RemoteCertificate: X509Certificate2 cert } && _verifier.VerifyExpectedPeer(cert, _peer))
+                    return session;
+                session.Close(new IOException("The peer connection can no longer be reused."));
+            }
+
+            shutdown = _shutdown.Token;
+        }
+
+        ThrowIfRecentDialTimedOut();
+        timing?.Dial = Stopwatch.GetTimestamp();
+
+        // Allow a cold election connection time for TLS while preserving the dial timeout.
+        var (limit, clock) = electionClock == null ? (HandshakeTimeout, TimeProvider.System) : (ElectionConnectTimeout, electionClock);
+        using var coldDeadline = new CancellationTokenSource(limit, clock);
+        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, coldDeadline.Token, shutdown);
+
+        var network = await DialAsync(handshake.Token, cancellationToken).ConfigureAwait(false);
+        PeerSession? connection = new(network, lane, _sync);
+        try
+        {
+            timing?.Tls = Stopwatch.GetTimestamp();
+            await connection.AuthenticateAsClientAsync(_tls, handshake.Token).ConfigureAwait(false);
+            if (electionClock != null)
+                handshake.Token.ThrowIfCancellationRequested();
+
+            if (connection.NegotiatedApplicationProtocol != PeerFrames.Protocol)
+                throw new AuthenticationException("The node did not negotiate the required Squirix peer protocol.");
+            lock (_sync)
+            {
+                ObjectDisposedException.ThrowIf(_closed, this);
+                lane.Session = connection;
+                _idleMonitor ??= CreateIdleMonitor();
+                connection.StartReader();
+                var owned = connection;
+                connection = null;
+                return owned;
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.TimedOut));
+        }
+        finally
+        {
+            if (connection != null)
+                await connection.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private void RemoveClosedSessions()
+    {
+        lock (_sync)
+        {
+            _lanes.Delegated.Session?.Expire();
+            _lanes.Regular.Session?.Expire();
+            _lanes.Transfer.Session?.Expire();
+            if (_lanes.Regular.Session == null && _lanes.Transfer.Session == null && _lanes.Delegated.Session == null)
+            {
+                _idleMonitor?.Dispose();
+                _idleMonitor = null;
+            }
+        }
+    }
+
+    private async Task<T> SendWithinBudgetAsync<T>(
+        PeerOperation operation,
+        WireMessage request,
+        WireParser<T> parser,
+        ServerDeadlineBudget budget,
+        CancellationToken cancellationToken)
+        where T : WireMessage
+    {
+        var ticks = PeerDeadline.RemainingBudget(budget)!.Value;
+        using var timeout = new TimedCancellation(TimeSpan.FromTicks(ticks), budget.Clock, cancellationToken);
+        try
+        {
+            return await ExchangeAsync(operation, request, parser, null, budget, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new ServerCallException(FrameStatus.DeadlineExceeded, "Request deadline exceeded.");
+        }
+    }
+
+    private void ThrowIfRecentDialTimedOut()
+    {
+        var timedOut = Interlocked.Read(ref _lastDialTimeout);
+        if (timedOut != 0 && _dial.Clock.GetElapsedTime(timedOut) < _dial.Timeout)
+            throw new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.TimedOut));
     }
 
     private async Task WriteFrameAsync(PeerSession session, WireMessage request, PeerFrames.Request frame, RequestMetadata metadata, CancellationToken token)
@@ -314,127 +448,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
         _ = PeerFrames.Text.GetBytes(metadata.State, header[(offset + frame.Parent)..]);
     }
 
-    private void RemoveClosedSessions()
-    {
-        lock (_sync)
-        {
-            _lanes.Delegated.Session?.Expire();
-            _lanes.Regular.Session?.Expire();
-            _lanes.Transfer.Session?.Expire();
-            if (_lanes.Regular.Session == null && _lanes.Transfer.Session == null && _lanes.Delegated.Session == null)
-            {
-                _idleMonitor?.Dispose();
-                _idleMonitor = null;
-            }
-        }
-    }
-
-    private async ValueTask<PeerLane> AcquireWriterAsync(PeerOperation operation, (TimeSpan Timeout, TimeProvider Clock)? election, CancellationToken token)
-    {
-        using var admission = election is { } vote ? new TimedCancellation(vote.Timeout, vote.Clock, token) : null;
-        var waiting = admission?.Token ?? token;
-        var lane = operation switch
-        {
-            PeerOperation.RespForward => _lanes.Delegated,
-            PeerOperation.TransferReplicaState or PeerOperation.RangeHandoff => _lanes.Transfer,
-            _ => _lanes.Regular,
-        };
-        await lane.Capacity.WaitAsync(waiting).ConfigureAwait(false);
-        try
-        {
-            await lane.Writer.WaitAsync(waiting).ConfigureAwait(false);
-            return lane;
-        }
-        catch
-        {
-            lane.Capacity.Release();
-            throw;
-        }
-    }
-
-    private async ValueTask<PeerSession> GetSessionAsync(PeerLane lane, TimeProvider? electionClock, PeerExchangeTiming? timing, CancellationToken cancellationToken)
-    {
-        CancellationToken shutdown;
-        lock (_sync)
-        {
-            ObjectDisposedException.ThrowIf(_closed, this);
-            if (lane.Session is { } session)
-            {
-                if (session is { CanReuse: true, RemoteCertificate: X509Certificate2 cert } && _verifier.VerifyExpectedPeer(cert, _peer))
-                    return session;
-                session.Close(new IOException("The peer connection can no longer be reused."));
-            }
-
-            shutdown = _shutdown.Token;
-        }
-
-        ThrowIfRecentDialTimedOut();
-        timing?.Dial = Stopwatch.GetTimestamp();
-
-        // Allow a cold election connection time for TLS while preserving the dial timeout.
-        var (limit, clock) = electionClock == null ? (HandshakeTimeout, TimeProvider.System) : (ElectionConnectTimeout, electionClock);
-        using var coldDeadline = new CancellationTokenSource(limit, clock);
-        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, coldDeadline.Token, shutdown);
-
-        var network = await DialAsync(handshake.Token, cancellationToken).ConfigureAwait(false);
-        PeerSession? connection = new(network, lane, _sync);
-        try
-        {
-            timing?.Tls = Stopwatch.GetTimestamp();
-            await connection.AuthenticateAsClientAsync(_tls, handshake.Token).ConfigureAwait(false);
-            if (electionClock != null)
-                handshake.Token.ThrowIfCancellationRequested();
-
-            if (connection.NegotiatedApplicationProtocol != PeerFrames.Protocol)
-                throw new AuthenticationException("The node did not negotiate the required Squirix peer protocol.");
-            lock (_sync)
-            {
-                ObjectDisposedException.ThrowIf(_closed, this);
-                lane.Session = connection;
-                _idleMonitor ??= CreateIdleMonitor();
-                connection.StartReader();
-                var owned = connection;
-                connection = null;
-                return owned;
-            }
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.TimedOut));
-        }
-        finally
-        {
-            if (connection != null)
-                await connection.DisposeAsync().ConfigureAwait(false);
-        }
-    }
-
-    private async ValueTask<Stream> DialAsync(CancellationToken handshake, CancellationToken cancellationToken)
-    {
-        using var dial = new TimedCancellation(_dial.Timeout, _dial.Clock, handshake);
-        var dialToken = dial.Token;
-        try
-        {
-            var endpoint = _resolveEndpoint == null ? _addresses.Endpoint : await _resolveEndpoint(dialToken).ConfigureAwait(false);
-            var addresses = _resolveEndpoint == null ? await _addresses.ResolveAsync(dialToken).ConfigureAwait(false) : null;
-            var network = await TrackedConnectionStream.ConnectAsync(_connections, endpoint, dialToken, addresses).ConfigureAwait(false);
-            _ = Interlocked.Exchange(ref _lastDialTimeout, 0);
-            return network;
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            if (_fingerprint.Bytes.Length != 0)
-                _ = Interlocked.Exchange(ref _lastDialTimeout, _dial.Clock.GetTimestamp());
-            throw new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.TimedOut));
-        }
-    }
-
-    private void ThrowIfRecentDialTimedOut()
-    {
-        var timedOut = Interlocked.Read(ref _lastDialTimeout);
-        if (timedOut != 0 && _dial.Clock.GetElapsedTime(timedOut) < _dial.Timeout)
-            throw new SocketException(Unsafe.BitCast<SocketError, int>(SocketError.TimedOut));
-    }
+    private sealed record RequestMetadata(string Parent, string State, ActivityContext Context);
 
     private static class ReplyReader
     {
@@ -446,27 +460,12 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
             return await ReadBodyAsync(stream, parser, header, dimensions, cancellationToken).ConfigureAwait(false);
         }
 
-        internal static async ValueTask<(int Status, int Size)> ReadDimensionsAsync(Stream stream, Memory<byte> header, CancellationToken cancellationToken)
-        {
-            (int Status, int Size) dimensions;
-            try
-            {
-                dimensions = PeerFrames.ReadReply(header.Span);
-                if (dimensions.Size == Frames.ExtendedSize)
-                {
-                    await stream.ReadExactlyAsync(header[..Frames.ExtendedReplyBytes], cancellationToken).ConfigureAwait(false);
-                    dimensions.Size = Frames.ReadExtendedSize(header.Span);
-                }
-            }
-            catch (InvalidDataException error)
-            {
-                throw new ServerCallException(FrameStatus.DataLoss, "Malformed peer response header.", error);
-            }
-
-            return dimensions;
-        }
-
-        internal static async Task<T> ReadBodyAsync<T>(Stream stream, WireParser<T> parser, Memory<byte> header, (int Status, int Size) dimensions, CancellationToken cancellationToken)
+        internal static async Task<T> ReadBodyAsync<T>(
+            Stream stream,
+            WireParser<T> parser,
+            Memory<byte> header,
+            (int Status, int Size) dimensions,
+            CancellationToken cancellationToken)
             where T : WireMessage
         {
             var (status, size) = dimensions;
@@ -495,7 +494,9 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
                 {
                     var offset = PlaceReplyPrefix(buffer, prefix);
                     await stream.ReadExactlyAsync(buffer.AsMemory(offset, size - offset), cancellationToken).ConfigureAwait(false);
-                    return status == 0 ? parser.ParseFrom(buffer, 0, size) : throw new ServerCallException(Unsafe.BitCast<int, FrameStatus>(status), BinaryCallError.Parser.ParseFrom(buffer, 0, size));
+                    return status == 0
+                        ? parser.ParseFrom(buffer, 0, size)
+                        : throw new ServerCallException(Unsafe.BitCast<int, FrameStatus>(status), BinaryCallError.Parser.ParseFrom(buffer, 0, size));
                 }
                 finally
                 {
@@ -506,6 +507,35 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
             {
                 throw new ServerCallException(FrameStatus.DataLoss, "Malformed peer response.");
             }
+        }
+
+        internal static async ValueTask<(int Status, int Size)> ReadDimensionsAsync(Stream stream, Memory<byte> header, CancellationToken cancellationToken)
+        {
+            (int Status, int Size) dimensions;
+            try
+            {
+                dimensions = PeerFrames.ReadReply(header.Span);
+                if (dimensions.Size == Frames.ExtendedSize)
+                {
+                    await stream.ReadExactlyAsync(header[..Frames.ExtendedReplyBytes], cancellationToken).ConfigureAwait(false);
+                    dimensions.Size = Frames.ReadExtendedSize(header.Span);
+                }
+            }
+            catch (InvalidDataException error)
+            {
+                throw new ServerCallException(FrameStatus.DataLoss, "Malformed peer response header.", error);
+            }
+
+            return dimensions;
+        }
+
+        private static int PlaceReplyPrefix(byte[] buffer, byte? prefix)
+        {
+            if (prefix is not { } value)
+                return 0;
+
+            buffer[0] = value;
+            return 1;
         }
 
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -519,16 +549,5 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
             // The response may outlive this connection while its bytes are encoded for the SDK.
             return parser.ParseBorrowed(body);
         }
-
-        private static int PlaceReplyPrefix(byte[] buffer, byte? prefix)
-        {
-            if (prefix is not { } value)
-                return 0;
-
-            buffer[0] = value;
-            return 1;
-        }
     }
-
-    private sealed record RequestMetadata(string Parent, string State, ActivityContext Context);
 }

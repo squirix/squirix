@@ -40,6 +40,28 @@ public sealed class VerifiedPeerCertificatesTests : ServerUnitTestBase
         _ = await Assert.That(chains.ChainBuilds).IsEqualTo(1L);
     }
 
+    /// <summary>Verifies each connection certificate reports its own expiry once.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ExpiryIsLoggedPerConnectionCertificate(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
+        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
+        using var first = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, "node-b", clock.GetUtcNow().AddHours(-1), clock.GetUtcNow().AddHours(1));
+        using var second = X509CertificateLoader.LoadCertificate(first.RawData);
+        var log = new EventRecordingLogger();
+        var peers = new VerifiedPeerCertificates(CreateChains(bundle), ["node-b"], clock, log);
+
+        _ = await Assert.That(peers.TryVerify(first, out _)).IsTrue();
+        _ = await Assert.That(peers.TryVerify(second, out _)).IsTrue();
+        clock.Advance(TimeSpan.FromHours(2));
+        _ = await Assert.That(peers.TryVerify(first, out _)).IsFalse();
+        _ = await Assert.That(peers.TryVerify(second, out _)).IsFalse();
+        _ = await Assert.That(peers.TryVerify(first, out _)).IsFalse();
+
+        _ = await Assert.That(log.Count(ExpiredEventId)).IsEqualTo(2);
+    }
+
     /// <summary>Verifies a certificate that expires while its connection is open is logged once with its NodeId, however many calls are refused.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -65,28 +87,6 @@ public sealed class VerifiedPeerCertificatesTests : ServerUnitTestBase
         _ = await Assert.That(level).IsEqualTo(ServerLogLevel.Warning);
     }
 
-    /// <summary>Verifies each connection certificate reports its own expiry once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ExpiryIsLoggedPerConnectionCertificate(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
-        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
-        using var first = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, "node-b", clock.GetUtcNow().AddHours(-1), clock.GetUtcNow().AddHours(1));
-        using var second = X509CertificateLoader.LoadCertificate(first.RawData);
-        var log = new EventRecordingLogger();
-        var peers = new VerifiedPeerCertificates(CreateChains(bundle), ["node-b"], clock, log);
-
-        _ = await Assert.That(peers.TryVerify(first, out _)).IsTrue();
-        _ = await Assert.That(peers.TryVerify(second, out _)).IsTrue();
-        clock.Advance(TimeSpan.FromHours(2));
-        _ = await Assert.That(peers.TryVerify(first, out _)).IsFalse();
-        _ = await Assert.That(peers.TryVerify(second, out _)).IsFalse();
-        _ = await Assert.That(peers.TryVerify(first, out _)).IsFalse();
-
-        _ = await Assert.That(log.Count(ExpiredEventId)).IsEqualTo(2);
-    }
-
     /// <summary>Verifies the factory requires the topology and the mTLS material.</summary>
     [Test]
     public void FactoryRequiresArguments()
@@ -99,9 +99,7 @@ public sealed class VerifiedPeerCertificatesTests : ServerUnitTestBase
             material,
             cluster,
             static (m, c) => _ = VerifiedPeerCertificates.CreateIfEnabled(c!, m, TimeProvider.System, NullLogger.Instance));
-        _ = NodeExceptionAssert.For<ArgumentNullException>().Throws(
-            missing,
-            static m => _ = CreateWithTopology(m));
+        _ = NodeExceptionAssert.For<ArgumentNullException>().Throws(missing, static m => _ = CreateWithTopology(m));
     }
 
     /// <summary>Verifies a certificate checked before its validity starts is refused at the clock's time and not remembered as refused.</summary>
@@ -173,11 +171,11 @@ public sealed class VerifiedPeerCertificatesTests : ServerUnitTestBase
         _ = await Assert.That(chains.ChainBuilds).IsEqualTo(1L);
     }
 
+    private static PeerChainCache CreateChains(MtlsTestCertificateBundle bundle) => new(bundle.Ca, PeerChainCache.DefaultCapacity, PeerChainCache.DefaultMaxAge);
+
     private static VerifiedPeerCertificates? CreateWithTopology(MtlsCertificate? material) => VerifiedPeerCertificates.CreateIfEnabled(
         new TopologyOptions(new ServerPeer { NodeId = "node-b", Uri = new Uri("https://localhost:6001") }),
         material!,
         TimeProvider.System,
         NullLogger.Instance);
-
-    private static PeerChainCache CreateChains(MtlsTestCertificateBundle bundle) => new(bundle.Ca, PeerChainCache.DefaultCapacity, PeerChainCache.DefaultMaxAge);
 }

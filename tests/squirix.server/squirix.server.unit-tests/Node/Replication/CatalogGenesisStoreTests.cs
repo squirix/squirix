@@ -16,27 +16,6 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 /// <summary>Checks canonical genesis identity, local recovery and incompatible-volume refusal.</summary>
 public sealed class CatalogGenesisStoreTests
 {
-    /// <summary>Voters persist the same digest while recovering their own identities.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RecoversIdentityWithoutGenesisSettings(CancellationToken cancellationToken)
-    {
-        using var firstDir = new TempDirectory("genesis-first");
-        using var secondDir = new TempDirectory("genesis-second");
-        var manifest = Manifest();
-        var first = await new CatalogGenesisStore(firstDir).AuthorizeAsync("a", manifest, cancellationToken);
-        var second = await new CatalogGenesisStore(secondDir).AuthorizeAsync("b", manifest with { Voters = [manifest.Voters[2], manifest.Voters[0], manifest.Voters[1]] }, cancellationToken);
-        var returned = await new CatalogGenesisStore(firstDir).AuthorizeAsync("a", null, cancellationToken);
-
-        _ = await Assert.That(first.Digest.Length).IsEqualTo(64);
-        _ = await Assert.That(first.Digest).IsEqualTo(second.Digest);
-        _ = await Assert.That(first.Digest).IsEqualTo(returned.Digest);
-        _ = await Assert.That(returned.LocalNodeId).IsEqualTo("a");
-        _ = await Assert.That(returned.LocalIncarnation).IsEqualTo(manifest.Voters[0].Incarnation);
-        _ = await Assert.That(second.LocalIncarnation).IsEqualTo(manifest.Voters[1].Incarnation);
-        _ = await Assert.That(returned.Manifest.Voters[1].PeerAddress.AbsoluteUri).IsEqualTo("https://b.example:5100/");
-    }
-
     /// <summary>A conflicting manifest or local node leaves the persisted genesis file intact.</summary>
     /// <param name="wrongNode">Whether to supply a mismatched local identity.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -57,6 +36,30 @@ public sealed class CatalogGenesisStoreTests
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(attempted, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
         var after = await File.ReadAllBytesAsync(path, cancellationToken);
         _ = await Assert.That(after.AsSpan().SequenceEqual(before)).IsTrue();
+    }
+
+    /// <summary>Voters persist the same digest while recovering their own identities.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RecoversIdentityWithoutGenesisSettings(CancellationToken cancellationToken)
+    {
+        using var firstDir = new TempDirectory("genesis-first");
+        using var secondDir = new TempDirectory("genesis-second");
+        var manifest = Manifest();
+        var first = await new CatalogGenesisStore(firstDir).AuthorizeAsync("a", manifest, cancellationToken);
+        var second = await new CatalogGenesisStore(secondDir).AuthorizeAsync(
+            "b",
+            manifest with { Voters = [manifest.Voters[2], manifest.Voters[0], manifest.Voters[1]] },
+            cancellationToken);
+        var returned = await new CatalogGenesisStore(firstDir).AuthorizeAsync("a", null, cancellationToken);
+
+        _ = await Assert.That(first.Digest.Length).IsEqualTo(64);
+        _ = await Assert.That(first.Digest).IsEqualTo(second.Digest);
+        _ = await Assert.That(first.Digest).IsEqualTo(returned.Digest);
+        _ = await Assert.That(returned.LocalNodeId).IsEqualTo("a");
+        _ = await Assert.That(returned.LocalIncarnation).IsEqualTo(manifest.Voters[0].Incarnation);
+        _ = await Assert.That(second.LocalIncarnation).IsEqualTo(manifest.Voters[1].Incarnation);
+        _ = await Assert.That(returned.Manifest.Voters[1].PeerAddress.AbsoluteUri).IsEqualTo("https://b.example:5100/");
     }
 
     /// <summary>Fresh directories require explicit genesis and legacy durable state cannot be reused.</summary>
@@ -93,6 +96,8 @@ public sealed class CatalogGenesisStoreTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(repeated, static value => _ = value.Canonicalize());
     }
 
+    private static Guid Id(int index) => new(index, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
     private static GenesisManifest Manifest() => new(1, Id(10), [Voter("a", 1), Voter("b", 2), Voter("c", 3)]);
 
     private static CatalogNodeIdentity Voter(string id, int incarnation) => new(
@@ -101,6 +106,4 @@ public sealed class CatalogGenesisStoreTests
         new Uri($"https://{id}.example:5100"),
         new Uri($"https://{id}.example:6000"),
         new Uri($"rediss://{id}.example:7200"));
-
-    private static Guid Id(int index) => new(index, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }

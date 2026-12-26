@@ -15,6 +15,25 @@ namespace Squirix.Server.UnitTests.Acorin;
 [Immutable]
 public sealed class EstimateInsertTests
 {
+    /// <summary>Set, add and recovery insert with a known encoded length account exactly that length, replacing any previous accounting for the key.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task KnownLengthReachesEstimator(CancellationToken cancellationToken)
+    {
+        var estimator = new RecordingEstimator();
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, estimator);
+        var entry = new SlotEntry<SlotValue>(SlotValue.FromText("v"));
+
+        cache.Set(new SlotKey("ns", "a"), entry, cancellationToken, 1000);
+        _ = await Assert.That(cache.EstimatedBytes).IsEqualTo(1000L);
+
+        _ = await Assert.That(cache.TryAdd(new SlotKey("ns", "b"), entry, cancellationToken, 20)).IsTrue();
+        _ = await Assert.That(cache.EstimatedBytes).IsEqualTo(1020L);
+
+        await cache.InsertRecoveryAsync(new SlotKey("ns", "a"), entry, cancellationToken, 5);
+        _ = await Assert.That(cache.EstimatedBytes).IsEqualTo(25L);
+    }
+
     /// <summary>With a known encoded length and no relative expiration, the estimator is asked for the encoded length and never measures the entry.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -29,21 +48,6 @@ public sealed class EstimateInsertTests
         _ = await Assert.That(estimator.ForEncodedLengthCalls).IsEqualTo(1);
         _ = await Assert.That(estimator.EstimateBytesCalls).IsEqualTo(0);
         _ = await Assert.That(cache.EstimatedBytes).IsEqualTo(4242L);
-    }
-
-    /// <summary>Without a known encoded length, the entry is measured.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task UnknownLengthIsMeasured(CancellationToken cancellationToken)
-    {
-        var estimator = new RecordingEstimator();
-        var cache = new NodeCache<SlotValue>(TimeProvider.System, estimator);
-        var key = new SlotKey("ns", "k");
-
-        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("v")), cancellationToken);
-
-        _ = await Assert.That(estimator.EstimateBytesCalls).IsEqualTo(1);
-        _ = await Assert.That(estimator.ForEncodedLengthCalls).IsEqualTo(0);
     }
 
     /// <summary>A relative expiration is resolved to a deadline the known length does not cover, so the entry is measured even when a length is known.</summary>
@@ -63,23 +67,19 @@ public sealed class EstimateInsertTests
         _ = await Assert.That(cache.EstimatedBytes).IsEqualTo(7777L);
     }
 
-    /// <summary>Set, add and recovery insert with a known encoded length account exactly that length, replacing any previous accounting for the key.</summary>
+    /// <summary>Without a known encoded length, the entry is measured.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task KnownLengthReachesEstimator(CancellationToken cancellationToken)
+    public async Task UnknownLengthIsMeasured(CancellationToken cancellationToken)
     {
         var estimator = new RecordingEstimator();
         var cache = new NodeCache<SlotValue>(TimeProvider.System, estimator);
-        var entry = new SlotEntry<SlotValue>(SlotValue.FromText("v"));
+        var key = new SlotKey("ns", "k");
 
-        cache.Set(new SlotKey("ns", "a"), entry, cancellationToken, 1000);
-        _ = await Assert.That(cache.EstimatedBytes).IsEqualTo(1000L);
+        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("v")), cancellationToken);
 
-        _ = await Assert.That(cache.TryAdd(new SlotKey("ns", "b"), entry, cancellationToken, 20)).IsTrue();
-        _ = await Assert.That(cache.EstimatedBytes).IsEqualTo(1020L);
-
-        await cache.InsertRecoveryAsync(new SlotKey("ns", "a"), entry, cancellationToken, 5);
-        _ = await Assert.That(cache.EstimatedBytes).IsEqualTo(25L);
+        _ = await Assert.That(estimator.EstimateBytesCalls).IsEqualTo(1);
+        _ = await Assert.That(estimator.ForEncodedLengthCalls).IsEqualTo(0);
     }
 
     private sealed class RecordingEstimator : IEntrySizeEstimator<SlotValue>
@@ -100,10 +100,10 @@ public sealed class EstimateInsertTests
             return knownEncodedLength;
         }
 
-        public long MeasureValue(SlotValue value) => 0;
-
         public long EstimateBytesForMeasuredValue(SlotKey key, SlotEntry<SlotValue> entry, long measuredValue) => measuredValue;
 
         public bool HasUnknownPayloadMagnitude(SlotEntry<SlotValue> entry, bool isCounter) => false;
+
+        public long MeasureValue(SlotValue value) => 0;
     }
 }

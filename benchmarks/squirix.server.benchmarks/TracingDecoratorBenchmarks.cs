@@ -17,13 +17,13 @@ namespace Squirix.Server.Benchmarks;
 [SimpleJob(warmupCount: 2, iterationCount: 5)]
 public class TracingDecoratorBenchmarks
 {
-    private const int OperationsPerInvoke = 100_000;
     private const string CacheName = "bench";
     private const string KeyName = "key";
+    private const int OperationsPerInvoke = 100_000;
     private static readonly CacheKey Key = new(CacheName, KeyName);
     private static readonly byte[] Payload = new byte[256];
-    private readonly TracingCacheDecorator<string> _cache = new(new CompletedCache(), "node");
     private readonly TracingJournalCoordinatorDecorator _asyncJournal = new(new JournalDouble(true), new NoListenerTracer());
+    private readonly TracingCacheDecorator<string> _cache = new(new CompletedCache(), "node");
     private readonly TracingJournalCoordinatorDecorator _completedJournal = new(new JournalDouble(false), new NoListenerTracer());
 
     /// <summary>Appends puts through the tracing decorator over an inner append that completes asynchronously.</summary>
@@ -53,32 +53,40 @@ public class TracingDecoratorBenchmarks
             _ = await _cache.GetValueAsync(new CacheKey(CacheName, KeyName), CancellationToken.None).ConfigureAwait(false);
     }
 
-    /// <summary>Tracer that reports tracing as disabled, like a production node without a listener.</summary>
-    private sealed class NoListenerTracer : IJournalOperationTracer
-    {
-        bool IJournalOperationTracer.IsEnabled => false;
-
-        IJournalOperationTraceScope? IJournalOperationTracer.Begin(JournalOperationKind kind, in JournalOperationTraceContext? context) => null;
-    }
-
     /// <summary>Cache whose value reads complete synchronously.</summary>
     private sealed class CompletedCache : IRequestCache<string>
     {
-        public ValueTask<NodeCacheEntry<string>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
+        public ValueTask<NodeCacheEntry<string>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            throw new NotSupportedException();
 
-        public ValueTask<NodeCacheValueResult<string>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(new NodeCacheValueResult<string>(true, "v"));
+        public ValueTask<NodeCacheValueResult<string>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            ValueTask.FromResult(new NodeCacheValueResult<string>(true, "v"));
 
-        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
+        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            throw new NotSupportedException();
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            throw new NotSupportedException();
 
-        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<string> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
+        public ValueTask SetEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<string> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null) => throw new NotSupportedException();
 
-        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
+        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            throw new NotSupportedException();
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<string> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
+        public ValueTask<bool> TryAddEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<string> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null) => throw new NotSupportedException();
 
-        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, string? value, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, string? value, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            throw new NotSupportedException();
     }
 
     /// <summary>Journal coordinator whose appends do nothing and complete either synchronously or after a yield.</summary>
@@ -121,7 +129,12 @@ public class TracingDecoratorBenchmarks
 
         public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken) => CompleteAsync();
 
-        public ValueTask AppendPutWithEvictionAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, string evictedKey, CancellationToken cancellationToken) => CompleteAsync();
+        public ValueTask AppendPutWithEvictionAsync(
+            JournalAppendContext ownership,
+            CacheKey key,
+            ReadOnlyMemory<byte> entryBytes,
+            string evictedKey,
+            CancellationToken cancellationToken) => CompleteAsync();
 
         public ValueTask AppendRemoveAsync(JournalAppendContext ownership, CacheKey key, CancellationToken cancellationToken) => CompleteAsync();
 
@@ -163,5 +176,13 @@ public class TracingDecoratorBenchmarks
         }
 
         private ValueTask CompleteAsync() => _yields ? CompleteOnPoolAsync() : ValueTask.CompletedTask;
+    }
+
+    /// <summary>Tracer that reports tracing as disabled, like a production node without a listener.</summary>
+    private sealed class NoListenerTracer : IJournalOperationTracer
+    {
+        bool IJournalOperationTracer.IsEnabled => false;
+
+        IJournalOperationTraceScope? IJournalOperationTracer.Begin(JournalOperationKind kind, in JournalOperationTraceContext? context) => null;
     }
 }

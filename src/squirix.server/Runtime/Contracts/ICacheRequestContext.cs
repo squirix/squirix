@@ -6,19 +6,19 @@ namespace Squirix.Server.Runtime.Contracts;
 /// <summary>Context required while routing and executing an inbound cache request.</summary>
 internal interface ICacheRequestContext : IRoutedKeyContext
 {
+    string? AdmissionClientId { get; }
+
+    ClusterDirectHint? ClusterDirectHint => null;
+
     bool Forwarded { get; }
 
     bool IsResp => false;
 
-    string? RequiredLocalGroup => null;
-
-    ClusterDirectHint? ClusterDirectHint => null;
+    object? LogScope => null;
 
     bool ReportUnknownMutationOutcome { get; }
 
-    string? AdmissionClientId { get; }
-
-    object? LogScope => null;
+    string? RequiredLocalGroup => null;
 
     bool IsAdmitted(object gate);
 }

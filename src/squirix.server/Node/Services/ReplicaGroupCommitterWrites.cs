@@ -22,7 +22,14 @@ internal static class ReplicaGroupCommitterWrites
         /// <param name="scope">Explicit request log correlation context.</param>
         /// <param name="direct">Native routing proof retained until execution.</param>
         /// <returns>The transient payload captured by this Get execution, if any.</returns>
-        internal async Task<ReadOnlyMemory<byte>?> CommitDistributedAccessAsync(string operationId, string cacheName, string key, bool refresh, CancellationToken cancellationToken, object? scope = null, ClusterDirectHint? direct = null)
+        internal async Task<ReadOnlyMemory<byte>?> CommitDistributedAccessAsync(
+            string operationId,
+            string cacheName,
+            string key,
+            bool refresh,
+            CancellationToken cancellationToken,
+            object? scope = null,
+            ClusterDirectHint? direct = null)
         {
             var request = new ReplicaDistributedAccessRequest(operationId, cacheName, key, refresh);
             try
@@ -36,27 +43,6 @@ internal static class ReplicaGroupCommitterWrites
             }
         }
 
-        /// <summary>Expires a key whose stored entry may be past its deadline, sharing one run with the concurrent expiries of the key.</summary>
-        /// <param name="cacheName">Target cache name.</param>
-        /// <param name="key">Target key.</param>
-        /// <param name="cancellationToken">Ends this caller's wait only; the shared expiry goes on.</param>
-        /// <returns>
-        /// <see langword="null" /> once the tombstone of the expired entry is committed and applied, or when the key is absent; the stored
-        /// entry when the leader finds it live.
-        /// </returns>
-        /// <exception cref="ObjectDisposedException">The committer is disposing or disposed.</exception>
-        /// <remarks>Any other failure leaves the expiry undecided: the key may not be reported absent until a later expiry commits.</remarks>
-        internal Task<NodeCacheEntry<StoredValue>?> ExpireAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-            committer.Expiration.ExpireAsync(cacheName, key, cancellationToken);
-
-        /// <summary>Expires several keys together on the leader: the keys go to the expiry queue at once and are committed in batches.</summary>
-        /// <param name="keys">Target caches and keys.</param>
-        /// <param name="cancellationToken">Ends this caller's waits only; the shared expiries go on.</param>
-        /// <returns>One task per key, in order, each as the task of <see cref="ExpireAsync" />.</returns>
-        /// <exception cref="ObjectDisposedException">The committer is disposing or disposed.</exception>
-        internal Task<NodeCacheEntry<StoredValue>?>[] ExpireMany(IReadOnlyList<(string CacheName, string Key)> keys, CancellationToken cancellationToken) =>
-            committer.Expiration.ExpireMany(keys, cancellationToken);
-
         /// <summary>Commits a replicated remove and returns whether the key was removed.</summary>
         /// <param name="operationId">Client operation identifier.</param>
         /// <param name="cacheName">Target cache name.</param>
@@ -65,16 +51,18 @@ internal static class ReplicaGroupCommitterWrites
         /// <param name="scope">Explicit request log correlation context.</param>
         /// <param name="direct">Native routing proof retained until execution.</param>
         /// <returns>Whether the live entry was removed.</returns>
-        internal Task<bool> CommitRemoveAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken, object? scope = null, ClusterDirectHint? direct = null) => committer.CommitAsync(
-            new ReplicaStateCommitRequest<(string OperationId, string CacheName, string Key)>(
-                (cacheName, operationId, key),
-                (operationId, cacheName, key),
-                static write => ReplicaOperationFingerprints.Remove(write.OperationId, write.CacheName, write.Key),
-                static (factory, write, index, token) => factory.PrepareRemoveAsync(write.OperationId, write.CacheName, write.Key, index, token)),
-            ReplicaOutcomeCodec.DecodeApplied,
-            cancellationToken,
-            scope,
-            direct);
+        internal Task<bool>
+            CommitRemoveAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken, object? scope = null, ClusterDirectHint? direct = null) =>
+            committer.CommitAsync(
+                new ReplicaStateCommitRequest<(string OperationId, string CacheName, string Key)>(
+                    (cacheName, operationId, key),
+                    (operationId, cacheName, key),
+                    static write => ReplicaOperationFingerprints.Remove(write.OperationId, write.CacheName, write.Key),
+                    static (factory, write, index, token) => factory.PrepareRemoveAsync(write.OperationId, write.CacheName, write.Key, index, token)),
+                ReplicaOutcomeCodec.DecodeApplied,
+                cancellationToken,
+                scope,
+                direct);
 
         /// <summary>Commits a replicated expiration removal.</summary>
         /// <param name="operationId">Client operation identifier.</param>
@@ -84,12 +72,41 @@ internal static class ReplicaGroupCommitterWrites
         /// <param name="scope">Explicit request log correlation context.</param>
         /// <param name="direct">Native routing proof retained until execution.</param>
         /// <returns><see langword="true" /> when an expiration was present and cleared.</returns>
-        internal Task<bool> CommitRemoveExpirationAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken, object? scope = null, ClusterDirectHint? direct = null) => committer.CommitAsync(
+        internal Task<bool>
+            CommitRemoveExpirationAsync(
+                string operationId,
+                string cacheName,
+                string key,
+                CancellationToken cancellationToken,
+                object? scope = null,
+                ClusterDirectHint? direct = null) => committer.CommitAsync(
             new ReplicaStateCommitRequest<(string OperationId, string CacheName, string Key)>(
                 (cacheName, operationId, key),
                 (operationId, cacheName, key),
                 static write => ReplicaOperationFingerprints.RemoveExpiration(write.OperationId, write.CacheName, write.Key),
                 static (factory, write, index, token) => factory.PrepareRemoveExpirationAsync(write.OperationId, write.CacheName, write.Key, index, token)),
+            ReplicaOutcomeCodec.DecodeApplied,
+            cancellationToken,
+            scope,
+            direct);
+
+        internal Task<bool> CommitReplaceEntryAsync(
+            string operationId,
+            string cacheName,
+            string key,
+            NodeCacheEntry<StoredValue> entry,
+            CancellationToken cancellationToken,
+            object? scope = null,
+            ClusterDirectHint? direct = null) => committer.CommitAsync(
+            new ReplicaStateCommitRequest<(string OperationId, string CacheName, string Key, NodeCacheEntry<StoredValue> Entry)>(
+                (cacheName, operationId, key),
+                (operationId, cacheName, key, entry),
+                static write => ReplicaOperationFingerprints.ReplaceEntry(write.OperationId, write.CacheName, write.Key, write.Entry),
+                static (factory, write, index, token) => factory.PrepareReplaceEntryAsync(write.OperationId, write.CacheName, write.Key, write.Entry, index, token))
+            {
+                CommitAlone = committer.ReplacementAdmission != null,
+                ReplayBeforePrepare = true,
+            },
             ReplicaOutcomeCodec.DecodeApplied,
             cancellationToken,
             scope,
@@ -104,7 +121,14 @@ internal static class ReplicaGroupCommitterWrites
         /// <param name="scope">Explicit request log correlation context.</param>
         /// <param name="direct">Native routing proof retained until execution.</param>
         /// <returns>A task that completes after the commit.</returns>
-        internal Task CommitSetAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, object? scope = null, ClusterDirectHint? direct = null) => committer.CommitAsync(
+        internal Task CommitSetAsync(
+            string operationId,
+            string cacheName,
+            string key,
+            NodeCacheEntry<StoredValue> entry,
+            CancellationToken cancellationToken,
+            object? scope = null,
+            ClusterDirectHint? direct = null) => committer.CommitAsync(
             new ReplicaStateCommitRequest<(string OperationId, string CacheName, string Key, NodeCacheEntry<StoredValue> Entry)>(
                 (cacheName, operationId, key),
                 (operationId, cacheName, key, entry),
@@ -127,7 +151,15 @@ internal static class ReplicaGroupCommitterWrites
         /// <param name="scope">Explicit request log correlation context.</param>
         /// <param name="direct">Native routing proof retained until execution.</param>
         /// <returns><see langword="true" /> when the key exists and the expiration was refreshed.</returns>
-        internal Task<bool> CommitTouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, CancellationToken cancellationToken, object? scope = null, ClusterDirectHint? direct = null) => committer.CommitAsync(
+        internal Task<bool>
+            CommitTouchAsync(
+                string operationId,
+                string cacheName,
+                string key,
+                TimeSpan expiration,
+                CancellationToken cancellationToken,
+                object? scope = null,
+                ClusterDirectHint? direct = null) => committer.CommitAsync(
             new ReplicaStateCommitRequest<(string OperationId, string CacheName, string Key, TimeSpan Expiration)>(
                 (cacheName, operationId, key),
                 (operationId, cacheName, key, expiration),
@@ -147,27 +179,20 @@ internal static class ReplicaGroupCommitterWrites
         /// <param name="scope">Explicit request log correlation context.</param>
         /// <param name="direct">Native routing proof retained until execution.</param>
         /// <returns><see langword="true" /> when the key was absent and the entry was added.</returns>
-        internal Task<bool> CommitTryAddAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, object? scope = null, ClusterDirectHint? direct = null) => committer.CommitAsync(
+        internal Task<bool>
+            CommitTryAddAsync(
+                string operationId,
+                string cacheName,
+                string key,
+                NodeCacheEntry<StoredValue> entry,
+                CancellationToken cancellationToken,
+                object? scope = null,
+                ClusterDirectHint? direct = null) => committer.CommitAsync(
             new ReplicaStateCommitRequest<(string OperationId, string CacheName, string Key, NodeCacheEntry<StoredValue> Entry)>(
                 (cacheName, operationId, key),
                 (operationId, cacheName, key, entry),
                 static write => ReplicaOperationFingerprints.AddIfAbsent(write.OperationId, write.CacheName, write.Key, write.Entry),
                 static (factory, write, index, token) => factory.PrepareTryAddAsync(write.OperationId, write.CacheName, write.Key, write.Entry, index, token)),
-            ReplicaOutcomeCodec.DecodeApplied,
-            cancellationToken,
-            scope,
-            direct);
-
-        internal Task<bool> CommitReplaceEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, object? scope = null, ClusterDirectHint? direct = null) => committer.CommitAsync(
-            new ReplicaStateCommitRequest<(string OperationId, string CacheName, string Key, NodeCacheEntry<StoredValue> Entry)>(
-                (cacheName, operationId, key),
-                (operationId, cacheName, key, entry),
-                static write => ReplicaOperationFingerprints.ReplaceEntry(write.OperationId, write.CacheName, write.Key, write.Entry),
-                static (factory, write, index, token) => factory.PrepareReplaceEntryAsync(write.OperationId, write.CacheName, write.Key, write.Entry, index, token))
-            {
-                CommitAlone = committer.ReplacementAdmission != null,
-                ReplayBeforePrepare = true,
-            },
             ReplicaOutcomeCodec.DecodeApplied,
             cancellationToken,
             scope,
@@ -182,7 +207,15 @@ internal static class ReplicaGroupCommitterWrites
         /// <param name="scope">Explicit request log correlation context.</param>
         /// <param name="direct">Native routing proof retained until execution.</param>
         /// <returns><see langword="true" /> when the key exists and the value was replaced.</returns>
-        internal Task<bool> CommitUpdateAsync(string operationId, string cacheName, string key, in StoredValue value, CancellationToken cancellationToken, object? scope = null, ClusterDirectHint? direct = null) => committer.CommitAsync(
+        internal Task<bool>
+            CommitUpdateAsync(
+                string operationId,
+                string cacheName,
+                string key,
+                in StoredValue value,
+                CancellationToken cancellationToken,
+                object? scope = null,
+                ClusterDirectHint? direct = null) => committer.CommitAsync(
             new ReplicaStateCommitRequest<(string OperationId, string CacheName, string Key, StoredValue Value)>(
                 (cacheName, operationId, key),
                 (operationId, cacheName, key, value),
@@ -192,5 +225,26 @@ internal static class ReplicaGroupCommitterWrites
             cancellationToken,
             scope,
             direct);
+
+        /// <summary>Expires a key whose stored entry may be past its deadline, sharing one run with the concurrent expiries of the key.</summary>
+        /// <param name="cacheName">Target cache name.</param>
+        /// <param name="key">Target key.</param>
+        /// <param name="cancellationToken">Ends this caller's wait only; the shared expiry goes on.</param>
+        /// <returns>
+        /// <see langword="null" /> once the tombstone of the expired entry is committed and applied, or when the key is absent; the stored
+        /// entry when the leader finds it live.
+        /// </returns>
+        /// <exception cref="ObjectDisposedException">The committer is disposing or disposed.</exception>
+        /// <remarks>Any other failure leaves the expiry undecided: the key may not be reported absent until a later expiry commits.</remarks>
+        internal Task<NodeCacheEntry<StoredValue>?> ExpireAsync(string cacheName, string key, CancellationToken cancellationToken) =>
+            committer.Expiration.ExpireAsync(cacheName, key, cancellationToken);
+
+        /// <summary>Expires several keys together on the leader: the keys go to the expiry queue at once and are committed in batches.</summary>
+        /// <param name="keys">Target caches and keys.</param>
+        /// <param name="cancellationToken">Ends this caller's waits only; the shared expiries go on.</param>
+        /// <returns>One task per key, in order, each as the task of <see cref="ExpireAsync" />.</returns>
+        /// <exception cref="ObjectDisposedException">The committer is disposing or disposed.</exception>
+        internal Task<NodeCacheEntry<StoredValue>?>[] ExpireMany(IReadOnlyList<(string CacheName, string Key)> keys, CancellationToken cancellationToken) =>
+            committer.Expiration.ExpireMany(keys, cancellationToken);
     }
 }

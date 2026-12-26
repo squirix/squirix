@@ -19,8 +19,8 @@ public class ExpiredEntryRemovalBenchmarks
     private static readonly StoredValue SmallText = StoredValue.FromText("v");
 
     private static readonly DateTimeOffset Start = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
-    private CacheKey[] _keys = [];
     private ICacheOwner<StoredValue>? _cache;
+    private CacheKey[] _keys = [];
 
     /// <summary>Gets or sets the number of entries past their deadline at the time of the pass; -1 means every entry.</summary>
     [Params(0, 1024, -1)]

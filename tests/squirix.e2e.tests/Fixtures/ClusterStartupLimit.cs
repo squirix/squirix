@@ -6,6 +6,5 @@ namespace Squirix.E2ETests.Fixtures;
 internal static class ClusterStartupLimit
 {
     /// <summary>Gets the number of hosts that can start together.</summary>
-    internal static int MaxConcurrentHostStartups { get; } =
-        Math.Min(Environment.ProcessorCount, Math.Clamp(Environment.ProcessorCount / 6, 2, 4));
+    internal static int MaxConcurrentHostStartups { get; } = Math.Min(Environment.ProcessorCount, Math.Clamp(Environment.ProcessorCount / 6, 2, 4));
 }

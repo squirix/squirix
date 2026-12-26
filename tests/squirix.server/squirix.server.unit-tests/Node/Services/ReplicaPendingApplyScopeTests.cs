@@ -30,7 +30,11 @@ public sealed class ReplicaPendingApplyScopeTests : IsolatedStorageTestBase
         var local = new ScopeRecordingCache();
         await using var registry = await ReplicaOwnerTestKit.OpenRegistryAsync(Dir, cancellationToken);
         await using var committer = ReplicaOwnerTestKit.CreateCommitter(registry, new ReplicaOwnerTestKit.ScriptedGateway(), local, NullLogger<ReplicaGroupCommitter>.Instance);
-        var first = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(ReplicaOwnerTestKit.NewOperationId(), "cache", "k1", ReplicaOwnerTestKit.Entry("k1"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var first = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(ReplicaOwnerTestKit.NewOperationId(), "cache", "k1", ReplicaOwnerTestKit.Entry("k1"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(first.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
 
         await committer.CommitSetAsync(CallerOperationId, "cache", "k2", ReplicaOwnerTestKit.Entry("k2"), cancellationToken);
@@ -56,36 +60,48 @@ public sealed class ReplicaPendingApplyScopeTests : IsolatedStorageTestBase
         public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(false);
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
+        public ValueTask<bool> RemoveAsync(
+            string operationId,
+            CacheKey cacheKey,
+            bool replicaApply,
+            CancellationToken cancellationToken,
+            object? scope = null,
+            ReplicaEntryOrigin retiredThrough = default) => RemoveAsync(operationId, cacheKey, cancellationToken);
 
-        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            ValueTask.FromResult(false);
+
+        public ValueTask SetEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null)
         {
             var key = cacheKey.Key;
             return ApplyAsync(key, false);
         }
 
-        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, int? encodedLength, (bool ReplicaApply, object? Scope) mutation, CancellationToken cancellationToken) =>
-            ApplyAsync(cacheKey.Key, mutation.ReplicaApply);
+        public ValueTask SetEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            int? encodedLength,
+            (bool ReplicaApply, object? Scope) mutation,
+            CancellationToken cancellationToken) => ApplyAsync(cacheKey.Key, mutation.ReplicaApply);
 
-        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, bool replicaApply, CancellationToken cancellationToken, object? scope = null, ReplicaEntryOrigin retiredThrough = default) =>
-            RemoveAsync(operationId, cacheKey, cancellationToken);
-
-        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
-
-        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(false);
 
-        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
+        public ValueTask<bool> TryAddEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null) => ValueTask.FromResult(false);
 
-        internal string[] AppliedKeys()
-        {
-            var applied = _applied.ToArray();
-            var keys = new string[applied.Length];
-            for (var i = 0; i < applied.Length; i++)
-                keys[i] = applied[i].Key;
-
-            return keys;
-        }
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            ValueTask.FromResult(false);
 
         internal bool AppliedInReplicaContext(string key)
         {
@@ -96,6 +112,16 @@ public sealed class ReplicaPendingApplyScopeTests : IsolatedStorageTestBase
             }
 
             throw new InvalidOperationException($"Key '{key}' was never applied.");
+        }
+
+        internal string[] AppliedKeys()
+        {
+            var applied = _applied.ToArray();
+            var keys = new string[applied.Length];
+            for (var i = 0; i < applied.Length; i++)
+                keys[i] = applied[i].Key;
+
+            return keys;
         }
 
         private ValueTask ApplyAsync(string key, bool replicaApply)

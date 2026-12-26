@@ -22,9 +22,9 @@ internal readonly record struct NodeCacheEntryPeek<T>
         ExpiryPending = expired && stored != null;
     }
 
-    /// <summary>Gets the live entry, or <see langword="null" /> when the key is absent or its entry is past its deadline.</summary>
-    internal NodeCacheEntry<T>? Live { get; }
-
     /// <summary>Gets a value indicating whether the key holds an entry past its deadline that no committed record has removed yet.</summary>
     internal bool ExpiryPending { get; }
+
+    /// <summary>Gets the live entry, or <see langword="null" /> when the key is absent or its entry is past its deadline.</summary>
+    internal NodeCacheEntry<T>? Live { get; }
 }

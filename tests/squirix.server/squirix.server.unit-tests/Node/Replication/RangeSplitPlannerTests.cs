@@ -18,45 +18,6 @@ public sealed class RangeSplitPlannerTests
     private static readonly Request Input = new(Id(1), 13, Parent, 1, Id(4), Id(5), Id(6), Id(7), 20_000, 100);
     private static readonly Sample[] Edges = [new(0, 1), new(1, 1), new(ulong.MaxValue - 1, 1), new(ulong.MaxValue, 1)];
 
-    /// <summary>Permutations and repeated hash bins produce one immutable split. Both children keep the original owner.</summary>
-    [Test]
-    public async Task WeightedBoundarySurvivesReplay()
-    {
-        var state = Create(Parent);
-        Sample[] samples = [new(0, 10), new(1, 10), new(2, 20), new(3, 5), new(3, 15), new(4, 20), new(5, 20)];
-        var expected = new RangeChange(
-            Input.PlanId,
-            Input.Attempt,
-            1,
-            1,
-            [Parent],
-            [Parent with { Id = Input.Left, End = 3, Epoch = 2 }, Parent with { Id = Input.Right, Start = 3, Epoch = 2 }]);
-        for (var i = 0; i < samples.Length; i++)
-        {
-            _ = await Assert.That(Plan(state, in Input, samples, out var change)).IsEqualTo(Result.Planned);
-            _ = await Assert.That(expected.SameAs(change!)).IsTrue();
-            Array.Reverse(samples, i, samples.Length - i);
-        }
-
-        var reserve = new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, expected);
-        var next = RangeDecisionLedger.Apply(state, reserve, 14, 3);
-        _ = await Assert.That(next.Revision).IsEqualTo(14UL);
-        var restored = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next));
-        state.ValidateSuccessor(restored);
-        _ = await Assert.That(restored.Ranges!.Routes[0]).IsEqualTo(Parent);
-        _ = await Assert.That(restored.Ranges.Metadata.Decisions[0].Change.SameAs(expected)).IsTrue();
-        var competing = Input with { Revision = 14, PlanId = Id(22), Attempt = Id(23), Left = Id(24), Right = Id(25) };
-        _ = await Assert.That(Plan(restored, in competing, samples, out var blocked)).IsEqualTo(Result.Unavailable);
-        _ = await Assert.That(blocked).IsNull();
-        _ = await Assert.That(RangeDecisionLedger.Apply(restored, reserve, 15, 3).Revision).IsEqualTo(14UL);
-        var abort = RangeDecisionLedger.Apply(restored, new RangeCatalogCommand(RangeCatalogAction.Abort, 14, expected), 15, 3);
-        var released = RangeDecisionLedger.Apply(abort, new RangeCatalogCommand(RangeCatalogAction.Release, 15, expected, Decision: 15, Cleanup: new HandoffLogPosition(4, 3)), 16, 3);
-        var fresh = competing with { Revision = 16 };
-        _ = await Assert.That(Plan(released, fresh with { Left = Input.Left }, samples, out _)).IsEqualTo(Result.Unavailable);
-        _ = await Assert.That(Plan(released, fresh with { Attempt = Input.Attempt }, samples, out _)).IsEqualTo(Result.Unavailable);
-        _ = await Assert.That(Plan(released, in fresh, samples, out _)).IsEqualTo(Result.Planned);
-    }
-
     /// <summary>Both ends of the hash space and a maximum signed weight sum are representable without wrapping.</summary>
     [Test]
     public async Task ExtremeHashesAndFullWeightDomain()
@@ -64,7 +25,7 @@ public sealed class RangeSplitPlannerTests
         var state = Create(Parent);
         _ = await Assert.That(Plan(state, in Input, Edges, out var split)).IsEqualTo(Result.Planned);
         _ = await Assert.That(split!.Successors[0].Start).IsEqualTo(0UL);
-        _ = await Assert.That(split.Successors[0].End).IsEqualTo((UInt128)(ulong.MaxValue - 1));
+        _ = await Assert.That(split.Successors[0].End).IsEqualTo(ulong.MaxValue - 1);
         _ = await Assert.That(split.Successors[1].Start).IsEqualTo(ulong.MaxValue - 1);
         _ = await Assert.That(split.Successors[1].End).IsEqualTo(RangeBoundaryCodec.EndOfSpace);
         const long half = long.MaxValue / 2;
@@ -133,6 +94,49 @@ public sealed class RangeSplitPlannerTests
         }
     }
 
+    /// <summary>Permutations and repeated hash bins produce one immutable split. Both children keep the original owner.</summary>
+    [Test]
+    public async Task WeightedBoundarySurvivesReplay()
+    {
+        var state = Create(Parent);
+        Sample[] samples = [new(0, 10), new(1, 10), new(2, 20), new(3, 5), new(3, 15), new(4, 20), new(5, 20)];
+        var expected = new RangeChange(
+            Input.PlanId,
+            Input.Attempt,
+            1,
+            1,
+            [Parent],
+            [Parent with { Id = Input.Left, End = 3, Epoch = 2 }, Parent with { Id = Input.Right, Start = 3, Epoch = 2 }]);
+        for (var i = 0; i < samples.Length; i++)
+        {
+            _ = await Assert.That(Plan(state, in Input, samples, out var change)).IsEqualTo(Result.Planned);
+            _ = await Assert.That(expected.SameAs(change!)).IsTrue();
+            Array.Reverse(samples, i, samples.Length - i);
+        }
+
+        var reserve = new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, expected);
+        var next = RangeDecisionLedger.Apply(state, reserve, 14, 3);
+        _ = await Assert.That(next.Revision).IsEqualTo(14UL);
+        var restored = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next));
+        state.ValidateSuccessor(restored);
+        _ = await Assert.That(restored.Ranges!.Routes[0]).IsEqualTo(Parent);
+        _ = await Assert.That(restored.Ranges.Metadata.Decisions[0].Change.SameAs(expected)).IsTrue();
+        var competing = Input with { Revision = 14, PlanId = Id(22), Attempt = Id(23), Left = Id(24), Right = Id(25) };
+        _ = await Assert.That(Plan(restored, in competing, samples, out var blocked)).IsEqualTo(Result.Unavailable);
+        _ = await Assert.That(blocked).IsNull();
+        _ = await Assert.That(RangeDecisionLedger.Apply(restored, reserve, 15, 3).Revision).IsEqualTo(14UL);
+        var abort = RangeDecisionLedger.Apply(restored, new RangeCatalogCommand(RangeCatalogAction.Abort, 14, expected), 15, 3);
+        var released = RangeDecisionLedger.Apply(
+            abort,
+            new RangeCatalogCommand(RangeCatalogAction.Release, 15, expected, Decision: 15, Cleanup: new HandoffLogPosition(4, 3)),
+            16,
+            3);
+        var fresh = competing with { Revision = 16 };
+        _ = await Assert.That(Plan(released, fresh with { Left = Input.Left }, samples, out _)).IsEqualTo(Result.Unavailable);
+        _ = await Assert.That(Plan(released, fresh with { Attempt = Input.Attempt }, samples, out _)).IsEqualTo(Result.Unavailable);
+        _ = await Assert.That(Plan(released, in fresh, samples, out _)).IsEqualTo(Result.Planned);
+    }
+
     private static CatalogCheckpoint Create(params RangeRoute[] routes)
     {
         var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Input.Cluster, [Node("a", 30), Node("b", 31), Node("c", 32)]);
@@ -149,7 +153,12 @@ public sealed class RangeSplitPlannerTests
 
         static CatalogNodeIdentity Node(string name, int incarnation)
         {
-            return new CatalogNodeIdentity(name, Id(incarnation), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+            return new CatalogNodeIdentity(
+                name,
+                Id(incarnation),
+                new Uri($"https://{name}.example:5100"),
+                new Uri($"https://{name}.example:6100"),
+                new Uri($"rediss://{name}.example:7100"));
         }
     }
 

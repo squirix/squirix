@@ -69,18 +69,12 @@ internal static partial class CatalogHandoffHost
                 await VerifyAbortAsync((metadata, source), (pending, intent), catalog, reads, keys, token);
             }
 
-            var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-                held.GetEntryAsync(token).AsTask(),
-                TimeSpan.FromSeconds(3),
-                TimeProvider.System,
-                token);
+            var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(held.GetEntryAsync(token).AsTask(), TimeSpan.FromSeconds(3), TimeProvider.System, token);
             _ = await Assert.That((failure.StatusCode, failure.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadQuorumUnconfirmedDetail));
 
             if (recovery != null)
                 await VerifyRecoveryAsync(nodes, recovery, source, (view, pending.Revision, intent), (plan, bound, keys), history, token);
         }
-
-        internal static NodeCacheEntry<StoredValue> Value(string text) => new(StoredValue.FromText(text), 1);
 
         internal static async Task RefusedAsync(Task task, CancellationToken token)
         {
@@ -88,8 +82,52 @@ internal static partial class CatalogHandoffHost
             _ = await Assert.That(error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition).IsTrue();
         }
 
-        private static async Task VerifyInsertAfterReadIndexAsync(
-            ReplicaGroupCommitter leader, ReplicatedCache reads, string key, string neighbor, CancellationToken token)
+        internal static NodeCacheEntry<StoredValue> Value(string text) => new(StoredValue.FromText(text));
+
+        private static Task<int> DeleteBothAsync(Authority source, CursorKeys keys, CancellationToken token)
+        {
+            const string cache = CursorWire.Cache;
+            var leader = source.Committer;
+            var id = RpcOperationIdentity.New();
+            var canonical = ReplicaAtomicRemove.ValidateKeys([keys.NativeTail, keys.Prefix]);
+            var encoded = ReplicaAtomicRemove.EncodeKeys(canonical);
+            var fingerprint = ReplicaOperationFingerprints.RemoveMany(id, cache, canonical, encoded);
+            var command = new ReplicaAtomicRemove.Request(id, cache, canonical, encoded, fingerprint, source.App.Services.Require<INodeLocator>());
+            return leader.CommitAsync(
+                new ReplicaStateCommitRequest<ReplicaAtomicRemove.Request>(
+                    (cache, id, canonical[0]),
+                    command,
+                    static change => change.Fingerprint,
+                    static (factory, change, index, stopping) => factory.AtomicRemovals.PrepareAsync(change, index, stopping))
+                {
+                    CommitAlone = true,
+                },
+                ReplicaAtomicRemove.DecodeRemoved,
+                token);
+        }
+
+        private static async Task VerifyAbortAsync(
+            (Authority Metadata, Authority Source) pair,
+            (CatalogCheckpoint Pending, RangeTransferIdentity Intent) move,
+            CatalogHostState catalog,
+            ReplicatedCache reads,
+            CursorKeys keys,
+            CancellationToken token)
+        {
+            var (metadata, source) = pair;
+            var (pending, intent) = move;
+            var abort = new RangeCatalogCommand(RangeCatalogAction.Abort, pending.Revision, Proof(pending, intent).Change);
+            var result = await metadata.Committer.CommitCatalogAsync(
+                new CatalogLogCommand(CatalogLogCommand.RangeVersion, pending.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: abort),
+                token);
+            _ = await Assert.That(Proof(result, intent).Aborted).IsTrue();
+            await AdvanceToAsync(metadata, intent, CursorCut.Released, token, true);
+            await WaitForCatalogAsync(source, catalog.Current!.Revision, token);
+            var fresh = await reads.GetEntryAsync(new CacheKey(CursorWire.Cache, keys.Prefix), token);
+            _ = await Assert.That(StoredValueProbe.Text(fresh?.Value)).IsEqualTo("moving");
+        }
+
+        private static async Task VerifyInsertAfterReadIndexAsync(ReplicaGroupCommitter leader, ReplicatedCache reads, string key, string neighbor, CancellationToken token)
         {
             const string cache = CursorWire.Cache;
             var beforeInsert = await reads.FenceReadAsync(cache, key, token);
@@ -151,64 +189,6 @@ internal static partial class CatalogHandoffHost
                 _ = await Assert.That(leader.Applier.RangePrefix!.HasSourceFence(cache, keys.Prefix)).IsTrue();
                 leader.Election!.Voting.YieldLeadership(source.Term);
             }
-        }
-
-        private static Task<int> DeleteBothAsync(Authority source, CursorKeys keys, CancellationToken token)
-        {
-            const string cache = CursorWire.Cache;
-            var leader = source.Committer;
-            var id = RpcOperationIdentity.New();
-            var canonical = ReplicaAtomicRemove.ValidateKeys([keys.NativeTail, keys.Prefix]);
-            var encoded = ReplicaAtomicRemove.EncodeKeys(canonical);
-            var fingerprint = ReplicaOperationFingerprints.RemoveMany(id, cache, canonical, encoded);
-            var command = new ReplicaAtomicRemove.Request(
-                id,
-                cache,
-                canonical,
-                encoded,
-                fingerprint,
-                source.App.Services.Require<INodeLocator>());
-            return leader.CommitAsync(
-                new ReplicaStateCommitRequest<ReplicaAtomicRemove.Request>(
-                (cache, id, canonical[0]),
-                command,
-                static change => change.Fingerprint,
-                static (factory, change, index, stopping) => factory.AtomicRemovals.PrepareAsync(change, index, stopping))
-                {
-                    CommitAlone = true,
-                },
-                ReplicaAtomicRemove.DecodeRemoved,
-                token);
-        }
-
-        private static async Task VerifyAbortAsync(
-            (Authority Metadata, Authority Source) pair,
-            (CatalogCheckpoint Pending, RangeTransferIdentity Intent) move,
-            CatalogHostState catalog,
-            ReplicatedCache reads,
-            CursorKeys keys,
-            CancellationToken token)
-        {
-            var (metadata, source) = pair;
-            var (pending, intent) = move;
-            var abort = new RangeCatalogCommand(RangeCatalogAction.Abort, pending.Revision, Proof(pending, intent).Change);
-            var result = await metadata.Committer.CommitCatalogAsync(
-                new CatalogLogCommand(
-                CatalogLogCommand.RangeVersion,
-                pending.ClusterId,
-                0,
-                0,
-                CatalogOperation.Range,
-                null,
-                null,
-                null,
-                Range: abort),
-                token);
-            _ = await Assert.That(Proof(result, intent).Aborted).IsTrue();
-            await AdvanceToAsync(metadata, intent, CursorCut.Released, token, true);
-            await WaitForCatalogAsync(source, catalog.Current!.Revision, token);
-            var fresh = await reads.GetEntryAsync(new CacheKey(CursorWire.Cache, keys.Prefix), token);
-            _ = await Assert.That(StoredValueProbe.Text(fresh?.Value)).IsEqualTo("moving");
         }
 
         private static async Task VerifyRecoveryAsync(

@@ -129,6 +129,5 @@ public sealed class SnapshotCheckpointTests : ServerUnitTestBase
         _ = await Assert.That(recovered?.LastIncludedIndex).IsEqualTo(1UL);
     }
 
-    private static GroupSnapshot Snapshot(ulong index) =>
-        new(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, index, index, [], DateTime.UnixEpoch);
+    private static GroupSnapshot Snapshot(ulong index) => new(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, index, index, [], DateTime.UnixEpoch);
 }

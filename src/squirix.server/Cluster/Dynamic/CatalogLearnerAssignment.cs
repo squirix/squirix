@@ -18,14 +18,17 @@ internal sealed record CatalogLearnerAssignment(
     CatalogLearnerPromotion? Promotion = null,
     ulong PromotionRevision = 0)
 {
+    internal bool AdvancesTo(CatalogLearnerAssignment? next, ulong previousRevision) => next != null && Plan == next.Plan && Revision == next.Revision &&
+                                                                                        (Proof == null
+                                                                                            ? next.Proof == null || next.ProofRevision > previousRevision
+                                                                                            : Proof == next.Proof && ProofRevision == next.ProofRevision) &&
+                                                                                        (Promotion == null
+                                                                                            ? next.Promotion == null || next.PromotionRevision > previousRevision
+                                                                                            : Promotion == next.Promotion && PromotionRevision == next.PromotionRevision);
+
     internal bool IsValid(CatalogGroupPlan group, ulong boundary, CatalogMembership membership, ulong revision) =>
         Plan != null && Revision > boundary && Revision <= revision &&
         Plan.Matches(group, membership) &&
         (Proof == null ? ProofRevision == 0 : ProofRevision > Revision && ProofRevision <= revision && Proof.Matches(Plan)) &&
         (Promotion == null ? PromotionRevision == 0 : PromotionRevision > ProofRevision && PromotionRevision <= revision && Promotion.Matches(this));
-
-    internal bool AdvancesTo(CatalogLearnerAssignment? next, ulong previousRevision) =>
-        next != null && Plan == next.Plan && Revision == next.Revision &&
-        (Proof == null ? next.Proof == null || next.ProofRevision > previousRevision : Proof == next.Proof && ProofRevision == next.ProofRevision) &&
-        (Promotion == null ? next.Promotion == null || next.PromotionRevision > previousRevision : Promotion == next.Promotion && PromotionRevision == next.PromotionRevision);
 }

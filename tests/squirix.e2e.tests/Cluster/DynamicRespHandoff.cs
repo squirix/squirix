@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,7 +25,72 @@ internal static class DynamicRespHandoff
     private static readonly string Moving = RangeProcessKeys.Moving("resp-moving");
     private static readonly string Stationary = RangeProcessKeys.Retained("resp-stationary");
 
-    internal static async Task RunAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, DynamicProcessTiming timing, CancellationToken token)
+    internal static Task<ConnectionMultiplexer> ConnectAsync(DynamicProcessNode[] nodes, bool allowAdmin, CancellationToken token)
+    {
+        var options = new ConfigurationOptions
+        {
+            AbortOnConnectFail = true,
+            AllowAdmin = allowAdmin,
+            Ssl = true,
+            SslHost = "localhost",
+            Protocol = RedisProtocol.Resp3,
+        };
+        foreach (var node in nodes)
+            options.EndPoints.Add(node.RespUri.Host, node.RespUri.Port);
+
+        if (DynamicProcessTls.CreateClientOptions().RemoteCertificateValidationCallback is { } validate)
+            options.CertificateValidation += validate;
+
+        return ConnectionMultiplexer.ConnectAsync(options).WaitAsync(token);
+    }
+
+    internal static async Task<(double Milliseconds, int Refusals)> MeasureCommandAsync<TState>(
+        TState state,
+        Func<TState, CancellationToken, Task> operation,
+        CancellationToken token)
+    {
+        var refusals = 0;
+        while (true)
+        {
+            var start = Stopwatch.GetTimestamp();
+            try
+            {
+                await operation(state, token);
+                return (Stopwatch.GetElapsedTime(start).TotalMilliseconds, refusals);
+            }
+            catch (RedisServerException error) when (IsSlotRefusal(error))
+            {
+                refusals++;
+                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, token);
+            }
+        }
+    }
+
+    internal static async Task<(RedisValue Value, long ObservedAt)> ReadWhenAvailableAsync(IDatabase cache, string key, CancellationToken token)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+        wait.CancelAfter(TimeSpan.FromSeconds(30));
+        while (true)
+        {
+            try
+            {
+                var read = await cache.StringGetAsync(key).WaitAsync(wait.Token);
+                return (read, Stopwatch.GetTimestamp());
+            }
+            catch (Exception error) when (IsTransition(error))
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, wait.Token);
+            }
+        }
+    }
+
+    internal static async Task RunAsync(
+        string directory,
+        Guid clusterId,
+        DynamicProcessNode[] nodes,
+        ServerProcess[] processes,
+        DynamicProcessTiming timing,
+        CancellationToken token)
     {
         timing.Begin("connect and warm");
         await using var redis = await ConnectAsync([nodes[0]], false, token);
@@ -83,81 +149,55 @@ internal static class DynamicRespHandoff
         await SaveAsync(directory, nodes.Length, result, token);
     }
 
-    internal static async Task<(double Milliseconds, int Refusals)> MeasureCommandAsync<TState>(
-        TState state, Func<TState, CancellationToken, Task> operation, CancellationToken token)
+    private static async Task<long> ConfirmDirectRoutesAsync(
+        (IDatabase Moving, IDatabase Stationary) clients,
+        ServerProcess[] members,
+        ServerProcess offline,
+        CancellationToken token)
     {
-        var refusals = 0;
-        while (true)
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(10));
+        var previous = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, limit.Token);
+        var redirects = 0L;
+        var consecutive = 0;
+        while (consecutive < 2)
         {
-            var start = Stopwatch.GetTimestamp();
-            try
-            {
-                await operation(state, token);
-                return (Stopwatch.GetElapsedTime(start).TotalMilliseconds, refusals);
-            }
-            catch (RedisServerException error) when (IsSlotRefusal(error))
-            {
-                refusals++;
-                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, token);
-            }
+            var (moving, _) = await ReadWhenAvailableAsync(clients.Moving, Moving, limit.Token);
+            var (stationary, _) = await ReadWhenAvailableAsync(clients.Stationary, Stationary, limit.Token);
+            _ = await Assert.That(moving).IsEqualTo((RedisValue)"confirmed");
+            _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
+            var current = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, limit.Token);
+            var delta = current.Since(in previous);
+            _ = await Assert.That(delta.Forwards).IsEqualTo(0L);
+            redirects += delta.Redirects;
+            consecutive = delta == new DynamicRouteMetrics.RespTraffic(2, 0, 0, 0, 0) ? consecutive + 1 : 0;
+            previous = current;
         }
+
+        return redirects;
     }
 
-    internal static Task<ConnectionMultiplexer> ConnectAsync(DynamicProcessNode[] nodes, bool allowAdmin, CancellationToken token)
+    private static async Task ConfirmGetAsync(IDatabase cache, string key, string value, CancellationToken token) =>
+        _ = await Assert.That(await cache.StringGetAsync(key).WaitAsync(token)).IsEqualTo((RedisValue)value);
+
+    private static async Task ConfirmSetAsync(IDatabase cache, string key, string value, CancellationToken token) =>
+        _ = await Assert.That(await cache.StringSetAsync(key, value).WaitAsync(token)).IsTrue();
+
+    private static async Task<string> DescribeMeasuredRoutesAsync(Uri observer, CancellationToken token)
     {
-        var options = new ConfigurationOptions
-        {
-            AbortOnConnectFail = true,
-            AllowAdmin = allowAdmin,
-            Ssl = true,
-            SslHost = "localhost",
-            Protocol = RedisProtocol.Resp3,
-        };
-        foreach (var node in nodes)
-            options.EndPoints.Add(node.RespUri.Host, node.RespUri.Port);
-
-        if (DynamicProcessTls.CreateClientOptions().RemoteCertificateValidationCallback is { } validate)
-            options.CertificateValidation += validate;
-
-        return ConnectionMultiplexer.ConnectAsync(options).WaitAsync(token);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(8));
+        var moving = DynamicTopologyProbe.Diagnostics.ReadObservationAsync(observer, Moving, limit.Token);
+        var stationary = DynamicTopologyProbe.Diagnostics.ReadObservationAsync(observer, Stationary, limit.Token);
+        var routes = await Task.WhenAll(moving, stationary);
+        token.ThrowIfCancellationRequested();
+        return $"Moving key:{Environment.NewLine}{routes[0]}{Environment.NewLine}Stationary key:{Environment.NewLine}{routes[1]}";
     }
 
-    internal static async Task<(RedisValue Value, long ObservedAt)> ReadWhenAvailableAsync(IDatabase cache, string key, CancellationToken token)
-    {
-        using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
-        wait.CancelAfter(TimeSpan.FromSeconds(30));
-        while (true)
-        {
-            try
-            {
-                var read = await cache.StringGetAsync(key).WaitAsync(wait.Token);
-                return (read, Stopwatch.GetTimestamp());
-            }
-            catch (Exception error) when (IsTransition(error))
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, wait.Token);
-            }
-        }
-    }
+    private static bool IsSlotRefusal(RedisServerException error) => string.Equals(error.Message, "TRYAGAIN Range transfer or election in progress", StringComparison.Ordinal);
 
-    private static async Task<(string SourceGroup, ulong SourceEpoch, string StationaryGroup, ulong StationaryEpoch)> ReadInitialAsync(Uri seed, CancellationToken token)
-    {
-        var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, Moving, 1, token);
-        var (stationaryGroup, stationaryEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, Stationary, 1, token);
-        return (sourceGroup, sourceEpoch, stationaryGroup, stationaryEpoch);
-    }
-
-    private static async Task VerifyPlacementAsync(
-        (string TargetGroup, ulong TargetEpoch, string[] TargetVoters) placement,
-        (string SourceGroup, ulong SourceEpoch) original,
-        DynamicProcessNode candidate)
-    {
-        var (targetGroup, targetEpoch, targetVoters) = placement;
-        var (sourceGroup, sourceEpoch) = original;
-        _ = await Assert.That(targetEpoch).IsEqualTo(sourceEpoch + 2);
-        _ = await Assert.That(targetGroup).IsNotEqualTo(sourceGroup);
-        _ = await Assert.That(Array.IndexOf(targetVoters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
-    }
+    private static bool IsTransition(Exception error) =>
+        error is RedisConnectionException or RedisTimeoutException || (error is RedisServerException refusal && IsSlotRefusal(refusal));
 
     private static async Task<DynamicProcessNode> LeaderNodeAsync(DynamicProcessNode[] nodes, Uri observer, string key, CancellationToken token)
     {
@@ -165,19 +205,13 @@ internal static class DynamicRespHandoff
         return Array.Find(nodes, node => node.Uri == leader) ?? ThrowUnknownNode();
     }
 
-    private static DynamicProcessNode ThrowUnknownNode() => throw new InvalidOperationException("The range leader is outside the deployment.");
-
     private static async Task<JsonObject> MeasureAsync(DynamicProcessNode[] nodes, ServerProcess[] members, ServerProcess? offline, CancellationToken token)
     {
         var observer = E2EThrowHelper.Required(Array.Find(members, process => process != offline), "No topology observer survived.");
         await using var movingClient = await ConnectAsync([await LeaderNodeAsync(nodes, observer.Uri, Moving, token)], false, token);
         await using var stationaryClient = await ConnectAsync([await LeaderNodeAsync(nodes, observer.Uri, Stationary, token)], false, token);
 
-        // Keep discovery and connection establishment outside the direct samples.
-        var (moving, _) = await ReadWhenAvailableAsync(movingClient.GetDatabase(), Moving, token);
-        var (stationary, _) = await ReadWhenAvailableAsync(stationaryClient.GetDatabase(), Stationary, token);
-        _ = await Assert.That(moving).IsEqualTo((RedisValue)"confirmed");
-        _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
+        await GroupRoutes.WarmUpAsync(movingClient, stationaryClient, token);
         var routesBefore = await DescribeMeasuredRoutesAsync(observer.Uri, token);
         var before = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
         var reads = new double[Pairs];
@@ -192,9 +226,13 @@ internal static class DynamicRespHandoff
             var cache = ((i & 1) == 0 ? movingClient : stationaryClient).GetDatabase();
             var key = (i & 1) == 0 ? Moving : Stationary;
             var (write, refusedWrite) = await MeasureCommandAsync(
-                (Cache: cache, Key: key), static (state, ct) => ConfirmSetAsync(state.Cache, state.Key, "confirmed", ct), window.Token);
+                (Cache: cache, Key: key),
+                static (state, ct) => ConfirmSetAsync(state.Cache, state.Key, "confirmed", ct),
+                window.Token);
             var (read, refusedRead) = await MeasureCommandAsync(
-                (Cache: cache, Key: key), static (state, ct) => ConfirmGetAsync(state.Cache, state.Key, "confirmed", ct), window.Token);
+                (Cache: cache, Key: key),
+                static (state, ct) => ConfirmGetAsync(state.Cache, state.Key, "confirmed", ct),
+                window.Token);
             writes[i] = write;
             reads[i] = read;
             writeRefusals += refusedWrite;
@@ -229,48 +267,25 @@ internal static class DynamicRespHandoff
         };
     }
 
-    private static async Task VerifyMeasuredTrafficAsync(
-        Uri observer,
-        ServerProcess? offline,
-        string routesBefore,
-        DynamicRouteMetrics.RespTraffic traffic,
-        DynamicRouteMetrics.RespTraffic expected,
-        CancellationToken token)
+    private static async Task<(Uri Endpoint, ulong Term, long ObservedAt)> ObserveAuthorityAsync(Uri survivor, ulong epoch, Uri former, CancellationToken token)
     {
-        if (traffic != expected)
-        {
-            var routesAfter = await DescribeMeasuredRoutesAsync(observer, token);
-            var phase = offline == null ? "after cutover" : $"after stopping {offline.Uri}";
-            await Console.Out.WriteLineAsync(
-                $"RESP traffic {phase}. Observer {observer}. Expected {expected}, observed {traffic}.{Environment.NewLine}Before:{Environment.NewLine}{routesBefore}{Environment.NewLine}After:{Environment.NewLine}{routesAfter}".AsMemory(),
-                token);
-        }
-
-        _ = await Assert.That(traffic).IsEqualTo(expected);
+        var (endpoint, term) = await DynamicTopologyProbe.FindLeaderAsync(survivor, Moving, epoch, former, token);
+        return (endpoint, term, Stopwatch.GetTimestamp());
     }
 
-    private static async Task<string> DescribeMeasuredRoutesAsync(Uri observer, CancellationToken token)
+    private static async Task<(string SourceGroup, ulong SourceEpoch, string StationaryGroup, ulong StationaryEpoch)> ReadInitialAsync(Uri seed, CancellationToken token)
     {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        limit.CancelAfter(TimeSpan.FromSeconds(8));
-        var moving = DynamicTopologyProbe.Diagnostics.ReadObservationAsync(observer, Moving, limit.Token);
-        var stationary = DynamicTopologyProbe.Diagnostics.ReadObservationAsync(observer, Stationary, limit.Token);
-        var routes = await Task.WhenAll(moving, stationary);
-        token.ThrowIfCancellationRequested();
-        return $"Moving key:{Environment.NewLine}{routes[0]}{Environment.NewLine}Stationary key:{Environment.NewLine}{routes[1]}";
+        var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, Moving, 1, token);
+        var (stationaryGroup, stationaryEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, Stationary, 1, token);
+        return (sourceGroup, sourceEpoch, stationaryGroup, stationaryEpoch);
     }
-
-    private static async Task ConfirmSetAsync(IDatabase cache, string key, string value, CancellationToken token) =>
-        _ = await Assert.That(await cache.StringSetAsync(key, value).WaitAsync(token)).IsTrue();
-
-    private static async Task ConfirmGetAsync(IDatabase cache, string key, string value, CancellationToken token) =>
-        _ = await Assert.That(await cache.StringGetAsync(key).WaitAsync(token)).IsEqualTo((RedisValue)value);
-
-    private static bool IsSlotRefusal(RedisServerException error) =>
-        string.Equals(error.Message, "TRYAGAIN Range transfer or election in progress", StringComparison.Ordinal);
 
     private static async Task<(ServerProcess Offline, JsonObject Evidence)> RecoverAsync(
-        (IDatabase Cache, DynamicProcessNode[] Nodes) clients, ServerProcess[] members, (Uri Inspection, ulong Epoch) placement, DynamicProcessTiming timing, CancellationToken token)
+        (IDatabase Cache, DynamicProcessNode[] Nodes) clients,
+        ServerProcess[] members,
+        (Uri Inspection, ulong Epoch) placement,
+        DynamicProcessTiming timing,
+        CancellationToken token)
     {
         var cache = clients.Cache;
         timing.Begin("locate leader");
@@ -307,44 +322,6 @@ internal static class DynamicRespHandoff
         });
     }
 
-    private static async Task<long> ConfirmDirectRoutesAsync((IDatabase Moving, IDatabase Stationary) clients, ServerProcess[] members, ServerProcess offline, CancellationToken token)
-    {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        limit.CancelAfter(TimeSpan.FromSeconds(10));
-        var previous = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, limit.Token);
-        var redirects = 0L;
-        var consecutive = 0;
-        while (consecutive < 2)
-        {
-            var (moving, _) = await ReadWhenAvailableAsync(clients.Moving, Moving, limit.Token);
-            var (stationary, _) = await ReadWhenAvailableAsync(clients.Stationary, Stationary, limit.Token);
-            _ = await Assert.That(moving).IsEqualTo((RedisValue)"confirmed");
-            _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
-            var current = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, limit.Token);
-            var delta = current.Since(in previous);
-            _ = await Assert.That(delta.Forwards).IsEqualTo(0L);
-            redirects += delta.Redirects;
-            consecutive = delta == new DynamicRouteMetrics.RespTraffic(2, 0, 0, 0, 0) ? consecutive + 1 : 0;
-            previous = current;
-        }
-
-        return redirects;
-    }
-
-    private static async Task<(Uri Endpoint, ulong Term, long ObservedAt)> ObserveAuthorityAsync(
-        Uri survivor, ulong epoch, Uri former, CancellationToken token)
-    {
-        var (endpoint, term) = await DynamicTopologyProbe.FindLeaderAsync(survivor, Moving, epoch, former, token);
-        return (endpoint, term, Stopwatch.GetTimestamp());
-    }
-
-    private static bool IsTransition(Exception error) =>
-        error is RedisConnectionException or RedisTimeoutException ||
-        (error is RedisServerException refusal && IsSlotRefusal(refusal));
-
-    private static ServerProcess ThrowUnknownLeader() =>
-        throw new InvalidOperationException("The moved range leader was not provisioned.");
-
     private static Task SaveAsync(string directory, int replicas, JsonObject evidence, CancellationToken token)
     {
         var results = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? directory;
@@ -353,10 +330,53 @@ internal static class DynamicRespHandoff
         return File.WriteAllTextAsync(path, evidence.ToJsonString(), token);
     }
 
+    private static ServerProcess ThrowUnknownLeader() => throw new InvalidOperationException("The moved range leader was not provisioned.");
+
+    private static DynamicProcessNode ThrowUnknownNode() => throw new InvalidOperationException("The range leader is outside the deployment.");
+
+    private static async Task VerifyMeasuredTrafficAsync(
+        Uri observer,
+        ServerProcess? offline,
+        string routesBefore,
+        DynamicRouteMetrics.RespTraffic traffic,
+        DynamicRouteMetrics.RespTraffic expected,
+        CancellationToken token)
+    {
+        if (traffic != expected)
+        {
+            var routesAfter = await DescribeMeasuredRoutesAsync(observer, token);
+            var phase = offline == null ? "after cutover" : $"after stopping {offline.Uri}";
+            await Console.Out.WriteLineAsync(
+                $"RESP traffic {phase}. Observer {observer}. Expected {expected}, observed {traffic}.{Environment.NewLine}Before:{Environment.NewLine}{routesBefore}{Environment.NewLine}After:{Environment.NewLine}{routesAfter}"
+                   .AsMemory(),
+                token);
+        }
+
+        _ = await Assert.That(traffic).IsEqualTo(expected);
+    }
+
+    private static async Task VerifyPlacementAsync(
+        (string TargetGroup, ulong TargetEpoch, string[] TargetVoters) placement,
+        (string SourceGroup, ulong SourceEpoch) original,
+        DynamicProcessNode candidate)
+    {
+        var (targetGroup, targetEpoch, targetVoters) = placement;
+        var (sourceGroup, sourceEpoch) = original;
+        _ = await Assert.That(targetEpoch).IsEqualTo(sourceEpoch + 2);
+        _ = await Assert.That(targetGroup).IsNotEqualTo(sourceGroup);
+        _ = await Assert.That(Array.IndexOf(targetVoters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+    }
+
     private static class GroupRoutes
     {
+        private static readonly TimeSpan NativeRouteTimeout = TimeSpan.FromSeconds(20);
+
         internal static async Task<JsonArray> VerifyGroupRoutesAsync(
-            (ICache<string> Native, DynamicProcessNode[] Nodes) clients, ServerProcess[] members, ServerProcess? offline, (DynamicProcessTiming Timing, string Phase) stage, CancellationToken token)
+            (ICache<string> Native, DynamicProcessNode[] Nodes) clients,
+            ServerProcess[] members,
+            ServerProcess? offline,
+            (DynamicProcessTiming Timing, string Phase) stage,
+            CancellationToken token)
         {
             var seed = ReferenceEquals(members[0], offline) ? members[1] : members[0];
             stage.Timing.Begin($"{stage.Phase} discover routes");
@@ -372,8 +392,7 @@ internal static class DynamicRespHandoff
                 var directClient = await connections.GetAsync(target, token);
                 var resp = directClient.GetDatabase();
                 var value = Guid.NewGuid().ToString("N");
-                _ = await Eventually.SucceedsAsync(
-                    (clients.Native, Key: key), static (state, stopping) => state.Native.GetValueAsync(state.Key, stopping), TimeSpan.FromSeconds(20), [], token);
+                await WaitForNativeRouteAsync(clients.Native, key, token);
                 var convergence = new JsonArray();
                 if (offline == null)
                     _ = await ReadWhenAvailableAsync(resp, key, token);
@@ -417,6 +436,18 @@ internal static class DynamicRespHandoff
             return evidence;
         }
 
+        internal static async Task WarmUpAsync(ConnectionMultiplexer movingClient, ConnectionMultiplexer stationaryClient, CancellationToken token)
+        {
+            // Keep discovery and connection establishment outside the direct samples.
+            var (moving, _) = await ReadWhenAvailableAsync(movingClient.GetDatabase(), Moving, token);
+            var (stationary, _) = await ReadWhenAvailableAsync(stationaryClient.GetDatabase(), Stationary, token);
+            _ = await Assert.That(moving).IsEqualTo((RedisValue)"confirmed");
+            _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
+        }
+
+        private static DynamicProcessNode OtherNode(DynamicProcessNode[] nodes, DynamicProcessNode target, ServerProcess? offline) =>
+            Array.Find(nodes, n => n != target && n.Uri != offline?.Uri)!;
+
         private static async Task<(long Reads, long Writes)> VerifyForwardingAsync(
             (ConnectionMultiplexer Ingress, IDatabase Direct) clients,
             ServerProcess[] members,
@@ -439,9 +470,6 @@ internal static class DynamicRespHandoff
             return (forwarded.Forwards, forwardedSet.Forwards);
         }
 
-        private static DynamicProcessNode OtherNode(DynamicProcessNode[] nodes, DynamicProcessNode target, ServerProcess? offline) =>
-            Array.Find(nodes, node => node != target && node.Uri != offline?.Uri)!;
-
         private static async Task<(long Requests, long Forwards)> VerifyNativeAsync(
             ICache<string> native,
             ServerProcess[] members,
@@ -459,6 +487,16 @@ internal static class DynamicRespHandoff
             var (servedDirect, servedForwards) = await DynamicRouteMetrics.SumAsync(members, offline, token);
             _ = await Assert.That((servedDirect - writtenDirect, servedForwards - writtenForwards)).IsEqualTo((1L, 0L));
             return (servedDirect - nativeDirect, servedForwards - nativeForwards);
+        }
+
+        private static async Task WaitForNativeRouteAsync(ICache<string> native, string key, CancellationToken token)
+        {
+            _ = await Eventually.SucceedsAsync(
+                (Native: native, Key: key),
+                static (state, stopping) => state.Native.GetValueAsync(state.Key, stopping),
+                NativeRouteTimeout,
+                [],
+                token);
         }
 
         private sealed class PhaseConnections : IAsyncDisposable
@@ -486,6 +524,21 @@ internal static class DynamicRespHandoff
 
     private static class JoinObservation
     {
+        internal static async Task AddJoinTrafficAsync(JsonObject samples, ServerProcess[] members, DynamicRouteMetrics.RespTraffic before, CancellationToken token)
+        {
+            var traffic = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, null, token)).Since(in before);
+            samples["requests"] = traffic.Requests;
+            samples["redirects"] = traffic.Redirects;
+            samples["forwards"] = traffic.Forwards;
+            samples["askReplies"] = traffic.AskReplies;
+            samples["askingRequests"] = traffic.AskingRequests;
+            var attempts = samples["observedAttempts"]!.GetValue<long>();
+            _ = await Assert.That(attempts).IsGreaterThan(0L);
+            _ = await Assert.That(traffic.Requests).IsGreaterThanOrEqualTo(attempts);
+            _ = await Assert.That(traffic.Forwards).IsLessThanOrEqualTo(traffic.Requests);
+            _ = await Assert.That((traffic.Redirects, traffic.AskReplies, traffic.AskingRequests)).IsEqualTo((0L, 0L, 0L));
+        }
+
         internal static async Task<T> AwaitJoinAsync<T>(Task<T> observation, ServerProcess[] members)
         {
             try
@@ -497,11 +550,14 @@ internal static class DynamicRespHandoff
                 Array.ForEach(members, static member => _ = member.CaptureFailure());
                 throw;
             }
-            catch (RedisServerException error) when (string.Equals(error.Message, "ERR commit outcome unknown", StringComparison.Ordinal) || string.Equals(error.Message, "ERR cache operation unavailable", StringComparison.Ordinal))
+            catch (RedisServerException error) when (string.Equals(error.Message, "ERR commit outcome unknown", StringComparison.Ordinal) ||
+                                                     string.Equals(error.Message, "ERR cache operation unavailable", StringComparison.Ordinal))
             {
                 // Capture the server-side cause without retrying the failed operation.
-                var marker = string.Equals(error.Message, "ERR commit outcome unknown", StringComparison.Ordinal) ? "Replica commit outcome is unknown" : "RESP cache operation unavailable";
-                var details = new System.Text.StringBuilder(error.Message);
+                var marker = string.Equals(error.Message, "ERR commit outcome unknown", StringComparison.Ordinal)
+                    ? "Replica commit outcome is unknown"
+                    : "RESP cache operation unavailable";
+                var details = new StringBuilder(error.Message);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 foreach (var member in members)
                 {
@@ -523,20 +579,32 @@ internal static class DynamicRespHandoff
             }
         }
 
-        internal static async Task WarmAsync(IDatabase cache, string value, CancellationToken token)
+        internal static async Task<(int Read, int Write)> MeasureMovingAsync(IDatabase cache, List<double> reads, List<double> writes, CancellationToken token)
         {
-            await WarmKeyAsync(cache, Moving, value, token);
-            await WarmKeyAsync(cache, Stationary, value, token);
-        }
+            var writing = false;
+            try
+            {
+                var read = Stopwatch.GetTimestamp();
+                _ = await Assert.That(await cache.StringGetAsync(Moving).WaitAsync(token)).IsEqualTo((RedisValue)"confirmed");
+                reads.Add(Stopwatch.GetElapsedTime(read).TotalMilliseconds);
+                writing = true;
+                var write = Stopwatch.GetTimestamp();
+                _ = await Assert.That(await cache.StringSetAsync(Moving, "confirmed").WaitAsync(token)).IsTrue();
+                writes.Add(Stopwatch.GetElapsedTime(write).TotalMilliseconds);
+            }
+            catch (RedisServerException refusal) when (IsSlotRefusal(refusal))
+            {
+                return writing ? (0, 1) : (1, 0);
+            }
 
-        internal static async Task WarmKeyAsync(IDatabase cache, string key, string value, CancellationToken token)
-        {
-            await ConfirmSetAsync(cache, key, value, token);
-            await ConfirmGetAsync(cache, key, value, token);
+            return (0, 0);
         }
 
         internal static async Task<((string GroupId, ulong Epoch, string[] Voters) Placement, long ObservedAt, JsonObject Samples)> ObserveJoinAsync(
-            IDatabase cache, ServerProcess inspection, ulong epoch, CancellationToken token)
+            IDatabase cache,
+            ServerProcess inspection,
+            ulong epoch,
+            CancellationToken token)
         {
             var pace = ReadJoinPace();
             var placement = DynamicTopologyProbe.ReadOwnershipAsync(inspection.Uri, Moving, epoch + 2, token, Console.WriteLine);
@@ -549,10 +617,8 @@ internal static class DynamicRespHandoff
             var start = Stopwatch.GetTimestamp();
             do
             {
-                var (_, refusedSet) = await MeasureCommandAsync(
-                    cache, static (client, ct) => ConfirmSetAsync(client, Stationary, "confirmed", ct), token);
-                var (_, refusedGet) = await MeasureCommandAsync(
-                    cache, static (client, ct) => ConfirmGetAsync(client, Stationary, "confirmed", ct), token);
+                var (_, refusedSet) = await MeasureCommandAsync(cache, static (client, ct) => ConfirmSetAsync(client, Stationary, "confirmed", ct), token);
+                var (_, refusedGet) = await MeasureCommandAsync(cache, static (client, ct) => ConfirmGetAsync(client, Stationary, "confirmed", ct), token);
                 stationaryRefusals += refusedSet + refusedGet;
                 stationaryPairs++;
                 var (readRejected, writeRejected) = await MeasureMovingAsync(cache, reads, writes, token);
@@ -592,65 +658,43 @@ internal static class DynamicRespHandoff
             return (moved, observedAt, samples);
         }
 
-        internal static async Task<(int Read, int Write)> MeasureMovingAsync(IDatabase cache, List<double> reads, List<double> writes, CancellationToken token)
-        {
-            var writing = false;
-            try
-            {
-                var read = Stopwatch.GetTimestamp();
-                _ = await Assert.That(await cache.StringGetAsync(Moving).WaitAsync(token)).IsEqualTo((RedisValue)"confirmed");
-                reads.Add(Stopwatch.GetElapsedTime(read).TotalMilliseconds);
-                writing = true;
-                var write = Stopwatch.GetTimestamp();
-                _ = await Assert.That(await cache.StringSetAsync(Moving, "confirmed").WaitAsync(token)).IsTrue();
-                writes.Add(Stopwatch.GetElapsedTime(write).TotalMilliseconds);
-            }
-            catch (RedisServerException refusal) when (IsSlotRefusal(refusal))
-            {
-                return writing ? (0, 1) : (1, 0);
-            }
-
-            return (0, 0);
-        }
-
         internal static TimeSpan ReadJoinPace()
         {
             var pace = int.Parse(Environment.GetEnvironmentVariable("SQUIRIX_RESP_JOIN_PACE_MS") ?? "100", CultureInfo.InvariantCulture);
             return pace >= 0 ? TimeSpan.FromMilliseconds(pace) : throw new InvalidDataException("The join pace must be nonnegative.");
         }
 
-        internal static async Task ReportStalledPlacementAsync(
-            ServerProcess inspection, (int MovingReads, int MovingWrites, int StationaryPairs) work, CancellationToken token)
+        internal static async Task ReportStalledPlacementAsync(ServerProcess inspection, (int MovingReads, int MovingWrites, int StationaryPairs) work, CancellationToken token)
         {
             var layout = await DynamicTopologyProbe.DescribeAsync(inspection.Uri, Moving, token);
-            var workSummary = string.Create(
-                CultureInfo.InvariantCulture,
-                $"Moving GET={work.MovingReads}, SET={work.MovingWrites}, stationary pairs={work.StationaryPairs}.");
+            var workSummary = string.Create(CultureInfo.InvariantCulture, $"Moving GET={work.MovingReads}, SET={work.MovingWrites}, stationary pairs={work.StationaryPairs}.");
             await Console.Out.WriteLineAsync(workSummary.AsMemory(), token);
             await Console.Out.WriteLineAsync(layout.AsMemory(), token);
         }
 
-        internal static async Task AddJoinTrafficAsync(
-            JsonObject samples, ServerProcess[] members, DynamicRouteMetrics.RespTraffic before, CancellationToken token)
+        internal static async Task WarmAsync(IDatabase cache, string value, CancellationToken token)
         {
-            var traffic = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, null, token)).Since(in before);
-            samples["requests"] = traffic.Requests;
-            samples["redirects"] = traffic.Redirects;
-            samples["forwards"] = traffic.Forwards;
-            samples["askReplies"] = traffic.AskReplies;
-            samples["askingRequests"] = traffic.AskingRequests;
-            var attempts = samples["observedAttempts"]!.GetValue<long>();
-            _ = await Assert.That(attempts).IsGreaterThan(0L);
-            _ = await Assert.That(traffic.Requests).IsGreaterThanOrEqualTo(attempts);
-            _ = await Assert.That(traffic.Forwards).IsLessThanOrEqualTo(traffic.Requests);
-            _ = await Assert.That((traffic.Redirects, traffic.AskReplies, traffic.AskingRequests)).IsEqualTo((0L, 0L, 0L));
+            await WarmKeyAsync(cache, Moving, value, token);
+            await WarmKeyAsync(cache, Stationary, value, token);
+        }
+
+        internal static async Task WarmKeyAsync(IDatabase cache, string key, string value, CancellationToken token)
+        {
+            await ConfirmSetAsync(cache, key, value, token);
+            await ConfirmGetAsync(cache, key, value, token);
         }
     }
 
     private static class RouteConvergence
     {
         internal static async Task<DynamicRouteMetrics.RespTraffic> WaitAsync(
-            IDatabase cache, ServerProcess[] members, ServerProcess? offline, string key, string? expected, JsonArray evidence, CancellationToken token)
+            IDatabase cache,
+            ServerProcess[] members,
+            ServerProcess? offline,
+            string key,
+            string? expected,
+            JsonArray evidence,
+            CancellationToken token)
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
             limit.CancelAfter(TimeSpan.FromSeconds(10));

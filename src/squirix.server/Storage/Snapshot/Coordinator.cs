@@ -169,10 +169,7 @@ internal sealed class Coordinator
     }
 
     [Immutable]
-    private sealed record CapturedSnapshotBundle(
-        List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)> Items,
-        int ReplayFromJournalSegmentAtFlush,
-        ulong NextSequenceAtFlush);
+    private sealed record CapturedSnapshotBundle(List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)> Items, int ReplayFromJournalSegmentAtFlush, ulong NextSequenceAtFlush);
 
     [Immutable]
     private sealed class CaptureScratch

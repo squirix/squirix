@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
@@ -19,6 +20,10 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class ReplicaLogCodecTests : ServerUnitTestBase
 {
+    private static readonly int[] BadLengths = [-1, int.MinValue, int.MaxValue, 1 << 20];
+
+    private static readonly byte[] FlipMasks = [0xFF, 0x80, 0x01];
+
     /// <summary>SHA-256 of the canonical encoding of each golden record, in order.</summary>
     private static readonly string[] GoldenHashes =
     [
@@ -30,16 +35,20 @@ public sealed class ReplicaLogCodecTests : ServerUnitTestBase
 
     private static readonly ushort[] OtherVersions = [0, 1, 2, 3, 4, 5, 6, 7];
 
-    private static readonly int[] BadLengths = [-1, int.MinValue, int.MaxValue, 1 << 20];
-
     /// <summary>Positions of the five UTF-8 string fields among the nine length-prefixed fields.</summary>
     private static readonly int[] StringFields = [0, 1, 3, 4, 6];
 
-    private static readonly byte[] FlipMasks = [0xFF, 0x80, 0x01];
-
-    /// <summary>Verifies that an unknown version is rejected.</summary>
+    /// <summary>Verifies that a version 4 record, which carries a trailing payload checksum, is refused by both decoding and the well-formed check.</summary>
     [Test]
-    public async Task DecodeRejectsBadVersion() => _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(ReadOnlyMemory<byte>.Of(0, 0))).IsNull();
+    public async Task DecodeRefusesVersionFour()
+    {
+        var encoded = ReplicaLogCodec.Encode(CreateRecord());
+        byte[] legacy = [.. encoded, 0, 0, 0, 0];
+        BinaryPrimitives.WriteUInt16LittleEndian(legacy, 4);
+
+        _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(legacy)).IsNull();
+        _ = await Assert.That(ReplicaLogCodec.IsWellFormed(legacy, 1, 2)).IsFalse();
+    }
 
     /// <summary>Verifies that a version 1 record, whose Touch carried a relative duration, is refused instead of being read as a deadline.</summary>
     [Test]
@@ -64,17 +73,9 @@ public sealed class ReplicaLogCodecTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(encoded)).IsNull();
     }
 
-    /// <summary>Verifies that a version 4 record, which carries a trailing payload checksum, is refused by both decoding and the well-formed check.</summary>
+    /// <summary>Verifies that an unknown version is rejected.</summary>
     [Test]
-    public async Task DecodeRefusesVersionFour()
-    {
-        var encoded = ReplicaLogCodec.Encode(CreateRecord());
-        byte[] legacy = [.. encoded, 0, 0, 0, 0];
-        BinaryPrimitives.WriteUInt16LittleEndian(legacy, 4);
-
-        _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(legacy)).IsNull();
-        _ = await Assert.That(ReplicaLogCodec.IsWellFormed(legacy, 1, 2)).IsFalse();
-    }
+    public async Task DecodeRejectsBadVersion() => _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(ReadOnlyMemory<byte>.Of(0, 0))).IsNull();
 
     /// <summary>Verifies that an empty payload is rejected.</summary>
     [Test]
@@ -172,35 +173,38 @@ public sealed class ReplicaLogCodecTests : ServerUnitTestBase
         }
     }
 
-    /// <summary>Verifies that an embedded index or term different from the expected position is rejected.</summary>
+    /// <summary>Verifies that the check agrees with decoding for every truncation and single-byte change of varied records.</summary>
     [Test]
-    public async Task IsWellFormedRejectsPositionMismatch()
+    public async Task IsWellFormedAgreesWithDecode()
     {
-        var encoded = ReplicaLogCodec.Encode(CreateRecord());
-
-        _ = await Assert.That(ReplicaLogCodec.IsWellFormed(encoded, 1, 2)).IsTrue();
-        _ = await Assert.That(ReplicaLogCodec.IsWellFormed(encoded, 2, 2)).IsFalse();
-        _ = await Assert.That(ReplicaLogCodec.IsWellFormed(encoded, 1, 1)).IsFalse();
-    }
-
-    /// <summary>Verifies that an empty payload, every truncation, trailing bytes, and other versions are rejected.</summary>
-    [Test]
-    public async Task IsWellFormedRejectsStructuralDamage()
-    {
-        var encoded = ReplicaLogCodec.Encode(CreateRecord());
-
-        for (var length = 0; length < encoded.Length; length++)
-            _ = await Assert.That(ReplicaLogCodec.IsWellFormed(encoded.AsSpan(0, length), 1, 2)).IsFalse();
-
-        _ = await Assert.That(ReplicaLogCodec.IsWellFormed([.. encoded, 0], 1, 2)).IsFalse();
-
-        foreach (var version in OtherVersions)
+        var records = CreateGoldenRecords();
+        var disagreements = 0;
+        for (var r = 0; r < 3; r++)
         {
-            byte[] other = [.. encoded];
-            BinaryPrimitives.WriteUInt16LittleEndian(other, version);
+            var encoded = ReplicaLogCodec.Encode(in records[r]);
+            var logIndex = records[r].LogIndex;
+            var term = records[r].Term;
 
-            _ = await Assert.That(ReplicaLogCodec.IsWellFormed(other, 1, 2)).IsFalse();
-            _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(other)).IsNull();
+            for (var length = 0; length < encoded.Length; length++)
+                disagreements += Disagrees(encoded.AsMemory(0, length), logIndex, term) ? 1 : 0;
+
+            foreach (var mask in FlipMasks)
+                for (var i = 0; i < encoded.Length; i++)
+                {
+                    var original = encoded[i];
+                    encoded[i] ^= mask;
+                    disagreements += Disagrees(encoded, logIndex, term) ? 1 : 0;
+                    encoded[i] = original;
+                }
+        }
+
+        _ = await Assert.That(disagreements).IsEqualTo(0);
+        return;
+
+        static bool Disagrees(ReadOnlyMemory<byte> payload, ulong logIndex, ulong term)
+        {
+            var expected = ReplicaLogCodec.DecodeBorrowed(payload) is { } record && record.LogIndex == logIndex && record.Term == term;
+            return ReplicaLogCodec.IsWellFormed(payload.Span, logIndex, term) != expected;
         }
     }
 
@@ -240,38 +244,35 @@ public sealed class ReplicaLogCodecTests : ServerUnitTestBase
         }
     }
 
-    /// <summary>Verifies that the check agrees with decoding for every truncation and single-byte change of varied records.</summary>
+    /// <summary>Verifies that an embedded index or term different from the expected position is rejected.</summary>
     [Test]
-    public async Task IsWellFormedAgreesWithDecode()
+    public async Task IsWellFormedRejectsPositionMismatch()
     {
-        var records = CreateGoldenRecords();
-        var disagreements = 0;
-        for (var r = 0; r < 3; r++)
+        var encoded = ReplicaLogCodec.Encode(CreateRecord());
+
+        _ = await Assert.That(ReplicaLogCodec.IsWellFormed(encoded, 1, 2)).IsTrue();
+        _ = await Assert.That(ReplicaLogCodec.IsWellFormed(encoded, 2, 2)).IsFalse();
+        _ = await Assert.That(ReplicaLogCodec.IsWellFormed(encoded, 1, 1)).IsFalse();
+    }
+
+    /// <summary>Verifies that an empty payload, every truncation, trailing bytes, and other versions are rejected.</summary>
+    [Test]
+    public async Task IsWellFormedRejectsStructuralDamage()
+    {
+        var encoded = ReplicaLogCodec.Encode(CreateRecord());
+
+        for (var length = 0; length < encoded.Length; length++)
+            _ = await Assert.That(ReplicaLogCodec.IsWellFormed(encoded.AsSpan(0, length), 1, 2)).IsFalse();
+
+        _ = await Assert.That(ReplicaLogCodec.IsWellFormed([.. encoded, 0], 1, 2)).IsFalse();
+
+        foreach (var version in OtherVersions)
         {
-            var encoded = ReplicaLogCodec.Encode(in records[r]);
-            var logIndex = records[r].LogIndex;
-            var term = records[r].Term;
+            byte[] other = [.. encoded];
+            BinaryPrimitives.WriteUInt16LittleEndian(other, version);
 
-            for (var length = 0; length < encoded.Length; length++)
-                disagreements += Disagrees(encoded.AsMemory(0, length), logIndex, term) ? 1 : 0;
-
-            foreach (var mask in FlipMasks)
-                for (var i = 0; i < encoded.Length; i++)
-                {
-                    var original = encoded[i];
-                    encoded[i] ^= mask;
-                    disagreements += Disagrees(encoded, logIndex, term) ? 1 : 0;
-                    encoded[i] = original;
-                }
-        }
-
-        _ = await Assert.That(disagreements).IsEqualTo(0);
-        return;
-
-        static bool Disagrees(ReadOnlyMemory<byte> payload, ulong logIndex, ulong term)
-        {
-            var expected = ReplicaLogCodec.DecodeBorrowed(payload) is { } record && record.LogIndex == logIndex && record.Term == term;
-            return ReplicaLogCodec.IsWellFormed(payload.Span, logIndex, term) != expected;
+            _ = await Assert.That(ReplicaLogCodec.IsWellFormed(other, 1, 2)).IsFalse();
+            _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(other)).IsNull();
         }
     }
 
@@ -279,36 +280,21 @@ public sealed class ReplicaLogCodecTests : ServerUnitTestBase
     [Test]
     public async Task MutationRequiresDescriptorAndPosition()
     {
-        var mutation = CreateRecord() with { KeyPayload = System.Text.Encoding.UTF8.GetBytes("abc") };
+        var mutation = CreateRecord() with { KeyPayload = Encoding.UTF8.GetBytes("abc") };
         var route = new RangeRoute(Guid.NewGuid(), 0, (UInt128)1 << 64, Guid.NewGuid(), 1);
         var codec = new RangeMutationCodec(Guid.NewGuid(), route, 1);
         var position = new HandoffLogPosition(mutation.LogIndex, mutation.Term);
         var bytes = codec.Encode(in mutation);
         _ = await Assert.That(codec.Decode(bytes, position).OperationId).IsEqualTo(mutation.OperationId);
         _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(bytes)).IsNull();
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((codec, mutation, position), static state => _ = state.codec.Decode(ReplicaLogCodec.Encode(in state.mutation), state.position));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (codec, mutation, position),
+            static state => _ = state.codec.Decode(ReplicaLogCodec.Encode(in state.mutation), state.position));
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((codec, bytes), static state => _ = state.codec.Decode(state.bytes, new HandoffLogPosition(1, 3)));
         var next = codec with { Route = route with { Epoch = 2 } };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((next, bytes, position), static state => _ = state.next.Decode(state.bytes, state.position));
         var outside = codec with { Route = route with { End = 1 } };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((outside, mutation), static state => _ = state.outside.Encode(in state.mutation));
-    }
-
-    /// <summary>Walks a valid encoding and returns the offset of each of the nine length prefixes.</summary>
-    /// <param name="encoded">A valid canonical encoding.</param>
-    /// <returns>The prefix offsets in field order.</returns>
-    private static int[] FindLengthPrefixOffsets(byte[] encoded)
-    {
-        const int fieldCount = 9;
-        var offsets = new int[fieldCount];
-        var offset = sizeof(ushort) + (2 * sizeof(ulong));
-        for (var i = 0; i < fieldCount; i++)
-        {
-            offsets[i] = offset;
-            offset += sizeof(int) + BinaryPrimitives.ReadInt32LittleEndian(encoded.AsSpan(offset));
-        }
-
-        return offsets;
     }
 
     /// <summary>Creates the records whose encodings are pinned.</summary>
@@ -388,4 +374,21 @@ public sealed class ReplicaLogCodecTests : ServerUnitTestBase
         5,
         6,
         7);
+
+    /// <summary>Walks a valid encoding and returns the offset of each of the nine length prefixes.</summary>
+    /// <param name="encoded">A valid canonical encoding.</param>
+    /// <returns>The prefix offsets in field order.</returns>
+    private static int[] FindLengthPrefixOffsets(byte[] encoded)
+    {
+        const int fieldCount = 9;
+        var offsets = new int[fieldCount];
+        var offset = sizeof(ushort) + (2 * sizeof(ulong));
+        for (var i = 0; i < fieldCount; i++)
+        {
+            offsets[i] = offset;
+            offset += sizeof(int) + BinaryPrimitives.ReadInt32LittleEndian(encoded.AsSpan(offset));
+        }
+
+        return offsets;
+    }
 }

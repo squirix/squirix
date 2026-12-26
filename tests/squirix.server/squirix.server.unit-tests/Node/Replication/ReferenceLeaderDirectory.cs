@@ -25,26 +25,9 @@ internal sealed class ReferenceLeaderDirectory
             : new ReferenceLeaderDirectory(checkpoint, []);
     }
 
-    internal ReferenceLeaderDirectory Refresh(CatalogCheckpoint checkpoint)
-    {
-        checkpoint.Validate();
-        _catalog.ValidateSuccessor(checkpoint);
-        var next = _observations.ToBuilder();
-        foreach (var pair in _observations)
-        {
-            if (RangeGroupLifecycle.IsRetired(checkpoint, pair.Key) || checkpoint.Groups?.FindPlacement(pair.Key) is not { Proof: not null } placement)
-                _ = next.Remove(pair.Key);
-            else if (pair.Value.Hint is { } hint && !Matches(checkpoint, placement, in hint))
-                next[pair.Key] = new Observation(pair.Value.Term, null, false);
-        }
-
-        return new ReferenceLeaderDirectory(checkpoint, next.ToImmutable());
-    }
-
     internal ReferenceLeaderDirectory Observe(ReferenceLeaderHint hint)
     {
-        if (hint.Cluster != _catalog.ClusterId || _catalog.Groups?.FindPlacement(hint.Group) is not { Proof: not null } placement ||
-            !Matches(_catalog, placement, in hint))
+        if (hint.Cluster != _catalog.ClusterId || _catalog.Groups?.FindPlacement(hint.Group) is not { Proof: not null } placement || !Matches(_catalog, placement, in hint))
             return this;
 
         // Always resolve addresses from admitted membership, never from a caller-owned hint.
@@ -68,8 +51,24 @@ internal sealed class ReferenceLeaderDirectory
     internal ReferenceLeaderDirectory ObserveTerm(Guid group, ulong term)
     {
         var ignore = term == 0 || RangeGroupLifecycle.IsRetired(_catalog, group) || _catalog.Groups?.HasProof(group) != true ||
-            (_observations.TryGetValue(group, out var previous) && previous.Term >= term);
+                     (_observations.TryGetValue(group, out var previous) && previous.Term >= term);
         return ignore ? this : Record(group, new Observation(term, null, false));
+    }
+
+    internal ReferenceLeaderDirectory Refresh(CatalogCheckpoint checkpoint)
+    {
+        checkpoint.Validate();
+        _catalog.ValidateSuccessor(checkpoint);
+        var next = _observations.ToBuilder();
+        foreach (var pair in _observations)
+        {
+            if (RangeGroupLifecycle.IsRetired(checkpoint, pair.Key) || checkpoint.Groups?.FindPlacement(pair.Key) is not { Proof: not null } placement)
+                _ = next.Remove(pair.Key);
+            else if (pair.Value.Hint is { } hint && !Matches(checkpoint, placement, in hint))
+                next[pair.Key] = new Observation(pair.Value.Term, null, false);
+        }
+
+        return new ReferenceLeaderDirectory(checkpoint, next.ToImmutable());
     }
 
     internal bool TryGet(Guid group, out ReferenceLeaderHint hint)
@@ -89,14 +88,11 @@ internal sealed class ReferenceLeaderDirectory
         var promotion = placement.EffectivePromotion;
         var proof = placement.Proof!;
         return !RangeGroupLifecycle.IsRetired(catalog, hint.Group) && hint.Term >= (promotion?.ConfigurationTerm ?? proof.Term) &&
-               hint.Configuration == (promotion?.ConfigurationIndex ?? proof.ConfigurationIndex) &&
-               hint.Node is { NodeId.Length: > 0 } &&
-               placement.EffectiveVoters.AsSpan().Contains(hint.Node.NodeId) &&
-               catalog.Membership?.FindNode(hint.Node.NodeId) == hint.Node;
+               hint.Configuration == (promotion?.ConfigurationIndex ?? proof.ConfigurationIndex) && hint.Node is { NodeId.Length: > 0 } &&
+               placement.EffectiveVoters.AsSpan().Contains(hint.Node.NodeId) && catalog.Membership?.FindNode(hint.Node.NodeId) == hint.Node;
     }
 
-    private ReferenceLeaderDirectory Record(Guid group, in Observation observation) =>
-        new(_catalog, _observations.SetItem(group, observation));
+    private ReferenceLeaderDirectory Record(Guid group, in Observation observation) => new(_catalog, _observations.SetItem(group, observation));
 
     private readonly record struct Observation(ulong Term, ReferenceLeaderHint? Hint, bool Conflicting);
 }

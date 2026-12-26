@@ -16,6 +16,12 @@ internal static class PlacementComparison
 {
     private static readonly SearchValues<char> Hex = SearchValues.Create("0123456789abcdef");
 
+    internal static async Task CompleteAsync(PlacementSweep run, JsonObject environment, CancellationToken token)
+    {
+        var marker = await MarkerAsync(run, environment, token);
+        await File.WriteAllTextAsync(Path.Join(run.Results, "verified.json"), marker.ToJsonString(), token);
+    }
+
     internal static SortedSet<int> Counts(JsonObject input)
     {
         var counts = new SortedSet<int>();
@@ -29,18 +35,11 @@ internal static class PlacementComparison
         return counts.Count >= 2 ? counts : throw new InvalidDataException("A sweep requires multiple group counts.");
     }
 
-    internal static async Task CompleteAsync(PlacementSweep run, JsonObject environment, CancellationToken token)
-    {
-        var marker = await MarkerAsync(run, environment, token);
-        await File.WriteAllTextAsync(Path.Join(run.Results, "verified.json"), marker.ToJsonString(), token);
-    }
-
     internal static async Task<JsonArray> VerifyAsync(string root, byte[] manifest, JsonObject environment, CancellationToken token)
     {
         var input = Parse(manifest);
         var revision = input["revision"]!.GetValue<string>();
-        if (revision.Length != 40 || revision.AsSpan().ContainsAnyExcept(Hex) ||
-            !string.Equals(revision, environment["revision"]!.GetValue<string>(), StringComparison.Ordinal))
+        if (revision.Length != 40 || revision.AsSpan().ContainsAnyExcept(Hex) || !string.Equals(revision, environment["revision"]!.GetValue<string>(), StringComparison.Ordinal))
             throw new InvalidDataException("Invalid placement revision.");
 
         var rows = new JsonArray();
@@ -89,51 +88,16 @@ internal static class PlacementComparison
         return rows;
     }
 
-    internal static bool WithinBudget(double referenceP99, int referenceCount, double p99, int count) =>
-        double.IsFinite(referenceP99) && referenceP99 >= 0 && p99 >= 0 && p99 <= referenceP99 * 1.10 &&
-        referenceCount > 0 && count * 100L >= referenceCount * 95L;
-
-    private static async Task<JsonObject> MarkerAsync(PlacementSweep run, JsonObject environment, CancellationToken token)
-    {
-        var files = new JsonObject();
-        foreach (var name in new[] { "manifest.json", "placement-load.json", "before.json", "after.json" })
-            files[name] = await DigestAsync(Path.Join(run.Results, name), token);
-
-        for (var i = 0; i < run.Replicas; i++)
-        {
-            var suffix = i.ToString(CultureInfo.InvariantCulture) + ".prom";
-            files["before-" + suffix] = await DigestAsync(Path.Join(run.Results, "before-" + suffix), token);
-            files["after-" + suffix] = await DigestAsync(Path.Join(run.Results, "after-" + suffix), token);
-        }
-
-        return new JsonObject
-        {
-            ["mode"] = run.Mode,
-            ["groups"] = run.Groups,
-            ["environment"] = environment.DeepClone(),
-            ["files"] = files,
-        };
-    }
-
-    private static async Task<string> DigestAsync(string path, CancellationToken token)
-    {
-        await using Stream file = File.OpenRead(path);
-        return Convert.ToHexString(await SHA256.HashDataAsync(file, token));
-    }
-
-    private static async Task<JsonObject> ReadAsync(string directory, string file, CancellationToken token) =>
-        Parse(await File.ReadAllBytesAsync(Path.Join(directory, file), token));
-
-    private static JsonObject Parse(byte[] bytes) =>
-        JsonNode.Parse(bytes, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false })!.AsObject();
+    internal static bool WithinBudget(double referenceP99, int referenceCount, double p99, int count) => double.IsFinite(referenceP99) && referenceP99 >= 0 && p99 >= 0 &&
+                                                                                                         p99 <= referenceP99 * 1.10 && referenceCount > 0 &&
+                                                                                                         count * 100L >= referenceCount * 95L;
 
     private static void CheckGeometry(PlacementSweep run, JsonObject before, JsonObject after)
     {
         var fixedMap = !string.Equals(run.Mode, "automatic", StringComparison.Ordinal);
         var start = before["mapRevision"]!.GetValue<ulong>();
         var end = after["mapRevision"]!.GetValue<ulong>();
-        if (before["groups"]!.GetValue<int>() != run.Groups || before["owners"]!.GetValue<int>() != run.Groups ||
-            end < start || (fixedMap && end != start) ||
+        if (before["groups"]!.GetValue<int>() != run.Groups || before["owners"]!.GetValue<int>() != run.Groups || end < start || (fixedMap && end != start) ||
             (end == start && (after["groups"]!.GetValue<int>() != run.Groups || after["owners"]!.GetValue<int>() != run.Groups)))
             throw new InvalidDataException("Unexpected placement geometry or map revision.");
 
@@ -147,6 +111,24 @@ internal static class PlacementComparison
             var last = after["processes"]![i]!;
             if (first["pid"]!.GetValue<int>() != last["pid"]!.GetValue<int>() || first["cpuTicks"]!.GetValue<long>() > last["cpuTicks"]!.GetValue<long>())
                 throw new InvalidDataException("Placement process restarted or its CPU counter regressed.");
+        }
+    }
+
+    private static void CheckProcesses(PlacementSweep run, JsonObject report, string phase)
+    {
+        var processes = report["processes"]!.AsArray();
+        if (!string.Equals(report["mode"]!.GetValue<string>(), run.Mode, StringComparison.Ordinal) || report["initialGroups"]!.GetValue<int>() != run.Groups ||
+            processes.Count != run.Replicas)
+            throw new InvalidDataException("Mismatched placement mode, group count or replica count.");
+
+        var seen = new HashSet<int>();
+        for (var i = 0; i < processes.Count; i++)
+        {
+            var item = processes[i]!;
+            var pid = item["pid"]!.GetValue<int>();
+            var metrics = Path.Join(run.Results, string.Create(CultureInfo.InvariantCulture, $"{phase}-{i}.prom"));
+            if (pid <= 0 || !seen.Add(pid) || item["cpuTicks"]!.GetValue<long>() < 0 || item["workingSetBytes"]!.GetValue<long>() <= 0 || new FileInfo(metrics).Length == 0)
+                throw new InvalidDataException("Missing or inconsistent process metrics.");
         }
     }
 
@@ -173,22 +155,36 @@ internal static class PlacementComparison
         }
     }
 
-    private static void CheckProcesses(PlacementSweep run, JsonObject report, string phase)
+    private static async Task<string> DigestAsync(string path, CancellationToken token)
     {
-        var processes = report["processes"]!.AsArray();
-        if (!string.Equals(report["mode"]!.GetValue<string>(), run.Mode, StringComparison.Ordinal) ||
-            report["initialGroups"]!.GetValue<int>() != run.Groups || processes.Count != run.Replicas)
-            throw new InvalidDataException("Mismatched placement mode, group count or replica count.");
-
-        var seen = new HashSet<int>();
-        for (var i = 0; i < processes.Count; i++)
-        {
-            var item = processes[i]!;
-            var pid = item["pid"]!.GetValue<int>();
-            var metrics = Path.Join(run.Results, string.Create(CultureInfo.InvariantCulture, $"{phase}-{i}.prom"));
-            if (pid <= 0 || !seen.Add(pid) || item["cpuTicks"]!.GetValue<long>() < 0 ||
-                item["workingSetBytes"]!.GetValue<long>() <= 0 || new FileInfo(metrics).Length == 0)
-                throw new InvalidDataException("Missing or inconsistent process metrics.");
-        }
+        await using Stream file = File.OpenRead(path);
+        return Convert.ToHexString(await SHA256.HashDataAsync(file, token));
     }
+
+    private static async Task<JsonObject> MarkerAsync(PlacementSweep run, JsonObject environment, CancellationToken token)
+    {
+        var files = new JsonObject();
+        foreach (var name in new[] { "manifest.json", "placement-load.json", "before.json", "after.json" })
+            files[name] = await DigestAsync(Path.Join(run.Results, name), token);
+
+        for (var i = 0; i < run.Replicas; i++)
+        {
+            var suffix = i.ToString(CultureInfo.InvariantCulture) + ".prom";
+            files["before-" + suffix] = await DigestAsync(Path.Join(run.Results, "before-" + suffix), token);
+            files["after-" + suffix] = await DigestAsync(Path.Join(run.Results, "after-" + suffix), token);
+        }
+
+        return new JsonObject
+        {
+            ["mode"] = run.Mode,
+            ["groups"] = run.Groups,
+            ["environment"] = environment.DeepClone(),
+            ["files"] = files,
+        };
+    }
+
+    private static JsonObject Parse(byte[] bytes) => JsonNode.Parse(bytes, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false })!.AsObject();
+
+    private static async Task<JsonObject> ReadAsync(string directory, string file, CancellationToken token) =>
+        Parse(await File.ReadAllBytesAsync(Path.Join(directory, file), token));
 }

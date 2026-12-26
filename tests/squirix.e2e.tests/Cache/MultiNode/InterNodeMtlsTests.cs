@@ -30,19 +30,6 @@ public sealed class InterNodeMtlsTests
         _ = await Assert.That((await cluster.CacheB.GetValueAsync("mtls-startup", cancellationToken)).Value).IsEqualTo("ok");
     }
 
-    /// <summary>Verifies an public listener does not serve peer reads.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PublicListenerRejectsPeerReads(CancellationToken cancellationToken)
-    {
-        var credentials = JwtHelper.CreateSymmetricCredentials();
-        var security = TestNodeSecurityOptions.FromJwtCredentials(credentials);
-
-        await using var cluster = await HostedCluster.StartTwoNodeAsync(new MultiNodeStartOptions { Security = security }, cancellationToken: cancellationToken);
-        var negotiated = await InterNodeProbe.NegotiatesPeerProtocolAsync(cluster.GetUri("nodeB"), cancellationToken);
-        _ = await Assert.That(negotiated).IsFalse();
-    }
-
     /// <summary>Verifies node B rejects internode forwarding when node A presents a certificate signed by an untrusted CA.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -164,6 +151,19 @@ public sealed class InterNodeMtlsTests
         _ = await Assert.That((await cluster.CacheB.GetValueAsync(key, cancellationToken)).Value).IsEqualTo("forwarded");
     }
 
+    /// <summary>Verifies an public listener does not serve peer reads.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PublicListenerRejectsPeerReads(CancellationToken cancellationToken)
+    {
+        var credentials = JwtHelper.CreateSymmetricCredentials();
+        var security = TestNodeSecurityOptions.FromJwtCredentials(credentials);
+
+        await using var cluster = await HostedCluster.StartTwoNodeAsync(new MultiNodeStartOptions { Security = security }, cancellationToken: cancellationToken);
+        var negotiated = await InterNodeProbe.NegotiatesPeerProtocolAsync(cluster.GetUri("nodeB"), cancellationToken);
+        _ = await Assert.That(negotiated).IsFalse();
+    }
+
     private static async Task AssertForwardRejectedAsync(SquirixTransportException exception)
     {
         _ = await Assert.That(
@@ -200,12 +200,12 @@ public sealed class InterNodeMtlsTests
         return await clientA.GetCacheAsync<object?>("orders", cancellationToken);
     }
 
-    private static Func<CancellationToken, ValueTask<string>> CreateBearerTokenProvider(string token) => new FixedBearerTokenProvider(token).ProvideAsync;
-
     private static async Task<TwoNodeNamedCaches<object?>> ConnectTwoNodeCachesAsync(HostedCluster cluster, CancellationToken cancellationToken)
     {
         var clientA = await cluster.ConnectClientAsync("nodeA", cancellationToken);
         var clientB = await cluster.ConnectClientAsync("nodeB", cancellationToken);
         return await TwoNodeNamedCaches<object?>.CreateAsync(cluster, clientA, clientB, cancellationToken);
     }
+
+    private static Func<CancellationToken, ValueTask<string>> CreateBearerTokenProvider(string token) => new FixedBearerTokenProvider(token).ProvideAsync;
 }

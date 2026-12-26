@@ -7,19 +7,19 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Tunes new intervals and background I/O within separate bounds.</summary>
 internal sealed class CatalogHandoffThrottle
 {
-    internal const int MinimumKeys = 16;
-    internal const int MinimumBytes = HandoffFields.ImageChunkBytes;
     internal const int MaximumBytes = ReplicaTransferOptions.EntryBatchTargetBytes;
+    internal const int MinimumBytes = HandoffFields.ImageChunkBytes;
+    internal const int MinimumKeys = 16;
 
     private const int MaximumReadAhead = 3;
 
     private static readonly TimeSpan PressureInterval = TimeSpan.FromMilliseconds(200);
+    private readonly Admission _admission;
 
     private readonly TimeProvider _clock;
-    private readonly Admission _admission;
+    private LimitController _bytes;
     private LimitController _concurrency;
     private LimitController _keys;
-    private LimitController _bytes;
     private LimitController _readAhead;
 
     internal CatalogHandoffThrottle(int maximum, TimeProvider clock)
@@ -33,21 +33,19 @@ internal sealed class CatalogHandoffThrottle
         _readAhead = new LimitController(MaximumReadAhead, 1, MaximumReadAhead, 1, now);
     }
 
-    internal int Limit => _concurrency.Value;
-
-    internal int DrainLimit => Math.Max(1, Limit);
-
-    internal int KeyBudget => _keys.Value;
-
     internal int ByteBudget => _bytes.Value;
-
-    internal int ReadAhead => _readAhead.Value;
 
     internal bool CanPrecopy { get; private set; }
 
     internal bool CanStart => Limit != 0 && _admission.CanStart;
 
-    internal void Started() => _admission.Started();
+    internal int DrainLimit => Math.Max(1, Limit);
+
+    internal int KeyBudget => _keys.Value;
+
+    internal int Limit => _concurrency.Value;
+
+    internal int ReadAhead => _readAhead.Value;
 
     internal void Observe(bool progress, HandoffPressure pressure)
     {
@@ -57,8 +55,7 @@ internal sealed class CatalogHandoffThrottle
         Update(ref _bytes, HandoffPressure.Storage | HandoffPressure.StorageBlocked | HandoffPressure.Memory);
         Update(ref _readAhead, HandoffPressure.Quorum | HandoffPressure.Backlog | HandoffPressure.Storage | HandoffPressure.StorageBlocked | HandoffPressure.Memory);
         _admission.Observe(pressure);
-        CanPrecopy = Limit != 0 && pressure == HandoffPressure.None &&
-            !_bytes.IsCooling(_clock, now) && !_keys.IsCooling(_clock, now) && !_readAhead.IsCooling(_clock, now);
+        CanPrecopy = Limit != 0 && pressure == HandoffPressure.None && !_bytes.IsCooling(_clock, now) && !_keys.IsCooling(_clock, now) && !_readAhead.IsCooling(_clock, now);
         return;
 
         void Update(ref LimitController limit, HandoffPressure signals)
@@ -67,11 +64,13 @@ internal sealed class CatalogHandoffThrottle
         }
     }
 
+    internal void Started() => _admission.Started();
+
     private struct LimitController
     {
-        private readonly int _minimum;
-        private readonly int _maximum;
         private readonly int _increase;
+        private readonly int _maximum;
+        private readonly int _minimum;
         private long _changed;
         private bool _cooling;
 
@@ -124,8 +123,7 @@ internal sealed class CatalogHandoffThrottle
             _clock = clock;
         }
 
-        internal bool CanStart => _pressure == HandoffPressure.None ||
-            (!Blocked(_pressure) && _last is { } last && _clock.GetElapsedTime(last) >= PressureInterval);
+        internal bool CanStart => _pressure == HandoffPressure.None || (!Blocked(_pressure) && _last is { } last && _clock.GetElapsedTime(last) >= PressureInterval);
 
         internal static bool Blocked(HandoffPressure pressure) => (pressure & ~Soft) != HandoffPressure.None;
 

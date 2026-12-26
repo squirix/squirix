@@ -6,13 +6,37 @@ namespace Squirix.Transport.Wire;
 /// <summary>Encodes one half-open range boundary for a complete keyspace map.</summary>
 internal static class RangeBoundaryCodec
 {
-    internal const int FiniteSize = 1 + sizeof(ulong);
     internal const int EndSize = 1;
+    internal const int FiniteSize = 1 + sizeof(ulong);
 
     internal static readonly UInt128 EndOfSpace = (UInt128)1 << 64;
+    private const byte EndTag = 1;
 
     private const byte FiniteTag = 0;
-    private const byte EndTag = 1;
+
+    /// <summary>Decodes exactly one field. The caller supplies its position in the complete map.</summary>
+    /// <param name="source">Exact bytes of the boundary field.</param>
+    /// <param name="isFinalUpperBound">Whether the field must encode the exclusive end of the keyspace.</param>
+    /// <param name="value">Decoded boundary, or zero on failure.</param>
+    /// <returns>True if the field is valid for its position.</returns>
+    internal static bool TryRead(ReadOnlySpan<byte> source, bool isFinalUpperBound, out UInt128 value)
+    {
+        value = 0;
+        if (isFinalUpperBound)
+        {
+            if (source.Length != EndSize || source[0] != EndTag)
+                return false;
+
+            value = EndOfSpace;
+            return true;
+        }
+
+        if (source.Length != FiniteSize || source[0] != FiniteTag)
+            return false;
+
+        value = BinaryPrimitives.ReadUInt64BigEndian(source[1..]);
+        return true;
+    }
 
     /// <summary>Writes only the encoded prefix. A failed write leaves the destination unchanged.</summary>
     /// <param name="destination">Buffer for the encoded boundary.</param>
@@ -39,30 +63,6 @@ internal static class RangeBoundaryCodec
         destination[0] = FiniteTag;
         BinaryPrimitives.WriteUInt64BigEndian(destination[1..], (ulong)value);
         written = FiniteSize;
-        return true;
-    }
-
-    /// <summary>Decodes exactly one field. The caller supplies its position in the complete map.</summary>
-    /// <param name="source">Exact bytes of the boundary field.</param>
-    /// <param name="isFinalUpperBound">Whether the field must encode the exclusive end of the keyspace.</param>
-    /// <param name="value">Decoded boundary, or zero on failure.</param>
-    /// <returns>True if the field is valid for its position.</returns>
-    internal static bool TryRead(ReadOnlySpan<byte> source, bool isFinalUpperBound, out UInt128 value)
-    {
-        value = 0;
-        if (isFinalUpperBound)
-        {
-            if (source.Length != EndSize || source[0] != EndTag)
-                return false;
-
-            value = EndOfSpace;
-            return true;
-        }
-
-        if (source.Length != FiniteSize || source[0] != FiniteTag)
-            return false;
-
-        value = BinaryPrimitives.ReadUInt64BigEndian(source[1..]);
         return true;
     }
 }

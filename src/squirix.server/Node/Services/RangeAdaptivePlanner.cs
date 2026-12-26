@@ -84,13 +84,13 @@ internal sealed class RangeAdaptivePlanner
     /// <summary>Retain two finalists, not the cross product of routes, groups and hosts.</summary>
     private sealed class Cut
     {
-        private readonly CatalogCheckpoint _state;
-        private readonly RangePlacementFrame _frame;
-        private readonly Dictionary<Rejection, int> _rejects;
-        private readonly TimeProvider _clock;
         private readonly RangePlacementBudget _budget;
-        private readonly RangeCatalogPolicy _policy;
+        private readonly TimeProvider _clock;
         private readonly HashSet<Guid> _evaluated = [];
+        private readonly RangePlacementFrame _frame;
+        private readonly RangeCatalogPolicy _policy;
+        private readonly Dictionary<Rejection, int> _rejects;
+        private readonly CatalogCheckpoint _state;
         private readonly Dictionary<(Guid Source, Guid Target), bool> _transfers = [];
         private Finalist? _best;
         private Finalist? _lead;
@@ -139,6 +139,25 @@ internal sealed class RangeAdaptivePlanner
                 option.Action == RangePlacementKind.Leader ? _frame.LeaderTerm(option.Group) : 0);
         }
 
+        internal void Cold(in RangeRoute left, in RangeRoute right)
+        {
+            if (left.End != right.Start || !Ready(left.Owner) || !Ready(right.Owner))
+                return;
+            if (left.Owner == right.Owner)
+            {
+                var hosts = _frame.Project((string.Empty, string.Empty), default, [], [], (0, 0), out var cost);
+                Consider(
+                    new Candidate(RangePlacementKind.Merge, left.Owner, left.Id, left.Owner.ToString("N"), 0, hosts, cost, RangeCatalogCodec.Width, true),
+                    200,
+                    string.Empty,
+                    right.Id);
+                return;
+            }
+
+            Colocate(in left, in right);
+            Colocate(in right, in left);
+        }
+
         internal void Hot(in RangeRoute route, int noise)
         {
             var id = route.Owner;
@@ -159,34 +178,6 @@ internal sealed class RangeAdaptivePlanner
             }
 
             Transfers(in route, row, leader, noise);
-        }
-
-        internal void Cold(in RangeRoute left, in RangeRoute right)
-        {
-            if (left.End != right.Start || !Ready(left.Owner) || !Ready(right.Owner))
-                return;
-            if (left.Owner == right.Owner)
-            {
-                var hosts = _frame.Project((string.Empty, string.Empty), default, [], [], (0, 0), out var cost);
-                Consider(
-                    new Candidate(
-                        RangePlacementKind.Merge,
-                        left.Owner,
-                        left.Id,
-                        left.Owner.ToString("N"),
-                        0,
-                        hosts,
-                        cost,
-                        RangeCatalogCodec.Width,
-                        true),
-                    200,
-                    string.Empty,
-                    right.Id);
-                return;
-            }
-
-            Colocate(in left, in right);
-            Colocate(in right, in left);
         }
 
         private static RangePlacementResources RightChild(in RangePlacementResources whole, RangeDemand row, ulong boundary)
@@ -210,39 +201,6 @@ internal sealed class RangeAdaptivePlanner
             };
         }
 
-        private void Transfers(in RangeRoute route, RangeDemand row, string leader, int noise)
-        {
-            var id = route.Owner;
-            var bytes = _frame.PreferBytes(leader);
-            var boundaries = RangePlacementBoundaries.Select(in route, row, bytes);
-            if (boundaries.Length == 0)
-                Indivisible++;
-            if (!_frame.TrySize(leader, id, route.Id, _clock, out var size))
-                return;
-            var whole = _frame.Leadership(leader, id, route.Id);
-            foreach (var placement in _state.Groups!.Placements)
-            {
-                var target = placement.Plan.GroupId;
-                if (target == id || !Ready(target) || _frame.Leader(target) is not { } recipient || string.Equals(leader, recipient, StringComparison.Ordinal) ||
-                    !Allows(id, target))
-                    continue;
-
-                Transfer(in route, target, size, in whole, 0, noise, Guid.Empty);
-                foreach (var boundary in boundaries)
-                {
-                    var child = RightChild(in whole, row, boundary);
-                    Transfer(in route, target, size, in child, boundary, noise, Guid.Empty);
-                }
-            }
-        }
-
-        private void Colocate(in RangeRoute route, in RangeRoute neighbor)
-        {
-            if (Allows(route.Owner, neighbor.Owner) && _frame.Leader(route.Owner) is { } source &&
-                _frame.TrySize(source, route.Owner, route.Id, _clock, out var size))
-                Transfer(in route, neighbor.Owner, size, default, 0, 200, neighbor.Id);
-        }
-
         private bool Allows(Guid source, Guid target)
         {
             if (!_transfers.TryGetValue((source, target), out var pass))
@@ -254,95 +212,10 @@ internal sealed class RangeAdaptivePlanner
             return pass;
         }
 
-        private bool Ready(Guid group) =>
-            RangeDecisionLedger.Configuration(_state, group) > 0 && !RangeDecisionLedger.Uses(_state, group) &&
-            !RangeGroupLifecycle.IsDraining(_state, group) && !RangeGroupLifecycle.IsRetired(_state, group);
-
-        private void Replicas(Guid group, string leader, ReadOnlySpan<string> voters, int noise)
+        private void Colocate(in RangeRoute route, in RangeRoute neighbor)
         {
-            if (voters.Length == _budget.Hosts.Length)
-                return;
-            long bytes = 0;
-            foreach (var voter in voters)
-            {
-                if (!_frame.TrySize(voter, group, null, _clock, out var physical))
-                    return;
-                bytes = Math.Max(bytes, physical);
-            }
-
-            foreach (var voter in voters)
-            {
-                if (string.Equals(leader, voter, StringComparison.Ordinal))
-                    continue;
-
-                foreach (var host in _budget.Hosts)
-                {
-                    if (!host.Eligible || voters.Contains(host.NodeId) ||
-                        !_budget.AllowsLearner(_state, new CatalogLearnerPlan(Guid.AllBitsSet, group, host.NodeId, voter)))
-                        continue;
-                    var shift = _frame.Replication(voter, group);
-                    var hosts = _frame.ProjectReplica(
-                        (voter, host.NodeId),
-                        in shift,
-                        voters,
-                        bytes,
-                        _frame.Mutations(leader, group, null),
-                        group,
-                        out var cost);
-                    Consider(
-                        new Candidate(
-                            RangePlacementKind.Replica,
-                            group,
-                            Guid.Empty,
-                            host.NodeId,
-                            0,
-                            hosts,
-                            cost,
-                            0,
-                            true),
-                        noise,
-                        voter);
-                }
-            }
-        }
-
-        private void Transfer(
-            in RangeRoute route,
-            Guid target,
-            long size,
-            in RangePlacementResources shift,
-            ulong boundary,
-            int noise,
-            Guid neighbor)
-        {
-            var group = route.Owner;
-            var source = _frame.Leader(group)!;
-            var directory = _state.Groups!;
-            var hosts = _frame.Project(
-                (source, _frame.Leader(target)!),
-                in shift,
-                directory.FindPlacement(group)!.EffectiveVoters.AsSpan(),
-                directory.FindPlacement(target)!.EffectiveVoters.AsSpan(),
-                (size, _frame.Mutations(source, group, route.Id)),
-                out var cost,
-                group);
-            var kind = boundary == 0 ? RangePlacementKind.Transfer : RangePlacementKind.SplitAndMove;
-            if (neighbor != Guid.Empty)
-                kind = RangePlacementKind.Colocate;
-            Consider(
-                new Candidate(
-                    kind,
-                    group,
-                    route.Id,
-                    target.ToString("N"),
-                    boundary,
-                    hosts,
-                    cost,
-                    neighbor == Guid.Empty ? 0 : RangeCatalogCodec.Width,
-                    true),
-                noise,
-                source,
-                neighbor);
+            if (Allows(route.Owner, neighbor.Owner) && _frame.Leader(route.Owner) is { } source && _frame.TrySize(source, route.Owner, route.Id, _clock, out var size))
+                Transfer(in route, neighbor.Owner, size, default, 0, 200, neighbor.Id);
         }
 
         private void Consider(Candidate option, int noise, string source, Guid neighbor = default)
@@ -370,6 +243,86 @@ internal sealed class RangeAdaptivePlanner
                     return true;
                 var order = Compare(in option, in score, current.Option, current.Score);
                 return order < 0 || (order == 0 && string.CompareOrdinal(source, current.Source) < 0);
+            }
+        }
+
+        private bool Ready(Guid group) => RangeDecisionLedger.Configuration(_state, group) > 0 && !RangeDecisionLedger.Uses(_state, group) &&
+                                          !RangeGroupLifecycle.IsDraining(_state, group) && !RangeGroupLifecycle.IsRetired(_state, group);
+
+        private void Replicas(Guid group, string leader, ReadOnlySpan<string> voters, int noise)
+        {
+            if (voters.Length == _budget.Hosts.Length)
+                return;
+            long bytes = 0;
+            foreach (var voter in voters)
+            {
+                if (!_frame.TrySize(voter, group, null, _clock, out var physical))
+                    return;
+                bytes = Math.Max(bytes, physical);
+            }
+
+            foreach (var voter in voters)
+            {
+                if (string.Equals(leader, voter, StringComparison.Ordinal))
+                    continue;
+
+                foreach (var host in _budget.Hosts)
+                {
+                    if (!host.Eligible || voters.Contains(host.NodeId) || !_budget.AllowsLearner(_state, new CatalogLearnerPlan(Guid.AllBitsSet, group, host.NodeId, voter)))
+                        continue;
+                    var shift = _frame.Replication(voter, group);
+                    var hosts = _frame.ProjectReplica((voter, host.NodeId), in shift, voters, bytes, _frame.Mutations(leader, group, null), group, out var cost);
+                    Consider(new Candidate(RangePlacementKind.Replica, group, Guid.Empty, host.NodeId, 0, hosts, cost, 0, true), noise, voter);
+                }
+            }
+        }
+
+        private void Transfer(in RangeRoute route, Guid target, long size, in RangePlacementResources shift, ulong boundary, int noise, Guid neighbor)
+        {
+            var group = route.Owner;
+            var source = _frame.Leader(group)!;
+            var directory = _state.Groups!;
+            var hosts = _frame.Project(
+                (source, _frame.Leader(target)!),
+                in shift,
+                directory.FindPlacement(group)!.EffectiveVoters.AsSpan(),
+                directory.FindPlacement(target)!.EffectiveVoters.AsSpan(),
+                (size, _frame.Mutations(source, group, route.Id)),
+                out var cost,
+                group);
+            var kind = boundary == 0 ? RangePlacementKind.Transfer : RangePlacementKind.SplitAndMove;
+            if (neighbor != Guid.Empty)
+                kind = RangePlacementKind.Colocate;
+            Consider(
+                new Candidate(kind, group, route.Id, target.ToString("N"), boundary, hosts, cost, neighbor == Guid.Empty ? 0 : RangeCatalogCodec.Width, true),
+                noise,
+                source,
+                neighbor);
+        }
+
+        private void Transfers(in RangeRoute route, RangeDemand row, string leader, int noise)
+        {
+            var id = route.Owner;
+            var bytes = _frame.PreferBytes(leader);
+            var boundaries = RangePlacementBoundaries.Select(in route, row, bytes);
+            if (boundaries.Length == 0)
+                Indivisible++;
+            if (!_frame.TrySize(leader, id, route.Id, _clock, out var size))
+                return;
+            var whole = _frame.Leadership(leader, id, route.Id);
+            foreach (var placement in _state.Groups!.Placements)
+            {
+                var target = placement.Plan.GroupId;
+                if (target == id || !Ready(target) || _frame.Leader(target) is not { } recipient || string.Equals(leader, recipient, StringComparison.Ordinal) ||
+                    !Allows(id, target))
+                    continue;
+
+                Transfer(in route, target, size, in whole, 0, noise, Guid.Empty);
+                foreach (var boundary in boundaries)
+                {
+                    var child = RightChild(in whole, row, boundary);
+                    Transfer(in route, target, size, in child, boundary, noise, Guid.Empty);
+                }
             }
         }
 

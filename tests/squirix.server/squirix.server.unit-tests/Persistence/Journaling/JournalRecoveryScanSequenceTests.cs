@@ -22,6 +22,25 @@ public sealed class JournalRecoveryScanSequenceTests : IsolatedStorageTestBase
 {
     private const byte UnassignedOpcode = 9;
 
+    /// <summary>A checksum mismatch fails the scan.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>A task that completes when the assertion finishes.</returns>
+    [Test]
+    public async Task ChecksumMismatchFailsScan(CancellationToken cancellationToken)
+    {
+        WriteSegment(1, 3UL, 4UL);
+        var path = BinaryJournalTestSegmentWriter.SegmentPath(Dir, 1);
+        var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
+        bytes[^1] ^= 0xFF;
+        await File.WriteAllBytesAsync(path, bytes, cancellationToken);
+
+        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (Manifest: NewManifest(1, 1), Persistence: NewPersistence()),
+            static state => _ = JournalRecoveryScan.DetermineNextSequence(state.Manifest, state.Persistence));
+
+        _ = await Assert.That(failure.Message).Contains("journal segment corruption", StringComparison.Ordinal);
+    }
+
     /// <summary>A directory without segments yields the manifest baseline.</summary>
     /// <returns>A task that completes when the assertion finishes.</returns>
     [Test]
@@ -63,25 +82,6 @@ public sealed class JournalRecoveryScanSequenceTests : IsolatedStorageTestBase
         var next = JournalRecoveryScan.DetermineNextSequence(NewManifest(1, 1), NewPersistence());
 
         _ = await Assert.That(next).IsEqualTo(5UL);
-    }
-
-    /// <summary>A checksum mismatch fails the scan.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>A task that completes when the assertion finishes.</returns>
-    [Test]
-    public async Task ChecksumMismatchFailsScan(CancellationToken cancellationToken)
-    {
-        WriteSegment(1, 3UL, 4UL);
-        var path = BinaryJournalTestSegmentWriter.SegmentPath(Dir, 1);
-        var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
-        bytes[^1] ^= 0xFF;
-        await File.WriteAllBytesAsync(path, bytes, cancellationToken);
-
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            (Manifest: NewManifest(1, 1), Persistence: NewPersistence()),
-            static state => _ = JournalRecoveryScan.DetermineNextSequence(state.Manifest, state.Persistence));
-
-        _ = await Assert.That(failure.Message).Contains("journal segment corruption", StringComparison.Ordinal);
     }
 
     /// <summary>A frame with an unassigned opcode fails the scan with the segment read failure.</summary>

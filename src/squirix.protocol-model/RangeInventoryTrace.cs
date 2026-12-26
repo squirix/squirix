@@ -9,20 +9,6 @@ public sealed class RangeInventoryTrace
 {
     private readonly Dictionary<(ulong Hash, string Namespace, string Key), RangeInventoryTraceEntry> _expected = [];
 
-    /// <summary>Applies an expected committed upsert to the model.</summary>
-    /// <param name="row">The expected key and value metadata.</param>
-    public void Apply(RangeInventoryTraceEntry row)
-    {
-        ArgumentNullException.ThrowIfNull(row);
-        _expected[(row.Hash, row.Namespace, row.Key)] = row;
-    }
-
-    /// <summary>Applies an expected committed removal to the model.</summary>
-    /// <param name="hash">The expected hash.</param>
-    /// <param name="scope">The cache namespace.</param>
-    /// <param name="key">The original key.</param>
-    public void Remove(ulong hash, string scope, string key) => _ = _expected.Remove((hash, scope, key));
-
     /// <summary>Checks an observed image against the model at this transition.</summary>
     /// <param name="start">Inclusive lower bound.</param>
     /// <param name="end">Exclusive upper bound.</param>
@@ -51,4 +37,18 @@ public sealed class RangeInventoryTrace
 
         return true;
     }
+
+    /// <summary>Applies an expected committed upsert to the model.</summary>
+    /// <param name="row">The expected key and value metadata.</param>
+    public void Apply(RangeInventoryTraceEntry row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        _expected[(row.Hash, row.Namespace, row.Key)] = row;
+    }
+
+    /// <summary>Applies an expected committed removal to the model.</summary>
+    /// <param name="hash">The expected hash.</param>
+    /// <param name="scope">The cache namespace.</param>
+    /// <param name="key">The original key.</param>
+    public void Remove(ulong hash, string scope, string key) => _ = _expected.Remove((hash, scope, key));
 }

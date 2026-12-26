@@ -16,6 +16,5 @@ internal sealed class AcorinStorageReader
 
     internal long StorageRevision(int partition) => _inventory.StorageRevision(partition);
 
-    internal bool TryReadStorage(int partition, int offset, int pages, ref AcorinStoragePage page) =>
-        page.Read(_inventory, partition, offset, pages);
+    internal bool TryReadStorage(int partition, int offset, int pages, ref AcorinStoragePage page) => page.Read(_inventory, partition, offset, pages);
 }

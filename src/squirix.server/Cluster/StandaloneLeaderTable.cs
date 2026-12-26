@@ -33,8 +33,7 @@ internal sealed class StandaloneLeaderTable : IDirectLeaderTable
     }
 
     /// <inheritdoc />
-    public GroupLeaderView Read(string groupId) =>
-        IsOwn(groupId) ? new GroupLeaderView(true, true, false, LocalTerm, LocalTerm, new LeaderRoute(groupId, LocalTerm)) : default;
+    public GroupLeaderView Read(string groupId) => IsOwn(groupId) ? new GroupLeaderView(true, true, false, LocalTerm, LocalTerm, new LeaderRoute(groupId, LocalTerm)) : default;
 
     /// <inheritdoc />
     void IGroupLeaderTable.Refute(string groupId, in LeaderRoute route)
@@ -62,7 +61,8 @@ internal sealed class StandaloneLeaderTable : IDirectLeaderTable
     public ValueTask<bool> WaitForLeaderAsync(string groupId, TimeSpan timeout, CancellationToken cancellationToken) => ValueTask.FromResult(IsOwn(groupId));
 
     /// <inheritdoc />
-    public ValueTask<LeaderRoute> WaitForLeaderChangeAsync(string groupId, LeaderRoute previous, TimeSpan timeout, CancellationToken cancellationToken) => ValueTask.FromResult(default(LeaderRoute));
+    public ValueTask<LeaderRoute> WaitForLeaderChangeAsync(string groupId, LeaderRoute previous, TimeSpan timeout, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(default(LeaderRoute));
 
     private bool IsOwn(string groupId) => string.Equals(groupId, SoleOwner, StringComparison.Ordinal);
 }

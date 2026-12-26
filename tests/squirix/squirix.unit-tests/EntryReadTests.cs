@@ -51,7 +51,11 @@ public sealed class EntryReadTests
         await using var policy = new CallPolicy(clock, TimeSpan.FromHours(2));
         var expectations = IClientPool.Mock(MockBehavior.Strict);
         _ = expectations.ForNode(Arg.Any<string>()).Returns(new NodeClient(client, policy));
-        var cache = new RemoteCache<string>("demo", new EndpointFailover(["node-a"], "node-a", TimeSpan.FromHours(1), clock), expectations.Object, RemoteClientSessionFactory.CreateSerializer());
+        var cache = new RemoteCache<string>(
+            "demo",
+            new EndpointFailover(["node-a"], "node-a", TimeSpan.FromHours(1), clock),
+            expectations.Object,
+            RemoteClientSessionFactory.CreateSerializer());
 
         var operation = cache.GetEntryAsync("key-a", CancellationToken.None);
         var pending = !operation.IsCompleted;

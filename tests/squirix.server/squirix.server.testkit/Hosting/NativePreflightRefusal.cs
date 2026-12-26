@@ -24,15 +24,10 @@ internal sealed class NativePreflightRefusal
 
     internal int Calls => Volatile.Read(ref _calls);
 
-    internal void Register(TestServiceCollection services, string nodeId) =>
-        _ = services.AddSingleton(new BinaryCallObserver(call => Observe(call, nodeId)));
-
-    internal async Task<bool> IsSingleOperationOnAsync(
-        (string Node, Uri Endpoint, ulong Term) leader, (string Group, ulong Epoch) placement, string key, CancellationToken token)
+    internal async Task<bool> IsSingleOperationOnAsync((string Node, Uri Endpoint, ulong Term) leader, (string Group, ulong Epoch) placement, string key, CancellationToken token)
     {
         using var channel = new PublicBinaryChannel(leader.Endpoint);
-        var route = await DynamicTopologyProbe.ReadLeaderHintAsync(new CacheWireClient(channel), leader.Endpoint, placement, key, token)
-            .ConfigureAwait(false);
+        var route = await DynamicTopologyProbe.ReadLeaderHintAsync(new CacheWireClient(channel), leader.Endpoint, placement, key, token).ConfigureAwait(false);
         if (route is not { Range: not null } expected || expected.Term != leader.Term)
             return false;
 
@@ -40,14 +35,15 @@ internal sealed class NativePreflightRefusal
         foreach (var attempt in _attempts)
         {
             operation ??= attempt.Operation;
-            if (!string.Equals(leader.Node, attempt.Node, StringComparison.Ordinal) || attempt.Hint != expected ||
-                !string.Equals(key, attempt.Key, StringComparison.Ordinal) ||
+            if (!string.Equals(leader.Node, attempt.Node, StringComparison.Ordinal) || attempt.Hint != expected || !string.Equals(key, attempt.Key, StringComparison.Ordinal) ||
                 !string.Equals(operation, attempt.Operation, StringComparison.Ordinal))
                 return false;
         }
 
         return !string.IsNullOrEmpty(operation);
     }
+
+    internal void Register(TestServiceCollection services, string nodeId) => _ = services.AddSingleton(new BinaryCallObserver(call => Observe(call, nodeId)));
 
     private void Observe(CacheRequestContext call, string nodeId)
     {

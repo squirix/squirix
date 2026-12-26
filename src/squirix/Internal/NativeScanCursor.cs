@@ -16,8 +16,8 @@ namespace Squirix.Internal;
 /// <param name="AfterKey">Exclusive lower key boundary in the selected group.</param>
 internal readonly record struct NativeScanCursor(Guid Cluster, ulong Revision, string CacheName, int Group, string AfterKey)
 {
-    private const byte Version = 2;
     private const int MaximumTokenBytes = 4096;
+    private const byte Version = 2;
 
     internal static NativeScanCursor Parse(string cursor)
     {
@@ -41,9 +41,7 @@ internal readonly record struct NativeScanCursor(Guid Cluster, ulong Revision, s
             if (after.Length != 0)
                 KeyInputValidator.Validate(after, nameof(cursor));
 
-            return revision != 0 && reader.Remaining == 0
-                ? new NativeScanCursor(cluster, revision, cacheName, group, after)
-                : throw Invalid(nameof(cursor));
+            return revision != 0 && reader.Remaining == 0 ? new NativeScanCursor(cluster, revision, cacheName, group, after) : throw Invalid(nameof(cursor));
         }
         catch (Exception error) when (error is InvalidDataException or DecoderFallbackException or OverflowException)
         {

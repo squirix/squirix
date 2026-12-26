@@ -69,75 +69,6 @@ internal static partial class CatalogHandoffHost
             }
         }
 
-        private static async Task OpenAsync(
-            (ServerApplication App, Uri Address)[] hosts,
-            (ClusterIdentity Identity, ClusterNode[] Nodes, ServerPeer[] Peers, CatalogNodeIdentity[] Voters) network,
-            (string Directory, string? Manifest, Guid Cluster) storage,
-            CancellationToken token)
-        {
-            for (var index = 0; index < hosts.Length; index++)
-            {
-                var node = network.Nodes[index];
-                var voter = network.Voters[index];
-                var initial = storage.Manifest != null;
-                SquirixServerJoinOptions? settings = null;
-                if (index == 3 && initial)
-                {
-                    var catalog = hosts[0].App.Services.Require<CatalogHostState>();
-                    await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(35), TimeProvider.System, token);
-                    settings = new SquirixServerJoinOptions
-                    {
-                        PeerAddress = voter.PeerAddress,
-                        NativeAddress = voter.NativeAddress,
-                        RespAddress = voter.RespAddress,
-                        Seeds = [JoinSeed(network.Peers[0]), JoinSeed(network.Peers[1]), JoinSeed(network.Peers[2])],
-                    };
-                }
-
-                var app = await StartVoterAsync(
-                    network.Identity,
-                    (node, network.Peers),
-                    index == 3 ? null : storage.Manifest,
-                    Path.Join(storage.Directory, voter.NodeId),
-                    token,
-                    index == 3 ? (settings, storage.Cluster) : null,
-                    (voter.RespAddress, null, null, initial ? PauseWorkers : ManualWorker.Suppress<CatalogHandoffWorker>));
-                hosts[index] = (app, node.Uri);
-            }
-        }
-
-        private static void PauseWorkers(TestServiceCollection services)
-        {
-            ManualWorker.Suppress<CatalogHandoffWorker>(services);
-            ManualWorker.Suppress<CatalogLearnerSyncService>(services);
-        }
-
-        private static Task WaitForJointAsync((ServerApplication App, Uri Address)[] hosts, string group, Guid groupId, CancellationToken token)
-        {
-            return (hosts, group, GroupId: groupId).WaitUntilValueAsync(
-                static async (state, stopping) =>
-                {
-                    foreach (var (app, _) in state.hosts)
-                    {
-                        var current = app.Services.Require<CatalogHostState>().Current;
-                        var committer = app.Services.Require<ReplicaGroupCommitters>().FindAuthorized(state.group);
-                        if (committer?.Tenure is not { Authorized: true } leader ||
-                            current?.Groups?.FindPlacement(state.GroupId)?.Learner is not { } assignment ||
-                            !committer.Registry.TryGetLog(state.group, out var log))
-                            continue;
-                        if ((await log.GetStatusAsync(stopping)).VotingConfiguration is { IsJoint: true })
-                            return true;
-
-                        await app.Services.Require<ReplicaStateTransfers>().SyncLearnerAsync(committer, assignment, leader.Term, stopping);
-                        return (await log.GetStatusAsync(stopping)).VotingConfiguration is { IsJoint: true };
-                    }
-
-                    return false;
-                },
-                TimeSpan.FromSeconds(40),
-                token);
-        }
-
         private static async Task<DurableJoint> CommitJointAsync((ServerApplication App, Uri Address)[] hosts, CancellationToken token)
         {
             var catalog = hosts[0].App.Services.Require<CatalogHostState>();
@@ -212,6 +143,56 @@ internal static partial class CatalogHandoffHost
             return expected!;
         }
 
+        private static ClusterDirectHint Hint(CatalogCheckpoint state, Authority leader, string probe)
+        {
+            var invalid = !NativeRangeAuthority.TryResolve(state, CursorWire.Cache, probe, out var route) || route.Parent != state.Ranges!.Routes[0] ||
+                          !string.Equals(route.Placement.StorageId, leader.Committer.GroupId, StringComparison.Ordinal);
+            return invalid ? throw new InvalidOperationException("The joint probe must resolve to the first data range.") : route.Hint(state.ClusterId, leader.Term);
+        }
+
+        private static async Task OpenAsync(
+            (ServerApplication App, Uri Address)[] hosts,
+            (ClusterIdentity Identity, ClusterNode[] Nodes, ServerPeer[] Peers, CatalogNodeIdentity[] Voters) network,
+            (string Directory, string? Manifest, Guid Cluster) storage,
+            CancellationToken token)
+        {
+            for (var index = 0; index < hosts.Length; index++)
+            {
+                var node = network.Nodes[index];
+                var voter = network.Voters[index];
+                var initial = storage.Manifest != null;
+                SquirixServerJoinOptions? settings = null;
+                if (index == 3 && initial)
+                {
+                    var catalog = hosts[0].App.Services.Require<CatalogHostState>();
+                    await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(35), TimeProvider.System, token);
+                    settings = new SquirixServerJoinOptions
+                    {
+                        PeerAddress = voter.PeerAddress,
+                        NativeAddress = voter.NativeAddress,
+                        RespAddress = voter.RespAddress,
+                        Seeds = [JoinSeed(network.Peers[0]), JoinSeed(network.Peers[1]), JoinSeed(network.Peers[2])],
+                    };
+                }
+
+                var app = await StartVoterAsync(
+                    network.Identity,
+                    (node, network.Peers),
+                    index == 3 ? null : storage.Manifest,
+                    Path.Join(storage.Directory, voter.NodeId),
+                    token,
+                    index == 3 ? (settings, storage.Cluster) : null,
+                    (voter.RespAddress, null, null, initial ? PauseWorkers : ManualWorker.Suppress<CatalogHandoffWorker>));
+                hosts[index] = (app, node.Uri);
+            }
+        }
+
+        private static void PauseWorkers(TestServiceCollection services)
+        {
+            ManualWorker.Suppress<CatalogHandoffWorker>(services);
+            ManualWorker.Suppress<CatalogLearnerSyncService>(services);
+        }
+
         private static async Task VerifyFinalAsync((ServerApplication App, Uri Address)[] hosts, DurableJoint prior, CancellationToken token)
         {
             var catalog = hosts[0].App.Services.Require<CatalogHostState>();
@@ -247,13 +228,29 @@ internal static partial class CatalogHandoffHost
             _ = await Assert.That(await redis.SendAsync(token, "GET", prior.Probe)).IsEqualTo(Value);
         }
 
-        private static ClusterDirectHint Hint(CatalogCheckpoint state, Authority leader, string probe)
+        private static Task WaitForJointAsync((ServerApplication App, Uri Address)[] hosts, string group, Guid groupId, CancellationToken token)
         {
-            var invalid = !NativeRangeAuthority.TryResolve(state, CursorWire.Cache, probe, out var route) ||
-                route.Parent != state.Ranges!.Routes[0] || !string.Equals(route.Placement.StorageId, leader.Committer.GroupId, StringComparison.Ordinal);
-            return invalid
-                ? throw new InvalidOperationException("The joint probe must resolve to the first data range.")
-                : route.Hint(state.ClusterId, leader.Term);
+            return (hosts, group, GroupId: groupId).WaitUntilValueAsync(
+                static async (state, stopping) =>
+                {
+                    foreach (var (app, _) in state.hosts)
+                    {
+                        var current = app.Services.Require<CatalogHostState>().Current;
+                        var committer = app.Services.Require<ReplicaGroupCommitters>().FindAuthorized(state.group);
+                        if (committer?.Tenure is not { Authorized: true } leader || current?.Groups?.FindPlacement(state.GroupId)?.Learner is not { } assignment ||
+                            !committer.Registry.TryGetLog(state.group, out var log))
+                            continue;
+                        if ((await log.GetStatusAsync(stopping)).VotingConfiguration is { IsJoint: true })
+                            return true;
+
+                        await app.Services.Require<ReplicaStateTransfers>().SyncLearnerAsync(committer, assignment, leader.Term, stopping);
+                        return (await log.GetStatusAsync(stopping)).VotingConfiguration is { IsJoint: true };
+                    }
+
+                    return false;
+                },
+                TimeSpan.FromSeconds(40),
+                token);
         }
 
         private sealed record DurableJoint(Guid Cluster, RangeRoute Owner, string Probe, CatalogLearnerAssignment Learner, ReplicaVotingRecord Joint, ulong Term);

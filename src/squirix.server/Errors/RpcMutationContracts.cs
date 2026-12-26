@@ -8,14 +8,14 @@ internal static class RpcMutationContracts
     /// <summary>Stable detail for <c language="csharp">operation_id</c> values that are not 32 lowercase hex characters.</summary>
     internal const string OperationIdInvalidFormatDetail = "operation_id must be 32 lowercase hex characters (UUID without hyphens).";
 
+    /// <summary>Maximum allowed length of <c language="csharp">operation_id</c> on mutating RPCs.</summary>
+    internal const int OperationIdLength = 32;
+
     /// <summary>Stable detail for missing <c language="csharp">operation_id</c> on mutating RPCs.</summary>
     internal const string OperationIdRequiredDetail = "operation_id is required for mutating cache RPCs.";
 
     /// <summary>Stable detail for <c language="csharp">operation_id</c> values that exceed <see cref="OperationIdLength" />.</summary>
     internal const string OperationIdTooLongDetail = "operation_id exceeds the maximum length of 32 characters.";
-
-    /// <summary>Maximum allowed length of <c language="csharp">operation_id</c> on mutating RPCs.</summary>
-    internal const int OperationIdLength = 32;
 
     /// <summary>Requires a non-empty operation identifier and returns the normalized value.</summary>
     /// <param name="operationId">The operation identifier from the transport request.</param>

@@ -34,6 +34,38 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
 {
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
+    /// <summary>A committed entry whose memory apply has not returned yet is not counted as applied, so the flush does not persist it.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AppliedIndexWaitsForApply(CancellationToken cancellationToken)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cache = TestDoubles.CreateCacheWithEntryWriteOverloads<StoredValue>();
+        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(async (_, _, _, token, _) =>
+                  {
+                      _ = entered.TrySetResult();
+                      await release.Task.WaitAsync(Bound, TimeProvider.System, token).ConfigureAwait(false);
+                  });
+        using var dir = new TempDirectory("squirix-owner-applied-wait");
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache.Object, NullLogger<ReplicaGroupCommitter>.Instance);
+
+        var write = committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken);
+        await entered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
+        await committer.FlushAppliedAsync(Durable(), cancellationToken);
+        var applying = await StatusAsync(registry, cancellationToken);
+
+        release.SetResult();
+        await write.WaitAsync(Bound, TimeProvider.System, cancellationToken);
+        await committer.FlushAppliedAsync(Durable(), cancellationToken);
+        var applied = await StatusAsync(registry, cancellationToken);
+
+        _ = await Assert.That((applying.CommitIndex, applying.LastAppliedIndex)).IsEqualTo((1UL, 0UL));
+        _ = await Assert.That((applied.CommitIndex, applied.LastAppliedIndex)).IsEqualTo((1UL, 1UL));
+    }
+
     /// <summary>The applied cache value owns its bytes after the canonical input is released.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -66,47 +98,65 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
         var first = factory.PrepareSet(NewOperationId(), "cache", "k1", Entry("k1"), 1UL);
         var second = factory.PrepareSet(NewOperationId(), "cache", "k2", Entry("k2"), 2UL);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(applier.ApplyAsync(2UL, second.CanonicalPayload, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            applier.ApplyAsync(2UL, second.CanonicalPayload, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(cache.Applied.IsEmpty).IsTrue();
 
         await applier.ApplyAsync(1UL, first.CanonicalPayload, cancellationToken);
         await applier.ApplyAsync(2UL, second.CanonicalPayload, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(applier.ApplyAsync(2UL, second.CanonicalPayload, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            applier.ApplyAsync(2UL, second.CanonicalPayload, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(2UL);
         await SequenceAssert.EqualAsync(["k1", "k2"], cache.Applied.ToArray(), StringComparer.Ordinal);
     }
 
-    /// <summary>A committed entry whose memory apply has not returned yet is not counted as applied, so the flush does not persist it.</summary>
+    /// <summary>A failed durability barrier leaves the durable applied index and the retained payloads unchanged.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task AppliedIndexWaitsForApply(CancellationToken cancellationToken)
+    public async Task FailedBarrierKeepsApplied(CancellationToken cancellationToken)
     {
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var cache = TestDoubles.CreateCacheWithEntryWriteOverloads<StoredValue>();
-        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-                 .ReturnsAsync(async (_, _, _, token, _) =>
-                 {
-                     _ = entered.TrySetResult();
-                     await release.Task.WaitAsync(Bound, TimeProvider.System, token).ConfigureAwait(false);
-                 });
-        using var dir = new TempDirectory("squirix-owner-applied-wait");
+        using var dir = new TempDirectory("squirix-owner-applied-barrier-fail");
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache.Object, NullLogger<ReplicaGroupCommitter>.Instance);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+        await committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken);
+        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
+        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(static _ => ValueTask.FromException(new IOException("journal flush failed")));
 
-        var write = committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken);
-        await entered.Task.WaitAsync(Bound, TimeProvider.System, cancellationToken);
-        await committer.FlushAppliedAsync(Durable(), cancellationToken);
-        var applying = await StatusAsync(registry, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(
+            committer.FlushAppliedAsync(durability.Object, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
-        release.SetResult();
-        await write.WaitAsync(Bound, TimeProvider.System, cancellationToken);
-        await committer.FlushAppliedAsync(Durable(), cancellationToken);
-        var applied = await StatusAsync(registry, cancellationToken);
+        _ = await Assert.That((await StatusAsync(registry, cancellationToken)).LastAppliedIndex).IsEqualTo(0UL);
+        _ = await Assert.That((await OwnedLog(registry).GetCommittedEntriesAsync(cancellationToken)).Count).IsEqualTo(1);
+    }
 
-        _ = await Assert.That((applying.CommitIndex, applying.LastAppliedIndex)).IsEqualTo((1UL, 0UL));
-        _ = await Assert.That((applied.CommitIndex, applied.LastAppliedIndex)).IsEqualTo((1UL, 1UL));
+    /// <summary>The flush persists the applied index only after the cache journal durability barrier returned, and releases the payloads.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FlushAwaitsBarrierFirst(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-owner-applied-barrier");
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+        await committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken);
+        var barrier = new BarrierProbe(registry);
+        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
+        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(barrier.OnBarrierAsync);
+
+        await committer.FlushAppliedAsync(durability.Object, cancellationToken);
+
+        _ = await Assert.That(barrier.AtBarrier).IsEqualTo(0UL).Because("The applied index must not be persisted before the barrier returns.");
+        _ = await Assert.That((await StatusAsync(registry, cancellationToken)).LastAppliedIndex).IsEqualTo(1UL);
+        _ = await Assert.That((await OwnedLog(registry).GetCommittedEntriesAsync(cancellationToken)).Count).IsEqualTo(0);
     }
 
     /// <summary>
@@ -122,18 +172,22 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
         var cache = TestDoubles.CreateCacheWithEntryWriteOverloads<StoredValue>();
         _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync((_, cacheKey, _, _, _) =>
-                 {
-                     if (Volatile.Read(ref failing) != 0)
-                         return ValueTask.FromException(new IOException("memory apply failed"));
+                  {
+                      if (Volatile.Read(ref failing) != 0)
+                          return ValueTask.FromException(new IOException("memory apply failed"));
 
-                     applied.Enqueue(cacheKey.Key);
-                     return ValueTask.CompletedTask;
-                 });
+                      applied.Enqueue(cacheKey.Key);
+                      return ValueTask.CompletedTask;
+                  });
         using var dir = new TempDirectory("squirix-owner-applied-pending");
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache.Object, NullLogger<ReplicaGroupCommitter>.Instance);
 
-        var unknown = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var unknown = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         await committer.FlushAppliedAsync(Durable(), cancellationToken);
         var failed = await StatusAsync(registry, cancellationToken);
         Volatile.Write(ref failing, 0);
@@ -145,46 +199,6 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
         _ = await Assert.That((failed.CommitIndex, failed.LastAppliedIndex)).IsEqualTo((1UL, 0UL));
         _ = await Assert.That((recovered.CommitIndex, recovered.LastAppliedIndex)).IsEqualTo((2UL, 2UL));
         await SequenceAssert.EqualAsync(["k1", "k2"], applied.ToArray(), StringComparer.Ordinal);
-    }
-
-    /// <summary>The flush persists the applied index only after the cache journal durability barrier returned, and releases the payloads.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FlushAwaitsBarrierFirst(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-owner-applied-barrier");
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        await committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken);
-        var barrier = new BarrierProbe(registry);
-        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
-        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>())
-                      .ReturnsAsync(barrier.OnBarrierAsync);
-
-        await committer.FlushAppliedAsync(durability.Object, cancellationToken);
-
-        _ = await Assert.That(barrier.AtBarrier).IsEqualTo(0UL).Because("The applied index must not be persisted before the barrier returns.");
-        _ = await Assert.That((await StatusAsync(registry, cancellationToken)).LastAppliedIndex).IsEqualTo(1UL);
-        _ = await Assert.That((await OwnedLog(registry).GetCommittedEntriesAsync(cancellationToken)).Count).IsEqualTo(0);
-    }
-
-    /// <summary>A failed durability barrier leaves the durable applied index and the retained payloads unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FailedBarrierKeepsApplied(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-owner-applied-barrier-fail");
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        await committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken);
-        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
-        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>())
-                      .ReturnsAsync(static _ => ValueTask.FromException(new IOException("journal flush failed")));
-
-        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(committer.FlushAppliedAsync(durability.Object, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That((await StatusAsync(registry, cancellationToken)).LastAppliedIndex).IsEqualTo(0UL);
-        _ = await Assert.That((await OwnedLog(registry).GetCommittedEntriesAsync(cancellationToken)).Count).IsEqualTo(1);
     }
 
     /// <summary>
@@ -240,7 +254,11 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
         var eligibility = registry.EligibilityFor("n1");
         _ = eligibility.TryMarkCatchingUp(1, default);
         _ = eligibility.TryMarkCatchingUp(2, default);
-        var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), "cache", "refused", Entry("refused"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "refused", Entry("refused"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(refusal.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         await committer.CommitSetAsync(NewOperationId(), "cache", "k3", Entry("k3"), cancellationToken);
 

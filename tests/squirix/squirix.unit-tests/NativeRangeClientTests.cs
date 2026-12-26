@@ -20,13 +20,79 @@ namespace Squirix.UnitTests;
 /// <summary>Exercises range-mode batch dispatch and the retry boundary with injected direct responses.</summary>
 public sealed class NativeRangeClientTests
 {
+    private const string Key = "one{shared}";
+    private const string NextLeader = "https://localhost:55822/";
+    private const string Other = "00000000000000000000000000000005";
+    private const string Parent = "00000000000000000000000000000004";
+    private const string Peer = "two{shared}";
     private const string Source = "00000000000000000000000000000002";
     private const string Target = "00000000000000000000000000000003";
-    private const string Parent = "00000000000000000000000000000004";
-    private const string Other = "00000000000000000000000000000005";
-    private const string NextLeader = "https://localhost:55822/";
-    private const string Key = "one{shared}";
-    private const string Peer = "two{shared}";
+
+    /// <summary>A definite stale-leader refusal changes the endpoint and term, retaining the original identity and deadline.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task FollowsNewLeaderWithinOriginalBudget(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        await using var policy = new CallPolicy(clock, TimeSpan.FromSeconds(30), 1, peer: "discovery");
+        await using var pool = Discovery(Describe(), policy);
+        await using var client = Client(pool, clock);
+        var expectedDeadline = (clock.GetUtcNow() + CallPolicyDefaults.OperationDeadline).UtcDateTime;
+        var attempts = new List<(BinaryCacheClient Endpoint, ClusterDirectHint Hint, DateTime Deadline, string? Id)>();
+        var result = await client.ExecuteAsync(
+            Key,
+            (endpoint, request, options) =>
+            {
+                var hint = options.Direct!.Value;
+                var frame = BinaryClientProtocol.Capture(BinaryOperation.SetEntry, request, true, hint);
+                attempts.Add((endpoint, hint, options.Deadline, frame.MutationOperationId));
+                if (attempts.Count > 1)
+                    return ValueTask.FromResult(true);
+
+                clock.Advance(TimeSpan.FromMilliseconds(125));
+                var redirect = new ClusterNativeRedirect { Address = NextLeader, Hint = hint with { Term = 4 } };
+                throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterNativeRedirect.Detail, Redirect: redirect));
+            },
+            Write(Key),
+            token);
+
+        _ = await Assert.That(result).IsTrue();
+        _ = await Assert.That(attempts.Count).IsEqualTo(2);
+        var (original, current) = (attempts[0], attempts[1]);
+        _ = await Assert.That(ReferenceEquals(original.Endpoint, current.Endpoint)).IsFalse();
+        _ = await Assert.That(current.Hint).IsEqualTo(original.Hint with { Term = 4 });
+        _ = await Assert.That(current.Hint.Range?.RangeId).IsEqualTo(Guid.ParseExact(Parent, "N"));
+        _ = await Assert.That((original.Deadline, current.Deadline)).IsEqualTo((expectedDeadline, expectedDeadline));
+        _ = await Assert.That(string.IsNullOrEmpty(original.Id)).IsFalse();
+        _ = await Assert.That(current.Id).IsEqualTo(original.Id);
+    }
+
+    /// <summary>An ambiguous atomic result cannot be replayed as a new call or decomposed into per-key retries.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task LostAtomicReplyRemainsUnknown(CancellationToken token)
+    {
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(30), 1, peer: "discovery");
+        await using var pool = Discovery(Describe(), policy);
+        await using var client = Client(pool, TimeProvider.System);
+        var request = new AtomicRemoveRequest { CacheName = "cache", Keys = { Key, Peer } };
+        var sent = new List<string?>();
+        var operation = client.ExecuteAsync<AtomicRemoveRequest, int>(
+            Key,
+            (_, change, options) =>
+            {
+                sent.Add(BinaryClientProtocol.Capture(BinaryOperation.AtomicRemove, change, true, options.Direct).MutationOperationId);
+                throw BinaryClientProtocol.UnknownOutcome();
+            },
+            request,
+            token,
+            atomicKeys: request.Keys);
+
+        _ = await AsyncAssert.ThrowsAsync<CommitOutcomeUnknownException, int>(operation, TimeSpan.FromSeconds(2), TimeProvider.System, token);
+        _ = await Assert.That(sent.Count).IsEqualTo(1);
+        _ = await Assert.That(request.OperationId.Length).IsGreaterThan(0);
+        _ = await Assert.That(sent[0]).IsEqualTo(request.OperationId);
+    }
 
     /// <summary>A pending item blocks only its own group. Both occurrences keep their result positions and separate identities.</summary>
     /// <param name="readOnly">Whether to dispatch reads instead of writes.</param>
@@ -121,70 +187,11 @@ public sealed class NativeRangeClientTests
         _ = await Assert.That(sends).IsEqualTo(0);
     }
 
-    /// <summary>An ambiguous atomic result cannot be replayed as a new call or decomposed into per-key retries.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    public async Task LostAtomicReplyRemainsUnknown(CancellationToken token)
+    private static byte[] Boundary(UInt128 value)
     {
-        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(30), 1, peer: "discovery");
-        await using var pool = Discovery(Describe(), policy);
-        await using var client = Client(pool, TimeProvider.System);
-        var request = new AtomicRemoveRequest { CacheName = "cache", Keys = { Key, Peer } };
-        var sent = new List<string?>();
-        var operation = client.ExecuteAsync<AtomicRemoveRequest, int>(
-            Key,
-            (_, change, options) =>
-            {
-                sent.Add(BinaryClientProtocol.Capture(BinaryOperation.AtomicRemove, change, true, options.Direct).MutationOperationId);
-                throw BinaryClientProtocol.UnknownOutcome();
-            },
-            request,
-            token,
-            atomicKeys: request.Keys);
-
-        _ = await AsyncAssert.ThrowsAsync<CommitOutcomeUnknownException, int>(operation, TimeSpan.FromSeconds(2), TimeProvider.System, token);
-        _ = await Assert.That(sent.Count).IsEqualTo(1);
-        _ = await Assert.That(request.OperationId.Length).IsGreaterThan(0);
-        _ = await Assert.That(sent[0]).IsEqualTo(request.OperationId);
-    }
-
-    /// <summary>A definite stale-leader refusal changes the endpoint and term, retaining the original identity and deadline.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    public async Task FollowsNewLeaderWithinOriginalBudget(CancellationToken token)
-    {
-        var clock = new FakeTimeProvider();
-        await using var policy = new CallPolicy(clock, TimeSpan.FromSeconds(30), 1, peer: "discovery");
-        await using var pool = Discovery(Describe(), policy);
-        await using var client = Client(pool, clock);
-        var expectedDeadline = (clock.GetUtcNow() + CallPolicyDefaults.OperationDeadline).UtcDateTime;
-        var attempts = new List<(BinaryCacheClient Endpoint, ClusterDirectHint Hint, DateTime Deadline, string? Id)>();
-        var result = await client.ExecuteAsync(
-            Key,
-            (endpoint, request, options) =>
-            {
-                var hint = options.Direct!.Value;
-                var frame = BinaryClientProtocol.Capture(BinaryOperation.SetEntry, request, true, hint);
-                attempts.Add((endpoint, hint, options.Deadline, frame.MutationOperationId));
-                if (attempts.Count > 1)
-                    return ValueTask.FromResult(true);
-
-                clock.Advance(TimeSpan.FromMilliseconds(125));
-                var redirect = new ClusterNativeRedirect { Address = NextLeader, Hint = hint with { Term = 4 } };
-                throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterNativeRedirect.Detail, Redirect: redirect));
-            },
-            Write(Key),
-            token);
-
-        _ = await Assert.That(result).IsTrue();
-        _ = await Assert.That(attempts.Count).IsEqualTo(2);
-        var (original, current) = (attempts[0], attempts[1]);
-        _ = await Assert.That(ReferenceEquals(original.Endpoint, current.Endpoint)).IsFalse();
-        _ = await Assert.That(current.Hint).IsEqualTo(original.Hint with { Term = 4 });
-        _ = await Assert.That(current.Hint.Range?.RangeId).IsEqualTo(Guid.ParseExact(Parent, "N"));
-        _ = await Assert.That((original.Deadline, current.Deadline)).IsEqualTo((expectedDeadline, expectedDeadline));
-        _ = await Assert.That(string.IsNullOrEmpty(original.Id)).IsFalse();
-        _ = await Assert.That(current.Id).IsEqualTo(original.Id);
+        var final = value == RangeBoundaryCodec.EndOfSpace;
+        var bytes = new byte[final ? RangeBoundaryCodec.EndSize : RangeBoundaryCodec.FiniteSize];
+        return RangeBoundaryCodec.TryWrite(bytes, value, final, out _) ? bytes : throw new InvalidOperationException();
     }
 
     private static async Task CheckAttemptsAsync((BinaryCacheClient Endpoint, ClusterDirectHint Hint, string? Identity)?[] calls, bool readOnly)
@@ -204,15 +211,6 @@ public sealed class NativeRangeClientTests
             _ = await Assert.That(string.Equals(firstIdentity, repeatedIdentity, StringComparison.Ordinal)).IsFalse();
         }
     }
-
-    private static SetEntryAsyncRequest Write(string key) =>
-        new() { CacheName = "cache", Key = key, Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "value" } } };
-
-    private static IClientPool Discovery(ClusterTopologyResponse response, CallPolicy policy) => SingleNodeClientPool.Create(
-        (operation, request, _, _) => operation == BinaryOperation.ClusterTopology && request is ClusterTopologyRequest { Version: 2 }
-            ? Task.FromResult<WireMessage>(response)
-            : throw new InvalidOperationException("Unexpected discovery request."),
-        policy);
 
     private static NativeClusterClient Client(IClientPool pool, TimeProvider clock) =>
         new(pool, new EndpointFailover(["seed"], "seed", TimeSpan.FromSeconds(30), clock), null, null);
@@ -241,6 +239,12 @@ public sealed class NativeRangeClientTests
         return response;
     }
 
+    private static IClientPool Discovery(ClusterTopologyResponse response, CallPolicy policy) => SingleNodeClientPool.Create(
+        (operation, request, _, _) => operation == BinaryOperation.ClusterTopology && request is ClusterTopologyRequest { Version: 2 }
+            ? Task.FromResult<WireMessage>(response)
+            : throw new InvalidOperationException("Unexpected discovery request."),
+        policy);
+
     private static ClusterTopologyGroup Group(string id, string leader) => new()
     {
         GroupId = id,
@@ -255,10 +259,6 @@ public sealed class NativeRangeClientTests
         },
     };
 
-    private static byte[] Boundary(UInt128 value)
-    {
-        var final = value == RangeBoundaryCodec.EndOfSpace;
-        var bytes = new byte[final ? RangeBoundaryCodec.EndSize : RangeBoundaryCodec.FiniteSize];
-        return RangeBoundaryCodec.TryWrite(bytes, value, final, out _) ? bytes : throw new InvalidOperationException();
-    }
+    private static SetEntryAsyncRequest Write(string key) =>
+        new() { CacheName = "cache", Key = key, Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "value" } } };
 }

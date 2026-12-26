@@ -6,6 +6,15 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <summary>Projects the whole initial assignment before permitting the first durable intent.</summary>
 internal static class RangeGroupAdmission
 {
+    internal static bool Allows(CatalogCheckpoint state, CatalogGroupPlan plan)
+    {
+        if (state.Ranges?.Metadata.Budget is not { } budget || !budget.Allows(state, plan))
+            return false;
+
+        var expected = RangeGroupAllocation.CreateOnline(state.ClusterId, plan.OperationId, plan.PreferredLeader, plan.Voters);
+        return expected.Matches(plan);
+    }
+
     internal static ImmutableArray<CatalogGroupPlan> Initial(GenesisManifest manifest)
     {
         if (manifest.Version != GenesisManifest.RangeVersion || manifest.PlacementBudget is not { } budget)
@@ -26,17 +35,6 @@ internal static class RangeGroupAdmission
         }
 
         return plans;
-    }
-
-    internal static void RequireAgreement(GenesisManifest manifest, CatalogCheckpoint checkpoint)
-    {
-        if (checkpoint.Ranges == null && manifest.Version == GenesisManifest.CurrentVersion)
-            return;
-
-        if (manifest.Version != GenesisManifest.RangeVersion || manifest.PlacementBudget is not { } expected ||
-            checkpoint.Ranges?.Metadata.NamespaceQuota != RangeNamespaceQuota.From(manifest) ||
-            checkpoint.Ranges.Metadata.Budget is not { } actual || !actual.Extends(expected, 0))
-            throw new InvalidDataException("Range checkpoint placement budget differs from authorized genesis.");
     }
 
     internal static bool MatchesInitial(GenesisManifest manifest, CatalogLogCommand command)
@@ -65,12 +63,13 @@ internal static class RangeGroupAdmission
         return true;
     }
 
-    internal static bool Allows(CatalogCheckpoint state, CatalogGroupPlan plan)
+    internal static void RequireAgreement(GenesisManifest manifest, CatalogCheckpoint checkpoint)
     {
-        if (state.Ranges?.Metadata.Budget is not { } budget || !budget.Allows(state, plan))
-            return false;
+        if (checkpoint.Ranges == null && manifest.Version == GenesisManifest.CurrentVersion)
+            return;
 
-        var expected = RangeGroupAllocation.CreateOnline(state.ClusterId, plan.OperationId, plan.PreferredLeader, plan.Voters);
-        return expected.Matches(plan);
+        if (manifest.Version != GenesisManifest.RangeVersion || manifest.PlacementBudget is not { } expected ||
+            checkpoint.Ranges?.Metadata.NamespaceQuota != RangeNamespaceQuota.From(manifest) || checkpoint.Ranges.Metadata.Budget is not { } actual || !actual.Extends(expected, 0))
+            throw new InvalidDataException("Range checkpoint placement budget differs from authorized genesis.");
     }
 }

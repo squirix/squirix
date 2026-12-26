@@ -12,14 +12,14 @@ internal readonly record struct RenewalPolicy
     internal const int HeaderLength = 22;
 
     private const byte AbsoluteFlag = 1;
-    private const byte SlidingFlag = 2;
-    private const byte Version = 1;
     private const int AbsoluteOffset = 6;
-    private const int SlidingOffset = 14;
-    private const long MinUnixMilliseconds = -62135596800000L;
     private const long MaxUnixMilliseconds = 253402300799999L;
+    private const long MinUnixMilliseconds = -62135596800000L;
+    private const byte SlidingFlag = 2;
+    private const int SlidingOffset = 14;
+    private const byte Version = 1;
 
-    /// <summary>Initializes a new instance of the <see cref="RenewalPolicy"/> struct.</summary>
+    /// <summary>Initializes a new instance of the <see cref="RenewalPolicy" /> struct.</summary>
     /// <param name="absoluteUnixMilliseconds">The inclusive UTC expiration cap, when present.</param>
     /// <param name="slidingTicks">The sliding interval in ticks, when present.</param>
     internal RenewalPolicy(long? absoluteUnixMilliseconds, long? slidingTicks)
@@ -63,11 +63,6 @@ internal readonly record struct RenewalPolicy
         return true;
     }
 
-    /// <summary>Checks the normalized cap and sliding interval before storing a policy.</summary>
-    /// <returns>Whether every present field is in its supported range.</returns>
-    internal bool IsValid() =>
-        AbsoluteUnixMilliseconds is not (< MinUnixMilliseconds or > MaxUnixMilliseconds) && SlidingTicks is not <= 0;
-
     /// <summary>Creates an owned v1 envelope for a validated policy and its payload.</summary>
     /// <param name="value">The caller payload.</param>
     /// <returns>The header followed by the original payload bytes.</returns>
@@ -94,6 +89,10 @@ internal readonly record struct RenewalPolicy
         value.CopyTo(bytes.AsSpan(HeaderLength));
         return bytes;
     }
+
+    /// <summary>Checks the normalized cap and sliding interval before storing a policy.</summary>
+    /// <returns>Whether every present field is in its supported range.</returns>
+    internal bool IsValid() => AbsoluteUnixMilliseconds is not (< MinUnixMilliseconds or > MaxUnixMilliseconds) && SlidingTicks is not <= 0;
 
     /// <summary>Chooses an initial deadline or renews a live sliding entry at the owner.</summary>
     /// <param name="nowUtc">The owner's current UTC time.</param>

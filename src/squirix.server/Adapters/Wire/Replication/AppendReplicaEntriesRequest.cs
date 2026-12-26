@@ -8,25 +8,26 @@ namespace Squirix.Server.Adapters.Wire.Replication;
 
 internal sealed class AppendReplicaEntriesRequest : WireMessage
 {
-    private const byte HeaderPresent = 1;
-    private const byte Sequential = 2;
-    private const byte PreviousTermFromHeader = 4;
-    private const byte CommitAtPreviousIndex = 8;
     private const byte BatchTermFromHeader = 16;
+    private const byte CommitAtPreviousIndex = 8;
+    private const byte HeaderPresent = 1;
+    private const byte PreviousTermFromHeader = 4;
+    private const byte Sequential = 2;
     private const byte VotingPresent = 32;
 
     internal static WireParser<AppendReplicaEntriesRequest> Parser { get; } = new(Read);
 
+    internal ReadOnlyMemory<byte> EffectiveVoting { get; set; }
+
+    internal IReadOnlyList<FollowerLogEntry> Entries { get; set; } = [];
+
     internal EnvelopeHeader? Header { get; set; }
+
+    internal ulong LeaderCommitIndex { get; set; }
 
     internal ulong PrevLogIndex { get; set; }
 
     internal ulong PrevLogTerm { get; set; }
-
-    internal ulong LeaderCommitIndex { get; set; }
-    internal ReadOnlyMemory<byte> EffectiveVoting { get; set; }
-
-    internal IReadOnlyList<FollowerLogEntry> Entries { get; set; } = [];
 
     internal override void Encode(ref WireWriter writer)
     {

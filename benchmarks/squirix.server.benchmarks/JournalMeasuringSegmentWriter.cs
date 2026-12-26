@@ -14,8 +14,8 @@ namespace Squirix.Server.Benchmarks;
 [ThreadSafe]
 internal sealed class JournalMeasuringSegmentWriter : IJournalSegmentWriter
 {
-    private readonly ManualResetEventSlim _released = new(true);
     private readonly IJournalSegmentWriter _inner;
+    private readonly ManualResetEventSlim _released = new(true);
     private TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _recording;
     private volatile JournalStallKind _stallKind = JournalStallKind.None;

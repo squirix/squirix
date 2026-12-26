@@ -74,7 +74,12 @@ public sealed class WipedOwnerTests : NodeIntegrationTestBase
     {
         var key = leader.FindKeyOwnedBy(WipedCluster.CacheName, WipedCluster.OwnerId);
         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("elected"), Version = 1 };
-        return leader.GetRequiredService<ReplicaGroupCommitters>().For(WipedCluster.OwnerId).CommitSetAsync(Guid.NewGuid().ToString("N"), WipedCluster.CacheName, key, entry, cancellationToken);
+        return leader.GetRequiredService<ReplicaGroupCommitters>().For(WipedCluster.OwnerId).CommitSetAsync(
+            Guid.NewGuid().ToString("N"),
+            WipedCluster.CacheName,
+            key,
+            entry,
+            cancellationToken);
     }
 
     /// <summary>Gets the first start of the group a node owns.</summary>

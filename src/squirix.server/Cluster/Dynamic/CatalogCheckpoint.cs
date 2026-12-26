@@ -12,15 +12,17 @@ namespace Squirix.Server.Cluster.Dynamic;
 [Immutable]
 internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, CatalogMembership? Membership)
 {
-    internal RangeCatalogState? Ranges { get; init; }
     internal CatalogGroupDirectory? Groups { get; init; }
-    internal CatalogMetadataVoting? MetadataVoting { get; init; }
+
     internal ImmutableArray<CatalogLearnerAssignment> MetadataLearners { get; init; } = [];
+
+    internal CatalogMetadataVoting? MetadataVoting { get; init; }
+
+    internal RangeCatalogState? Ranges { get; init; }
 
     internal void Validate()
     {
-        if (ClusterId == Guid.Empty || Revision == 0 ||
-            (Membership != null && (Membership.ClusterId != ClusterId || Membership.Revision > Revision)))
+        if (ClusterId == Guid.Empty || Revision == 0 || (Membership != null && (Membership.ClusterId != ClusterId || Membership.Revision > Revision)))
             throw new InvalidDataException("Catalog checkpoint contains incoherent committed state.");
 
         if (Groups is { } groups)
@@ -44,7 +46,7 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
         if (next.ClusterId != ClusterId || next.Revision <= Revision)
             throw new InvalidDataException("Catalog checkpoint rolled back or changed clusters.");
 
-        if ((Ranges == null) != (next.Ranges == null))
+        if (Ranges == null != (next.Ranges == null))
             throw new InvalidDataException("A catalog cannot change format during recovery.");
 
         Ranges?.ValidateSuccessor(next.Ranges!, ClusterId, Revision);

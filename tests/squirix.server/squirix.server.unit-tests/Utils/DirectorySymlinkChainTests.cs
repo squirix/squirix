@@ -29,61 +29,6 @@ public sealed class DirectorySymlinkChainTests : IsolatedStorageTestBase
         DirectorySymlinkGuard.EnsureNoSymlinksInChain(target, null);
     }
 
-    /// <summary>A link at the top of the walked chain is rejected.</summary>
-    /// <exception cref="SkipTestException">Thrown when the environment cannot satisfy the test precondition.</exception>
-    [Test]
-    public void GuardRejectsTopSymlink()
-    {
-        string basePath = Dir;
-        var real = Path.Join(basePath, "real");
-        _ = Directory.CreateDirectory(Path.Join(real, "x", "y"));
-        var link = Path.Join(basePath, "link");
-        if (!DirectoryLinkProbe.TryCreateDirectoryLink(link, real))
-            throw new SkipTestException("Directory symlink/junction creation is not available in this environment.");
-
-        _ = NodeExceptionAssert.For<IOException>().Throws(
-            Path.Join(link, "x", "y"),
-            basePath,
-            static (path, rootPath) => DirectorySymlinkGuard.EnsureNoSymlinksInChain(path, rootPath));
-    }
-
-    /// <summary>A link in the middle of the walked chain is rejected.</summary>
-    /// <exception cref="SkipTestException">Thrown when the environment cannot satisfy the test precondition.</exception>
-    [Test]
-    public void GuardRejectsMiddleSymlink()
-    {
-        string basePath = Dir;
-        var real = Path.Join(basePath, "real");
-        _ = Directory.CreateDirectory(Path.Join(real, "z"));
-        var parent = Path.Join(basePath, "a", "b");
-        _ = Directory.CreateDirectory(parent);
-        var link = Path.Join(parent, "link");
-        if (!DirectoryLinkProbe.TryCreateDirectoryLink(link, real))
-            throw new SkipTestException("Directory symlink/junction creation is not available in this environment.");
-
-        _ = NodeExceptionAssert.For<IOException>().Throws(
-            Path.Join(link, "z"),
-            basePath,
-            static (path, rootPath) => DirectorySymlinkGuard.EnsureNoSymlinksInChain(path, rootPath));
-    }
-
-    /// <summary>A link at the leaf of the walked chain is rejected.</summary>
-    /// <exception cref="SkipTestException">Thrown when the environment cannot satisfy the test precondition.</exception>
-    [Test]
-    public void GuardRejectsLeafSymlink()
-    {
-        string basePath = Dir;
-        var real = Path.Join(basePath, "real");
-        _ = Directory.CreateDirectory(real);
-        var parent = Path.Join(basePath, "a", "b");
-        _ = Directory.CreateDirectory(parent);
-        var link = Path.Join(parent, "leaf");
-        if (!DirectoryLinkProbe.TryCreateDirectoryLink(link, real))
-            throw new SkipTestException("Directory symlink/junction creation is not available in this environment.");
-
-        _ = NodeExceptionAssert.For<IOException>().Throws(link, basePath, static (path, rootPath) => DirectorySymlinkGuard.EnsureNoSymlinksInChain(path, rootPath));
-    }
-
     /// <summary>A Windows junction is rejected by the chain walk.</summary>
     /// <exception cref="SkipTestException">Thrown when the environment cannot satisfy the test precondition.</exception>
     [Test]
@@ -107,13 +52,56 @@ public sealed class DirectorySymlinkChainTests : IsolatedStorageTestBase
         _ = await Assert.That(DirectorySymlinkGuard.IsSymlink(new DirectoryInfo(junction))).IsTrue();
     }
 
-    /// <summary>The link-target probe is not consulted when the attributes show no reparse point.</summary>
+    /// <summary>A link at the leaf of the walked chain is rejected.</summary>
+    /// <exception cref="SkipTestException">Thrown when the environment cannot satisfy the test precondition.</exception>
     [Test]
-    public async Task LinkTargetSkippedWithoutReparsePoint()
+    public void GuardRejectsLeafSymlink()
     {
-        var info = new DirectoryInfo(Dir);
-        var result = DirectorySymlinkGuard.IsSymlink(info, static _ => throw new InvalidOperationException("probe"), static _ => FileAttributes.Directory);
-        _ = await Assert.That(result).IsFalse();
+        string basePath = Dir;
+        var real = Path.Join(basePath, "real");
+        _ = Directory.CreateDirectory(real);
+        var parent = Path.Join(basePath, "a", "b");
+        _ = Directory.CreateDirectory(parent);
+        var link = Path.Join(parent, "leaf");
+        if (!DirectoryLinkProbe.TryCreateDirectoryLink(link, real))
+            throw new SkipTestException("Directory symlink/junction creation is not available in this environment.");
+
+        _ = NodeExceptionAssert.For<IOException>().Throws(link, basePath, static (path, rootPath) => DirectorySymlinkGuard.EnsureNoSymlinksInChain(path, rootPath));
+    }
+
+    /// <summary>A link in the middle of the walked chain is rejected.</summary>
+    /// <exception cref="SkipTestException">Thrown when the environment cannot satisfy the test precondition.</exception>
+    [Test]
+    public void GuardRejectsMiddleSymlink()
+    {
+        string basePath = Dir;
+        var real = Path.Join(basePath, "real");
+        _ = Directory.CreateDirectory(Path.Join(real, "z"));
+        var parent = Path.Join(basePath, "a", "b");
+        _ = Directory.CreateDirectory(parent);
+        var link = Path.Join(parent, "link");
+        if (!DirectoryLinkProbe.TryCreateDirectoryLink(link, real))
+            throw new SkipTestException("Directory symlink/junction creation is not available in this environment.");
+
+        _ = NodeExceptionAssert.For<IOException>().Throws(Path.Join(link, "z"), basePath, static (path, rootPath) => DirectorySymlinkGuard.EnsureNoSymlinksInChain(path, rootPath));
+    }
+
+    /// <summary>A link at the top of the walked chain is rejected.</summary>
+    /// <exception cref="SkipTestException">Thrown when the environment cannot satisfy the test precondition.</exception>
+    [Test]
+    public void GuardRejectsTopSymlink()
+    {
+        string basePath = Dir;
+        var real = Path.Join(basePath, "real");
+        _ = Directory.CreateDirectory(Path.Join(real, "x", "y"));
+        var link = Path.Join(basePath, "link");
+        if (!DirectoryLinkProbe.TryCreateDirectoryLink(link, real))
+            throw new SkipTestException("Directory symlink/junction creation is not available in this environment.");
+
+        _ = NodeExceptionAssert.For<IOException>().Throws(
+            Path.Join(link, "x", "y"),
+            basePath,
+            static (path, rootPath) => DirectorySymlinkGuard.EnsureNoSymlinksInChain(path, rootPath));
     }
 
     /// <summary>A readable link target proves a link when the attributes are unreadable.</summary>
@@ -123,6 +111,15 @@ public sealed class DirectorySymlinkChainTests : IsolatedStorageTestBase
         var info = new DirectoryInfo(Dir);
         var result = DirectorySymlinkGuard.IsSymlink(info, static _ => "target", static _ => throw new IOException("probe"));
         _ = await Assert.That(result).IsTrue();
+    }
+
+    /// <summary>The link-target probe is not consulted when the attributes show no reparse point.</summary>
+    [Test]
+    public async Task LinkTargetSkippedWithoutReparsePoint()
+    {
+        var info = new DirectoryInfo(Dir);
+        var result = DirectorySymlinkGuard.IsSymlink(info, static _ => throw new InvalidOperationException("probe"), static _ => FileAttributes.Directory);
+        _ = await Assert.That(result).IsFalse();
     }
 
     private static async Task<bool> TryCreateJunctionAsync(string linkPath, string targetPath)

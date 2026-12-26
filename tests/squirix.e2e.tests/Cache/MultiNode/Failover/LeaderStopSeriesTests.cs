@@ -27,17 +27,24 @@ public sealed class LeaderStopSeriesTests
 {
     private const string CacheName = "leader-stop-series";
 
+    /// <summary>The name of the evidence file the series writes.</summary>
+    private const string EvidenceFile = "failover-leader-stop-series.json";
+
     /// <summary>The group under test, named after its owner; with three replicas every node is a member.</summary>
     private const string Group = "nodeA";
-
-    /// <summary>The number of leader stops in the series.</summary>
-    private const int Stops = 30;
 
     /// <summary>The number of times a stop reads the leader again when another election changed it before the stop began.</summary>
     private const int MaxAttempts = 3;
 
-    /// <summary>The name of the evidence file the series writes.</summary>
-    private const string EvidenceFile = "failover-leader-stop-series.json";
+    /// <summary>The number of leader stops in the series.</summary>
+    private const int Stops = 30;
+
+    /// <summary>Measures recovery under load with five voting replicas.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(1_200_000)]
+    [NotInParallel]
+    public Task FiveReplicaStopsRecordTimeline(CancellationToken cancellationToken) => RunSeriesAsync(nameof(FiveReplicaStopsRecordTimeline), 5, cancellationToken);
 
     /// <summary>
     /// Stops the current leader thirty times, restarting it and auditing the group log after each stop. The timing is written as evidence,
@@ -49,16 +56,81 @@ public sealed class LeaderStopSeriesTests
     [Test]
     [Timeout(1_200_000)]
     [NotInParallel]
-    public Task LeaderStopSeriesRecordsTimeline(CancellationToken cancellationToken) =>
-        RunSeriesAsync(nameof(LeaderStopSeriesRecordsTimeline), 3, cancellationToken);
+    public Task LeaderStopSeriesRecordsTimeline(CancellationToken cancellationToken) => RunSeriesAsync(nameof(LeaderStopSeriesRecordsTimeline), 3, cancellationToken);
 
-    /// <summary>Measures recovery under load with five voting replicas.</summary>
+    /// <summary>Reads every register of every stop once more through the first node, which serves the group again after its last restart, and checks each history again.</summary>
+    /// <param name="cluster">The cluster.</param>
+    /// <param name="series">The history and the keys of each stop's workload.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Timeout(1_200_000)]
-    [NotInParallel]
-    public Task FiveReplicaStopsRecordTimeline(CancellationToken cancellationToken) =>
-        RunSeriesAsync(nameof(FiveReplicaStopsRecordTimeline), 5, cancellationToken);
+    /// <returns>A task that completes once every history passed.</returns>
+    private static async Task AssertNothingLostAsync(HostedCluster cluster, List<(RegisterHistory History, string[] Keys)> series, CancellationToken cancellationToken)
+    {
+        var reader = await cluster.GetCacheAsync<long>(CacheName, Members(cluster)[0], cancellationToken);
+        for (var i = 0; i < series.Count; i++)
+        {
+            var (history, keys) = series[i];
+            await FailoverSteps.ReadFinalAsync(history, reader, keys, cancellationToken);
+            _ = await Assert.That(history.Check(cancellationToken)).IsEmpty().Because($"stop {i + 1}: {history.Summary()}");
+        }
+    }
+
+    private static bool HasNegativePhase(FailoverSample sample) => sample.LeaderLostMs < 0 || sample.TermRaisedMs < 0 || sample.NewLeaderMs < 0 || sample.ConvergedMs < 0;
+
+    private static string[] Members(HostedCluster cluster) => cluster.Cluster.Topology.Count == 3 ? FailoverSteps.ThreeNodes : FailoverSteps.FiveNodes;
+
+    private static double? PhaseMs(FailoverTimeline<ClusterStartOptions> timeline, FailoverPhase phase, long stopStarted) =>
+        timeline.TimestampOf(phase) is { } at ? Stopwatch.GetElapsedTime(stopStarted, at).TotalMilliseconds : null;
+
+    /// <summary>Builds the sample of a stop and asserts the recovery, the workload coverage after the election and the validity of the timeline.</summary>
+    /// <param name="timeline">The timeline of the stop.</param>
+    /// <param name="run">What the stop recorded.</param>
+    /// <param name="stop">The position in the series, the leader that stopped with its term, and the survivors.</param>
+    /// <param name="stopStarted">When the stop began, in <see cref="Stopwatch" /> ticks.</param>
+    /// <param name="phases">Where the time of the stop went, as the host measured it; <see langword="null" /> when it did not report it.</param>
+    /// <returns>The sample.</returns>
+    private static async Task<FailoverSample> RecordAsync(
+        FailoverTimeline<ClusterStartOptions> timeline,
+        FailoverFault.FaultRun run,
+        (int Iteration, string Former, ulong FormerTerm, string[] Survivors) stop,
+        long stopStarted,
+        NodeStopPhases? phases)
+    {
+        var dump = timeline.Dump() + Eventually.Dump(run.Attempts);
+        var history = run.Workload.History;
+        var stopDuration = Stopwatch.GetElapsedTime(stopStarted, run.Down).TotalMilliseconds;
+        var sample = new FailoverSample(
+            stop.Iteration,
+            stop.Former,
+            run.Acked.NodeId,
+            run.Acked.Term,
+            run.Elapsed.TotalMilliseconds,
+            stopDuration,
+            run.Elapsed.TotalMilliseconds - stopDuration,
+            PhaseMs(timeline, FailoverPhase.LeaderLost, stopStarted),
+            PhaseMs(timeline, FailoverPhase.TermRaised, stopStarted),
+            PhaseMs(timeline, FailoverPhase.NewLeader, stopStarted),
+            PhaseMs(timeline, FailoverPhase.Converged, stopStarted),
+            phases?.HostStopMs,
+            phases?.DisposeMs,
+            phases?.PersistenceReleaseMs,
+            phases?.TotalMs,
+            phases?.InFlightAtStop,
+            phases?.LastRequestFinishedMs)
+        {
+            StopTimestamp = stopStarted,
+        };
+        _ = await Assert.That(run.Elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound).Because(dump);
+        _ = await Assert.That(run.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
+        _ = await Assert.That(run.StoppedWhileAcked).IsTrue().Because(dump);
+        _ = await Assert.That(run.Acked.Term).IsGreaterThan(stop.FormerTerm).Because(dump);
+        _ = await Assert.That(stop.Survivors).Contains(run.Acked.NodeId).Because(dump);
+        _ = await Assert.That(history.Check(CancellationToken.None)).IsEmpty().Because(history.Summary() + dump);
+        _ = await Assert.That(FailoverFault.CoversAfter(history, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue().Because(history.Summary() + dump);
+        _ = await Assert.That(sample.RecoverySinceDownMs).IsGreaterThanOrEqualTo(0).Because(dump);
+        _ = await Assert.That(HasNegativePhase(sample)).IsFalse()
+                        .Because($"a phase was seen before the stop began: {FailoverEvidence.Describe(sample)}{Environment.NewLine}{dump}");
+        return sample;
+    }
 
     private static async Task RunSeriesAsync(string testName, int replicas, CancellationToken cancellationToken)
     {
@@ -117,28 +189,8 @@ public sealed class LeaderStopSeriesTests
         var (machine, enforced, reason) = FailoverEvidence.Gate();
         if (enforced)
         {
-            _ = await Assert.That(FailoverEvidence.WithinLimit(machine, evidence.SinceDownP95Ms)).IsTrue()
-                            .Because($"p95 of the recovery since the node was down, {evidence.SinceDownP95Ms:F0} ms, must stay within {FailoverEvidence.P95Limit.TotalMilliseconds:F0} ms ({reason})");
-        }
-    }
-
-    /// <summary>Writes the evidence file and reports where; a write that fails is reported to the test output and does not replace the failure of the test.</summary>
-    /// <param name="evidence">The evidence.</param>
-    /// <param name="fileName">The evidence file for the measured replica count.</param>
-    /// <returns>A task that completes once the file is written or the failure is reported.</returns>
-    private static async Task WriteEvidenceAsync(FailoverTimingEvidence evidence, string fileName)
-    {
-        try
-        {
-            var path = await FailoverEvidence.WriteAsync(evidence, fileName, CancellationToken.None);
-            Write(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"Timing evidence of {evidence.Samples.Length} stops: from stop start p50 {evidence.FromStopStartP50Ms:F0} ms, p95 {evidence.FromStopStartP95Ms:F0} ms; since down p50 {evidence.SinceDownP50Ms:F0} ms, p95 {evidence.SinceDownP95Ms:F0} ms ({evidence.Gate}): {path}"));
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            Write($"The timing evidence could not be written to {FailoverEvidence.EvidenceDirectory()}: {exception.Message}");
+            _ = await Assert.That(FailoverEvidence.WithinLimit(machine, evidence.SinceDownP95Ms)).IsTrue().Because(
+                $"p95 of the recovery since the node was down, {evidence.SinceDownP95Ms:F0} ms, must stay within {FailoverEvidence.P95Limit.TotalMilliseconds:F0} ms ({reason})");
         }
     }
 
@@ -189,7 +241,13 @@ public sealed class LeaderStopSeriesTests
                 var stopStarted = 0L;
                 var stale = false;
 
-                var scene = new FailoverFault.Scene(cluster, probe, timeline, CacheName, Group, cluster.Cluster.Topology.Count == 3 ? KeyOwnerHelper.ThreeNode : KeyOwnerHelper.FiveNode);
+                var scene = new FailoverFault.Scene(
+                    cluster,
+                    probe,
+                    timeline,
+                    CacheName,
+                    Group,
+                    cluster.Cluster.Topology.Count == 3 ? KeyOwnerHelper.ThreeNode : KeyOwnerHelper.FiveNode);
                 var fault = (former, $"stop {iteration}: leader {former} stops", (Func<HostedCluster, string, ValueTask>?)StopLeaderAsync);
                 FailoverFault.FaultRun run;
                 try
@@ -229,78 +287,25 @@ public sealed class LeaderStopSeriesTests
         }
     }
 
-    /// <summary>Builds the sample of a stop and asserts the recovery, the workload coverage after the election and the validity of the timeline.</summary>
-    /// <param name="timeline">The timeline of the stop.</param>
-    /// <param name="run">What the stop recorded.</param>
-    /// <param name="stop">The position in the series, the leader that stopped with its term, and the survivors.</param>
-    /// <param name="stopStarted">When the stop began, in <see cref="Stopwatch" /> ticks.</param>
-    /// <param name="phases">Where the time of the stop went, as the host measured it; <see langword="null" /> when it did not report it.</param>
-    /// <returns>The sample.</returns>
-    private static async Task<FailoverSample> RecordAsync(
-        FailoverTimeline<ClusterStartOptions> timeline,
-        FailoverFault.FaultRun run,
-        (int Iteration, string Former, ulong FormerTerm, string[] Survivors) stop,
-        long stopStarted,
-        NodeStopPhases? phases)
-    {
-        var dump = timeline.Dump() + Eventually.Dump(run.Attempts);
-        var history = run.Workload.History;
-        var stopDuration = Stopwatch.GetElapsedTime(stopStarted, run.Down).TotalMilliseconds;
-        var sample = new FailoverSample(
-            stop.Iteration,
-            stop.Former,
-            run.Acked.NodeId,
-            run.Acked.Term,
-            run.Elapsed.TotalMilliseconds,
-            stopDuration,
-            run.Elapsed.TotalMilliseconds - stopDuration,
-            PhaseMs(timeline, FailoverPhase.LeaderLost, stopStarted),
-            PhaseMs(timeline, FailoverPhase.TermRaised, stopStarted),
-            PhaseMs(timeline, FailoverPhase.NewLeader, stopStarted),
-            PhaseMs(timeline, FailoverPhase.Converged, stopStarted),
-            phases?.HostStopMs,
-            phases?.DisposeMs,
-            phases?.PersistenceReleaseMs,
-            phases?.TotalMs,
-            phases?.InFlightAtStop,
-            phases?.LastRequestFinishedMs)
-        {
-            StopTimestamp = stopStarted,
-        };
-        _ = await Assert.That(run.Elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound).Because(dump);
-        _ = await Assert.That(run.Read).IsEqualTo(new CacheValueResult<long>(true, 1L)).Because(dump);
-        _ = await Assert.That(run.StoppedWhileAcked).IsTrue().Because(dump);
-        _ = await Assert.That(run.Acked.Term).IsGreaterThan(stop.FormerTerm).Because(dump);
-        _ = await Assert.That(stop.Survivors).Contains(run.Acked.NodeId).Because(dump);
-        _ = await Assert.That(history.Check(CancellationToken.None)).IsEmpty().Because(history.Summary() + dump);
-        _ = await Assert.That(FailoverFault.CoversAfter(history, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue().Because(history.Summary() + dump);
-        _ = await Assert.That(sample.RecoverySinceDownMs).IsGreaterThanOrEqualTo(0).Because(dump);
-        _ = await Assert.That(HasNegativePhase(sample)).IsFalse().Because($"a phase was seen before the stop began: {FailoverEvidence.Describe(sample)}{Environment.NewLine}{dump}");
-        return sample;
-    }
+    private static void Write(string line) => TestContext.Current?.Output.WriteLine(line);
 
-    /// <summary>Reads every register of every stop once more through the first node, which serves the group again after its last restart, and checks each history again.</summary>
-    /// <param name="cluster">The cluster.</param>
-    /// <param name="series">The history and the keys of each stop's workload.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>A task that completes once every history passed.</returns>
-    private static async Task AssertNothingLostAsync(HostedCluster cluster, List<(RegisterHistory History, string[] Keys)> series, CancellationToken cancellationToken)
+    /// <summary>Writes the evidence file and reports where; a write that fails is reported to the test output and does not replace the failure of the test.</summary>
+    /// <param name="evidence">The evidence.</param>
+    /// <param name="fileName">The evidence file for the measured replica count.</param>
+    /// <returns>A task that completes once the file is written or the failure is reported.</returns>
+    private static async Task WriteEvidenceAsync(FailoverTimingEvidence evidence, string fileName)
     {
-        var reader = await cluster.GetCacheAsync<long>(CacheName, Members(cluster)[0], cancellationToken);
-        for (var i = 0; i < series.Count; i++)
+        try
         {
-            var (history, keys) = series[i];
-            await FailoverSteps.ReadFinalAsync(history, reader, keys, cancellationToken);
-            _ = await Assert.That(history.Check(cancellationToken)).IsEmpty().Because($"stop {i + 1}: {history.Summary()}");
+            var path = await FailoverEvidence.WriteAsync(evidence, fileName, CancellationToken.None);
+            Write(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Timing evidence of {evidence.Samples.Length} stops: from stop start p50 {evidence.FromStopStartP50Ms:F0} ms, p95 {evidence.FromStopStartP95Ms:F0} ms; since down p50 {evidence.SinceDownP50Ms:F0} ms, p95 {evidence.SinceDownP95Ms:F0} ms ({evidence.Gate}): {path}"));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Write($"The timing evidence could not be written to {FailoverEvidence.EvidenceDirectory()}: {exception.Message}");
         }
     }
-
-    private static string[] Members(HostedCluster cluster) => cluster.Cluster.Topology.Count == 3 ? FailoverSteps.ThreeNodes : FailoverSteps.FiveNodes;
-
-    private static bool HasNegativePhase(FailoverSample sample) => sample.LeaderLostMs < 0 || sample.TermRaisedMs < 0 || sample.NewLeaderMs < 0 || sample.ConvergedMs < 0;
-
-    private static double? PhaseMs(FailoverTimeline<ClusterStartOptions> timeline, FailoverPhase phase, long stopStarted) =>
-        timeline.TimestampOf(phase) is { } at ? Stopwatch.GetElapsedTime(stopStarted, at).TotalMilliseconds : null;
-
-    private static void Write(string line) => TestContext.Current?.Output.WriteLine(line);
 }

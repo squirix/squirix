@@ -40,13 +40,13 @@ internal sealed class HealthReadyDetailsResponse
     internal long? ProcessUptimeSeconds { get; init; }
 
     [JsonInclude]
-    internal string ServerVersion { get; } = BuildMetadata.InformationalVersion;
-
-    [JsonInclude]
     internal HealthReplicaGroupDetails[] ReplicaGroups { get; }
 
     [JsonInclude]
     internal HealthRetentionCleanupDetails RetentionCleanup { get; }
+
+    [JsonInclude]
+    internal string ServerVersion { get; } = BuildMetadata.InformationalVersion;
 
     [JsonInclude]
     internal double? SnapshotAgeSeconds { get; }

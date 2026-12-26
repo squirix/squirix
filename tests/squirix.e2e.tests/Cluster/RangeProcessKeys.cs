@@ -7,12 +7,12 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Finds keys strictly inside the same retained or transferred child for every RF3–RF5 fixture.</summary>
 internal static class RangeProcessKeys
 {
+    internal static string Middle(string prefix) => Find(prefix, 16);
+
     /// <summary>Selects the transferred tail, which exceeds 1/32 of the space even at RF5.</summary>
     /// <param name="prefix">Key prefix.</param>
     /// <returns>A transferred key.</returns>
     internal static string Moving(string prefix) => Find(prefix, 31);
-
-    internal static string Middle(string prefix) => Find(prefix, 16);
 
     internal static string Retained(string prefix) => Find(prefix, 0);
 
@@ -27,7 +27,7 @@ internal static class RangeProcessKeys
         {
             var key = string.Create(CultureInfo.InvariantCulture, $"{prefix}-{i}");
             var hash = RangePartitioner.Hash(key);
-            if ((hash >> 59) == bucket)
+            if (hash >> 59 == bucket)
                 return key;
         }
 

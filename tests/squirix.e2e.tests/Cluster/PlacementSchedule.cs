@@ -5,9 +5,9 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Global slots for a fixed offered rate, independent of request completion and worker assignment.</summary>
 internal sealed class PlacementSchedule
 {
-    private const int WarmupSeconds = 30;
-    private const int TotalSeconds = WarmupSeconds + 120;
     private const int KeyMask = 4095;
+    private const int TotalSeconds = WarmupSeconds + 120;
+    private const int WarmupSeconds = 30;
 
     private readonly int _requestsPerSecond;
 

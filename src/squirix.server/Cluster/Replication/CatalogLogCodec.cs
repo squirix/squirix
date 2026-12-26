@@ -14,20 +14,17 @@ internal static class CatalogLogCodec
 
     private static ReadOnlySpan<byte> Marker => "SQCL"u8;
 
-    internal static bool HasMarker(ReadOnlySpan<byte> bytes) => bytes.StartsWith(Marker);
+    internal static CatalogLogCommand Decode(in FollowerLogEntry entry) => TryDecode(in entry, out var command)
+        ? command
+        : throw new InvalidDataException("Catalog log command has an invalid format, position or version.");
 
     internal static byte[] Encode(CatalogLogCommand command)
     {
         var data = JsonSerializer.SerializeToUtf8Bytes(command, CatalogCheckpointJsonContext.Default.Command);
-        return data.Length <= MaximumPayloadBytes
-            ? [.. Marker, .. data]
-            : throw new InvalidDataException("Catalog log command exceeds the maximum payload size.");
+        return data.Length <= MaximumPayloadBytes ? [.. Marker, .. data] : throw new InvalidDataException("Catalog log command exceeds the maximum payload size.");
     }
 
-    internal static CatalogLogCommand Decode(in FollowerLogEntry entry) =>
-        TryDecode(in entry, out var command)
-            ? command
-            : throw new InvalidDataException("Catalog log command has an invalid format, position or version.");
+    internal static bool HasMarker(ReadOnlySpan<byte> bytes) => bytes.StartsWith(Marker);
 
     internal static bool TryDecode(in FollowerLogEntry entry, [NotNullWhen(true)] out CatalogLogCommand? command)
     {
@@ -39,8 +36,7 @@ internal static class CatalogLogCodec
         try
         {
             var decoded = JsonSerializer.Deserialize(data[Marker.Length..], CatalogCheckpointJsonContext.Default.Command);
-            if (decoded is not { Version: CatalogLogCommand.CurrentVersion or CatalogLogCommand.RangeVersion } ||
-                decoded.Index != entry.LogIndex || decoded.Term != entry.Term ||
+            if (decoded is not { Version: CatalogLogCommand.CurrentVersion or CatalogLogCommand.RangeVersion } || decoded.Index != entry.LogIndex || decoded.Term != entry.Term ||
                 (decoded.Version == CatalogLogCommand.RangeVersion && !decoded.HasShape()))
                 return false;
 

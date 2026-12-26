@@ -69,13 +69,20 @@ internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
         _gate = gate;
         _estimator = estimator;
         _hasRecordedOutcome = hasRecordedOutcome;
-        _readStored = readStored == null ? (cacheKey, cancellationToken) => inner.GetEntryAsync(cacheKey, cancellationToken) : (cacheKey, cancellationToken) => readStored(cacheKey.Namespace, cacheKey.Key, cancellationToken);
+        _readStored = readStored == null
+            ? (cacheKey, cancellationToken) => inner.GetEntryAsync(cacheKey, cancellationToken)
+            : (cacheKey, cancellationToken) => readStored(cacheKey.Namespace, cacheKey.Key, cancellationToken);
         _readFenced = readFenced == null ? null : (cacheKey, cancellationToken) => readFenced(cacheKey.Namespace, cacheKey.Key, cancellationToken);
         _hasMemberPressure = hasMemberPressure;
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public async ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         // Keep the recorded-outcome checks, fenced read and admission decision aligned with TryAddEntryAsync.
         // This decision path is duplicated; consider sharing it when the admission flow is refactored.
@@ -103,14 +110,14 @@ internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
     public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
         _inner.GetEntryAsync(cacheKey, cancellationToken, request);
 
-    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
-        _inner.GetValueWithDeadlineAsync(cacheKey, cancellationToken, request);
-
     public ValueTask<NodeCacheValueResult<T>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
         _inner.GetValueAsync(cacheKey, cancellationToken, request);
 
     public ValueTask<NodeCacheValueResult<T>> GetValueUtf8Async(string cacheName, Utf8CacheKey key, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
         _inner.GetValueUtf8Async(cacheName, key, cancellationToken, request);
+
+    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        _inner.GetValueWithDeadlineAsync(cacheKey, cancellationToken, request);
 
     public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
         _inner.RemoveAsync(operationId, cacheKey, cancellationToken, request);
@@ -143,15 +150,29 @@ internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
         if (existing == null)
             return await _inner.TouchAsync(operationId, cacheKey, expiration, cancellationToken, request).ConfigureAwait(false);
         if (_estimator is AdmissionSizeEstimator<T>)
-            AdmitGrowth(cacheKey, AdmissionSizeEstimator<T>.DeadlineIndexGrowthOf(existing), _estimator.HasUnknownPayloadMagnitude(existing, false), AdmissionOperations.Set, operationId);
+        {
+            AdmitGrowth(
+                cacheKey,
+                AdmissionSizeEstimator<T>.DeadlineIndexGrowthOf(existing),
+                _estimator.HasUnknownPayloadMagnitude(existing, false),
+                AdmissionOperations.Set,
+                operationId);
+        }
         else
+        {
             Admit(cacheKey, existing, CreateExpirationMetadataReplacement(existing, true), AdmissionOperations.Set, operationId);
+        }
 
         return await _inner.TouchAsync(operationId, cacheKey, expiration, cancellationToken, request).ConfigureAwait(false);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public async ValueTask<bool> TryAddEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         var existing = await _readStored(cacheKey, cancellationToken).ConfigureAwait(false);
         if (existing != null)
@@ -161,15 +182,22 @@ internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
 
             existing = (await ConfirmAsync(existing, cacheKey, cancellationToken).ConfigureAwait(false)).Live;
             if (existing != null)
-                return IsRecorded(cacheKey.Namespace, cacheKey.Key, operationId) && await _inner.TryAddEntryAsync(operationId, cacheKey, entry, cancellationToken, request).ConfigureAwait(false);
+            {
+                return IsRecorded(cacheKey.Namespace, cacheKey.Key, operationId) &&
+                       await _inner.TryAddEntryAsync(operationId, cacheKey, entry, cancellationToken, request).ConfigureAwait(false);
+            }
         }
 
         Admit(cacheKey, null, entry, AdmissionOperations.TryAdd, operationId);
         return await _inner.TryAddEntryAsync(operationId, cacheKey, entry, cancellationToken, request).ConfigureAwait(false);
     }
 
-    public ValueTask<bool> TryReplaceEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
-        _inner.TryReplaceEntryAsync(operationId, cacheKey, entry, cancellationToken, request);
+    public ValueTask<bool> TryReplaceEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null) => _inner.TryReplaceEntryAsync(operationId, cacheKey, entry, cancellationToken, request);
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, T? value, CancellationToken cancellationToken, ICacheRequestContext? request = null)
@@ -185,8 +213,8 @@ internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
             if (existing == null)
             {
                 // An expired entry exists until its expiry commits: the inner pipeline commits the expiry before answering, as a read does.
-                return (confirmed.ExpiryPending || IsRecorded(cacheKey.Namespace, cacheKey.Key, operationId))
-                    && await _inner.UpdateAsync(operationId, cacheKey, value, cancellationToken, request).ConfigureAwait(false);
+                return (confirmed.ExpiryPending || IsRecorded(cacheKey.Namespace, cacheKey.Key, operationId)) &&
+                       await _inner.UpdateAsync(operationId, cacheKey, value, cancellationToken, request).ConfigureAwait(false);
             }
         }
 
@@ -203,7 +231,12 @@ internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
         existing.Tags);
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<NodeCacheAddOrGetResult<T>> AddOrReadInnerAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    private async ValueTask<NodeCacheAddOrGetResult<T>> AddOrReadInnerAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         return await _inner.TryAddEntryAsync(operationId, cacheKey, entry, cancellationToken, request).ConfigureAwait(false)
             ? new NodeCacheAddOrGetResult<T>(true, default)
@@ -266,10 +299,7 @@ internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
         if (builtInEstimator && proposed.Value is string)
             measuredBytes = upperBound;
 
-        return magnitudeUnknown
-               || upperBound <= 0
-               || _gate.RejectsMemoryGrowingWrite(upperBound, false)
-               || _hasMemberPressure?.Invoke(key.Namespace, key.Key) == true;
+        return magnitudeUnknown || upperBound <= 0 || _gate.RejectsMemoryGrowingWrite(upperBound, false) || _hasMemberPressure?.Invoke(key.Namespace, key.Key) == true;
     }
 
     private ValueTask<NodeCacheEntryPeek<T>> ConfirmAsync(NodeCacheEntry<T>? stored, CacheKey cacheKey, CancellationToken cancellationToken) =>
@@ -278,7 +308,11 @@ internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
     private bool IsRecorded(string cacheName, string key, string operationId) => _hasRecordedOutcome?.Invoke(cacheName, key, operationId) == true;
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<bool> RemoveExpirationWithEstimateAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    private async ValueTask<bool> RemoveExpirationWithEstimateAsync(
+        string operationId,
+        CacheKey cacheKey,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         var existing = await _readStored(cacheKey, cancellationToken).ConfigureAwait(false);
         if (existing?.ExpiresUtc != null)

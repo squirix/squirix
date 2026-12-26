@@ -10,6 +10,18 @@ namespace Squirix.Server.Runtime.Contracts;
 /// <typeparam name="T">The cache value type.</typeparam>
 internal interface IRequestCache<T>
 {
+    async ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
+    {
+        return await TryAddEntryAsync(operationId, cacheKey, entry, cancellationToken, request).ConfigureAwait(false)
+            ? new NodeCacheAddOrGetResult<T>(true, default)
+            : new NodeCacheAddOrGetResult<T>(false, await GetValueAsync(cacheKey, cancellationToken, request).ConfigureAwait(false));
+    }
+
     ValueTask<NodeCacheEntry<T>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null);
 
     ValueTask<NodeCacheValueResult<T>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null);
@@ -40,18 +52,6 @@ internal interface IRequestCache<T>
     ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null);
 
     ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null);
-
-    async ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(
-        string operationId,
-        CacheKey cacheKey,
-        NodeCacheEntry<T> entry,
-        CancellationToken cancellationToken,
-        ICacheRequestContext? request = null)
-    {
-        return await TryAddEntryAsync(operationId, cacheKey, entry, cancellationToken, request).ConfigureAwait(false)
-            ? new NodeCacheAddOrGetResult<T>(true, default)
-            : new NodeCacheAddOrGetResult<T>(false, await GetValueAsync(cacheKey, cancellationToken, request).ConfigureAwait(false));
-    }
 
     ValueTask<bool> TryAddEntryAsync(
         string operationId,

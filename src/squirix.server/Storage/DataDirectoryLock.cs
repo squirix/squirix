@@ -13,7 +13,8 @@ namespace Squirix.Server.Storage;
 /// so a crashed node leaves nothing to clean up. The file is never deleted: removing it would race a new owner.
 /// The container disposes the lock last. If an earlier component's dispose throws, the container stops disposing and the lock stays held
 /// until the handle is finalized; that fails safe, because no second owner can take the directory meanwhile.
-/// <see cref="IsEnforced" /> reports whether the operating system actually took the lock. Network file systems without advisory locking, and the <c language="csharp">DOTNET_SYSTEM_IO_DISABLEFILELOCKING</c> switch, disable the protection.
+/// <see cref="IsEnforced" /> reports whether the operating system actually took the lock. Network file systems without advisory locking, and the
+/// <c language="csharp">DOTNET_SYSTEM_IO_DISABLEFILELOCKING</c> switch, disable the protection.
 /// On Linux NFS the lock is process-owned: only other processes are excluded, and a second host of this process on the same directory releases it when that host closes.
 /// </remarks>
 [Immutable]
@@ -22,14 +23,16 @@ internal sealed class DataDirectoryLock : IDisposable
     /// <summary>The name of the lock file inside the data directory.</summary>
     internal const string LockFileName = "node.lock";
 
-    private const int LinuxWouldBlockErrno = 11;
     private const int BsdWouldBlockErrno = 35;
+
+    private const int LinuxWouldBlockErrno = 11;
+
+    /// <summary>The HRESULT of the Win32 lock violation, 0x80070021.</summary>
+    private const int LockViolationHResult = -2147024863;
 
     /// <summary>The HRESULT of the Win32 sharing violation, 0x80070020.</summary>
     private const int SharingViolationHResult = -2147024864;
 
-    /// <summary>The HRESULT of the Win32 lock violation, 0x80070021.</summary>
-    private const int LockViolationHResult = -2147024863;
     private readonly SafeFileHandle _handle;
 
     /// <summary>The second handle of an unenforced lock, kept open until dispose; <see langword="null" /> when the lock is enforced.</summary>
@@ -88,6 +91,10 @@ internal sealed class DataDirectoryLock : IDisposable
         }
     }
 
+    private static bool IsHeldByAnotherOwner(IOException ex) => (OperatingSystem.IsWindows() && ex.HResult is SharingViolationHResult or LockViolationHResult) ||
+                                                                (OperatingSystem.IsLinux() && ex.HResult == LinuxWouldBlockErrno) ||
+                                                                ((OperatingSystem.IsMacOS() || OperatingSystem.IsFreeBSD()) && ex.HResult == BsdWouldBlockErrno);
+
     /// <summary>Opens the lock file a second time; success means the operating system took no lock on the first open.</summary>
     /// <param name="path">The lock file path.</param>
     /// <returns>The second handle when the open succeeded; <see langword="null" /> when it was refused as a lock violation.</returns>
@@ -106,9 +113,4 @@ internal sealed class DataDirectoryLock : IDisposable
             return null;
         }
     }
-
-    private static bool IsHeldByAnotherOwner(IOException ex) =>
-        (OperatingSystem.IsWindows() && ex.HResult is SharingViolationHResult or LockViolationHResult) ||
-        (OperatingSystem.IsLinux() && ex.HResult == LinuxWouldBlockErrno) ||
-        ((OperatingSystem.IsMacOS() || OperatingSystem.IsFreeBSD()) && ex.HResult == BsdWouldBlockErrno);
 }

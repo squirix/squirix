@@ -16,6 +16,8 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Recovery joins a compacted chunk prefix and the exact durable suffix without retaining the staged payload.</summary>
 public sealed class RangeParticipantStageTests
 {
+    private static readonly HandoffLogPosition Freeze = new(7, 3);
+
     private static readonly RangeTransferIdentity Identity = new(
         Guid.NewGuid(),
         Guid.NewGuid(),
@@ -28,38 +30,6 @@ public sealed class RangeParticipantStageTests
         1,
         null,
         null);
-
-    private static readonly HandoffLogPosition Freeze = new(7, 3);
-
-    /// <summary>Overwrites and cancellation leave the cursor at the last completed operation.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    public async Task SpillTracksCompletedOperations(CancellationToken token)
-    {
-        var stream = RangeParticipantStage.CreateSpill();
-        await using (stream)
-        {
-            await stream.WriteAsync(new byte[] { 97, 98, 99, 100 }, token);
-            _ = await Assert.That(stream.Seek(-2, SeekOrigin.End)).IsEqualTo(2L);
-            stream.Write("XY"u8);
-            _ = await Assert.That(stream.Length).IsEqualTo(4L);
-            stream.SetLength(3);
-            _ = await Assert.That(stream.Position).IsEqualTo(3L);
-            _ = await Assert.That(stream.Seek(-2, SeekOrigin.Current)).IsEqualTo(1L);
-            using var canceled = new CancellationTokenSource();
-            await canceled.CancelAsync();
-            byte[] bytes = [0, 0];
-            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(
-                stream.WriteAsync(bytes, canceled.Token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
-            _ = await Assert.That(stream.Position).IsEqualTo(1L);
-            await stream.ReadExactlyAsync(bytes, token);
-            _ = await Assert.That(bytes.AsSpan().SequenceEqual("bX"u8)).IsTrue();
-            _ = await Assert.That(stream.ReadByte()).IsEqualTo(-1);
-        }
-
-        _ = await Assert.That(stream.CanRead || stream.CanWrite || stream.CanSeek).IsFalse();
-        _ = NodeExceptionAssert.For<ObjectDisposedException>().Throws(stream, static closed => _ = closed.Position);
-    }
 
     /// <summary>A verified stage reads from byte zero and disappears when its lease closes.</summary>
     /// <param name="token">Test cancellation.</param>
@@ -141,24 +111,67 @@ public sealed class RangeParticipantStageTests
         }
     }
 
-    private static RangeGroupImage Image(RangeTransferRecord record) =>
-        new(Identity.Cluster, Identity.Target, 1, record.Position, [], [], [], [record.Encode()]);
+    /// <summary>Overwrites and cancellation leave the cursor at the last completed operation.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task SpillTracksCompletedOperations(CancellationToken token)
+    {
+        var stream = RangeParticipantStage.CreateSpill();
+        await using (stream)
+        {
+            await stream.WriteAsync(new byte[] { 97, 98, 99, 100 }, token);
+            _ = await Assert.That(stream.Seek(-2, SeekOrigin.End)).IsEqualTo(2L);
+            stream.Write("XY"u8);
+            _ = await Assert.That(stream.Length).IsEqualTo(4L);
+            stream.SetLength(3);
+            _ = await Assert.That(stream.Position).IsEqualTo(3L);
+            _ = await Assert.That(stream.Seek(-2, SeekOrigin.Current)).IsEqualTo(1L);
+            using var canceled = new CancellationTokenSource();
+            await canceled.CancelAsync();
+            byte[] bytes = [0, 0];
+            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(stream.WriteAsync(bytes, canceled.Token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That(stream.Position).IsEqualTo(1L);
+            await stream.ReadExactlyAsync(bytes, token);
+            _ = await Assert.That(bytes.AsSpan().SequenceEqual("bX"u8)).IsTrue();
+            _ = await Assert.That(stream.ReadByte()).IsEqualTo(-1);
+        }
 
-    private static RangeTransferRecord Chunk(ulong index, int sequence, byte[] payload) =>
-        new(Identity, new HandoffLogPosition(index, 2), RangeTransferStep.Chunk, Freeze, sequence, ReplicaTargetStageDigest.Hash(payload), payload);
+        _ = await Assert.That(stream.CanRead || stream.CanWrite || stream.CanSeek).IsFalse();
+        _ = NodeExceptionAssert.For<ObjectDisposedException>().Throws(stream, static closed => _ = closed.Position);
+    }
 
-    private static RangeTransferRecord Seal(ulong index, int count, string digest) =>
-        new(Identity, new HandoffLogPosition(index, 2), RangeTransferStep.Seal, Freeze, count, digest, Seal: new HandoffLogPosition(index, 2));
+    private static RangeTransferRecord Activate(RangeTransferRecord seal) => seal with
+    {
+        Step = RangeTransferStep.Activate,
+        Position = new HandoffLogPosition(seal.Position.Index + 1, 3),
+        Decision = new HandoffLogPosition(8, 8),
+    };
 
-    private static RangeTransferRecord Activate(RangeTransferRecord seal) =>
-        seal with { Step = RangeTransferStep.Activate, Position = new HandoffLogPosition(seal.Position.Index + 1, 3), Decision = new HandoffLogPosition(8, 8) };
+    private static RangeTransferRecord Chunk(ulong index, int sequence, byte[] payload) => new(
+        Identity,
+        new HandoffLogPosition(index, 2),
+        RangeTransferStep.Chunk,
+        Freeze,
+        sequence,
+        ReplicaTargetStageDigest.Hash(payload),
+        payload);
 
-    private static FollowerLogEntriesRead Entry(RangeTransferRecord record, ulong commit) =>
-        new(
-            true,
-            record.Position.Index - 1,
-            record.Position.Index == 1 ? 0UL : 2UL,
-            record.Position.Index > commit ? record.Position.Index : commit,
-            commit,
-            [new FollowerLogEntry(record.Position.Index, record.Position.Term, record.Encode())]);
+    private static FollowerLogEntriesRead Entry(RangeTransferRecord record, ulong commit) => new(
+        true,
+        record.Position.Index - 1,
+        record.Position.Index == 1 ? 0UL : 2UL,
+        record.Position.Index > commit ? record.Position.Index : commit,
+        commit,
+        [new FollowerLogEntry(record.Position.Index, record.Position.Term, record.Encode())]);
+
+    private static RangeGroupImage Image(RangeTransferRecord record) => new(Identity.Cluster, Identity.Target, 1, record.Position, [], [], [], [record.Encode()]);
+
+    private static RangeTransferRecord Seal(ulong index, int count, string digest) => new(
+        Identity,
+        new HandoffLogPosition(index, 2),
+        RangeTransferStep.Seal,
+        Freeze,
+        count,
+        digest,
+        Seal: new HandoffLogPosition(index, 2));
 }

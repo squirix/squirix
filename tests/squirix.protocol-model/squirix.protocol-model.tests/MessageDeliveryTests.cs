@@ -201,14 +201,13 @@ public sealed class MessageDeliveryTests
         return nodes;
     }
 
-    private static ClusterState CreateState(NodeState[] nodes, in MessagePayload reply) => ClusterState.CreateInitial(nodes.Length)
-                                                                                                       .WithNodes(nodes).WithMessages(
-                                                                                                            [
-                                                                                                                new InFlightMessage(10, MessagePayload.TransferHint(1, 0, 1)),
-                                                                                                                new InFlightMessage(20, in reply),
-                                                                                                                new InFlightMessage(30, MessagePayload.TransferHint(1, 0, 1)),
-                                                                                                            ],
-                                                                                                            100);
+    private static ClusterState CreateState(NodeState[] nodes, in MessagePayload reply) => ClusterState.CreateInitial(nodes.Length).WithNodes(nodes).WithMessages(
+        [
+            new InFlightMessage(10, MessagePayload.TransferHint(1, 0, 1)),
+            new InFlightMessage(20, in reply),
+            new InFlightMessage(30, MessagePayload.TransferHint(1, 0, 1)),
+        ],
+        100);
 
     private static ClusterState FindDelivery(ClusterState state, ExploreProfile profile, Func<ClusterState, bool> predicate)
     {

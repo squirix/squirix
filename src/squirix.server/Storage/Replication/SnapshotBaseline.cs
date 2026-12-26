@@ -12,9 +12,8 @@ internal sealed record SnapshotBaseline(ulong LastIncludedIndex, ulong LastInclu
 {
     internal ReadOnlyMemory<byte> RangeImage { get; init; }
 
-    internal static SnapshotBaseline From(in GroupSnapshot snapshot) =>
-        new(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.VotingConfiguration)
-        {
-            RangeImage = snapshot.RangeImage,
-        };
+    internal static SnapshotBaseline From(in GroupSnapshot snapshot) => new(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.VotingConfiguration)
+    {
+        RangeImage = snapshot.RangeImage,
+    };
 }

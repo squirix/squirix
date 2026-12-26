@@ -13,7 +13,7 @@ public sealed class ArmableFlushFaultHooks : IFollowerLogFaultHooks
     private volatile bool _armed;
     private int _fired;
 
-    /// <summary>Initializes a new instance of the <see cref="ArmableFlushFaultHooks"/> class.</summary>
+    /// <summary>Initializes a new instance of the <see cref="ArmableFlushFaultHooks" /> class.</summary>
     /// <param name="factory">Creates the exception thrown on the armed flush.</param>
     public ArmableFlushFaultHooks(Func<Exception> factory)
     {
@@ -39,7 +39,7 @@ public sealed class ArmableFlushFaultHooks : IFollowerLogFaultHooks
     }
 
     /// <summary>Throws the caller-supplied exception once; subsequent flushes are no-ops.</summary>
-    /// <exception cref="InvalidOperationException">The fault factory returned <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">The fault factory returned <see langword="null" />.</exception>
     public void OnFlushed()
     {
         if (!_armed || Interlocked.Exchange(ref _fired, 1) != 0)

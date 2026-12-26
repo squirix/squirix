@@ -8,11 +8,11 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Validates an ordered committed prefix before exposing any recovered stage.</summary>
 internal sealed partial class RangeTransferReplay
 {
+    private readonly Guid _cluster;
+    private readonly ulong _configuration;
+    private readonly Guid _group;
     private readonly Dictionary<Guid, RangeTransferRecord> _latest = [];
     private readonly Dictionary<Guid, ulong> _pins = [];
-    private readonly Guid _cluster;
-    private readonly Guid _group;
-    private readonly ulong _configuration;
     private Dictionary<Guid, RangeReceiptBudget>? _incoming;
 
     internal RangeTransferReplay(Guid cluster, Guid group, ulong configuration)
@@ -24,8 +24,6 @@ internal sealed partial class RangeTransferReplay
         _group = group;
         _configuration = configuration;
     }
-
-    internal Dictionary<Guid, RangeTransferRecord>.ValueCollection Participants => _latest.Values;
 
     internal RangeReceiptBudget Incoming
     {
@@ -44,26 +42,21 @@ internal sealed partial class RangeTransferReplay
 
     internal HandoffLogPosition Last { get; private set; }
 
-    internal void ReserveReceipts(Guid attempt, RangeReceiptBudget reservation) => (_incoming ??= []).Add(attempt, reservation);
+    internal Dictionary<Guid, RangeTransferRecord>.ValueCollection Participants => _latest.Values;
 
-    internal bool TryGetReceiptPin(Guid attempt, out ulong first, out RangeReceiptBudget reservation)
+    internal void Append(ReadOnlySpan<byte> bytes, HandoffLogPosition expected)
     {
-        reservation = default;
-        return _pins.TryGetValue(attempt, out first) && _incoming != null && _incoming.TryGetValue(attempt, out reservation);
+        var record = RangeTransferRecord.Decode(bytes);
+        AppendCore(record, expected, false);
     }
 
-    internal bool Matches(RangeGroupImage image) => _cluster == image.Cluster && _group == image.Group && _configuration == image.Configuration && Last == image.Applied;
-
-    internal bool Pins(ulong index)
-    {
-        foreach (var first in _pins.Values)
-        {
-            if (first <= index)
-                return true;
-        }
-
-        return false;
-    }
+    /// <summary>
+    /// A snapshot can summarize the aggregate only after all of its effects have become durable.
+    /// The image reader must also verify the matching terminal record before returning this replay.
+    /// </summary>
+    /// <param name="record">The participant record.</param>
+    /// <param name="summarized">Whether the state has been summarized.</param>
+    internal void AppendSnapshot(RangeTransferRecord record, bool summarized) => AppendCore(record, record.Position, summarized);
 
     /// <summary>
     /// A geometry barrier is fully described by the checkpoint. A staged handoff also
@@ -82,6 +75,16 @@ internal sealed partial class RangeTransferReplay
         return false;
     }
 
+    internal void CompletePrefix(HandoffLogPosition applied)
+    {
+        if (!applied.IsValid() || (applied != Last && !applied.Follows(Last)))
+            throw new InvalidDataException("Applied prefix contradicts transfer history.");
+
+        Last = applied;
+    }
+
+    internal RangeTransferReplay Fork() => Copy(_configuration);
+
     internal bool IsClosed(RangeTransferIdentity transfer)
     {
         foreach (var item in _latest.Values)
@@ -93,65 +96,31 @@ internal sealed partial class RangeTransferReplay
         return false;
     }
 
-    internal RangeTransferReplay Fork() => Copy(_configuration);
+    internal RangeTransferRecord? Latest(Guid attempt) => _latest.GetValueOrDefault(attempt);
+
+    internal bool Matches(RangeGroupImage image) => _cluster == image.Cluster && _group == image.Group && _configuration == image.Configuration && Last == image.Applied;
+
+    internal bool Pins(ulong index)
+    {
+        foreach (var first in _pins.Values)
+        {
+            if (first <= index)
+                return true;
+        }
+
+        return false;
+    }
 
     internal RangeTransferReplay Reconfigure(ulong configuration) => configuration <= _configuration || _pins.Count != 0
         ? throw new InvalidDataException("A configuration cannot supersede active range transfers.")
         : Copy(configuration);
 
-    internal RangeTransferRecord? Latest(Guid attempt) => _latest.GetValueOrDefault(attempt);
+    internal void ReserveReceipts(Guid attempt, RangeReceiptBudget reservation) => (_incoming ??= []).Add(attempt, reservation);
 
-    internal void CompletePrefix(HandoffLogPosition applied)
+    internal bool TryGetReceiptPin(Guid attempt, out ulong first, out RangeReceiptBudget reservation)
     {
-        if (!applied.IsValid() || (applied != Last && !applied.Follows(Last)))
-            throw new InvalidDataException("Applied prefix contradicts transfer history.");
-
-        Last = applied;
-    }
-
-    internal void Append(ReadOnlySpan<byte> bytes, HandoffLogPosition expected)
-    {
-        var record = RangeTransferRecord.Decode(bytes);
-        AppendCore(record, expected, false);
-    }
-
-    /// <summary>
-    /// A snapshot can summarize the aggregate only after all of its effects have become durable.
-    /// The image reader must also verify the matching terminal record before returning this replay.
-    /// </summary>
-    /// <param name="record">The participant record.</param>
-    /// <param name="summarized">Whether the state has been summarized.</param>
-    internal void AppendSnapshot(RangeTransferRecord record, bool summarized) => AppendCore(record, record.Position, summarized);
-
-    private RangeTransferReplay Copy(ulong configuration)
-    {
-        var copy = new RangeTransferReplay(_cluster, _group, configuration) { Last = Last };
-        if (_incoming is { Count: > 0 })
-        {
-            copy._incoming = [];
-            _ = copy._incoming.EnsureCapacity(_incoming.Count);
-            foreach (var incoming in _incoming)
-                copy._incoming.Add(incoming.Key, incoming.Value);
-        }
-
-        foreach (var item in _latest)
-            copy._latest.Add(item.Key, item.Value);
-        foreach (var pin in _pins)
-            copy._pins.Add(pin.Key, pin.Value);
-        foreach (var item in _geometry)
-            copy._geometry.Add(item.Key, item.Value);
-        return copy;
-    }
-
-    private void CheckNewTransfer(RangeTransferIdentity intent)
-    {
-        if (_geometry.ContainsKey(intent.Attempt) || GeometryBlocks(intent.Start, intent.End))
-            throw new InvalidDataException("A transfer conflicts with an applied geometry record.");
-        foreach (var active in _pins.Keys)
-        {
-            if (_latest.TryGetValue(active, out var transfer) && intent.Overlaps(transfer.Identity))
-                throw new InvalidDataException("Overlapping unreleased transfer attempts.");
-        }
+        reservation = default;
+        return _pins.TryGetValue(attempt, out first) && _incoming != null && _incoming.TryGetValue(attempt, out reservation);
     }
 
     private void AppendCore(RangeTransferRecord record, HandoffLogPosition expected, bool summarized)
@@ -178,6 +147,37 @@ internal sealed partial class RangeTransferReplay
 
         _latest[intent.Attempt] = record;
         Last = expected;
+    }
+
+    private void CheckNewTransfer(RangeTransferIdentity intent)
+    {
+        if (_geometry.ContainsKey(intent.Attempt) || GeometryBlocks(intent.Start, intent.End))
+            throw new InvalidDataException("A transfer conflicts with an applied geometry record.");
+        foreach (var active in _pins.Keys)
+        {
+            if (_latest.TryGetValue(active, out var transfer) && intent.Overlaps(transfer.Identity))
+                throw new InvalidDataException("Overlapping unreleased transfer attempts.");
+        }
+    }
+
+    private RangeTransferReplay Copy(ulong configuration)
+    {
+        var copy = new RangeTransferReplay(_cluster, _group, configuration) { Last = Last };
+        if (_incoming is { Count: > 0 })
+        {
+            copy._incoming = [];
+            _ = copy._incoming.EnsureCapacity(_incoming.Count);
+            foreach (var incoming in _incoming)
+                copy._incoming.Add(incoming.Key, incoming.Value);
+        }
+
+        foreach (var item in _latest)
+            copy._latest.Add(item.Key, item.Value);
+        foreach (var pin in _pins)
+            copy._pins.Add(pin.Key, pin.Value);
+        foreach (var item in _geometry)
+            copy._geometry.Add(item.Key, item.Value);
+        return copy;
     }
 
     private static class TransferTransition

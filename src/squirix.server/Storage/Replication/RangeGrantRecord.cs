@@ -17,12 +17,9 @@ internal sealed record RangeGrantRecord(Guid Cluster, RangeGrantDecision Proof, 
 {
     private const byte Marker = 0x82;
 
-    internal Guid Group => Proof.NextGroup;
-
     internal ulong Configuration => Group == Proof.Intent.Donor ? Proof.Intent.DonorConfiguration : Proof.Intent.RecipientConfiguration;
 
-    internal static bool HasMarker(ReadOnlySpan<byte> payload) =>
-        payload.Length >= 8 && payload.StartsWith("SQR3"u8) && payload[7] == Marker;
+    internal Guid Group => Proof.NextGroup;
 
     internal static RangeGrantRecord Decode(ReadOnlySpan<byte> bytes)
     {
@@ -51,7 +48,9 @@ internal sealed record RangeGrantRecord(Guid Cluster, RangeGrantDecision Proof, 
                 ReadOptionalPosition(ref reader),
                 reader.Boolean(),
                 ReadOptionalPosition(ref reader))
-            { CreditedAt = reader.Unsigned() };
+            {
+                CreditedAt = reader.Unsigned(),
+            };
             var item = new RangeGrantRecord(cluster, proof, reader.Boolean(), position);
             if (reader.Remaining != 0)
                 throw new InvalidDataException("Trailing range grant bytes.");
@@ -63,6 +62,8 @@ internal sealed record RangeGrantRecord(Guid Cluster, RangeGrantDecision Proof, 
             throw new InvalidDataException("Malformed range grant.", error);
         }
     }
+
+    internal static bool HasMarker(ReadOnlySpan<byte> payload) => payload.Length >= 8 && payload.StartsWith("SQR3"u8) && payload[7] == Marker;
 
     internal byte[] Encode()
     {
@@ -99,9 +100,8 @@ internal sealed record RangeGrantRecord(Guid Cluster, RangeGrantDecision Proof, 
     internal void Validate()
     {
         var intent = Proof.Intent;
-        if (Cluster == Guid.Empty || Cluster == Guid.AllBitsSet || !intent.IsValid() ||
-            !Position.IsValid() || Position.Index <= Configuration || !Proof.Reservation.IsValid() || Proof.Released != null ||
-            Proof.ClosedAt != 0 || (Proof.Credit == null) != (Proof.CreditedAt == 0))
+        if (Cluster == Guid.Empty || Cluster == Guid.AllBitsSet || !intent.IsValid() || !Position.IsValid() || Position.Index <= Configuration || !Proof.Reservation.IsValid() ||
+            Proof.Released != null || Proof.ClosedAt != 0 || Proof.Credit == null != (Proof.CreditedAt == 0))
             throw new InvalidDataException("Invalid grant identity or configuration.");
 
         if (Proof.Decision is not { } decision)
@@ -111,10 +111,9 @@ internal sealed record RangeGrantRecord(Guid Cluster, RangeGrantDecision Proof, 
             return;
         }
 
-        if (!decision.Follows(Proof.Reservation) || Proof.DonorResult is not { } donor ||
-            !donor.IsValid() || donor.Index <= intent.DonorConfiguration || Refused != Proof.Aborted ||
-            (Proof.Credit is { } credit && (Proof.Aborted || Proof.CreditedAt <= decision.Index ||
-                !credit.IsValid() || credit.Index <= intent.RecipientConfiguration)) ||
+        if (!decision.Follows(Proof.Reservation) || Proof.DonorResult is not { } donor || !donor.IsValid() || donor.Index <= intent.DonorConfiguration ||
+            Refused != Proof.Aborted ||
+            (Proof.Credit is { } credit && (Proof.Aborted || Proof.CreditedAt <= decision.Index || !credit.IsValid() || credit.Index <= intent.RecipientConfiguration)) ||
             (Group == intent.Donor && !Position.Follows(in donor)))
             throw new InvalidDataException("Invalid grant decision or settlement.");
     }

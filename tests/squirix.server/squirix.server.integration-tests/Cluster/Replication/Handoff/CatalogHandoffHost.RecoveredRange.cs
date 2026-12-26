@@ -20,7 +20,12 @@ internal static partial class CatalogHandoffHost
         private static class RecoveredRange
         {
             internal static async Task RejectStaleMapAsync(
-                Authority metadata, (ServerApplication App, Uri Address)[] hosts, ParallelBatch held, ParallelBatch moving, Keys key, CancellationToken token)
+                Authority metadata,
+                (ServerApplication App, Uri Address)[] hosts,
+                ParallelBatch held,
+                ParallelBatch moving,
+                Keys key,
+                CancellationToken token)
             {
                 var intent = held.Intent;
                 var current = metadata.App.Services.Require<CatalogHostState>().Current!;

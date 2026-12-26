@@ -37,12 +37,33 @@ internal static class CompactPageVerification
             string.Create(CultureInfo.InvariantCulture, $"PASS: {KeyCount} mixed entries, 49 kind transitions, {KeyCount / 2} removals, {3 * KeyCount} verified lookups."));
     }
 
-    private static string Key(int id) => id.ToString("X8", CultureInfo.InvariantCulture);
-
-    private static void Write(CompactPageCache cache, int id, bool replaced)
+    private static byte[] Binary(int number)
     {
-        var value = Expected(id, replaced);
-        cache.Access(Key(id), CompactPageCache.Operation.Set, ref value);
+        if (number % 17 == 0)
+            return [];
+        var bytes = GC.AllocateUninitializedArray<byte>(sizeof(int));
+        BinaryPrimitives.WriteInt32LittleEndian(bytes, number);
+        return bytes;
+    }
+
+    private static void CheckPayloadOwnership(CompactPageCache cache)
+    {
+        const string key = "payload";
+        foreach (var size in new[] { 0, 1, 254, 255, 256, 4096, 65536 })
+        {
+            var bytes = new byte[size];
+            Array.Fill(bytes, byte.MaxValue);
+            var value = StoredValue.FromBinary(bytes);
+            cache.Access(key, CompactPageCache.Operation.Set, ref value);
+            Array.Clear(bytes);
+            var held = default(StoredValue);
+            if (!cache.Access(key, CompactPageCache.Operation.Get, ref held))
+                throw new InvalidOperationException("Expected binary value.");
+            value = StoredValue.FromBinary(new byte[size]);
+            cache.Access(key, CompactPageCache.Operation.Set, ref value);
+            if (held.Kind != StoredValueKind.Binary || held.Bytes.Length != size || held.Bytes.AsSpan().IndexOfAnyExcept(byte.MaxValue) >= 0)
+                throw new InvalidOperationException("Binary value lost ownership across replacement.");
+        }
     }
 
     private static StoredValue Expected(int id, bool replaced)
@@ -68,14 +89,16 @@ internal static class CompactPageVerification
         };
     }
 
-    private static byte[] Binary(int number)
+    private static string Key(int id) => id.ToString("X8", CultureInfo.InvariantCulture);
+
+    private static bool Matches(in StoredValue actual, in StoredValue expected) => actual.Kind == expected.Kind && expected.Kind switch
     {
-        if (number % 17 == 0)
-            return [];
-        var bytes = GC.AllocateUninitializedArray<byte>(sizeof(int));
-        BinaryPrimitives.WriteInt32LittleEndian(bytes, number);
-        return bytes;
-    }
+        StoredValueKind.Null => true,
+        StoredValueKind.Boolean => actual.Boolean == expected.Boolean,
+        StoredValueKind.Integer => actual.Integer == expected.Integer,
+        StoredValueKind.Double => BitConverter.DoubleToInt64Bits(actual.Double) == BitConverter.DoubleToInt64Bits(expected.Double),
+        _ => actual.Bytes.AsSpan().SequenceEqual(expected.Bytes),
+    };
 
     private static void VerifyAll(CompactPageCache cache, bool replaced, bool removedEven)
     {
@@ -95,32 +118,9 @@ internal static class CompactPageVerification
             });
     }
 
-    private static bool Matches(in StoredValue actual, in StoredValue expected) => actual.Kind == expected.Kind && expected.Kind switch
+    private static void Write(CompactPageCache cache, int id, bool replaced)
     {
-        StoredValueKind.Null => true,
-        StoredValueKind.Boolean => actual.Boolean == expected.Boolean,
-        StoredValueKind.Integer => actual.Integer == expected.Integer,
-        StoredValueKind.Double => BitConverter.DoubleToInt64Bits(actual.Double) == BitConverter.DoubleToInt64Bits(expected.Double),
-        _ => actual.Bytes.AsSpan().SequenceEqual(expected.Bytes),
-    };
-
-    private static void CheckPayloadOwnership(CompactPageCache cache)
-    {
-        const string key = "payload";
-        foreach (var size in new[] { 0, 1, 254, 255, 256, 4096, 65536 })
-        {
-            var bytes = new byte[size];
-            Array.Fill(bytes, byte.MaxValue);
-            var value = StoredValue.FromBinary(bytes);
-            cache.Access(key, CompactPageCache.Operation.Set, ref value);
-            Array.Clear(bytes);
-            var held = default(StoredValue);
-            if (!cache.Access(key, CompactPageCache.Operation.Get, ref held))
-                throw new InvalidOperationException("Expected binary value.");
-            value = StoredValue.FromBinary(new byte[size]);
-            cache.Access(key, CompactPageCache.Operation.Set, ref value);
-            if (held.Kind != StoredValueKind.Binary || held.Bytes.Length != size || held.Bytes.AsSpan().IndexOfAnyExcept(byte.MaxValue) >= 0)
-                throw new InvalidOperationException("Binary value lost ownership across replacement.");
-        }
+        var value = Expected(id, replaced);
+        cache.Access(Key(id), CompactPageCache.Operation.Set, ref value);
     }
 }

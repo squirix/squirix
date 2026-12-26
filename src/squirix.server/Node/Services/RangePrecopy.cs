@@ -15,9 +15,9 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Speculative encoding only. The frozen inventory alone decides which keys exist.</summary>
 internal sealed class RangePrecopy
 {
+    private readonly HandoffLogPosition _anchor;
     private readonly Dictionary<CacheKey, Saved> _frames = [];
     private readonly RangeTransferIdentity _id;
-    private readonly HandoffLogPosition _anchor;
     private int _bytes;
 
     internal RangePrecopy(RangeTransferIdentity id, HandoffLogPosition anchor)
@@ -26,11 +26,20 @@ internal sealed class RangePrecopy
         _anchor = anchor;
     }
 
+    internal byte[]? Find(CacheKey key, NodeCacheEntry<StoredValue> entry)
+    {
+        if (!_frames.TryGetValue(key, out var saved) || !Reusable(entry) || saved.Origin != entry.ReplicaOrigin || saved.Inherited != entry.InheritedVersion ||
+            saved.Version != entry.Version || saved.Deadline != entry.ExpiresUtc || !ReferenceEquals(saved.Tags, entry.Tags) || saved.Kind != entry.Value.Kind)
+            return null;
+
+        var same = Variable(entry.Value) ? saved.Bytes.Span.SequenceEqual(entry.Value.Memory.Span) : saved.Bits == entry.Value.Integer;
+        return same ? saved.Frame : null;
+    }
+
     internal bool TryAdd(CacheKey key, NodeCacheEntry<StoredValue> entry)
     {
-        if (_frames.Count >= HandoffFields.MaximumPlannedKeys || !Reusable(entry) ||
-            !entry.ReplicaOrigin.IsKnown || entry.ReplicaOrigin.Group != _id.Parent.Owner || entry.ReplicaOrigin.Index > _anchor.Index ||
-            PreparedJournalEntryBase.MeasureEncodedLength(entry) > HandoffPrecopy.MaximumBytes - _bytes)
+        if (_frames.Count >= HandoffFields.MaximumPlannedKeys || !Reusable(entry) || !entry.ReplicaOrigin.IsKnown || entry.ReplicaOrigin.Group != _id.Parent.Owner ||
+            entry.ReplicaOrigin.Index > _anchor.Index || PreparedJournalEntryBase.MeasureEncodedLength(entry) > HandoffPrecopy.MaximumBytes - _bytes)
             return false;
 
         var frame = RangeTransferPayload.EncodeItem(key, entry);
@@ -49,16 +58,7 @@ internal sealed class RangePrecopy
             bytes = encoded.Payload[^value.Memory.Length..];
         }
 
-        var saved = new Saved(
-            frame,
-            entry.ReplicaOrigin,
-            entry.InheritedVersion,
-            entry.Version,
-            entry.ExpiresUtc,
-            entry.Tags,
-            value.Kind,
-            value.Integer,
-            bytes);
+        var saved = new Saved(frame, entry.ReplicaOrigin, entry.InheritedVersion, entry.Version, entry.ExpiresUtc, entry.Tags, value.Kind, value.Integer, bytes);
         if (!_frames.TryAdd(key, saved))
             return false;
 
@@ -68,8 +68,7 @@ internal sealed class RangePrecopy
 
     internal async Task<RangePrecopy?> VerifyAsync(IFollowerLog log, RangeTransferRecord freeze, ulong applied, CancellationToken token)
     {
-        if (_frames.Count == 0 || _id != freeze.Identity ||
-            await log.GetTermAtAsync(_anchor.Index, token).ConfigureAwait(false) != _anchor.Term)
+        if (_frames.Count == 0 || _id != freeze.Identity || await log.GetTermAtAsync(_anchor.Index, token).ConfigureAwait(false) != _anchor.Term)
             return null;
 
         var suffix = await RangeLogSuffix.ReadSuffixAsync(log, _id, _anchor, freeze, applied, token).ConfigureAwait(false);
@@ -99,23 +98,10 @@ internal sealed class RangePrecopy
         return this;
     }
 
-    internal byte[]? Find(CacheKey key, NodeCacheEntry<StoredValue> entry)
-    {
-        if (!_frames.TryGetValue(key, out var saved) || !Reusable(entry) || saved.Origin != entry.ReplicaOrigin ||
-            saved.Inherited != entry.InheritedVersion || saved.Version != entry.Version || saved.Deadline != entry.ExpiresUtc ||
-            !ReferenceEquals(saved.Tags, entry.Tags) || saved.Kind != entry.Value.Kind)
-            return null;
+    private static bool Reusable(NodeCacheEntry<StoredValue> entry) => entry.Expiration == null && entry.ExpectedVersion == null && entry.PendingWrite == null &&
+                                                                       entry.Value is { IsReference: false, IsAcorinReference: false };
 
-        var same = Variable(entry.Value) ? saved.Bytes.Span.SequenceEqual(entry.Value.Memory.Span) : saved.Bits == entry.Value.Integer;
-        return same ? saved.Frame : null;
-    }
-
-    private static bool Reusable(NodeCacheEntry<StoredValue> entry) =>
-        entry.Expiration == null && entry.ExpectedVersion == null && entry.PendingWrite == null &&
-        entry.Value is { IsReference: false, IsAcorinReference: false };
-
-    private static bool Variable(StoredValue value) =>
-        value.Kind is StoredValueKind.Text or StoredValueKind.Binary or StoredValueKind.Json;
+    private static bool Variable(StoredValue value) => value.Kind is StoredValueKind.Text or StoredValueKind.Binary or StoredValueKind.Json;
 
     private readonly record struct Saved(
         byte[] Frame,

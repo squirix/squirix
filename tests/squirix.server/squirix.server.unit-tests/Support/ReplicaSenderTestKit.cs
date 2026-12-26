@@ -14,11 +14,19 @@ internal static class ReplicaSenderTestKit
     /// <summary>The replication envelope of the leader n1.</summary>
     internal static readonly ReplicaRpcHeader Header = new("n1", new byte[] { 9, 8, 7 }, 1, 1, "n1", "n1");
 
+    /// <summary>Waits for a task with the hang guard, so a missing step fails the test instead of hanging it.</summary>
+    /// <typeparam name="T">The task result type.</typeparam>
+    /// <param name="task">The task to wait for.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>The task bounded by the guard.</returns>
+    internal static Task<T> BoundedAsync<T>(Task<T> task, CancellationToken cancellationToken) => task.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
     /// <summary>Creates a sender for the follower n2 that starts after an empty log.</summary>
     /// <param name="gateway">The follower transport double.</param>
     /// <param name="appendTimeout">The append timeout; five seconds when <see langword="null" />.</param>
     /// <returns>The sender.</returns>
-    internal static ReplicaFollowerSender CreateSender(IReplicaRpcGateway gateway, TimeSpan? appendTimeout = null) => CreateTimedSender(gateway, TimeProvider.System, appendTimeout);
+    internal static ReplicaFollowerSender CreateSender(IReplicaRpcGateway gateway, TimeSpan? appendTimeout = null) =>
+        CreateTimedSender(gateway, TimeProvider.System, appendTimeout);
 
     /// <summary>Creates a sender for the follower n2 that starts after an empty log and reads time from <paramref name="time" />.</summary>
     /// <param name="gateway">The follower transport double.</param>
@@ -50,11 +58,4 @@ internal static class ReplicaSenderTestKit
         var mutation = new PreparedReplicaMutation(identity, term, index, new ReplicaMutationPayload(new byte[payloadBytes], new byte[] { 3 }, 4));
         return sender.EnqueueAsync(mutation, prevIndex ?? index - 1, prevTerm ?? term, index - 1, startLoop);
     }
-
-    /// <summary>Waits for a task with the hang guard, so a missing step fails the test instead of hanging it.</summary>
-    /// <typeparam name="T">The task result type.</typeparam>
-    /// <param name="task">The task to wait for.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The task bounded by the guard.</returns>
-    internal static Task<T> BoundedAsync<T>(Task<T> task, CancellationToken cancellationToken) => task.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
 }

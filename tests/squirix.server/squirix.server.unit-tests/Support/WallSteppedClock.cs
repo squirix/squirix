@@ -20,12 +20,12 @@ internal sealed class WallSteppedClock : FakeTimeProvider
     {
     }
 
-    /// <inheritdoc />
-    public override DateTimeOffset GetUtcNow() => base.GetUtcNow().AddTicks(Interlocked.Read(ref _wallOffsetTicks));
-
     /// <summary>Reads the unstepped time, since the base derives timestamps from the virtual wall time; the monotonic clock never moves back.</summary>
     /// <returns>The monotonic timestamp.</returns>
     public override long GetTimestamp() => base.GetUtcNow().UtcTicks;
+
+    /// <inheritdoc />
+    public override DateTimeOffset GetUtcNow() => base.GetUtcNow().AddTicks(Interlocked.Read(ref _wallOffsetTicks));
 
     /// <summary>Moves the wall time without moving the monotonic timestamp.</summary>
     /// <param name="step">The step; negative steps the wall clock back.</param>

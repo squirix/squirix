@@ -43,7 +43,8 @@ public sealed class ReplicatedExpirationFlowTests : NodeIntegrationTestBase
             new ReplicaMutationPayload(new byte[] { 2 }, new byte[] { 3 }, 4));
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var expiration = new ReplicaExpirationCoordinator<string>(
-            Bind.To<(ReplicaCommitCoordinator Commit, PreparedReplicaMutation Tombstone, TaskCompletionSource Started), Func<IReadOnlyList<(string CacheName, string Key)>, Task<(string? Entry, Exception? Failure)[]>>>(
+            Bind.To<(ReplicaCommitCoordinator Commit, PreparedReplicaMutation Tombstone, TaskCompletionSource Started),
+                Func<IReadOnlyList<(string CacheName, string Key)>, Task<(string? Entry, Exception? Failure)[]>>>(
                 (commit, tombstone, started),
                 static shared => async keys =>
                 {

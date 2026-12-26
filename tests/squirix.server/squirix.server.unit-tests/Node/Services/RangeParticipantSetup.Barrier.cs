@@ -15,10 +15,7 @@ namespace Squirix.Server.UnitTests.Node.Services;
 
 internal static partial class RangeParticipantSetup
 {
-    internal static async Task<(IFollowerLog Log, CatalogCheckpoint State)> StageValuesAsync(
-        ReplicaGroupRegistry registry,
-        RangeTransferPayload payload,
-        CancellationToken token)
+    internal static async Task<(IFollowerLog Log, CatalogCheckpoint State)> StageValuesAsync(ReplicaGroupRegistry registry, RangeTransferPayload payload, CancellationToken token)
     {
         var bytes = await ExportValuesAsync(token);
         var chunk = new RangeTransferRecord(Identity, new HandoffLogPosition(2, 2), RangeTransferStep.Chunk, Cut, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
@@ -58,12 +55,7 @@ internal static partial class RangeParticipantSetup
 
         static CatalogNodeIdentity Node(string id)
         {
-            return new CatalogNodeIdentity(
-            id,
-            Guid.NewGuid(),
-            new Uri($"https://{id}:7001"),
-            new Uri($"https://{id}:7002"),
-            new Uri($"rediss://{id}:7003"));
+            return new CatalogNodeIdentity(id, Guid.NewGuid(), new Uri($"https://{id}:7001"), new Uri($"https://{id}:7002"), new Uri($"rediss://{id}:7003"));
         }
     }
 }

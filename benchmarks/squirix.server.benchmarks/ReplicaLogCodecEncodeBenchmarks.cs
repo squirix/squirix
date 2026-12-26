@@ -14,6 +14,16 @@ public class ReplicaLogCodecEncodeBenchmarks
     private ReplicaLogRecord _large;
     private ReplicaLogRecord _typical;
 
+    /// <summary>Encodes a record with a 4 KB mutation payload.</summary>
+    /// <returns>The canonical bytes.</returns>
+    [Benchmark]
+    public byte[] EncodeLargeMutation() => ReplicaLogCodec.Encode(in _large);
+
+    /// <summary>Encodes a record with short identifiers and small payloads.</summary>
+    /// <returns>The canonical bytes.</returns>
+    [Benchmark(Baseline = true)]
+    public byte[] EncodeTypical() => ReplicaLogCodec.Encode(in _typical);
+
     /// <summary>Creates a typical record and one with a large mutation payload.</summary>
     [GlobalSetup]
     public void Setup()
@@ -21,16 +31,6 @@ public class ReplicaLogCodecEncodeBenchmarks
         _typical = CreateRecord(32);
         _large = CreateRecord(LargeMutationSize);
     }
-
-    /// <summary>Encodes a record with short identifiers and small payloads.</summary>
-    /// <returns>The canonical bytes.</returns>
-    [Benchmark(Baseline = true)]
-    public byte[] EncodeTypical() => ReplicaLogCodec.Encode(in _typical);
-
-    /// <summary>Encodes a record with a 4 KB mutation payload.</summary>
-    /// <returns>The canonical bytes.</returns>
-    [Benchmark]
-    public byte[] EncodeLargeMutation() => ReplicaLogCodec.Encode(in _large);
 
     private static ReplicaLogRecord CreateRecord(int mutationSize) => new(
         42,

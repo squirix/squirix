@@ -36,8 +36,8 @@ internal sealed partial class ReplicaNetworkFaults
     /// <summary>One simultaneous group-scoped partition, including replies to calls already in flight.</summary>
     internal sealed class LeaderCut : IDisposable
     {
-        private readonly ReplicaNetworkFaults _owner;
         private readonly Dictionary<string, (string Node, long Outbound, long Inbound)> _groups;
+        private readonly ReplicaNetworkFaults _owner;
 
         internal LeaderCut(ReplicaNetworkFaults owner, (string Group, string Node)[] leaders)
         {
@@ -86,29 +86,23 @@ internal sealed partial class ReplicaNetworkFaults
 
     private sealed partial class Gateway : IReplicaTransferGateway, IReplicaBootstrapGateway
     {
-        public async Task<ReplicaTransferReply> BeginAsync(
-            string nodeId, ReplicaRpcHeader header, string transferId, ReplicaTransferBaseline baseline, CancellationToken cancellationToken)
-        {
-            _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
-            var reply = await _transfer.BeginAsync(nodeId, header, transferId, baseline, cancellationToken);
-            _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
-            return reply;
-        }
-
-        public async Task<ReplicaTransferReply> SendAsync(
-            string nodeId, ReplicaRpcHeader header, ReplicaTransferMessage message, CancellationToken cancellationToken)
-        {
-            _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
-            var reply = await _transfer.SendAsync(nodeId, header, message, cancellationToken);
-            _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
-            return reply;
-        }
-
-        public async Task<ReplicaTransferReply> AbortAsync(
-            string nodeId, ReplicaRpcHeader header, string transferId, CancellationToken cancellationToken)
+        public async Task<ReplicaTransferReply> AbortAsync(string nodeId, ReplicaRpcHeader header, string transferId, CancellationToken cancellationToken)
         {
             _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
             var reply = await _transfer.AbortAsync(nodeId, header, transferId, cancellationToken);
+            _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
+            return reply;
+        }
+
+        public async Task<ReplicaTransferReply> BeginAsync(
+            string nodeId,
+            ReplicaRpcHeader header,
+            string transferId,
+            ReplicaTransferBaseline baseline,
+            CancellationToken cancellationToken)
+        {
+            _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
+            var reply = await _transfer.BeginAsync(nodeId, header, transferId, baseline, cancellationToken);
             _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
             return reply;
         }
@@ -125,6 +119,14 @@ internal sealed partial class ReplicaNetworkFaults
         {
             _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
             var reply = await _bootstrap.OfferAsync(nodeId, header, cancellationToken);
+            _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
+            return reply;
+        }
+
+        public async Task<ReplicaTransferReply> SendAsync(string nodeId, ReplicaRpcHeader header, ReplicaTransferMessage message, CancellationToken cancellationToken)
+        {
+            _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
+            var reply = await _transfer.SendAsync(nodeId, header, message, cancellationToken);
             _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
             return reply;
         }

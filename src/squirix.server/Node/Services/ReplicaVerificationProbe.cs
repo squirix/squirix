@@ -29,13 +29,13 @@ internal sealed class ReplicaVerificationProbe
     private readonly ReplicaGroupRegistry _registry;
     private readonly Lock _reportSync = new();
     private readonly ReadOnlyMemory<byte> _topologyFingerprint;
-
-    /// <summary>The followers the last admitted verification found answering, and the pipeline lookup of their catch-up target.</summary>
-    private MemberTable _table;
     private CatchUpOffer? _catchUp;
 
     /// <summary>The blocked tail last reported, so the warning is logged once per blocked state, not on every verification pass.</summary>
     private BlockedTail? _reportedBlockedTail;
+
+    /// <summary>The followers the last admitted verification found answering, and the pipeline lookup of their catch-up target.</summary>
+    private MemberTable _table;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaVerificationProbe" /> class.</summary>
     /// <param name="registry">Replica group registry of this node.</param>
@@ -187,8 +187,13 @@ internal sealed class ReplicaVerificationProbe
         var members = table.Members;
         var header = HeaderFor(table, term);
         var answersNeeded = untilMajority ? eligibility.AnswersForMajority(LeaderReplicaIndex) : int.MaxValue;
-        var probed = await ProbeFollowersAsync(ReplicaReadinessProbe.NonReadyFollowers(eligibility, LeaderReplicaIndex), members, in header, in status, answersNeeded, cancellationToken)
-                                               .ConfigureAwait(false);
+        var probed = await ProbeFollowersAsync(
+            ReplicaReadinessProbe.NonReadyFollowers(eligibility, LeaderReplicaIndex),
+            members,
+            in header,
+            in status,
+            answersNeeded,
+            cancellationToken).ConfigureAwait(false);
         var answered = new bool[probed.Length];
         var anyAnswered = false;
         var slots = new ReplicaSlots(LeaderReplicaIndex);
@@ -225,7 +230,10 @@ internal sealed class ReplicaVerificationProbe
     /// <summary>Tells whether the state of the leader log blocks the verification and why.</summary>
     /// <param name="status">Durable log status of the group.</param>
     /// <param name="leaderTerm">The elected leader term, or zero for a static leader.</param>
-    /// <returns><see cref="ReplicaVerification.Unseeded" /> for an open log whose copy awaits the first start, <see cref="ReplicaVerification.Blocked" /> for any other block, otherwise <see langword="null" />.</returns>
+    /// <returns>
+    /// <see cref="ReplicaVerification.Unseeded" /> for an open log whose copy awaits the first start, <see cref="ReplicaVerification.Blocked" /> for any other block, otherwise
+    /// <see langword="null" />.
+    /// </returns>
     private static ReplicaVerification? BlockedVerdict(in FollowerLogStatus status, ulong leaderTerm)
     {
         var unseeded = status is { Readiness: FollowerLogReadiness.Ready, MemberState: GroupMemberState.Unseeded };
@@ -237,8 +245,12 @@ internal sealed class ReplicaVerificationProbe
         };
     }
 
-    private static bool BlocksVerification(in FollowerLogStatus status, ulong leaderTerm) =>
-        status.Readiness != FollowerLogReadiness.Ready || status.MemberState != GroupMemberState.Complete || (leaderTerm != 0 && status.CurrentTerm > leaderTerm);
+    private static bool BlocksVerification(in FollowerLogStatus status, ulong leaderTerm) => status.Readiness != FollowerLogReadiness.Ready ||
+                                                                                             status.MemberState != GroupMemberState.Complete ||
+                                                                                             (leaderTerm != 0 && status.CurrentTerm > leaderTerm);
+
+    private ReplicaRpcHeader HeaderFor(MemberTable table, ulong term) =>
+        new(_groupId, _topologyFingerprint, _generation, term, SelfId, SelfId) { EffectiveVotingBytes = table.EffectiveVotingBytes };
 
     private Task<ReplicaProbeResult[]> ProbeFollowersAsync(
         bool[] candidates,
@@ -246,15 +258,14 @@ internal sealed class ReplicaVerificationProbe
         in ReplicaRpcHeader header,
         in FollowerLogStatus leader,
         int answersNeeded,
-        CancellationToken cancellationToken) =>
-        ReplicaReadinessProbe.ProbeAllAsync(
-            _gateway,
-            (candidates, members),
-            header,
-            leader,
-            new ReplicaProbeBudget(ProbeTimeout, answersNeeded),
-            _registry.StateFor(_groupId),
-            cancellationToken);
+        CancellationToken cancellationToken) => ReplicaReadinessProbe.ProbeAllAsync(
+        _gateway,
+        (candidates, members),
+        header,
+        leader,
+        new ReplicaProbeBudget(ProbeTimeout, answersNeeded),
+        _registry.StateFor(_groupId),
+        cancellationToken);
 
     private bool ReportBlockedTail(BlockedTail? blocked)
     {
@@ -284,9 +295,6 @@ internal sealed class ReplicaVerificationProbe
         return false;
     }
 
-    private ReplicaRpcHeader HeaderFor(MemberTable table, ulong term) =>
-        new(_groupId, _topologyFingerprint, _generation, term, SelfId, SelfId) { EffectiveVotingBytes = table.EffectiveVotingBytes };
-
     /// <summary>A leader tail that cannot be committed yet: it holds no entry of the current term, or a static leader's log moved past term one.</summary>
     /// <param name="LastIndex">The last index of the tail; zero for a static leader's log past term one, which is reported once per term.</param>
     /// <param name="Term">The leader's current term, or the log term a static leader cannot lead.</param>
@@ -294,17 +302,16 @@ internal sealed class ReplicaVerificationProbe
     [Immutable]
     private sealed record BlockedTail(ulong LastIndex, ulong Term, bool AboveStaticTerm);
 
-    private sealed record MemberTable(string[] Members, int SelfSlot, ReplicaVotingRecord? Configuration)
-    {
-        internal ReadOnlyMemory<byte> EffectiveVotingBytes { get; } = Configuration == null ? default : ReplicaVotingRecordCodec.Encode(Configuration);
-
-        internal bool Matches(ReplicaVotingRecord? voting, int width) =>
-            Members.Length == width && (voting == null || Configuration?.SameConfiguration(voting) == true);
-    }
-
     /// <summary>The followers an admitted verification found answering, with the target lookup of the pipeline it ran against.</summary>
     /// <param name="Answered">Per-slot flags of the followers that answered their probe.</param>
     /// <param name="TargetFor">Resolves the catch-up target of a slot.</param>
     [Immutable]
     private sealed record CatchUpOffer(bool[] Answered, Func<int, ReplicaCatchUpTarget> TargetFor);
+
+    private sealed record MemberTable(string[] Members, int SelfSlot, ReplicaVotingRecord? Configuration)
+    {
+        internal ReadOnlyMemory<byte> EffectiveVotingBytes { get; } = Configuration == null ? default : ReplicaVotingRecordCodec.Encode(Configuration);
+
+        internal bool Matches(ReplicaVotingRecord? voting, int width) => Members.Length == width && (voting == null || Configuration?.SameConfiguration(voting) == true);
+    }
 }

@@ -20,10 +20,11 @@ public sealed class StateTransferFailoverTests
 {
     private const string CacheName = "state-transfer";
 
+    private const int FirstKeys = 5;
+
     /// <summary>The group under test, named after its owner; the test finds its leader at run time.</summary>
     private const string Group = "nodeA";
 
-    private const int FirstKeys = 5;
     private const int LaterKeys = 45;
 
     /// <summary>The retained entries at which a group log is compacted, and the pause between two compaction passes.</summary>
@@ -42,7 +43,11 @@ public sealed class StateTransferFailoverTests
     {
         const string testName = nameof(RepairedFollowerLeadsAndServesEveryKey);
         await using var fabric = new PartitionFabric();
-        await using var cluster = await HostedCluster.StartThreeNodeAsync(testName, FailoverSteps.Options(testName, fabric: fabric, compaction: Compaction), true, cancellationToken);
+        await using var cluster = await HostedCluster.StartThreeNodeAsync(
+            testName,
+            FailoverSteps.Options(testName, fabric: fabric, compaction: Compaction),
+            true,
+            cancellationToken);
         var probe = new ClusterLeaderProbe<ClusterStartOptions>(cluster.Cluster);
         var (former, term) = await probe.WaitForStableLeaderAsync(Group, FailoverSteps.ThreeNodes, FailoverSteps.Bound, cancellationToken);
         var others = FailoverSteps.Except(FailoverSteps.ThreeNodes, former);
@@ -67,6 +72,26 @@ public sealed class StateTransferFailoverTests
         await AssertReadsAsync(reader, keys, cancellationToken);
     }
 
+    /// <summary>Reads every key and checks the value that names its position.</summary>
+    /// <param name="cache">The cache to read through.</param>
+    /// <param name="keys">The keys of the group.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>A task that completes once every key was checked.</returns>
+    private static async Task AssertReadsAsync(ICache<long> cache, string[] keys, CancellationToken cancellationToken)
+    {
+        var attempts = new List<EventualAttempt>();
+        for (var i = 0; i < keys.Length; i++)
+        {
+            var read = await Eventually.SucceedsAsync(
+                (Cache: cache, Key: keys[i]),
+                static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+                FailoverSteps.Bound,
+                attempts,
+                cancellationToken);
+            _ = await Assert.That(read).IsEqualTo(new CacheValueResult<long>(true, i + 1L)).Because($"key {keys[i]}");
+        }
+    }
+
     /// <summary>
     /// Writes the first keys, stops the lagging follower once it holds them, writes the later keys without it, and waits until the survivor has
     /// compacted its group log past everything the stopped follower holds.
@@ -87,7 +112,8 @@ public sealed class StateTransferFailoverTests
         await WriteAsync(writes.Cache, writes.Keys, (0, FirstKeys), cancellationToken);
         await probe.Ledger(Group).UntilValueAsync(
             (cluster.Cluster, members.Former, members.Lagging),
-            static async (s, token) => (await ReplicaLogReads.ReadAsync(s.Cluster, s.Lagging, Group, token)).LastLogIndex >= (await ReplicaLogReads.ReadAsync(s.Cluster, s.Former, Group, token)).LastLogIndex,
+            static async (s, token) => (await ReplicaLogReads.ReadAsync(s.Cluster, s.Lagging, Group, token)).LastLogIndex >=
+                                       (await ReplicaLogReads.ReadAsync(s.Cluster, s.Former, Group, token)).LastLogIndex,
             "the lagging follower holds the first keys",
             cancellationToken);
         var held = (await ReplicaLogReads.ReadAsync(cluster.Cluster, members.Lagging, Group, cancellationToken)).LastLogIndex;
@@ -121,21 +147,6 @@ public sealed class StateTransferFailoverTests
                 FailoverSteps.Bound,
                 attempts,
                 cancellationToken);
-        }
-    }
-
-    /// <summary>Reads every key and checks the value that names its position.</summary>
-    /// <param name="cache">The cache to read through.</param>
-    /// <param name="keys">The keys of the group.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>A task that completes once every key was checked.</returns>
-    private static async Task AssertReadsAsync(ICache<long> cache, string[] keys, CancellationToken cancellationToken)
-    {
-        var attempts = new List<EventualAttempt>();
-        for (var i = 0; i < keys.Length; i++)
-        {
-            var read = await Eventually.SucceedsAsync((Cache: cache, Key: keys[i]), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
-            _ = await Assert.That(read).IsEqualTo(new CacheValueResult<long>(true, i + 1L)).Because($"key {keys[i]}");
         }
     }
 }

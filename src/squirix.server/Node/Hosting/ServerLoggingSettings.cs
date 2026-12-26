@@ -12,14 +12,14 @@ namespace Squirix.Server.Node.Hosting;
 /// <summary>Reads the standalone console settings in precedence order and reloads the user's files after replacement.</summary>
 internal sealed class ServerLoggingSettings : IDisposable
 {
-    private readonly string _defaults;
     private readonly string _application;
+    private readonly string _defaults;
     private readonly string _environment;
-    private readonly FileSystemWatcher _watcher;
-    private readonly Timer _reload;
     private readonly Lock _gate = new();
-    private Dictionary<string, string?> _values;
+    private readonly Timer _reload;
+    private readonly FileSystemWatcher _watcher;
     private int _disposed;
+    private Dictionary<string, string?> _values;
 
     internal ServerLoggingSettings(string defaults, string directory, string environment, string? settingsFilePath = null)
     {
@@ -70,6 +70,18 @@ internal sealed class ServerLoggingSettings : IDisposable
         _reload.Dispose();
     }
 
+    private static void MergeEnvironment(Dictionary<string, string?> destination, string prefix)
+    {
+        foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        {
+            if (entry.Key is not string name)
+                continue;
+            var normalized = name.Replace("__", ":", StringComparison.Ordinal);
+            if (normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                destination[normalized[prefix.Length..]] = entry.Value as string;
+        }
+    }
+
     private static void MergeFile(Dictionary<string, string?> destination, string path)
     {
         try
@@ -113,16 +125,18 @@ internal sealed class ServerLoggingSettings : IDisposable
         }
     }
 
-    private static void MergeEnvironment(Dictionary<string, string?> destination, string prefix)
+    private void OnRenamed(object sender, RenamedEventArgs args)
     {
-        foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
-        {
-            if (entry.Key is not string name)
-                continue;
-            var normalized = name.Replace("__", ":", StringComparison.Ordinal);
-            if (normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                destination[normalized[prefix.Length..]] = entry.Value as string;
-        }
+        if (Tracks(args.OldFullPath) || Tracks(args.FullPath))
+            ScheduleReload();
+    }
+
+    private void OnWatcherError(object sender, ErrorEventArgs args) => ScheduleReload();
+
+    private void QueueReload(object sender, FileSystemEventArgs args)
+    {
+        if (Tracks(args.FullPath))
+            ScheduleReload();
     }
 
     private Dictionary<string, string?> Read()
@@ -134,31 +148,6 @@ internal sealed class ServerLoggingSettings : IDisposable
         MergeFile(values, _environment);
         MergeEnvironment(values, "Logging:");
         return values;
-    }
-
-    private bool Tracks(string path) => string.Equals(path, _application, StringComparison.OrdinalIgnoreCase) || string.Equals(path, _environment, StringComparison.OrdinalIgnoreCase);
-
-    private void QueueReload(object sender, FileSystemEventArgs args)
-    {
-        if (Tracks(args.FullPath))
-            ScheduleReload();
-    }
-
-    private void OnRenamed(object sender, RenamedEventArgs args)
-    {
-        if (Tracks(args.OldFullPath) || Tracks(args.FullPath))
-            ScheduleReload();
-    }
-
-    private void OnWatcherError(object sender, ErrorEventArgs args) => ScheduleReload();
-
-    private void ScheduleReload()
-    {
-        lock (_gate)
-        {
-            if (Volatile.Read(ref _disposed) == 0)
-                _ = _reload.Change(TimeSpan.FromMilliseconds(250), Timeout.InfiniteTimeSpan);
-        }
     }
 
     private void Reload()
@@ -180,4 +169,16 @@ internal sealed class ServerLoggingSettings : IDisposable
 
         Changed?.Invoke(this, EventArgs.Empty);
     }
+
+    private void ScheduleReload()
+    {
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _disposed) == 0)
+                _ = _reload.Change(TimeSpan.FromMilliseconds(250), Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private bool Tracks(string path) =>
+        string.Equals(path, _application, StringComparison.OrdinalIgnoreCase) || string.Equals(path, _environment, StringComparison.OrdinalIgnoreCase);
 }

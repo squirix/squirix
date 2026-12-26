@@ -13,5 +13,7 @@ namespace Squirix.Server.Cluster.Dynamic;
 internal sealed record CatalogCheckpointPayload(
     ImmutableArray<CatalogAdmission> Admissions,
     ImmutableArray<CatalogGroupPlacement> Groups,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CatalogMetadataVoting? MetadataVoting = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<CatalogLearnerAssignment> MetadataLearners = default);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    CatalogMetadataVoting? MetadataVoting = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    ImmutableArray<CatalogLearnerAssignment> MetadataLearners = default);

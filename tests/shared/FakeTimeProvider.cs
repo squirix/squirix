@@ -10,16 +10,16 @@ public class FakeTimeProvider : TimeProvider
 {
     private readonly Lock _gate = new();
     private readonly List<ScheduledTimer> _timers = [];
-    private DateTimeOffset _now;
     private bool _dispatching;
+    private DateTimeOffset _now;
 
-    /// <summary>Initializes a new instance of the <see cref="FakeTimeProvider"/> class at midnight UTC on January 1, 2000.</summary>
+    /// <summary>Initializes a new instance of the <see cref="FakeTimeProvider" /> class at midnight UTC on January 1, 2000.</summary>
     public FakeTimeProvider()
         : this(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero))
     {
     }
 
-    /// <summary>Initializes a new instance of the <see cref="FakeTimeProvider"/> class at the given instant.</summary>
+    /// <summary>Initializes a new instance of the <see cref="FakeTimeProvider" /> class at the given instant.</summary>
     /// <param name="start">The initial time.</param>
     public FakeTimeProvider(DateTimeOffset start)
     {
@@ -27,20 +27,20 @@ public class FakeTimeProvider : TimeProvider
     }
 
     /// <inheritdoc />
-    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-
-    /// <inheritdoc />
     public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
 
     /// <inheritdoc />
-    public override DateTimeOffset GetUtcNow()
-    {
-        lock (_gate)
-            return _now;
-    }
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
-    /// <inheritdoc />
-    public override long GetTimestamp() => GetUtcNow().UtcTicks;
+    /// <summary>Advances the clock by a nonnegative duration and fires timers that became due.</summary>
+    /// <param name="delta">Elapsed virtual time.</param>
+    public void Advance(TimeSpan delta)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(delta, TimeSpan.Zero);
+        lock (_gate)
+            _now += delta;
+        DispatchDueTimers();
+    }
 
     /// <inheritdoc />
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
@@ -51,14 +51,14 @@ public class FakeTimeProvider : TimeProvider
         return timer;
     }
 
-    /// <summary>Advances the clock by a nonnegative duration and fires timers that became due.</summary>
-    /// <param name="delta">Elapsed virtual time.</param>
-    public void Advance(TimeSpan delta)
+    /// <inheritdoc />
+    public override long GetTimestamp() => GetUtcNow().UtcTicks;
+
+    /// <inheritdoc />
+    public override DateTimeOffset GetUtcNow()
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(delta, TimeSpan.Zero);
         lock (_gate)
-            _now += delta;
-        DispatchDueTimers();
+            return _now;
     }
 
     /// <summary>Moves the clock forward to an absolute instant and fires timers that became due.</summary>
@@ -125,8 +125,8 @@ public class FakeTimeProvider : TimeProvider
 
     private sealed class ScheduledTimer : ITimer
     {
-        private readonly FakeTimeProvider _clock;
         private readonly TimerCallback _callback;
+        private readonly FakeTimeProvider _clock;
         private readonly object? _state;
         private int _disposed;
 

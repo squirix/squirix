@@ -47,8 +47,7 @@ internal sealed class StaticLeaderTable : IDirectLeaderTable
     }
 
     /// <inheritdoc />
-    public GroupLeaderView Read(string groupId) =>
-        new(true, IsOwn(groupId), false, StaticTerm, StaticTerm, new LeaderRoute(groupId, StaticTerm));
+    public GroupLeaderView Read(string groupId) => new(true, IsOwn(groupId), false, StaticTerm, StaticTerm, new LeaderRoute(groupId, StaticTerm));
 
     /// <inheritdoc />
     void IGroupLeaderTable.Refute(string groupId, in LeaderRoute route)
@@ -77,7 +76,8 @@ internal sealed class StaticLeaderTable : IDirectLeaderTable
     public ValueTask<bool> WaitForLeaderAsync(string groupId, TimeSpan timeout, CancellationToken cancellationToken) => ValueTask.FromResult(true);
 
     /// <inheritdoc />
-    public ValueTask<LeaderRoute> WaitForLeaderChangeAsync(string groupId, LeaderRoute previous, TimeSpan timeout, CancellationToken cancellationToken) => ValueTask.FromResult(default(LeaderRoute));
+    public ValueTask<LeaderRoute> WaitForLeaderChangeAsync(string groupId, LeaderRoute previous, TimeSpan timeout, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(default(LeaderRoute));
 
     private bool IsOwn(string groupId) => string.Equals(groupId, _selfId, StringComparison.Ordinal);
 }

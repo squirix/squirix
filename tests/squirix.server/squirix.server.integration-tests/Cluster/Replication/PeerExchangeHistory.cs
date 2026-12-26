@@ -16,20 +16,6 @@ internal sealed class PeerExchangeHistory
     private readonly Queue<PeerExchangeTiming> _recent = new();
     private int _dropped;
 
-    internal void Record(PeerExchangeTiming sample)
-    {
-        lock (_recent)
-        {
-            if (_recent.Count == 4096)
-            {
-                _ = _recent.Dequeue();
-                _dropped++;
-            }
-
-            _recent.Enqueue(sample);
-        }
-    }
-
     internal string Describe()
     {
         PeerExchangeTiming[] samples;
@@ -57,17 +43,35 @@ internal sealed class PeerExchangeHistory
         }
 
         var result = new StringBuilder();
-        _ = result.AppendLine(CultureInfo.InvariantCulture, $"Replication RPCs by start second since node startup (completed={samples.Length}, dropped={dropped}, threads={ThreadPool.ThreadCount}, queued={ThreadPool.PendingWorkItemCount})");
+        _ = result.AppendLine(
+            CultureInfo.InvariantCulture,
+            $"Replication RPCs by start second since node startup (completed={samples.Length}, dropped={dropped}, threads={ThreadPool.ThreadCount}, queued={ThreadPool.PendingWorkItemCount})");
         _ = result.AppendLine("sec calls reuse dial tls ready replies cancelled failed(pool/dial/tls/write/read) maxMs(pool/dial/tls/write/read)");
         foreach (var (second, bucket) in buckets)
             _ = result.AppendLine(CultureInfo.InvariantCulture, $"{second} {bucket}");
         foreach (var (peer, sample) in failures)
         {
             var start = Stopwatch.GetElapsedTime(_origin, sample.Started);
-            _ = result.AppendLine(CultureInfo.InvariantCulture, $"last failed {sample.Operation} to {peer} at {start} stage={Stage(sample)} cold={sample.Dial != 0} callerCancelled={sample.CallerCancelled} elapsed={Stopwatch.GetElapsedTime(sample.Started, sample.Finished)}");
+            _ = result.AppendLine(
+                CultureInfo.InvariantCulture,
+                $"last failed {sample.Operation} to {peer} at {start} stage={Stage(sample)} cold={sample.Dial != 0} callerCancelled={sample.CallerCancelled} elapsed={Stopwatch.GetElapsedTime(sample.Started, sample.Finished)}");
         }
 
         return result.ToString();
+    }
+
+    internal void Record(PeerExchangeTiming sample)
+    {
+        lock (_recent)
+        {
+            if (_recent.Count == 4096)
+            {
+                _ = _recent.Dequeue();
+                _dropped++;
+            }
+
+            _recent.Enqueue(sample);
+        }
     }
 
     private static string Stage(PeerExchangeTiming sample) => sample switch
@@ -85,15 +89,14 @@ internal sealed class PeerExchangeHistory
         private readonly int[] _failed = new int[5];
         private readonly int[] _max = new int[5];
         private int _calls;
-        private int _reuse;
+        private int _cancelled;
         private int _dial;
-        private int _tls;
         private int _ready;
         private int _replies;
-        private int _cancelled;
+        private int _reuse;
+        private int _tls;
 
-        public override string ToString() =>
-            $"{_calls} {_reuse} {_dial} {_tls} {_ready} {_replies} {_cancelled} {Format(_failed)} {Format(_max)}";
+        public override string ToString() => $"{_calls} {_reuse} {_dial} {_tls} {_ready} {_replies} {_cancelled} {Format(_failed)} {Format(_max)}";
 
         internal void Add(PeerExchangeTiming sample)
         {

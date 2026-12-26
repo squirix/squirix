@@ -43,6 +43,5 @@ internal static class EarlierGroupMemberState
         return bytes;
     }
 
-    internal static void Reseal(byte[] bytes) =>
-        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(bytes.Length - 4), Crc32C.Compute(bytes.AsSpan(4, bytes.Length - 8)));
+    internal static void Reseal(byte[] bytes) => BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(bytes.Length - 4), Crc32C.Compute(bytes.AsSpan(4, bytes.Length - 8)));
 }

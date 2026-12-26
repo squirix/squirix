@@ -18,50 +18,7 @@ internal static class CatalogElectionDiagnostics
 {
     private static readonly TimeSpan DiagnosticBudget = TimeSpan.FromSeconds(1);
 
-    internal static async Task WaitForInitialRangesAsync(
-        (ServerApplication App, Uri Address)[] hosts, CatalogHostState catalog, CancellationToken token)
-    {
-        var started = Stopwatch.GetTimestamp();
-        var timeline = new List<string>();
-        ulong? revision = null;
-        try
-        {
-            await catalog.WaitUntilAsync(
-                host =>
-                {
-                    var view = host.Current;
-                    if (view?.Revision != revision)
-                    {
-                        revision = view?.Revision;
-                        var proofs = 0;
-                        if (view?.Groups is { } groups)
-                        {
-                            foreach (var group in groups.Placements)
-                            {
-                                if (group.Proof != null)
-                                    proofs++;
-                            }
-                        }
-
-                        timeline.Add($"{Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}ms:rev={revision},groups={view?.Groups?.Placements.Length},proofs={proofs}");
-                    }
-
-                    return view?.Ranges is { Revision: > 0 };
-                },
-                token);
-        }
-        catch (TimeoutException error)
-        {
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-            limit.CancelAfter(DiagnosticBudget);
-            var bootstrap = await DescribeBootstrapAsync(hosts, catalog, limit.Token);
-            var details = await DescribeAsync(hosts, CatalogLogCommand.GroupId, null, limit.Token);
-            throw new TimeoutException($"Initial range map missing on {catalog.LocalNodeId}. Timeline [{string.Join(" | ", timeline)}] {bootstrap} {details}", error);
-        }
-    }
-
-    internal static Task<string> DescribeAsync(
-        (ServerApplication App, Uri Address)[] hosts, string group, ServerApplication? removed, CancellationToken token)
+    internal static Task<string> DescribeAsync((ServerApplication App, Uri Address)[] hosts, string group, ServerApplication? removed, CancellationToken token)
     {
         var active = new List<(IServiceProvider, Uri)>();
         foreach (var (app, address) in hosts)
@@ -73,8 +30,7 @@ internal static class CatalogElectionDiagnostics
         return DescribeServicesAsync(active, group, token);
     }
 
-    internal static async Task<string> DescribeServicesAsync(
-        IEnumerable<(IServiceProvider Services, Uri Address)> hosts, string group, CancellationToken token)
+    internal static async Task<string> DescribeServicesAsync(IEnumerable<(IServiceProvider Services, Uri Address)> hosts, string group, CancellationToken token)
     {
         var details = new List<string>();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -98,7 +54,8 @@ internal static class CatalogElectionDiagnostics
                 var (role, authority, contact, observed) = election.ObserveStatus();
                 var route = election.ReadRoute();
                 var status = await log.GetStatusAsync(limit.Token);
-                details.Add($"{node} role={role} term={route.Term} observed={observed} leader={route.Known.NodeId} authority={authority} contact={contact} driven={election.IsElectionDriven} apply={election.ApplyBlock.Denial()} " +
+                details.Add(
+                    $"{node} role={role} term={route.Term} observed={observed} leader={route.Known.NodeId} authority={authority} contact={contact} driven={election.IsElectionDriven} apply={election.ApplyBlock.Denial()} " +
                     $"logTerm={status.CurrentTerm} vote={status.VotedFor} tail={status.LastLogIndex}/{status.LastLogTerm} commit={status.CommitIndex} applied={status.LastAppliedIndex} readiness={status.Readiness} member={status.MemberState}");
             }
             catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException or IOException)
@@ -122,14 +79,61 @@ internal static class CatalogElectionDiagnostics
             return "no-configuration";
         if (config.Index > status.CommitIndex)
             return "configuration-uncommitted";
-        var matches = !config.IsJoint && config.Members.AsSpan().SequenceEqual(plan.Voters.AsSpan()) &&
-            config.Voting == ReplicaVotingConfiguration.Stable(plan.Voters.Length);
+        var matches = !config.IsJoint && config.Members.AsSpan().SequenceEqual(plan.Voters.AsSpan()) && config.Voting == ReplicaVotingConfiguration.Stable(plan.Voters.Length);
         var progress = committedTerm == status.CurrentTerm ? "proof-not-recorded" : "no-current-term-commit";
         return matches ? progress : "configuration-mismatch";
     }
 
-    private static async Task<string> DescribeBootstrapAsync(
-        (ServerApplication App, Uri Address)[] hosts, CatalogHostState waiting, CancellationToken token)
+    internal static async Task WaitForInitialRangesAsync((ServerApplication App, Uri Address)[] hosts, CatalogHostState catalog, CancellationToken token)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var timeline = new List<string>();
+        var previous = started;
+        var longestGapMs = 0d;
+        var observations = 0;
+        ulong? revision = null;
+        try
+        {
+            await catalog.WaitUntilAsync(
+                host =>
+                {
+                    var now = Stopwatch.GetTimestamp();
+                    var gap = Stopwatch.GetElapsedTime(previous, now);
+                    previous = now;
+                    observations++;
+                    longestGapMs = Math.Max(longestGapMs, gap.TotalMilliseconds);
+                    var view = host.Current;
+                    if (view?.Revision == revision)
+                        return view?.Ranges is { Revision: > 0 };
+                    revision = view?.Revision;
+                    var proofs = 0;
+                    if (view?.Groups is { } groups)
+                    {
+                        foreach (var group in groups.Placements)
+                        {
+                            if (group.Proof != null)
+                                proofs++;
+                        }
+                    }
+
+                    timeline.Add($"{Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}ms:rev={revision},groups={view?.Groups?.Placements.Length},proofs={proofs}");
+
+                    return view?.Ranges is { Revision: > 0 };
+                },
+                token);
+        }
+        catch (TimeoutException error)
+        {
+            timeline.Add($"polls={observations},maxGapMs={longestGapMs:F0},finalGapMs={Stopwatch.GetElapsedTime(previous).TotalMilliseconds:F0}");
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(DiagnosticBudget);
+            var bootstrap = await DescribeBootstrapAsync(hosts, catalog, limit.Token);
+            var details = await DescribeAsync(hosts, CatalogLogCommand.GroupId, null, limit.Token);
+            throw new TimeoutException($"Initial range map missing on {catalog.LocalNodeId}. Timeline [{string.Join(" | ", timeline)}] {bootstrap} {details}", error);
+        }
+    }
+
+    private static async Task<string> DescribeBootstrapAsync((ServerApplication App, Uri Address)[] hosts, CatalogHostState waiting, CancellationToken token)
     {
         try
         {
@@ -156,8 +160,7 @@ internal static class CatalogElectionDiagnostics
         }
     }
 
-    private static async Task<string> DescribeFoundersAsync(
-        CatalogHostState catalog, (ServerApplication App, Uri Address)[] hosts, bool authorized, CancellationToken token)
+    private static async Task<string> DescribeFoundersAsync(CatalogHostState catalog, (ServerApplication App, Uri Address)[] hosts, bool authorized, CancellationToken token)
     {
         var view = catalog.Current;
         var plans = RangeGroupAdmission.Initial(catalog.Manifest);
@@ -209,7 +212,8 @@ internal static class CatalogElectionDiagnostics
             var route = registry.TryGetState(plan.StorageId, out var election)
                 ? $"role={election.ObserveStatus().Role} leader={election.ReadRoute().Known.NodeId}"
                 : "election-not-open";
-            return $"{ProofStatus(plan, in status, term)} {route} term={status.CurrentTerm} tail={status.LastLogIndex} commit={status.CommitIndex}/{term} applied={status.LastAppliedIndex} " +
+            return
+                $"{ProofStatus(plan, in status, term)} {route} term={status.CurrentTerm} tail={status.LastLogIndex} commit={status.CommitIndex}/{term} applied={status.LastAppliedIndex} " +
                 $"config={status.VotingConfiguration?.Index} member={status.MemberState} readiness={status.Readiness}";
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or InvalidDataException or OperationCanceledException or ArgumentOutOfRangeException)

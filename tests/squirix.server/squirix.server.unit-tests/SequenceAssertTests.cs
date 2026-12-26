@@ -40,7 +40,11 @@ public sealed class SequenceAssertTests : ServerUnitTestBase
     [Arguments(true)]
     public async Task CollectionOverloadsPreserveOrder(bool useList, CancellationToken cancellationToken)
     {
-        var failure = await NodeAsyncAssert.ThrowsAsync<AssertionException>(CompareAsync(useList, [1, 2, 1], [1, 1, 2]), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<AssertionException>(
+            CompareAsync(useList, [1, 2, 1], [1, 1, 2]),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(failure.Message).Contains("Sequences differ at index 1.");
     }
 
@@ -75,7 +79,11 @@ public sealed class SequenceAssertTests : ServerUnitTestBase
     {
         int[] actual = [1, 2, 3];
         Array.Fill(actual, 9, index, actual.Length - index);
-        var failure = await NodeAsyncAssert.ThrowsAsync<AssertionException>(CompareAsync(useList, [1, 2, 3], actual), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<AssertionException>(
+            CompareAsync(useList, [1, 2, 3], actual),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(failure.Message).Contains($"Sequences differ at index {index}.");
     }
 
@@ -87,7 +95,11 @@ public sealed class SequenceAssertTests : ServerUnitTestBase
         IReadOnlyList<string> expected = new[] { "a", "B" };
         IReadOnlyList<string> actual = new[] { "A", "b" };
         await SequenceAssert.EqualAsync(expected, actual, StringComparer.OrdinalIgnoreCase);
-        var failure = await NodeAsyncAssert.ThrowsAsync<AssertionException>(SequenceAssert.EqualAsync(expected, actual, StringComparer.Ordinal), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<AssertionException>(
+            SequenceAssert.EqualAsync(expected, actual, StringComparer.Ordinal),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(failure.Message).Contains("Sequences differ at index 0.");
     }
 
@@ -124,7 +136,11 @@ public sealed class SequenceAssertTests : ServerUnitTestBase
     {
         var actual = new[] { "A", "b" };
         await SequenceAssert.EqualAsync<string>(["a", "B"], actual, StringComparer.OrdinalIgnoreCase);
-        _ = await NodeAsyncAssert.ThrowsAsync<AssertionException>(SequenceAssert.EqualAsync<string>(["a", "B"], actual, StringComparer.Ordinal), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<AssertionException>(
+            SequenceAssert.EqualAsync<string>(["a", "B"], actual, StringComparer.Ordinal),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     private static Task CompareAsync(bool useList, int[] expected, int[] actual)

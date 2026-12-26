@@ -21,11 +21,12 @@ namespace Squirix.Server.IntegrationTests.Cluster;
 public sealed class RingAgreementTests : NodeIntegrationTestBase
 {
     private const string CacheName = "default";
-    private const string RingMismatchCode = "ring-mismatch";
-    private const string RingFencedCode = "ring-fenced";
 
     /// <summary>The most times a forwarded call is sent while its forward times out.</summary>
     private const int MaxSends = 5;
+
+    private const string RingFencedCode = "ring-fenced";
+    private const string RingMismatchCode = "ring-mismatch";
 
     /// <summary>A call forwarded by a node whose founder ranges differs from the owner is refused before it executes, and both nodes stop serving.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -50,7 +51,11 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
         await AssertNotReadyAsync(cluster["n1"], cancellationToken);
         await AssertNotReadyAsync(cluster["n2"], cancellationToken);
 
-        var later = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = FindKeySharedByPartitions("n1") }, cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var later = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            client.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = FindKeySharedByPartitions("n1") }, cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(later.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         _ = await Assert.That(later.FindTrailer("squirix-error-code")).IsEqualTo(RingFencedCode);
@@ -127,6 +132,13 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
         await AssertReadyAsync(cluster["n2"], cancellationToken);
     }
 
+    private static async Task AssertNothingExecutedAsync(ITestNodeHost owner, string key, CancellationToken cancellationToken)
+    {
+        var stored = owner.GetRequiredService<ICacheOwner<StoredValue>>().GetValue(new CacheKey(CacheName, key), cancellationToken);
+
+        _ = await Assert.That(stored.Found).IsFalse();
+    }
+
     private static SetEntryAsyncRequest CreateSetRequest(string operationId, string key) => new()
     {
         OperationId = operationId,
@@ -155,8 +167,10 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
         for (var i = 0; i < 10_000; i++)
         {
             var candidate = $"ring-agreement-{i}";
-            if (string.Equals(twoNodes.GetOwner(CacheName, candidate), owner, StringComparison.Ordinal) &&
-                string.Equals(threeNodes.GetOwner(CacheName, candidate), owner, StringComparison.Ordinal))
+            if (string.Equals(twoNodes.GetOwner(CacheName, candidate), owner, StringComparison.Ordinal) && string.Equals(
+                    threeNodes.GetOwner(CacheName, candidate),
+                    owner,
+                    StringComparison.Ordinal))
                 return candidate;
         }
 
@@ -190,13 +204,6 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
         while (refused.StatusCode == FrameStatus.DeadlineExceeded && sends < MaxSends);
 
         return refused;
-    }
-
-    private static async Task AssertNothingExecutedAsync(ITestNodeHost owner, string key, CancellationToken cancellationToken)
-    {
-        var stored = owner.GetRequiredService<ICacheOwner<StoredValue>>().GetValue(new CacheKey(CacheName, key), cancellationToken);
-
-        _ = await Assert.That(stored.Found).IsFalse();
     }
 
     private async Task AssertNotReadyAsync(ITestNodeHost node, CancellationToken cancellationToken)

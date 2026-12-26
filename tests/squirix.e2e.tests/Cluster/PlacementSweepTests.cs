@@ -23,34 +23,6 @@ namespace Squirix.E2ETests.Cluster;
 [NotInParallel]
 public sealed class PlacementSweepTests
 {
-    /// <summary>Runs one isolated, predeclared group-count and policy combination.</summary>
-    /// <param name="token">Cancels the experiment.</param>
-    [Test]
-    [Explicit]
-    [Timeout(420_000)]
-    public async Task MeasurePlacementAsync(CancellationToken token)
-    {
-        var run = await PlacementSweep.ReadAsync(token);
-        var environment = await EnvironmentAsync(token);
-        using var root = new TempDirectory("placement-sweep");
-        var ready = Path.Join(root, "ready");
-        var nodes = new List<DynamicProcessNode>(run.Replicas);
-        try
-        {
-            for (var i = 0; i < run.Replicas; i++)
-                nodes.Add(new DynamicProcessNode("n" + (i + 1).ToString(CultureInfo.InvariantCulture)) { Sweep = (run.Mode, ready) });
-
-            await RunAsync(run, root, [.. nodes], ready, token);
-        }
-        finally
-        {
-            foreach (var node in CollectionsMarshal.AsSpan(nodes))
-                node.Dispose();
-        }
-
-        await PlacementComparison.CompleteAsync(run, environment, token);
-    }
-
     /// <summary>Replays every planned cell after all processes have stopped.</summary>
     /// <param name="token">Cancels report verification.</param>
     [Test]
@@ -100,6 +72,55 @@ public sealed class PlacementSweepTests
         _ = await Assert.That(control.Keys().AsSpan().SequenceEqual(sweep.Keys())).IsTrue();
     }
 
+    /// <summary>Runs one isolated, predeclared group-count and policy combination.</summary>
+    /// <param name="token">Cancels the experiment.</param>
+    [Test]
+    [Explicit]
+    [Timeout(420_000)]
+    public async Task MeasurePlacementAsync(CancellationToken token)
+    {
+        var run = await PlacementSweep.ReadAsync(token);
+        var environment = await EnvironmentAsync(token);
+        using var root = new TempDirectory("placement-sweep");
+        var ready = Path.Join(root, "ready");
+        var nodes = new List<DynamicProcessNode>(run.Replicas);
+        try
+        {
+            for (var i = 0; i < run.Replicas; i++)
+                nodes.Add(new DynamicProcessNode("n" + (i + 1).ToString(CultureInfo.InvariantCulture)) { Sweep = (run.Mode, ready) });
+
+            await RunAsync(run, root, [.. nodes], ready, token);
+        }
+        finally
+        {
+            foreach (var node in CollectionsMarshal.AsSpan(nodes))
+                node.Dispose();
+        }
+
+        await PlacementComparison.CompleteAsync(run, environment, token);
+    }
+
+    private static async Task<JsonObject> CaptureAsync(PlacementSweep run, Uri endpoint, ServerProcess[] processes, string phase, CancellationToken token)
+    {
+        var report = await DynamicTopologyProbe.Diagnostics.ReadPlacementAsync(endpoint, run.Replicas, token);
+        report["mode"] = run.Mode;
+        report["initialGroups"] = run.Groups;
+        var hosts = new JsonArray();
+        for (var i = 0; i < processes.Length; i++)
+        {
+            var node = processes[i];
+            using var process = Process.GetProcessById(node.Id);
+            JsonNode reading = new JsonObject { ["pid"] = node.Id, ["cpuTicks"] = process.TotalProcessorTime.Ticks, ["workingSetBytes"] = process.WorkingSet64 };
+            hosts.Add(reading);
+            var metrics = await node.HttpClient.GetStringAsync(new Uri(node.ManagementUri, "/metrics"), token);
+            await File.WriteAllTextAsync(Path.Join(run.Results, string.Create(CultureInfo.InvariantCulture, $"{phase}-{i}.prom")), metrics, token);
+        }
+
+        report["processes"] = hosts;
+        await File.WriteAllTextAsync(Path.Join(run.Results, phase + ".json"), report.ToJsonString(), token);
+        return report;
+    }
+
     private static async Task<JsonObject> EnvironmentAsync(CancellationToken token)
     {
         var host = PlacementSweep.Required("SQUIRIX_TEST_SERVER_HOST");
@@ -132,36 +153,6 @@ public sealed class PlacementSweepTests
         };
     }
 
-    private static async Task RunAsync(
-        PlacementSweep run, string root, DynamicProcessNode[] nodes, string ready, CancellationToken token)
-    {
-        var cluster = new Guid(622, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-        var path = Path.Join(root, "genesis.json");
-        await DynamicProcessScenario.WriteGenesisAsync((root, path, cluster), nodes, token);
-        var genesis = JsonNode.Parse(await File.ReadAllTextAsync(path, token))!.AsObject();
-        run.Configure(genesis);
-        await File.WriteAllTextAsync(path, genesis.ToJsonString(), token);
-        var starts = new Task<ServerProcess>[nodes.Length];
-        for (var i = 0; i < nodes.Length; i++)
-            starts[i] = nodes[i].StartAsync(root, cluster, path, nodes.Length, token);
-
-        try
-        {
-            var processes = await DynamicProcessNode.AwaitClusterStartupAsync(cluster, nodes, starts);
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(45));
-            while (!File.Exists(ready))
-                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token);
-
-            _ = await Assert.That(await File.ReadAllTextAsync(ready, token)).IsEqualTo(run.Mode);
-            await MeasureAsync(run, nodes[0].Uri, processes, token);
-        }
-        finally
-        {
-            await DynamicProcessNode.DisposeStartedAsync(starts);
-        }
-    }
-
     private static async Task MeasureAsync(PlacementSweep run, Uri endpoint, ServerProcess[] processes, CancellationToken token)
     {
         await DynamicTopologyProbe.WaitForServingGroupsAsync(endpoint, run.Groups, token);
@@ -192,25 +183,32 @@ public sealed class PlacementSweepTests
         }
     }
 
-    private static async Task<JsonObject> CaptureAsync(
-        PlacementSweep run, Uri endpoint, ServerProcess[] processes, string phase, CancellationToken token)
+    private static async Task RunAsync(PlacementSweep run, string root, DynamicProcessNode[] nodes, string ready, CancellationToken token)
     {
-        var report = await DynamicTopologyProbe.Diagnostics.ReadPlacementAsync(endpoint, run.Replicas, token);
-        report["mode"] = run.Mode;
-        report["initialGroups"] = run.Groups;
-        var hosts = new JsonArray();
-        for (var i = 0; i < processes.Length; i++)
-        {
-            var node = processes[i];
-            using var process = Process.GetProcessById(node.Id);
-            JsonNode reading = new JsonObject { ["pid"] = node.Id, ["cpuTicks"] = process.TotalProcessorTime.Ticks, ["workingSetBytes"] = process.WorkingSet64 };
-            hosts.Add(reading);
-            var metrics = await node.HttpClient.GetStringAsync(new Uri(node.ManagementUri, "/metrics"), token);
-            await File.WriteAllTextAsync(Path.Join(run.Results, string.Create(CultureInfo.InvariantCulture, $"{phase}-{i}.prom")), metrics, token);
-        }
+        var cluster = new Guid(622, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        var path = Path.Join(root, "genesis.json");
+        await DynamicProcessScenario.WriteGenesisAsync((root, path, cluster), nodes, token);
+        var genesis = JsonNode.Parse(await File.ReadAllTextAsync(path, token))!.AsObject();
+        run.Configure(genesis);
+        await File.WriteAllTextAsync(path, genesis.ToJsonString(), token);
+        var starts = new Task<ServerProcess>[nodes.Length];
+        for (var i = 0; i < nodes.Length; i++)
+            starts[i] = nodes[i].StartAsync(root, cluster, path, nodes.Length, token);
 
-        report["processes"] = hosts;
-        await File.WriteAllTextAsync(Path.Join(run.Results, phase + ".json"), report.ToJsonString(), token);
-        return report;
+        try
+        {
+            var processes = await DynamicProcessNode.AwaitClusterStartupAsync(cluster, nodes, starts);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(45));
+            while (!File.Exists(ready))
+                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token);
+
+            _ = await Assert.That(await File.ReadAllTextAsync(ready, token)).IsEqualTo(run.Mode);
+            await MeasureAsync(run, nodes[0].Uri, processes, token);
+        }
+        finally
+        {
+            await DynamicProcessNode.DisposeStartedAsync(starts);
+        }
     }
 }

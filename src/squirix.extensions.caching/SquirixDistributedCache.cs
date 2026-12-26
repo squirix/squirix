@@ -13,22 +13,22 @@ namespace Squirix.Extensions.Caching;
 /// <remarks>The provider opens connections lazily and stores values on the server.</remarks>
 public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IAsyncDisposable
 {
-    private readonly SynchronousDistributedCache? _synchronous;
     private readonly DistributedCacheSession<RemoteDistributedCache> _session;
+    private readonly SynchronousDistributedCache? _synchronous;
 
-    /// <summary>Initializes a new instance of the <see cref="SquirixDistributedCache"/> class with validated configuration.</summary>
+    /// <summary>Initializes a new instance of the <see cref="SquirixDistributedCache" /> class with validated configuration.</summary>
     /// <param name="optionsAccessor">Options for this cache instance.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="optionsAccessor"/> is null.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="optionsAccessor" /> is null.</exception>
     /// <exception cref="OptionsValidationException">The cache name or endpoints are invalid.</exception>
     public SquirixDistributedCache(IOptions<SquirixCacheOptions> optionsAccessor)
         : this(optionsAccessor, null)
     {
     }
 
-    /// <summary>Initializes a new instance of the <see cref="SquirixDistributedCache"/> class with a caller-owned transport.</summary>
+    /// <summary>Initializes a new instance of the <see cref="SquirixDistributedCache" /> class with a caller-owned transport.</summary>
     /// <param name="optionsAccessor">Options for this cache instance.</param>
     /// <param name="tlsOptions">Optional TLS settings for loopback tests.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="optionsAccessor"/> is null.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="optionsAccessor" /> is null.</exception>
     /// <exception cref="OptionsValidationException">The cache name or endpoints are invalid.</exception>
     internal SquirixDistributedCache(IOptions<SquirixCacheOptions> optionsAccessor, SslClientAuthenticationOptions? tlsOptions)
     {
@@ -54,9 +54,7 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
     {
         _session.ThrowIfDisposed();
         RemoteDistributedCache.ValidateKey(key);
-        return _synchronous != null
-            ? _synchronous.Get(key, _session.LifetimeToken)
-            : Block(InvokeSyncAsync(() => GetAsync(key, CancellationToken.None)));
+        return _synchronous != null ? _synchronous.Get(key, _session.LifetimeToken) : Block(InvokeSyncAsync(() => GetAsync(key, CancellationToken.None)));
     }
 
     /// <inheritdoc />
@@ -151,9 +149,7 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
         if (token.CanBeCanceled || _session.GetOpenedOrNull() is not { } opened)
             return SetCoreAsync(key, value, cap, ttl, sliding, token);
         var lifetime = _session.LifetimeToken;
-        return lifetime.IsCancellationRequested
-            ? Task.FromCanceled(lifetime)
-            : opened.SetAsync(key, CopyValue(value), cap, ttl, sliding, lifetime);
+        return lifetime.IsCancellationRequested ? Task.FromCanceled(lifetime) : opened.SetAsync(key, CopyValue(value), cap, ttl, sliding, lifetime);
     }
 
     [SuppressMessage("Usage", "VSTHRD002", Justification = "The synchronous interface blocks on work started without the caller's synchronization context.")]
@@ -171,7 +167,9 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
         return owned;
     }
 
-    private static (DistributedCacheSession<RemoteDistributedCache> Async, SynchronousDistributedCache? Sync) CreateSessions(SquirixCacheOptions options, SslClientAuthenticationOptions? tlsOptions)
+    private static (DistributedCacheSession<RemoteDistributedCache> Async, SynchronousDistributedCache? Sync) CreateSessions(
+        SquirixCacheOptions options,
+        SslClientAuthenticationOptions? tlsOptions)
     {
         try
         {

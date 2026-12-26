@@ -70,12 +70,6 @@ internal sealed class ReadPrefetcher
 
     internal void Reset() => Array.Clear(_history);
 
-    private void PopulateIfLinux(SafeFileHandle file, long start)
-    {
-        if (OperatingSystem.IsLinux())
-            Populate(file, start);
-    }
-
     [SupportedOSPlatform("linux")]
     private void Populate(SafeFileHandle file, long start)
     {
@@ -98,5 +92,11 @@ internal sealed class ReadPrefetcher
             if (NativeMethods.Munmap(mapping, nuint.CreateTruncating(count)) != 0)
                 _ = Interlocked.Increment(ref _errors);
         }
+    }
+
+    private void PopulateIfLinux(SafeFileHandle file, long start)
+    {
+        if (OperatingSystem.IsLinux())
+            Populate(file, start);
     }
 }

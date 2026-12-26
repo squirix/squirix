@@ -59,29 +59,17 @@ public sealed class StorageOffloadTests
         }
     }
 
-    /// <summary>A staged cold read rechecks the resident value after a concurrent write.</summary>
-    [Test]
-    public async Task StagedReadRechecksConcurrentWrite()
-    {
-        using var folder = new TempDirectory("acorin");
-        var path = Path.Join(folder, "cache");
-        using (var initial = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1))
-        {
-            initial.Set("key"u8, "before"u8);
-            _ = initial.CreateRecoveryPoint();
-        }
-
-        using var store = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
-        await CheckConcurrentWriteAsync(store);
-    }
-
     /// <summary>Compaction preserves distinct colliding keys and lets deletion and expiry shadow older values.</summary>
     [Test]
     public async Task CompactionKeepsDistinctCollisions()
     {
         using var folder = new TempDirectory("acorin");
         const ulong hash = 5000;
-        using var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), Path.Join(folder, "cache"), new DiskStore.Options(8192, 0, false, false, 0, 0, 317), null);
+        using var store = new DiskStore(
+            new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance),
+            Path.Join(folder, "cache"),
+            new DiskStore.Options(8192, 0, false, false, 0, 0, 317),
+            null);
         store.Set(7, "first"u8, "one"u8, 0);
         store.Set(hash, "blue"u8, "old"u8, 0);
         store.Set(hash, "cyan"u8, "two"u8, 0);
@@ -105,10 +93,20 @@ public sealed class StorageOffloadTests
         _ = await Assert.That(store.GetUnderResidentStripe(hash, "oldx"u8, buffer, 100, out _)).IsEqualTo(-1);
     }
 
-    private static void FillResidentSet(MemoryStore store)
+    /// <summary>A staged cold read rechecks the resident value after a concurrent write.</summary>
+    [Test]
+    public async Task StagedReadRechecksConcurrentWrite()
     {
-        for (var i = 0; i < 32; i++)
-            store.Set([byte.CreateChecked(i)], "dirty"u8);
+        using var folder = new TempDirectory("acorin");
+        var path = Path.Join(folder, "cache");
+        using (var initial = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1))
+        {
+            initial.Set("key"u8, "before"u8);
+            _ = initial.CreateRecoveryPoint();
+        }
+
+        using var store = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
+        await CheckConcurrentWriteAsync(store);
     }
 
     private static async Task CheckConcurrentWriteAsync(MemoryStore store)
@@ -148,5 +146,11 @@ public sealed class StorageOffloadTests
         _ = await Assert.That(result.Length).IsEqualTo(5);
         _ = await Assert.That(result.FromRam).IsTrue();
         _ = await Assert.That(buffer.AsSpan(0, result.Length).SequenceEqual("after"u8)).IsTrue();
+    }
+
+    private static void FillResidentSet(MemoryStore store)
+    {
+        for (var i = 0; i < 32; i++)
+            store.Set([byte.CreateChecked(i)], "dirty"u8);
     }
 }

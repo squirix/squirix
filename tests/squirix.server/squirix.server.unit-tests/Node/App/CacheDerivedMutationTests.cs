@@ -48,7 +48,11 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
         var physical = TestCache.Create<string>(timeProvider);
         var clientCache = new RequestCacheAdapter<string>(physical);
         var expires = timeProvider.GetUtcNow().UtcDateTime.AddMinutes(10);
-        await clientCache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey("orders", "k"), new NodeCacheEntry<string> { Value = "old", ExpiresUtc = expires }, cancellationToken);
+        await clientCache.SetEntryAsync(
+            UnitMutationOpIds.Default,
+            new CacheKey("orders", "k"),
+            new NodeCacheEntry<string> { Value = "old", ExpiresUtc = expires },
+            cancellationToken);
 
         var updated = await clientCache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey("orders", "k"), "new", cancellationToken);
 

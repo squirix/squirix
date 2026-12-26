@@ -24,94 +24,6 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
     private static readonly string[] Three = ["n2", "n1", "n3"];
 
-    /// <summary>A higher term the log cannot make durable is retried after a full election timeout, never in a busy loop.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FailedTermPersistRearms(CancellationToken cancellationToken)
-    {
-        var log = IFollowerLog.Mock(MockBehavior.Strict);
-        _ = log.GetStatusAsync(Arg.Any<CancellationToken>()).ReturnsAsync(new ValueTask<FollowerLogStatus>(Status("n2", FollowerLogReadiness.Ready)));
-        _ = log.ObserveTermAsync(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).ReturnsAsync(Task.FromResult(0UL));
-        var state = new ReplicaGroupState(3, Options, new FakeTimeProvider());
-        var election = Create(state, log.Object, "n2", Three);
-        _ = await election.StepAsync(cancellationToken);
-        state.ObserveHigherTerm(5UL);
-
-        var outcome = await election.StepAsync(cancellationToken);
-
-        _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.TermNotDurable, 5UL));
-        _ = await Assert.That(election.NextDelay()).IsEqualTo(Options.ElectionTimeout);
-    }
-
-    /// <summary>A copy whose log is not ready does not campaign: the election is denied as not caught up and no vote is asked.</summary>
-    /// <param name="failed">Whether the log reports a failed startup validation; otherwise it reports none yet.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task UnreadyLogIsDeniedAsNotCaughtUp(bool failed, CancellationToken cancellationToken)
-    {
-        var log = IFollowerLog.Mock(MockBehavior.Strict);
-        _ = log.GetStatusAsync(Arg.Any<CancellationToken>()).ReturnsAsync(new ValueTask<FollowerLogStatus>(Status("n2", failed ? FollowerLogReadiness.Failed : FollowerLogReadiness.Unknown)));
-        var time = new FakeTimeProvider();
-        var votes = new ScriptedVotes(Grant);
-        var state = new ReplicaGroupState(3, Options, time);
-        var election = new ReplicaGroupElection(state, log.Object, votes, new RecordingLeadership(state), Three, Header("n2"));
-        _ = await election.StepAsync(cancellationToken);
-        time.Advance(Options.ElectionTimeout + Options.MaxJitter);
-
-        var outcome = await election.StepAsync(cancellationToken);
-
-        _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.Denied, 0UL, FailoverDenial.LogNotCaughtUp));
-        _ = await Assert.That(votes.GetCalls().Length).IsEqualTo(0);
-    }
-
-    /// <summary>
-    /// The own group waits for a ready log before it decides its provisional term, and a log that moved past term one meanwhile is
-    /// followed instead of led.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OwnGroupStartWaitsForReadyLog(CancellationToken cancellationToken)
-    {
-        var reads = 0;
-        var log = IFollowerLog.Mock(MockBehavior.Strict);
-        _ = log.GetStatusAsync(Arg.Any<CancellationToken>()).ReturnsAsync(_ =>
-            new ValueTask<FollowerLogStatus>(Status("n1", Interlocked.Increment(ref reads) == 1 ? FollowerLogReadiness.Failed : FollowerLogReadiness.Ready)));
-        _ = log.ObserveTermAsync(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).ReturnsAsync(Task.FromResult(2UL));
-        var state = new ReplicaGroupState(3, Options, new FakeTimeProvider());
-        state.ApplyBlock.Assess();
-        var leadership = new RecordingLeadership(state);
-        var election = new ReplicaGroupElection(state, log.Object, new ScriptedVotes(Grant), leadership, ["n1", "n2", "n3"], Header("n1"));
-
-        var waiting = await election.StepAsync(cancellationToken);
-        var waitingDelay = election.NextDelay();
-        var started = await election.StepAsync(cancellationToken);
-
-        _ = await Assert.That((waiting.Event, waitingDelay)).IsEqualTo((ElectionEvent.None, Options.HeartbeatInterval));
-        _ = await Assert.That(started).IsEqualTo(new ElectionOutcome(ElectionEvent.TermObserved, 2UL));
-        _ = await Assert.That((state.Role, leadership.Calls)).IsEqualTo((ReplicaGroupRole.Follower, string.Empty));
-    }
-
-    /// <summary>A vote for another candidate in the proposed term, cast while the pre-vote ran, ends the round without leading.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task VoteForOtherCandidateEndsRound(CancellationToken cancellationToken)
-    {
-        var votes = new RacingVotes();
-        await using var scope = await OpenAsync("n2", 3, votes);
-        votes.Log = scope.Log;
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
-
-        var outcome = await election.StepAsync(cancellationToken);
-
-        _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.VoteLost, 2UL));
-        var status = await scope.Log.GetStatusAsync(cancellationToken);
-        _ = await Assert.That((status.CurrentTerm, status.VotedFor, scope.Leadership.Calls)).IsEqualTo((2UL, "n3", string.Empty));
-    }
-
     /// <summary>A copy marked incomplete between the check that opens the vote round and the own vote gives the round up: no vote is asked and nothing is led.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -142,6 +54,25 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
         _ = await Assert.That(Array.Exists(votes.GetCalls(), static call => !call.PreVote)).IsFalse().Because("No vote is asked for a round the copy gave up.");
     }
 
+    /// <summary>A higher term the log cannot make durable is retried after a full election timeout, never in a busy loop.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FailedTermPersistRearms(CancellationToken cancellationToken)
+    {
+        var log = IFollowerLog.Mock(MockBehavior.Strict);
+        _ = log.GetStatusAsync(Arg.Any<CancellationToken>()).ReturnsAsync(new ValueTask<FollowerLogStatus>(Status("n2", FollowerLogReadiness.Ready)));
+        _ = log.ObserveTermAsync(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).ReturnsAsync(Task.FromResult(0UL));
+        var state = new ReplicaGroupState(3, Options, new FakeTimeProvider());
+        var election = Create(state, log.Object, "n2", Three);
+        _ = await election.StepAsync(cancellationToken);
+        state.ObserveHigherTerm(5UL);
+
+        var outcome = await election.StepAsync(cancellationToken);
+
+        _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.TermNotDurable, 5UL));
+        _ = await Assert.That(election.NextDelay()).IsEqualTo(Options.ElectionTimeout);
+    }
+
     /// <summary>A higher term posted while the vote round ran beats the grants: the candidate follows it and promotes nothing.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -165,23 +96,6 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
 
         _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.TermObserved, 5UL));
         _ = await Assert.That((scope.State.Role, scope.Leadership.Calls)).IsEqualTo((ReplicaGroupRole.Follower, string.Empty));
-    }
-
-    /// <summary>A voter that never answers does not delay an election the others decide, in either round.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SilentVoterDoesNotDelayElection(CancellationToken cancellationToken)
-    {
-        var votes = new SilentVoter("n3", false);
-        await using var scope = await OpenAsync("n2", 3, votes);
-        var election = CreateElection(scope, Three);
-        _ = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
-
-        var outcome = await election.StepAsync(cancellationToken).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.Authorized, 2UL));
-        _ = await Assert.That(votes.Canceled).IsEqualTo(2);
     }
 
     /// <summary>A silent voter the outcome depends on is given up on at the vote timeout.</summary>
@@ -226,6 +140,93 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
         _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.None, 3UL));
         _ = await Assert.That((scope.State.Term, scope.State.Role)).IsEqualTo((3UL, ReplicaGroupRole.Follower));
         _ = await Assert.That(await scope.State.WaitAsync(TimeSpan.Zero, cancellationToken)).IsEqualTo(TimedWaitResult.TimedOut);
+    }
+
+    /// <summary>
+    /// The own group waits for a ready log before it decides its provisional term, and a log that moved past term one meanwhile is
+    /// followed instead of led.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OwnGroupStartWaitsForReadyLog(CancellationToken cancellationToken)
+    {
+        var reads = 0;
+        var log = IFollowerLog.Mock(MockBehavior.Strict);
+        _ = log.GetStatusAsync(Arg.Any<CancellationToken>()).ReturnsAsync(_ =>
+            new ValueTask<FollowerLogStatus>(Status("n1", Interlocked.Increment(ref reads) == 1 ? FollowerLogReadiness.Failed : FollowerLogReadiness.Ready)));
+        _ = log.ObserveTermAsync(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).ReturnsAsync(Task.FromResult(2UL));
+        var state = new ReplicaGroupState(3, Options, new FakeTimeProvider());
+        state.ApplyBlock.Assess();
+        var leadership = new RecordingLeadership(state);
+        var election = new ReplicaGroupElection(state, log.Object, new ScriptedVotes(Grant), leadership, ["n1", "n2", "n3"], Header("n1"));
+
+        var waiting = await election.StepAsync(cancellationToken);
+        var waitingDelay = election.NextDelay();
+        var started = await election.StepAsync(cancellationToken);
+
+        _ = await Assert.That((waiting.Event, waitingDelay)).IsEqualTo((ElectionEvent.None, Options.HeartbeatInterval));
+        _ = await Assert.That(started).IsEqualTo(new ElectionOutcome(ElectionEvent.TermObserved, 2UL));
+        _ = await Assert.That((state.Role, leadership.Calls)).IsEqualTo((ReplicaGroupRole.Follower, string.Empty));
+    }
+
+    /// <summary>A voter that never answers does not delay an election the others decide, in either round.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SilentVoterDoesNotDelayElection(CancellationToken cancellationToken)
+    {
+        var votes = new SilentVoter("n3", false);
+        await using var scope = await OpenAsync("n2", 3, votes);
+        var election = CreateElection(scope, Three);
+        _ = await election.StepAsync(cancellationToken);
+        scope.Time.Advance(Options.ElectionTimeout);
+
+        var outcome = await election.StepAsync(cancellationToken).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.Authorized, 2UL));
+        _ = await Assert.That(votes.Canceled).IsEqualTo(2);
+    }
+
+    /// <summary>A copy whose log is not ready does not campaign: the election is denied as not caught up and no vote is asked.</summary>
+    /// <param name="failed">Whether the log reports a failed startup validation; otherwise it reports none yet.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task UnreadyLogIsDeniedAsNotCaughtUp(bool failed, CancellationToken cancellationToken)
+    {
+        var log = IFollowerLog.Mock(MockBehavior.Strict);
+        _ = log.GetStatusAsync(Arg.Any<CancellationToken>())
+               .ReturnsAsync(new ValueTask<FollowerLogStatus>(Status("n2", failed ? FollowerLogReadiness.Failed : FollowerLogReadiness.Unknown)));
+        var time = new FakeTimeProvider();
+        var votes = new ScriptedVotes(Grant);
+        var state = new ReplicaGroupState(3, Options, time);
+        var election = new ReplicaGroupElection(state, log.Object, votes, new RecordingLeadership(state), Three, Header("n2"));
+        _ = await election.StepAsync(cancellationToken);
+        time.Advance(Options.ElectionTimeout + Options.MaxJitter);
+
+        var outcome = await election.StepAsync(cancellationToken);
+
+        _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.Denied, 0UL, FailoverDenial.LogNotCaughtUp));
+        _ = await Assert.That(votes.GetCalls().Length).IsEqualTo(0);
+    }
+
+    /// <summary>A vote for another candidate in the proposed term, cast while the pre-vote ran, ends the round without leading.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task VoteForOtherCandidateEndsRound(CancellationToken cancellationToken)
+    {
+        var votes = new RacingVotes();
+        await using var scope = await OpenAsync("n2", 3, votes);
+        votes.Log = scope.Log;
+        var election = CreateElection(scope, Three);
+        _ = await election.StepAsync(cancellationToken);
+        scope.Time.Advance(Options.ElectionTimeout);
+
+        var outcome = await election.StepAsync(cancellationToken);
+
+        _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.VoteLost, 2UL));
+        var status = await scope.Log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.CurrentTerm, status.VotedFor, scope.Leadership.Calls)).IsEqualTo((2UL, "n3", string.Empty));
     }
 
     private static ReplicaGroupElection Create(ReplicaGroupState state, IFollowerLog log, string groupId, string[] members) => new(

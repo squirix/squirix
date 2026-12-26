@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -17,38 +18,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Admission and durable progress under sustained pressure.</summary>
 public sealed class RangePressureTests
 {
-    /// <summary>Repeated slow successful writes must not postpone every new interval.</summary>
-    [Test]
-    public async Task SlowAppendsAllowBoundedProgress()
-    {
-        var clock = new FakeTimeProvider();
-        var state = Catalog();
-        var scheduler = new RangeBatchScheduler(clock, 4);
-        var first = Candidate(state, 0, 1);
-        var other = Candidate(state, 3, 4);
-        Work[] candidates = [first, other];
-        var owners = new System.Collections.Generic.HashSet<Guid>();
-        scheduler.Observe(false, HandoffPressure.Storage);
-        _ = await Assert.That(scheduler.TryAcquire(state, candidates, "a", out _)).IsFalse();
-        for (var turn = 0; turn < 6; turn++)
-        {
-            clock.Advance(TimeSpan.FromMilliseconds(500));
-            scheduler.Observe(true, HandoffPressure.Storage);
-            using (var lease = Take(scheduler, state, candidates))
-            {
-                _ = owners.Add(lease.Work.Identity.Parent.Owner);
-                _ = await Assert.That(lease.KeyBudget).IsEqualTo(CatalogHandoffThrottle.MinimumKeys);
-                _ = await Assert.That(lease.ByteBudget).IsEqualTo(CatalogHandoffThrottle.MinimumBytes);
-                _ = await Assert.That(lease.ReadAhead).IsEqualTo(1);
-                _ = await Assert.That(lease.AllowPrecopy).IsFalse();
-            }
-
-            _ = await Assert.That(scheduler.TryAcquire(state, candidates, "a", out _)).IsFalse();
-        }
-
-        _ = await Assert.That(owners.Count).IsEqualTo(2);
-    }
-
     /// <summary>Compare both real admission paths with a fixed timeline, including late polls and hard vetoes.</summary>
     [Test]
     public async Task PressureTraceMatchesAdmissionModel()
@@ -90,6 +59,38 @@ public sealed class RangePressureTests
                 }
             }
         }
+    }
+
+    /// <summary>Repeated slow successful writes must not postpone every new interval.</summary>
+    [Test]
+    public async Task SlowAppendsAllowBoundedProgress()
+    {
+        var clock = new FakeTimeProvider();
+        var state = Catalog();
+        var scheduler = new RangeBatchScheduler(clock, 4);
+        var first = Candidate(state, 0, 1);
+        var other = Candidate(state, 3, 4);
+        Work[] candidates = [first, other];
+        var owners = new HashSet<Guid>();
+        scheduler.Observe(false, HandoffPressure.Storage);
+        _ = await Assert.That(scheduler.TryAcquire(state, candidates, "a", out _)).IsFalse();
+        for (var turn = 0; turn < 6; turn++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+            scheduler.Observe(true, HandoffPressure.Storage);
+            using (var lease = Take(scheduler, state, candidates))
+            {
+                _ = owners.Add(lease.Work.Identity.Parent.Owner);
+                _ = await Assert.That(lease.KeyBudget).IsEqualTo(CatalogHandoffThrottle.MinimumKeys);
+                _ = await Assert.That(lease.ByteBudget).IsEqualTo(CatalogHandoffThrottle.MinimumBytes);
+                _ = await Assert.That(lease.ReadAhead).IsEqualTo(1);
+                _ = await Assert.That(lease.AllowPrecopy).IsFalse();
+            }
+
+            _ = await Assert.That(scheduler.TryAcquire(state, candidates, "a", out _)).IsFalse();
+        }
+
+        _ = await Assert.That(owners.Count).IsEqualTo(2);
     }
 
     /// <summary>A new leader drains only the exact reservation during loss of majority. Split consumes the next soft turn.</summary>

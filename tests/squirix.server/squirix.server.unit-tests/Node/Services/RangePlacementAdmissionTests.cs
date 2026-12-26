@@ -54,29 +54,6 @@ public sealed class RangePlacementAdmissionTests
         _ = await Assert.That(Check(state, move, samples, trace.Clock)).IsEqualTo(Veto.Missing);
     }
 
-    /// <summary>Checks that requires pinned control and successful foreground.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task NeedsPinnedControlAndForeground()
-    {
-        var (trace, state, move, windows) = Candidate();
-
-        _ = await Assert.That(With(null)).IsEqualTo(Veto.Missing);
-        _ = await Assert.That(With(Control with { ControlP99Ticks = 500000 })).IsEqualTo(Veto.Latency);
-        _ = await Assert.That(With(Control with { ControlRequestsPerSecond = 11 })).IsEqualTo(Veto.Throughput);
-        _ = await Assert.That(With(Control with { DiskBytesPerSecond = 9L << 20 })).IsEqualTo(Veto.Disk);
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(state, static input => Configure(input, Control with { DiskBytesPerSecond = 0 }).Validate());
-        var demand = windows[0].Demand;
-        windows[0] = windows[0] with { Demand = demand with { Rows = [demand.Rows[0] with { Ambiguous = 1 }] } };
-        _ = await Assert.That(Check(state, move, windows, trace.Clock)).IsEqualTo(Veto.Foreground);
-        return;
-
-        Veto With(RangeForegroundBudget? budget)
-        {
-            return Check(Configure(state, budget), move, windows, trace.Clock);
-        }
-    }
-
     /// <summary>Checks that counts actual writes and foreground even on an idle learner.</summary>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
@@ -100,6 +77,29 @@ public sealed class RangePlacementAdmissionTests
         {
             windows[3] = windows[3] with { Resources = sample };
             return Check(state, move, windows, trace.Clock);
+        }
+    }
+
+    /// <summary>Checks that requires pinned control and successful foreground.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task NeedsPinnedControlAndForeground()
+    {
+        var (trace, state, move, windows) = Candidate();
+
+        _ = await Assert.That(With(null)).IsEqualTo(Veto.Missing);
+        _ = await Assert.That(With(Control with { ControlP99Ticks = 500000 })).IsEqualTo(Veto.Latency);
+        _ = await Assert.That(With(Control with { ControlRequestsPerSecond = 11 })).IsEqualTo(Veto.Throughput);
+        _ = await Assert.That(With(Control with { DiskBytesPerSecond = 9L << 20 })).IsEqualTo(Veto.Disk);
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(state, static input => Configure(input, Control with { DiskBytesPerSecond = 0 }).Validate());
+        var demand = windows[0].Demand;
+        windows[0] = windows[0] with { Demand = demand with { Rows = [demand.Rows[0] with { Ambiguous = 1 }] } };
+        _ = await Assert.That(Check(state, move, windows, trace.Clock)).IsEqualTo(Veto.Foreground);
+        return;
+
+        Veto With(RangeForegroundBudget? budget)
+        {
+            return Check(Configure(state, budget), move, windows, trace.Clock);
         }
     }
 
@@ -135,8 +135,6 @@ public sealed class RangePlacementAdmissionTests
         return (trace, state, choice, windows);
     }
 
-    private static RangePlacementIntent MissingRecommendation() => throw new InvalidOperationException("Expected a replica recommendation.");
-
     private static CatalogCheckpoint Configure(CatalogCheckpoint state, RangeForegroundBudget? control)
     {
         var ranges = state.Ranges!;
@@ -149,4 +147,6 @@ public sealed class RangePlacementAdmissionTests
         var next = metadata with { Budget = budget with { Hosts = hosts.ToImmutable() }, Policy = policy };
         return state with { Ranges = ranges with { Metadata = next } };
     }
+
+    private static RangePlacementIntent MissingRecommendation() => throw new InvalidOperationException("Expected a replica recommendation.");
 }

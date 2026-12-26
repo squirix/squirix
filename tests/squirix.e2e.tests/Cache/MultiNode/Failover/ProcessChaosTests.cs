@@ -111,13 +111,6 @@ public sealed class ProcessChaosTests
         await VerifyRestartAsync(control, endpoints, ranges, histories, partitionKey, cancellationToken);
     }
 
-    /// <summary>Replays a saved artifact without starting any server.</summary>
-    /// <param name="cancellationToken">Test cancellation token.</param>
-    [Test]
-    [Explicit]
-    public async Task SavedHistoryHasLegalOrder(CancellationToken cancellationToken) =>
-        _ = await Assert.That(await RegisterHistoryFile.CheckAsync(Required("SQUIRIX_CHAOS_HISTORY"), cancellationToken)).IsEmpty();
-
     /// <summary>Read the stopped voters mounted read-only during the all-down interval.</summary>
     /// <param name="cancellationToken">Test cancellation.</param>
     /// <exception cref="InvalidDataException">The number of stopped voters is unsupported.</exception>
@@ -145,6 +138,155 @@ public sealed class ProcessChaosTests
         var path = Path.Join(Required("SQUIRIX_CHAOS_CONTROL"), file);
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(effects, HistoryJsonContext.Default.Effects), cancellationToken);
     }
+
+    /// <summary>Replays a saved artifact without starting any server.</summary>
+    /// <param name="cancellationToken">Test cancellation token.</param>
+    [Test]
+    [Explicit]
+    public async Task SavedHistoryHasLegalOrder(CancellationToken cancellationToken) =>
+        _ = await Assert.That(await RegisterHistoryFile.CheckAsync(Required("SQUIRIX_CHAOS_HISTORY"), cancellationToken)).IsEmpty();
+
+    private static async Task AssertConfirmedAsync(ICache<string> cache, Dictionary<string, string> confirmed, CancellationToken cancellationToken)
+    {
+        foreach (var (key, expected) in confirmed)
+        {
+            var actual = await cache.GetValueAsync(key, cancellationToken);
+            _ = await Assert.That(actual.Found).IsTrue().Because($"confirmed key {key} must survive recovery");
+            _ = await Assert.That(actual.Value).IsEqualTo(expected).Because($"confirmed value of {key} must survive recovery intact");
+        }
+    }
+
+    private static ValueTask<ISquirixClient> ConnectAsync(string[] endpoints, CancellationToken cancellationToken) => SquirixClient.ConnectAsync(
+        options =>
+        {
+            foreach (var endpoint in endpoints)
+                options.Endpoints.Add(new Uri(endpoint));
+            var token = Required("SQUIRIX_CHAOS_TOKEN");
+            options.BearerTokenProvider = _ => ValueTask.FromResult(token);
+        },
+        cancellationToken);
+
+    private static string DiskPayload(int seed)
+    {
+        var value = new byte[64 * 1024];
+        for (var offset = 0; offset < value.Length; offset += SHA256.HashSizeInBytes)
+            _ = SHA256.HashData(BitConverter.GetBytes(offset ^ seed), value.AsSpan(offset, SHA256.HashSizeInBytes));
+        return Convert.ToBase64String(value);
+    }
+
+    private static string Missing(string name) => throw new InvalidOperationException($"{name} must be set by the process chaos runner.");
+
+    private static List<RegisterEffectAudit.Effect> MissingEffects() => throw new InvalidDataException("Missing effects.");
+
+    private static async Task<HistoryJsonContext.PartitionEvidence> ProbePartitionAsync(string prefix, string[] endpoints, string key, CancellationToken token)
+    {
+        var order = JsonSerializer.Deserialize(await File.ReadAllTextAsync(prefix + ".partition", token), HistoryJsonContext.Default.Int32Array);
+        if (order == null || order.Length != endpoints.Length || new HashSet<int>(order).Count != order.Length)
+            throw new InvalidDataException("Incomplete partition assignment.");
+
+        // Use the same range as the target register, in a separate cache with no concurrent writers.
+        const string cacheName = "partition-probe";
+        var majority = order[^1];
+        await using var voter = await ConnectAsync([endpoints[majority]], token);
+        var cache = await voter.GetCacheAsync<long>(cacheName, token);
+        var (read, _) = await FailoverSteps.RecoverAsync(cache, key, 1L, Stopwatch.GetTimestamp(), [], token);
+        _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, 1L));
+
+        var minority = order[..(order.Length / 2)];
+        var probes = new Task<string[]>[minority.Length];
+        for (var i = 0; i < minority.Length; i++)
+            probes[i] = DynamicMinorityNativeProbe.VerifyIsolatedAsync(new Uri(endpoints[minority[i]]), Required("SQUIRIX_CHAOS_TOKEN"), cacheName, key, token);
+
+        var refusals = await Task.WhenAll(probes);
+        var retained = await cache.GetValueAsync(key, token);
+        _ = await Assert.That((retained.Found, retained.Value)).IsEqualTo((true, 1L));
+        return new HistoryJsonContext.PartitionEvidence(key, majority, minority, refusals, read.Value, retained.Value);
+    }
+
+    private static async Task ReadBackAsync(
+        string control,
+        string[] endpoints,
+        List<(RegisterHistory History, string[] Keys, string Path)> histories,
+        string? partitionKey,
+        CancellationToken cancellationToken)
+    {
+        var readback = new long[endpoints.Length];
+        for (var index = 0; index < endpoints.Length; index++)
+        {
+            await using var recovered = await ConnectAsync([endpoints[index]], cancellationToken);
+            var cache = await recovered.GetCacheAsync<long>("process-chaos", cancellationToken);
+            foreach (var history in histories)
+                await VerifyHistoryAsync(cache, history, index == endpoints.Length - 1, cancellationToken);
+
+            if (partitionKey != null)
+            {
+                var isolated = await recovered.GetCacheAsync<long>("partition-probe", cancellationToken);
+                var result = await isolated.GetValueAsync(partitionKey, cancellationToken);
+                _ = await Assert.That((result.Found, result.Value)).IsEqualTo((true, 1L));
+                readback[index] = result.Value;
+            }
+        }
+
+        if (partitionKey != null)
+        {
+            var report = JsonSerializer.Serialize(new HistoryJsonContext.Recovery(partitionKey, readback), HistoryJsonContext.Default.RecoveryInfo);
+            await File.WriteAllTextAsync(Path.Join(control, "partition-recovery.json"), report, cancellationToken);
+        }
+    }
+
+    private static async Task<List<RegisterEffectAudit.Effect>> ReadEffectsAsync(string control, string file, CancellationToken token)
+    {
+        var raw = await File.ReadAllBytesAsync(Path.Join(control, file), token);
+        return JsonSerializer.Deserialize(raw, HistoryJsonContext.Default.Effects) ?? MissingEffects();
+    }
+
+    private static async Task<DynamicTopologyProbe.Interval[]> ReadRangesAsync(string control, string[] endpoints, CancellationToken cancellationToken)
+    {
+        var map = await DynamicTopologyProbe.ReadInitialMapAsync(new Uri(endpoints[0]), endpoints.Length, cancellationToken, Required("SQUIRIX_CHAOS_TOKEN"));
+        var path = Path.Join(control, "target-group");
+        await File.WriteAllTextAsync(path + ".tmp", map.Ownership[0].Group, cancellationToken);
+        File.Move(path + ".tmp", path);
+        return map.Ownership;
+    }
+
+    private static async Task ReadRecoveredAsync(ICache<long> cache, string key, RegisterHistory history, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(1));
+        while (true)
+        {
+            try
+            {
+                _ = await history.ReadRegisterAsync(cache, key, timeout.Token);
+                return;
+            }
+            catch (SquirixTransportException exception) when (exception.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded)
+            {
+                // Every failed call has already been captured.
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, timeout.Token);
+        }
+    }
+
+    private static async Task<string> RequireDiskRefusalAsync(ICache<string> cache, string key, CancellationToken cancellationToken)
+    {
+        var pending = DiskPayload(0);
+        CommitOutcomeUnknownException? refusal = null;
+        try
+        {
+            await cache.SetAsync(key, pending, cancellationToken: cancellationToken);
+        }
+        catch (CommitOutcomeUnknownException exception)
+        {
+            refusal = exception;
+        }
+
+        _ = await Assert.That(refusal).IsNotNull().Because("the full owner must return the unknown-commit contract for its failed local append");
+        return refusal!.ToString();
+    }
+
+    private static string Required(string name) => Environment.GetEnvironmentVariable(name) ?? Missing(name);
 
     private static async Task<(string? Isolated, long RecoveredAt)> RunStepAsync(
         RegisterWorkload workload,
@@ -182,85 +324,6 @@ public sealed class ProcessChaosTests
             _ = done.TrySetResult();
             await RegisterHistoryFile.SaveAfterAsync(running, failure, (prefix + ".history.json", workload.History), false);
         }
-    }
-
-    private static async Task AssertConfirmedAsync(ICache<string> cache, Dictionary<string, string> confirmed, CancellationToken cancellationToken)
-    {
-        foreach (var (key, expected) in confirmed)
-        {
-            var actual = await cache.GetValueAsync(key, cancellationToken);
-            _ = await Assert.That(actual.Found).IsTrue().Because($"confirmed key {key} must survive recovery");
-            _ = await Assert.That(actual.Value).IsEqualTo(expected).Because($"confirmed value of {key} must survive recovery intact");
-        }
-    }
-
-    private static ValueTask<ISquirixClient> ConnectAsync(string[] endpoints, CancellationToken cancellationToken) => SquirixClient.ConnectAsync(
-        options =>
-        {
-            foreach (var endpoint in endpoints)
-                options.Endpoints.Add(new Uri(endpoint));
-            var token = Required("SQUIRIX_CHAOS_TOKEN");
-            options.BearerTokenProvider = _ => ValueTask.FromResult(token);
-        },
-        cancellationToken);
-
-    private static string DiskPayload(int seed)
-    {
-        var value = new byte[64 * 1024];
-        for (var offset = 0; offset < value.Length; offset += SHA256.HashSizeInBytes)
-            _ = SHA256.HashData(BitConverter.GetBytes(offset ^ seed), value.AsSpan(offset, SHA256.HashSizeInBytes));
-        return Convert.ToBase64String(value);
-    }
-
-    private static async Task<DynamicTopologyProbe.Interval[]> ReadRangesAsync(string control, string[] endpoints, CancellationToken cancellationToken)
-    {
-        var map = await DynamicTopologyProbe.ReadInitialMapAsync(
-            new Uri(endpoints[0]), endpoints.Length, cancellationToken, Required("SQUIRIX_CHAOS_TOKEN"));
-        var path = Path.Join(control, "target-group");
-        await File.WriteAllTextAsync(path + ".tmp", map.Ownership[0].Group, cancellationToken);
-        File.Move(path + ".tmp", path);
-        return map.Ownership;
-    }
-
-    private static string Missing(string name) => throw new InvalidOperationException($"{name} must be set by the process chaos runner.");
-
-    private static async Task ReadRecoveredAsync(ICache<long> cache, string key, RegisterHistory history, CancellationToken cancellationToken)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(1));
-        while (true)
-        {
-            try
-            {
-                _ = await history.ReadRegisterAsync(cache, key, timeout.Token);
-                return;
-            }
-            catch (SquirixTransportException exception) when (exception.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded)
-            {
-                // Every failed call has already been captured.
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, timeout.Token);
-        }
-    }
-
-    private static string Required(string name) => Environment.GetEnvironmentVariable(name) ?? Missing(name);
-
-    private static async Task<string> RequireDiskRefusalAsync(ICache<string> cache, string key, CancellationToken cancellationToken)
-    {
-        var pending = DiskPayload(0);
-        CommitOutcomeUnknownException? refusal = null;
-        try
-        {
-            await cache.SetAsync(key, pending, cancellationToken: cancellationToken);
-        }
-        catch (CommitOutcomeUnknownException exception)
-        {
-            refusal = exception;
-        }
-
-        _ = await Assert.That(refusal).IsNotNull().Because("the full owner must return the unknown-commit contract for its failed local append");
-        return refusal!.ToString();
     }
 
     private static async Task VerifyHistoryAsync(ICache<long> cache, (RegisterHistory History, string[] Keys, string Path) entry, bool last, CancellationToken cancellationToken)
@@ -328,44 +391,13 @@ public sealed class ProcessChaosTests
             await restartedCache.SetAsync(key, 1L, cancellationToken: cancellationToken);
     }
 
-    private static async Task<List<RegisterEffectAudit.Effect>> ReadEffectsAsync(string control, string file, CancellationToken token)
-    {
-        var raw = await File.ReadAllBytesAsync(Path.Join(control, file), token);
-        return JsonSerializer.Deserialize(raw, HistoryJsonContext.Default.Effects) ?? MissingEffects();
-    }
-
-    private static async Task ReadBackAsync(
-        string control,
+    private static async Task<HistoryJsonContext.PartitionEvidence?> WaitForFaultRecoveryAsync(
+        string prefix,
+        RegisterHistory history,
+        ICache<long> cache,
+        string? probeKey,
         string[] endpoints,
-        List<(RegisterHistory History, string[] Keys, string Path)> histories,
-        string? partitionKey,
         CancellationToken cancellationToken)
-    {
-        var readback = new long[endpoints.Length];
-        for (var index = 0; index < endpoints.Length; index++)
-        {
-            await using var recovered = await ConnectAsync([endpoints[index]], cancellationToken);
-            var cache = await recovered.GetCacheAsync<long>("process-chaos", cancellationToken);
-            foreach (var history in histories)
-                await VerifyHistoryAsync(cache, history, index == endpoints.Length - 1, cancellationToken);
-
-            if (partitionKey != null)
-            {
-                var isolated = await recovered.GetCacheAsync<long>("partition-probe", cancellationToken);
-                var result = await isolated.GetValueAsync(partitionKey, cancellationToken);
-                _ = await Assert.That((result.Found, result.Value)).IsEqualTo((true, 1L));
-                readback[index] = result.Value;
-            }
-        }
-
-        if (partitionKey != null)
-        {
-            var report = JsonSerializer.Serialize(new HistoryJsonContext.Recovery(partitionKey, readback), HistoryJsonContext.Default.RecoveryInfo);
-            await File.WriteAllTextAsync(Path.Join(control, "partition-recovery.json"), report, cancellationToken);
-        }
-    }
-
-    private static async Task<HistoryJsonContext.PartitionEvidence?> WaitForFaultRecoveryAsync(string prefix, RegisterHistory history, ICache<long> cache, string? probeKey, string[] endpoints, CancellationToken cancellationToken)
     {
         await Progress.WaitForFileAsync(prefix + ".active", cancellationToken);
         var active = history.EventCount;
@@ -379,50 +411,20 @@ public sealed class ProcessChaosTests
             await File.WriteAllTextAsync(prefix + ".probe-done", "done", cancellationToken);
         }
 
-        var partition = File.Exists(prefix + ".partition")
-            ? await ProbePartitionAsync(prefix, endpoints, history.Keys[0], cancellationToken)
-            : null;
+        var partition = File.Exists(prefix + ".partition") ? await ProbePartitionAsync(prefix, endpoints, history.Keys[0], cancellationToken) : null;
 
         // The controller keeps the fault active until it sees the complete observation.
         await Progress.WaitForFileAsync(prefix + ".closing", cancellationToken);
         var closing = history.EventCount;
-        await File.WriteAllTextAsync(prefix + ".pending", JsonSerializer.Serialize(new HistoryJsonContext.Overlap(active, closing, partition), HistoryJsonContext.Default.OverlapInfo), cancellationToken);
+        await File.WriteAllTextAsync(
+            prefix + ".pending",
+            JsonSerializer.Serialize(new HistoryJsonContext.Overlap(active, closing, partition), HistoryJsonContext.Default.OverlapInfo),
+            cancellationToken);
         File.Move(prefix + ".pending", prefix + ".overlap");
         await Progress.WaitForFileAsync(prefix + ".done", cancellationToken);
         await File.WriteAllTextAsync(prefix + ".recovered", history.EventCount.ToString(CultureInfo.InvariantCulture), cancellationToken);
         return partition;
     }
-
-    private static async Task<HistoryJsonContext.PartitionEvidence> ProbePartitionAsync(
-        string prefix, string[] endpoints, string key, CancellationToken token)
-    {
-        var order = JsonSerializer.Deserialize(await File.ReadAllTextAsync(prefix + ".partition", token), HistoryJsonContext.Default.Int32Array);
-        if (order == null || order.Length != endpoints.Length || new HashSet<int>(order).Count != order.Length)
-            throw new InvalidDataException("Incomplete partition assignment.");
-
-        // Use the same range as the target register, in a separate cache with no concurrent writers.
-        const string cacheName = "partition-probe";
-        var majority = order[^1];
-        await using var voter = await ConnectAsync([endpoints[majority]], token);
-        var cache = await voter.GetCacheAsync<long>(cacheName, token);
-        var (read, _) = await FailoverSteps.RecoverAsync(cache, key, 1L, Stopwatch.GetTimestamp(), [], token);
-        _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, 1L));
-
-        var minority = order[..(order.Length / 2)];
-        var probes = new Task<string[]>[minority.Length];
-        for (var i = 0; i < minority.Length; i++)
-        {
-            probes[i] = DynamicMinorityNativeProbe.VerifyIsolatedAsync(
-                new Uri(endpoints[minority[i]]), Required("SQUIRIX_CHAOS_TOKEN"), cacheName, key, token);
-        }
-
-        var refusals = await Task.WhenAll(probes);
-        var retained = await cache.GetValueAsync(key, token);
-        _ = await Assert.That((retained.Found, retained.Value)).IsEqualTo((true, 1L));
-        return new HistoryJsonContext.PartitionEvidence(key, majority, minority, refusals, read.Value, retained.Value);
-    }
-
-    private static List<RegisterEffectAudit.Effect> MissingEffects() => throw new InvalidDataException("Missing effects.");
 
     private static class Progress
     {

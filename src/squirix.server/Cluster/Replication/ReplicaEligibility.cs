@@ -67,6 +67,30 @@ internal sealed class ReplicaEligibility
         return needed <= 0 ? int.MaxValue : needed;
     }
 
+    /// <summary>Returns whether the participant may count toward a write quorum.</summary>
+    /// <param name="replicaIndex">Zero-based replica slot.</param>
+    /// <returns><see langword="true" /> only for a verified ready participant.</returns>
+    internal bool CanCountInWriteQuorum(int replicaIndex) => IsReady(replicaIndex);
+
+    /// <summary>Returns whether the participant may vote in an election.</summary>
+    /// <param name="replicaIndex">Zero-based replica slot.</param>
+    /// <returns><see langword="true" /> only for a verified ready participant.</returns>
+    internal bool CanVote(int replicaIndex) => IsReady(replicaIndex);
+
+    /// <summary>Clears the retained progress of a participant, so the next report is not compared with an earlier one.</summary>
+    /// <param name="replicaIndex">Zero-based replica slot.</param>
+    /// <remarks>A ready participant moves to catching up; catching up and recovering keep their state.</remarks>
+    internal void Forget(int replicaIndex)
+    {
+        ValidateIndex(replicaIndex);
+        lock (_sync)
+        {
+            _progress[replicaIndex] = default;
+            if (_states[replicaIndex] == ReplicaParticipantState.Ready)
+                _states[replicaIndex] = ReplicaParticipantState.CatchingUp;
+        }
+    }
+
     /// <summary>Returns whether a majority of the slots may count in the write quorum.</summary>
     /// <param name="configuration">The effective voting configuration, if it differs from a stable full table.</param>
     /// <returns><see langword="true" /> when the configured write majorities are verified ready.</returns>
@@ -89,16 +113,6 @@ internal sealed class ReplicaEligibility
         }
     }
 
-    /// <summary>Returns whether the participant may count toward a write quorum.</summary>
-    /// <param name="replicaIndex">Zero-based replica slot.</param>
-    /// <returns><see langword="true" /> only for a verified ready participant.</returns>
-    internal bool CanCountInWriteQuorum(int replicaIndex) => IsReady(replicaIndex);
-
-    /// <summary>Returns whether the participant may vote in an election.</summary>
-    /// <param name="replicaIndex">Zero-based replica slot.</param>
-    /// <returns><see langword="true" /> only for a verified ready participant.</returns>
-    internal bool CanVote(int replicaIndex) => IsReady(replicaIndex);
-
     /// <summary>Returns the state and the last retained progress report of a participant, read together.</summary>
     /// <param name="replicaIndex">Zero-based replica slot.</param>
     /// <returns>The participant state and its retained progress report.</returns>
@@ -107,20 +121,6 @@ internal sealed class ReplicaEligibility
         ValidateIndex(replicaIndex);
         lock (_sync)
             return (_states[replicaIndex], _progress[replicaIndex]);
-    }
-
-    /// <summary>Clears the retained progress of a participant, so the next report is not compared with an earlier one.</summary>
-    /// <param name="replicaIndex">Zero-based replica slot.</param>
-    /// <remarks>A ready participant moves to catching up; catching up and recovering keep their state.</remarks>
-    internal void Forget(int replicaIndex)
-    {
-        ValidateIndex(replicaIndex);
-        lock (_sync)
-        {
-            _progress[replicaIndex] = default;
-            if (_states[replicaIndex] == ReplicaParticipantState.Ready)
-                _states[replicaIndex] = ReplicaParticipantState.CatchingUp;
-        }
     }
 
     /// <summary>Returns the participant state.</summary>
@@ -177,8 +177,7 @@ internal sealed class ReplicaEligibility
             var previous = _progress[replicaIndex];
             _states[replicaIndex] = ReplicaParticipantState.CatchingUp;
             if (!previous.TopologyFingerprint.IsEmpty && (progress.NextIndex < previous.NextIndex || progress.MatchIndex < previous.MatchIndex ||
-                                                          progress.CommitIndex < previous.CommitIndex ||
-                                                          progress.LastTerm < previous.LastTerm))
+                                                          progress.CommitIndex < previous.CommitIndex || progress.LastTerm < previous.LastTerm))
                 return false;
 
             _progress[replicaIndex] = progress.WithOwnedFingerprint();

@@ -97,13 +97,13 @@ internal sealed class GroupIdempotencyState
     private readonly Lock _sync = new();
     private readonly TimeProvider _timeProvider;
 
+    /// <summary>The outcomes given up to make room since the store was created; written under <see cref="_sync" />.</summary>
+    private long _capacityEvictions;
+
     private int _outcomesRebuilt;
 
     /// <summary>The state of the rebuild in progress; <see langword="null" /> outside a rebuild. Guarded by <see cref="_sync" />.</summary>
     private GroupOutcomeRebuild? _rebuild;
-
-    /// <summary>The outcomes given up to make room since the store was created; written under <see cref="_sync" />.</summary>
-    private long _capacityEvictions;
 
     /// <summary>Initializes a new instance of the <see cref="GroupIdempotencyState" /> class.</summary>
     /// <param name="capacity">The maximum number of retained records; new reservations are rejected at capacity.</param>
@@ -126,7 +126,13 @@ internal sealed class GroupIdempotencyState
     /// <exception cref="ArgumentOutOfRangeException">
     /// The capacity or the byte bound is not positive, or a retention is negative or <paramref name="minRetention" /> exceeds <paramref name="retention" />.
     /// </exception>
-    internal GroupIdempotencyState(int capacity, TimeSpan retention, TimeProvider timeProvider, TimeSpan? minRetention = null, long maxOutcomeBytes = DefaultMaxOutcomeBytes, bool rangeImage = false)
+    internal GroupIdempotencyState(
+        int capacity,
+        TimeSpan retention,
+        TimeProvider timeProvider,
+        TimeSpan? minRetention = null,
+        long maxOutcomeBytes = DefaultMaxOutcomeBytes,
+        bool rangeImage = false)
     {
         if (capacity <= 0)
             throw new ArgumentOutOfRangeException(nameof(capacity), "Idempotency capacity must be positive.");
@@ -156,19 +162,22 @@ internal sealed class GroupIdempotencyState
         }
     }
 
-    internal GroupRetryHistory RetryHistory => _records.RetryHistory is { } history ? history : throw new InvalidOperationException("Range retries require the applied range image.");
-
     /// <summary>Gets the maximum number of retained idempotency records.</summary>
     internal int Capacity => _limits.Capacity;
 
-    /// <summary>Gets how long a resolved outcome remains retrievable after it is resolved.</summary>
-    internal TimeSpan Retention => _limits.Retention;
-
-    /// <summary>Gets how long a resolved outcome is always retrievable.</summary>
-    internal TimeSpan MinRetention => _limits.MinRetention;
+    /// <summary>Gets the number of resolved outcomes given up to make room, not expired, since the store was created.</summary>
+    /// <remarks>
+    /// It counts the oldest outcome a full store gives up to admit an operation, the outcomes an applied entry trims while the store is over
+    /// its capacity, and the outcomes given up to keep the outcome bytes within <see cref="MaxOutcomeBytes" />; a rebuild of the committed
+    /// log entries keeps the newest outcomes it has room for and counts nothing.
+    /// </remarks>
+    internal long CapacityEvictions => Interlocked.Read(ref _capacityEvictions);
 
     /// <summary>Gets the most snapshot bytes the retained outcomes take before a new reservation needs an older outcome to make way.</summary>
     internal long MaxOutcomeBytes => _limits.MaxOutcomeBytes;
+
+    /// <summary>Gets how long a resolved outcome is always retrievable.</summary>
+    internal TimeSpan MinRetention => _limits.MinRetention;
 
     /// <summary>Gets the bytes charged against <see cref="MaxOutcomeBytes" /> now: the snapshot bytes of the resolved outcomes and the expected outcomes of the pins.</summary>
     internal long OutcomeBytes
@@ -186,13 +195,11 @@ internal sealed class GroupIdempotencyState
     /// </summary>
     internal bool OutcomesRebuilt => Volatile.Read(ref _outcomesRebuilt) != 0;
 
-    /// <summary>Gets the number of resolved outcomes given up to make room, not expired, since the store was created.</summary>
-    /// <remarks>
-    /// It counts the oldest outcome a full store gives up to admit an operation, the outcomes an applied entry trims while the store is over
-    /// its capacity, and the outcomes given up to keep the outcome bytes within <see cref="MaxOutcomeBytes" />; a rebuild of the committed
-    /// log entries keeps the newest outcomes it has room for and counts nothing.
-    /// </remarks>
-    internal long CapacityEvictions => Interlocked.Read(ref _capacityEvictions);
+    /// <summary>Gets how long a resolved outcome remains retrievable after it is resolved.</summary>
+    internal TimeSpan Retention => _limits.Retention;
+
+    internal GroupRetryHistory RetryHistory =>
+        _records.RetryHistory is { } history ? history : throw new InvalidOperationException("Range retries require the applied range image.");
 
     /// <summary>Computes what a new reservation is charged against the record capacity and the outcome byte bound.</summary>
     /// <param name="kind">The record kind.</param>
@@ -204,21 +211,6 @@ internal sealed class GroupIdempotencyState
     /// <returns>The charged outcome bytes; zero for a record kind that answers no retry, which takes no record slot either.</returns>
     internal static long ReservationCharge(GroupRecordKind kind, string scope, string operationId, int fingerprintLength, int outcomeLength, int routingKeyLength = 0) =>
         GroupOutcomeTable.AnswersRetries(kind) ? GroupSnapshotStore.OutcomeEncodedLength(scope, operationId, fingerprintLength, outcomeLength, routingKeyLength) : 0L;
-
-    internal void ObserveDiscarded(string id, ReadOnlySpan<byte> key) => _records.RetryHistory?.Observe(id, key);
-
-    /// <summary>Records that the outcomes of the committed log entries are rebuilt, so a miss now means no outcome is retained.</summary>
-    /// <remarks>Pins admitted past the capacity while the rebuild ran are made up for here: the outcomes with the oldest log indexes are evicted until the store fits.</remarks>
-    internal void MarkOutcomesRebuilt()
-    {
-        lock (_sync)
-        {
-            (_rebuild ?? new GroupOutcomeRebuild()).TrimTo(_records, Capacity + _records.ExemptPins, _timeProvider);
-            _rebuild = null;
-        }
-
-        Volatile.Write(ref _outcomesRebuilt, 1);
-    }
 
     /// <summary>Starts a rebuild of the outcomes of the committed log entries, dropping the state of a rebuild that failed part-way.</summary>
     internal void BeginOutcomeRebuild()
@@ -256,17 +248,21 @@ internal sealed class GroupIdempotencyState
         }
     }
 
-    /// <summary>Determines whether some record carried by a journal index at or below <paramref name="index" /> is not yet resolved.</summary>
-    /// <param name="index">The highest journal index to consider.</param>
-    /// <returns><see langword="true" /> when an unresolved record is carried at or below <paramref name="index" />.</returns>
-    /// <remarks>
-    /// A snapshot exports resolved outcomes only, so compacting through <paramref name="index" /> while this holds would drop an
-    /// in-flight outcome together with its journal frame.
-    /// </remarks>
-    internal bool HasUnresolvedThrough(ulong index)
+    /// <summary>Recovery may already have rebuilt a later suffix. Never remove its result or an unresolved pin.</summary>
+    /// <param name="collected">The observations collected so far.</param>
+    internal void ForgetCollected(in GroupIdempotencyRecord collected)
     {
         lock (_sync)
-            return _records.HasUnresolvedThrough(index);
+        {
+            var key = GroupOperationKey.Of(in collected);
+            if (!_records.TryGetValue(key, out var stored))
+                return;
+            var record = stored.Record;
+            if (record.IsResolved && record.Kind == collected.Kind && record.LogIndex == collected.LogIndex && record.Term == collected.Term &&
+                record.RoutingKey.Span.SequenceEqual(collected.RoutingKey.Span) && record.OperationFingerprint.Span.SequenceEqual(collected.OperationFingerprint.Span) &&
+                record.OutcomePayload.Span.SequenceEqual(collected.OutcomePayload.Span))
+                _ = _records.TryDrop(key, out _);
+        }
     }
 
     /// <summary>Tells whether new reservations would all be admitted without evicting any resolved outcome.</summary>
@@ -284,6 +280,19 @@ internal sealed class GroupIdempotencyState
             _records.Expire(_order);
             return _records.Count - _records.ExemptPins + newRecords <= Capacity && _records.Bytes + newBytes <= MaxOutcomeBytes;
         }
+    }
+
+    /// <summary>Determines whether some record carried by a journal index at or below <paramref name="index" /> is not yet resolved.</summary>
+    /// <param name="index">The highest journal index to consider.</param>
+    /// <returns><see langword="true" /> when an unresolved record is carried at or below <paramref name="index" />.</returns>
+    /// <remarks>
+    /// A snapshot exports resolved outcomes only, so compacting through <paramref name="index" /> while this holds would drop an
+    /// in-flight outcome together with its journal frame.
+    /// </remarks>
+    internal bool HasUnresolvedThrough(ulong index)
+    {
+        lock (_sync)
+            return _records.HasUnresolvedThrough(index);
     }
 
     /// <summary>
@@ -309,6 +318,79 @@ internal sealed class GroupIdempotencyState
                 return record.IsResolved ? GroupIdempotencyLookup.Found : GroupIdempotencyLookup.Unresolved;
             record = default;
             return GroupIdempotencyLookup.Mismatch;
+        }
+    }
+
+    /// <summary>Records that the outcomes of the committed log entries are rebuilt, so a miss now means no outcome is retained.</summary>
+    /// <remarks>Pins admitted past the capacity while the rebuild ran are made up for here: the outcomes with the oldest log indexes are evicted until the store fits.</remarks>
+    internal void MarkOutcomesRebuilt()
+    {
+        lock (_sync)
+        {
+            (_rebuild ?? new GroupOutcomeRebuild()).TrimTo(_records, Capacity + _records.ExemptPins, _timeProvider);
+            _rebuild = null;
+        }
+
+        Volatile.Write(ref _outcomesRebuilt, 1);
+    }
+
+    internal void ObserveDiscarded(string id, ReadOnlySpan<byte> key) => _records.RetryHistory?.Observe(id, key);
+
+    /// <summary>Records the resolved outcome of a committed log entry a group applier applied.</summary>
+    /// <param name="record">The resolved record built from the applied entry; its resolution time is the leader time of the decision.</param>
+    /// <exception cref="ArgumentException">The record is not resolved.</exception>
+    /// <exception cref="InvalidOperationException">The outcomes of the committed log entries are not rebuilt yet.</exception>
+    /// <remarks>
+    ///     <para>
+    ///     A resolved outcome of the same identity with the same or a newer log index is kept. Otherwise the outcome is stored and replaces
+    ///     the record of its identity, a pin included: the pin of the entry is resolved by it, and a pin of a later append of the same
+    ///     operation gives way too, as the operation is committed and a retry must find its outcome.
+    ///     </para>
+    ///     <para>
+    ///     Its age is counted from the decision time on this node's wall clock, as a rebuild counts it, so the outcome leaves the store
+    ///     about when the leader's does. A decision time ahead of this clock counts as age zero, and an outcome already past retention is
+    ///     swept on the next access.
+    ///     </para>
+    ///     <para>
+    ///     The entry is committed and its effect is already in memory, so its outcome is never refused. It evicts only outcomes past the
+    ///     minimum retention, so the store may hold more than <see cref="Capacity" /> records until retention ages them out.
+    ///     </para>
+    /// </remarks>
+    internal void RecordCommittedOutcome(in GroupIdempotencyRecord record)
+    {
+        if (record.IsUnresolved)
+            throw new ArgumentException("A committed outcome must be resolved.", nameof(record));
+
+        if (!OutcomesRebuilt)
+            throw new InvalidOperationException("The outcomes of the committed log entries are not rebuilt yet.");
+
+        lock (_sync)
+        {
+            _records.Expire(_order);
+            var key = GroupOperationKey.Of(in record);
+            var known = _records.TryGetValue(key, out var stored);
+            if (known && stored.Record.IsResolved && stored.Record.LogIndex >= record.LogIndex)
+                return;
+
+            // The record of the identity, if any, is replaced or dropped below; it goes first so the trim never counts or evicts it.
+            if (known)
+                _ = _records.TryDrop(key, out _);
+
+            // An expiration or a leader-term no-op answers no retry: its pin, if any, was resolved by dropping it, and no outcome is kept.
+            if (!GroupOutcomeTable.AnswersRetries(record.Kind))
+                return;
+
+            // Make room for the outcome by trimming the oldest outcomes past the minimum retention; younger ones stay and the store exceeds its
+            // capacity or its byte bound.
+            var size = GroupOutcomeTable.SizeOf(in record);
+            _ = TryMakeRoom(int.MaxValue, size);
+
+            var age = _timeProvider.GetUtcNow().UtcDateTime - record.ResolvedUtc!.Value;
+            age = age > TimeSpan.Zero ? age : TimeSpan.Zero;
+            var anchor = _timeProvider.GetTimestamp();
+            var sequence = _order.NextSequence();
+            _order.Add(key, sequence, anchor, age);
+            _records.Put(key, new GroupStoredOutcome(record, anchor, age, sequence, size));
         }
     }
 
@@ -455,82 +537,6 @@ internal sealed class GroupIdempotencyState
         }
     }
 
-    /// <summary>Recovery may already have rebuilt a later suffix. Never remove its result or an unresolved pin.</summary>
-    /// <param name="collected">The observations collected so far.</param>
-    internal void ForgetCollected(in GroupIdempotencyRecord collected)
-    {
-        lock (_sync)
-        {
-            var key = GroupOperationKey.Of(in collected);
-            if (!_records.TryGetValue(key, out var stored))
-                return;
-            var record = stored.Record;
-            if (record.IsResolved && record.Kind == collected.Kind && record.LogIndex == collected.LogIndex &&
-                record.Term == collected.Term && record.RoutingKey.Span.SequenceEqual(collected.RoutingKey.Span) &&
-                record.OperationFingerprint.Span.SequenceEqual(collected.OperationFingerprint.Span) &&
-                record.OutcomePayload.Span.SequenceEqual(collected.OutcomePayload.Span))
-                _ = _records.TryDrop(key, out _);
-        }
-    }
-
-    /// <summary>Records the resolved outcome of a committed log entry a group applier applied.</summary>
-    /// <param name="record">The resolved record built from the applied entry; its resolution time is the leader time of the decision.</param>
-    /// <exception cref="ArgumentException">The record is not resolved.</exception>
-    /// <exception cref="InvalidOperationException">The outcomes of the committed log entries are not rebuilt yet.</exception>
-    /// <remarks>
-    ///     <para>
-    ///     A resolved outcome of the same identity with the same or a newer log index is kept. Otherwise the outcome is stored and replaces
-    ///     the record of its identity, a pin included: the pin of the entry is resolved by it, and a pin of a later append of the same
-    ///     operation gives way too, as the operation is committed and a retry must find its outcome.
-    ///     </para>
-    ///     <para>
-    ///     Its age is counted from the decision time on this node's wall clock, as a rebuild counts it, so the outcome leaves the store
-    ///     about when the leader's does. A decision time ahead of this clock counts as age zero, and an outcome already past retention is
-    ///     swept on the next access.
-    ///     </para>
-    ///     <para>
-    ///     The entry is committed and its effect is already in memory, so its outcome is never refused. It evicts only outcomes past the
-    ///     minimum retention, so the store may hold more than <see cref="Capacity" /> records until retention ages them out.
-    ///     </para>
-    /// </remarks>
-    internal void RecordCommittedOutcome(in GroupIdempotencyRecord record)
-    {
-        if (record.IsUnresolved)
-            throw new ArgumentException("A committed outcome must be resolved.", nameof(record));
-
-        if (!OutcomesRebuilt)
-            throw new InvalidOperationException("The outcomes of the committed log entries are not rebuilt yet.");
-
-        lock (_sync)
-        {
-            _records.Expire(_order);
-            var key = GroupOperationKey.Of(in record);
-            var known = _records.TryGetValue(key, out var stored);
-            if (known && stored.Record.IsResolved && stored.Record.LogIndex >= record.LogIndex)
-                return;
-
-            // The record of the identity, if any, is replaced or dropped below; it goes first so the trim never counts or evicts it.
-            if (known)
-                _ = _records.TryDrop(key, out _);
-
-            // An expiration or a leader-term no-op answers no retry: its pin, if any, was resolved by dropping it, and no outcome is kept.
-            if (!GroupOutcomeTable.AnswersRetries(record.Kind))
-                return;
-
-            // Make room for the outcome by trimming the oldest outcomes past the minimum retention; younger ones stay and the store exceeds its
-            // capacity or its byte bound.
-            var size = GroupOutcomeTable.SizeOf(in record);
-            _ = TryMakeRoom(int.MaxValue, size);
-
-            var age = _timeProvider.GetUtcNow().UtcDateTime - record.ResolvedUtc!.Value;
-            age = age > TimeSpan.Zero ? age : TimeSpan.Zero;
-            var anchor = _timeProvider.GetTimestamp();
-            var sequence = _order.NextSequence();
-            _order.Add(key, sequence, anchor, age);
-            _records.Put(key, new GroupStoredOutcome(record, anchor, age, sequence, size));
-        }
-    }
-
     /// <summary>Releases one reservation only when it is still unresolved and has the expected durable coordinates.</summary>
     /// <param name="scope">Operation scope.</param>
     /// <param name="operationId">Operation identifier.</param>
@@ -545,8 +551,7 @@ internal sealed class GroupIdempotencyState
             var key = new GroupOperationKey(scope, operationId);
             var known = _records.TryGetValue(key, out var stored);
             var record = stored.Record;
-            var releasable = known && !record.IsResolved && record.LogIndex == logIndex && record.Term == term &&
-                (expectedKind == null || expectedKind == record.Kind);
+            var releasable = known && !record.IsResolved && record.LogIndex == logIndex && record.Term == term && (expectedKind == null || expectedKind == record.Kind);
             return releasable && _records.TryDrop(key, out _);
         }
     }
@@ -590,6 +595,16 @@ internal sealed class GroupIdempotencyState
         }
     }
 
+    private void RestoreSnapshot(IReadOnlyList<GroupIdempotencyRecord> records, DateTime capturedUtc, in RetainedLogIndexes retained)
+    {
+        lock (_sync)
+        {
+            _records.Expire(_order);
+            GroupIdempotencyRecord.ThrowIfOutcomeUnresolved(records);
+            _records.ReplaceWithSnapshot(records, capturedUtc, in retained, _order, in _limits);
+        }
+    }
+
     /// <summary>
     /// Makes room for one record: while the store is at capacity, or the outcome bytes and <paramref name="incomingBytes" /> exceed
     /// <see cref="MaxOutcomeBytes" />, evicts the oldest resolved outcomes that are at least as old as the minimum retention.
@@ -615,15 +630,5 @@ internal sealed class GroupIdempotencyState
             _ = Interlocked.Add(ref _capacityEvictions, evicted);
 
         return counted && (_records.Bytes + incomingBytes <= MaxOutcomeBytes || _records.Bytes == 0L);
-    }
-
-    private void RestoreSnapshot(IReadOnlyList<GroupIdempotencyRecord> records, DateTime capturedUtc, in RetainedLogIndexes retained)
-    {
-        lock (_sync)
-        {
-            _records.Expire(_order);
-            GroupIdempotencyRecord.ThrowIfOutcomeUnresolved(records);
-            _records.ReplaceWithSnapshot(records, capturedUtc, in retained, _order, in _limits);
-        }
     }
 }

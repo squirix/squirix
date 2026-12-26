@@ -24,6 +24,42 @@ public sealed class UnseededLogTests : ServerUnitTestBase
 
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
+    /// <summary>An unseeded log refuses a heartbeat, a probe and an append with entries, reporting term and last index zero.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AppendsAreRefused(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-unseeded-append");
+        await using var log = OpenLog(dir);
+        await log.OpenAsync(cancellationToken);
+
+        var heartbeat = await log.AppendAsync(new FollowerLogAppendRequest("leader", 3UL, 0UL, 0UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Empty), cancellationToken);
+        var probe = await log.AppendAsync(new FollowerLogAppendRequest("leader", 3UL, 5UL, 2UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Empty), cancellationToken);
+        var entries = await log.AppendAsync(FollowerFoundationScenario.Append("leader", 1UL, 3UL, "a"), cancellationToken);
+        var topology = await log.AppendAsync(FollowerFoundationScenario.Append("leader", 1UL, 3UL, "a"), Fingerprint, 1UL, cancellationToken);
+
+        _ = await Assert.That((heartbeat.Success, heartbeat.RefusalCode, heartbeat.CurrentTerm, heartbeat.LastLogIndex)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL, 0UL));
+        _ = await Assert.That((probe.Success, probe.RefusalCode, probe.CurrentTerm, probe.LastLogIndex)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL, 0UL));
+        _ = await Assert.That((entries.Success, entries.RefusalCode, entries.CurrentTerm, entries.LastLogIndex)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL, 0UL));
+        _ = await Assert.That((topology.Success, topology.RefusalCode, topology.CurrentTerm, topology.LastLogIndex)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL, 0UL));
+    }
+
+    /// <summary>An unseeded log refuses the commit advance and the applied advance.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CommitAndAppliedAreRefused(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-unseeded-commit");
+        await using var log = OpenLog(dir);
+        await log.OpenAsync(cancellationToken);
+
+        var local = await log.AdvanceCommitAsync(1UL, cancellationToken);
+        var applied = await log.AdvanceAppliedAsync(1UL, cancellationToken);
+
+        _ = await Assert.That((local.Success, local.RefusalCode, local.CommitIndex)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL));
+        _ = await Assert.That((applied.Success, applied.RefusalCode, applied.AppliedIndex)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL));
+    }
+
     /// <summary>A fresh log holds the unseeded record in both metadata slots, so each slot alone reads it.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -43,7 +79,8 @@ public sealed class UnseededLogTests : ServerUnitTestBase
 
             var read = GroupMetadataSlots.Select(alone);
 
-            _ = await Assert.That((read.Status, read.Slot, read.Metadata.MemberState, read.Metadata.BootstrapOffered)).IsEqualTo((GroupMetadataReadStatus.Valid, slot, GroupMemberState.Unseeded, false));
+            _ = await Assert.That((read.Status, read.Slot, read.Metadata.MemberState, read.Metadata.BootstrapOffered))
+                            .IsEqualTo((GroupMetadataReadStatus.Valid, slot, GroupMemberState.Unseeded, false));
         }
     }
 
@@ -86,6 +123,33 @@ public sealed class UnseededLogTests : ServerUnitTestBase
         _ = await Assert.That((await GroupMetadataFile.ReadAsync(GroupStoragePaths.GetMetadataPath(dir, GroupId), cancellationToken)).BootstrapOffered).IsFalse();
     }
 
+    /// <summary>Every refusal persists nothing: the metadata file keeps its bytes, and the log keeps term zero and no vote.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RefusalsLeaveMetadataUntouched(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-unseeded-bytes");
+        await using var log = OpenLog(dir);
+        await log.OpenAsync(cancellationToken);
+        var path = GroupStoragePaths.GetMetadataPath(dir, GroupId);
+        var before = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
+        var snapshot = new GroupSnapshot(GroupId, Fingerprint, 1UL, 1UL, 1UL, 1UL, [], DateTime.UnixEpoch);
+
+        _ = await log.AppendAsync(FollowerFoundationScenario.Append("leader", 1UL, 3UL, "a"), cancellationToken);
+        _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
+        _ = await log.AdvanceAppliedAsync(1UL, cancellationToken);
+        _ = await FollowerSnapshotScenario.BeginAsync(log, 1UL, 3UL, cancellationToken);
+        _ = await log.CompleteStateInstallAsync(snapshot, Leader(3UL), cancellationToken);
+        _ = await log.CheckPreVoteAsync(new ElectionVoteRequest("node-b", 5UL, 0UL, 0UL), cancellationToken);
+        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", 5UL, 0UL, 0UL), cancellationToken);
+        _ = await log.ObserveTermAsync(7UL, cancellationToken);
+
+        var after = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
+        await SequenceAssert.EqualAsync(before, after);
+        var status = await log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.CurrentTerm, status.VotedFor, status.LastLogIndex, status.CommitIndex)).IsEqualTo((0UL, string.Empty, 0UL, 0UL));
+    }
+
     /// <summary>A published snapshot without metadata or log fails readiness: the vote memory of the group is gone.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -102,42 +166,6 @@ public sealed class UnseededLogTests : ServerUnitTestBase
         _ = await Assert.That(ex.Message).Contains("metadata is missing while the snapshot file exists", StringComparison.Ordinal);
         _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
         _ = await Assert.That(File.Exists(GroupStoragePaths.GetMetadataPath(dir, GroupId))).IsFalse();
-    }
-
-    /// <summary>An unseeded log refuses a heartbeat, a probe and an append with entries, reporting term and last index zero.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AppendsAreRefused(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-unseeded-append");
-        await using var log = OpenLog(dir);
-        await log.OpenAsync(cancellationToken);
-
-        var heartbeat = await log.AppendAsync(new FollowerLogAppendRequest("leader", 3UL, 0UL, 0UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Empty), cancellationToken);
-        var probe = await log.AppendAsync(new FollowerLogAppendRequest("leader", 3UL, 5UL, 2UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Empty), cancellationToken);
-        var entries = await log.AppendAsync(FollowerFoundationScenario.Append("leader", 1UL, 3UL, "a"), cancellationToken);
-        var topology = await log.AppendAsync(FollowerFoundationScenario.Append("leader", 1UL, 3UL, "a"), Fingerprint, 1UL, cancellationToken);
-
-        _ = await Assert.That((heartbeat.Success, heartbeat.RefusalCode, heartbeat.CurrentTerm, heartbeat.LastLogIndex)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL, 0UL));
-        _ = await Assert.That((probe.Success, probe.RefusalCode, probe.CurrentTerm, probe.LastLogIndex)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL, 0UL));
-        _ = await Assert.That((entries.Success, entries.RefusalCode, entries.CurrentTerm, entries.LastLogIndex)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL, 0UL));
-        _ = await Assert.That((topology.Success, topology.RefusalCode, topology.CurrentTerm, topology.LastLogIndex)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL, 0UL));
-    }
-
-    /// <summary>An unseeded log refuses the commit advance and the applied advance.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CommitAndAppliedAreRefused(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-unseeded-commit");
-        await using var log = OpenLog(dir);
-        await log.OpenAsync(cancellationToken);
-
-        var local = await log.AdvanceCommitAsync(1UL, cancellationToken);
-        var applied = await log.AdvanceAppliedAsync(1UL, cancellationToken);
-
-        _ = await Assert.That((local.Success, local.RefusalCode, local.CommitIndex)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL));
-        _ = await Assert.That((applied.Success, applied.RefusalCode, applied.AppliedIndex)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL));
     }
 
     /// <summary>An unseeded log refuses a state transfer from a leader that did not check the term ceiling, a snapshot capture and a compaction.</summary>
@@ -180,33 +208,6 @@ public sealed class UnseededLogTests : ServerUnitTestBase
         _ = await Assert.That(observed).IsEqualTo(0UL);
         var status = await log.GetStatusAsync(cancellationToken);
         _ = await Assert.That((status.CurrentTerm, status.VotedFor)).IsEqualTo((0UL, string.Empty));
-    }
-
-    /// <summary>Every refusal persists nothing: the metadata file keeps its bytes, and the log keeps term zero and no vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RefusalsLeaveMetadataUntouched(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-unseeded-bytes");
-        await using var log = OpenLog(dir);
-        await log.OpenAsync(cancellationToken);
-        var path = GroupStoragePaths.GetMetadataPath(dir, GroupId);
-        var before = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
-        var snapshot = new GroupSnapshot(GroupId, Fingerprint, 1UL, 1UL, 1UL, 1UL, [], DateTime.UnixEpoch);
-
-        _ = await log.AppendAsync(FollowerFoundationScenario.Append("leader", 1UL, 3UL, "a"), cancellationToken);
-        _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
-        _ = await log.AdvanceAppliedAsync(1UL, cancellationToken);
-        _ = await FollowerSnapshotScenario.BeginAsync(log, 1UL, 3UL, cancellationToken);
-        _ = await log.CompleteStateInstallAsync(snapshot, Leader(3UL), cancellationToken);
-        _ = await log.CheckPreVoteAsync(new ElectionVoteRequest("node-b", 5UL, 0UL, 0UL), cancellationToken);
-        _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", 5UL, 0UL, 0UL), cancellationToken);
-        _ = await log.ObserveTermAsync(7UL, cancellationToken);
-
-        var after = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
-        await SequenceAssert.EqualAsync(before, after);
-        var status = await log.GetStatusAsync(cancellationToken);
-        _ = await Assert.That((status.CurrentTerm, status.VotedFor, status.LastLogIndex, status.CommitIndex)).IsEqualTo((0UL, string.Empty, 0UL, 0UL));
     }
 
     private static FollowerLog OpenLog(TempDirectory dir) => new(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);

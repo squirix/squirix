@@ -12,18 +12,18 @@ internal sealed class SingleConsumerWorker<T> : IDisposable
 {
     private const int DefaultStopBudgetSeconds = 30;
 
+    /// <summary>Guards the queue and the completed flag; it is a monitor rather than a <see cref="Lock" /> because the idle consumer waits on it.</summary>
+    private readonly object _gate = new();
+
     private readonly Action<T> _handler;
     private readonly Action<T, Exception> _onFault;
     private readonly Action? _onStopTimeout;
-
-    /// <summary>Guards the queue and the completed flag; it is a monitor rather than a <see cref="Lock" /> because the idle consumer waits on it.</summary>
-    private readonly object _gate = new();
     private readonly Queue<QueuedItem> _queue = new();
-    private readonly ManualResetEvent _stopped = new(false);
     private readonly TimeSpan _stopBudget;
+    private readonly ManualResetEvent _stopped = new(false);
     private readonly Thread _thread;
-    private bool _completed;
     private int _abandoned;
+    private bool _completed;
     private int _disposed;
 
     /// <summary>Initializes a new instance of the <see cref="SingleConsumerWorker{T}" /> class.</summary>
@@ -59,45 +59,6 @@ internal sealed class SingleConsumerWorker<T> : IDisposable
         // Disposal never throws; the callback is the reporting channel, and a failure of the channel
         // itself has nowhere to go without global state, so it is discarded by design.
         _ = Isolated.Run(_onStopTimeout, static callback => callback());
-    }
-
-    /// <summary>
-    /// Marks the worker as completed and waits up to <paramref name="budget" /> for the consumer thread to drain the queued items and exit, then releases
-    /// its resources.
-    /// </summary>
-    /// <param name="budget">How long to wait for the consumer thread.</param>
-    /// <returns>
-    /// <see langword="false" /> when the thread is still running a handler after <paramref name="budget" />: the items it has not yet taken are refused with
-    /// <see cref="ObjectDisposedException" /> instead of run, and the queue and the thread are leaked because the handler may still use them. Otherwise
-    /// <see langword="true" />, including a repeated call and a call from a handler, which cannot wait for its own thread and returns at once; the thread
-    /// then exits once the queued items are drained.
-    /// </returns>
-    internal bool TryStop(TimeSpan budget)
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 1)
-            return true;
-
-        // Completion is atomic with enqueueing: an item is either queued before it and drained, or refused after it.
-        lock (_gate)
-        {
-            _completed = true;
-            Monitor.Pulse(_gate);
-        }
-
-        if (Thread.CurrentThread == _thread)
-            return true;
-
-        if (!_stopped.WaitOne(budget))
-        {
-            Volatile.Write(ref _abandoned, 1);
-
-            // The thread may have finished between the expiry and the flag; then nothing is leaked and there is nothing to report.
-            if (!_stopped.WaitOne(0))
-                return false;
-        }
-
-        _stopped.Dispose();
-        return true;
     }
 
     /// <summary>Enqueues an item and returns a <see cref="Task" /> that completes when the handler has run (or faulted) on the dedicated worker thread.</summary>
@@ -140,11 +101,60 @@ internal sealed class SingleConsumerWorker<T> : IDisposable
             InvokeOnFault(item, new ObjectDisposedException(typeof(SingleConsumerWorker<T>).FullName));
     }
 
+    /// <summary>
+    /// Marks the worker as completed and waits up to <paramref name="budget" /> for the consumer thread to drain the queued items and exit, then releases
+    /// its resources.
+    /// </summary>
+    /// <param name="budget">How long to wait for the consumer thread.</param>
+    /// <returns>
+    /// <see langword="false" /> when the thread is still running a handler after <paramref name="budget" />: the items it has not yet taken are refused with
+    /// <see cref="ObjectDisposedException" /> instead of run, and the queue and the thread are leaked because the handler may still use them. Otherwise
+    /// <see langword="true" />, including a repeated call and a call from a handler, which cannot wait for its own thread and returns at once; the thread
+    /// then exits once the queued items are drained.
+    /// </returns>
+    internal bool TryStop(TimeSpan budget)
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+            return true;
+
+        // Completion is atomic with enqueueing: an item is either queued before it and drained, or refused after it.
+        lock (_gate)
+        {
+            _completed = true;
+            Monitor.Pulse(_gate);
+        }
+
+        if (Thread.CurrentThread == _thread)
+            return true;
+
+        if (!_stopped.WaitOne(budget))
+        {
+            Volatile.Write(ref _abandoned, 1);
+
+            // The thread may have finished between the expiry and the flag; then nothing is leaked and there is nothing to report.
+            if (!_stopped.WaitOne(0))
+                return false;
+        }
+
+        _stopped.Dispose();
+        return true;
+    }
+
     private void InvokeOnFault(T item, Exception ex) =>
+
         // The onFault callback is the last reporting channel for a fire-and-forget fault. If it throws,
         // the fault has nowhere else to go without global state, so both failures are discarded by design
         // and the worker continues instead of crashing.
         _ = Isolated.Run((OnFault: _onFault, Item: item, Fault: ex), static state => state.OnFault(state.Item, state.Fault));
+
+    private void Refuse(QueuedItem work)
+    {
+        var refusal = new ObjectDisposedException(typeof(SingleConsumerWorker<T>).FullName);
+        if (work.Completion == null)
+            InvokeOnFault(work.Item, refusal);
+        else
+            _ = work.Completion.TrySetException(refusal);
+    }
 
     private void Run()
     {
@@ -166,6 +176,16 @@ internal sealed class SingleConsumerWorker<T> : IDisposable
         {
             _ = _stopped.Set();
         }
+    }
+
+    private void RunCompletion(QueuedItem work) => work.Completion?.RunIsolated(work.Item, _handler);
+
+    private void RunHandler(T item)
+    {
+        // Worker isolation: one bad item must not kill the consumer thread.
+        var failure = Isolated.Run((Handler: _handler, Item: item), static state => state.Handler(state.Item));
+        if (failure != null)
+            InvokeOnFault(item, failure);
     }
 
     private bool TryEnqueue(QueuedItem work)
@@ -190,25 +210,6 @@ internal sealed class SingleConsumerWorker<T> : IDisposable
 
             return _queue.TryDequeue(out work);
         }
-    }
-
-    private void Refuse(QueuedItem work)
-    {
-        var refusal = new ObjectDisposedException(typeof(SingleConsumerWorker<T>).FullName);
-        if (work.Completion == null)
-            InvokeOnFault(work.Item, refusal);
-        else
-            _ = work.Completion.TrySetException(refusal);
-    }
-
-    private void RunCompletion(QueuedItem work) => work.Completion?.RunIsolated(work.Item, _handler);
-
-    private void RunHandler(T item)
-    {
-        // Worker isolation: one bad item must not kill the consumer thread.
-        var failure = Isolated.Run((Handler: _handler, Item: item), static state => state.Handler(state.Item));
-        if (failure != null)
-            InvokeOnFault(item, failure);
     }
 
     [Immutable]

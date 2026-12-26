@@ -28,7 +28,6 @@ namespace Squirix.Server.Acorin.Cache;
     Justification = "Each member is one gated entry point of a cache group; moving some to another type would split the group lock invariants.")]
 internal sealed partial class Group<T>
 {
-    private readonly DeadlineIndex _deadlines;
     private readonly Eviction<T> _eviction;
     private readonly DeadlineAuthority _expiry;
     private readonly Footprint? _footprint;
@@ -53,7 +52,7 @@ internal sealed partial class Group<T>
         AdmissionBounds eviction,
         DeadlineAuthority expiry,
         Func<string, string, string>? groupForKey,
-        (Budget? Budget, Lock? Gate) synchronization,
+        (Memory.Budget? Budget, Lock? Gate) synchronization,
         (PayloadStore? Payloads, bool IndexRedisSlots) storage)
     {
         var (payloads, indexRedisSlots) = storage;
@@ -64,7 +63,7 @@ internal sealed partial class Group<T>
             _footprint = new Footprint(estimator, synchronization.Budget);
         _eviction = new Eviction<T>(eviction, expiry, groupForKey, _store);
         _expiry = expiry;
-        _deadlines = new DeadlineIndex(this);
+        ExpiredKeys = new DeadlineIndex(this);
         Reader = new GroupReader(this);
     }
 
@@ -80,9 +79,7 @@ internal sealed partial class Group<T>
     internal long EstimatedBytes => _footprint?.Read() ?? 0;
 
     /// <summary>Gets the keys past their deadline that no committed record removed yet, read from the deadline index.</summary>
-    internal DeadlineIndex ExpiredKeys => _deadlines;
-
-    internal Group<T> Snapshot => this;
+    internal DeadlineIndex ExpiredKeys { get; }
 
     internal bool IsEmpty
     {
@@ -93,11 +90,62 @@ internal sealed partial class Group<T>
         }
     }
 
-    internal GroupReader Reader { get; }
-
     internal KeyedSlotIndex<T>? Keyed => _store.Keyed;
 
+    internal GroupReader Reader { get; }
+
+    internal Group<T> Snapshot => this;
+
     private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
+
+    /// <summary>Observes and renews an adapter value under the same lock as local writes and removals.</summary>
+    /// <param name="key">The adapter key.</param>
+    /// <param name="refresh">Whether to omit the value from the result.</param>
+    /// <param name="cancellationToken">Cancellation token before taking the cache lock.</param>
+    /// <returns>The observed payload when requested and present.</returns>
+    /// <param name="prepared">The encoded key and hash for this operation.</param>
+    internal ReadOnlyMemory<byte>? AccessDistributed(SlotKey key, bool refresh, CancellationToken cancellationToken, scoped in PreparedAcorinKey prepared)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_lock)
+        {
+            if (!TryGetLiveLocked(key, out var node, in prepared))
+                return null;
+
+            var (payload, renewTo, expired) = RenewalAccess.Decide(Reader.ReadValueLocked(in node, in prepared), node.ExpiresUtc, UtcNow);
+            if (expired)
+            {
+                _ = RemoveLocked(key, in prepared);
+                return null;
+            }
+
+            if (renewTo is { } deadline)
+            {
+                _store.AdvanceGrowthLocked();
+                var previous = node.ExpiresUtc;
+                node.WriteExpiresUtc(deadline);
+                ExpiredKeys.MovedLocked(in node, previous);
+            }
+
+            node.RecordAccess();
+            return refresh ? null : payload;
+        }
+    }
+
+    /// <summary>Checks whether an observed live entry already covers the owner's current sliding deadline.</summary>
+    /// <param name="entry">The immutable entry observed by the read path.</param>
+    /// <returns>Whether the access can return without renewing an unexpired entry.</returns>
+    internal bool CanReadWithoutRenewal(SlotEntry<T> entry) => CanReadWithoutRenewal(entry.Value, entry.ExpiresUtc);
+
+    /// <summary>Checks whether an observed live value already covers the owner's current sliding deadline.</summary>
+    /// <param name="value">The stored value observed by the read path.</param>
+    /// <param name="expiresUtc">The stored absolute deadline of the value.</param>
+    /// <returns>Whether the access can return without renewing an unexpired entry.</returns>
+    internal bool CanReadWithoutRenewal(T? value, DateTime? expiresUtc)
+    {
+        var (_, renewTo, expired) = RenewalAccess.Decide(value, expiresUtc, UtcNow);
+        return !expired && renewTo == null;
+    }
 
     internal async IAsyncEnumerable<(SlotKey Key, SlotEntry<T> Entry)> EnumerateLiveAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -148,6 +196,12 @@ internal sealed partial class Group<T>
         }
     }
 
+    internal (bool Exists, SlotKey? Victim)? InspectGrant(SlotKey key, string group)
+    {
+        lock (_lock)
+            return _eviction.InspectGrantLocked(key, group);
+    }
+
     internal bool Remove(SlotKey key, CancellationToken cancellationToken, scoped in PreparedAcorinKey prepared)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -170,12 +224,24 @@ internal sealed partial class Group<T>
             {
                 _footprint?.ResizeForDeadline(this, key, in node, null);
                 node.WriteExpiresUtc(null);
-                _deadlines.MovedLocked(in node, previous);
+                ExpiredKeys.MovedLocked(in node, previous);
             }
 
             node.RecordAccess();
             return previous != null;
         }
+    }
+
+    internal SlotKey? SelectCapacityVictim(SlotKey key)
+    {
+        lock (_lock)
+            return _eviction.SelectCapacityVictimLocked(key);
+    }
+
+    internal (SlotKey Key, long Stamp)? SelectPressureVictim(string group)
+    {
+        lock (_lock)
+            return _eviction.SelectPressureVictimLocked(group);
     }
 
     internal bool Touch(SlotKey key, TimeSpan expiration, CancellationToken cancellationToken, scoped in PreparedAcorinKey prepared)
@@ -194,7 +260,7 @@ internal sealed partial class Group<T>
                 _footprint?.ResizeForDeadline(this, key, in node, expiresUtc);
 
             node.WriteExpiresUtc(expiresUtc);
-            _deadlines.MovedLocked(in node, previous);
+            ExpiredKeys.MovedLocked(in node, previous);
             node.RecordAccess();
             return true;
         }
@@ -222,76 +288,6 @@ internal sealed partial class Group<T>
             node.RecordAccess();
             return true;
         }
-    }
-
-    /// <summary>Checks whether an observed live entry already covers the owner's current sliding deadline.</summary>
-    /// <param name="entry">The immutable entry observed by the read path.</param>
-    /// <returns>Whether the access can return without renewing an unexpired entry.</returns>
-    internal bool CanReadWithoutRenewal(SlotEntry<T> entry) => CanReadWithoutRenewal(entry.Value, entry.ExpiresUtc);
-
-    /// <summary>Checks whether an observed live value already covers the owner's current sliding deadline.</summary>
-    /// <param name="value">The stored value observed by the read path.</param>
-    /// <param name="expiresUtc">The stored absolute deadline of the value.</param>
-    /// <returns>Whether the access can return without renewing an unexpired entry.</returns>
-    internal bool CanReadWithoutRenewal(T? value, DateTime? expiresUtc)
-    {
-        var (_, renewTo, expired) = RenewalAccess.Decide(value, expiresUtc, UtcNow);
-        return !expired && renewTo == null;
-    }
-
-    /// <summary>Observes and renews an adapter value under the same lock as local writes and removals.</summary>
-    /// <param name="key">The adapter key.</param>
-    /// <param name="refresh">Whether to omit the value from the result.</param>
-    /// <param name="cancellationToken">Cancellation token before taking the cache lock.</param>
-    /// <returns>The observed payload when requested and present.</returns>
-    /// <param name="prepared">The encoded key and hash for this operation.</param>
-    internal ReadOnlyMemory<byte>? AccessDistributed(SlotKey key, bool refresh, CancellationToken cancellationToken, scoped in PreparedAcorinKey prepared)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        lock (_lock)
-        {
-            if (!TryGetLiveLocked(key, out var node, in prepared))
-                return null;
-
-            var (payload, renewTo, expired) = RenewalAccess.Decide(
-                Reader.ReadValueLocked(in node, in prepared),
-                node.ExpiresUtc,
-                UtcNow);
-            if (expired)
-            {
-                _ = RemoveLocked(key, in prepared);
-                return null;
-            }
-
-            if (renewTo is { } deadline)
-            {
-                _store.AdvanceGrowthLocked();
-                var previous = node.ExpiresUtc;
-                node.WriteExpiresUtc(deadline);
-                _deadlines.MovedLocked(in node, previous);
-            }
-
-            node.RecordAccess();
-            return refresh ? null : payload;
-        }
-    }
-
-    internal SlotKey? SelectCapacityVictim(SlotKey key)
-    {
-        lock (_lock)
-            return _eviction.SelectCapacityVictimLocked(key);
-    }
-
-    internal (bool Exists, SlotKey? Victim)? InspectGrant(SlotKey key, string group)
-    {
-        lock (_lock)
-            return _eviction.InspectGrantLocked(key, group);
-    }
-
-    internal (SlotKey Key, long Stamp)? SelectPressureVictim(string group)
-    {
-        lock (_lock)
-            return _eviction.SelectPressureVictimLocked(group);
     }
 
     internal bool Upsert(
@@ -350,7 +346,7 @@ internal sealed partial class Group<T>
             keyed?.CompleteWrite(in node, key, stored, retiredRevision);
             _eviction.ReassignLocked(in node, normalized.ReplicaOrigin);
             _footprint?.Resize(in node, bytes.GetValueOrDefault());
-            _deadlines.MovedLocked(in node, previous);
+            ExpiredKeys.MovedLocked(in node, previous);
 
             // Installing a transferred value does not count as a client access.
             if (normalized.InheritedVersion == null)
@@ -391,87 +387,7 @@ internal sealed partial class Group<T>
             _eviction.Remove(bounded);
 
         node.MarkRemoved();
-        _deadlines.CompactLocked();
-    }
-
-    internal sealed class GroupReader
-    {
-        private readonly Group<T> _owner;
-
-        internal GroupReader(Group<T> owner)
-        {
-            _owner = owner;
-        }
-
-        /// <summary>Reads the entry of a key, without the cache lock unless a writer gets in the way or the read must change the cache.</summary>
-        /// <param name="key">The key to read.</param>
-        /// <param name="live">
-        /// <see langword="true" /> to read only a live entry, which counts as an access for the eviction policy and removes an entry past its deadline;
-        /// <see langword="false" /> to read the stored entry, past its deadline or not, without changing the cache.
-        /// </param>
-        /// <param name="read">The fields of the entry.</param>
-        /// <returns><see langword="true" /> when the key holds an entry to return.</returns>
-        /// <remarks>Policy tracking uses the observed node. Reinserting the same key creates a different node.</remarks>
-        internal bool TryRead(SlotKey key, bool live, out CacheEntryRead<T> read) => TryRead(
-            new CacheLookupKey(key.Namespace, key.Key),
-            _owner._store.Keyed == null ? key.GetHashCode() : 0,
-            live,
-            out read);
-
-        internal bool TryRead(in CacheLookupKey key, int hash, bool live, out CacheEntryRead<T> read, scoped in PreparedAcorinKey prepared = default)
-        {
-            var outcome = _owner._store.Read(in key, hash, out read, out var observed, in prepared);
-            if (outcome == CacheReadOutcome.Absent)
-                return false;
-
-            if (outcome != CacheReadOutcome.Present || (live && _owner.IsExpired(read.ExpiresUtc)))
-                return TryReadWithLock(in key, hash, live, out read, in prepared);
-
-            if (live && _owner._eviction.Enabled)
-                observed.RecordAccess();
-            return true;
-        }
-
-        internal T? ReadValueLocked(in CacheSlot<T> node, scoped in PreparedAcorinKey prepared = default) =>
-            _owner._store.Keyed is { } keyed ? keyed.ReadValue(in node, in prepared) : node.Value;
-
-        internal bool IsLiveKey(SlotKey key)
-        {
-            lock (_owner._lock)
-                return _owner._store.TryGetLocked(key, out var node) && !_owner.IsExpired(node.ExpiresUtc);
-        }
-
-        internal bool CheckLiveLocked(ref CacheSlot<T> node, bool touchOrder, scoped in PreparedAcorinKey prepared)
-        {
-            if (_owner.IsExpired(node.ExpiresUtc))
-            {
-                _owner._store.RemoveLocked(in node, in prepared);
-                _owner.UntrackLocked(in node);
-                node = default;
-                return false;
-            }
-
-            if (touchOrder)
-                node.RecordAccess();
-
-            return true;
-        }
-
-        private bool TryReadWithLock(in CacheLookupKey key, int hash, bool live, out CacheEntryRead<T> read, scoped in PreparedAcorinKey prepared)
-        {
-            lock (_owner._lock)
-            {
-                if (_owner._store.TryGetLocked(in key, hash, out var node, in prepared) && (!live || CheckLiveLocked(ref node, true, in prepared)))
-                {
-                    var stored = node.ReadLocked();
-                    read = stored with { Value = ReadValueLocked(in node, in prepared) };
-                    return true;
-                }
-            }
-
-            read = default;
-            return false;
-        }
+        ExpiredKeys.CompactLocked();
     }
 
     /// <summary>The deadline index: a heap of deadlines, earliest first, apart from skipped keys, with one canonical item per entry, at or before its deadline.</summary>
@@ -486,13 +402,12 @@ internal sealed partial class Group<T>
     /// </remarks>
     internal sealed class DeadlineIndex
     {
+        private const int CompactionBatchSize = 8;
         private const int RemoveBatchSize = 1024;
 
-        private const int CompactionBatchSize = 8;
-
         private readonly Group<T> _owner;
-        private PriorityQueue<Deadline, long> _heap = new();
         private PriorityQueue<Deadline, long>? _draining;
+        private PriorityQueue<Deadline, long> _heap = new();
 
         internal DeadlineIndex(Group<T> owner)
         {
@@ -507,80 +422,6 @@ internal sealed partial class Group<T>
                 return [];
 
             return ListDue(groups, nowUtc.Ticks, max, include);
-        }
-
-        /// <summary>Lists the keys whose deadline passed and that no committed record removed yet.</summary>
-        /// <param name="nowUtc">The instant the deadlines are compared with.</param>
-        /// <param name="max">The most keys listed.</param>
-        /// <param name="include">Picks the keys to list; the others are skipped but stay due.</param>
-        /// <returns>The listed keys.</returns>
-        /// <remarks>
-        /// Pops the heap while its top is due, at most four items per key asked for, so the work under the cache lock and the allocations follow
-        /// the expired entries, not the stored ones. A stale item is dropped, and one whose entry has a later deadline is put back with it; both
-        /// count toward the four. Every current item is pushed back, listed or not, since only a
-        /// committed record removes its entry. A listed item keeps its place. A skipped one goes behind every item due before this call, so
-        /// keys the caller skips, such as those of a group whose leader is away, cannot hold back the keys it can expire.
-        /// </remarks>
-        internal IReadOnlyList<SlotKey> ListExpired(DateTime nowUtc, int max, Func<SlotKey, bool> include)
-        {
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
-            ArgumentNullException.ThrowIfNull(include);
-            if (_owner._expiry != DeadlineAuthority.CommittedRecords)
-                return [];
-
-            lock (_owner._lock)
-                return ListDue([_owner], nowUtc.Ticks, max, include);
-        }
-
-        /// <summary>Removes the entries whose deadline passed on the cache clock.</summary>
-        /// <returns>The number of entries removed.</returns>
-        /// <remarks>Pops the due items in batches of <see cref="RemoveBatchSize" /> per cache lock hold, so a large backlog cannot stall writers.</remarks>
-        internal int RemoveExpired()
-        {
-            if (_owner._expiry != DeadlineAuthority.LocalClock)
-                return 0;
-
-            var removed = 0;
-            int examined;
-            do
-            {
-                lock (_owner._lock)
-                {
-                    (examined, var batchRemoved) = RemoveDueLocked(_owner.UtcNow.Ticks, RemoveBatchSize);
-                    removed += batchRemoved;
-                }
-            }
-            while (examined == RemoveBatchSize);
-
-            return removed;
-        }
-
-        /// <summary>Records the deadline just set on a stored entry only when it appeared or moved earlier: a later deadline needs no new item.</summary>
-        /// <param name="node">The entry, carrying its new deadline.</param>
-        /// <param name="previous">The deadline the entry had before, or <see langword="null" /> for none.</param>
-        internal void MovedLocked(in CacheSlot<T> node, DateTime? previous)
-        {
-            var expiresUtc = node.ExpiresUtc;
-            if (previous == expiresUtc)
-                return;
-
-            // Until a deadline diverges, the previous entry deadline is also the date in the heap.
-            var saved = _owner._store.DeferredDeadline(node.Slot);
-            var scheduled = saved ?? previous?.Ticks;
-            if (expiresUtc is { } moved && (scheduled == null || moved.Ticks < scheduled))
-                RecordLocked(in node);
-            else if (saved == null && scheduled != null)
-                _owner._store.SetDeferredDeadline(node.Slot, scheduled);
-        }
-
-        /// <summary>Records the current deadline and advances compaction under the cache lock.</summary>
-        /// <param name="node">The stored entry.</param>
-        internal void RecordLocked(in CacheSlot<T> node)
-        {
-            if (node.ExpiresUtc is not { } deadline)
-                return;
-            Index(in node, deadline.Ticks);
-            CompactLocked();
         }
 
         /// <summary>Reclaims an oversized deadline heap a bounded number of records at a time under the write lock.</summary>
@@ -618,6 +459,89 @@ internal sealed partial class Group<T>
                 _draining = null;
         }
 
+        /// <summary>Lists the keys whose deadline passed and that no committed record removed yet.</summary>
+        /// <param name="nowUtc">The instant the deadlines are compared with.</param>
+        /// <param name="max">The most keys listed.</param>
+        /// <param name="include">Picks the keys to list; the others are skipped but stay due.</param>
+        /// <returns>The listed keys.</returns>
+        /// <remarks>
+        /// Pops the heap while its top is due, at most four items per key asked for, so the work under the cache lock and the allocations follow
+        /// the expired entries, not the stored ones. A stale item is dropped, and one whose entry has a later deadline is put back with it; both
+        /// count toward the four. Every current item is pushed back, listed or not, since only a
+        /// committed record removes its entry. A listed item keeps its place. A skipped one goes behind every item due before this call, so
+        /// keys the caller skips, such as those of a group whose leader is away, cannot hold back the keys it can expire.
+        /// </remarks>
+        internal IReadOnlyList<SlotKey> ListExpired(DateTime nowUtc, int max, Func<SlotKey, bool> include)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
+            ArgumentNullException.ThrowIfNull(include);
+            if (_owner._expiry != DeadlineAuthority.CommittedRecords)
+                return [];
+
+            lock (_owner._lock)
+                return ListDue([_owner], nowUtc.Ticks, max, include);
+        }
+
+        /// <summary>Records the deadline just set on a stored entry only when it appeared or moved earlier: a later deadline needs no new item.</summary>
+        /// <param name="node">The entry, carrying its new deadline.</param>
+        /// <param name="previous">The deadline the entry had before, or <see langword="null" /> for none.</param>
+        internal void MovedLocked(in CacheSlot<T> node, DateTime? previous)
+        {
+            var expiresUtc = node.ExpiresUtc;
+            if (previous == expiresUtc)
+                return;
+
+            // Until a deadline diverges, the previous entry deadline is also the date in the heap.
+            var saved = _owner._store.DeferredDeadline(node.Slot);
+            var scheduled = saved ?? previous?.Ticks;
+            if (expiresUtc is { } moved && (scheduled == null || moved.Ticks < scheduled))
+                RecordLocked(in node);
+            else if (saved == null && scheduled != null)
+                _owner._store.SetDeferredDeadline(node.Slot, scheduled);
+        }
+
+        /// <summary>Records the current deadline and advances compaction under the cache lock.</summary>
+        /// <param name="node">The stored entry.</param>
+        internal void RecordLocked(in CacheSlot<T> node)
+        {
+            if (node.ExpiresUtc is not { } deadline)
+                return;
+            Index(in node, deadline.Ticks);
+            CompactLocked();
+        }
+
+        /// <summary>Removes the entries whose deadline passed on the cache clock.</summary>
+        /// <returns>The number of entries removed.</returns>
+        /// <remarks>Pops the due items in batches of <see cref="RemoveBatchSize" /> per cache lock hold, so a large backlog cannot stall writers.</remarks>
+        internal int RemoveExpired()
+        {
+            if (_owner._expiry != DeadlineAuthority.LocalClock)
+                return 0;
+
+            var removed = 0;
+            int examined;
+            do
+            {
+                lock (_owner._lock)
+                {
+                    (examined, var batchRemoved) = RemoveDueLocked(_owner.UtcNow.Ticks, RemoveBatchSize);
+                    removed += batchRemoved;
+                }
+            }
+            while (examined == RemoveBatchSize);
+
+            return removed;
+        }
+
+        private static void EnqueueHead(DeadlineIndex index, PriorityQueue<DeadlineIndex, long> heads, long nowTicks)
+        {
+            lock (index._owner._lock)
+            {
+                if (index.TryPeek(out var priority) && priority <= nowTicks)
+                    heads.Enqueue(index, priority);
+            }
+        }
+
         /// <summary>Lists the due keys the caller includes and pushes every due item that is still current back, as <see cref="ListExpired" /> tells.</summary>
         /// <param name="groups">The cache groups to inspect.</param>
         /// <param name="nowTicks">The current time, in UTC ticks.</param>
@@ -631,7 +555,7 @@ internal sealed partial class Group<T>
             List<(DeadlineIndex Index, Deadline Item, long Priority)>? due = null;
             var heads = new PriorityQueue<DeadlineIndex, long>(groups.Length);
             foreach (var group in groups)
-                EnqueueHead(group._deadlines, heads, nowTicks);
+                EnqueueHead(group.ExpiredKeys, heads, nowTicks);
 
             try
             {
@@ -644,15 +568,6 @@ internal sealed partial class Group<T>
             }
 
             return listed;
-        }
-
-        private static void EnqueueHead(DeadlineIndex index, PriorityQueue<DeadlineIndex, long> heads, long nowTicks)
-        {
-            lock (index._owner._lock)
-            {
-                if (index.TryPeek(out var priority) && priority <= nowTicks)
-                    heads.Enqueue(index, priority);
-            }
         }
 
         private static void Requeue(List<(DeadlineIndex Index, Deadline Item, long Priority)>? due)
@@ -690,20 +605,6 @@ internal sealed partial class Group<T>
             }
         }
 
-        private bool TryPopDue(long nowTicks, out Deadline item, out long priority)
-        {
-            var heap = _heap;
-            if (_draining is { } source && source.TryPeek(out _, out var oldPriority) && (!heap.TryPeek(out _, out var newPriority) || oldPriority < newPriority))
-                heap = source;
-
-            if (!heap.TryPeek(out item, out priority) || priority > nowTicks)
-                return false;
-            _ = heap.Dequeue();
-            if (heap.Count == 0 && heap == _draining)
-                _draining = null;
-            return true;
-        }
-
         /// <summary>Pushes the canonical item of an entry, which makes every other item of the entry stale.</summary>
         /// <param name="node">The entry.</param>
         /// <param name="ticks">The deadline of the item, in UTC ticks.</param>
@@ -712,33 +613,6 @@ internal sealed partial class Group<T>
             _owner._store.SetDeferredDeadline(node.Slot, null);
             node.IndexedGeneration++;
             _heap.Enqueue(new Deadline(node.Identity, ticks, node.Slot, node.IndexedGeneration), ticks);
-        }
-
-        /// <summary>Tells what a popped item stands for, putting it back when its entry has a later deadline.</summary>
-        /// <param name="item">The item popped.</param>
-        /// <param name="node">The current occupant when the item is due.</param>
-        /// <returns>
-        /// <see langword="true" /> when the item names a stored entry with the deadline it recorded; <see langword="false" /> when it was dropped as
-        /// stale or put back with the later deadline of its entry.
-        /// </returns>
-        private bool TryResolve(in Deadline item, out CacheSlot<T> node)
-        {
-            node = _owner._store.ResolveSlotLocked(item.Slot, item.Identity);
-            if (!node.Exists || node.IndexedGeneration != item.Generation)
-                return false;
-
-            if (node.ExpiresUtc is not { } expires)
-            {
-                _owner._store.SetDeferredDeadline(node.Slot, null);
-                node.IndexedGeneration++;
-                return false;
-            }
-
-            if (expires.Ticks <= item.Ticks)
-                return true;
-
-            Index(in node, expires.Ticks);
-            return false;
         }
 
         /// <summary>Removes the entries whose deadline passed, examining at most a batch of heap items.</summary>
@@ -772,6 +646,47 @@ internal sealed partial class Group<T>
             return true;
         }
 
+        private bool TryPopDue(long nowTicks, out Deadline item, out long priority)
+        {
+            var heap = _heap;
+            if (_draining is { } source && source.TryPeek(out _, out var oldPriority) && (!heap.TryPeek(out _, out var newPriority) || oldPriority < newPriority))
+                heap = source;
+
+            if (!heap.TryPeek(out item, out priority) || priority > nowTicks)
+                return false;
+            _ = heap.Dequeue();
+            if (heap.Count == 0 && heap == _draining)
+                _draining = null;
+            return true;
+        }
+
+        /// <summary>Tells what a popped item stands for, putting it back when its entry has a later deadline.</summary>
+        /// <param name="item">The item popped.</param>
+        /// <param name="node">The current occupant when the item is due.</param>
+        /// <returns>
+        /// <see langword="true" /> when the item names a stored entry with the deadline it recorded; <see langword="false" /> when it was dropped as
+        /// stale or put back with the later deadline of its entry.
+        /// </returns>
+        private bool TryResolve(in Deadline item, out CacheSlot<T> node)
+        {
+            node = _owner._store.ResolveSlotLocked(item.Slot, item.Identity);
+            if (!node.Exists || node.IndexedGeneration != item.Generation)
+                return false;
+
+            if (node.ExpiresUtc is not { } expires)
+            {
+                _owner._store.SetDeferredDeadline(node.Slot, null);
+                node.IndexedGeneration++;
+                return false;
+            }
+
+            if (expires.Ticks <= item.Ticks)
+                return true;
+
+            Index(in node, expires.Ticks);
+            return false;
+        }
+
         /// <summary>An item of the heap: the entry a deadline was recorded for, and the deadline then.</summary>
         /// <param name="Identity">Identity allocated once per insertion across all pages in this store.</param>
         /// <param name="Ticks">The deadline recorded, in UTC ticks; a later deadline on the entry moves the item.</param>
@@ -781,8 +696,95 @@ internal sealed partial class Group<T>
         private readonly record struct Deadline(long Identity, long Ticks, int Slot, int Generation);
     }
 
+    internal sealed class GroupReader
+    {
+        private readonly Group<T> _owner;
+
+        internal GroupReader(Group<T> owner)
+        {
+            _owner = owner;
+        }
+
+        internal bool CheckLiveLocked(ref CacheSlot<T> node, bool touchOrder, scoped in PreparedAcorinKey prepared)
+        {
+            if (_owner.IsExpired(node.ExpiresUtc))
+            {
+                _owner._store.RemoveLocked(in node, in prepared);
+                _owner.UntrackLocked(in node);
+                node = default;
+                return false;
+            }
+
+            if (touchOrder)
+                node.RecordAccess();
+
+            return true;
+        }
+
+        internal bool IsLiveKey(SlotKey key)
+        {
+            lock (_owner._lock)
+                return _owner._store.TryGetLocked(key, out var node) && !_owner.IsExpired(node.ExpiresUtc);
+        }
+
+        internal T? ReadValueLocked(in CacheSlot<T> node, scoped in PreparedAcorinKey prepared = default) =>
+            _owner._store.Keyed is { } keyed ? keyed.ReadValue(in node, in prepared) : node.Value;
+
+        /// <summary>Reads the entry of a key, without the cache lock unless a writer gets in the way or the read must change the cache.</summary>
+        /// <param name="key">The key to read.</param>
+        /// <param name="live">
+        /// <see langword="true" /> to read only a live entry, which counts as an access for the eviction policy and removes an entry past its deadline;
+        /// <see langword="false" /> to read the stored entry, past its deadline or not, without changing the cache.
+        /// </param>
+        /// <param name="read">The fields of the entry.</param>
+        /// <returns><see langword="true" /> when the key holds an entry to return.</returns>
+        /// <remarks>Policy tracking uses the observed node. Reinserting the same key creates a different node.</remarks>
+        internal bool TryRead(SlotKey key, bool live, out CacheEntryRead<T> read) => TryRead(
+            new CacheLookupKey(key.Namespace, key.Key),
+            _owner._store.Keyed == null ? key.GetHashCode() : 0,
+            live,
+            out read);
+
+        internal bool TryRead(in CacheLookupKey key, int hash, bool live, out CacheEntryRead<T> read, scoped in PreparedAcorinKey prepared = default)
+        {
+            var outcome = _owner._store.Read(in key, hash, out read, out var observed, in prepared);
+            if (outcome == CacheReadOutcome.Absent)
+                return false;
+
+            if (outcome != CacheReadOutcome.Present || (live && _owner.IsExpired(read.ExpiresUtc)))
+                return TryReadWithLock(in key, hash, live, out read, in prepared);
+
+            if (live && _owner._eviction.Enabled)
+                observed.RecordAccess();
+            return true;
+        }
+
+        private bool TryReadWithLock(in CacheLookupKey key, int hash, bool live, out CacheEntryRead<T> read, scoped in PreparedAcorinKey prepared)
+        {
+            lock (_owner._lock)
+            {
+                if (_owner._store.TryGetLocked(in key, hash, out var node, in prepared) && (!live || CheckLiveLocked(ref node, true, in prepared)))
+                {
+                    var stored = node.ReadLocked();
+                    read = stored with { Value = ReadValueLocked(in node, in prepared) };
+                    return true;
+                }
+            }
+
+            read = default;
+            return false;
+        }
+    }
+
     private static class WritePreparation
     {
+        internal static bool ConditionFailed(Group<T> cache, WriteKind kind, in CacheSlot<T> candidate) => kind switch
+        {
+            WriteKind.TryAdd or WriteKind.JournaledTryAdd => candidate.Exists && !cache.IsExpired(candidate.ExpiresUtc),
+            WriteKind.TryReplace => !candidate.Exists || cache.IsExpired(candidate.ExpiresUtc),
+            _ => false,
+        };
+
         internal static void Insert(
             Group<T> owner,
             (SlotKey Key, int Hash) target,
@@ -806,24 +808,16 @@ internal sealed partial class Group<T>
                 ? owner._eviction.Add(target, in fields, bytes, planned, out displaced, kind == WriteKind.Recovery, in prepared)
                 : owner._store.AddLocked(target.Key, target.Hash, in fields, null, bytes, kind == WriteKind.Recovery, in prepared);
             owner._footprint?.Add(bytes.GetValueOrDefault());
-            owner._deadlines.RecordLocked(in inserted);
+            owner.ExpiredKeys.RecordLocked(in inserted);
             if (displaced.Exists)
                 owner.UntrackLocked(in displaced);
         }
 
-        internal static bool ConditionFailed(Group<T> cache, WriteKind kind, in CacheSlot<T> candidate) => kind switch
+        internal static EntryWrite<T> Prepare(EntryWrite<T> entry, TimeProvider clock) => entry with
         {
-            WriteKind.TryAdd or WriteKind.JournaledTryAdd => candidate.Exists && !cache.IsExpired(candidate.ExpiresUtc),
-            WriteKind.TryReplace => !candidate.Exists || cache.IsExpired(candidate.ExpiresUtc),
-            _ => false,
+            Version = Math.Max(1, entry.Version),
+            ExpiresUtc = ResolveDeadline(entry.ExpiresUtc, entry.Expiration, clock),
         };
-
-        internal static EntryWrite<T> Prepare(EntryWrite<T> entry, TimeProvider clock) =>
-            entry with
-            {
-                Version = Math.Max(1, entry.Version),
-                ExpiresUtc = ResolveDeadline(entry.ExpiresUtc, entry.Expiration, clock),
-            };
 
         private static DateTime? ResolveDeadline(DateTime? expiresUtc, TimeSpan? expiration, TimeProvider clock)
         {
@@ -843,11 +837,11 @@ internal sealed partial class Group<T>
     private sealed class Footprint
     {
         private readonly Budget? _budget;
-        private readonly IEntrySizeEstimator<T> _estimator;
         private readonly EntrySizeEstimator<T>? _builtInEstimator;
-        private bool _tracking;
-        private long _total;
+        private readonly IEntrySizeEstimator<T> _estimator;
         private long _reserved;
+        private long _total;
+        private bool _tracking;
 
         internal Footprint(IEntrySizeEstimator<T> estimator, Budget? budget)
         {
@@ -866,36 +860,11 @@ internal sealed partial class Group<T>
                 ? estimator.EstimateBytesForEncodedLength(key, entry.Value, entry.Version, entry.ExpiresUtc, entry.Expiration, entry.Tags, length)
                 : estimator.EstimateBytes(key, entry.Value, entry.Version, entry.ExpiresUtc, entry.Expiration, entry.Tags, false);
 
-        internal long Estimate(SlotKey key, T? value, long version, DateTime? expiresUtc, TimeSpan? expiration, FrozenDictionary<string, string>? tags, long measuredValue) =>
-            _builtInEstimator is { } builtIn
-                ? builtIn.EstimateBytesForMeasuredValue(key, value, version, expiresUtc, expiration, tags, measuredValue)
-                : _estimator.EstimateBytesForMeasuredValue(key, value, version, expiresUtc, expiration, tags, measuredValue);
-
-        internal long MeasureValue(T? value) =>
-            _builtInEstimator is { } builtIn ? builtIn.MeasureValue(value) : _estimator.MeasureValue(value);
-
-        /// <summary>Estimates an entry before the cache lock is taken.</summary>
-        /// <param name="key">The key the entry is stored under.</param>
-        /// <param name="entry">The prepared entry to store.</param>
-        /// <param name="knownEncodedLength">
-        /// The journal-encoded length of <paramref name="entry" />, or <see langword="null" /> to measure. It is used only for an entry without a relative
-        /// expiration: resolving a relative expiration adds a deadline the length may not cover, so that entry is measured.
-        /// </param>
-        /// <returns>The estimated bytes.</returns>
-        internal long EstimateInsert(SlotKey key, EntryWrite<T> entry, int? knownEncodedLength) =>
-            _builtInEstimator is { } builtIn
-                ? EstimateInsert(key, entry, knownEncodedLength, builtIn)
-                : EstimateInsert(key, entry, knownEncodedLength, _estimator);
-
-        internal long Read() => Volatile.Read(ref _total);
-
-        internal Accounting Track()
+        internal void Add(long bytes)
         {
-            if (_budget == null)
-                return default;
-
-            _tracking = true;
-            return new Accounting(this, _total);
+            Volatile.Write(ref _total, _total + bytes);
+            if (!_tracking)
+                _budget?.Change(bytes);
         }
 
         internal void CheckAdmission(long bytes, in CacheSlot<T> node, bool isTryAdd = false)
@@ -911,13 +880,34 @@ internal sealed partial class Group<T>
             _reserved = growth;
         }
 
+        internal long Estimate(SlotKey key, T? value, long version, DateTime? expiresUtc, TimeSpan? expiration, FrozenDictionary<string, string>? tags, long measuredValue) =>
+            _builtInEstimator is { } builtIn
+                ? builtIn.EstimateBytesForMeasuredValue(key, value, version, expiresUtc, expiration, tags, measuredValue)
+                : _estimator.EstimateBytesForMeasuredValue(key, value, version, expiresUtc, expiration, tags, measuredValue);
+
+        /// <summary>Estimates an entry before the cache lock is taken.</summary>
+        /// <param name="key">The key the entry is stored under.</param>
+        /// <param name="entry">The prepared entry to store.</param>
+        /// <param name="knownEncodedLength">
+        /// The journal-encoded length of <paramref name="entry" />, or <see langword="null" /> to measure. It is used only for an entry without a relative
+        /// expiration: resolving a relative expiration adds a deadline the length may not cover, so that entry is measured.
+        /// </param>
+        /// <returns>The estimated bytes.</returns>
+        internal long EstimateInsert(SlotKey key, EntryWrite<T> entry, int? knownEncodedLength) => _builtInEstimator is { } builtIn
+            ? EstimateInsert(key, entry, knownEncodedLength, builtIn)
+            : EstimateInsert(key, entry, knownEncodedLength, _estimator);
+
+        internal long MeasureValue(T? value) => _builtInEstimator is { } builtIn ? builtIn.MeasureValue(value) : _estimator.MeasureValue(value);
+
+        internal long Read() => Volatile.Read(ref _total);
+
         internal void Release(in CacheSlot<T> node) => Add(-node.Bytes);
 
-        internal void Add(long bytes)
+        internal void Resize(in CacheSlot<T> node, long bytes)
         {
-            Volatile.Write(ref _total, _total + bytes);
-            if (!_tracking)
-                _budget?.Change(bytes);
+            var previous = node.Bytes;
+            node.Bytes = bytes;
+            Add(bytes - previous);
         }
 
         internal void ResizeForDeadline(Group<T> owner, SlotKey key, in CacheSlot<T> node, DateTime? expiresUtc)
@@ -937,17 +927,19 @@ internal sealed partial class Group<T>
             Resize(in node, bytes);
         }
 
-        internal void Resize(in CacheSlot<T> node, long bytes)
+        internal Accounting Track()
         {
-            var previous = node.Bytes;
-            node.Bytes = bytes;
-            Add(bytes - previous);
+            if (_budget == null)
+                return default;
+
+            _tracking = true;
+            return new Accounting(this, _total);
         }
 
         internal readonly struct Accounting : IDisposable
         {
-            private readonly Footprint? _owner;
             private readonly long _before;
+            private readonly Footprint? _owner;
 
             internal Accounting(Footprint owner, long before)
             {

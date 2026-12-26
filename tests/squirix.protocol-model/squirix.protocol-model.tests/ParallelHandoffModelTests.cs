@@ -14,14 +14,6 @@ public sealed partial class ParallelHandoffModelTests
     /// <summary>Provides the shared model schedules.</summary>
     public static IEnumerable<(int Row, int Replicas)> Schedules() => ParallelHandoffScenarios.Schedules();
 
-    /// <summary>The guarded schedule succeeds and the same schedule detects a missing guard.</summary>
-    /// <param name="row">The X matrix row number.</param>
-    /// <param name="replicas">The number of voters.</param>
-    [Test]
-    [MethodDataSource(nameof(Schedules))]
-    public async Task ParallelTransferPreservesSafety(int row, int replicas) =>
-        _ = await Assert.That(Replay(row, replicas, ParallelHandoff.BaseRanges())).IsTrue();
-
     /// <summary>A continuation must name the exact predecessor, including the namespace and key at a shared hash.</summary>
     /// <param name="replicas">The number of voters.</param>
     [Test]
@@ -67,4 +59,11 @@ public sealed partial class ParallelHandoffModelTests
         _ = await Assert.That(m.RangeRoutable(0) && m.Owner(0) == 1 && m.Owner(1) == 1).IsTrue();
         _ = await Assert.That(published.Id != geometry[0].Id && published.Epoch == geometry[0].Epoch + 1).IsTrue();
     }
+
+    /// <summary>The guarded schedule succeeds and the same schedule detects a missing guard.</summary>
+    /// <param name="row">The X matrix row number.</param>
+    /// <param name="replicas">The number of voters.</param>
+    [Test]
+    [MethodDataSource(nameof(Schedules))]
+    public async Task ParallelTransferPreservesSafety(int row, int replicas) => _ = await Assert.That(Replay(row, replicas, ParallelHandoff.BaseRanges())).IsTrue();
 }

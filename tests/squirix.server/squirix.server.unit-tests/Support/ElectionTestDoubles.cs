@@ -118,57 +118,6 @@ internal static class ElectionTestDoubles
         }
     }
 
-    /// <summary>Voters that answer each call through a script; a <see langword="null" /> answer is a transport failure.</summary>
-    [ThreadSafe]
-    internal sealed class ScriptedVotes : IReplicaVoteGateway
-    {
-        private readonly Func<VoteCall, FollowerLogVoteResult?> _answer;
-        private readonly List<VoteCall> _calls = [];
-        private readonly Lock _sync = new();
-
-        /// <summary>Initializes a new instance of the <see cref="ScriptedVotes" /> class.</summary>
-        /// <param name="answer">Answers one call.</param>
-        internal ScriptedVotes(Func<VoteCall, FollowerLogVoteResult?> answer)
-        {
-            _answer = answer;
-        }
-
-        internal List<string> TransferTargets { get; } = [];
-
-        internal Func<ReplicaRpcHeader, Task>? TransferReply { get; set; }
-
-        public Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
-        {
-            TransferTargets.Add(target);
-            return TransferReply?.Invoke(header) ?? Task.CompletedTask;
-        }
-
-        /// <inheritdoc />
-        public Task<FollowerLogVoteResult> PreVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken) =>
-            AnswerAsync(new VoteCall(nodeId, true, header.Term, lastLogIndex, lastLogTerm));
-
-        /// <inheritdoc />
-        public Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken) =>
-            AnswerAsync(new VoteCall(nodeId, false, header.Term, lastLogIndex, lastLogTerm));
-
-        /// <summary>Returns the calls received so far.</summary>
-        internal VoteCall[] GetCalls()
-        {
-            lock (_sync)
-                return [.. _calls];
-        }
-
-        private Task<FollowerLogVoteResult> AnswerAsync(VoteCall call)
-        {
-            lock (_sync)
-                _calls.Add(call);
-
-            return _answer(call) is { } reply
-                ? Task.FromResult(reply)
-                : Task.FromException<FollowerLogVoteResult>(new ServerCallException(FrameStatus.Unavailable, "voter unreachable"));
-        }
-    }
-
     /// <summary>One vote call a voter received.</summary>
     /// <param name="NodeId">The voter.</param>
     /// <param name="PreVote">Whether it was a pre-vote.</param>
@@ -196,6 +145,9 @@ internal static class ElectionTestDoubles
             MatchIndexes = new ulong[state.ReplicaCount];
         }
 
+        /// <summary>Gets or sets the append progress the leadership reports; healthy unless set.</summary>
+        internal ReplicaAppendProgress Appends { get; set; }
+
         /// <summary>Gets the calls so far, comma-separated: <c language="text">promote:term</c>, <c language="text">retire:authority</c>, <c language="text">heartbeat</c>.</summary>
         internal string Calls
         {
@@ -209,21 +161,24 @@ internal static class ElectionTestDoubles
         /// <summary>Gets or sets what the next promotion does before it answers, such as advancing the fake clock; it runs once.</summary>
         internal Action? DuringNextPromotion { get; set; }
 
+        internal Action? DuringRetirement { get; set; }
+
+        internal ulong[] MatchIndexes { get; }
+
+        /// <summary>Gets or sets the apply progress the leadership reports; caught up unless set.</summary>
+        internal ReplicaApplyProgress Progress { get; set; }
+
         /// <summary>Gets or sets a value indicating whether every promotion answers that its entry is not committed yet, whatever the queue holds.</summary>
         internal bool PromotionsPending { get; set; }
 
         /// <summary>Gets or sets the answer a retirement waits for, as a retirement stuck behind a hung apply does; none unless set.</summary>
         internal TaskCompletionSource<bool>? RetireHold { get; set; }
 
-        /// <summary>Gets or sets the apply progress the leadership reports; caught up unless set.</summary>
-        internal ReplicaApplyProgress Progress { get; set; }
+        /// <inheritdoc />
+        public ReplicaAppendProgress AppendProgress(string groupId) => Appends;
 
-        /// <summary>Gets or sets the append progress the leadership reports; healthy unless set.</summary>
-        internal ReplicaAppendProgress Appends { get; set; }
-
-        internal ulong[] MatchIndexes { get; }
-
-        internal Action? DuringRetirement { get; set; }
+        /// <inheritdoc />
+        public ReplicaApplyProgress ApplyProgress(string groupId) => Progress;
 
         public Task<bool> FenceTransferAsync(
             string groupId,
@@ -240,8 +195,6 @@ internal static class ElectionTestDoubles
             return Task.FromResult(ready);
         }
 
-        public ulong? MatchIndex(string groupId, int slot) => MatchIndexes[slot];
-
         /// <inheritdoc />
         public Task HeartbeatAsync(string groupId, CancellationToken cancellationToken)
         {
@@ -249,11 +202,7 @@ internal static class ElectionTestDoubles
             return Task.CompletedTask;
         }
 
-        /// <inheritdoc />
-        public ReplicaApplyProgress ApplyProgress(string groupId) => Progress;
-
-        /// <inheritdoc />
-        public ReplicaAppendProgress AppendProgress(string groupId) => Appends;
+        public ulong? MatchIndex(string groupId, int slot) => MatchIndexes[slot];
 
         /// <inheritdoc />
         public Task<bool> PromoteAsync(string groupId, ulong term, CancellationToken cancellationToken)
@@ -306,6 +255,57 @@ internal static class ElectionTestDoubles
         {
             lock (_sync)
                 _calls.Add(call);
+        }
+    }
+
+    /// <summary>Voters that answer each call through a script; a <see langword="null" /> answer is a transport failure.</summary>
+    [ThreadSafe]
+    internal sealed class ScriptedVotes : IReplicaVoteGateway
+    {
+        private readonly Func<VoteCall, FollowerLogVoteResult?> _answer;
+        private readonly List<VoteCall> _calls = [];
+        private readonly Lock _sync = new();
+
+        /// <summary>Initializes a new instance of the <see cref="ScriptedVotes" /> class.</summary>
+        /// <param name="answer">Answers one call.</param>
+        internal ScriptedVotes(Func<VoteCall, FollowerLogVoteResult?> answer)
+        {
+            _answer = answer;
+        }
+
+        internal Func<ReplicaRpcHeader, Task>? TransferReply { get; set; }
+
+        internal List<string> TransferTargets { get; } = [];
+
+        /// <inheritdoc />
+        public Task<FollowerLogVoteResult> PreVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken) =>
+            AnswerAsync(new VoteCall(nodeId, true, header.Term, lastLogIndex, lastLogTerm));
+
+        /// <inheritdoc />
+        public Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken) =>
+            AnswerAsync(new VoteCall(nodeId, false, header.Term, lastLogIndex, lastLogTerm));
+
+        public Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
+        {
+            TransferTargets.Add(target);
+            return TransferReply?.Invoke(header) ?? Task.CompletedTask;
+        }
+
+        /// <summary>Returns the calls received so far.</summary>
+        internal VoteCall[] GetCalls()
+        {
+            lock (_sync)
+                return [.. _calls];
+        }
+
+        private Task<FollowerLogVoteResult> AnswerAsync(VoteCall call)
+        {
+            lock (_sync)
+                _calls.Add(call);
+
+            return _answer(call) is { } reply
+                ? Task.FromResult(reply)
+                : Task.FromException<FollowerLogVoteResult>(new ServerCallException(FrameStatus.Unavailable, "voter unreachable"));
         }
     }
 }

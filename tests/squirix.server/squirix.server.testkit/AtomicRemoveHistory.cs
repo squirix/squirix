@@ -61,6 +61,18 @@ internal sealed class AtomicRemoveHistory
 
     internal Observation[] Snapshot() => [.. _events];
 
+    private static int EarliestEnd(Observation[] events, bool[] used)
+    {
+        var earliest = int.MaxValue;
+        for (var i = 0; i < events.Length; i++)
+        {
+            if (!used[i])
+                earliest = Math.Min(earliest, events[i].End);
+        }
+
+        return earliest;
+    }
+
     private static bool Search(Observation[] events, int[] order, bool[] used, int depth, int members)
     {
         if (depth == events.Length)
@@ -77,7 +89,7 @@ internal sealed class AtomicRemoveHistory
             order[depth] = item.Start;
             var legal = item.Kind switch
             {
-                Action.Remove => item.Result == ((members & 1) + (members >> 1)) && Search(events, order, used, depth + 1, 0),
+                Action.Remove => item.Result == (members & 1) + (members >> 1) && Search(events, order, used, depth + 1, 0),
                 Action.Unknown => Search(events, order, used, depth + 1, members) || (members != 0 && Search(events, order, used, depth + 1, 0)),
                 Action.Rejected => Search(events, order, used, depth + 1, members),
                 Action.RestoreFirst => Search(events, order, used, depth + 1, members | 1),
@@ -92,18 +104,6 @@ internal sealed class AtomicRemoveHistory
         }
 
         return false;
-    }
-
-    private static int EarliestEnd(Observation[] events, bool[] used)
-    {
-        var earliest = int.MaxValue;
-        for (var i = 0; i < events.Length; i++)
-        {
-            if (!used[i])
-                earliest = Math.Min(earliest, events[i].End);
-        }
-
-        return earliest;
     }
 
     [StructLayout(LayoutKind.Auto)]

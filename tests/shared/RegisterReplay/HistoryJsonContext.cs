@@ -18,28 +18,41 @@ namespace Squirix.RegisterTestKit;
 [JsonSerializable(typeof(AtomicWitness), TypeInfoPropertyName = "AtomicWitnessInfo")]
 internal sealed partial class HistoryJsonContext : JsonSerializerContext
 {
-    internal sealed record Verdict(string Path, string Sha256, bool Expected, bool Accepted, List<string> Violations);
+    internal sealed record AtomicWitness(
+        [property: JsonPropertyName("keys")]
+        string[] Keys,
+        [property: JsonPropertyName("rejectedKeys")]
+        string[] RejectedKeys,
+        [property: JsonPropertyName("recovery")]
+        int Recovery,
+        [property: JsonPropertyName("events")]
+        AtomicRemoveHistory.Observation[] Events,
+        [property: JsonPropertyName("order")]
+        int[]? Order,
+        [property: JsonPropertyName("accepted")]
+        bool Accepted);
+
+    internal sealed record Manifest(
+        [property: JsonPropertyName("groups")]
+        Dictionary<string, string> Groups,
+        [property: JsonPropertyName("probe")]
+        string Probe);
+
+    internal sealed record Overlap(
+        [property: JsonPropertyName("active")]
+        long Active,
+        [property: JsonPropertyName("closing")]
+        long Closing,
+        [property: JsonPropertyName("partition")]
+        PartitionEvidence? Partition);
 
     internal sealed record PartitionEvidence(string Key, int Majority, int[] Minority, string[][] Refusals, long Written, long Retained);
 
-    internal sealed record Manifest(
-        [property: JsonPropertyName("groups")] Dictionary<string, string> Groups,
-        [property: JsonPropertyName("probe")] string Probe);
-
     internal sealed record Recovery(
-        [property: JsonPropertyName("partitionKey")] string PartitionKey,
-        [property: JsonPropertyName("readback")] long[] Readback);
+        [property: JsonPropertyName("partitionKey")]
+        string PartitionKey,
+        [property: JsonPropertyName("readback")]
+        long[] Readback);
 
-    internal sealed record Overlap(
-        [property: JsonPropertyName("active")] long Active,
-        [property: JsonPropertyName("closing")] long Closing,
-        [property: JsonPropertyName("partition")] PartitionEvidence? Partition);
-
-    internal sealed record AtomicWitness(
-        [property: JsonPropertyName("keys")] string[] Keys,
-        [property: JsonPropertyName("rejectedKeys")] string[] RejectedKeys,
-        [property: JsonPropertyName("recovery")] int Recovery,
-        [property: JsonPropertyName("events")] AtomicRemoveHistory.Observation[] Events,
-        [property: JsonPropertyName("order")] int[]? Order,
-        [property: JsonPropertyName("accepted")] bool Accepted);
+    internal sealed record Verdict(string Path, string Sha256, bool Expected, bool Accepted, List<string> Violations);
 }

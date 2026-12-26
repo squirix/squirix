@@ -8,10 +8,10 @@ namespace Squirix.Server.Acorin.Staging;
 /// <summary>Owns a unique scratch directory and allows later processes to reclaim its files.</summary>
 internal sealed class ScratchDirectory : IDisposable
 {
-    private const string Prefix = "squirix-acorin-v2-";
     private const string LeaseSuffix = ".lease";
-    private const string PayloadName = "payloads";
     private const int MaxRootLinks = 40;
+    private const string PayloadName = "payloads";
+    private const string Prefix = "squirix-acorin-v2-";
 
     private readonly SafeFileHandle _lease;
     private readonly IDiagnosticSink _logger;
@@ -79,93 +79,14 @@ internal sealed class ScratchDirectory : IDisposable
         }
     }
 
-    private static string ResolveRoot(string path, int linksRemaining)
+    private static void DeleteFiles(string path)
     {
-        var current = System.IO.Path.GetPathRoot(path)!;
-        var relative = path.AsSpan(current.Length);
-        while (ScratchPath.TryReadNextSegment(ref relative, out var segment))
-        {
-            current = System.IO.Path.Join(current.AsSpan(), segment);
-            var directory = new DirectoryInfo(current);
-            if (!directory.Exists || !ScratchDirectorySymlinkGuard.IsSymlink(directory))
-                continue;
-            if (linksRemaining-- == 0)
-                throw new IOException("Too many symbolic links in the scratch root.");
-            var target = directory.ResolveLinkTarget(true);
-            if (target == null || !Directory.Exists(target.FullName))
-                throw new DirectoryNotFoundException($"Scratch root link '{current}' does not resolve to a directory.");
-            current = ResolveRoot(target.FullName, linksRemaining);
-        }
-
-        return current;
-    }
-
-    private static SafeFileHandle OpenNewLease(string path) =>
-        ScratchFile.OpenPrivate(path, FileMode.CreateNew, FileAccess.ReadWrite, LeaseShare);
-
-    private static bool LockIsEnforced(string path)
-    {
-        try
-        {
-            using var probe = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, LeaseShare);
-            return false;
-        }
-        catch (IOException error) when (IsLockViolation(error.HResult))
-        {
-            return true;
-        }
-    }
-
-    private static bool IsLockViolation(int result)
-    {
-        const int sharingViolation = -2147024864;
-        const int lockViolation = -2147024863;
-        if (OperatingSystem.IsWindows())
-            return result is sharingViolation or lockViolation;
-        var wouldBlock = OperatingSystem.IsLinux() ? 11 : 35;
-        return result == wouldBlock;
-    }
-
-    private static void Reclaim(IDiagnosticSink logger, string root)
-    {
-        foreach (var marker in Directory.EnumerateFiles(root, Prefix + "*" + LeaseSuffix))
-        {
-            var name = System.IO.Path.GetFileName(marker).AsSpan();
-            if (!name.StartsWith(Prefix, StringComparison.Ordinal) ||
-                !name.EndsWith(LeaseSuffix, StringComparison.Ordinal) ||
-                !Guid.TryParseExact(name[Prefix.Length..^LeaseSuffix.Length], "N", out _))
-                continue;
-
-            var directory = marker[..^LeaseSuffix.Length];
-            try
-            {
-                if (ScratchDirectorySymlinkGuard.IsSymlink(new FileInfo(marker)))
-                    continue;
-
-                using var candidate = File.OpenHandle(marker, FileMode.Open, FileAccess.ReadWrite, LeaseShare);
-
-                // Probe the existing file so cleanup can start even when no new entry fits on disk.
-                if (LockIsEnforced(marker) && File.Exists(marker) &&
-                    !ScratchDirectorySymlinkGuard.IsSymlink(new FileInfo(marker)))
-                    DeleteScratch(logger, directory, true);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                // Another node still holds the lease, or this candidate cannot be accessed.
-            }
-        }
-    }
-
-    private static void Release(IDiagnosticSink logger, string path, SafeFileHandle lease)
-    {
-        try
-        {
-            DeleteScratch(logger, path, false);
-        }
-        finally
-        {
-            lease.Dispose();
-        }
+        if (!Directory.Exists(path))
+            return;
+        ScratchDirectorySymlinkGuard.EnsureRegularDirectory(path, false, true);
+        foreach (var file in Directory.EnumerateFiles(path))
+            File.Delete(file);
+        Directory.Delete(path);
     }
 
     private static void DeleteScratch(IDiagnosticSink logger, string path, bool reclaiming)
@@ -209,13 +130,89 @@ internal sealed class ScratchDirectory : IDisposable
             DeleteFiles(BackingStores.SegmentStem(stem, segment) + ".compactions");
     }
 
-    private static void DeleteFiles(string path)
+    private static bool IsLockViolation(int result)
     {
-        if (!Directory.Exists(path))
-            return;
-        ScratchDirectorySymlinkGuard.EnsureRegularDirectory(path, false, true);
-        foreach (var file in Directory.EnumerateFiles(path))
-            File.Delete(file);
-        Directory.Delete(path);
+        const int sharingViolation = -2147024864;
+        const int lockViolation = -2147024863;
+        if (OperatingSystem.IsWindows())
+            return result is sharingViolation or lockViolation;
+        var wouldBlock = OperatingSystem.IsLinux() ? 11 : 35;
+        return result == wouldBlock;
+    }
+
+    private static bool LockIsEnforced(string path)
+    {
+        try
+        {
+            using var probe = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, LeaseShare);
+            return false;
+        }
+        catch (IOException error) when (IsLockViolation(error.HResult))
+        {
+            return true;
+        }
+    }
+
+    private static SafeFileHandle OpenNewLease(string path) => ScratchFile.OpenPrivate(path, FileMode.CreateNew, FileAccess.ReadWrite, LeaseShare);
+
+    private static void Reclaim(IDiagnosticSink logger, string root)
+    {
+        foreach (var marker in Directory.EnumerateFiles(root, Prefix + "*" + LeaseSuffix))
+        {
+            var name = System.IO.Path.GetFileName(marker).AsSpan();
+            if (!name.StartsWith(Prefix, StringComparison.Ordinal) || !name.EndsWith(LeaseSuffix, StringComparison.Ordinal) ||
+                !Guid.TryParseExact(name[Prefix.Length..^LeaseSuffix.Length], "N", out _))
+                continue;
+
+            var directory = marker[..^LeaseSuffix.Length];
+            try
+            {
+                if (ScratchDirectorySymlinkGuard.IsSymlink(new FileInfo(marker)))
+                    continue;
+
+                using var candidate = File.OpenHandle(marker, FileMode.Open, FileAccess.ReadWrite, LeaseShare);
+
+                // Probe the existing file so cleanup can start even when no new entry fits on disk.
+                if (LockIsEnforced(marker) && File.Exists(marker) && !ScratchDirectorySymlinkGuard.IsSymlink(new FileInfo(marker)))
+                    DeleteScratch(logger, directory, true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Another node still holds the lease, or this candidate cannot be accessed.
+            }
+        }
+    }
+
+    private static void Release(IDiagnosticSink logger, string path, SafeFileHandle lease)
+    {
+        try
+        {
+            DeleteScratch(logger, path, false);
+        }
+        finally
+        {
+            lease.Dispose();
+        }
+    }
+
+    private static string ResolveRoot(string path, int linksRemaining)
+    {
+        var current = System.IO.Path.GetPathRoot(path)!;
+        var relative = path.AsSpan(current.Length);
+        while (ScratchPath.TryReadNextSegment(ref relative, out var segment))
+        {
+            current = System.IO.Path.Join(current.AsSpan(), segment);
+            var directory = new DirectoryInfo(current);
+            if (!directory.Exists || !ScratchDirectorySymlinkGuard.IsSymlink(directory))
+                continue;
+            if (linksRemaining-- == 0)
+                throw new IOException("Too many symbolic links in the scratch root.");
+            var target = directory.ResolveLinkTarget(true);
+            if (target == null || !Directory.Exists(target.FullName))
+                throw new DirectoryNotFoundException($"Scratch root link '{current}' does not resolve to a directory.");
+            current = ResolveRoot(target.FullName, linksRemaining);
+        }
+
+        return current;
     }
 }

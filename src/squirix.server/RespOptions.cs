@@ -11,11 +11,11 @@ public sealed class RespOptions
     internal const string DefaultBindAddress = "127.0.0.1";
     internal const int DefaultPort = 6379;
 
-    /// <summary>Gets a value indicating whether the RESP listener starts. The default is enabled.</summary>
-    public bool Enabled { get; init; } = true;
-
     /// <summary>Gets the IP address to bind. The default is IPv4 loopback.</summary>
     public string BindAddress { get; init; } = DefaultBindAddress;
+
+    /// <summary>Gets a value indicating whether the RESP listener starts. The default is enabled.</summary>
+    public bool Enabled { get; init; } = true;
 
     /// <summary>Gets the TCP port to bind. The default is 6379. Use zero to allocate a port.</summary>
     public int Port { get; init; } = DefaultPort;

@@ -17,25 +17,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
 {
-    /// <summary>A leader whose followers keep answering but whose entry never commits gives up at the deadline, not a tick before.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task UnauthorizedLeaderGivesUp(CancellationToken cancellationToken)
-    {
-        await using var scope = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
-        scope.Leadership.PromotionsPending = true;
-        var election = await ElectAsync(scope, cancellationToken);
-        var early = await LeadForAsync(scope, election, TimeSpan.FromSeconds(30) - Tick, cancellationToken);
-        var roleBefore = scope.State.Role;
-
-        var outcome = await LeadForAsync(scope, election, Tick, cancellationToken);
-
-        _ = await Assert.That((early.Event, roleBefore)).IsEqualTo((ElectionEvent.PromotionPending, ReplicaGroupRole.Leader));
-        _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.SteppedDown, 2UL, FailoverDenial.None, TimeSpan.FromSeconds(30)));
-        _ = await Assert.That(scope.Leadership.Calls).EndsWith("retire:False");
-        _ = await Assert.That((scope.State.Role, scope.State.HasAuthority)).IsEqualTo((ReplicaGroupRole.Follower, false));
-    }
-
     /// <summary>A leader with authority that is caught up on its applies is never timed out, however long it leads.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -51,43 +32,6 @@ public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
         _ = await Assert.That(authorized.Event).IsEqualTo(ElectionEvent.Authorized);
         _ = await Assert.That(outcome.Event).IsEqualTo(ElectionEvent.None);
         _ = await Assert.That((scope.State.Role, scope.State.HasAuthority)).IsEqualTo((ReplicaGroupRole.Leader, true));
-    }
-
-    /// <summary>A first promotion that itself takes longer than the window does not make the leader give up on the next tick.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SlowFirstPromotionIsNotCounted(CancellationToken cancellationToken)
-    {
-        await using var scope = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
-        scope.Leadership.PromotionsPending = true;
-        scope.Leadership.DuringNextPromotion = Bind.To<ElectionScope, Action>(scope, static current => () => current.Time.Advance(TimeSpan.FromSeconds(45)));
-        var election = await ElectAsync(scope, cancellationToken);
-
-        var next = await LeadForAsync(scope, election, Tick, cancellationToken);
-        var early = await LeadForAsync(scope, election, TimeSpan.FromSeconds(30) - (Tick * 2), cancellationToken);
-        var due = await LeadForAsync(scope, election, Tick * 2, cancellationToken);
-
-        _ = await Assert.That((next.Event, early.Event)).IsEqualTo((ElectionEvent.PromotionPending, ElectionEvent.PromotionPending));
-        _ = await Assert.That((due.Event, due.Waited >= TimeSpan.FromSeconds(30))).IsEqualTo((ElectionEvent.SteppedDown, true));
-    }
-
-    /// <summary>A leader past its window that also lost its majority steps down as an ordinary step-down and counts no give-up.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SilentMajorityIsNoGiveUp(CancellationToken cancellationToken)
-    {
-        await using var scope = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
-        scope.Leadership.PromotionsPending = true;
-        var election = await ElectAsync(scope, cancellationToken);
-        scope.Time.Advance(TimeSpan.FromSeconds(31));
-
-        var stepped = await election.StepAsync(cancellationToken);
-        scope.Time.Advance(Options.ElectionTimeout);
-        var elected = await election.StepAsync(cancellationToken);
-        var wait = await GiveUpAsync(scope, election, cancellationToken);
-
-        _ = await Assert.That((stepped.Event, stepped.Waited)).IsEqualTo((ElectionEvent.SteppedDown, TimeSpan.Zero));
-        _ = await Assert.That((elected.Event, wait)).IsEqualTo((ElectionEvent.Elected, 30d));
     }
 
     /// <summary>A leadership deposed without authority between two give-ups neither restarts nor lengthens the window.</summary>
@@ -106,7 +50,8 @@ public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
         var third = await election.StepAsync(cancellationToken);
         var last = await GiveUpAsync(scope, election, cancellationToken);
 
-        _ = await Assert.That((second.Event, deposed.Event, deposed.Waited, third.Event)).IsEqualTo((ElectionEvent.Elected, ElectionEvent.SteppedDown, TimeSpan.Zero, ElectionEvent.Elected));
+        _ = await Assert.That((second.Event, deposed.Event, deposed.Waited, third.Event))
+                        .IsEqualTo((ElectionEvent.Elected, ElectionEvent.SteppedDown, TimeSpan.Zero, ElectionEvent.Elected));
         _ = await Assert.That((first, last)).IsEqualTo((30d, 60d));
     }
 
@@ -137,6 +82,61 @@ public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
 
         _ = await Assert.That((authorized.Event, deposed.Event, elected.Event)).IsEqualTo((ElectionEvent.Authorized, ElectionEvent.SteppedDown, ElectionEvent.Elected));
         _ = await Assert.That((waits[0], waits[1], waits[2], waits[3], waits[4], waits[5])).IsEqualTo((30d, 60d, 120d, 240d, 240d, 30d));
+    }
+
+    /// <summary>A step-down on a higher term or a silent majority reports no wait for authority.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OrdinaryStepDownReportsNoWait(CancellationToken cancellationToken)
+    {
+        await using var higher = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
+        var higherElection = await ElectAsync(higher, cancellationToken);
+        higher.State.ObserveHigherTerm(7UL);
+        var deposed = await higherElection.StepAsync(cancellationToken);
+        await using var silent = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
+        var silentElection = await ElectAsync(silent, cancellationToken);
+        silent.Time.Advance(Options.ElectionTimeout);
+        var abandoned = await silentElection.StepAsync(cancellationToken);
+
+        _ = await Assert.That((deposed.Event, deposed.Waited.TotalSeconds)).IsEqualTo((ElectionEvent.SteppedDown, 0d));
+        _ = await Assert.That((abandoned.Event, abandoned.Waited.TotalSeconds)).IsEqualTo((ElectionEvent.SteppedDown, 0d));
+    }
+
+    /// <summary>A leader past its window that also lost its majority steps down as an ordinary step-down and counts no give-up.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SilentMajorityIsNoGiveUp(CancellationToken cancellationToken)
+    {
+        await using var scope = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
+        scope.Leadership.PromotionsPending = true;
+        var election = await ElectAsync(scope, cancellationToken);
+        scope.Time.Advance(TimeSpan.FromSeconds(31));
+
+        var stepped = await election.StepAsync(cancellationToken);
+        scope.Time.Advance(Options.ElectionTimeout);
+        var elected = await election.StepAsync(cancellationToken);
+        var wait = await GiveUpAsync(scope, election, cancellationToken);
+
+        _ = await Assert.That((stepped.Event, stepped.Waited)).IsEqualTo((ElectionEvent.SteppedDown, TimeSpan.Zero));
+        _ = await Assert.That((elected.Event, wait)).IsEqualTo((ElectionEvent.Elected, 30d));
+    }
+
+    /// <summary>A first promotion that itself takes longer than the window does not make the leader give up on the next tick.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SlowFirstPromotionIsNotCounted(CancellationToken cancellationToken)
+    {
+        await using var scope = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
+        scope.Leadership.PromotionsPending = true;
+        scope.Leadership.DuringNextPromotion = Bind.To<ElectionScope, Action>(scope, static current => () => current.Time.Advance(TimeSpan.FromSeconds(45)));
+        var election = await ElectAsync(scope, cancellationToken);
+
+        var next = await LeadForAsync(scope, election, Tick, cancellationToken);
+        var early = await LeadForAsync(scope, election, TimeSpan.FromSeconds(30) - (Tick * 2), cancellationToken);
+        var due = await LeadForAsync(scope, election, Tick * 2, cancellationToken);
+
+        _ = await Assert.That((next.Event, early.Event)).IsEqualTo((ElectionEvent.PromotionPending, ElectionEvent.PromotionPending));
+        _ = await Assert.That((due.Event, due.Waited >= TimeSpan.FromSeconds(30))).IsEqualTo((ElectionEvent.SteppedDown, true));
     }
 
     /// <summary>A start whose promotion takes longer than a heartbeat on every retry still times out.</summary>
@@ -176,22 +176,23 @@ public sealed class LeaderAuthorityDeadlineTests : ServerUnitTestBase
         _ = await Assert.That((pending, outcome.Event, outcome.Waited.TotalSeconds)).IsEqualTo((6, ElectionEvent.SteppedDown, 30d));
     }
 
-    /// <summary>A step-down on a higher term or a silent majority reports no wait for authority.</summary>
+    /// <summary>A leader whose followers keep answering but whose entry never commits gives up at the deadline, not a tick before.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task OrdinaryStepDownReportsNoWait(CancellationToken cancellationToken)
+    public async Task UnauthorizedLeaderGivesUp(CancellationToken cancellationToken)
     {
-        await using var higher = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
-        var higherElection = await ElectAsync(higher, cancellationToken);
-        higher.State.ObserveHigherTerm(7UL);
-        var deposed = await higherElection.StepAsync(cancellationToken);
-        await using var silent = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
-        var silentElection = await ElectAsync(silent, cancellationToken);
-        silent.Time.Advance(Options.ElectionTimeout);
-        var abandoned = await silentElection.StepAsync(cancellationToken);
+        await using var scope = await OpenAsync("n2", 3, new ScriptedVotes(Grant));
+        scope.Leadership.PromotionsPending = true;
+        var election = await ElectAsync(scope, cancellationToken);
+        var early = await LeadForAsync(scope, election, TimeSpan.FromSeconds(30) - Tick, cancellationToken);
+        var roleBefore = scope.State.Role;
 
-        _ = await Assert.That((deposed.Event, deposed.Waited.TotalSeconds)).IsEqualTo((ElectionEvent.SteppedDown, 0d));
-        _ = await Assert.That((abandoned.Event, abandoned.Waited.TotalSeconds)).IsEqualTo((ElectionEvent.SteppedDown, 0d));
+        var outcome = await LeadForAsync(scope, election, Tick, cancellationToken);
+
+        _ = await Assert.That((early.Event, roleBefore)).IsEqualTo((ElectionEvent.PromotionPending, ReplicaGroupRole.Leader));
+        _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.SteppedDown, 2UL, FailoverDenial.None, TimeSpan.FromSeconds(30)));
+        _ = await Assert.That(scope.Leadership.Calls).EndsWith("retire:False");
+        _ = await Assert.That((scope.State.Role, scope.State.HasAuthority)).IsEqualTo((ReplicaGroupRole.Follower, false));
     }
 
     private static Task<ElectionOutcome> CampaignAgainAsync(ElectionScope scope, ReplicaGroupElection election, CancellationToken cancellationToken)

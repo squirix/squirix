@@ -65,7 +65,13 @@ internal static class JournalFrameReader
         return total;
     }
 
-    private static JournalFrameReadResult ReadNextFromValidStreamHeader(SafeFileHandle handle, long offset, long fileLength, ReadOnlySpan<byte> lengthBytes, out byte[]? buffer, out int length)
+    private static JournalFrameReadResult ReadNextFromValidStreamHeader(
+        SafeFileHandle handle,
+        long offset,
+        long fileLength,
+        ReadOnlySpan<byte> lengthBytes,
+        out byte[]? buffer,
+        out int length)
     {
         buffer = null;
         length = 0;

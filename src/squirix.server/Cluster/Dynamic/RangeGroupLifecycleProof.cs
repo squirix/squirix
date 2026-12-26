@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 
 namespace Squirix.Server.Cluster.Dynamic;
 
@@ -11,6 +12,13 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="BarrierTerm">Applied barrier term.</param>
 /// <param name="Pending">Outstanding dependency count.</param>
 /// <param name="RetainedProofs">Retained proof count.</param>
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+[StructLayout(LayoutKind.Auto)]
 internal readonly record struct RangeGroupLifecycleProof(
-    Guid Cluster, Guid Group, ulong Revision, ulong Configuration, ulong BarrierIndex, ulong BarrierTerm, int Pending, int RetainedProofs);
+    Guid Cluster,
+    Guid Group,
+    ulong Revision,
+    ulong Configuration,
+    ulong BarrierIndex,
+    ulong BarrierTerm,
+    int Pending,
+    int RetainedProofs);

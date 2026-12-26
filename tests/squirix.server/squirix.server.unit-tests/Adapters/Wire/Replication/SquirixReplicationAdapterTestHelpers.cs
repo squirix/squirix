@@ -19,7 +19,12 @@ internal static class SquirixReplicationAdapterTestHelpers
         var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
         var peerCertificate = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, "node-a");
         var material = MtlsCertificate.Create(peerCertificate, bundle.Ca);
-        return new ServiceAdapterHost.AdapterFixture(new SquirixReplicationServiceAdapter(topology, mtls, ReplicationPeers.Create(topology, material, TimeProvider.System)), mtls, bundle, peerCertificate, material);
+        return new ServiceAdapterHost.AdapterFixture(
+            new SquirixReplicationServiceAdapter(topology, mtls, ReplicationPeers.Create(topology, material, TimeProvider.System)),
+            mtls,
+            bundle,
+            peerCertificate,
+            material);
     }
 
     internal static TopologyOptions CreateTopology(bool automaticFailoverEnabled = false) =>

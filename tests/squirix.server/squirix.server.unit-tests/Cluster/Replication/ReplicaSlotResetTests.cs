@@ -14,21 +14,6 @@ public sealed class ReplicaSlotResetTests
 {
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
-    /// <summary>A leader whose tail is shorter than at an earlier launch is marked ready.</summary>
-    [Test]
-    public async Task LeaderWithShorterTailIsMarkedReady()
-    {
-        var eligibility = new ReplicaEligibility(3);
-        var earlier = new FollowerLogStatus("n1", Fingerprint, 1, 1, string.Empty, 9, 1, 9, 0, FollowerLogReadiness.Ready, GroupMemberState.Complete);
-        var shorter = new FollowerLogStatus("n1", Fingerprint, 1, 1, string.Empty, 3, 1, 3, 0, FollowerLogReadiness.Ready, GroupMemberState.Complete);
-        ReplicaReadinessProbe.MarkLeaderReady(eligibility, 0, in earlier, Fingerprint, 1);
-
-        ReplicaReadinessProbe.MarkLeaderReady(eligibility, 0, in shorter, Fingerprint, 1);
-
-        _ = await Assert.That(eligibility.StateFor(0)).IsEqualTo(ReplicaParticipantState.Ready);
-        _ = await Assert.That(eligibility.CanCountInWriteQuorum(0)).IsTrue();
-    }
-
     /// <summary>A leader whose log is not ready leaves the write quorum instead of keeping a stale ready slot.</summary>
     [Test]
     public async Task LeaderWithLogNotReadyLeavesQuorum()
@@ -42,6 +27,21 @@ public sealed class ReplicaSlotResetTests
 
         _ = await Assert.That(eligibility.CanCountInWriteQuorum(0)).IsFalse();
         _ = await Assert.That(eligibility.ReadSlot(0).Progress).IsEqualTo(default);
+    }
+
+    /// <summary>A leader whose tail is shorter than at an earlier launch is marked ready.</summary>
+    [Test]
+    public async Task LeaderWithShorterTailIsMarkedReady()
+    {
+        var eligibility = new ReplicaEligibility(3);
+        var earlier = new FollowerLogStatus("n1", Fingerprint, 1, 1, string.Empty, 9, 1, 9, 0, FollowerLogReadiness.Ready, GroupMemberState.Complete);
+        var shorter = new FollowerLogStatus("n1", Fingerprint, 1, 1, string.Empty, 3, 1, 3, 0, FollowerLogReadiness.Ready, GroupMemberState.Complete);
+        ReplicaReadinessProbe.MarkLeaderReady(eligibility, 0, in earlier, Fingerprint, 1);
+
+        ReplicaReadinessProbe.MarkLeaderReady(eligibility, 0, in shorter, Fingerprint, 1);
+
+        _ = await Assert.That(eligibility.StateFor(0)).IsEqualTo(ReplicaParticipantState.Ready);
+        _ = await Assert.That(eligibility.CanCountInWriteQuorum(0)).IsTrue();
     }
 
     /// <summary>Unverifying forgets the progress of a catching-up follower and takes a ready one out of the quorum.</summary>

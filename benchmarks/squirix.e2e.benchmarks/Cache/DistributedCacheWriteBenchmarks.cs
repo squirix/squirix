@@ -14,13 +14,31 @@ namespace Squirix.E2EBenchmarks.Cache;
 public class DistributedCacheWriteBenchmarks
 {
     private readonly DistributedCacheEntryOptions _entryOptions = new();
-    private TestCluster<ClusterStartOptions>? _cluster;
     private SquirixDistributedCache? _cache;
+    private TestCluster<ClusterStartOptions>? _cluster;
     private byte[] _value = [];
 
     /// <summary>Gets or sets the number of value bytes per request.</summary>
     [Params(825, 64 * 1024, 1024 * 1024)]
     public int ValueBytes { get; set; }
+
+    /// <summary>Closes the client and stops the node.</summary>
+    [GlobalCleanup]
+    public async Task CleanupAsync()
+    {
+        if (_cache != null)
+            await _cache.DisposeAsync().ConfigureAwait(false);
+        if (_cluster != null)
+            await _cluster.DisposeAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Overwrites an existing key through the blocking SDK transport.</summary>
+    [Benchmark]
+    public void Set() => _cache!.Set("binary", _value, _entryOptions);
+
+    /// <summary>Overwrites an existing key through the asynchronous SDK transport.</summary>
+    [Benchmark]
+    public Task SetAsync() => _cache!.SetAsync("binary", _value, _entryOptions, CancellationToken.None);
 
     /// <summary>Starts one node and seeds the measured key.</summary>
     [GlobalSetup]
@@ -32,23 +50,5 @@ public class DistributedCacheWriteBenchmarks
         _cache = new SquirixDistributedCache(Options.Create(options));
         _value = new byte[ValueBytes];
         await _cache.SetAsync("binary", _value, _entryOptions, CancellationToken.None).ConfigureAwait(false);
-    }
-
-    /// <summary>Overwrites an existing key through the blocking SDK transport.</summary>
-    [Benchmark]
-    public void Set() => _cache!.Set("binary", _value, _entryOptions);
-
-    /// <summary>Overwrites an existing key through the asynchronous SDK transport.</summary>
-    [Benchmark]
-    public Task SetAsync() => _cache!.SetAsync("binary", _value, _entryOptions, CancellationToken.None);
-
-    /// <summary>Closes the client and stops the node.</summary>
-    [GlobalCleanup]
-    public async Task CleanupAsync()
-    {
-        if (_cache != null)
-            await _cache.DisposeAsync().ConfigureAwait(false);
-        if (_cluster != null)
-            await _cluster.DisposeAsync().ConfigureAwait(false);
     }
 }

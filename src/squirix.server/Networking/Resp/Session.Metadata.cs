@@ -11,14 +11,14 @@ internal sealed partial class Session
     private sealed class Metadata
     {
         private const string ServerVersion = BuildMetadata.InformationalVersion;
-
-        private static readonly byte[] ServerInfo = [.. "# Server\r\nredis_mode:standalone\r\n"u8];
-        private static readonly byte[] ReplicationInfo = [.. "# Replication\r\nrole:master\r\nconnected_slaves:0\r\n"u8];
         private static readonly byte[] ClusterInfo = [.. "# Cluster\r\ncluster_enabled:0\r\n"u8];
+        private static readonly byte[] ReplicationInfo = [.. "# Replication\r\nrole:master\r\nconnected_slaves:0\r\n"u8];
+        private static readonly byte[] ServerInfo = [.. "# Server\r\nredis_mode:standalone\r\n"u8];
         private static readonly byte[] AllInfo = [.. ServerInfo, .. "\r\n"u8, .. ReplicationInfo, .. "\r\n"u8, .. ClusterInfo];
 
         /// <summary>A range ingress is a single RESP endpoint, with no Redis Cluster map or global primary role.</summary>
         private static readonly byte[] RangeReplicationInfo = [.. "# Replication\r\n"u8];
+
         private static readonly byte[] AllRangeInfo = [.. ServerInfo, .. "\r\n"u8, .. RangeReplicationInfo, .. "\r\n"u8, .. ClusterInfo];
 
         private readonly long _id;
@@ -43,18 +43,7 @@ internal sealed partial class Session
             _ => Response.Arity,
         };
 
-        internal static bool IsValidName(ReadOnlySpan<byte> name) =>
-            name.Length <= 256 && (name.IsEmpty || !name.ContainsAnyExceptInRange("!"u8[0], "~"u8[0]));
-
-        internal Response Info(RequestReader request) => request.Count switch
-        {
-            1 => Response.Bulk(IsDynamic ? AllRangeInfo : AllInfo),
-            2 when request.IsCommand(1, "server"u8) => Response.Bulk(ServerInfo),
-            2 when request.IsCommand(1, "replication"u8) => Response.Bulk(IsDynamic ? RangeReplicationInfo : ReplicationInfo),
-            2 when request.IsCommand(1, "cluster"u8) => Response.Bulk(ClusterInfo),
-            2 => Response.Bulk(ReadOnlyMemory<byte>.Empty),
-            _ => Response.Arity,
-        };
+        internal static bool IsValidName(ReadOnlySpan<byte> name) => name.Length <= 256 && (name.IsEmpty || !name.ContainsAnyExceptInRange("!"u8[0], "~"u8[0]));
 
         internal Response Client(RequestReader request) => request.Count switch
         {
@@ -82,6 +71,16 @@ internal sealed partial class Session
                 $"{header}$6\r\nserver\r\n$7\r\nsquirix\r\n$7\r\nversion\r\n${ServerVersion.Length}\r\n{ServerVersion}\r\n$5\r\nproto\r\n:{version}\r\n$2\r\nid\r\n:{_id}\r\n$4\r\nmode\r\n${mode.Length}\r\n{mode}\r\n{role}$7\r\nmodules\r\n*0\r\n");
             return Response.Encoded(Encoding.ASCII.GetBytes(metadata));
         }
+
+        internal Response Info(RequestReader request) => request.Count switch
+        {
+            1 => Response.Bulk(IsDynamic ? AllRangeInfo : AllInfo),
+            2 when request.IsCommand(1, "server"u8) => Response.Bulk(ServerInfo),
+            2 when request.IsCommand(1, "replication"u8) => Response.Bulk(IsDynamic ? RangeReplicationInfo : ReplicationInfo),
+            2 when request.IsCommand(1, "cluster"u8) => Response.Bulk(ClusterInfo),
+            2 => Response.Bulk(ReadOnlyMemory<byte>.Empty),
+            _ => Response.Arity,
+        };
 
         private static Response SetInfo(RequestReader request)
         {

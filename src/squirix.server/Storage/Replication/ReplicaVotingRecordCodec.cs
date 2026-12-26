@@ -9,26 +9,14 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Canonical membership records stored separately from cache mutation payloads.</summary>
 internal static class ReplicaVotingRecordCodec
 {
-    private const ushort Version = 0x4351;
     private const int CountOffset = sizeof(ushort) + (2 * sizeof(ulong));
-    private const int OldMaskOffset = CountOffset + sizeof(byte);
-    private const int NewMaskOffset = OldMaskOffset + sizeof(ulong);
     private const int HeaderSize = NewMaskOffset + sizeof(ulong);
     private const int MaximumNodeIdBytes = ReplicaVotingRecord.MaximumNodeIdLength * 3;
+    private const int NewMaskOffset = OldMaskOffset + sizeof(ulong);
+    private const int OldMaskOffset = CountOffset + sizeof(byte);
+    private const ushort Version = 0x4351;
 
     private static readonly UTF8Encoding Utf8 = new(false, true);
-
-    internal static bool HasMarker(ReadOnlySpan<byte> bytes) =>
-        bytes.Length >= sizeof(ushort) && BinaryPrimitives.ReadUInt16LittleEndian(bytes) == Version;
-
-    internal static int Measure(ReplicaVotingRecord record)
-    {
-        var size = HeaderSize;
-        foreach (var member in record.Members)
-            size += sizeof(ushort) + Utf8.GetByteCount(member);
-
-        return size;
-    }
 
     internal static byte[] Encode(ReplicaVotingRecord record)
     {
@@ -37,22 +25,15 @@ internal static class ReplicaVotingRecordCodec
         return bytes;
     }
 
-    internal static void Write(ReplicaVotingRecord record, Span<byte> bytes)
-    {
-        BinaryPrimitives.WriteUInt16LittleEndian(bytes, Version);
-        BinaryPrimitives.WriteUInt64LittleEndian(bytes[2..], record.Index);
-        BinaryPrimitives.WriteUInt64LittleEndian(bytes[10..], record.Term);
-        bytes[CountOffset] = byte.CreateChecked(record.Members.Length);
-        BinaryPrimitives.WriteUInt64LittleEndian(bytes[OldMaskOffset..], record.Voting.OldVoters);
-        BinaryPrimitives.WriteUInt64LittleEndian(bytes[NewMaskOffset..], record.Voting.NewVoters);
+    internal static bool HasMarker(ReadOnlySpan<byte> bytes) => bytes.Length >= sizeof(ushort) && BinaryPrimitives.ReadUInt16LittleEndian(bytes) == Version;
 
-        var cursor = HeaderSize;
+    internal static int Measure(ReplicaVotingRecord record)
+    {
+        var size = HeaderSize;
         foreach (var member in record.Members)
-        {
-            var count = Utf8.GetBytes(member.AsSpan(), bytes[(cursor + sizeof(ushort))..]);
-            BinaryPrimitives.WriteUInt16LittleEndian(bytes[cursor..], ushort.CreateChecked(count));
-            cursor += sizeof(ushort) + count;
-        }
+            size += sizeof(ushort) + Utf8.GetByteCount(member);
+
+        return size;
     }
 
     internal static bool TryDecode(ReadOnlySpan<byte> bytes, [NotNullWhen(true)] out ReplicaVotingRecord? record)
@@ -93,6 +74,24 @@ internal static class ReplicaVotingRecordCodec
         catch (ArgumentException)
         {
             return false;
+        }
+    }
+
+    internal static void Write(ReplicaVotingRecord record, Span<byte> bytes)
+    {
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes, Version);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[2..], record.Index);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[10..], record.Term);
+        bytes[CountOffset] = byte.CreateChecked(record.Members.Length);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[OldMaskOffset..], record.Voting.OldVoters);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[NewMaskOffset..], record.Voting.NewVoters);
+
+        var cursor = HeaderSize;
+        foreach (var member in record.Members)
+        {
+            var count = Utf8.GetBytes(member.AsSpan(), bytes[(cursor + sizeof(ushort))..]);
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes[cursor..], ushort.CreateChecked(count));
+            cursor += sizeof(ushort) + count;
         }
     }
 

@@ -23,6 +23,24 @@ public sealed class ReplicaLeaderTableSilentTests : ServerUnitTestBase
 
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(2);
 
+    /// <summary>A leader not heard from for one election timeout is no leader, while the view of the group is still served.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SilentLeaderIsNoLeader(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-leader-silent");
+        var time = new FakeTimeProvider();
+        await using var registry = await ReplicaLeaderSetup.OpenTimedRegistryAsync(dir, time, cancellationToken);
+        var table = new ReplicaLeaderTable(registry, "n1", Ring);
+        registry.StateFor("n2").ObserveLeaderContact("n3", 3UL);
+
+        time.Advance(registry.Election.ElectionTimeout);
+
+        _ = await Assert.That(table.TryGetLeader("n2", out var route)).IsFalse();
+        _ = await Assert.That(route).IsEqualTo(default);
+        _ = await Assert.That(table.Read("n2")).IsEqualTo(new GroupLeaderView(true, false, false, 0UL, 3UL, default));
+    }
+
     /// <summary>A wait that began while the known leader was silent ends when a contact from that leader revives it.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -42,23 +60,5 @@ public sealed class ReplicaLeaderTableSilentTests : ServerUnitTestBase
         _ = await Assert.That(pending).IsFalse();
         _ = await Assert.That(await wait.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsTrue();
         _ = await Assert.That((table.TryGetLeader("n2", out var route), route)).IsEqualTo((true, new LeaderRoute("n3", 3UL)));
-    }
-
-    /// <summary>A leader not heard from for one election timeout is no leader, while the view of the group is still served.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SilentLeaderIsNoLeader(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-leader-silent");
-        var time = new FakeTimeProvider();
-        await using var registry = await ReplicaLeaderSetup.OpenTimedRegistryAsync(dir, time, cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", Ring);
-        registry.StateFor("n2").ObserveLeaderContact("n3", 3UL);
-
-        time.Advance(registry.Election.ElectionTimeout);
-
-        _ = await Assert.That(table.TryGetLeader("n2", out var route)).IsFalse();
-        _ = await Assert.That(route).IsEqualTo(default);
-        _ = await Assert.That(table.Read("n2")).IsEqualTo(new GroupLeaderView(true, false, false, 0UL, 3UL, default));
     }
 }

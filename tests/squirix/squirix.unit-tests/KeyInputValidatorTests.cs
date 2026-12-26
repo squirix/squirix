@@ -27,37 +27,6 @@ public sealed class KeyInputValidatorTests
         yield return ("\t", "Cache key is required.");
     }
 
-    /// <summary>Verifies max length key is accepted.</summary>
-    [Test]
-    public void ValidateAcceptsMaxLengthKey()
-    {
-        var key = new string('x', KeyInputValidator.MaxLength);
-        KeyInputValidator.Validate(key, nameof(key));
-    }
-
-    /// <summary>Verifies common separators and Unicode are accepted.</summary>
-    /// <param name="key">The key to validate.</param>
-    [Test]
-    [Arguments("user:123")]
-    [Arguments("tenant/acme/cart/42")]
-    [Arguments("email:test@example.com")]
-    [Arguments("order#123")]
-    [Arguments("a/b:c.d_e-f@g#h?i=")]
-    [Arguments("emoji:🔑")]
-    public void ValidateAcceptsSeparatorsAndUnicode(string key) => KeyInputValidator.Validate(key, nameof(key));
-
-    /// <summary>Rejects an unpaired surrogate before the key can be encoded on the wire.</summary>
-    /// <param name="codeUnit">The unpaired surrogate.</param>
-    [Test]
-    [Arguments(0xD800)]
-    [Arguments(0xDC00)]
-    public async Task RejectsUnpairedSurrogate(int codeUnit)
-    {
-        var key = "key" + Convert.ToChar(codeUnit);
-        var error = ExceptionAssert.For<ArgumentException>().Throws(key, static value => KeyInputValidator.Validate(value, nameof(value)));
-        _ = await Assert.That(error.Message).StartsWith("Cache key contains invalid UTF-16.", StringComparison.Ordinal);
-    }
-
     /// <summary>Validates pairs across vector boundaries and rejects malformed suffixes after a valid pair.</summary>
     /// <param name="offset">The position of the first surrogate.</param>
     [Test]
@@ -87,6 +56,37 @@ public sealed class KeyInputValidatorTests
             _ = ExceptionAssert.For<ArgumentException>().Throws(key, static value => KeyInputValidator.Validate(value, nameof(value)));
         }
     }
+
+    /// <summary>Rejects an unpaired surrogate before the key can be encoded on the wire.</summary>
+    /// <param name="codeUnit">The unpaired surrogate.</param>
+    [Test]
+    [Arguments(0xD800)]
+    [Arguments(0xDC00)]
+    public async Task RejectsUnpairedSurrogate(int codeUnit)
+    {
+        var key = "key" + Convert.ToChar(codeUnit);
+        var error = ExceptionAssert.For<ArgumentException>().Throws(key, static value => KeyInputValidator.Validate(value, nameof(value)));
+        _ = await Assert.That(error.Message).StartsWith("Cache key contains invalid UTF-16.", StringComparison.Ordinal);
+    }
+
+    /// <summary>Verifies max length key is accepted.</summary>
+    [Test]
+    public void ValidateAcceptsMaxLengthKey()
+    {
+        var key = new string('x', KeyInputValidator.MaxLength);
+        KeyInputValidator.Validate(key, nameof(key));
+    }
+
+    /// <summary>Verifies common separators and Unicode are accepted.</summary>
+    /// <param name="key">The key to validate.</param>
+    [Test]
+    [Arguments("user:123")]
+    [Arguments("tenant/acme/cart/42")]
+    [Arguments("email:test@example.com")]
+    [Arguments("order#123")]
+    [Arguments("a/b:c.d_e-f@g#h?i=")]
+    [Arguments("emoji:🔑")]
+    public void ValidateAcceptsSeparatorsAndUnicode(string key) => KeyInputValidator.Validate(key, nameof(key));
 
     /// <summary>Verifies invalid keys fail with deterministic messages.</summary>
     /// <param name="key">The key to validate.</param>

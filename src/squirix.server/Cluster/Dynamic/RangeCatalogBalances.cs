@@ -7,8 +7,7 @@ namespace Squirix.Server.Cluster.Dynamic;
 
 internal static class RangeCatalogBalances
 {
-    internal static void ValidateSuccessor(
-        ImmutableArray<RangeCatalogCapacity> before, ImmutableArray<RangeCatalogCapacity> after, ulong previous)
+    internal static void ValidateSuccessor(ImmutableArray<RangeCatalogCapacity> before, ImmutableArray<RangeCatalogCapacity> after, ulong previous)
     {
         var scopes = new Dictionary<string, RangeCatalogCapacity>(StringComparer.Ordinal);
         foreach (var scope in after)
@@ -20,6 +19,26 @@ internal static class RangeCatalogBalances
                 throw new InvalidDataException("A configured capacity was lost or changed.");
 
             ValidateScope(scope, next, previous);
+        }
+    }
+
+    private static void AccountDebit(in RangeCatalogReservation item, Dictionary<Guid, RangeCatalogReservation> pending, Dictionary<Guid, Int128> delta)
+    {
+        if (!pending.Remove(item.Operation, out var original))
+            delta[item.Source] = delta.GetValueOrDefault(item.Source) - item.Amount;
+        else if (item != original)
+            throw new InvalidDataException("An in-flight grant changed identity.");
+    }
+
+    private static void ValidateDelta(RangeCatalogCapacity after, Dictionary<Guid, Int128> delta)
+    {
+        foreach (var grant in after.Grants)
+            delta[grant.Group] = delta.GetValueOrDefault(grant.Group) - grant.Available - grant.Used;
+
+        foreach (var remaining in delta.Values)
+        {
+            if (remaining != 0)
+                throw new InvalidDataException("Grant movement does not match the durable transfer proofs.");
         }
     }
 
@@ -57,26 +76,5 @@ internal static class RangeCatalogBalances
             throw new InvalidDataException("A reservation or terminal proof was discarded.");
 
         ValidateDelta(after, delta);
-    }
-
-    private static void ValidateDelta(RangeCatalogCapacity after, Dictionary<Guid, Int128> delta)
-    {
-        foreach (var grant in after.Grants)
-            delta[grant.Group] = delta.GetValueOrDefault(grant.Group) - grant.Available - grant.Used;
-
-        foreach (var remaining in delta.Values)
-        {
-            if (remaining != 0)
-                throw new InvalidDataException("Grant movement does not match the durable transfer proofs.");
-        }
-    }
-
-    private static void AccountDebit(
-        in RangeCatalogReservation item, Dictionary<Guid, RangeCatalogReservation> pending, Dictionary<Guid, Int128> delta)
-    {
-        if (!pending.Remove(item.Operation, out var original))
-            delta[item.Source] = delta.GetValueOrDefault(item.Source) - item.Amount;
-        else if (item != original)
-            throw new InvalidDataException("An in-flight grant changed identity.");
     }
 }

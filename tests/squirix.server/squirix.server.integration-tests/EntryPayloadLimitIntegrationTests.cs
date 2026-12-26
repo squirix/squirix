@@ -21,19 +21,6 @@ public sealed class EntryPayloadLimitIntegrationTests : NodeIntegrationTestBase
     private const string NodeA = "node-a";
     private const string NodeB = "node-b";
 
-    /// <summary>The ingress server answers an oversized header without waiting for the value.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RejectsOversizedHeaderBeforeReadingValue(CancellationToken cancellationToken)
-    {
-        await using var cluster = await StartClusterAsync(NodeA, cancellationToken: cancellationToken);
-        using var channel = CreateBinaryChannel(cluster[NodeA].Uri);
-        var refusal = await channel.ReadWriteHeaderRejectionAsync(BinaryOperation.SetEntry, Frames.MaxValueBytes + 1, cancellationToken);
-
-        _ = await Assert.That(refusal?.StatusCode).IsEqualTo(FrameStatus.ResourceExhausted);
-        _ = await Assert.That(refusal!.Error.Detail).Contains("536870912", StringComparison.Ordinal);
-    }
-
     /// <summary>Large requests and replies keep their complete value when routed through another node.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -105,5 +92,18 @@ public sealed class EntryPayloadLimitIntegrationTests : NodeIntegrationTestBase
         var result = await recoveryClient.GetDistributedAsync(new GetDistributedAsyncRequest { CacheName = CacheName, Key = key }, cancellationToken: cancellationToken);
         _ = await Assert.That(result.Found).IsTrue();
         _ = await Assert.That(result.Value.Span.SequenceEqual(data)).IsTrue();
+    }
+
+    /// <summary>The ingress server answers an oversized header without waiting for the value.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RejectsOversizedHeaderBeforeReadingValue(CancellationToken cancellationToken)
+    {
+        await using var cluster = await StartClusterAsync(NodeA, cancellationToken: cancellationToken);
+        using var channel = CreateBinaryChannel(cluster[NodeA].Uri);
+        var refusal = await channel.ReadWriteHeaderRejectionAsync(BinaryOperation.SetEntry, Frames.MaxValueBytes + 1, cancellationToken);
+
+        _ = await Assert.That(refusal?.StatusCode).IsEqualTo(FrameStatus.ResourceExhausted);
+        _ = await Assert.That(refusal!.Error.Detail).Contains("536870912", StringComparison.Ordinal);
     }
 }

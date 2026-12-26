@@ -25,12 +25,18 @@ public sealed class ReplicaClusterIdentityAdapterTests : ServerUnitTestBase
         var original = header.TopologyFingerprint;
         header.TopologyFingerprint = new byte[32];
         var foreign = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            follower.Adapter.GetReplicaStatusAsync(request, follower.Context), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            follower.Adapter.GetReplicaStatusAsync(request, follower.Context),
+            TimeSpan.FromSeconds(5),
+            TimeProvider.System,
+            token);
         _ = await Assert.That(foreign.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
         header.TopologyFingerprint = original;
         header.ConfigurationGeneration++;
         var stale = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            follower.Adapter.GetReplicaStatusAsync(request, follower.Context), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            follower.Adapter.GetReplicaStatusAsync(request, follower.Context),
+            TimeSpan.FromSeconds(5),
+            TimeProvider.System,
+            token);
         _ = await Assert.That(stale.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
 
         header.ConfigurationGeneration--;

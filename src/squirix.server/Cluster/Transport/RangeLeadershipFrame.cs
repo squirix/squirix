@@ -12,37 +12,18 @@ internal sealed class RangeLeadershipFrame : WireMessage
     internal static WireParser<RangeLeadershipFrame> Parser { get; } = new(Read);
 
     internal required Guid Cluster { get; init; }
-    internal required Guid Intent { get; init; }
-    internal required Guid Probe { get; init; }
-    internal required ulong Revision { get; init; }
+
     internal required ulong Configuration { get; init; }
-    internal bool RequestElection { get; init; }
+
+    internal required Guid Intent { get; init; }
+
     internal ulong ObservedTerm { get; init; }
 
-    internal bool Matches(RangeLeadershipFrame reply) =>
-        ObservedTerm == 0 && reply.ObservedTerm > 0 && Cluster == reply.Cluster && Intent == reply.Intent &&
-        Probe == reply.Probe && Revision == reply.Revision && Configuration == reply.Configuration &&
-        RequestElection == reply.RequestElection;
+    internal required Guid Probe { get; init; }
 
-    internal RangePlacementIntent? Find(CatalogCheckpoint? state)
-    {
-        return ObservedTerm != 0 || state?.Ranges?.Metadata.Placement.Pending is not { Kind: RangePlacementKind.Leader } plan ||
-            state.ClusterId != Cluster || state.Revision != Revision || plan.Id != Intent ||
-            RangeDecisionLedger.Configuration(state, plan.Group) != Configuration
-                ? null
-                : plan;
-    }
+    internal bool RequestElection { get; init; }
 
-    internal RangeLeadershipFrame Reply(ulong term) => new()
-    {
-        Cluster = Cluster,
-        Intent = Intent,
-        Probe = Probe,
-        Revision = Revision,
-        Configuration = Configuration,
-        RequestElection = RequestElection,
-        ObservedTerm = term,
-    };
+    internal required ulong Revision { get; init; }
 
     internal override void Encode(ref WireWriter writer)
     {
@@ -59,10 +40,33 @@ internal sealed class RangeLeadershipFrame : WireMessage
         writer.Unsigned(ObservedTerm);
     }
 
+    internal RangePlacementIntent? Find(CatalogCheckpoint? state)
+    {
+        return ObservedTerm != 0 || state?.Ranges?.Metadata.Placement.Pending is not { Kind: RangePlacementKind.Leader } plan ||
+            state.ClusterId != Cluster || state.Revision != Revision || plan.Id != Intent ||
+            RangeDecisionLedger.Configuration(state, plan.Group) != Configuration
+                ? null
+                : plan;
+    }
+
+    internal bool Matches(RangeLeadershipFrame reply) => ObservedTerm == 0 && reply.ObservedTerm > 0 && Cluster == reply.Cluster && Intent == reply.Intent &&
+                                                         Probe == reply.Probe && Revision == reply.Revision && Configuration == reply.Configuration &&
+                                                         RequestElection == reply.RequestElection;
+
+    internal RangeLeadershipFrame Reply(ulong term) => new()
+    {
+        Cluster = Cluster,
+        Intent = Intent,
+        Probe = Probe,
+        Revision = Revision,
+        Configuration = Configuration,
+        RequestElection = RequestElection,
+        ObservedTerm = term,
+    };
+
     private static RangeLeadershipFrame Read(ref WireReader reader)
     {
-        if (reader.Remaining > 85 || !reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) ||
-            reader.Byte() != 1 || reader.Byte() != "L"u8[0])
+        if (reader.Remaining > 85 || !reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) || reader.Byte() != 1 || reader.Byte() != "L"u8[0])
             throw new InvalidDataException("Invalid placement probe envelope.");
         var frame = new RangeLeadershipFrame
         {

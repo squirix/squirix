@@ -195,7 +195,10 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
         await lag.Cluster[lag.Lagging].AbruptShutdownAsync();
 
         var beforeEnter = new Hold(HoldPoint.Enter);
-        var restarted = await lag.Cluster.RestartNodeAsync(lag.Lagging, Options(scope, false, null, beforeEnter.Configure, true, accountMemoryOnNode: lag.Lagging), cancellationToken);
+        var restarted = await lag.Cluster.RestartNodeAsync(
+            lag.Lagging,
+            Options(scope, false, null, beforeEnter.Configure, true, accountMemoryOnNode: lag.Lagging),
+            cancellationToken);
         await beforeEnter.Reached.WaitAsync(Bound, TimeProvider.System, cancellationToken);
         var copy = (await Log(restarted).GetStatusAsync(cancellationToken)).MemberState;
         beforeEnter.Release();
@@ -329,8 +332,9 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
         return keys.Count == count ? [.. keys] : throw new InvalidOperationException($"Only {keys.Count} of {count} keys of group {GroupId} were found.");
     }
 
-    private static IFollowerLog Log(ITestNodeHost host) =>
-        host.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(GroupId, out var log) ? log : throw new InvalidOperationException($"The node does not serve group log {GroupId}.");
+    private static IFollowerLog Log(ITestNodeHost host) => host.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(GroupId, out var log)
+        ? log
+        : throw new InvalidOperationException($"The node does not serve group log {GroupId}.");
 
     /// <summary>Sums the estimated size of the entries a node holds, as its memory accounting does.</summary>
     /// <param name="host">The node.</param>
@@ -360,7 +364,12 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
         string? accountMemoryOnNode = null)
     {
         var persistence = tightJournal
-            ? new PersistenceOptions { JournalMaxSegmentMb = JournalSegmentLimits.MinimumSegmentMb(EntryLimits.MaxReplicatedValueBytes), JournalMaxTotalBytesMb = TightJournalMb, ReplicaLogCompactionEntries = Threshold }
+            ? new PersistenceOptions
+            {
+                JournalMaxSegmentMb = JournalSegmentLimits.MinimumSegmentMb(EntryLimits.MaxReplicatedValueBytes),
+                JournalMaxTotalBytesMb = TightJournalMb,
+                ReplicaLogCompactionEntries = Threshold,
+            }
             : new PersistenceOptions { JournalMaxSegmentMb = 64, ReplicaLogCompactionEntries = Threshold };
         return new IntegrationStartOptions
         {
@@ -479,7 +488,9 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
         catch (TimeoutException error)
         {
             var state = await Log(repaired).GetStatusAsync(cancellationToken);
-            throw new TimeoutException($"Repair of {lag.Lagging} timed out. State: {state.MemberState}. Expected {series}. Last scrape: {metrics ?? "last key not observed"}", error);
+            throw new TimeoutException(
+                $"Repair of {lag.Lagging} timed out. State: {state.MemberState}. Expected {series}. Last scrape: {metrics ?? "last key not observed"}",
+                error);
         }
 
         var status = await Log(repaired).GetStatusAsync(cancellationToken);
@@ -509,7 +520,13 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     /// <param name="valueBytes">The padding of every value; zero writes short values.</param>
     /// <param name="stallBudget">The stall budget of the transfers of every node; the default when not set.</param>
     /// <returns>The cluster in that state.</returns>
-    private async Task<Lag> LagAsync(string scope, PartitionFabric? fabric, CancellationToken cancellationToken, int laterKeys = LaterKeys, int valueBytes = 0, TimeSpan? stallBudget = null)
+    private async Task<Lag> LagAsync(
+        string scope,
+        PartitionFabric? fabric,
+        CancellationToken cancellationToken,
+        int laterKeys = LaterKeys,
+        int valueBytes = 0,
+        TimeSpan? stallBudget = null)
     {
         var cluster = await StartClusterAsync(Nodes[0], Nodes[1], Nodes[2], Options(scope, true, fabric, null, false, stallBudget), cancellationToken, scope);
         try
@@ -559,8 +576,7 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
             int index,
             IReadOnlyList<(CacheKey Key, NodeCacheEntry<T> Entry)> items,
             IReadOnlyList<PersistedIdempotencyRecord> idempotencyRecords,
-            CancellationToken cancellationToken) =>
-            throw new IOException("The test fails every snapshot.");
+            CancellationToken cancellationToken) => throw new IOException("The test fails every snapshot.");
     }
 
     /// <summary>Holds the first call of a transfer at one point on the follower until the test releases it.</summary>
@@ -603,7 +619,11 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
 
         private async ValueTask WaitAsync(HoldPoint point, IServiceProvider provider, CancellationToken cancellationToken)
         {
-            var matches = point == _point || (point == HoldPoint.Write && _point == HoldPoint.WriteAfterSnapshot && await SnapshotPublicationWait.HasPublishedAsync(provider.GetRequiredService<Ledger>(), provider.GetRequiredService<Coordinator>(), _previousSnapshotIndex, cancellationToken));
+            var matches = point == _point || (point == HoldPoint.Write && _point == HoldPoint.WriteAfterSnapshot && await SnapshotPublicationWait.HasPublishedAsync(
+                provider.GetRequiredService<Ledger>(),
+                provider.GetRequiredService<Coordinator>(),
+                _previousSnapshotIndex,
+                cancellationToken));
             if (!matches || Interlocked.Exchange(ref _taken, 1) == 1)
                 return;
 
@@ -611,8 +631,9 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
             await _release.Task.WaitAsync(cancellationToken);
         }
 
-        private HeldSink Wrap(object inner, IServiceProvider provider) =>
-            inner is IReplicaStateSink sink ? new HeldSink(sink, this, provider) : throw new InvalidOperationException("The registered state sink is not a state sink.");
+        private HeldSink Wrap(object inner, IServiceProvider provider) => inner is IReplicaStateSink sink
+            ? new HeldSink(sink, this, provider)
+            : throw new InvalidOperationException("The registered state sink is not a state sink.");
 
         private sealed class HeldSink : IReplicaStateSink
         {
@@ -631,8 +652,6 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
 
             public bool IsSnapshotFailed => _inner.IsSnapshotFailed;
 
-            public bool ValidatesData(in GroupSnapshot snapshot) => _inner.ValidatesData(in snapshot);
-
             public async ValueTask<bool> EnterAsync(string groupId, CancellationToken cancellationToken)
             {
                 await _hold.WaitAsync(HoldPoint.Enter, _provider, cancellationToken);
@@ -645,7 +664,10 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
 
             public ValueTask<ReplicaStateTotals> SealAsync(string groupId, CancellationToken cancellationToken) => _inner.SealAsync(groupId, cancellationToken);
 
-            public ValueTask<ReplicaWipeStep> WipeStepAsync(string groupId, int maxExamined, CancellationToken cancellationToken) => _inner.WipeStepAsync(groupId, maxExamined, cancellationToken);
+            public bool ValidatesData(in GroupSnapshot snapshot) => _inner.ValidatesData(in snapshot);
+
+            public ValueTask<ReplicaWipeStep> WipeStepAsync(string groupId, int maxExamined, CancellationToken cancellationToken) =>
+                _inner.WipeStepAsync(groupId, maxExamined, cancellationToken);
 
             public async ValueTask<int> WriteAsync(string groupId, ReadOnlyMemory<ReplicaStateEntry> entries, CancellationToken cancellationToken)
             {

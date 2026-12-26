@@ -7,6 +7,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
@@ -77,12 +78,7 @@ public sealed partial class RangeParticipantTransferTests
 
         RangeParticipant Create()
         {
-            return new RangeParticipant(
-            ClusterId,
-            Source.GroupId,
-            () => catalog,
-            view.Payload,
-            static (_, _) => throw new InvalidOperationException());
+            return new RangeParticipant(ClusterId, Source.GroupId, () => catalog, view.Payload, static (_, _) => throw new InvalidOperationException());
         }
     }
 
@@ -141,8 +137,7 @@ public sealed partial class RangeParticipantTransferTests
         await applier.CatchUpAsync(log, through, 3, token);
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(3UL);
         await journal.ShutdownAsync();
-        _ = await Assert.That(harness.ReadFrames(token).FindAll(static frame =>
-            frame.Operation == Storage.Journaling.Abstractions.JournalOperationKind.Remove)).Count().IsEqualTo(2);
+        _ = await Assert.That(harness.ReadFrames(token).FindAll(static frame => frame.Operation == JournalOperationKind.Remove)).Count().IsEqualTo(2);
         await AssertRetiredAsync(harness.Physical, names[0], retained, token);
         await AssertRetiredAsync(await harness.RecoverAsync(token), names[0], retained, token);
         return;
@@ -153,11 +148,7 @@ public sealed partial class RangeParticipantTransferTests
         }
     }
 
-    private static async Task AssertRetiredAsync(
-        ICacheOwner<StoredValue> physical,
-        string reclaimed,
-        (string Key, ReplicaEntryOrigin Origin)[] retained,
-        CancellationToken token)
+    private static async Task AssertRetiredAsync(ICacheOwner<StoredValue> physical, string reclaimed, (string Key, ReplicaEntryOrigin Origin)[] retained, CancellationToken token)
     {
         const string ns = "cache";
         _ = await Assert.That(physical.GetEntry(new CacheKey(ns, reclaimed), token)).IsNull();
@@ -171,18 +162,7 @@ public sealed partial class RangeParticipantTransferTests
 
     private static CatalogCheckpoint PublishRetirement(CatalogCheckpoint catalog, RangeChange change, RangeTransferRecord retire)
     {
-        var decision = new RangeDecision(
-            change,
-            6,
-            Cut,
-            retire.Seal,
-            retire.Digest,
-            8,
-            false,
-            new HandoffLogPosition(91, 4),
-            9,
-            DecisionTerm: 3,
-            PublicationTerm: 3);
+        var decision = new RangeDecision(change, 6, Cut, retire.Seal, retire.Digest, 8, false, new HandoffLogPosition(91, 4), 9, DecisionTerm: 3, PublicationTerm: 3);
         var ranges = catalog.Ranges!;
         return catalog with
         {
@@ -205,20 +185,7 @@ public sealed partial class RangeParticipantTransferTests
             Decision = new HandoffLogPosition(8, 3),
             Publication = new HandoffLogPosition(9, 3),
         };
-        var decision = new RangeDecision(
-            change,
-            6,
-            Cut,
-            retire.Seal,
-            retire.Digest,
-            8,
-            false,
-            new HandoffLogPosition(91, 4),
-            9,
-            retire.Position,
-            10,
-            3,
-            3);
+        var decision = new RangeDecision(change, 6, Cut, retire.Seal, retire.Digest, 8, false, new HandoffLogPosition(91, 4), 9, retire.Position, 10, 3, 3);
         var state = Catalog(decision);
         var ranges = state.Ranges!;
         state = state with { Ranges = ranges with { Routes = [Parent], Metadata = ranges.Metadata with { Overlays = [RangeBatchLedger.Overlay(decision)] } } };

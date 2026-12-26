@@ -10,29 +10,13 @@ internal sealed partial class RangeTransferReplay
 {
     private readonly Dictionary<Guid, RangeGeometryRecord> _geometry = [];
 
-    internal RangeGeometryRecord? Geometry(Guid attempt) => _geometry.GetValueOrDefault(attempt);
-
-    internal bool GeometryBlocks(UInt128 start, UInt128 end)
-    {
-        foreach (var item in _geometry.Values)
-        {
-            if (item.Step is RangeGeometryStep.Fence or RangeGeometryStep.Apply &&
-                item.Change.Parents[0].Start < end && start < item.Change.Parents[^1].End)
-                return true;
-        }
-
-        return false;
-    }
-
     internal void AppendGeometry(RangeGeometryRecord item, HandoffLogPosition expected)
     {
         var change = item.Change;
         var id = change.Attempt;
         var previous = Geometry(id);
-        if (item.Cluster != _cluster || item.Group != _group || change.SourceConfiguration > _configuration ||
-            item.Position != expected || !expected.Follows(Last) || _latest.ContainsKey(id) ||
-            (previous != null && (!previous.Change.SameAs(change) || previous.Reservation != item.Reservation ||
-                previous.Barrier != item.Barrier)))
+        if (item.Cluster != _cluster || item.Group != _group || change.SourceConfiguration > _configuration || item.Position != expected || !expected.Follows(Last) ||
+            _latest.ContainsKey(id) || (previous != null && (!previous.Change.SameAs(change) || previous.Reservation != item.Reservation || previous.Barrier != item.Barrier)))
             throw new InvalidDataException("A geometry record does not match the applied participant.");
 
         if (previous == null)
@@ -52,6 +36,19 @@ internal sealed partial class RangeTransferReplay
         _ = item.Step is RangeGeometryStep.Release or RangeGeometryStep.Abort ? _pins.Remove(id) : _pins.TryAdd(id, expected.Index);
         _geometry[id] = item;
         Last = expected;
+    }
+
+    internal RangeGeometryRecord? Geometry(Guid attempt) => _geometry.GetValueOrDefault(attempt);
+
+    internal bool GeometryBlocks(UInt128 start, UInt128 end)
+    {
+        foreach (var item in _geometry.Values)
+        {
+            if (item.Step is RangeGeometryStep.Fence or RangeGeometryStep.Apply && item.Change.Parents[0].Start < end && start < item.Change.Parents[^1].End)
+                return true;
+        }
+
+        return false;
     }
 
     internal void ValidateGeometry(RangeGroupImage image)
@@ -103,24 +100,6 @@ internal sealed partial class RangeTransferReplay
 
     private static class GeometryHistory
     {
-        internal static void UndoTransfer(RangeTransferRecord transfer, SortedSet<RangeRoute> owned, HashSet<Guid> identities)
-        {
-            var parent = transfer.Identity.Parent;
-            if (transfer.Step == RangeTransferStep.Retire)
-            {
-                // The last route starting below the upper bound is the only predecessor we need to test.
-                var upper = parent with { Start = checked((ulong)(parent.End - 1)) };
-                if (owned.GetViewBetween(default, upper).Max.End > parent.Start)
-                    throw new InvalidDataException("A retired interval was restored without a later publication.");
-                RestoreParent(in parent, owned, identities);
-            }
-            else if (!owned.TryGetValue(parent, out var successor) || successor.End != parent.End ||
-                successor.Id == parent.Id || successor.Epoch <= parent.Epoch || !owned.Remove(successor))
-            {
-                throw new InvalidDataException("A published handoff lost its successor.");
-            }
-        }
-
         internal static void UndoChange(RangeGeometryRecord item, SortedSet<RangeRoute> owned, HashSet<Guid> identities)
         {
             var applied = item.Step is RangeGeometryStep.Apply or RangeGeometryStep.Release;
@@ -143,6 +122,24 @@ internal sealed partial class RangeTransferReplay
                     RestoreParent(in parent, owned, identities);
                 else if (!owned.TryGetValue(parent, out var actual) || actual != parent)
                     throw new InvalidDataException("An unapplied geometry operation lost its parent.");
+            }
+        }
+
+        internal static void UndoTransfer(RangeTransferRecord transfer, SortedSet<RangeRoute> owned, HashSet<Guid> identities)
+        {
+            var parent = transfer.Identity.Parent;
+            if (transfer.Step == RangeTransferStep.Retire)
+            {
+                // The last route starting below the upper bound is the only predecessor we need to test.
+                var upper = parent with { Start = checked((ulong)(parent.End - 1)) };
+                if (owned.GetViewBetween(default, upper).Max.End > parent.Start)
+                    throw new InvalidDataException("A retired interval was restored without a later publication.");
+                RestoreParent(in parent, owned, identities);
+            }
+            else if (!owned.TryGetValue(parent, out var successor) || successor.End != parent.End || successor.Id == parent.Id || successor.Epoch <= parent.Epoch ||
+                     !owned.Remove(successor))
+            {
+                throw new InvalidDataException("A published handoff lost its successor.");
             }
         }
 

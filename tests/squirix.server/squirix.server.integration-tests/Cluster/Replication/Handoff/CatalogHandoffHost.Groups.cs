@@ -79,30 +79,31 @@ internal static partial class CatalogHandoffHost
                 await ReverseAsync((hosts, control), metadata, moves, (reverse, independent), keys, model, token);
             }
 
-            private static Move[] SelectMoves(CatalogCheckpoint view, bool independent)
-            {
-                var routes = view.Ranges!.Routes;
-                var forward = new Move(Keys.For(0, routes[0]), routes[0], routes[1].Owner);
-                var reverse = new Move(Keys.For(1, routes[1]), routes[1], routes[0].Owner);
-                if (!independent)
-                    return [forward, reverse];
-
-                return [forward, reverse, new Move(Keys.For(2, routes[2]), routes[2], routes[3].Owner)];
-            }
-
-            private static Task<ParallelBatch> OpenAsync(Authority metadata, Move move, Keys[] keys, SlotRangeTrace model, CancellationToken token) =>
-                Batch.BeginAsync(metadata, move.Key, move.Target, model, keys, token);
-
             private static async Task CheckFrozenAsync((ServerApplication App, Uri Address)[] hosts, Move move, ulong revision, CancellationToken token)
             {
                 var pair = await CreateRace.FindAsync(hosts, move.Groups, null, token);
                 await CreateRace.WaitForViewsAsync(pair, revision, token);
                 await CursorWire.VerifyFencedAsync(pair, move.Owner.Epoch, ProbeKeys(move.Key), move.Key.History, token);
-                await CreateRace.VerifyAsync(pair, ("group-frozen-" + revision, move.Owner.Epoch, move.Owner.Epoch), (null, null), move.Key.Generate("frozen-" + revision), move.Key.History, token);
+                await CreateRace.VerifyAsync(
+                    pair,
+                    ("group-frozen-" + revision, move.Owner.Epoch, move.Owner.Epoch),
+                    (null, null),
+                    move.Key.Generate("frozen-" + revision),
+                    move.Key.History,
+                    token);
             }
 
+            private static Task<ParallelBatch> OpenAsync(Authority metadata, Move move, Keys[] keys, SlotRangeTrace model, CancellationToken token) =>
+                Batch.BeginAsync(metadata, move.Key, move.Target, model, keys, token);
+
             private static async Task RejectReverseAsync(
-                (ServerApplication App, Uri Address)[] hosts, Authority metadata, CatalogCheckpoint initial, Move reverse, Keys[] keys, SlotRangeTrace model, CancellationToken token)
+                (ServerApplication App, Uri Address)[] hosts,
+                Authority metadata,
+                CatalogCheckpoint initial,
+                Move reverse,
+                Keys[] keys,
+                SlotRangeTrace model,
+                CancellationToken token)
             {
                 var view = metadata.App.Services.Require<CatalogHostState>().Current!;
                 var owner = reverse.Owner;
@@ -125,11 +126,34 @@ internal static partial class CatalogHandoffHost
                 var pair = await CreateRace.FindAsync(hosts, reverse.Groups, null, token);
                 await CreateRace.WaitForViewsAsync(pair, refused.Revision, token);
                 await CursorWire.ReadAsync(pair.Source, owner.Epoch, Values(reverse.Key, "before"), reverse.Key.History, token);
-                await CreateRace.VerifyAsync(pair, ("reverse-" + refused.Revision, owner.Epoch, owner.Epoch), (true, null), reverse.Key.Generate("reverse-" + Guid.NewGuid().ToString("N")), reverse.Key.History, token);
+                await CreateRace.VerifyAsync(
+                    pair,
+                    ("reverse-" + refused.Revision, owner.Epoch, owner.Epoch),
+                    (true, null),
+                    reverse.Key.Generate("reverse-" + Guid.NewGuid().ToString("N")),
+                    reverse.Key.History,
+                    token);
+            }
+
+            private static Move[] SelectMoves(CatalogCheckpoint view, bool independent)
+            {
+                var routes = view.Ranges!.Routes;
+                var forward = new Move(Keys.For(0, routes[0]), routes[0], routes[1].Owner);
+                var reverse = new Move(Keys.For(1, routes[1]), routes[1], routes[0].Owner);
+                if (!independent)
+                    return [forward, reverse];
+
+                return [forward, reverse, new Move(Keys.For(2, routes[2]), routes[2], routes[3].Owner)];
             }
 
             private async Task PublishMoveAsync(
-                (ServerApplication App, Uri Address)[] hosts, Authority metadata, Move move, ParallelBatch pending, Keys[] keys, SlotRangeTrace model, CancellationToken token)
+                (ServerApplication App, Uri Address)[] hosts,
+                Authority metadata,
+                Move move,
+                ParallelBatch pending,
+                Keys[] keys,
+                SlotRangeTrace model,
+                CancellationToken token)
             {
                 await _scenario.FinishAsync(metadata, pending, model, keys, token);
                 var pair = await CreateRace.FindAsync(hosts, move.Groups, null, token);

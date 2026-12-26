@@ -31,12 +31,7 @@ public sealed class RangeTelemetryWorkerTests
         var state = State();
         var resources = Sample(2);
         var fail = false;
-        using var worker = new RangeTelemetryWorker(
-            "a",
-            clock,
-            () => state,
-            meter,
-            _ => fail ? throw new IOException("Log closing.") : ValueTask.FromResult(resources));
+        using var worker = new RangeTelemetryWorker("a", clock, () => state, meter, _ => fail ? throw new IOException("Log closing.") : ValueTask.FromResult(resources));
         await worker.SampleAsync(token);
         _ = await Assert.That(meter.Latest).IsNull();
 

@@ -13,8 +13,8 @@ public class TimedWaitBenchmarks
 {
     private const int OperationsPerInvoke = 10_000;
     private static readonly TimeSpan Delay = TimeSpan.FromMinutes(1);
-    private readonly ReplicaApplySignal _signal = new();
     private readonly CancellationTokenSource _cancellation = new();
+    private readonly ReplicaApplySignal _signal = new();
 
     /// <summary>Gets or sets a value indicating whether the caller token can be canceled.</summary>
     [Params(false, true)]

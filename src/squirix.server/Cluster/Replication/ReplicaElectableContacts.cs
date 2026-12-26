@@ -18,9 +18,10 @@ internal sealed class ReplicaElectableContacts
     /// <summary>Marks a follower slot that never answered in that role.</summary>
     private const long NoContact = long.MinValue;
 
+    private readonly long[] _candidate;
+
     private readonly TimeProvider _clock;
     private readonly long[] _voter;
-    private readonly long[] _candidate;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaElectableContacts" /> class.</summary>
     /// <param name="replicaCount">The number of replicas of the group, the leader included.</param>
@@ -33,33 +34,10 @@ internal sealed class ReplicaElectableContacts
         Reset();
     }
 
-    /// <summary>Records that a follower answered as a voter now, and as a candidate only when its log is ready, so the latest answer decides.</summary>
-    /// <param name="replicaIndex">The slot of the follower.</param>
-    /// <param name="canStand"><see langword="true" /> when the follower answered from a ready log, so it can also stand for election.</param>
-    internal void Record(int replicaIndex, bool canStand)
-    {
-        if (replicaIndex < 0 || replicaIndex >= _voter.Length)
-            return;
-
-        var now = _clock.GetTimestamp();
-        Volatile.Write(ref _voter[replicaIndex], now);
-        Volatile.Write(ref _candidate[replicaIndex], canStand ? now : NoContact);
-    }
-
     internal bool CanStand(int slot, TimeSpan window)
     {
         var timestamp = Volatile.Read(ref _candidate[slot]);
         return timestamp != NoContact && _clock.GetElapsedTime(timestamp) < window;
-    }
-
-    /// <summary>Forgets every contact, as a new leadership starts.</summary>
-    internal void Reset()
-    {
-        for (var i = 0; i < _voter.Length; i++)
-        {
-            Volatile.Write(ref _voter[i], NoContact);
-            Volatile.Write(ref _candidate[i], NoContact);
-        }
     }
 
     /// <summary>Tells whether the followers that answered lately as voters form a majority of the group without the leader, with a candidate among them.</summary>
@@ -109,5 +87,28 @@ internal sealed class ReplicaElectableContacts
         }
 
         return candidates != 0 && voting.HasQuorum(replies);
+    }
+
+    /// <summary>Records that a follower answered as a voter now, and as a candidate only when its log is ready, so the latest answer decides.</summary>
+    /// <param name="replicaIndex">The slot of the follower.</param>
+    /// <param name="canStand"><see langword="true" /> when the follower answered from a ready log, so it can also stand for election.</param>
+    internal void Record(int replicaIndex, bool canStand)
+    {
+        if (replicaIndex < 0 || replicaIndex >= _voter.Length)
+            return;
+
+        var now = _clock.GetTimestamp();
+        Volatile.Write(ref _voter[replicaIndex], now);
+        Volatile.Write(ref _candidate[replicaIndex], canStand ? now : NoContact);
+    }
+
+    /// <summary>Forgets every contact, as a new leadership starts.</summary>
+    internal void Reset()
+    {
+        for (var i = 0; i < _voter.Length; i++)
+        {
+            Volatile.Write(ref _voter[i], NoContact);
+            Volatile.Write(ref _candidate[i], NoContact);
+        }
     }
 }

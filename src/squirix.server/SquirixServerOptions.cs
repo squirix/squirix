@@ -33,11 +33,11 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the cluster identifier.</summary>
     public string ClusterId { get; set; } = "cluster";
 
-    /// <summary>Gets or sets the interval in milliseconds between background expiry passes. The default of -1 disables the worker.</summary>
-    public int ExpirationSweepIntervalMilliseconds { get; set; } = -1;
-
     /// <summary>Gets or sets an optional persistence data directory override.</summary>
     public string? DataDirectory { get; set; }
+
+    /// <summary>Gets or sets the interval in milliseconds between background expiry passes. The default of -1 disables the worker.</summary>
+    public int ExpirationSweepIntervalMilliseconds { get; set; } = -1;
 
     /// <summary>
     /// Gets or sets the longest time a client call forwarded to a cluster peer may wait for its connection to the peer to be established,
@@ -59,28 +59,27 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets settings for joining an existing dynamic cluster. Fresh candidates require a cluster UUID and reachable seed.</summary>
     public SquirixServerJoinOptions? Join { get; set; }
 
-    /// <summary>Gets or sets an optional metadata voter replacement for the elected coordinator to authorize.</summary>
-    /// <remarks>Apply the same request on eligible coordinators. A committed request resumes without this option.</remarks>
-    public SquirixServerMetadataReplacementOptions? MetadataReplacement { get; set; }
-
     /// <summary>Gets or sets the node journal options, including journal group commit.</summary>
     /// <remarks>Must not be <see langword="null" />. Requires persistence for group commit. Changes apply on the next host start.</remarks>
     public SquirixServerJournalOptions Journal { get; set; } = new();
-
-    /// <summary>Gets or sets the settings for the RESP listener.</summary>
-    [JsonIgnore]
-    public RespOptions Resp { get; set; } = new();
-
-    /// <summary>Gets or sets the local node identifier.</summary>
-    public string NodeId { get; set; } = "node";
 
     /// <summary>Gets or sets the memory accounting override. <see langword="null" /> uses startup configuration, which defaults to disabled.</summary>
     [JsonIgnore]
     public bool? MemoryAccountingEnabled { get; set; }
 
+    /// <summary>Gets or sets an optional metadata voter replacement for the elected coordinator to authorize.</summary>
+    /// <remarks>Apply the same request on eligible coordinators. A committed request resumes without this option.</remarks>
+    public SquirixServerMetadataReplacementOptions? MetadataReplacement { get; set; }
+
     /// <summary>Gets or sets a value indicating whether this host collects Squirix metrics. Defaults to disabled.</summary>
     [JsonIgnore]
     public bool MetricsEnabled { get; set; }
+
+    /// <summary>Gets or sets the local node identifier.</summary>
+    public string NodeId { get; set; } = "node";
+
+    /// <summary>Gets or sets a value indicating whether journal/snapshot persistence is enabled.</summary>
+    public bool PersistenceEnabled { get; set; }
 
     /// <summary>Gets or sets a value indicating whether the built-in Prometheus endpoint is enabled. Defaults to <see langword="false" />.</summary>
     [JsonIgnore]
@@ -89,9 +88,6 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the built-in Prometheus endpoint path. Defaults to <c language="csharp">/metrics</c>.</summary>
     [JsonIgnore]
     public string PrometheusMetricsPath { get; set; } = PrometheusMetricsEndpointOptions.DefaultPath;
-
-    /// <summary>Gets or sets a value indicating whether journal/snapshot persistence is enabled.</summary>
-    public bool PersistenceEnabled { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether a read of a replicated key is confirmed by a majority of its replica group before it is
@@ -126,6 +122,10 @@ public sealed class SquirixServerOptions
     /// </summary>
     public bool ReplicationEnabled { get; set; }
 
+    /// <summary>Gets or sets the settings for the RESP listener.</summary>
+    [JsonIgnore]
+    public RespOptions Resp { get; set; } = new();
+
     /// <summary>Gets or sets the binary cache endpoint. Use tcp for plain TCP or https for TLS.</summary>
     public Uri Uri { get; set; } = new("tcp://localhost:5001");
 
@@ -138,8 +138,7 @@ public sealed class SquirixServerOptions
 
     /// <summary>Gets a value indicating whether startup requires the cluster catalog.</summary>
     internal bool UsesClusterCatalog =>
-        GenesisManifestPath != null || Join != null || MetadataReplacement != null ||
-        ReplicaCount > 1 || ReplicationEnabled || AutomaticFailoverEnabled || QuorumReadsEnabled;
+        GenesisManifestPath != null || Join != null || MetadataReplacement != null || ReplicaCount > 1 || ReplicationEnabled || AutomaticFailoverEnabled || QuorumReadsEnabled;
 
     /// <summary>Validates the current configuration without throwing.</summary>
     /// <param name="errors">Validation errors when the method returns <see langword="false" />.</param>
@@ -186,14 +185,21 @@ public sealed class SquirixServerOptions
     {
         foreach (var property in cluster.EnumerateObject())
         {
-            if (string.Equals(property.Name, "Peers", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(property.Name, "VirtualNodes", StringComparison.OrdinalIgnoreCase) ||
+            if (string.Equals(property.Name, "Peers", StringComparison.OrdinalIgnoreCase) || string.Equals(property.Name, "VirtualNodes", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(property.Name, "ConfigurationGeneration", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
 
         return false;
     }
+
+    private static TopologyOptions LocalTopology(TopologyOptions topology) => new(new ServerPeer { NodeId = topology.NodeId, Uri = topology.Uri })
+    {
+        ClusterId = topology.ClusterId,
+        NodeId = topology.NodeId,
+        Uri = topology.Uri,
+        ForwardConnectTimeout = topology.ForwardConnectTimeout,
+    };
 
     private static bool TryValidateOptions(SquirixServerOptions options, out IReadOnlyList<string> errors)
     {
@@ -243,14 +249,11 @@ public sealed class SquirixServerOptions
         return false;
     }
 
-    private static TopologyOptions LocalTopology(TopologyOptions topology) =>
-        new(new ServerPeer { NodeId = topology.NodeId, Uri = topology.Uri })
-        {
-            ClusterId = topology.ClusterId,
-            NodeId = topology.NodeId,
-            Uri = topology.Uri,
-            ForwardConnectTimeout = topology.ForwardConnectTimeout,
-        };
+    private static void Validate(SquirixServerOptions options)
+    {
+        if (!options.TryValidate(out var errors))
+            throw new ArgumentException(errors[0], nameof(options));
+    }
 
     private static string? ValidateDynamicOptions(SquirixServerOptions options) => options switch
     {
@@ -269,28 +272,6 @@ public sealed class SquirixServerOptions
         _ => null,
     };
 
-    private static string? ValidateSections(SquirixServerOptions options)
-    {
-        if (options.ExpirationSweepIntervalMilliseconds is 0 or < -1)
-            return "ExpirationSweepIntervalMilliseconds must be -1 or a positive interval in milliseconds.";
-
-        if (options.Backpressure == null)
-            return "Backpressure cannot be null.";
-
-        try
-        {
-            options.Backpressure.ToAdmissionOptions().Validate();
-        }
-        catch (InvalidOperationException ex)
-        {
-            return ex.Message;
-        }
-
-        return ValidateJournal(options.Journal) ??
-               ForwardingCallPolicyDefaults.ValidateConnectTimeout(options.ForwardConnectTimeout) ??
-               PrometheusEndpointOptionsValidator.ValidatePath(options.PrometheusMetricsEnabled, options.PrometheusMetricsPath);
-    }
-
     private static string? ValidateJournal(SquirixServerJournalOptions? journal)
     {
         if (journal == null)
@@ -308,9 +289,24 @@ public sealed class SquirixServerOptions
         return null;
     }
 
-    private static void Validate(SquirixServerOptions options)
+    private static string? ValidateSections(SquirixServerOptions options)
     {
-        if (!options.TryValidate(out var errors))
-            throw new ArgumentException(errors[0], nameof(options));
+        if (options.ExpirationSweepIntervalMilliseconds is 0 or < -1)
+            return "ExpirationSweepIntervalMilliseconds must be -1 or a positive interval in milliseconds.";
+
+        if (options.Backpressure == null)
+            return "Backpressure cannot be null.";
+
+        try
+        {
+            options.Backpressure.ToAdmissionOptions().Validate();
+        }
+        catch (InvalidOperationException ex)
+        {
+            return ex.Message;
+        }
+
+        return ValidateJournal(options.Journal) ?? ForwardingCallPolicyDefaults.ValidateConnectTimeout(options.ForwardConnectTimeout) ??
+            PrometheusEndpointOptionsValidator.ValidatePath(options.PrometheusMetricsEnabled, options.PrometheusMetricsPath);
     }
 }

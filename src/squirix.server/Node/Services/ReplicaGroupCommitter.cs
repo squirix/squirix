@@ -20,18 +20,18 @@ namespace Squirix.Server.Node.Services;
 
 /// <summary>Serialized leader-side replicated commits for one replica group this node leads.</summary>
 /// <remarks>
-/// <para>
-/// Commits run one at a time per group under <see cref="AsyncLock" />: log indexes stay dense with no
-/// gaps, prepare-time reads stay exact through the ordered applying, and the coordinator never observes
-/// admission pressure or turn waits. The coordinator itself is never canceled; a fixed commit budget
-/// bounds every attempt up to its durable majority, and idempotent retries recover unknown outcomes.
-/// </para>
-/// <para>
-/// This type owns the state of the running coordinator and its lifecycle. The operations built on it are in
-/// <see cref="ReplicaGroupCommitterCommits" />, <see cref="ReplicaGroupCommitterStarts" />, <see cref="ReplicaGroupCommitterVerification" />,
-/// <see cref="ReplicaGroupCommitterRepair" />, <see cref="ReplicaGroupCommitterLeadership" />, <see cref="ReplicaGroupCommitterCompaction" />,
-/// and <see cref="ReplicaGroupCommitterWrites" />.
-/// </para>
+///     <para>
+///     Commits run one at a time per group under <see cref="AsyncLock" />: log indexes stay dense with no
+///     gaps, prepare-time reads stay exact through the ordered applying, and the coordinator never observes
+///     admission pressure or turn waits. The coordinator itself is never canceled; a fixed commit budget
+///     bounds every attempt up to its durable majority, and idempotent retries recover unknown outcomes.
+///     </para>
+///     <para>
+///     This type owns the state of the running coordinator and its lifecycle. The operations built on it are in
+///     <see cref="ReplicaGroupCommitterCommits" />, <see cref="ReplicaGroupCommitterStarts" />, <see cref="ReplicaGroupCommitterVerification" />,
+///     <see cref="ReplicaGroupCommitterRepair" />, <see cref="ReplicaGroupCommitterLeadership" />, <see cref="ReplicaGroupCommitterCompaction" />,
+///     and <see cref="ReplicaGroupCommitterWrites" />.
+///     </para>
 /// </remarks>
 internal sealed class ReplicaGroupCommitter : IAsyncDisposable
 {
@@ -91,10 +91,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         _expiration = new Lazy<ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>>>(CreateExpiration, LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
-    internal Func<CatalogCheckpoint?>? ReadCatalog { get; init; }
-
-    internal IJournalDurabilityCoordinator? HandoffDurability { get; init; }
-
     /// <summary>Gets or initializes the applier of the led group, which this committer drives for as long as it leads the group.</summary>
     /// <remarks>
     /// The applier lives as long as the node, so its applied index survives a replaced coordinator; while this committer leads the group
@@ -117,9 +113,16 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <summary>Gets or initializes the time source of the commit budget and of the follower request timeouts.</summary>
     internal required TimeProvider BudgetTimeProvider { get; init; }
 
+    /// <summary>Gets the gate serializing write batches with entry catch-up and transfer capture; snapshot streams run outside it.</summary>
+    /// <remarks>Writers and catch-up sessions take this gate before <see cref="Gate" />; admission, retirement and shutdown take only <see cref="Gate" />.</remarks>
+    internal AsyncLock CatchUpGate { get; } = new();
+
     /// <summary>Gets or initializes the time source that pins the expiration deadlines of prepared records and decides expiry.</summary>
     /// <remarks>The prepare of a mutation and the expiry check of a read use it. Applying a record never does.</remarks>
     internal required TimeProvider Clock { get; init; }
+
+    /// <summary>Gets the writes that wait for a commit batch, and the leadership of the batch former.</summary>
+    internal ReplicaCommitQueue Combiner { get; } = new();
 
     /// <summary>Gets the budget of one commit attempt up to its durable majority; 5 seconds unless set.</summary>
     /// <remarks>
@@ -138,6 +141,9 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         }
     } = TimeSpan.FromSeconds(5);
 
+    /// <summary>Gets the number of commit rounds this committer ran and the number of writes they carried; a round is one batch or one single commit.</summary>
+    internal (long Rounds, long Entries) CommitRoundTotals => Combiner.ReadRoundTotals();
+
     /// <summary>Gets or initializes the longest wait of a compaction step for the followers and the commit gate; 10 seconds unless set.</summary>
     /// <remarks>A step that runs out of it is skipped until the next pass; the compaction itself, once it holds the gate, is never bounded by it.</remarks>
     /// <exception cref="ArgumentOutOfRangeException">The budget is not positive.</exception>
@@ -151,9 +157,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
             field = value;
         }
     } = TimeSpan.FromSeconds(10);
-
-    /// <summary>Gets the number of commit rounds this committer ran and the number of writes they carried; a round is one batch or one single commit.</summary>
-    internal (long Rounds, long Entries) CommitRoundTotals => Combiner.ReadRoundTotals();
 
     /// <summary>Gets the running coordinator, or <see langword="null" /> before the first start and after a retirement.</summary>
     /// <remarks>Read under the commit gate; <see cref="ReadCoordinator" /> reads it outside the gate.</remarks>
@@ -171,15 +174,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <remarks>Disposed first by <see cref="DisposeAsync" />, so it refuses expiries once this committer is disposing.</remarks>
     internal ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>> Expiration => _expiration.Value;
 
-    /// <summary>Gets the writes that wait for a commit batch, and the leadership of the batch former.</summary>
-    internal ReplicaCommitQueue Combiner { get; } = new();
-
-    internal HandoffCommitQueue<RangeControlRun.Request, RangeTransferRecord?> RangeControls { get; } = new();
-
-    /// <summary>Gets the gate serializing write batches with entry catch-up and transfer capture; snapshot streams run outside it.</summary>
-    /// <remarks>Writers and catch-up sessions take this gate before <see cref="Gate" />; admission, retirement and shutdown take only <see cref="Gate" />.</remarks>
-    internal AsyncLock CatchUpGate { get; } = new();
-
     /// <summary>Gets the commit gate: appends, commits, applies, starts, and retirements of the group run one at a time under it.</summary>
     internal AsyncLock Gate { get; } = new();
 
@@ -189,6 +183,10 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <summary>Gets the identifier of the replica group this committer leads.</summary>
     internal string GroupId { get; }
 
+    internal IJournalDurabilityCoordinator? HandoffDurability { get; init; }
+
+    internal Func<CacheKey, string, (bool Exists, CacheKey? Victim)>? InspectGrant { get; init; }
+
     /// <summary>Gets a value indicating whether the leadership stepped down and waits for its committed entries to be applied before it ends.</summary>
     /// <remarks>A retiring leadership sends no append, heartbeat, probe, or catch-up to a follower: its contact would keep the follower from campaigning.</remarks>
     internal bool IsRetiring => _retiring;
@@ -197,14 +195,10 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <remarks>Read and written under the commit gate.</remarks>
     internal bool IsStarted { get; private set; }
 
+    internal bool IsStopping => Volatile.Read(ref _disposed) != 0;
+
     /// <summary>Gets the local cache pipeline used for prepare reads and memory applies.</summary>
     internal IRequestCache<StoredValue> Local { get; }
-
-    internal Func<CacheKey, string, (bool Exists, CacheKey? Victim)>? InspectGrant { get; init; }
-
-    internal Func<CacheKey, CacheKey?>? SelectCapacityVictim { get; init; }
-
-    internal ReplacementAdmission<StoredValue>? ReplacementAdmission { get; init; }
 
     /// <summary>Gets the record of the appends to the owned group log; it outlives the pipelines, which are recreated after a failed append.</summary>
     internal ReplicaLocalAppends LocalAppends { get; } = new();
@@ -215,14 +209,15 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <summary>Gets the reported member pressure for the lifetime of this committer when memory admission is enabled.</summary>
     internal ReplicaMemberPressure? MemberPressure => TrackMemberPressure ? Volatile.Read(ref _memberPressure) ?? CreateMemberPressure() : null;
 
-    /// <summary>Initializes a value indicating whether append replies are tracked for memory admission.</summary>
-    internal bool TrackMemberPressure { private get; init; } = true;
-
     /// <summary>Gets or initializes the metrics the committer reports its refusals to; <see langword="null" /> reports none.</summary>
     internal ReplicationMetrics? Metrics { get; init; }
 
     /// <summary>Gets the follower verification, which also hands out the followers to catch up.</summary>
     internal ReplicaVerificationProbe Probe => _probe.Value;
+
+    internal HandoffCommitQueue<RangeControlRun.Request, RangeTransferRecord?> RangeControls { get; } = new();
+
+    internal Func<CatalogCheckpoint?>? ReadCatalog { get; init; }
 
     /// <summary>Initializes the journal lifecycle whose startup gate opens once local recovery has replayed the journal into memory.</summary>
     /// <remarks>Commits and verifications wait for the gate before they read memory, so no decision is prepared against a partly recovered cache.</remarks>
@@ -231,10 +226,12 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <summary>Gets the replica group registry of this node.</summary>
     internal ReplicaGroupRegistry Registry { get; }
 
+    internal ReplacementAdmission<StoredValue>? ReplacementAdmission { get; init; }
+
     /// <summary>Gets the pipeline of the running coordinator, whose senders carry the heartbeats of an elected leader.</summary>
     internal ReplicaGroupCommitPipeline? RunningPipeline => Volatile.Read(ref _pipeline);
 
-    internal bool IsStopping => Volatile.Read(ref _disposed) != 0;
+    internal Func<CacheKey, CacheKey?>? SelectCapacityVictim { get; init; }
 
     /// <summary>Gets or initializes the longest wait for an in-flight commit on dispose, which also caps the coordinator's own teardown wait; 30 seconds unless set.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The budget is not positive.</exception>
@@ -257,6 +254,9 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
 
     /// <summary>Gets the replica identity fingerprint and configuration generation.</summary>
     internal ReplicaTopologyStamp Topology { get; }
+
+    /// <summary>Initializes a value indicating whether append replies are tracked for memory admission.</summary>
+    internal bool TrackMemberPressure { private get; init; } = true;
 
     /// <summary>Gets the hold that keeps the log from being compacted while a state transfer to a follower is alive.</summary>
     internal ReplicaTransferPin TransferPin { get; } = new();
@@ -325,66 +325,10 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         }
     }
 
-    internal bool HasRangeAuthority(string cache, string key, ClusterDirectHint? direct = null, ReplicaAtomicRemove.Request? atomic = null)
-    {
-        if (Registry.EntryPolicy.RangeCluster is not { } cluster)
-            return direct?.Range == null;
-
-        if (direct is { } hint && !MatchesDirectHint(cache, key, in hint, atomic))
-            return false;
-
-        var pipeline = RunningPipeline;
-        if (pipeline?.VotingConfiguration is not { } voting || Election?.ReadRoute() is not { HasAuthority: true } view ||
-            view.Term != pipeline.Term || Applier.ServingRangePrefix is not { } prefix)
-            return false;
-
-        var applied = Applier.AppliedIndex;
-        if (atomic == null)
-            return prefix.Covers(cluster, applied, voting.Index, view.Term, cache, key, direct);
-
-        foreach (var item in atomic.Keys)
-        {
-            if (!prefix.Covers(cluster, applied, voting.Index, view.Term, cache, item, direct))
-                return false;
-        }
-
-        return atomic.Keys.Length > 0;
-    }
-
     /// <summary>Reports what the appends to the owned group log did, without taking the commit gate or the gate of the log.</summary>
     /// <returns>The progress; healthy before the first append.</returns>
     /// <remarks>Called by the election driver, which must not wait for a gate that a hung append holds.</remarks>
     internal ReplicaAppendProgress AppendProgress() => LocalAppends.Snapshot();
-
-    /// <summary>Disposes the coordinator of the previous start, if any, once its committed entries are applied.</summary>
-    /// <param name="drainFollowers">Whether pending deliveries should finish before closing the senders. A configuration change already requires a fully committed tail.</param>
-    /// <returns>An asynchronous operation.</returns>
-    /// <exception cref="Errors.SquirixException">A committed entry of the previous coordinator stays unapplied; the resync is refused.</exception>
-    internal async Task RetireCoordinatorAsync(bool drainFollowers = true)
-    {
-        if (_coordinator == null)
-            return;
-
-        // The old coordinator's retained entries are not recovered by the new one (it starts from the durable log status, with
-        // an empty apply queue), so disposing it with entries still unapplied would lose them from memory. Apply the committed
-        // ones first; while any stays pending (the apply keeps failing, or no majority covers it yet) refuse the resync and
-        // keep the old coordinator, whose late-majority path and the next attempt can still apply them.
-        if (!await TryApplyPendingAsync().ConfigureAwait(false))
-            throw ServerOpContract.TooManyRequests(PendingApplyRefusalReason);
-
-        // The old pipeline stops admitting and delivers what it queued to its followers, within the commit budget, before it closes, so
-        // the new start verifies them as holding its log instead of leaving them to catch up. It also finishes before the new pipeline
-        // exists, so its appends cannot reach a follower after the new pipeline's.
-        if (_pipeline != null)
-        {
-            if (drainFollowers)
-                await _pipeline.DrainAsync(CommitBudget).ConfigureAwait(false);
-
-            await this.CloseSendersAsync(_pipeline).ConfigureAwait(false);
-        }
-
-        await _coordinator.DisposeAsync().ConfigureAwait(false);
-    }
 
     /// <summary>Forgets the coordinator, the pipeline, and the mutation factory of the last start, and drops the started state.</summary>
     /// <remarks>Runs under the commit gate, after the pipeline and the coordinator are closed or are being closed.</remarks>
@@ -452,6 +396,44 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         };
     }
 
+    /// <summary>Fences the retiring tenure under the commit gate. Normal disposal drains committed entries.</summary>
+    /// <param name="term">The term the election driver retired.</param>
+    /// <returns>Whether this committer held that tenure and closed admission.</returns>
+    internal bool FenceTransfer(ulong term)
+    {
+        if (_retiring || Tenure?.Term != term)
+            return false;
+
+        _retiring = true;
+        return true;
+    }
+
+    internal bool HasRangeAuthority(string cache, string key, ClusterDirectHint? direct = null, ReplicaAtomicRemove.Request? atomic = null)
+    {
+        if (Registry.EntryPolicy.RangeCluster is not { } cluster)
+            return direct?.Range == null;
+
+        if (direct is { } hint && !MatchesDirectHint(cache, key, in hint, atomic))
+            return false;
+
+        var pipeline = RunningPipeline;
+        if (pipeline?.VotingConfiguration is not { } voting || Election?.ReadRoute() is not { HasAuthority: true } view || view.Term != pipeline.Term ||
+            Applier.ServingRangePrefix is not { } prefix)
+            return false;
+
+        var applied = Applier.AppliedIndex;
+        if (atomic == null)
+            return prefix.Covers(cluster, applied, voting.Index, view.Term, cache, key, direct);
+
+        foreach (var item in atomic.Keys)
+        {
+            if (!prefix.Covers(cluster, applied, voting.Index, view.Term, cache, item, direct))
+                return false;
+        }
+
+        return atomic.Keys.Length > 0;
+    }
+
     /// <summary>Returns the next group log index to prepare with: the one after the last entry appended to the local log.</summary>
     /// <returns>The next log index.</returns>
     /// <remarks>
@@ -475,18 +457,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// append that succeeded.
     /// </remarks>
     internal void ReportLocalAppendFault(Exception error, ulong failedBefore) => LocalAppends.ReportFault(error, failedBefore, Log, GroupId);
-
-    /// <summary>Fences the retiring tenure under the commit gate. Normal disposal drains committed entries.</summary>
-    /// <param name="term">The term the election driver retired.</param>
-    /// <returns>Whether this committer held that tenure and closed admission.</returns>
-    internal bool FenceTransfer(ulong term)
-    {
-        if (_retiring || Tenure?.Term != term)
-            return false;
-
-        _retiring = true;
-        return true;
-    }
 
     /// <summary>Stops leading the group by election: closes its followers, disposes its coordinator, and releases the applier lease.</summary>
     /// <param name="cancellationToken">Cancellation token for the wait on the commit gate.</param>
@@ -522,6 +492,36 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         Volatile.Write(ref _tenure, null);
         await tenure.EndAsync().ConfigureAwait(false);
         return true;
+    }
+
+    /// <summary>Disposes the coordinator of the previous start, if any, once its committed entries are applied.</summary>
+    /// <param name="drainFollowers">Whether pending deliveries should finish before closing the senders. A configuration change already requires a fully committed tail.</param>
+    /// <returns>An asynchronous operation.</returns>
+    /// <exception cref="Errors.SquirixException">A committed entry of the previous coordinator stays unapplied; the resync is refused.</exception>
+    internal async Task RetireCoordinatorAsync(bool drainFollowers = true)
+    {
+        if (_coordinator == null)
+            return;
+
+        // The old coordinator's retained entries are not recovered by the new one (it starts from the durable log status, with
+        // an empty apply queue), so disposing it with entries still unapplied would lose them from memory. Apply the committed
+        // ones first; while any stays pending (the apply keeps failing, or no majority covers it yet) refuse the resync and
+        // keep the old coordinator, whose late-majority path and the next attempt can still apply them.
+        if (!await TryApplyPendingAsync().ConfigureAwait(false))
+            throw ServerOpContract.TooManyRequests(PendingApplyRefusalReason);
+
+        // The old pipeline stops admitting and delivers what it queued to its followers, within the commit budget, before it closes, so
+        // the new start verifies them as holding its log instead of leaving them to catch up. It also finishes before the new pipeline
+        // exists, so its appends cannot reach a follower after the new pipeline's.
+        if (_pipeline != null)
+        {
+            if (drainFollowers)
+                await _pipeline.DrainAsync(CommitBudget).ConfigureAwait(false);
+
+            await this.CloseSendersAsync(_pipeline).ConfigureAwait(false);
+        }
+
+        await _coordinator.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>Starts a coordinator over the durable log, replacing the one of the previous start once its committed entries are applied.</summary>
@@ -629,6 +629,20 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         _recovered = true;
     }
 
+    private ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>> CreateExpiration() => new(this.CommitExpiryChunkAsync)
+    {
+        MaxBatchKeys = ReplicaGroupCommitterCommits.MaxExpiriesPerCommit,
+        ShutdownBudget = ShutdownBudget,
+        ShutdownTimeProvider = ShutdownTimeProvider,
+        ShutdownLeakReporter = budget => ReplicaMaintenanceLog.ReplicaExpirationLeakedOnShutdown(Log, budget),
+    };
+
+    private ReplicaMemberPressure CreateMemberPressure()
+    {
+        var created = new ReplicaMemberPressure(GroupId, Registry.Election.ElectionTimeout, BudgetTimeProvider, Log);
+        return Interlocked.CompareExchange(ref _memberPressure, created, null) ?? created;
+    }
+
     private bool MatchesDirectHint(string cache, string key, in ClusterDirectHint hint, ReplicaAtomicRemove.Request? atomic)
     {
         if (hint.Range == null || !string.Equals(hint.GroupId, GroupId, StringComparison.Ordinal))
@@ -639,20 +653,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
             ? NativeRangeAuthority.Matches(state, cache, key, in hint)
             : ReplicaAtomicRemove.MatchesNative(state, cache, atomic.Keys, atomic.DirectAnchor, in hint);
     }
-
-    private ReplicaMemberPressure CreateMemberPressure()
-    {
-        var created = new ReplicaMemberPressure(GroupId, Registry.Election.ElectionTimeout, BudgetTimeProvider, Log);
-        return Interlocked.CompareExchange(ref _memberPressure, created, null) ?? created;
-    }
-
-    private ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>> CreateExpiration() => new(this.CommitExpiryChunkAsync)
-    {
-        MaxBatchKeys = ReplicaGroupCommitterCommits.MaxExpiriesPerCommit,
-        ShutdownBudget = ShutdownBudget,
-        ShutdownTimeProvider = ShutdownTimeProvider,
-        ShutdownLeakReporter = budget => ReplicaMaintenanceLog.ReplicaExpirationLeakedOnShutdown(Log, budget),
-    };
 
     /// <summary>No-op fault hooks for production commits outside fault-injection tests.</summary>
     [Immutable]

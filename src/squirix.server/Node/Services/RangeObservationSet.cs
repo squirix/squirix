@@ -11,9 +11,8 @@ internal static class RangeObservationSet
 {
     internal static bool Valid(CatalogCheckpoint state, RangeObservation[] samples, TimeProvider clock)
     {
-        if (state.Ranges is not { Metadata.Budget: { } budget } ranges || state.Groups == null ||
-            samples.Length != budget.Hosts.Length || samples.Length == 0 || ranges.Routes.IsDefaultOrEmpty ||
-            ranges.Routes.Length > RangeSamplingPolicy.MaximumCardinality)
+        if (state.Ranges is not { Metadata.Budget: { } budget } ranges || state.Groups == null || samples.Length != budget.Hosts.Length || samples.Length == 0 ||
+            ranges.Routes.IsDefaultOrEmpty || ranges.Routes.Length > RangeSamplingPolicy.MaximumCardinality)
             return false;
 
         var expected = new Dictionary<string, HashSet<Guid>>(StringComparer.Ordinal);
@@ -44,8 +43,7 @@ internal static class RangeObservationSet
             firstEnd = Math.Min(firstEnd, window.Ended);
             lastStart = Math.Max(lastStart, window.Started);
             var reporting = new HashSet<Guid>();
-            if (!ValidResources(state, sample, assigned, reporting, leaders) ||
-                !ValidRows(sample, reporting, routes, targets) ||
+            if (!ValidResources(state, sample, assigned, reporting, leaders) || !ValidRows(sample, reporting, routes, targets) ||
                 !ValidStorage(state, sample, clock, now, reporting, routes, excluded))
                 return false;
         }
@@ -56,8 +54,7 @@ internal static class RangeObservationSet
     internal static bool ValidDemand(RangeDemand row, in RangeRoute route)
     {
         if ((Int128)row.Reads + row.Writes + row.Refusals + row.Failures + row.Ambiguous > int.MaxValue ||
-            (Int128)row.LocalGrantExhaustions + row.CapacityExhaustions > row.Refusals ||
-            row.Histogram.Length != (row.Completed > 0 ? 256 : 0))
+            (Int128)row.LocalGrantExhaustions + row.CapacityExhaustions > row.Refusals || row.Histogram.Length != (row.Completed > 0 ? 256 : 0))
             return false;
 
         Int128 events = 0;
@@ -79,32 +76,23 @@ internal static class RangeObservationSet
         return events == row.Completed && ValidBins(row, in route);
     }
 
-    private static bool ValidBins(RangeDemand row, in RangeRoute route)
+    private static HashSet<Guid>? Assignments(CatalogCheckpoint state, RangeObservation sample, TimeProvider clock, long now, Dictionary<string, HashSet<Guid>> expected)
     {
-        UInt128 cursor = route.Start;
-        Int128 reads = 0;
-        Int128 writes = 0;
-        Int128 bytes = 0;
-        foreach (var bin in row.Bins)
-        {
-            if (bin.Hash < cursor || bin.Last < bin.Hash || bin.Last >= route.End || bin.PeakBytes > bin.Bytes ||
-                bin is { Reads: 0, Writes: 0 })
-                return false;
-            cursor = (UInt128)bin.Last + 1;
-            reads += bin.Reads;
-            writes += bin.Writes;
-            bytes += bin.Bytes;
-        }
-
-        return reads == row.Reads && writes == row.Writes && bytes <= row.ClientBytes;
+        var ranges = state.Ranges!;
+        var window = sample.Demand;
+        return sample.Cluster == state.ClusterId && sample.Revision == state.Revision && sample.MapRevision == ranges.Revision &&
+            expected.Remove(sample.Node, out var assigned) && sample.Resources.Complete && window.Complete &&
+            window.Policy == RangeSamplingPolicy.From(ranges.Metadata.Policy) && window.Sequence > 0 &&
+            window.Ended <= now && window.Started < window.Ended && clock.GetElapsedTime(window.Ended, now) <= RangeSamplingPolicy.MaximumAge
+                ? assigned
+                : null;
     }
 
     private static bool CollectAssignments(CatalogCheckpoint state, Dictionary<string, HashSet<Guid>> expected)
     {
         foreach (var host in state.Ranges!.Metadata.Budget!.Hosts)
         {
-            if (state.Membership?.FindNode(host.NodeId)?.Incarnation != host.Incarnation ||
-                !expected.TryAdd(host.NodeId, []))
+            if (state.Membership?.FindNode(host.NodeId)?.Incarnation != host.Incarnation || !expected.TryAdd(host.NodeId, []))
                 return false;
         }
 
@@ -130,8 +118,7 @@ internal static class RangeObservationSet
     {
         foreach (var overlay in state.Ranges!.Metadata.Overlays)
         {
-            if (!routes.TryGetValue(overlay.Parent, out var parent) || parent.Owner != overlay.Source ||
-                parent.Epoch != overlay.Epoch ||
+            if (!routes.TryGetValue(overlay.Parent, out var parent) || parent.Owner != overlay.Source || parent.Epoch != overlay.Epoch ||
                 (targets.TryGetValue(overlay.Parent, out var previous) && previous.Target != overlay.Target))
                 return false;
             targets[overlay.Parent] = (overlay.Target, RangePartitioner.Hash(overlay.Key));
@@ -142,21 +129,23 @@ internal static class RangeObservationSet
         return true;
     }
 
-    private static HashSet<Guid>? Assignments(
-        CatalogCheckpoint state,
-        RangeObservation sample,
-        TimeProvider clock,
-        long now,
-        Dictionary<string, HashSet<Guid>> expected)
+    private static bool ValidBins(RangeDemand row, in RangeRoute route)
     {
-        var ranges = state.Ranges!;
-        var window = sample.Demand;
-        return sample.Cluster == state.ClusterId && sample.Revision == state.Revision && sample.MapRevision == ranges.Revision &&
-            expected.Remove(sample.Node, out var assigned) && sample.Resources.Complete && window.Complete &&
-            window.Policy == RangeSamplingPolicy.From(ranges.Metadata.Policy) && window.Sequence > 0 &&
-            window.Ended <= now && window.Started < window.Ended && clock.GetElapsedTime(window.Ended, now) <= RangeSamplingPolicy.MaximumAge
-                ? assigned
-                : null;
+        UInt128 cursor = route.Start;
+        Int128 reads = 0;
+        Int128 writes = 0;
+        Int128 bytes = 0;
+        foreach (var bin in row.Bins)
+        {
+            if (bin.Hash < cursor || bin.Last < bin.Hash || bin.Last >= route.End || bin.PeakBytes > bin.Bytes || bin is { Reads: 0, Writes: 0 })
+                return false;
+            cursor = (UInt128)bin.Last + 1;
+            reads += bin.Reads;
+            writes += bin.Writes;
+            bytes += bin.Bytes;
+        }
+
+        return reads == row.Reads && writes == row.Writes && bytes <= row.ClientBytes;
     }
 
     private static bool ValidResources(
@@ -172,9 +161,8 @@ internal static class RangeObservationSet
         var peak = sample.Resources.CatalogFlushTicks;
         foreach (var group in sample.Resources.Groups)
         {
-            if (!group.Complete || group.Term == 0 || string.IsNullOrEmpty(group.LeaderId) ||
-                !reporting.Add(group.GroupId) || !assigned.Contains(group.GroupId) || group.TransferBytes > group.NetworkBytes ||
-                state.Groups!.FindPlacement(group.GroupId) is not { } placement ||
+            if (!group.Complete || group.Term == 0 || string.IsNullOrEmpty(group.LeaderId) || !reporting.Add(group.GroupId) || !assigned.Contains(group.GroupId) ||
+                group.TransferBytes > group.NetworkBytes || state.Groups!.FindPlacement(group.GroupId) is not { } placement ||
                 !placement.EffectiveVoters.AsSpan().Contains(group.LeaderId))
                 return false;
             var identity = (group.LeaderId, group.Term);
@@ -186,28 +174,21 @@ internal static class RangeObservationSet
             peak = Math.Max(peak, group.FlushTicks);
         }
 
-        return reporting.Count == assigned.Count && network == sample.Resources.NetworkBytes &&
-            disk == sample.Resources.DiskBytes && transfer == sample.Resources.TransferBytes && peak == sample.Resources.FlushTicks;
+        return reporting.Count == assigned.Count && network == sample.Resources.NetworkBytes && disk == sample.Resources.DiskBytes && transfer == sample.Resources.TransferBytes &&
+               peak == sample.Resources.FlushTicks;
     }
 
-    private static bool ValidRows(
-        RangeObservation sample,
-        HashSet<Guid> reporting,
-        Dictionary<Guid, RangeRoute> routes,
-        Dictionary<Guid, (Guid Target, ulong Through)> targets)
+    private static bool ValidRows(RangeObservation sample, HashSet<Guid> reporting, Dictionary<Guid, RangeRoute> routes, Dictionary<Guid, (Guid Target, ulong Through)> targets)
     {
         var demand = new HashSet<(Guid Group, Guid Range)>();
         foreach (var row in sample.Demand.Rows)
         {
-            if (!reporting.Contains(row.Group) || !demand.Add((row.Group, row.Range)) ||
-                !routes.TryGetValue(row.Range, out var route) || !ValidDemand(row, in route))
+            if (!reporting.Contains(row.Group) || !demand.Add((row.Group, row.Range)) || !routes.TryGetValue(row.Range, out var route) || !ValidDemand(row, in route))
                 return false;
 
             // The data path has already verified the full tuple. A hash can straddle the cursor.
-            if (route.Owner != row.Group &&
-                (!targets.TryGetValue(row.Range, out var prefix) || prefix.Target != row.Group ||
-                    (row.Keys.Length > 0 && row.Keys[^1].Hash > prefix.Through) ||
-                    (row.Bins.Length > 0 && row.Bins[^1].Last > prefix.Through)))
+            if (route.Owner != row.Group && (!targets.TryGetValue(row.Range, out var prefix) || prefix.Target != row.Group ||
+                                             (row.Keys.Length > 0 && row.Keys[^1].Hash > prefix.Through) || (row.Bins.Length > 0 && row.Bins[^1].Last > prefix.Through)))
                 return false;
         }
 
@@ -229,9 +210,8 @@ internal static class RangeObservationSet
         var covered = new HashSet<Guid>();
         foreach (var item in sample.Storage)
         {
-            if (excluded.Contains(item.Group) || !reporting.Contains(item.Group) || !covered.Add(item.Range) ||
-                !routes.TryGetValue(item.Range, out var route) || route.Owner != item.Group ||
-                item.Started > now || clock.GetElapsedTime(item.Started, now) > RangeSamplingPolicy.MaximumAge)
+            if (excluded.Contains(item.Group) || !reporting.Contains(item.Group) || !covered.Add(item.Range) || !routes.TryGetValue(item.Range, out var route) ||
+                route.Owner != item.Group || item.Started > now || clock.GetElapsedTime(item.Started, now) > RangeSamplingPolicy.MaximumAge)
                 return false;
         }
 

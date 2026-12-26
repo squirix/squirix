@@ -49,71 +49,6 @@ public sealed class RangePeerFrameTests
         await CheckExpirationAsync(spill, sessions, clock, renew, token);
     }
 
-    /// <summary>A new term may take over one source spill, but must never duplicate it.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    public async Task ResumedExportReclaimsIdleReservation(CancellationToken token)
-    {
-        using var sessions = new CatalogHandoffParticipant.ExportSessions(new FakeTimeProvider());
-        await using var old = new MemoryStream(new byte[HandoffFields.ImageChunkBytes + 1]);
-        var first = await sessions.ReadPartAsync("a", Request(4), 4, (_, _) => Task.FromResult<Stream>(old), token);
-        _ = await Assert.That(first != null).IsTrue();
-        _ = await Assert.That(old.CanRead).IsTrue();
-        var resumed = await sessions.ReadPartAsync(
-            "b",
-            Request(5),
-            5,
-            (_, _) =>
-                old.CanRead ? throw new InvalidOperationException("The old export is still charged.") : Task.FromResult<Stream>(new MemoryStream()),
-            token);
-        _ = await Assert.That(resumed != null).IsTrue();
-        _ = await Assert.That(old.CanRead).IsFalse();
-        return;
-
-        static RangePeerFrame Request(ulong term)
-        {
-            return new RangePeerFrame
-            {
-                Action = RangePeerAction.Export,
-                Group = Identity.Parent.Owner,
-                Identity = Identity,
-                Record = Freeze,
-                Term = term,
-                Part = 0,
-                Session = Guid.NewGuid(),
-            };
-        }
-    }
-
-    /// <summary>The speculative flag belongs only to a source freeze, never a final target append.</summary>
-    [Test]
-    public async Task WireDistinguishesPrecopyAndFinal()
-    {
-        byte[] bytes = [1, 2, 3];
-        var chunk = new RangeTransferRecord(Identity, default, RangeTransferStep.Chunk, Point, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
-        var final = RangePeerFrame.Parser.ParseFrom(Frame(false).ToByteArray());
-        _ = await Assert.That(final.IsRequest()).IsTrue();
-        _ = await Assert.That(final.Precopy).IsFalse();
-        _ = await Assert.That(final.Record!.Digest).IsEqualTo(chunk.Digest);
-        _ = await Assert.That(final.Record.Freeze).IsEqualTo(Point);
-        _ = await Assert.That(final.Record.Chunk.Span.SequenceEqual(bytes)).IsTrue();
-        _ = await Assert.That(Frame(true).IsRequest()).IsFalse();
-        return;
-
-        RangePeerFrame Frame(bool speculative)
-        {
-            return new RangePeerFrame
-            {
-                Action = RangePeerAction.Append,
-                Identity = Identity,
-                Group = Identity.Target,
-                Term = 4,
-                Record = chunk,
-                Precopy = speculative,
-            };
-        }
-    }
-
     /// <summary>A proposal needs its exact elected term and cannot be decoded as a slot operation.</summary>
     [Test]
     public async Task AppendRequiresTermAndUnstampedPosition()
@@ -146,52 +81,6 @@ public sealed class RangePeerFrameTests
                 Precopy = true,
             };
         }
-    }
-
-    /// <summary>AR34: the sender's explicit refusal is distinct from an empty image, and the relay checks its own limit.</summary>
-    /// <param name="refused">Whether the source refuses the export.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task RejectsOverBudgetSpool(bool refused, CancellationToken token)
-    {
-        var export = CatalogHandoffPeerClient.ReceiveExportAsync(Freeze, 4, SendAsync, token, 1);
-        _ = await NodeAsyncAssert.ThrowsAsync<RangeExportLimitException>(DisposeExportAsync(export), TimeSpan.FromSeconds(5), TimeProvider.System, token);
-        return;
-
-        Task<RangePeerFrame?> SendAsync(RangePeerFrame request, CancellationToken cancellation)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            var response = new RangePeerFrame
-            {
-                Action = refused ? RangePeerAction.ExportTooLarge : RangePeerAction.Export,
-                Group = request.Group,
-                Identity = request.Identity,
-                Term = 4,
-                Session = request.Session,
-                Record = Freeze,
-                Length = refused ? 0 : 2,
-                Bytes = refused ? default : new byte[2],
-            };
-            return Task.FromResult<RangePeerFrame?>(RangePeerFrame.Parser.ParseFrom(response.ToByteArray()));
-        }
-    }
-
-    /// <summary>Stage refusal is a reply, never a request to modify the target journal.</summary>
-    [Test]
-    public async Task StageRefusalCannotBeReplayedAsAnAppend()
-    {
-        var frame = new RangePeerFrame
-        {
-            Action = RangePeerAction.StageTooLarge,
-            Group = Identity.Target,
-            Identity = Identity,
-            Term = 5,
-        };
-        var parsed = RangePeerFrame.Parser.ParseFrom(frame.ToByteArray());
-        _ = await Assert.That(parsed.Action).IsEqualTo(RangePeerAction.StageTooLarge);
-        _ = await Assert.That(parsed.IsRequest()).IsFalse();
     }
 
     /// <summary>No export may splice a later term, another session or a changed source barrier.</summary>
@@ -239,29 +128,134 @@ public sealed class RangePeerFrameTests
         }
     }
 
-    private static async Task CheckExpirationAsync(
-        Stream spill,
-        CatalogHandoffParticipant.ExportSessions sessions,
-        FakeTimeProvider clock,
-        bool renew,
-        CancellationToken token)
+    /// <summary>AR34: the sender's explicit refusal is distinct from an empty image, and the relay checks its own limit.</summary>
+    /// <param name="refused">Whether the source refuses the export.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task RejectsOverBudgetSpool(bool refused, CancellationToken token)
+    {
+        var export = CatalogHandoffPeerClient.ReceiveExportAsync(Freeze, 4, SendAsync, token, 1);
+        _ = await NodeAsyncAssert.ThrowsAsync<RangeExportLimitException>(DisposeExportAsync(export), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        return;
+
+        Task<RangePeerFrame?> SendAsync(RangePeerFrame request, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var response = new RangePeerFrame
+            {
+                Action = refused ? RangePeerAction.ExportTooLarge : RangePeerAction.Export,
+                Group = request.Group,
+                Identity = request.Identity,
+                Term = 4,
+                Session = request.Session,
+                Record = Freeze,
+                Length = refused ? 0 : 2,
+                Bytes = refused ? default : new byte[2],
+            };
+            return Task.FromResult<RangePeerFrame?>(RangePeerFrame.Parser.ParseFrom(response.ToByteArray()));
+        }
+    }
+
+    /// <summary>A new term may take over one source spill, but must never duplicate it.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ResumedExportReclaimsIdleReservation(CancellationToken token)
+    {
+        using var sessions = new CatalogHandoffParticipant.ExportSessions(new FakeTimeProvider());
+        await using var old = new MemoryStream(new byte[HandoffFields.ImageChunkBytes + 1]);
+        var first = await sessions.ReadPartAsync("a", Request(4), 4, (_, _) => Task.FromResult<Stream>(old), token);
+        _ = await Assert.That(first != null).IsTrue();
+        _ = await Assert.That(old.CanRead).IsTrue();
+        var resumed = await sessions.ReadPartAsync(
+            "b",
+            Request(5),
+            5,
+            (_, _) => old.CanRead ? throw new InvalidOperationException("The old export is still charged.") : Task.FromResult<Stream>(new MemoryStream()),
+            token);
+        _ = await Assert.That(resumed != null).IsTrue();
+        _ = await Assert.That(old.CanRead).IsFalse();
+        return;
+
+        static RangePeerFrame Request(ulong term)
+        {
+            return new RangePeerFrame
+            {
+                Action = RangePeerAction.Export,
+                Group = Identity.Parent.Owner,
+                Identity = Identity,
+                Record = Freeze,
+                Term = term,
+                Part = 0,
+                Session = Guid.NewGuid(),
+            };
+        }
+    }
+
+    /// <summary>Stage refusal is a reply, never a request to modify the target journal.</summary>
+    [Test]
+    public async Task StageRefusalCannotBeReplayedAsAnAppend()
+    {
+        var frame = new RangePeerFrame
+        {
+            Action = RangePeerAction.StageTooLarge,
+            Group = Identity.Target,
+            Identity = Identity,
+            Term = 5,
+        };
+        var parsed = RangePeerFrame.Parser.ParseFrom(frame.ToByteArray());
+        _ = await Assert.That(parsed.Action).IsEqualTo(RangePeerAction.StageTooLarge);
+        _ = await Assert.That(parsed.IsRequest()).IsFalse();
+    }
+
+    /// <summary>The speculative flag belongs only to a source freeze, never a final target append.</summary>
+    [Test]
+    public async Task WireDistinguishesPrecopyAndFinal()
+    {
+        byte[] bytes = [1, 2, 3];
+        var chunk = new RangeTransferRecord(Identity, default, RangeTransferStep.Chunk, Point, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
+        var final = RangePeerFrame.Parser.ParseFrom(Frame(false).ToByteArray());
+        _ = await Assert.That(final.IsRequest()).IsTrue();
+        _ = await Assert.That(final.Precopy).IsFalse();
+        _ = await Assert.That(final.Record!.Digest).IsEqualTo(chunk.Digest);
+        _ = await Assert.That(final.Record.Freeze).IsEqualTo(Point);
+        _ = await Assert.That(final.Record.Chunk.Span.SequenceEqual(bytes)).IsTrue();
+        _ = await Assert.That(Frame(true).IsRequest()).IsFalse();
+        return;
+
+        RangePeerFrame Frame(bool speculative)
+        {
+            return new RangePeerFrame
+            {
+                Action = RangePeerAction.Append,
+                Identity = Identity,
+                Group = Identity.Target,
+                Term = 4,
+                Record = chunk,
+                Precopy = speculative,
+            };
+        }
+    }
+
+    private static async Task CheckExpirationAsync(Stream spill, CatalogHandoffParticipant.ExportSessions sessions, FakeTimeProvider clock, bool renew, CancellationToken token)
     {
         var lease = CatalogHandoffParticipant.ExportSessions.IdleTimeout;
         var session = Guid.NewGuid();
         var opened = Task.FromResult(spill);
         spill.SetLength((2 * HandoffFields.ImageChunkBytes) + 1);
         var path = spill is RangeSpillStream scratch ? scratch.Name : throw new InvalidOperationException("Expected a file-backed spill.");
-        _ = await Assert.That((await ReadAsync(0)) != null).IsTrue();
+        _ = await Assert.That(await ReadAsync(0) != null).IsTrue();
         clock.Advance(lease / 2);
         if (renew)
-            _ = await Assert.That((await ReadAsync(1)) != null).IsTrue();
+            _ = await Assert.That(await ReadAsync(1) != null).IsTrue();
         clock.Advance(lease / 2);
         _ = await Assert.That(spill.CanRead).IsEqualTo(renew);
         if (renew)
             clock.Advance(lease / 2);
         _ = await Assert.That(spill.CanRead).IsFalse();
         _ = await Assert.That(File.Exists(path)).IsFalse();
-        _ = await Assert.That((await ReadAsync(renew ? 2 : 1)) != null).IsFalse();
+        _ = await Assert.That(await ReadAsync(renew ? 2 : 1) != null).IsFalse();
         return;
 
         Task<(ReadOnlyMemory<byte> Bytes, long Length)?> ReadAsync(int part)

@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Node.Services;
@@ -20,52 +21,6 @@ public sealed class RangeRetryCheckpointTests
 {
     private const string Operation = "00000000000a70008000000000000000";
     private static readonly UInt128 End = (UInt128)1 << 64;
-
-    /// <summary>AR34: measure the very same wire bytes for local writes and a multi-chunk imported receipt.</summary>
-    [Test]
-    public async Task ReservesReceiptBeforeLastChunk()
-    {
-        var first = Receipt();
-        RangeRejectionFloor[] floors = [new(0, End, -1)];
-        var packed = RangeRetryCheckpoint.Pack(floors, [first]);
-        _ = await Assert.That(RangeRetryCheckpoint.PackWithinBudget(floors, [first], packed.Length - 1)).IsNull();
-        _ = await Assert.That(RangeRetryCheckpoint.PackWithinBudget(floors, [first], packed.Length)).IsNotNull();
-        var bytes = new byte[9 + packed.Length];
-        BinaryPrimitives.WriteInt32LittleEndian(bytes, 1);
-        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(5), packed.Length);
-        packed.CopyTo(bytes, 9);
-        _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(bytes.AsSpan(0, bytes.Length - 4), out var pending)).IsTrue();
-        var retained = RangeReceiptBudget.Of([first]);
-        _ = await Assert.That(pending).IsEqualTo(retained);
-        var batch = retained.Add(pending).Add(new RangeReceiptBudget(1, RangeRetryCheckpoint.Measure(in first)));
-        _ = await Assert.That(batch.Fits(retained.Bytes * 3, 3)).IsTrue();
-        _ = await Assert.That(batch.Fits((retained.Bytes * 3) - 1, 3)).IsFalse();
-        _ = await Assert.That(batch.Fits(retained.Bytes * 3, 2)).IsFalse();
-        _ = await Assert.That(retained.FitsImports(1, pending, 3)).IsTrue();
-        _ = await Assert.That(retained.FitsImports(1, pending, 2)).IsFalse();
-        _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(bytes.AsSpan(0, 9), out _)).IsFalse();
-    }
-
-    /// <summary>A split intersects an empty interval and merge retains distinct historical fences.</summary>
-    [Test]
-    public async Task GeometryPreservesRejectionBounds()
-    {
-        RangeRejectionFloor[] original = [new(0, 100, 10), new(100, End, -1)];
-        RangeRejectionFloor[] merged = [.. RangeRejectionFloor.Slice(original, 0, 200), .. RangeRejectionFloor.Slice(original, 200, End)];
-        var bytes = RangeRetryCheckpoint.Pack(merged, [Receipt()]);
-        _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(bytes, out var floors, out var records)).IsTrue();
-        _ = await Assert.That(floors.AsSpan().SequenceEqual(merged)).IsTrue();
-        _ = await Assert.That(RangeRejectionFloor.Covers(floors, 0, End)).IsTrue();
-        _ = await Assert.That(RangeRejectionFloor.Allows(floors, 99, Operation)).IsFalse();
-        _ = await Assert.That(RangeRejectionFloor.Allows(floors, 100, Operation)).IsTrue();
-        _ = await Assert.That(RangeRejectionFloor.Allows(floors, ulong.MaxValue, Operation)).IsTrue();
-        _ = await Assert.That(records.Length).IsEqualTo(1);
-        _ = await Assert.That(records[0].OperationId).IsEqualTo(Operation);
-        _ = await Assert.That(records[0].OperationFingerprint.Span.SequenceEqual("both-keys"u8)).IsTrue();
-        _ = await Assert.That(records[0].OutcomePayload.Span.SequenceEqual("deleted"u8)).IsTrue();
-        _ = await Assert.That(records[0].RoutingKey.Span.SequenceEqual("first"u8)).IsTrue();
-        _ = await Assert.That(RangeRetryCheckpoint.Pack(floors, records).AsSpan().SequenceEqual(bytes)).IsTrue();
-    }
 
     /// <summary>Rejects gaps when projecting a descriptor, overlaps, unresolved or repeated operation identities.</summary>
     [Test]
@@ -96,6 +51,47 @@ public sealed class RangeRetryCheckpointTests
         _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(bytes, out _, out _)).IsFalse();
     }
 
+    /// <summary>A split intersects an empty interval and merge retains distinct historical fences.</summary>
+    [Test]
+    public async Task GeometryPreservesRejectionBounds()
+    {
+        RangeRejectionFloor[] original = [new(0, 100, 10), new(100, End, -1)];
+        RangeRejectionFloor[] merged = [.. RangeRejectionFloor.Slice(original, 0, 200), .. RangeRejectionFloor.Slice(original, 200, End)];
+        var bytes = RangeRetryCheckpoint.Pack(merged, [Receipt()]);
+        _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(bytes, out var floors, out var records)).IsTrue();
+        _ = await Assert.That(floors.AsSpan().SequenceEqual(merged)).IsTrue();
+        _ = await Assert.That(RangeRejectionFloor.Covers(floors, 0, End)).IsTrue();
+        _ = await Assert.That(RangeRejectionFloor.Allows(floors, 99, Operation)).IsFalse();
+        _ = await Assert.That(RangeRejectionFloor.Allows(floors, 100, Operation)).IsTrue();
+        _ = await Assert.That(RangeRejectionFloor.Allows(floors, ulong.MaxValue, Operation)).IsTrue();
+        _ = await Assert.That(records.Length).IsEqualTo(1);
+        _ = await Assert.That(records[0].OperationId).IsEqualTo(Operation);
+        _ = await Assert.That(records[0].OperationFingerprint.Span.SequenceEqual("both-keys"u8)).IsTrue();
+        _ = await Assert.That(records[0].OutcomePayload.Span.SequenceEqual("deleted"u8)).IsTrue();
+        _ = await Assert.That(records[0].RoutingKey.Span.SequenceEqual("first"u8)).IsTrue();
+        _ = await Assert.That(RangeRetryCheckpoint.Pack(floors, records).AsSpan().SequenceEqual(bytes)).IsTrue();
+    }
+
+    /// <summary>Both body sizes and record counts must agree with the decoded data, even when total length is unchanged.</summary>
+    [Test]
+    public async Task HeaderMustDescribeExactSections()
+    {
+        var original = RangeRetryCheckpoint.Pack([new RangeRejectionFloor(0, 1, 10), new RangeRejectionFloor(1, End, 20)], [Receipt()]);
+        foreach (var field in new[] { 1, 5, 9, 13 })
+            foreach (var delta in new[] { -1, 1 })
+            {
+                var bytes = new byte[original.Length];
+                original.CopyTo(bytes, 0);
+                BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(field), BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(field)) + delta);
+                _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(bytes, out var floors, out var records)).IsFalse();
+                _ = await Assert.That(floors.Length + records.Length).IsEqualTo(0);
+            }
+
+        original[5]++;
+        original[13]--;
+        _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(original, out _, out _)).IsFalse();
+    }
+
     /// <summary>A floor table larger than a transport chunk leaves a complete reservation in the first chunk.</summary>
     /// <param name="withReceipt">Whether to include a retained receipt.</param>
     [Test]
@@ -119,24 +115,29 @@ public sealed class RangeRetryCheckpointTests
         _ = await Assert.That(saved.Length).IsEqualTo(receipts.Length);
     }
 
-    /// <summary>Both body sizes and record counts must agree with the decoded data, even when total length is unchanged.</summary>
+    /// <summary>AR34: measure the very same wire bytes for local writes and a multi-chunk imported receipt.</summary>
     [Test]
-    public async Task HeaderMustDescribeExactSections()
+    public async Task ReservesReceiptBeforeLastChunk()
     {
-        var original = RangeRetryCheckpoint.Pack([new RangeRejectionFloor(0, 1, 10), new RangeRejectionFloor(1, End, 20)], [Receipt()]);
-        foreach (var field in new[] { 1, 5, 9, 13 })
-            foreach (var delta in new[] { -1, 1 })
-            {
-                var bytes = new byte[original.Length];
-                original.CopyTo(bytes, 0);
-                BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(field), BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(field)) + delta);
-                _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(bytes, out var floors, out var records)).IsFalse();
-                _ = await Assert.That(floors.Length + records.Length).IsEqualTo(0);
-            }
-
-        original[5]++;
-        original[13]--;
-        _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(original, out _, out _)).IsFalse();
+        var first = Receipt();
+        RangeRejectionFloor[] floors = [new(0, End, -1)];
+        var packed = RangeRetryCheckpoint.Pack(floors, [first]);
+        _ = await Assert.That(RangeRetryCheckpoint.PackWithinBudget(floors, [first], packed.Length - 1)).IsNull();
+        _ = await Assert.That(RangeRetryCheckpoint.PackWithinBudget(floors, [first], packed.Length)).IsNotNull();
+        var bytes = new byte[9 + packed.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(bytes, 1);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(5), packed.Length);
+        packed.CopyTo(bytes, 9);
+        _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(bytes.AsSpan(0, bytes.Length - 4), out var pending)).IsTrue();
+        var retained = RangeReceiptBudget.Of([first]);
+        _ = await Assert.That(pending).IsEqualTo(retained);
+        var batch = retained.Add(pending).Add(new RangeReceiptBudget(1, RangeRetryCheckpoint.Measure(in first)));
+        _ = await Assert.That(batch.Fits(retained.Bytes * 3, 3)).IsTrue();
+        _ = await Assert.That(batch.Fits((retained.Bytes * 3) - 1, 3)).IsFalse();
+        _ = await Assert.That(batch.Fits(retained.Bytes * 3, 2)).IsFalse();
+        _ = await Assert.That(retained.FitsImports(1, pending, 3)).IsTrue();
+        _ = await Assert.That(retained.FitsImports(1, pending, 2)).IsFalse();
+        _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(bytes.AsSpan(0, 9), out _)).IsFalse();
     }
 
     /// <summary>The new leader verifies the actual receipts before seal and never reads the value-only suffix.</summary>
@@ -200,22 +201,18 @@ public sealed class RangeRetryCheckpointTests
         }
     }
 
-    private static void RejectUnexpectedRead() =>
-        throw new InvalidOperationException("The seal must read only the retry prefix.");
-
-    private static RangeTransferIdentity CreateTransfer() =>
-        new(
-            Guid.NewGuid(),
-            Guid.NewGuid(),
-            Guid.NewGuid(),
-            new RangeRoute(Guid.NewGuid(), 0, End, Guid.NewGuid(), 1),
-            0,
-            End,
-            Guid.NewGuid(),
-            1,
-            1,
-            null,
-            null);
+    private static RangeTransferIdentity CreateTransfer() => new(
+        Guid.NewGuid(),
+        Guid.NewGuid(),
+        Guid.NewGuid(),
+        new RangeRoute(Guid.NewGuid(), 0, End, Guid.NewGuid(), 1),
+        0,
+        End,
+        Guid.NewGuid(),
+        1,
+        1,
+        null,
+        null);
 
     private static RangeRejectionFloor[] ManyFloors()
     {
@@ -225,16 +222,17 @@ public sealed class RangeRetryCheckpointTests
         return floors;
     }
 
-    private static GroupIdempotencyRecord Receipt() =>
-        new(
-            "scope",
-            Operation,
-            System.Text.Encoding.UTF8.GetBytes("both-keys"),
-            System.Text.Encoding.UTF8.GetBytes("deleted"),
-            GroupRecordKind.UserMutation,
-            DateTime.UnixEpoch,
-            DateTime.UnixEpoch,
-            4,
-            2)
-        { RoutingKey = System.Text.Encoding.UTF8.GetBytes("first") };
+    private static GroupIdempotencyRecord Receipt() => new(
+        "scope",
+        Operation,
+        Encoding.UTF8.GetBytes("both-keys"),
+        Encoding.UTF8.GetBytes("deleted"),
+        GroupRecordKind.UserMutation,
+        DateTime.UnixEpoch,
+        DateTime.UnixEpoch,
+        4,
+        2)
+    { RoutingKey = Encoding.UTF8.GetBytes("first") };
+
+    private static void RejectUnexpectedRead() => throw new InvalidOperationException("The seal must read only the retry prefix.");
 }

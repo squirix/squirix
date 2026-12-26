@@ -14,6 +14,19 @@ public sealed class RangeResponseTraceTests
     private static readonly Guid Target = Id(102);
     private static readonly RangeResponseRound Write = new(Source, 2, 1, 10, 4, 0, 1, "cache", "key", "writer/1", "first");
 
+    /// <summary>A verified abort can release only the matching fence.</summary>
+    [Test]
+    public async Task AbortedTransferResumesOriginalGeneration()
+    {
+        var voters = Members(3);
+        var trace = Create(voters);
+        _ = await Assert.That(trace.Fence("cache", "key", Source, 1)).IsTrue();
+        _ = await Assert.That(trace.ResumeAfterAbort("cache", "key", Source, 2)).IsFalse();
+        _ = await Assert.That(trace.Apply(Write, in voters[0], Votes(Write, voters))).IsFalse();
+        _ = await Assert.That(trace.ResumeAfterAbort("cache", "key", Source, 1)).IsTrue();
+        _ = await Assert.That(trace.Apply(Write, in voters[0], Votes(Write, voters))).IsTrue();
+    }
+
     /// <summary>Enumerates every replying subset through an overlapping voter replacement.</summary>
     [Test]
     public async Task EveryJointSubsetMustWinBothMajorities()
@@ -79,6 +92,26 @@ public sealed class RangeResponseTraceTests
         _ = await Assert.That(trace.Acknowledge(Write)).IsFalse();
     }
 
+    /// <summary>Fresh reads require a post-invocation round, current quorum and local application.</summary>
+    [Test]
+    public async Task StaleOrUnappliedReadCannotReturnSuccess()
+    {
+        var voters = Members(3);
+        var trace = Create(voters);
+        _ = await Assert.That(trace.InvokeRead("cache", "key", "read", 11)).IsTrue();
+        var read = Write with { Operation = "read", Value = null };
+        _ = await Assert.That(trace.Read(read, in voters[0], Votes(read, voters), 4, null)).IsFalse();
+        read = read with { Sequence = 12 };
+        _ = await Assert.That(trace.Serve("cache", "other", Source, 1)).IsTrue();
+        var swapped = read with { Key = "other" };
+        _ = await Assert.That(trace.Read(swapped, in voters[0], Votes(swapped, voters), 4, null)).IsFalse();
+        _ = await Assert.That(trace.Read(read, in voters[0], [Vote(read, in voters[0])], 4, null)).IsFalse();
+        _ = await Assert.That(trace.Read(read, in voters[0], Votes(read, voters), 3, null)).IsFalse();
+        read = read with { Sequence = 13 };
+        _ = await Assert.That(trace.Read(read, in voters[0], Votes(read, voters), 4, null)).IsTrue();
+        _ = await Assert.That(trace.InvokeRead("cache", "key", "read", 14)).IsFalse();
+    }
+
     /// <summary>Changing owner cannot erase a write, authorize an old read or replay a committed effect.</summary>
     [Test]
     public async Task TransferPreservesValueAndReceipt()
@@ -105,37 +138,12 @@ public sealed class RangeResponseTraceTests
         _ = await Assert.That(trace.Read(fresh, in leader, Votes(fresh, voters), 2, "first")).IsFalse();
     }
 
-    /// <summary>Fresh reads require a post-invocation round, current quorum and local application.</summary>
-    [Test]
-    public async Task StaleOrUnappliedReadCannotReturnSuccess()
+    private static RangeResponseTrace Create(RangeResponseVoter[] voters)
     {
-        var voters = Members(3);
-        var trace = Create(voters);
-        _ = await Assert.That(trace.InvokeRead("cache", "key", "read", 11)).IsTrue();
-        var read = Write with { Operation = "read", Value = null };
-        _ = await Assert.That(trace.Read(read, in voters[0], Votes(read, voters), 4, null)).IsFalse();
-        read = read with { Sequence = 12 };
-        _ = await Assert.That(trace.Serve("cache", "other", Source, 1)).IsTrue();
-        var swapped = read with { Key = "other" };
-        _ = await Assert.That(trace.Read(swapped, in voters[0], Votes(swapped, voters), 4, null)).IsFalse();
-        _ = await Assert.That(trace.Read(read, in voters[0], [Vote(read, in voters[0])], 4, null)).IsFalse();
-        _ = await Assert.That(trace.Read(read, in voters[0], Votes(read, voters), 3, null)).IsFalse();
-        read = read with { Sequence = 13 };
-        _ = await Assert.That(trace.Read(read, in voters[0], Votes(read, voters), 4, null)).IsTrue();
-        _ = await Assert.That(trace.InvokeRead("cache", "key", "read", 14)).IsFalse();
-    }
-
-    /// <summary>A verified abort can release only the matching fence.</summary>
-    [Test]
-    public async Task AbortedTransferResumesOriginalGeneration()
-    {
-        var voters = Members(3);
-        var trace = Create(voters);
-        _ = await Assert.That(trace.Fence("cache", "key", Source, 1)).IsTrue();
-        _ = await Assert.That(trace.ResumeAfterAbort("cache", "key", Source, 2)).IsFalse();
-        _ = await Assert.That(trace.Apply(Write, in voters[0], Votes(Write, voters))).IsFalse();
-        _ = await Assert.That(trace.ResumeAfterAbort("cache", "key", Source, 1)).IsTrue();
-        _ = await Assert.That(trace.Apply(Write, in voters[0], Votes(Write, voters))).IsTrue();
+        var trace = new RangeResponseTrace();
+        return trace.Establish(Source, 2, 1, in voters[0], voters) && trace.Serve("cache", "key", Source, 1)
+            ? trace
+            : throw new InvalidOperationException("Failed to establish initial authority.");
     }
 
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
@@ -169,17 +177,7 @@ public sealed class RangeResponseTraceTests
         return ([.. votes], expected);
     }
 
-    private static RangeResponseTrace Create(RangeResponseVoter[] voters)
-    {
-        var trace = new RangeResponseTrace();
-        return trace.Establish(Source, 2, 1, in voters[0], voters) && trace.Serve("cache", "key", Source, 1)
-            ? trace
-            : throw new InvalidOperationException("Failed to establish initial authority.");
-    }
+    private static RangeResponseReply Vote(RangeResponseRound round, in RangeResponseVoter voter) => new(round, voter, round.Term, true);
 
-    private static RangeResponseReply Vote(RangeResponseRound round, in RangeResponseVoter voter) =>
-        new(round, voter, round.Term, true);
-
-    private static RangeResponseReply[] Votes(RangeResponseRound round, RangeResponseVoter[] voters) =>
-        Array.ConvertAll(voters, voter => Vote(round, in voter));
+    private static RangeResponseReply[] Votes(RangeResponseRound round, RangeResponseVoter[] voters) => Array.ConvertAll(voters, voter => Vote(round, in voter));
 }

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Threading.Tasks;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -16,9 +17,11 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Checks exact ownership of receipts and rejection history when a batch ends inside a hash collision.</summary>
 public sealed class RangePayloadEffectsTests
 {
+    private static readonly HandoffLogPosition Freeze = new(7, 2);
     private static readonly Guid Source = Guid.NewGuid();
-    private static readonly Guid Target = Guid.NewGuid();
     private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Source, 1);
+    private static readonly Guid Target = Guid.NewGuid();
+
     private static readonly RangeTransferIdentity Interval = new(
         Guid.NewGuid(),
         Guid.NewGuid(),
@@ -31,8 +34,6 @@ public sealed class RangePayloadEffectsTests
         1,
         null,
         HandoffBoundary.FromKey("a", "same"u8));
-
-    private static readonly HandoffLogPosition Freeze = new(7, 2);
 
     /// <summary>A duplicate activation preserves the original import and untouched suffix, with no transfer of namespace credits.</summary>
     [Test]
@@ -68,7 +69,9 @@ public sealed class RangePayloadEffectsTests
         var wal = image.Restore();
         _ = await Assert.That(RangePayloadEffects.Import(live, activation, payload, wal).Imports[0]).IsEqualTo(imported.Imports[0]);
         wal.CompletePrefix(new HandoffLogPosition(3, 1));
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((live, activation, payload, wal), static input => RangePayloadEffects.Import(input.live, input.activation, input.payload, input.wal));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (live, activation, payload, wal),
+            static input => RangePayloadEffects.Import(input.live, input.activation, input.payload, input.wal));
         var restored = RangeGroupImage.Unpack(imported.Pack());
         var replay = RangePayloadEffects.Import(restored, activation, payload);
         _ = await Assert.That(replay.Receipts.Length).IsEqualTo(1);
@@ -80,7 +83,7 @@ public sealed class RangePayloadEffectsTests
         _ = await Assert.That(replay.Floors[1].Issued).IsEqualTo(7L);
         _ = await Assert.That(replay.Floors[2].Start).IsEqualTo(RangePartitioner.Hash("same") + 1);
         _ = await Assert.That(replay.Floors[2].Issued).IsEqualTo(-1L);
-        var conflict = Receipt("a") with { OutcomePayload = System.Text.Encoding.UTF8.GetBytes("changed") };
+        var conflict = Receipt("a") with { OutcomePayload = Encoding.UTF8.GetBytes("changed") };
         await RejectAsync(payload with { Receipts = [conflict] });
         await RejectAsync(payload with { Receipts = [Receipt("b")] });
         await RejectAsync(payload with { Floors = [new RangeRejectionFloor(0, Parent.End, 5)] });
@@ -90,7 +93,9 @@ public sealed class RangePayloadEffectsTests
 
         async Task RejectAsync(RangeTransferPayloadResult invalid)
         {
-            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((restored, activation, invalid), static input => RangePayloadEffects.Import(input.restored, input.activation, input.invalid));
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+                (restored, activation, invalid),
+                static input => RangePayloadEffects.Import(input.restored, input.activation, input.invalid));
         }
     }
 
@@ -124,21 +129,22 @@ public sealed class RangePayloadEffectsTests
         _ = await Assert.That(retired.Receipts[0].OperationScope).IsEqualTo("b");
         _ = await Assert.That(retired.Receipts[1].LogIndex).IsEqualTo(9UL);
         _ = await Assert.That(retired.Floors[0].Issued).IsEqualTo(4L);
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((source, retire), static input => RangePayloadEffects.Retire(input.source, input.retire with { Freeze = new HandoffLogPosition(8, 2) }));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (source, retire),
+            static input => RangePayloadEffects.Retire(input.source, input.retire with { Freeze = new HandoffLogPosition(8, 2) }));
     }
 
-    private static GroupIdempotencyRecord Receipt(string cache) =>
-        new(
-            cache,
-            "00000000000a70008000000000000000",
-            System.Text.Encoding.UTF8.GetBytes("identity"),
-            System.Text.Encoding.UTF8.GetBytes("removed"),
-            GroupRecordKind.UserMutation,
-            DateTime.UnixEpoch,
-            DateTime.UnixEpoch,
-            4,
-            1)
-        {
-            RoutingKey = System.Text.Encoding.UTF8.GetBytes("same"),
-        };
+    private static GroupIdempotencyRecord Receipt(string cache) => new(
+        cache,
+        "00000000000a70008000000000000000",
+        Encoding.UTF8.GetBytes("identity"),
+        Encoding.UTF8.GetBytes("removed"),
+        GroupRecordKind.UserMutation,
+        DateTime.UnixEpoch,
+        DateTime.UnixEpoch,
+        4,
+        1)
+    {
+        RoutingKey = Encoding.UTF8.GetBytes("same"),
+    };
 }

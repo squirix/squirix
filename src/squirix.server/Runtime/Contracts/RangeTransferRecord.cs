@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.IO;
 using Squirix.Networking.Scurry;
 using Squirix.Transport.Wire;
@@ -130,6 +131,17 @@ internal sealed record RangeTransferRecord(
         return [.. buffer.WrittenSpan];
     }
 
+    private static UInt128 ReadBound(ref WireReader reader)
+    {
+        var tag = reader.Byte();
+        return tag switch
+        {
+            0 => BinaryPrimitives.ReadUInt64BigEndian(reader.ReadBytes(8, out _).Span),
+            1 => RangeBoundaryCodec.EndOfSpace,
+            _ => throw new InvalidDataException("Unknown bound tag."),
+        };
+    }
+
     private static void WriteBound(ref WireWriter writer, UInt128 value)
     {
         Span<byte> field = stackalloc byte[RangeBoundaryCodec.FiniteSize];
@@ -139,25 +151,13 @@ internal sealed record RangeTransferRecord(
         writer.Raw(field[..length]);
     }
 
-    private static UInt128 ReadBound(ref WireReader reader)
-    {
-        var tag = reader.Byte();
-        return tag switch
-        {
-            0 => System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(reader.ReadBytes(8, out _).Span),
-            1 => RangeBoundaryCodec.EndOfSpace,
-            _ => throw new InvalidDataException("Unknown bound tag."),
-        };
-    }
-
     private bool Valid()
     {
-        var cancelledBeforeFreeze = Freeze == default && Step is RangeTransferStep.Abort or RangeTransferStep.ReleaseFence &&
-            Sequence == 0 && Digest.AsSpan().SequenceEqual(ReplicaTargetStageDigest.Empty) && Seal == null;
-        var invalid = !Identity.IsValid() || !Position.IsValid() || (!Freeze.IsValid() && !cancelledBeforeFreeze) || Sequence < 0 ||
-            Digest.Length != 64 || !HandoffBoundary.IsHex(Digest) || Chunk.Length > ImageChunkBytes ||
-            (Step == RangeTransferStep.Chunk) == Chunk.IsEmpty || (Seal is { } s && !s.IsValid()) ||
-            (Decision is { } d && !d.IsValid()) || (Publication is { } p && (Decision == null || !p.Follows(Decision.Value)));
+        var cancelledBeforeFreeze = Freeze == default && Step is RangeTransferStep.Abort or RangeTransferStep.ReleaseFence && Sequence == 0 &&
+                                    Digest.AsSpan().SequenceEqual(ReplicaTargetStageDigest.Empty) && Seal == null;
+        var invalid = !Identity.IsValid() || !Position.IsValid() || (!Freeze.IsValid() && !cancelledBeforeFreeze) || Sequence < 0 || Digest.Length != 64 ||
+                      !HandoffBoundary.IsHex(Digest) || Chunk.Length > ImageChunkBytes || Step == RangeTransferStep.Chunk == Chunk.IsEmpty || (Seal is { } s && !s.IsValid()) ||
+                      (Decision is { } d && !d.IsValid()) || (Publication is { } p && (Decision == null || !p.Follows(Decision.Value)));
         return !invalid && ValidStep();
     }
 
@@ -166,7 +166,8 @@ internal sealed record RangeTransferRecord(
         return Step switch
         {
             RangeTransferStep.Freeze => Position == Freeze && Seal == null && Decision == null && Publication == null,
-            RangeTransferStep.Chunk => Seal == null && Decision == null && Publication == null && string.Equals(ReplicaTargetStageDigest.Hash(Chunk.Span), Digest, StringComparison.Ordinal),
+            RangeTransferStep.Chunk => Seal == null && Decision == null && Publication == null &&
+                                       string.Equals(ReplicaTargetStageDigest.Hash(Chunk.Span), Digest, StringComparison.Ordinal),
             RangeTransferStep.Seal => Seal == Position && Decision == null && Publication == null,
             RangeTransferStep.Activate => Seal != null && Position.Follows(Seal.Value) && Decision != null && Publication == null,
             RangeTransferStep.Publish => Seal != null && Decision != null && Publication != null,

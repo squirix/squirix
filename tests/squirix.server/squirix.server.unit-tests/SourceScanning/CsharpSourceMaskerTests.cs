@@ -11,6 +11,31 @@ namespace Squirix.Server.UnitTests.SourceScanning;
 [Immutable]
 public sealed class CsharpSourceMaskerTests : ServerUnitTestBase
 {
+    /// <summary>A long dollar run without a quote is preserved, including an optional verbatim marker and following code.</summary>
+    /// <param name="trailingAt">Whether the run ends with an at sign.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task LongDollarPrefixStaysVisible(bool trailingAt)
+    {
+        var source = new string('$', 4096) + (trailingAt ? "@" : string.Empty) + "\ncode";
+
+        _ = await Assert.That(CsharpSourceMasker.Mask(source)).IsEqualTo(source);
+    }
+
+    /// <summary>Ensures unterminated comments and literals are masked to the end without throwing.</summary>
+    /// <param name="source">The source text.</param>
+    /// <param name="expected">The expected masked text.</param>
+    [Test]
+    [Arguments("a /* b\nc", "a     \n ")]
+    [Arguments("x = \"abc\ny", "x =     \n ")]
+    [Arguments("x = @\"a", "x =    ")]
+    [Arguments("x = \"\"\"\nabc", "x =    \n   ")]
+    [Arguments("x = $\"{a", "x =    a")]
+    [Arguments("x = \"\\", "x =   ")]
+    [Arguments("'\\", "  ")]
+    public async Task MaskHandlesUnterminatedConstructs(string source, string expected) => _ = await Assert.That(CsharpSourceMasker.Mask(source)).IsEqualTo(expected);
+
     /// <summary>Ensures masking keeps the length and every line break of the source.</summary>
     [Test]
     public async Task MaskPreservesLengthAndLineBreaks()
@@ -53,22 +78,7 @@ public sealed class CsharpSourceMaskerTests : ServerUnitTestBase
     [Arguments("\"\"\"\" \"\"\" a \"\"\"\"; b", "               ; b")]
     [Arguments("$$\"\"\"{a}{{b}}\"\"\"", "          b     ")]
     [Arguments("#if DEBUG // x\ny", "#if DEBUG // x\ny")]
-    public async Task MaskProducesExpectedText(string source, string expected) =>
-        _ = await Assert.That(CsharpSourceMasker.Mask(source)).IsEqualTo(expected);
-
-    /// <summary>Ensures unterminated comments and literals are masked to the end without throwing.</summary>
-    /// <param name="source">The source text.</param>
-    /// <param name="expected">The expected masked text.</param>
-    [Test]
-    [Arguments("a /* b\nc", "a     \n ")]
-    [Arguments("x = \"abc\ny", "x =     \n ")]
-    [Arguments("x = @\"a", "x =    ")]
-    [Arguments("x = \"\"\"\nabc", "x =    \n   ")]
-    [Arguments("x = $\"{a", "x =    a")]
-    [Arguments("x = \"\\", "x =   ")]
-    [Arguments("'\\", "  ")]
-    public async Task MaskHandlesUnterminatedConstructs(string source, string expected) =>
-        _ = await Assert.That(CsharpSourceMasker.Mask(source)).IsEqualTo(expected);
+    public async Task MaskProducesExpectedText(string source, string expected) => _ = await Assert.That(CsharpSourceMasker.Mask(source)).IsEqualTo(expected);
 
     /// <summary>A rejected prefix stays visible while later literals, comments and interpolation delimiters are still recognized.</summary>
     /// <param name="source">The source text.</param>
@@ -89,18 +99,5 @@ public sealed class CsharpSourceMaskerTests : ServerUnitTestBase
     [Arguments("$$@'x'", "$$@   ")]
     [Arguments("$\"{$$value}\"", "   $$value  ")]
     [Arguments("$\"{$$}\"", "   $$  ")]
-    public async Task RejectedPrefixesKeepMaskingRules(string source, string expected) =>
-        _ = await Assert.That(CsharpSourceMasker.Mask(source)).IsEqualTo(expected);
-
-    /// <summary>A long dollar run without a quote is preserved, including an optional verbatim marker and following code.</summary>
-    /// <param name="trailingAt">Whether the run ends with an at sign.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task LongDollarPrefixStaysVisible(bool trailingAt)
-    {
-        var source = new string('$', 4096) + (trailingAt ? "@" : string.Empty) + "\ncode";
-
-        _ = await Assert.That(CsharpSourceMasker.Mask(source)).IsEqualTo(source);
-    }
+    public async Task RejectedPrefixesKeepMaskingRules(string source, string expected) => _ = await Assert.That(CsharpSourceMasker.Mask(source)).IsEqualTo(expected);
 }

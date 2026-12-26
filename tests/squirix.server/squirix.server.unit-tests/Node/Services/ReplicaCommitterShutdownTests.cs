@@ -27,10 +27,10 @@ public sealed class ReplicaCommitterShutdownTests : IsolatedStorageTestBase
 
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
-    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
-
     /// <summary>Bounds the coordinator's wait for its parked observer: the window in which a gate released early would let the verification apply.</summary>
     private static readonly TimeSpan ObserverDrainBudget = TimeSpan.FromMilliseconds(500);
+
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// A verification that passed its first disposal check and queued on the gate to retry the committed entry still pending in the
@@ -173,10 +173,6 @@ public sealed class ReplicaCommitterShutdownTests : IsolatedStorageTestBase
             ShutdownBudget = shutdownBudget ?? StallTimeout,
         };
 
-    private static NodeCacheEntry<StoredValue> Entry() => new() { Value = StoredValue.FromText("v"), Version = 1 };
-
-    private static string NewOperationId() => Guid.NewGuid().ToString("N");
-
     /// <summary>Creates the committer of the owned group of three replicas, whose dispose waits on a fake clock nobody moves.</summary>
     /// <param name="registry">The registry of the owner.</param>
     /// <param name="gateway">The follower transport double.</param>
@@ -186,16 +182,26 @@ public sealed class ReplicaCommitterShutdownTests : IsolatedStorageTestBase
     /// A dispose waits for the gate holder on a clock nobody moves, so a loaded machine cannot expire that wait before the holder is
     /// released; only the coordinator's own observer drain still runs on <see cref="ObserverDrainBudget" />.
     /// </remarks>
-    private static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway, ScriptedApplyCache local) =>
-        new(registry, new ThreeNodeLocator(), gateway, local, (OwnedGroup, OwnedGroup), new ReplicaTopologyStamp(Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
-        {
-            Clock = TimeProvider.System,
-            BudgetTimeProvider = TimeProvider.System,
-            Recovery = RecoveryLifecycle.Recovered(),
-            Applier = new ReplicaGroupApplier(local, NullLogger.Instance, OwnedGroup, OwnedGroup),
-            ShutdownBudget = ObserverDrainBudget,
-            ShutdownTimeProvider = new FakeTimeProvider(),
-        };
+    private static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway, ScriptedApplyCache local) => new(
+        registry,
+        new ThreeNodeLocator(),
+        gateway,
+        local,
+        (OwnedGroup, OwnedGroup),
+        new ReplicaTopologyStamp(Fingerprint, 1),
+        NullLogger<ReplicaGroupCommitter>.Instance)
+    {
+        Clock = TimeProvider.System,
+        BudgetTimeProvider = TimeProvider.System,
+        Recovery = RecoveryLifecycle.Recovered(),
+        Applier = new ReplicaGroupApplier(local, NullLogger.Instance, OwnedGroup, OwnedGroup),
+        ShutdownBudget = ObserverDrainBudget,
+        ShutdownTimeProvider = new FakeTimeProvider(),
+    };
+
+    private static NodeCacheEntry<StoredValue> Entry() => new() { Value = StoredValue.FromText("v"), Version = 1 };
+
+    private static string NewOperationId() => Guid.NewGuid().ToString("N");
 
     private Task<ReplicaGroupRegistry> OpenRegistryAsync(CancellationToken cancellationToken) => OpenRegistryAsync(2, cancellationToken);
 

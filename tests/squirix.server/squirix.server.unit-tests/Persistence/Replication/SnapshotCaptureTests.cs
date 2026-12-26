@@ -54,12 +54,16 @@ public sealed class SnapshotCaptureTests : ServerUnitTestBase
 
         _ = await Assert.That(await log.CompactThroughAsync(3UL, cancellationToken)).IsEqualTo(GroupCompactionOutcome.Compacted);
         var published = await Assert.That(await new GroupSnapshotStore(dir, GroupId).ReadPublishedAsync(cancellationToken)).IsNotNull();
-        _ = await Assert.That((captured.GroupId, captured.ConfigurationGeneration, captured.LastIncludedTerm, captured.LastIncludedIndex, captured.CommitIndex, captured.CapturedUtc))
-                        .IsEqualTo((published.GroupId, published.ConfigurationGeneration, published.LastIncludedTerm, published.LastIncludedIndex, published.CommitIndex, published.CapturedUtc));
+        _ = await Assert
+                 .That((captured.GroupId, captured.ConfigurationGeneration, captured.LastIncludedTerm, captured.LastIncludedIndex, captured.CommitIndex, captured.CapturedUtc))
+                 .IsEqualTo(
+                      (published.GroupId, published.ConfigurationGeneration, published.LastIncludedTerm, published.LastIncludedIndex, published.CommitIndex,
+                          published.CapturedUtc));
         await SequenceAssert.EqualAsync(published.TopologyFingerprint.ToArray(), captured.TopologyFingerprint.ToArray());
         var outcome = await Assert.That(captured.CommittedOutcomes).HasSingleItem();
         var publishedOutcome = await Assert.That(published.CommittedOutcomes).HasSingleItem();
-        _ = await Assert.That((outcome.OperationId, outcome.LogIndex, outcome.ResolvedUtc)).IsEqualTo((publishedOutcome.OperationId, publishedOutcome.LogIndex, publishedOutcome.ResolvedUtc));
+        _ = await Assert.That((outcome.OperationId, outcome.LogIndex, outcome.ResolvedUtc))
+                        .IsEqualTo((publishedOutcome.OperationId, publishedOutcome.LogIndex, publishedOutcome.ResolvedUtc));
         await SequenceAssert.EqualAsync(publishedOutcome.OutcomePayload.ToArray(), outcome.OutcomePayload.ToArray());
     }
 
@@ -79,19 +83,6 @@ public sealed class SnapshotCaptureTests : ServerUnitTestBase
         _ = await Assert.That((capture.Outcome, capture.Snapshot.LastIncludedIndex, capture.Snapshot.CommitIndex)).IsEqualTo((GroupSnapshotCaptureOutcome.Captured, 2UL, 2UL));
     }
 
-    /// <summary>A log that is not open reports not ready.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CaptureRefusesLogThatIsNotOpen(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-capture-not-open");
-        await using var log = StateInstallScenario.NewLog(dir);
-
-        var capture = await log.CaptureSnapshotAsync(cancellationToken);
-
-        _ = await Assert.That(capture.Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.NotReady);
-    }
-
     /// <summary>An unseeded copy and an incomplete copy are not complete, so neither is captured.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -109,6 +100,19 @@ public sealed class SnapshotCaptureTests : ServerUnitTestBase
         var fromIncomplete = await incomplete.CaptureSnapshotAsync(cancellationToken);
 
         _ = await Assert.That((fromUnseeded.Outcome, fromIncomplete.Outcome)).IsEqualTo((GroupSnapshotCaptureOutcome.NotComplete, GroupSnapshotCaptureOutcome.NotComplete));
+    }
+
+    /// <summary>A log that is not open reports not ready.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CaptureRefusesLogThatIsNotOpen(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-capture-not-open");
+        await using var log = StateInstallScenario.NewLog(dir);
+
+        var capture = await log.CaptureSnapshotAsync(cancellationToken);
+
+        _ = await Assert.That(capture.Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.NotReady);
     }
 
     /// <summary>A complete copy that applied nothing has no state to transfer.</summary>
@@ -135,7 +139,8 @@ public sealed class SnapshotCaptureTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-capture-unresolved");
         await using var log = StateInstallScenario.NewLog(dir);
         await StateInstallScenario.OpenBehindAsync(log, cancellationToken);
-        _ = await Assert.That(log.Idempotency.Reserve("client", "pending", [1], GroupRecordKind.UserMutation, 2UL, 1UL, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(log.Idempotency.Reserve("client", "pending", [1], GroupRecordKind.UserMutation, 2UL, 1UL, GroupReserveKit.Unlogged))
+                        .IsEqualTo(GroupIdempotencyReserveResult.Success);
 
         var capture = await log.CaptureSnapshotAsync(cancellationToken);
 

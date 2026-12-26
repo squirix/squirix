@@ -39,16 +39,42 @@ public sealed class RespBatchTests
         _ = await Assert.That(stream.Output.AsSpan().SequenceEqual(expected)).IsTrue();
     }
 
-    /// <summary>Local and cache commands retain wire order in a mixed pipeline.</summary>
+    /// <summary>A pending authentication operation cannot hold an earlier ready response.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
-    public async Task PreservesMixedCommandOrder(CancellationToken cancellationToken)
+    public async Task FlushesBeforePendingCommandCompletes(CancellationToken cancellationToken)
     {
-        await using var host = await RespTestHost.StartAsync(cancellationToken);
-        await using var stream = await host.ConnectAsync(cancellationToken);
-        var commands = RespTestHost.Command("ECHO", "first") + RespTestHost.Command("GET", "missing") + RespTestHost.Command("ECHO", "last");
-        await RespExchange.ExchangeAsync(stream, commands, "$5\r\nfirst\r\n$-1\r\n$4\r\nlast\r\n", cancellationToken);
+        var observer = new BlockRenewal();
+        var credentials = TestJwtHelper.CreateRandomCredentials();
+        var token = TestJwtHelper.CreateBearerToken(credentials);
+        await using var host = await RespTestHost.StartAsync(
+            cancellationToken,
+            jwt: credentials,
+            register: services => _ = services.AddSingleton<IConnectionTokenObserver>(observer));
+        var services = host.Server.Services;
+        var validator = services.Require<NativeConnectionAuthenticationValidator>();
+        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, false, NullLogger.Instance);
+        var session = new Session(validator, cache, 1, TimeProvider.System);
+        var requests = RespTestHost.Command("AUTH", token) + RespTestHost.Command("PING") + RespTestHost.Command("AUTH", token);
+        await using var stream = new RecordingReplyStream(Encoding.ASCII.GetBytes(requests), int.MaxValue);
+#pragma warning disable CA2025 // The session is awaited in the finally block before stream disposal.
+        var running = session.RunAsync(stream, cancellationToken, cancellationToken);
+#pragma warning restore CA2025
+        try
+        {
+            await observer.Entered.Task.WaitAsync(cancellationToken);
+            await stream.SecondWrite.Task.WaitAsync(cancellationToken);
+            _ = await Assert.That(Encoding.ASCII.GetString(stream.Output)).IsEqualTo("+OK\r\n+PONG\r\n");
+            _ = await Assert.That(running.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            _ = observer.Release.TrySetResult();
+            await running;
+        }
+
+        _ = await Assert.That(Encoding.ASCII.GetString(stream.Output)).IsEqualTo("+OK\r\n+PONG\r\n+OK\r\n");
     }
 
     /// <summary>An incomplete next request does not delay a ready response.</summary>
@@ -69,6 +95,18 @@ public sealed class RespBatchTests
         _ = await Assert.That(stream.Writes).IsEqualTo(2);
         _ = await Assert.That(Encoding.ASCII.GetString(stream.Output)).IsEqualTo("+PONG\r\n+PONG\r\n");
         _ = await Assert.That(stream.WritesAtSecondRead).IsEqualTo(1);
+    }
+
+    /// <summary>Local and cache commands retain wire order in a mixed pipeline.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(30_000)]
+    public async Task PreservesMixedCommandOrder(CancellationToken cancellationToken)
+    {
+        await using var host = await RespTestHost.StartAsync(cancellationToken);
+        await using var stream = await host.ConnectAsync(cancellationToken);
+        var commands = RespTestHost.Command("ECHO", "first") + RespTestHost.Command("GET", "missing") + RespTestHost.Command("ECHO", "last");
+        await RespExchange.ExchangeAsync(stream, commands, "$5\r\nfirst\r\n$-1\r\n$4\r\nlast\r\n", cancellationToken);
     }
 
     /// <summary>A session receiving one byte per read returns each complete reply in order.</summary>
@@ -109,44 +147,6 @@ public sealed class RespBatchTests
         _ = await Assert.That(Encoding.ASCII.GetString(stream.Output)).IsEqualTo("+PONG\r\n-ERR invalid RESP request framing\r\n");
     }
 
-    /// <summary>A pending authentication operation cannot hold an earlier ready response.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Timeout(30_000)]
-    public async Task FlushesBeforePendingCommandCompletes(CancellationToken cancellationToken)
-    {
-        var observer = new BlockRenewal();
-        var credentials = TestJwtHelper.CreateRandomCredentials();
-        var token = TestJwtHelper.CreateBearerToken(credentials);
-        await using var host = await RespTestHost.StartAsync(
-            cancellationToken,
-            jwt: credentials,
-            register: services => _ = services.AddSingleton<IConnectionTokenObserver>(observer));
-        var services = host.Server.Services;
-        var validator = services.Require<NativeConnectionAuthenticationValidator>();
-        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, false, NullLogger.Instance);
-        var session = new Session(validator, cache, 1, TimeProvider.System);
-        var requests = RespTestHost.Command("AUTH", token) + RespTestHost.Command("PING") + RespTestHost.Command("AUTH", token);
-        await using var stream = new RecordingReplyStream(Encoding.ASCII.GetBytes(requests), int.MaxValue);
-#pragma warning disable CA2025 // The session is awaited in the finally block before stream disposal.
-        var running = session.RunAsync(stream, cancellationToken, cancellationToken);
-#pragma warning restore CA2025
-        try
-        {
-            await observer.Entered.Task.WaitAsync(cancellationToken);
-            await stream.SecondWrite.Task.WaitAsync(cancellationToken);
-            _ = await Assert.That(Encoding.ASCII.GetString(stream.Output)).IsEqualTo("+OK\r\n+PONG\r\n");
-            _ = await Assert.That(running.IsCompleted).IsFalse();
-        }
-        finally
-        {
-            _ = observer.Release.TrySetResult();
-            await running;
-        }
-
-        _ = await Assert.That(Encoding.ASCII.GetString(stream.Output)).IsEqualTo("+OK\r\n+PONG\r\n+OK\r\n");
-    }
-
     /// <summary>A failed batch write cancels and observes the command already using the request.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -182,11 +182,11 @@ public sealed class RespBatchTests
     {
         private int _calls;
 
+        internal TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        internal TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async ValueTask<ClaimsPrincipal?> OnValidatedAsync(
             ClaimsPrincipal principal,
@@ -213,9 +213,9 @@ public sealed class RespBatchTests
 
     private sealed class RecordingReplyStream : MemoryStream
     {
+        private readonly bool _failSecondWrite;
         private readonly MemoryStream _output = new();
         private readonly int _readLimit;
-        private readonly bool _failSecondWrite;
         private int _reads;
 
         internal RecordingReplyStream(byte[] requests, int readLimit, bool failSecondWrite = false)
@@ -225,13 +225,13 @@ public sealed class RespBatchTests
             _failSecondWrite = failSecondWrite;
         }
 
-        internal int Writes { get; private set; }
+        internal byte[] Output => _output.ToArray();
 
         internal TaskCompletionSource SecondWrite { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal int WritesAtSecondRead { get; private set; }
+        internal int Writes { get; private set; }
 
-        internal byte[] Output => _output.ToArray();
+        internal int WritesAtSecondRead { get; private set; }
 
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {

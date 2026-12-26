@@ -21,10 +21,10 @@ internal sealed record RangeGrantDecision(
     HandoffLogPosition? Released = null)
 {
     [JsonInclude]
-    internal ulong CreditedAt { get; init; }
+    internal ulong ClosedAt { get; init; }
 
     [JsonInclude]
-    internal ulong ClosedAt { get; init; }
+    internal ulong CreditedAt { get; init; }
 
     internal Guid NextGroup => Decision == null || Aborted || Credit != null ? Intent.Donor : Intent.Recipient;
 }

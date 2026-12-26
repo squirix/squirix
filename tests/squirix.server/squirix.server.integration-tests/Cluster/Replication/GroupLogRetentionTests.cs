@@ -20,8 +20,8 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class GroupLogRetentionTests : NodeIntegrationTestBase
 {
     private const string CacheName = "group-log-retention";
-    private const string OwnerId = "node-a";
     private const int Overwrites = 20;
+    private const string OwnerId = "node-a";
 
     /// <summary>Bounds the wait for the applied index to reach the commit index; a healthy owner applies within a few rounds, so the bound only absorbs a loaded machine.</summary>
     private static readonly TimeSpan ApplyBound = TimeSpan.FromSeconds(30);
@@ -77,65 +77,6 @@ public sealed class GroupLogRetentionTests : NodeIntegrationTestBase
         await SettleVerificationAsync(restarted, cancellationToken);
     }
 
-    private static IntegrationStartOptions Options(string scope, bool clean, TimeSpan maintenanceInterval) => new()
-    {
-        ReplicaCount = 3,
-        UsePersistence = true,
-        CleanTestDir = clean,
-        ExtraScope = scope,
-        ServicesConfigure = services => SetMaintenanceInterval(services, maintenanceInterval),
-    };
-
-    /// <summary>Replaces the group log maintenance schedule.</summary>
-    /// <param name="services">The node service collection.</param>
-    /// <param name="interval">The delay between two maintenance passes.</param>
-    private static void SetMaintenanceInterval(TestServiceCollection services, TimeSpan interval)
-    {
-        for (var i = services.Count - 1; i >= 0; i--)
-        {
-            if (services[i].ServiceType == typeof(ReplicaLogCompactionOptions))
-                services.RemoveAt(i);
-        }
-
-        _ = services.AddSingleton(new ReplicaLogCompactionOptions { Interval = interval });
-    }
-
-    private static IFollowerLog OwnerLog(ITestNodeHost owner)
-    {
-        _ = owner.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var log);
-        return log!;
-    }
-
-    /// <summary>
-    /// Verifies the restarted owner's replica slots, as its readiness service does, until every slot counts again or the bound
-    /// elapses; the test asserts nothing about the verification itself.
-    /// </summary>
-    /// <param name="owner">The restarted group owner.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>An asynchronous operation.</returns>
-    private static async Task SettleVerificationAsync(ITestNodeHost owner, CancellationToken cancellationToken)
-    {
-        var started = Stopwatch.GetTimestamp();
-        var committer = ReplicaNodeCommitters.OwnCommitter(owner);
-        while (await committer.VerifyReplicasAsync(cancellationToken) != ReplicaVerification.AllReady && Stopwatch.GetElapsedTime(started) < ApplyBound)
-            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, cancellationToken);
-    }
-
-    /// <summary>Overwrites one key owned by node-a, each write with a fresh operation identifier.</summary>
-    /// <param name="owner">The group owner.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>An asynchronous operation.</returns>
-    private static async Task OverwriteAsync(ITestNodeHost owner, CancellationToken cancellationToken)
-    {
-        var key = owner.FindKeyOwnedBy(CacheName, OwnerId);
-        var cache = owner.GetCache<StoredValue>(CacheName);
-        for (var i = 1; i <= Overwrites; i++)
-        {
-            var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"value-{i}"), Version = i };
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), entry, cancellationToken);
-        }
-    }
-
     /// <summary>Waits until the owner's applied index reaches its commit index.</summary>
     /// <param name="log">The owner's group log.</param>
     /// <param name="flushBy">The owner that flushes its applied index by hand on every round; <see langword="null" /> when the maintenance timer must do it.</param>
@@ -155,9 +96,71 @@ public sealed class GroupLogRetentionTests : NodeIntegrationTestBase
                 return status;
 
             if (Stopwatch.GetElapsedTime(started) >= ApplyBound)
-                throw new TimeoutException($"The owner applied index did not reach the commit index within {ApplyBound}; applied {status.LastAppliedIndex}, commit {status.CommitIndex}.");
+            {
+                throw new TimeoutException(
+                    $"The owner applied index did not reach the commit index within {ApplyBound}; applied {status.LastAppliedIndex}, commit {status.CommitIndex}.");
+            }
 
             await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, cancellationToken);
         }
+    }
+
+    private static IntegrationStartOptions Options(string scope, bool clean, TimeSpan maintenanceInterval) => new()
+    {
+        ReplicaCount = 3,
+        UsePersistence = true,
+        CleanTestDir = clean,
+        ExtraScope = scope,
+        ServicesConfigure = services => SetMaintenanceInterval(services, maintenanceInterval),
+    };
+
+    /// <summary>Overwrites one key owned by node-a, each write with a fresh operation identifier.</summary>
+    /// <param name="owner">The group owner.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>An asynchronous operation.</returns>
+    private static async Task OverwriteAsync(ITestNodeHost owner, CancellationToken cancellationToken)
+    {
+        var key = owner.FindKeyOwnedBy(CacheName, OwnerId);
+        var cache = owner.GetCache<StoredValue>(CacheName);
+        for (var i = 1; i <= Overwrites; i++)
+        {
+            var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"value-{i}"), Version = i };
+            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), entry, cancellationToken);
+        }
+    }
+
+    private static IFollowerLog OwnerLog(ITestNodeHost owner)
+    {
+        _ = owner.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var log);
+        return log!;
+    }
+
+    /// <summary>Replaces the group log maintenance schedule.</summary>
+    /// <param name="services">The node service collection.</param>
+    /// <param name="interval">The delay between two maintenance passes.</param>
+    private static void SetMaintenanceInterval(TestServiceCollection services, TimeSpan interval)
+    {
+        for (var i = services.Count - 1; i >= 0; i--)
+        {
+            if (services[i].ServiceType == typeof(ReplicaLogCompactionOptions))
+                services.RemoveAt(i);
+        }
+
+        _ = services.AddSingleton(new ReplicaLogCompactionOptions { Interval = interval });
+    }
+
+    /// <summary>
+    /// Verifies the restarted owner's replica slots, as its readiness service does, until every slot counts again or the bound
+    /// elapses; the test asserts nothing about the verification itself.
+    /// </summary>
+    /// <param name="owner">The restarted group owner.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>An asynchronous operation.</returns>
+    private static async Task SettleVerificationAsync(ITestNodeHost owner, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var committer = ReplicaNodeCommitters.OwnCommitter(owner);
+        while (await committer.VerifyReplicasAsync(cancellationToken) != ReplicaVerification.AllReady && Stopwatch.GetElapsedTime(started) < ApplyBound)
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, cancellationToken);
     }
 }

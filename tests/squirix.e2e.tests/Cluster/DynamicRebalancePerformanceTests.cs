@@ -24,8 +24,8 @@ namespace Squirix.E2ETests.Cluster;
 [NotInParallel]
 public sealed class DynamicRebalancePerformanceTests
 {
-    private const int Replicas = 3;
     private const int ProbeKeys = 48;
+    private const int Replicas = 3;
     private const int Workers = 4;
     private static readonly TimeSpan SteadyWindow = TimeSpan.FromSeconds(3);
 
@@ -60,7 +60,92 @@ public sealed class DynamicRebalancePerformanceTests
         await MeasureAsync(run, (root, cluster), (nodes, candidate), [initial, next, last], token);
     }
 
-    private static DynamicProcessNode Node(string name) => new(name, observeHandoff: true) { AcceptExpansion = true };
+    private static string[][] CreateLoadKeys(string workload)
+    {
+        // Keep the hash search out of timed phases. Braces are literal bytes, not a routing instruction.
+        var keys = new string[Workers][];
+        for (var worker = 0; worker < Workers; worker++)
+        {
+            keys[worker] = new string[16];
+            for (var i = 0; i < 16; i++)
+            {
+                var index = string.Equals(workload, "hot", StringComparison.Ordinal) ? 0 : i;
+                var key = string.Create(CultureInfo.InvariantCulture, $"load-{worker}-{index}");
+                keys[worker][i] = workload switch
+                {
+                    "tagged" => RangeProcessKeys.Moving("{process4193}" + key),
+                    "hot" or "large" => RangeProcessKeys.Moving(key),
+                    "skewed" => i < 14 ? RangeProcessKeys.Moving(key) : RangeProcessKeys.Retained(key),
+                    _ => key,
+                };
+            }
+        }
+
+        return keys;
+    }
+
+    private static JsonObject Distribution(List<double> values)
+    {
+        values.Sort();
+        return new JsonObject
+        {
+            ["count"] = values.Count,
+            ["p50Ms"] = values.Count == 0 ? null : values[(values.Count - 1) / 2],
+            ["p95Ms"] = values.Count < 20 ? null : values[(((values.Count * 95) + 99) / 100) - 1],
+            ["p99Ms"] = values.Count < 100 ? null : values[(((values.Count * 99) + 99) / 100) - 1],
+        };
+    }
+
+    private static string FailureReason(SquirixTransportException error, bool write)
+    {
+        // Keep stable protocol details only. Transport messages can contain endpoint or key data.
+        var detail = error.Message switch
+        {
+            ClusterNativeRedirect.Retry or ClusterNativeRedirect.RouteUnavailable or ClusterNativeRedirect.Detail or ClusterNativeRedirect.ExpiryNotStarted
+                or "read_quorum_unconfirmed" or "read_index_unapplied" or "replica_leader_changed" or "replica_expiration_pending" => error.Message,
+            _ => "other",
+        };
+        return $"{(write ? "write" : "read")} {error.StatusCode} {detail}";
+    }
+
+    private static JsonArray FailureSamples(List<Sample>[] observations)
+    {
+        var failures = new JsonArray();
+        for (var worker = 0; worker < observations.Length; worker++)
+        {
+            var retained = 0;
+            foreach (ref readonly var sample in CollectionsMarshal.AsSpan(observations[worker]))
+            {
+                if (sample.Result == Outcome.Success)
+                    continue;
+
+                JsonNode failure = new JsonObject
+                {
+                    ["worker"] = worker,
+                    ["start"] = sample.Start,
+                    ["stop"] = sample.Stop,
+                    ["reason"] = sample.Failure ?? "write COMMIT_OUTCOME_UNKNOWN",
+                };
+                failures.Add(failure);
+                if (++retained == 16)
+                    break;
+            }
+        }
+
+        return failures;
+    }
+
+    private static bool Includes(ReadOnlySpan<(long From, long To)> windows, in Sample sample)
+    {
+        foreach (var (from, to) in windows)
+        {
+            // Retain slow calls crossing a phase boundary and count each call once by its start time.
+            if (sample.Start >= from && sample.Start < to)
+                return true;
+        }
+
+        return false;
+    }
 
     private static async Task MeasureAsync(
         RunSettings run,
@@ -120,8 +205,14 @@ public sealed class DynamicRebalancePerformanceTests
         }
     }
 
+    private static DynamicProcessNode Node(string name) => new(name, observeHandoff: true) { AcceptExpansion = true };
+
     private static async Task<(Uri Observer, (string GroupId, ulong Epoch, string[] Voters) Placement)> ObserveAsync(
-        ServerProcess[] members, Uri joined, Uri seed, ulong epoch, CancellationToken token)
+        ServerProcess[] members,
+        Uri joined,
+        Uri seed,
+        ulong epoch,
+        CancellationToken token)
     {
         try
         {
@@ -134,36 +225,27 @@ public sealed class DynamicRebalancePerformanceTests
         }
     }
 
-    private static async Task VerifyCutoverAsync(
-        ICache<string> cache,
-        (string Source, ulong Epoch) initial,
-        (string Target, ulong FinalEpoch, string[] Voters) placement,
-        DynamicProcessNode candidate,
-        string payload,
-        CancellationToken token)
+    private static string ProbeKey(int index) => RangeProcessKeys.Moving(string.Create(CultureInfo.InvariantCulture, $"sample-{index}"));
+
+    private static JsonArray ReadMemory(ServerProcess[] nodes)
     {
-        var (source, epoch) = initial;
-        var (target, finalEpoch, voters) = placement;
-        _ = await Assert.That(target).IsNotEqualTo(source);
-        _ = await Assert.That(finalEpoch).IsEqualTo(epoch + 2);
-        _ = await Assert.That(voters.Length).IsEqualTo(Replicas);
-        _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
-        for (var i = 0; i < ProbeKeys; i++)
-            _ = await Assert.That((await cache.GetValueAsync(ProbeKey(i), token)).Value).IsEqualTo(payload);
+        var readings = new JsonArray();
+        foreach (var node in nodes)
+        {
+            using var process = Process.GetProcessById(node.Id);
+            JsonNode reading = new JsonObject
+            {
+                ["pid"] = node.Id,
+                ["workingSetBytes"] = process.WorkingSet64,
+                ["peakWorkingSetBytes"] = process.PeakWorkingSet64,
+            };
+            readings.Add(reading);
+        }
+
+        return readings;
     }
 
-    private static async Task SeedAsync(ICache<string> cache, string[][] keys, string payload, CancellationToken token)
-    {
-        for (var i = 0; i < ProbeKeys; i++)
-            await cache.SetAsync(ProbeKey(i), payload, cancellationToken: token);
-
-        for (var i = 0; i < Workers; i++)
-            for (var sequence = 0; sequence < 16; sequence++)
-                await cache.SetAsync(keys[i][sequence], payload, cancellationToken: token);
-    }
-
-    private static async Task<List<Sample>> RunLoadAsync(
-        ICache<string> cache, (string[] Keys, string Payload) workload, Task complete, CancellationToken token)
+    private static async Task<List<Sample>> RunLoadAsync(ICache<string> cache, (string[] Keys, string Payload) workload, Task complete, CancellationToken token)
     {
         var samples = new List<Sample>();
         var sequence = 0;
@@ -207,63 +289,6 @@ public sealed class DynamicRebalancePerformanceTests
         return samples;
     }
 
-    private static string FailureReason(SquirixTransportException error, bool write)
-    {
-        // Keep stable protocol details only. Transport messages can contain endpoint or key data.
-        var detail = error.Message switch
-        {
-            ClusterNativeRedirect.Retry or ClusterNativeRedirect.RouteUnavailable or ClusterNativeRedirect.Detail or
-                ClusterNativeRedirect.ExpiryNotStarted or "read_quorum_unconfirmed" or "read_index_unapplied" or
-                "replica_leader_changed" or "replica_expiration_pending" => error.Message,
-            _ => "other",
-        };
-        return $"{(write ? "write" : "read")} {error.StatusCode} {detail}";
-    }
-
-    private static string ProbeKey(int index) => RangeProcessKeys.Moving(string.Create(CultureInfo.InvariantCulture, $"sample-{index}"));
-
-    private static string[][] CreateLoadKeys(string workload)
-    {
-        // Keep the hash search out of timed phases. Braces are literal bytes, not a routing instruction.
-        var keys = new string[Workers][];
-        for (var worker = 0; worker < Workers; worker++)
-        {
-            keys[worker] = new string[16];
-            for (var i = 0; i < 16; i++)
-            {
-                var index = string.Equals(workload, "hot", StringComparison.Ordinal) ? 0 : i;
-                var key = string.Create(CultureInfo.InvariantCulture, $"load-{worker}-{index}");
-                keys[worker][i] = workload switch
-                {
-                    "tagged" => RangeProcessKeys.Moving("{process4193}" + key),
-                    "hot" or "large" => RangeProcessKeys.Moving(key),
-                    "skewed" => i < 14 ? RangeProcessKeys.Moving(key) : RangeProcessKeys.Retained(key),
-                    _ => key,
-                };
-            }
-        }
-
-        return keys;
-    }
-
-    private static JsonArray ReadMemory(ServerProcess[] nodes)
-    {
-        var readings = new JsonArray();
-        foreach (var node in nodes)
-        {
-            using var process = Process.GetProcessById(node.Id);
-            JsonNode reading = new JsonObject
-            {
-                ["pid"] = node.Id,
-                ["workingSetBytes"] = process.WorkingSet64,
-                ["peakWorkingSetBytes"] = process.PeakWorkingSet64,
-            };
-            readings.Add(reading);
-        }
-
-        return readings;
-    }
-
     private static async Task SaveMetricsAsync(string prefix, ServerProcess[] nodes, CancellationToken token)
     {
         for (var i = 0; i < nodes.Length; i++)
@@ -288,9 +313,8 @@ public sealed class DynamicRebalancePerformanceTests
         foreach (var attempt in batches["attempts"]!.AsArray())
         {
             if (string.Equals((string?)attempt!["sourceGroup"], groups.Source, StringComparison.Ordinal) &&
-                string.Equals((string?)attempt["targetGroup"], groups.Target, StringComparison.Ordinal) &&
-                (double?)attempt["stallMs"] > 0 && (long?)attempt["frozenAt"] is { } start &&
-                (long?)attempt["activatedAt"] is { } end && end > start)
+                string.Equals((string?)attempt["targetGroup"], groups.Target, StringComparison.Ordinal) && (double?)attempt["stallMs"] > 0 &&
+                (long?)attempt["frozenAt"] is { } start && (long?)attempt["activatedAt"] is { } end && end > start)
                 fence.Add((start, end));
         }
 
@@ -320,31 +344,14 @@ public sealed class DynamicRebalancePerformanceTests
         await File.WriteAllTextAsync(prefix + ".json", report.ToJsonString(), token);
     }
 
-    private static JsonArray FailureSamples(List<Sample>[] observations)
+    private static async Task SeedAsync(ICache<string> cache, string[][] keys, string payload, CancellationToken token)
     {
-        var failures = new JsonArray();
-        for (var worker = 0; worker < observations.Length; worker++)
-        {
-            var retained = 0;
-            foreach (ref readonly var sample in CollectionsMarshal.AsSpan(observations[worker]))
-            {
-                if (sample.Result == Outcome.Success)
-                    continue;
+        for (var i = 0; i < ProbeKeys; i++)
+            await cache.SetAsync(ProbeKey(i), payload, cancellationToken: token);
 
-                JsonNode failure = new JsonObject
-                {
-                    ["worker"] = worker,
-                    ["start"] = sample.Start,
-                    ["stop"] = sample.Stop,
-                    ["reason"] = sample.Failure ?? "write COMMIT_OUTCOME_UNKNOWN",
-                };
-                failures.Add(failure);
-                if (++retained == 16)
-                    break;
-            }
-        }
-
-        return failures;
+        for (var i = 0; i < Workers; i++)
+            for (var sequence = 0; sequence < 16; sequence++)
+                await cache.SetAsync(keys[i][sequence], payload, cancellationToken: token);
     }
 
     private static JsonObject Summarize(List<Sample>[] observations, List<(long From, long To)> windows)
@@ -392,28 +399,22 @@ public sealed class DynamicRebalancePerformanceTests
         };
     }
 
-    private static bool Includes(ReadOnlySpan<(long From, long To)> windows, in Sample sample)
+    private static async Task VerifyCutoverAsync(
+        ICache<string> cache,
+        (string Source, ulong Epoch) initial,
+        (string Target, ulong FinalEpoch, string[] Voters) placement,
+        DynamicProcessNode candidate,
+        string payload,
+        CancellationToken token)
     {
-        foreach (var (from, to) in windows)
-        {
-            // Retain slow calls crossing a phase boundary and count each call once by its start time.
-            if (sample.Start >= from && sample.Start < to)
-                return true;
-        }
-
-        return false;
-    }
-
-    private static JsonObject Distribution(List<double> values)
-    {
-        values.Sort();
-        return new JsonObject
-        {
-            ["count"] = values.Count,
-            ["p50Ms"] = values.Count == 0 ? null : values[(values.Count - 1) / 2],
-            ["p95Ms"] = values.Count < 20 ? null : values[(((values.Count * 95) + 99) / 100) - 1],
-            ["p99Ms"] = values.Count < 100 ? null : values[(((values.Count * 99) + 99) / 100) - 1],
-        };
+        var (source, epoch) = initial;
+        var (target, finalEpoch, voters) = placement;
+        _ = await Assert.That(target).IsNotEqualTo(source);
+        _ = await Assert.That(finalEpoch).IsEqualTo(epoch + 2);
+        _ = await Assert.That(voters.Length).IsEqualTo(Replicas);
+        _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        for (var i = 0; i < ProbeKeys; i++)
+            _ = await Assert.That((await cache.GetValueAsync(ProbeKey(i), token)).Value).IsEqualTo(payload);
     }
 
     private readonly record struct Sample(long Start, long Stop, bool Write, Outcome Result, string? Failure);

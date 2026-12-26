@@ -23,43 +23,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Verifies admission against the replica leader's prepare-time entry.</summary>
 public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
 {
-    /// <summary>After a shrink, a replacement that grows the entry is refused under local or member pressure.</summary>
-    /// <param name="memberPressure">Whether the pressure comes from a follower rather than the leader.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task ReplicaReplacementChecksGrowth(bool memberPressure, CancellationToken cancellationToken)
-    {
-        const string cacheName = "resp";
-        const string key = "k";
-        var cache = TestCache.CreateStoredValue(TimeProvider.System);
-        var local = new RequestCacheAdapter<StoredValue>(cache);
-        var accounting = IMemoryUsageAccounting.Mock(MockBehavior.Strict);
-        _ = accounting.ReadEstimatedBytes().Returns(memberPressure ? 0 : 9600);
-        _ = accounting.RecordAdmissionRejection();
-        var pressure = new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 10_000, CriticalPressureThresholdPercent = 95 });
-        var gate = new PressureGate(pressure, accounting.Object, "node", null);
-        var factory = new ReplicaMutationFactory(local, "node", 1UL, TimeProvider.System, NullLogger.Instance)
-        {
-            ReplacementAdmission = new ReplacementAdmission<StoredValue>(gate, new AdmissionSizeEstimator<StoredValue>()),
-            HasMemberPressure = () => memberPressure,
-        };
-        var large = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('a', 1024)) };
-        var small = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("small") };
-        var medium = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('b', 512)) };
-        await local.SetEntryAsync(string.Empty, new CacheKey(cacheName, key), large, cancellationToken);
-        var shrink = await factory.PrepareReplaceEntryAsync("shrink", cacheName, key, small, 1UL, cancellationToken);
-        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(shrink.OutcomePayload)).IsTrue();
-        await local.SetEntryAsync(string.Empty, new CacheKey(cacheName, key), small, cancellationToken);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(
-            factory.PrepareReplaceEntryAsync("growth", cacheName, key, medium, 2UL, cancellationToken).AsTask(),
-            TimeSpan.FromSeconds(10),
-            TimeProvider.System,
-            cancellationToken);
-    }
-
     /// <summary>A replacement accounts for queued writes to other keys before it is admitted.</summary>
     /// <param name="firstIsSet">Whether the preceding write in the queue is an ordinary set.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -120,6 +83,43 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
 
         if (!firstIsSet)
             await AssertReplayUnderPressureAsync(committer, local, firstOperationId, replacement, cancellationToken);
+    }
+
+    /// <summary>After a shrink, a replacement that grows the entry is refused under local or member pressure.</summary>
+    /// <param name="memberPressure">Whether the pressure comes from a follower rather than the leader.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReplicaReplacementChecksGrowth(bool memberPressure, CancellationToken cancellationToken)
+    {
+        const string cacheName = "resp";
+        const string key = "k";
+        var cache = TestCache.CreateStoredValue(TimeProvider.System);
+        var local = new RequestCacheAdapter<StoredValue>(cache);
+        var accounting = IMemoryUsageAccounting.Mock(MockBehavior.Strict);
+        _ = accounting.ReadEstimatedBytes().Returns(memberPressure ? 0 : 9600);
+        _ = accounting.RecordAdmissionRejection();
+        var pressure = new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 10_000, CriticalPressureThresholdPercent = 95 });
+        var gate = new PressureGate(pressure, accounting.Object, "node", null);
+        var factory = new ReplicaMutationFactory(local, "node", 1UL, TimeProvider.System, NullLogger.Instance)
+        {
+            ReplacementAdmission = new ReplacementAdmission<StoredValue>(gate, new AdmissionSizeEstimator<StoredValue>()),
+            HasMemberPressure = () => memberPressure,
+        };
+        var large = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('a', 1024)) };
+        var small = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("small") };
+        var medium = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('b', 512)) };
+        await local.SetEntryAsync(string.Empty, new CacheKey(cacheName, key), large, cancellationToken);
+        var shrink = await factory.PrepareReplaceEntryAsync("shrink", cacheName, key, small, 1UL, cancellationToken);
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(shrink.OutcomePayload)).IsTrue();
+        await local.SetEntryAsync(string.Empty, new CacheKey(cacheName, key), small, cancellationToken);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(
+            factory.PrepareReplaceEntryAsync("growth", cacheName, key, medium, 2UL, cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(10),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     private static async Task AssertReplayUnderPressureAsync(

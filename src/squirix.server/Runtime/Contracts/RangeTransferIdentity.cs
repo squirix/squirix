@@ -20,22 +20,19 @@ internal sealed record RangeTransferIdentity(
 {
     internal bool IsValid()
     {
-        var invalid = Cluster == Guid.Empty || Plan == Guid.Empty || Attempt == Guid.Empty || Parent.Id == Guid.Empty ||
-            Parent.Owner == Guid.Empty || Target == Guid.Empty || Parent.Owner == Target || Parent.Epoch == 0 ||
-            SourceConfiguration == 0 || TargetConfiguration == 0 || Start < Parent.Start || End > Parent.End ||
-            End <= Start || Parent.End > RangeBoundaryCodec.EndOfSpace;
+        var invalid = Cluster == Guid.Empty || Plan == Guid.Empty || Attempt == Guid.Empty || Parent.Id == Guid.Empty || Parent.Owner == Guid.Empty || Target == Guid.Empty ||
+                      Parent.Owner == Target || Parent.Epoch == 0 || SourceConfiguration == 0 || TargetConfiguration == 0 || Start < Parent.Start || End > Parent.End ||
+                      End <= Start || Parent.End > RangeBoundaryCodec.EndOfSpace;
         return !invalid && TryHash(After, out var from) && TryHash(Through, out var to) &&
                (After == null || Through == null || from < to || (from == to && HandoffBoundary.Compare(After, Through) < 0));
     }
 
-    internal bool Overlaps(RangeTransferIdentity other) =>
-        Start < other.End && other.Start < End && !EndsBefore(this, other) && !EndsBefore(other, this);
+    internal bool Overlaps(RangeTransferIdentity other) => Start < other.End && other.Start < End && !EndsBefore(this, other) && !EndsBefore(other, this);
 
     private static bool EndsBefore(RangeTransferIdentity first, RangeTransferIdentity second)
     {
-        return first.Through != null && second.After != null &&
-            first.TryHash(first.Through, out var end) && second.TryHash(second.After, out var start) &&
-            (end < start || (end == start && HandoffBoundary.Compare(first.Through, second.After) <= 0));
+        return first.Through != null && second.After != null && first.TryHash(first.Through, out var end) && second.TryHash(second.After, out var start) &&
+               (end < start || (end == start && HandoffBoundary.Compare(first.Through, second.After) <= 0));
     }
 
     private bool TryHash(HandoffBoundary? cursor, out ulong hash)

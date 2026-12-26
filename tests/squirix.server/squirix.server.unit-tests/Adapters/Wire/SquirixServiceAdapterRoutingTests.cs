@@ -32,6 +32,27 @@ public sealed class SquirixServiceAdapterRoutingTests : DisposableServerUnitTest
 
     private readonly Meter _testMeter = new("test-adapter-routing");
 
+    /// <summary>With the static table a stale answer of the owner reaches the client unchanged after one forward, without any wait.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FlagOffForwardsOnceToOwner(CancellationToken cancellationToken)
+    {
+        var invoker = new CapturingCallInvoker(static method => CreateResponse(method), static () => StaleOwnerWithHint("node-c"));
+        await using var policy = CreatePolicy();
+        var adapter = CreateAdapter(invoker, policy, false);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            adapter.Mutations.SetEntryAsync(new SetEntryAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId }, CancellationToken.None)
+                   .AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
+        _ = await Assert.That(failure.FindTrailer("squirix-error-code")).IsEqualTo("stale-owner");
+        _ = await Assert.That(invoker.Requests.Count).IsEqualTo(1);
+    }
+
     /// <summary>A client call for a key owned by another node is forwarded and never reaches the idempotency coordinator or the cache operations.</summary>
     [Test]
     public async Task ForwardedCallSkipsIdempotencyAndCache()
@@ -106,70 +127,8 @@ public sealed class SquirixServiceAdapterRoutingTests : DisposableServerUnitTest
         _ = await Assert.That(forwarded[0].Span.SequenceEqual(borrowed.Span)).IsTrue();
     }
 
-    /// <summary>With the static table a stale answer of the owner reaches the client unchanged after one forward, without any wait.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FlagOffForwardsOnceToOwner(CancellationToken cancellationToken)
-    {
-        var invoker = new CapturingCallInvoker(static method => CreateResponse(method), static () => StaleOwnerWithHint("node-c"));
-        await using var policy = CreatePolicy();
-        var adapter = CreateAdapter(invoker, policy, false);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            adapter.Mutations.SetEntryAsync(new SetEntryAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId }, CancellationToken.None)
-                   .AsTask(),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-
-        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
-        _ = await Assert.That(failure.FindTrailer("squirix-error-code")).IsEqualTo("stale-owner");
-        _ = await Assert.That(invoker.Requests.Count).IsEqualTo(1);
-    }
-
     /// <inheritdoc />
     protected override void DisposeManaged() => _testMeter.Dispose();
-
-    private static object CreateResponse(string method) => method switch
-    {
-        "GetEntry" => new GetEntryAsyncResponse(),
-        "GetExpiration" => new GetExpirationAsyncResponse(),
-        "GetOrAdd" => new GetOrAddAsyncResponse(),
-        "GetValue" => new GetValueAsyncResponse(),
-        "Remove" => new RemoveAsyncResponse(),
-        "RemoveExpiration" => new RemoveExpirationAsyncResponse(),
-        "SetEntry" => new SetAsyncResponse(),
-        "Touch" => new TouchAsyncResponse(),
-        "TryAddEntry" => new TryAddAsyncResponse(),
-        "Update" => new UpdateAsyncResponse(),
-        _ => throw new ArgumentOutOfRangeException(nameof(method), method, "Unsupported method."),
-    };
-
-    private static Func<RoutedCacheOperations<StoredValue>, CancellationToken, Task>[] CreateCalls() =>
-    [
-        static async (adapter, context) => _ = await adapter.Reads.GetEntryAsync(new GetEntryAsyncRequest { CacheName = "c", Key = "k" }, context),
-        static async (adapter, context) => _ = await adapter.Reads.GetExpirationAsync(new GetExpirationAsyncRequest { CacheName = "c", Key = "k" }, context),
-        static async (adapter, context) => _ = await adapter.Mutations.GetOrAddAsync(
-            new GetOrAddAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId },
-            context),
-        static async (adapter, context) => _ = await adapter.Reads.GetValueAsync(new GetValueAsyncRequest { CacheName = "c", Key = "k" }, context),
-        static async (adapter, context) => _ = await adapter.Mutations.RemoveAsync(new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, context),
-        static async (adapter, context) => _ = await adapter.Mutations.RemoveExpirationAsync(
-            new RemoveExpirationAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId },
-            context),
-        static async (adapter, context) => _ = await adapter.Mutations.SetEntryAsync(
-            new SetEntryAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId },
-            context),
-        static async (adapter, context) => _ = await adapter.Mutations.TouchAsync(
-            new TouchAsyncRequest { CacheName = "c", Key = "k", Expiration = CreateEntry().Expiration, OperationId = OperationId },
-            context),
-        static async (adapter, context) => _ = await adapter.Mutations.AddEntryIfAbsentAsync(
-            new TryAddEntryAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId },
-            context),
-        static async (adapter, context) => _ = await adapter.Mutations.UpdateAsync(
-            new UpdateAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId },
-            context),
-    ];
 
     private static async Task AssertRerouteSendsSameRequestAsync(Func<RoutedCacheOperations<StoredValue>, CancellationToken, Task> call, ServerCallPolicy policy)
     {
@@ -182,10 +141,6 @@ public sealed class SquirixServiceAdapterRoutingTests : DisposableServerUnitTest
         _ = await Assert.That(invoker.Requests.Count).IsEqualTo(2);
         _ = await Assert.That(invoker.Requests[1]).IsSameReferenceAs(invoker.Requests[0]);
     }
-
-    private static ServerCallException StaleOwnerWithHint(string leader) => StaleOwnerFailure.Create(leader, Remote, 3);
-
-    private static CacheEntryWire CreateEntry() => new() { Expiration = TimeSpan.FromMinutes(1) };
 
     private static RoutedCacheOperations<StoredValue> CreateAdapter(CapturingCallInvoker invoker, ServerCallPolicy policy, bool internalCall, IGroupLeaderTable? table = null)
     {
@@ -222,6 +177,51 @@ public sealed class SquirixServiceAdapterRoutingTests : DisposableServerUnitTest
             false,
             TimeProvider.System);
     }
+
+    private static Func<RoutedCacheOperations<StoredValue>, CancellationToken, Task>[] CreateCalls() =>
+    [
+        static async (adapter, context) => _ = await adapter.Reads.GetEntryAsync(new GetEntryAsyncRequest { CacheName = "c", Key = "k" }, context),
+        static async (adapter, context) => _ = await adapter.Reads.GetExpirationAsync(new GetExpirationAsyncRequest { CacheName = "c", Key = "k" }, context),
+        static async (adapter, context) => _ = await adapter.Mutations.GetOrAddAsync(
+            new GetOrAddAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId },
+            context),
+        static async (adapter, context) => _ = await adapter.Reads.GetValueAsync(new GetValueAsyncRequest { CacheName = "c", Key = "k" }, context),
+        static async (adapter, context) => _ = await adapter.Mutations.RemoveAsync(new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, context),
+        static async (adapter, context) => _ = await adapter.Mutations.RemoveExpirationAsync(
+            new RemoveExpirationAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId },
+            context),
+        static async (adapter, context) => _ = await adapter.Mutations.SetEntryAsync(
+            new SetEntryAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId },
+            context),
+        static async (adapter, context) => _ = await adapter.Mutations.TouchAsync(
+            new TouchAsyncRequest { CacheName = "c", Key = "k", Expiration = CreateEntry().Expiration, OperationId = OperationId },
+            context),
+        static async (adapter, context) => _ = await adapter.Mutations.AddEntryIfAbsentAsync(
+            new TryAddEntryAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId },
+            context),
+        static async (adapter, context) => _ = await adapter.Mutations.UpdateAsync(
+            new UpdateAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId },
+            context),
+    ];
+
+    private static CacheEntryWire CreateEntry() => new() { Expiration = TimeSpan.FromMinutes(1) };
+
+    private static object CreateResponse(string method) => method switch
+    {
+        "GetEntry" => new GetEntryAsyncResponse(),
+        "GetExpiration" => new GetExpirationAsyncResponse(),
+        "GetOrAdd" => new GetOrAddAsyncResponse(),
+        "GetValue" => new GetValueAsyncResponse(),
+        "Remove" => new RemoveAsyncResponse(),
+        "RemoveExpiration" => new RemoveExpirationAsyncResponse(),
+        "SetEntry" => new SetAsyncResponse(),
+        "Touch" => new TouchAsyncResponse(),
+        "TryAddEntry" => new TryAddAsyncResponse(),
+        "Update" => new UpdateAsyncResponse(),
+        _ => throw new ArgumentOutOfRangeException(nameof(method), method, "Unsupported method."),
+    };
+
+    private static ServerCallException StaleOwnerWithHint(string leader) => StaleOwnerFailure.Create(leader, Remote, 3);
 
     private ServerCallPolicy CreatePolicy() => new(
         new ServerCallPolicyInstrumentation(new ServerCallPolicyMetrics(_testMeter), new ServerRpcTimeoutMetrics(_testMeter)),

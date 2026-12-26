@@ -38,7 +38,10 @@ public sealed class ReplicaReadLookupTests : ServerUnitTestBase
         registry.StateFor("n2").BecomeFollower(3, false);
 
         var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(
-            held.GetEntryAsync(token), TimeSpan.FromSeconds(3), TimeProvider.System, token);
+            held.GetEntryAsync(token),
+            TimeSpan.FromSeconds(3),
+            TimeProvider.System,
+            token);
         _ = await Assert.That((failure.StatusCode, failure.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadQuorumUnconfirmedDetail));
     }
 }

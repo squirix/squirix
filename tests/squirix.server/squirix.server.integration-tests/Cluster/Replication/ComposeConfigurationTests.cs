@@ -16,16 +16,6 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Validates the RF=3 compose demos: three nodes with persistence and mTLS.</summary>
 public sealed class ComposeConfigurationTests
 {
-    /// <summary>Release compose matches the RF=3 layout with homogeneous images.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReleaseComposeMatchesRfThreeLayout(CancellationToken cancellationToken)
-    {
-        var root = RepositoryRootFinder.Find();
-        var releaseCompose = await AssertComposeFileAsync(root, "docker-compose.release.yml", "SQUIRIX_CLUSTER_MTLS_CERT_PFX_PASSWORD=", "${", false, cancellationToken);
-        await AssertHomogeneousImageVersionAsync(releaseCompose);
-    }
-
     /// <summary>Development compose matches the RF=3 layout with mTLS.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -33,17 +23,6 @@ public sealed class ComposeConfigurationTests
     {
         var root = RepositoryRootFinder.Find();
         _ = await AssertComposeFileAsync(root, "docker-compose.yml", "SQUIRIX_CLUSTER_MTLS_CERT_PFX_PASSWORD=", "dev-docker-mtls", true, cancellationToken);
-    }
-
-    /// <summary>All compose node settings enable persistence and agree on the RF=3 topology.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SharedSettingsMatchRfThreeLayout(CancellationToken cancellationToken)
-    {
-        var root = RepositoryRootFinder.Find();
-        await AssertSettingsAsync(Path.Join(root, "docker", "node-a", "appsettings.json"), "A", cancellationToken);
-        await AssertSettingsAsync(Path.Join(root, "docker", "node-b", "appsettings.json"), "B", cancellationToken);
-        await AssertSettingsAsync(Path.Join(root, "docker", "node-c", "appsettings.json"), "C", cancellationToken);
     }
 
     /// <summary>The mounted manifest admits the three demo groups. Expansion uses only the join path.</summary>
@@ -60,11 +39,14 @@ public sealed class ComposeConfigurationTests
         _ = await Assert.That(plans.Length).IsEqualTo(3);
         foreach (var voter in manifest.Voters)
         {
-            var folder = string.Create(voter.NodeId.Length, voter.NodeId, static (chars, id) =>
-            {
-                for (var i = 0; i < id.Length; i++)
-                    chars[i] = char.ToLowerInvariant(id[i]);
-            });
+            var folder = string.Create(
+                voter.NodeId.Length,
+                voter.NodeId,
+                static (chars, id) =>
+                {
+                    for (var i = 0; i < id.Length; i++)
+                        chars[i] = char.ToLowerInvariant(id[i]);
+                });
             var path = Path.Join(docker, "node-" + folder, "appsettings.json");
             var node = await Configurator.LoadAsync(path, cancellationToken);
             _ = await Assert.That(Guid.Parse(node.ClusterId)).IsEqualTo(manifest.ClusterId);
@@ -93,6 +75,27 @@ public sealed class ComposeConfigurationTests
         _ = await Assert.That(join.Seeds.Count).IsEqualTo(2);
         foreach (var seed in join.Seeds)
             _ = await Assert.That(seed.Uri).IsEqualTo(manifest.RequireMember(seed.NodeId).PeerAddress);
+    }
+
+    /// <summary>Release compose matches the RF=3 layout with homogeneous images.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReleaseComposeMatchesRfThreeLayout(CancellationToken cancellationToken)
+    {
+        var root = RepositoryRootFinder.Find();
+        var releaseCompose = await AssertComposeFileAsync(root, "docker-compose.release.yml", "SQUIRIX_CLUSTER_MTLS_CERT_PFX_PASSWORD=", "${", false, cancellationToken);
+        await AssertHomogeneousImageVersionAsync(releaseCompose);
+    }
+
+    /// <summary>All compose node settings enable persistence and agree on the RF=3 topology.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SharedSettingsMatchRfThreeLayout(CancellationToken cancellationToken)
+    {
+        var root = RepositoryRootFinder.Find();
+        await AssertSettingsAsync(Path.Join(root, "docker", "node-a", "appsettings.json"), "A", cancellationToken);
+        await AssertSettingsAsync(Path.Join(root, "docker", "node-b", "appsettings.json"), "B", cancellationToken);
+        await AssertSettingsAsync(Path.Join(root, "docker", "node-c", "appsettings.json"), "C", cancellationToken);
     }
 
     private static async Task<string> AssertComposeFileAsync(
@@ -146,7 +149,10 @@ public sealed class ComposeConfigurationTests
         _ = await Assert.That(count).IsEqualTo(3);
         _ = await Assert.That(Version.Parse(VersionAt(compose, starts[0], lengths[0])) >= new Version(0, 3, 0)).IsTrue();
         for (var i = 1; i < count; i++)
-            _ = await Assert.That(string.Equals(VersionAt(compose, starts[i], lengths[i]), VersionAt(compose, starts[0], lengths[0]), StringComparison.Ordinal)).IsTrue().Because("All three nodes must build the same image version.");
+        {
+            _ = await Assert.That(string.Equals(VersionAt(compose, starts[i], lengths[i]), VersionAt(compose, starts[0], lengths[0]), StringComparison.Ordinal)).IsTrue()
+                            .Because("All three nodes must build the same image version.");
+        }
     }
 
     private static async Task AssertPfxValueAsync(string compose, int start, int end, string service, string pfxKey, string expectedValue, bool exactValue)

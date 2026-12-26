@@ -22,8 +22,8 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Checks range storage sampler.</summary>
 public sealed class RangeStorageSamplerTests
 {
-    private static readonly Guid Group = Guid.NewGuid();
     private static readonly Guid First = Guid.NewGuid();
+    private static readonly Guid Group = Guid.NewGuid();
     private static readonly Guid Second = Guid.NewGuid();
 
     /// <summary>Checks that replacements and removals follow the owning range.</summary>
@@ -60,6 +60,79 @@ public sealed class RangeStorageSamplerTests
         _ = await Assert.That(empty.Entries + empty.ResidentBytes + empty.BackedBytes).IsEqualTo(0L);
     }
 
+    /// <summary>Checks that foreign copy cannot be counted as local demand.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task ForeignCopyCannotBeCountedAsLocalDemand(CancellationToken token)
+    {
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, (null, true));
+        var sampler = new RangeStorageSampler(new AcorinStorageReader(cache), TimeProvider.System);
+        var foreign = new SlotEntry<SlotValue>(SlotValue.FromText("x")) { ReplicaOrigin = new EntryOrigin(Guid.NewGuid(), 1) };
+        await cache.InsertRecoveryAsync(SlotKey.Default("key"), foreign, token);
+        _ = await Assert.That(await sampler.CaptureAsync(State(1UL << 63), token)).IsNull();
+    }
+
+    /// <summary>Checks that overlay does not invalidate an unrelated range.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task OverlayDoesNotInvalidateAnUnrelatedRange(CancellationToken token)
+    {
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, (null, true));
+        var sampler = new RangeStorageSampler(new AcorinStorageReader(cache), TimeProvider.System);
+        var target = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var moving = SlotKey.Default("moving");
+        var boundary = RangePartitioner.Hash(moving.Key);
+        var state = State(boundary);
+        var ranges = state.Ranges!;
+        var overlay = new RangeCatalogOverlay(Second, 1, Group, target, Guid.NewGuid(), Guid.NewGuid(), 1, 1, 8, 3, 4, 5, new string('a', 64), moving.Namespace, moving.Key);
+        state = state with
+        {
+            Ranges = ranges with
+            {
+                Routes = [ranges.Routes[0] with { Owner = other }, ranges.Routes[1]],
+                Metadata = ranges.Metadata with { Overlays = [overlay] },
+            },
+        };
+        var moved = new SlotEntry<SlotValue>(SlotValue.FromText("x")) { ReplicaOrigin = new EntryOrigin(target, 1) };
+        await cache.InsertRecoveryAsync(moving, moved, token);
+        var rows = await sampler.CaptureAsync(state, token);
+        _ = await Assert.That(rows!.Length).IsEqualTo(1);
+        _ = await Assert.That(rows[0].Group).IsEqualTo(other);
+        _ = await Assert.That(rows[0].EmptyProven).IsTrue();
+        await cache.InsertRecoveryAsync(moving, new SlotEntry<SlotValue>(moved.Value) { ReplicaOrigin = new EntryOrigin(other, 2) }, token);
+        _ = await Assert.That(await sampler.CaptureAsync(state, token)).IsNull();
+    }
+
+    /// <summary>Checks that continuous replacement bounds error without inventing an empty range.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task ReplacementKeepsBoundedError(CancellationToken token)
+    {
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, (null, true));
+        var sampler = new RangeStorageSampler(new AcorinStorageReader(cache), TimeProvider.System, 1);
+        var state = State(1);
+        for (var i = 0; i < 100; i++)
+            await cache.InsertRecoveryAsync(SlotKey.Default(i.ToString(CultureInfo.InvariantCulture)), Entry("x"), token);
+
+        for (var i = 0; i < 2; i++)
+        {
+            _ = await Assert.That(await sampler.CaptureAsync(state, token)).IsNull();
+            _ = await Assert.That(cache.Remove(SlotKey.Default(i.ToString(CultureInfo.InvariantCulture)), token)).IsTrue();
+            await cache.InsertRecoveryAsync(SlotKey.Default($"new-{i}"), Entry("y"), token);
+        }
+
+        var rows = await sampler.CaptureAsync(state, token);
+        _ = await Assert.That(rows![0].MembershipChanges).IsEqualTo(4L);
+        _ = await Assert.That(rows[0].Entries).IsEqualTo(0L);
+        _ = await Assert.That(rows[0].EmptyProven).IsFalse();
+        _ = await Assert.That(rows[1].Entries).IsEqualTo(100L);
+        _ = await Assert.That(rows[1].MembershipChanges).IsEqualTo(4L);
+    }
+
     /// <summary>Checks that partial sweeps expire and restart on topology change.</summary>
     /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
@@ -92,96 +165,7 @@ public sealed class RangeStorageSamplerTests
         }
     }
 
-    /// <summary>Checks that continuous replacement bounds error without inventing an empty range.</summary>
-    /// <param name="token">Cancels the scenario.</param>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task ReplacementKeepsBoundedError(CancellationToken token)
-    {
-        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, (null, true));
-        var sampler = new RangeStorageSampler(new AcorinStorageReader(cache), TimeProvider.System, 1);
-        var state = State(1);
-        for (var i = 0; i < 100; i++)
-            await cache.InsertRecoveryAsync(SlotKey.Default(i.ToString(CultureInfo.InvariantCulture)), Entry("x"), token);
-
-        for (var i = 0; i < 2; i++)
-        {
-            _ = await Assert.That(await sampler.CaptureAsync(state, token)).IsNull();
-            _ = await Assert.That(cache.Remove(SlotKey.Default(i.ToString(CultureInfo.InvariantCulture)), token)).IsTrue();
-            await cache.InsertRecoveryAsync(SlotKey.Default($"new-{i}"), Entry("y"), token);
-        }
-
-        var rows = await sampler.CaptureAsync(state, token);
-        _ = await Assert.That(rows![0].MembershipChanges).IsEqualTo(4L);
-        _ = await Assert.That(rows[0].Entries).IsEqualTo(0L);
-        _ = await Assert.That(rows[0].EmptyProven).IsFalse();
-        _ = await Assert.That(rows[1].Entries).IsEqualTo(100L);
-        _ = await Assert.That(rows[1].MembershipChanges).IsEqualTo(4L);
-    }
-
-    /// <summary>Checks that overlay does not invalidate an unrelated range.</summary>
-    /// <param name="token">Cancels the scenario.</param>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task OverlayDoesNotInvalidateAnUnrelatedRange(CancellationToken token)
-    {
-        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, (null, true));
-        var sampler = new RangeStorageSampler(new AcorinStorageReader(cache), TimeProvider.System);
-        var target = Guid.NewGuid();
-        var other = Guid.NewGuid();
-        var moving = SlotKey.Default("moving");
-        var boundary = RangePartitioner.Hash(moving.Key);
-        var state = State(boundary);
-        var ranges = state.Ranges!;
-        var overlay = new RangeCatalogOverlay(
-            Second,
-            1,
-            Group,
-            target,
-            Guid.NewGuid(),
-            Guid.NewGuid(),
-            1,
-            1,
-            8,
-            3,
-            4,
-            5,
-            new string('a', 64),
-            moving.Namespace,
-            moving.Key);
-        state = state with
-        {
-            Ranges = ranges with
-            {
-                Routes = [ranges.Routes[0] with { Owner = other }, ranges.Routes[1]],
-                Metadata = ranges.Metadata with { Overlays = [overlay] },
-            },
-        };
-        var moved = new SlotEntry<SlotValue>(SlotValue.FromText("x")) { ReplicaOrigin = new EntryOrigin(target, 1) };
-        await cache.InsertRecoveryAsync(moving, moved, token);
-        var rows = await sampler.CaptureAsync(state, token);
-        _ = await Assert.That(rows!.Length).IsEqualTo(1);
-        _ = await Assert.That(rows[0].Group).IsEqualTo(other);
-        _ = await Assert.That(rows[0].EmptyProven).IsTrue();
-        await cache.InsertRecoveryAsync(moving, new SlotEntry<SlotValue>(moved.Value) { ReplicaOrigin = new EntryOrigin(other, 2) }, token);
-        _ = await Assert.That(await sampler.CaptureAsync(state, token)).IsNull();
-    }
-
-    /// <summary>Checks that foreign copy cannot be counted as local demand.</summary>
-    /// <param name="token">Cancels the scenario.</param>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task ForeignCopyCannotBeCountedAsLocalDemand(CancellationToken token)
-    {
-        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, (null, true));
-        var sampler = new RangeStorageSampler(new AcorinStorageReader(cache), TimeProvider.System);
-        var foreign = new SlotEntry<SlotValue>(SlotValue.FromText("x")) { ReplicaOrigin = new EntryOrigin(Guid.NewGuid(), 1) };
-        await cache.InsertRecoveryAsync(SlotKey.Default("key"), foreign, token);
-        _ = await Assert.That(await sampler.CaptureAsync(State(1UL << 63), token)).IsNull();
-    }
-
-    private static SlotEntry<SlotValue> Entry(string text) =>
-        new(SlotValue.FromText(text)) { ReplicaOrigin = new EntryOrigin(Group, 1) };
+    private static SlotEntry<SlotValue> Entry(string text) => new(SlotValue.FromText(text)) { ReplicaOrigin = new EntryOrigin(Group, 1) };
 
     private static CatalogCheckpoint State(ulong boundary) => new(Guid.NewGuid(), 8, null)
     {

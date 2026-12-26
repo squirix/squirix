@@ -56,34 +56,6 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         ["origin"] = "repro",
     }.ToFrozenDictionary();
 
-    /// <summary>A plain replacement must clear the previous owner's metadata and expiry.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    public async Task PlainWriteClearsTransferredMetadata(CancellationToken token)
-    {
-        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
-        var key = new SlotKey("ns", "moved");
-        var source = new EntryOrigin(Guid.NewGuid(), 3);
-        var target = new EntryOrigin(Guid.NewGuid(), 5);
-        var original = new SlotEntry<string>("old", 3, DateTime.MaxValue, tags: TestTags) { ReplicaOrigin = source };
-        var moved = new SlotEntry<string>(original.Value, original.Version, original.ExpiresUtc, tags: TestTags)
-        {
-            ReplicaOrigin = target,
-            InheritedVersion = new EntryInheritedVersion(source),
-        };
-        cache.Set(key, moved, token);
-        var transferred = cache.GetEntry(key, token);
-        _ = await Assert.That(transferred!.InheritedVersion).IsNotNull();
-        _ = await Assert.That(transferred.ReplicaOrigin).IsEqualTo(target);
-
-        cache.Set(key, new SlotEntry<string>("new"), token);
-        var current = cache.GetEntry(key, token);
-        _ = await Assert.That(current!.Value).IsEqualTo("new");
-        _ = await Assert.That(current.ReplicaOrigin.IsKnown).IsFalse();
-        _ = await Assert.That(current.InheritedVersion).IsNull();
-        _ = await Assert.That(current.ExpiresUtc).IsNull();
-    }
-
     /// <summary>Try-add stores entry tags so reads and snapshot capture observe them.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -169,6 +141,34 @@ public sealed class NodeCacheTests : ServerUnitTestBase
 
         var (_, singleEntry) = await Assert.That(entries).HasSingleItem();
         await AssertTagsEqualAsync(TestTags, singleEntry.Tags);
+    }
+
+    /// <summary>A plain replacement must clear the previous owner's metadata and expiry.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task PlainWriteClearsTransferredMetadata(CancellationToken token)
+    {
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        var key = new SlotKey("ns", "moved");
+        var source = new EntryOrigin(Guid.NewGuid(), 3);
+        var target = new EntryOrigin(Guid.NewGuid(), 5);
+        var original = new SlotEntry<string>("old", 3, DateTime.MaxValue, tags: TestTags) { ReplicaOrigin = source };
+        var moved = new SlotEntry<string>(original.Value, original.Version, original.ExpiresUtc, tags: TestTags)
+        {
+            ReplicaOrigin = target,
+            InheritedVersion = new EntryInheritedVersion(source),
+        };
+        cache.Set(key, moved, token);
+        var transferred = cache.GetEntry(key, token);
+        _ = await Assert.That(transferred!.InheritedVersion).IsNotNull();
+        _ = await Assert.That(transferred.ReplicaOrigin).IsEqualTo(target);
+
+        cache.Set(key, new SlotEntry<string>("new"), token);
+        var current = cache.GetEntry(key, token);
+        _ = await Assert.That(current!.Value).IsEqualTo("new");
+        _ = await Assert.That(current.ReplicaOrigin.IsKnown).IsFalse();
+        _ = await Assert.That(current.InheritedVersion).IsNull();
+        _ = await Assert.That(current.ExpiresUtc).IsNull();
     }
 
     /// <summary>RemoveExpirationAsync clears the expiration and reports success on a live entry (CAS path works).</summary>
@@ -357,7 +357,10 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         var actualTags = await Assert.That<FrozenDictionary<string, string>>(actual).IsNotNull();
         _ = await Assert.That(actualTags.Count).IsEqualTo(expected.Count);
         foreach (var pair in expected)
-            _ = await Assert.That(actualTags.TryGetValue(pair.Key, out var value) && string.Equals(value, pair.Value, StringComparison.Ordinal)).IsTrue().Because($"tag '{pair.Key}' missing or mismatched");
+        {
+            _ = await Assert.That(actualTags.TryGetValue(pair.Key, out var value) && string.Equals(value, pair.Value, StringComparison.Ordinal)).IsTrue()
+                            .Because($"tag '{pair.Key}' missing or mismatched");
+        }
     }
 
     /// <summary>Races remove-expiration against remove on the same key.</summary>

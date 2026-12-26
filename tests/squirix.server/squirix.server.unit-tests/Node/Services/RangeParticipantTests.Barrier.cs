@@ -43,19 +43,24 @@ public sealed partial class RangeParticipantTests
         var (log, state) = await StageValuesAsync(registry, view.Payload, token);
         var calls = 0;
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var participant = new RangeParticipant(ClusterId, Target.GroupId, () => state, view.Payload, async (record, stopping) =>
-        {
-            stopping.ThrowIfCancellationRequested();
-            _ = await Assert.That((record.Identity.Parent.Owner, record.Freeze)).IsEqualTo((Source.GroupId, Cut));
-            if (++calls == 1)
+        var participant = new RangeParticipant(
+            ClusterId,
+            Target.GroupId,
+            () => state,
+            view.Payload,
+            async (record, stopping) =>
             {
-                if (!cancel)
-                    throw new IOException("Source flush failed.");
+                stopping.ThrowIfCancellationRequested();
+                _ = await Assert.That((record.Identity.Parent.Owner, record.Freeze)).IsEqualTo((Source.GroupId, Cut));
+                if (++calls == 1)
+                {
+                    if (!cancel)
+                        throw new IOException("Source flush failed.");
 
-                await attempt.CancelAsync();
-                attempt.Token.ThrowIfCancellationRequested();
-            }
-        });
+                    await attempt.CancelAsync();
+                    attempt.Token.ThrowIfCancellationRequested();
+                }
+            });
         var applier = new ReplicaGroupApplier(harness.Cache, NullLogger.Instance, Target.StorageId, "a")
         {
             RangeCluster = ClusterId,

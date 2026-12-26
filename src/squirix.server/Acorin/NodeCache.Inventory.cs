@@ -25,18 +25,6 @@ internal sealed partial class NodeCache<T>
 
         internal int PartitionCount => _groups.Length;
 
-        internal long StorageRevision(int partition) => _groups[partition].StorageRevision;
-
-        internal bool TryReadStorage(int partition, int offset, int pages, Span<StorageCell> cells, out StoragePage page) =>
-            _groups[partition].TryReadStorage(offset, pages, cells, out page);
-
-        internal async IAsyncEnumerable<(SlotKey Key, SlotEntry<T> Entry)> EnumerateSlotAsync(int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
-        {
-            foreach (var group in _groups)
-                await foreach (var entry in group.EnumerateSlotAsync(slot, cancellationToken).ConfigureAwait(false))
-                    yield return entry;
-        }
-
         internal async IAsyncEnumerable<SlotKey> EnumerateKeysAsync(int slot, bool includeExpired, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             foreach (var group in _groups)
@@ -111,6 +99,18 @@ internal sealed partial class NodeCache<T>
             }
         }
 
+        internal async IAsyncEnumerable<(SlotKey Key, SlotEntry<T> Entry)> EnumerateSlotAsync(int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            foreach (var group in _groups)
+                await foreach (var entry in group.EnumerateSlotAsync(slot, cancellationToken).ConfigureAwait(false))
+                    yield return entry;
+        }
+
+        internal long StorageRevision(int partition) => _groups[partition].StorageRevision;
+
+        internal bool TryReadStorage(int partition, int offset, int pages, Span<StorageCell> cells, out StoragePage page) =>
+            _groups[partition].TryReadStorage(offset, pages, cells, out page);
+
         private void CopyScanCandidates(string cacheName, string afterKey, string[] scratch, List<ScanCandidate> next, CancellationToken cancellationToken)
         {
             next.Clear();
@@ -131,17 +131,17 @@ internal sealed partial class NodeCache<T>
         private sealed class RangePage
         {
             private readonly SlotKey[] _keys = new SlotKey[ScanPageSize];
-            private int _index = -1;
             private int _count;
+            private int _index = -1;
 
             internal RangePage(Group<T> group)
             {
                 Group = group;
             }
 
-            internal Group<T> Group { get; }
-
             internal SlotKey Current => _keys[_index];
+
+            internal Group<T> Group { get; }
 
             internal bool Advance(ulong start, UInt128 end)
             {

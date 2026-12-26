@@ -32,6 +32,74 @@ public sealed class BrokenModeHistoryTests
     public static string[] Modes() => ClientHistoryModes;
 
     [Test]
+    public async Task AcceptsHealthyModelClientHistory(CancellationToken cancellationToken)
+    {
+        var scenario = new ClientHistoryScenario(BrokenMode.None);
+        _ = await Assert.That(scenario.HealthyRead()).IsTrue();
+        var history = scenario.History();
+        _ = await Assert.That(history.Snapshot().Reads[0].Observed).IsEqualTo(1);
+        _ = await Assert.That(history.Check(cancellationToken)).IsEmpty();
+    }
+
+    [Test]
+    [MethodDataSource(nameof(Modes))]
+    public async Task CorrectRuleBlocksClientAnomaly(string mode)
+    {
+        var broken = Enum.Parse<BrokenMode>(mode);
+        var scenario = new ClientHistoryScenario(BrokenMode.None);
+        _ = await Assert.That(scenario.Run(broken)).IsFalse();
+        var (writes, reads, _, _) = scenario.History().Snapshot();
+        _ = await Assert.That(reads).IsEmpty();
+        var stopsBeforeWrite = broken is BrokenMode.Vote or BrokenMode.RepairCeiling;
+        _ = await Assert.That(writes.Length).IsEqualTo(stopsBeforeWrite ? 0 : 1);
+        if (!stopsBeforeWrite)
+            _ = await Assert.That(writes[0].Acked).IsEqualTo(broken != BrokenMode.CurrentTermCommit);
+    }
+
+    [Test]
+    public async Task CoversEveryBrokenMode()
+    {
+        var transferModes = new[] { nameof(BrokenMode.TransferHint), nameof(BrokenMode.TransferHintStaleAccept) };
+        _ = await Assert.That(Enum.GetValues<BrokenMode>().Length).IsEqualTo(8);
+        foreach (var mode in Enum.GetValues<BrokenMode>())
+        {
+            _ = await Assert.That(
+                mode is BrokenMode.None or BrokenMode.Vote or BrokenMode.CurrentTermCommit or BrokenMode.ReadIndex or BrokenMode.RepairCeiling or BrokenMode.LogOrder
+                    or BrokenMode.TransferHint or BrokenMode.TransferHintStaleAccept).IsTrue();
+        }
+
+        // Every member is either driven by the client-history scenarios or named as a transfer mode, so a mode added later
+        // cannot be skipped by both lists and still pass here.
+        var notDriven = Array.FindAll(
+            Enum.GetNames<BrokenMode>(),
+            static name => !string.Equals(name, nameof(BrokenMode.None), StringComparison.Ordinal) && Array.IndexOf(ClientHistoryModes, name) < 0);
+        _ = await Assert.That(notDriven.Length).IsEqualTo(transferModes.Length);
+        foreach (var transferMode in transferModes)
+            _ = await Assert.That(Array.IndexOf(notDriven, transferMode)).IsGreaterThanOrEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ReadIndexWaitsForRecoveryApply(bool broken, CancellationToken cancellationToken)
+    {
+        var scenario = new ClientHistoryScenario(broken ? BrokenMode.ReadIndex : BrokenMode.None);
+        _ = await Assert.That(scenario.ReadBeforeRecoveryApplies()).IsEqualTo(broken);
+        var history = scenario.History();
+        var (writes, reads, _, _) = history.Snapshot();
+        _ = await Assert.That(writes[0].Acked).IsTrue();
+        _ = await Assert.That(scenario.State.Nodes[0].AppliedIndex).IsEqualTo(0);
+        _ = await Assert.That(reads.Length).IsEqualTo(broken ? 1 : 0);
+        if (broken)
+        {
+            _ = await Assert.That(reads[0].Observed).IsEqualTo(0);
+            _ = await Assert.That(reads[0].Start).IsGreaterThan(writes[0].End);
+        }
+
+        _ = await Assert.That(history.Check(cancellationToken).Count > 0).IsEqualTo(broken);
+    }
+
+    [Test]
     [MethodDataSource(nameof(Modes))]
     public async Task RejectsBrokenModeClientHistory(string mode, CancellationToken cancellationToken)
     {
@@ -66,69 +134,5 @@ public sealed class BrokenModeHistoryTests
         {
             File.Delete(path);
         }
-    }
-
-    [Test]
-    [MethodDataSource(nameof(Modes))]
-    public async Task CorrectRuleBlocksClientAnomaly(string mode)
-    {
-        var broken = Enum.Parse<BrokenMode>(mode);
-        var scenario = new ClientHistoryScenario(BrokenMode.None);
-        _ = await Assert.That(scenario.Run(broken)).IsFalse();
-        var (writes, reads, _, _) = scenario.History().Snapshot();
-        _ = await Assert.That(reads).IsEmpty();
-        var stopsBeforeWrite = broken is BrokenMode.Vote or BrokenMode.RepairCeiling;
-        _ = await Assert.That(writes.Length).IsEqualTo(stopsBeforeWrite ? 0 : 1);
-        if (!stopsBeforeWrite)
-            _ = await Assert.That(writes[0].Acked).IsEqualTo(broken != BrokenMode.CurrentTermCommit);
-    }
-
-    [Test]
-    public async Task AcceptsHealthyModelClientHistory(CancellationToken cancellationToken)
-    {
-        var scenario = new ClientHistoryScenario(BrokenMode.None);
-        _ = await Assert.That(scenario.HealthyRead()).IsTrue();
-        var history = scenario.History();
-        _ = await Assert.That(history.Snapshot().Reads[0].Observed).IsEqualTo(1);
-        _ = await Assert.That(history.Check(cancellationToken)).IsEmpty();
-    }
-
-    [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task ReadIndexWaitsForRecoveryApply(bool broken, CancellationToken cancellationToken)
-    {
-        var scenario = new ClientHistoryScenario(broken ? BrokenMode.ReadIndex : BrokenMode.None);
-        _ = await Assert.That(scenario.ReadBeforeRecoveryApplies()).IsEqualTo(broken);
-        var history = scenario.History();
-        var (writes, reads, _, _) = history.Snapshot();
-        _ = await Assert.That(writes[0].Acked).IsTrue();
-        _ = await Assert.That(scenario.State.Nodes[0].AppliedIndex).IsEqualTo(0);
-        _ = await Assert.That(reads.Length).IsEqualTo(broken ? 1 : 0);
-        if (broken)
-        {
-            _ = await Assert.That(reads[0].Observed).IsEqualTo(0);
-            _ = await Assert.That(reads[0].Start).IsGreaterThan(writes[0].End);
-        }
-
-        _ = await Assert.That(history.Check(cancellationToken).Count > 0).IsEqualTo(broken);
-    }
-
-    [Test]
-    public async Task CoversEveryBrokenMode()
-    {
-        var transferModes = new[] { nameof(BrokenMode.TransferHint), nameof(BrokenMode.TransferHintStaleAccept) };
-        _ = await Assert.That(Enum.GetValues<BrokenMode>().Length).IsEqualTo(8);
-        foreach (var mode in Enum.GetValues<BrokenMode>())
-            _ = await Assert.That(mode is BrokenMode.None or BrokenMode.Vote or BrokenMode.CurrentTermCommit or BrokenMode.ReadIndex or BrokenMode.RepairCeiling or BrokenMode.LogOrder or BrokenMode.TransferHint or BrokenMode.TransferHintStaleAccept).IsTrue();
-
-        // Every member is either driven by the client-history scenarios or named as a transfer mode, so a mode added later
-        // cannot be skipped by both lists and still pass here.
-        var notDriven = Array.FindAll(
-            Enum.GetNames<BrokenMode>(),
-            static name => !string.Equals(name, nameof(BrokenMode.None), StringComparison.Ordinal) && Array.IndexOf(ClientHistoryModes, name) < 0);
-        _ = await Assert.That(notDriven.Length).IsEqualTo(transferModes.Length);
-        foreach (var transferMode in transferModes)
-            _ = await Assert.That(Array.IndexOf(notDriven, transferMode)).IsGreaterThanOrEqualTo(0);
     }
 }

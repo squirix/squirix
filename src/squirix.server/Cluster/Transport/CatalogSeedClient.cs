@@ -18,12 +18,12 @@ namespace Squirix.Server.Cluster.Transport;
 [Immutable]
 internal sealed class CatalogSeedClient
 {
-    private static readonly TimeSpan SeedTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan AdmissionRetryBudget = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan AdmissionRetryInterval = TimeSpan.FromMilliseconds(200);
-    private readonly MtlsCertificate _material;
+    private static readonly TimeSpan SeedTimeout = TimeSpan.FromSeconds(3);
     private readonly PeerChainCache _chains;
     private readonly TimeProvider _clock;
+    private readonly MtlsCertificate _material;
 
     internal CatalogSeedClient(MtlsCertificate material, TimeProvider clock)
     {
@@ -32,8 +32,59 @@ internal sealed class CatalogSeedClient
         _clock = clock;
     }
 
-    internal async Task<CatalogJoinReply> JoinForAdmissionAsync(
-        IReadOnlyList<(string NodeId, Uri Address)> seeds, CatalogJoinRequest request, CancellationToken cancellationToken)
+    internal async Task<CatalogJoinReply> JoinAnyAsync(IReadOnlyList<(string NodeId, Uri Address)> seeds, CatalogJoinRequest request, CancellationToken cancellationToken)
+    {
+        CatalogJoinReply? accepted = null;
+        CatalogJoinReply? rejection = null;
+        List<(string NodeId, Uri Address)>? referred = null;
+        for (var index = 0; index < seeds.Count + (referred?.Count ?? 0); index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var seed = index < seeds.Count ? seeds[index] : referred![index - seeds.Count];
+            var reply = await ContactSeedAsync(seed, request, cancellationToken).ConfigureAwait(false);
+            if (reply is { Status: CatalogJoinStatus.Unavailable, Manifest: { } manifest } && request.KnownRevision == 0 && referred == null &&
+                manifest.ClusterId == request.ClusterId)
+                referred = ReadReferrals(seeds, request.Node.NodeId, manifest, reply);
+            if (reply?.Status == CatalogJoinStatus.Accepted)
+            {
+                if (reply.Checkpoint is { Length: > 0 } || request.KnownRevision == 0)
+                    return reply;
+
+                accepted = reply;
+            }
+
+            if (reply?.Status == CatalogJoinStatus.Rejected)
+                rejection = reply;
+        }
+
+        return accepted ?? rejection ?? new CatalogJoinReply(CatalogJoinStatus.Unavailable, null, null);
+    }
+
+    internal async Task<CatalogJoinReply> JoinAsync((string NodeId, Uri Address) seed, CatalogJoinRequest request, CancellationToken cancellationToken)
+    {
+        var address = seed.Address;
+        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        await socket.ConnectAsync(new DnsEndPoint(address.IdnHost, address.Port), cancellationToken).ConfigureAwait(false);
+        var stream = new SslStream(new NetworkStream(socket, false));
+        await using var disposal = stream.ConfigureAwait(false);
+        var tls = PeerClientTls.Create(
+            address.IdnHost,
+            _material,
+            CatalogJoinWire.Protocol,
+            (_, presented, _, _) => presented is X509Certificate2 certificate && _chains.TryVerify(certificate, _clock.GetUtcNow(), out var verdict) &&
+                                    string.Equals(verdict.NodeId, seed.NodeId, StringComparison.Ordinal));
+        await stream.AuthenticateAsClientAsync(tls, cancellationToken).ConfigureAwait(false);
+        if (stream.NegotiatedApplicationProtocol != CatalogJoinWire.Protocol)
+            throw new InvalidDataException("Seed does not support the catalog admission protocol.");
+
+        await CatalogJoinWire.WriteRequestAsync(stream, request, cancellationToken).ConfigureAwait(false);
+        var reply = await CatalogJoinWire.ReadReplyAsync(stream, cancellationToken).ConfigureAwait(false);
+        return (reply.Status == CatalogJoinStatus.Accepted || reply.Manifest != null) && !reply.Matches(request)
+            ? new CatalogJoinReply(CatalogJoinStatus.Rejected, null, null)
+            : reply;
+    }
+
+    internal async Task<CatalogJoinReply> JoinForAdmissionAsync(IReadOnlyList<(string NodeId, Uri Address)> seeds, CatalogJoinRequest request, CancellationToken cancellationToken)
     {
         var reply = await JoinAnyAsync(seeds, request, cancellationToken).ConfigureAwait(false);
         if (reply.Status != CatalogJoinStatus.Unavailable || seeds.Count == 0)
@@ -59,61 +110,11 @@ internal sealed class CatalogSeedClient
         return reply;
     }
 
-    internal async Task<CatalogJoinReply> JoinAnyAsync(
-        IReadOnlyList<(string NodeId, Uri Address)> seeds, CatalogJoinRequest request, CancellationToken cancellationToken)
-    {
-        CatalogJoinReply? accepted = null;
-        CatalogJoinReply? rejection = null;
-        List<(string NodeId, Uri Address)>? referred = null;
-        for (var index = 0; index < seeds.Count + (referred?.Count ?? 0); index++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var seed = index < seeds.Count ? seeds[index] : referred![index - seeds.Count];
-            var reply = await ContactSeedAsync(seed, request, cancellationToken).ConfigureAwait(false);
-            if (reply is { Status: CatalogJoinStatus.Unavailable, Manifest: { } manifest } && request.KnownRevision == 0 &&
-                referred == null && manifest.ClusterId == request.ClusterId)
-                referred = ReadReferrals(seeds, request.Node.NodeId, manifest, reply);
-            if (reply?.Status == CatalogJoinStatus.Accepted)
-            {
-                if (reply.Checkpoint is { Length: > 0 } || request.KnownRevision == 0)
-                    return reply;
-
-                accepted = reply;
-            }
-
-            if (reply?.Status == CatalogJoinStatus.Rejected)
-                rejection = reply;
-        }
-
-        return accepted ?? rejection ?? new CatalogJoinReply(CatalogJoinStatus.Unavailable, null, null);
-    }
-
-    internal async Task<CatalogJoinReply> JoinAsync(
-        (string NodeId, Uri Address) seed,
-        CatalogJoinRequest request,
-        CancellationToken cancellationToken)
-    {
-        var address = seed.Address;
-        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-        await socket.ConnectAsync(new DnsEndPoint(address.IdnHost, address.Port), cancellationToken).ConfigureAwait(false);
-        var stream = new SslStream(new NetworkStream(socket, false));
-        await using var disposal = stream.ConfigureAwait(false);
-        var tls = PeerClientTls.Create(address.IdnHost, _material, CatalogJoinWire.Protocol, (_, presented, _, _) =>
-            presented is X509Certificate2 certificate && _chains.TryVerify(certificate, _clock.GetUtcNow(), out var verdict) &&
-            string.Equals(verdict.NodeId, seed.NodeId, StringComparison.Ordinal));
-        await stream.AuthenticateAsClientAsync(tls, cancellationToken).ConfigureAwait(false);
-        if (stream.NegotiatedApplicationProtocol != CatalogJoinWire.Protocol)
-            throw new InvalidDataException("Seed does not support the catalog admission protocol.");
-
-        await CatalogJoinWire.WriteRequestAsync(stream, request, cancellationToken).ConfigureAwait(false);
-        var reply = await CatalogJoinWire.ReadReplyAsync(stream, cancellationToken).ConfigureAwait(false);
-        return (reply.Status == CatalogJoinStatus.Accepted || reply.Manifest != null) && !reply.Matches(request)
-            ? new CatalogJoinReply(CatalogJoinStatus.Rejected, null, null)
-            : reply;
-    }
-
     private static List<(string NodeId, Uri Address)> ReadReferrals(
-        IReadOnlyList<(string NodeId, Uri Address)> configured, string localNodeId, GenesisManifest manifest, CatalogJoinReply reply)
+        IReadOnlyList<(string NodeId, Uri Address)> configured,
+        string localNodeId,
+        GenesisManifest manifest,
+        CatalogJoinReply reply)
     {
         var alternatives = new List<(string NodeId, Uri Address)>(GenesisManifest.MetadataVoters);
         try
@@ -149,10 +150,7 @@ internal sealed class CatalogSeedClient
         return alternatives;
     }
 
-    private async Task<CatalogJoinReply?> ContactSeedAsync(
-        (string NodeId, Uri Address) seed,
-        CatalogJoinRequest request,
-        CancellationToken caller)
+    private async Task<CatalogJoinReply?> ContactSeedAsync((string NodeId, Uri Address) seed, CatalogJoinRequest request, CancellationToken caller)
     {
         using var timeout = new CancellationTokenSource(SeedTimeout, _clock);
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, caller);

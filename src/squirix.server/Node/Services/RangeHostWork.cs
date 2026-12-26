@@ -8,12 +8,12 @@ namespace Squirix.Server.Node.Services;
 /// <summary>One set of physical reservations shared by all range groups on a node.</summary>
 internal sealed class RangeHostWork
 {
-    private readonly Func<bool, CatalogHandoffLoad.Sample>? _pressure;
     private readonly CatalogHandoffThrottle.Admission? _admission;
-    private readonly Slots _planning = new(1);
-    private readonly Slots _stage = new(4);
-    private readonly Slots _repairs = new(2);
     private readonly Slots _learners = new(1);
+    private readonly Slots _planning = new(1);
+    private readonly Func<bool, CatalogHandoffLoad.Sample>? _pressure;
+    private readonly Slots _repairs = new(2);
+    private readonly Slots _stage = new(4);
 
     internal RangeHostWork()
     {
@@ -25,19 +25,19 @@ internal sealed class RangeHostWork
         _admission = new CatalogHandoffThrottle.Admission(clock);
     }
 
-    internal bool Pressured => Pressure != HandoffPressure.None;
-
-    internal HandoffPressure Pressure => _pressure?.Invoke(false).Pressure ?? HandoffPressure.None;
-
-    /// <summary>Gets the independent restore slot so reciprocal repairs can proceed during outbound calls.</summary>
-    internal Slots Snapshot { get; } = new(1);
-
-    internal Slots Rebuild { get; } = new(1);
+    internal Slots Export { get; } = new(4);
 
     /// <summary>Gets the slots for four 1 MiB pre-images and four 4 MiB suffix scans, independent of committed work.</summary>
     internal Slots Precopy { get; } = new(4);
 
-    internal Slots Export { get; } = new(4);
+    internal HandoffPressure Pressure => _pressure?.Invoke(false).Pressure ?? HandoffPressure.None;
+
+    internal bool Pressured => Pressure != HandoffPressure.None;
+
+    internal Slots Rebuild { get; } = new(1);
+
+    /// <summary>Gets the independent restore slot so reciprocal repairs can proceed during outbound calls.</summary>
+    internal Slots Snapshot { get; } = new(1);
 
     /// <summary>Keep an indivisible larger WAL entry legal. The existing session still enforces the original RPC deadline.</summary>
     /// <param name="group">The replica group.</param>
@@ -47,20 +47,15 @@ internal sealed class RangeHostWork
     internal static ReplicaEntryCatchUpSession CatchUp(ReplicaGroupCommitter group, IFollowerLog log, ulong term)
     {
         return group.Applier.RangeParticipant is RangeParticipant { Work.Pressured: true }
-            ? new ReplicaEntryCatchUpSession(log, group.Probe.SelfId, term, 16, CatalogHandoffThrottle.MinimumBytes)
-            { EntryPolicy = group.Registry.EntryPolicy }
+            ? new ReplicaEntryCatchUpSession(log, group.Probe.SelfId, term, 16, CatalogHandoffThrottle.MinimumBytes) { EntryPolicy = group.Registry.EntryPolicy }
             : new ReplicaEntryCatchUpSession(log, group.Probe.SelfId, term) { EntryPolicy = group.Registry.EntryPolicy };
     }
+
+    internal IDisposable? AcquireCatchUp(bool learner) => learner ? _learners.Acquire() : _repairs.Acquire(Pressured);
 
     /// <summary>No waiter holds a client, apply or election lock. A refusal is retried by the owning worker.</summary>
     /// <returns>A planning lease if one is available.</returns>
     internal IDisposable? AcquirePlan() => AcquirePlan(out _);
-
-    internal bool PlanningBlocked(out CatalogHandoffLoad.Sample sample)
-    {
-        sample = _pressure?.Invoke(true) ?? default;
-        return CatalogHandoffThrottle.Admission.Blocked(sample.Pressure);
-    }
 
     internal IDisposable? AcquirePlan(out CatalogHandoffLoad.Sample sample)
     {
@@ -92,11 +87,15 @@ internal sealed class RangeHostWork
         return null;
     }
 
+    internal IDisposable? AcquireSnapshot(bool required) => !required && Pressured ? null : Snapshot.Acquire();
+
     internal IDisposable? AcquireStage() => _stage.Acquire(Pressured);
 
-    internal IDisposable? AcquireCatchUp(bool learner) => learner ? _learners.Acquire() : _repairs.Acquire(Pressured);
-
-    internal IDisposable? AcquireSnapshot(bool required) => !required && Pressured ? null : Snapshot.Acquire();
+    internal bool PlanningBlocked(out CatalogHandoffLoad.Sample sample)
+    {
+        sample = _pressure?.Invoke(true) ?? default;
+        return CatalogHandoffThrottle.Admission.Blocked(sample.Pressure);
+    }
 
     internal sealed class Slots
     {
@@ -118,6 +117,7 @@ internal sealed class RangeHostWork
                     return null;
             }
             while (Interlocked.CompareExchange(ref _available, current - 1, current) != current);
+
             return new Lease(this);
         }
 

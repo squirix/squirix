@@ -19,9 +19,9 @@ internal sealed class CatalogJoinService
     private static readonly CatalogJoinReply Rejected = new(CatalogJoinStatus.Rejected, null, null);
     private static readonly CatalogJoinReply Unavailable = new(CatalogJoinStatus.Unavailable, null, null);
     private readonly CatalogHostState _catalog;
-    private readonly ReplicaGroupCommitters _committers;
     private readonly VerifiedPeerCertificates _certificates;
     private readonly TimeProvider _clock;
+    private readonly ReplicaGroupCommitters _committers;
 
     internal CatalogJoinService(CatalogHostState catalog, ReplicaGroupCommitters committers, VerifiedPeerCertificates certificates, TimeProvider clock)
     {
@@ -54,19 +54,21 @@ internal sealed class CatalogJoinService
         await CatalogJoinWire.WriteReplyAsync(stream, reply, token).ConfigureAwait(false);
     }
 
-    private static CatalogJoinReply BuildReply(CatalogJoinRequest request, CatalogCheckpoint current, CatalogAdmission admission, GenesisManifest manifest) =>
-        new(CatalogJoinStatus.Accepted, admission, manifest, current.Revision > request.KnownRevision ? CatalogCheckpointStore.Pack(current) : null)
-        {
-            Agreement = request.Agreement,
-        };
+    private static CatalogJoinReply BuildReply(CatalogJoinRequest request, CatalogCheckpoint current, CatalogAdmission admission, GenesisManifest manifest) => new(
+        CatalogJoinStatus.Accepted,
+        admission,
+        manifest,
+        current.Revision > request.KnownRevision ? CatalogCheckpointStore.Pack(current) : null)
+    {
+        Agreement = request.Agreement,
+    };
 
-    private static CatalogJoinReply ReadGenesisMember(CatalogJoinRequest request, GenesisManifest manifest, CatalogCheckpoint? current) =>
-        current switch
-        {
-            { Membership: { } membership } when membership.FindGenesisAdmission(request.Node) is { } admission => BuildReply(request, current, admission, manifest),
-            { Membership: not null } => Rejected,
-            _ => Unavailable,
-        };
+    private static CatalogJoinReply ReadGenesisMember(CatalogJoinRequest request, GenesisManifest manifest, CatalogCheckpoint? current) => current switch
+    {
+        { Membership: { } membership } when membership.FindGenesisAdmission(request.Node) is { } admission => BuildReply(request, current, admission, manifest),
+        { Membership: not null } => Rejected,
+        _ => Unavailable,
+    };
 
     private async Task<CatalogJoinReply> AdmitAsync(CatalogJoinRequest request, string authenticatedNode, CancellationToken token)
     {
@@ -98,9 +100,7 @@ internal sealed class CatalogJoinService
                 request,
                 authenticatedNode);
             var published = await committer.CommitCatalogAsync(command, token).ConfigureAwait(false);
-            return published.Membership?.FindReceipt(request, authenticatedNode) is { } admitted
-                ? BuildReply(request, published, admitted, manifest)
-                : Rejected;
+            return published.Membership?.FindReceipt(request, authenticatedNode) is { } admitted ? BuildReply(request, published, admitted, manifest) : Rejected;
         }
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
         {

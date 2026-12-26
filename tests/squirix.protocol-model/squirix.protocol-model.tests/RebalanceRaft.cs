@@ -12,9 +12,9 @@ internal sealed class RebalanceRaft
 {
     private readonly List<Entry>[] _logs;
     private readonly int _original;
-    private int _voters;
-    private int _next;
     private int _appliedItems;
+    private int _next;
+    private int _voters;
 
     internal RebalanceRaft(int replicas)
     {
@@ -27,34 +27,85 @@ internal sealed class RebalanceRaft
         Online = _voters;
     }
 
-    internal int Leader { get; private set; }
+    internal int Applied { get; private set; }
 
-    internal int Term { get; private set; } = 1;
+    internal bool CanServe => HasQuorum && Applied == Committed;
 
     internal int Committed { get; private set; }
 
-    internal int Applied { get; private set; }
-
     internal int Configuration { get; private set; } = 1;
+
+    internal int ContactedVoters => Online & (_voters | _next);
+
+    internal bool HasQuorum => (Online & (1 << Leader)) != 0 && HasMajority(Online, _voters) && (_next == 0 || HasMajority(Online, _next));
+
+    internal int Leader { get; private set; }
 
     internal int Online { get; set; }
 
     internal int Replacement => _logs.Length - 1;
 
-    internal int ContactedVoters => Online & (_voters | _next);
-
     internal int Snapshot { get; private set; }
 
-    internal bool CanServe => HasQuorum && Applied == Committed;
+    internal int Term { get; private set; } = 1;
 
-    internal bool HasQuorum => (Online & (1 << Leader)) != 0 && HasMajority(Online, _voters) && (_next == 0 || HasMajority(Online, _next));
-
-    internal Entry Propose(params Func<bool>[] items)
+    internal bool Append(params Func<bool>[] items)
     {
-        var log = _logs[Leader];
-        var entry = new Entry(Term, log.Count + 1, items);
-        log.Add(entry);
-        return entry;
+        if (!CanServe)
+            return false;
+
+        var entry = Propose(items);
+        if (!Commit(entry))
+            return false;
+
+        ApplyAll();
+        return entry.Results[0];
+    }
+
+    internal void ApplyAll()
+    {
+        while (Applied < Committed)
+            _ = ApplyOne();
+    }
+
+    internal bool ApplyOne(bool publishPartial = false)
+    {
+        if (Applied == Committed)
+            return false;
+
+        var entry = _logs[Leader][Applied];
+        entry.Results[_appliedItems] = entry.Items[_appliedItems]();
+        _appliedItems++;
+        if (_appliedItems != entry.Items.Length && !publishPartial)
+            return true;
+        _appliedItems = 0;
+        Applied++;
+        return true;
+    }
+
+    internal void BeginJoint()
+    {
+        _next = (_original & ~1) | (1 << Replacement);
+        Online |= 1 << Replacement;
+        Configuration++;
+    }
+
+    internal bool CaptureSnapshot(int index)
+    {
+        if (index > Applied)
+            return false;
+
+        Snapshot = Math.Max(Snapshot, index);
+        return true;
+    }
+
+    internal bool CatchUpLearner()
+    {
+        if (!CanServe)
+            return false;
+
+        Install(Replacement, _logs[Leader], Committed);
+        return true;
     }
 
     internal bool Commit(Entry entry)
@@ -73,81 +124,10 @@ internal sealed class RebalanceRaft
         return true;
     }
 
-    internal bool Append(params Func<bool>[] items)
-    {
-        if (!CanServe)
-            return false;
-
-        var entry = Propose(items);
-        if (!Commit(entry))
-            return false;
-
-        ApplyAll();
-        return entry.Results[0];
-    }
-
-    internal bool ApplyOne(bool publishPartial = false)
-    {
-        if (Applied == Committed)
-            return false;
-
-        var entry = _logs[Leader][Applied];
-        entry.Results[_appliedItems] = entry.Items[_appliedItems]();
-        _appliedItems++;
-        if (_appliedItems != entry.Items.Length && !publishPartial)
-            return true;
-        _appliedItems = 0;
-        Applied++;
-        return true;
-    }
-
-    internal void ApplyAll()
-    {
-        while (Applied < Committed)
-            _ = ApplyOne();
-    }
-
-    internal bool CaptureSnapshot(int index)
-    {
-        if (index > Applied)
-            return false;
-
-        Snapshot = Math.Max(Snapshot, index);
-        return true;
-    }
-
-    internal void BeginJoint()
-    {
-        _next = (_original & ~1) | (1 << Replacement);
-        Online |= 1 << Replacement;
-        Configuration++;
-    }
-
-    internal bool CatchUpLearner()
-    {
-        if (!CanServe)
-            return false;
-
-        Install(Replacement, _logs[Leader], Committed);
-        return true;
-    }
-
-    internal bool FinalizeJoint()
-    {
-        if (_next == 0 || !HasQuorum || _logs[Replacement].Count < Committed)
-            return false;
-
-        _voters = _next;
-        _next = 0;
-        Configuration++;
-        return true;
-    }
-
     internal bool Elect(int candidate, bool allowLagging = false)
     {
         var log = _logs[candidate];
-        if ((Online & (1 << candidate)) == 0 || ((_voters | _next) & (1 << candidate)) == 0 ||
-            !HasMajority(Online, _voters) || (_next != 0 && !HasMajority(Online, _next)) ||
+        if ((Online & (1 << candidate)) == 0 || ((_voters | _next) & (1 << candidate)) == 0 || !HasMajority(Online, _voters) || (_next != 0 && !HasMajority(Online, _next)) ||
             (!allowLagging && log.Count < Committed))
             return false;
 
@@ -182,6 +162,25 @@ internal sealed class RebalanceRaft
         throw new InvalidOperationException("The schedule did not leave an eligible majority.");
     }
 
+    internal bool FinalizeJoint()
+    {
+        if (_next == 0 || !HasQuorum || _logs[Replacement].Count < Committed)
+            return false;
+
+        _voters = _next;
+        _next = 0;
+        Configuration++;
+        return true;
+    }
+
+    internal Entry Propose(params Func<bool>[] items)
+    {
+        var log = _logs[Leader];
+        var entry = new Entry(Term, log.Count + 1, items);
+        log.Add(entry);
+        return entry;
+    }
+
     internal bool Recognizes(Entry entry, int ordinal, bool indexOnly = false)
     {
         if (entry.Index > Applied)
@@ -191,8 +190,7 @@ internal sealed class RebalanceRaft
         return ordinal < applied.Results.Length && applied.Results[ordinal] && (indexOnly || ReferenceEquals(entry, applied));
     }
 
-    private static bool HasMajority(int available, int voters) =>
-        uint.PopCount(uint.CreateChecked(available & voters)) > uint.PopCount(uint.CreateChecked(voters)) / 2;
+    private static bool HasMajority(int available, int voters) => uint.PopCount(uint.CreateChecked(available & voters)) > uint.PopCount(uint.CreateChecked(voters)) / 2;
 
     private static void Install(int node, List<Entry> source, int index, List<Entry>[] logs)
     {
@@ -217,12 +215,12 @@ internal sealed class RebalanceRaft
             Results = new bool[items.Length];
         }
 
-        internal int Term { get; }
-
         internal int Index { get; }
 
         internal Func<bool>[] Items { get; }
 
         internal bool[] Results { get; }
+
+        internal int Term { get; }
     }
 }

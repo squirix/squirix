@@ -66,19 +66,6 @@ internal static partial class CatalogHandoffHost
                 await scenario.EvidenceAsync(metadata, "verified", keys, model, token);
             }
 
-            private static async Task<Task<GetValueAsyncResponse>> HoldResponseAsync(
-                CacheWireClient client, TcpPartitionProxy proxy, Keys key, CancellationToken token)
-            {
-                var miss = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = key.Missing };
-                _ = await Assert.That((await client.GetValueAsync(miss, cancellationToken: token)).Found).IsFalse();
-                proxy.Hold(ProxyDirection.UpstreamToClient);
-                var get = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = key.Native };
-                var delayed = client.GetValueAsync(get, cancellationToken: token);
-                await proxy.WaitUntilHeldAsync(ProxyDirection.UpstreamToClient, token);
-                _ = await Assert.That(delayed.IsCompleted).IsFalse();
-                return delayed;
-            }
-
             private static async Task<Pending> ConfirmAsync(Authority source, Keys key, ulong epoch, CancellationToken token)
             {
                 var services = source.App.Services;
@@ -90,6 +77,18 @@ internal static partial class CatalogHandoffHost
                 var missCall = key.History.Begin(source, epoch, "Native", "GET", key.Missing);
                 var miss = await cache.FenceReadAsync(CursorWire.Cache, key.Missing, token);
                 return new Pending(hit, hitCall, miss, missCall);
+            }
+
+            private static async Task<Task<GetValueAsyncResponse>> HoldResponseAsync(CacheWireClient client, TcpPartitionProxy proxy, Keys key, CancellationToken token)
+            {
+                var miss = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = key.Missing };
+                _ = await Assert.That((await client.GetValueAsync(miss, cancellationToken: token)).Found).IsFalse();
+                proxy.Hold(ProxyDirection.UpstreamToClient);
+                var get = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = key.Native };
+                var delayed = client.GetValueAsync(get, cancellationToken: token);
+                await proxy.WaitUntilHeldAsync(ProxyDirection.UpstreamToClient, token);
+                _ = await Assert.That(delayed.IsCompleted).IsFalse();
+                return delayed;
             }
 
             private static async Task VerifyRevokedAsync(Pending pending, CancellationToken token)

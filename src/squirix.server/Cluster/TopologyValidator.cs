@@ -6,9 +6,14 @@ namespace Squirix.Server.Cluster;
 
 internal static class TopologyValidator
 {
-    internal const string AutomaticFailoverRequiresQuorumReads = "AutomaticFailoverEnabled requires QuorumReadsEnabled: a cluster that elects leaders fences its reads. Set both Squirix:Cluster:AutomaticFailoverEnabled and Squirix:Cluster:QuorumReadsEnabled, or neither.";
-    internal const string AutomaticFailoverRequiresThreeReplicas = "AutomaticFailoverEnabled requires ReplicaCount of at least 3: groups of one or two replicas never elect a leader.";
-    internal const string QuorumReadsRequireAutomaticFailover = "QuorumReadsEnabled requires AutomaticFailoverEnabled: quorum reads are served by elected leaders only. Set both Squirix:Cluster:AutomaticFailoverEnabled and Squirix:Cluster:QuorumReadsEnabled, or neither.";
+    internal const string AutomaticFailoverRequiresQuorumReads =
+        "AutomaticFailoverEnabled requires QuorumReadsEnabled: a cluster that elects leaders fences its reads. Set both Squirix:Cluster:AutomaticFailoverEnabled and Squirix:Cluster:QuorumReadsEnabled, or neither.";
+
+    internal const string AutomaticFailoverRequiresThreeReplicas =
+        "AutomaticFailoverEnabled requires ReplicaCount of at least 3: groups of one or two replicas never elect a leader.";
+
+    internal const string QuorumReadsRequireAutomaticFailover =
+        "QuorumReadsEnabled requires AutomaticFailoverEnabled: quorum reads are served by elected leaders only. Set both Squirix:Cluster:AutomaticFailoverEnabled and Squirix:Cluster:QuorumReadsEnabled, or neither.";
 
     private const string ClusterIdRequired = "ClusterId is required.";
     private const string ClusterIdTooLong = "ClusterId cannot exceed 128 characters.";
@@ -30,14 +35,14 @@ internal static class TopologyValidator
     private const string PeersTooMany = "Peers cannot contain more than 1024 entries.";
     private const string PeersUriDuplicate = "Peers contains duplicate Uri.";
     private const string PeersUriHostRequired = "Peers[].Uri must include a host.";
-    private const string PeersUriSchemeRequired = "Peers[].Uri must be an absolute tcp or https URI.";
     private const string PeersUriOriginRequired = "Peers[].Uri must be an origin URI without credentials, path, query, or fragment.";
+    private const string PeersUriSchemeRequired = "Peers[].Uri must be an absolute tcp or https URI.";
     private const string PeersUriTooLong = "Peers[].Uri cannot exceed 2048 characters.";
     private const string ReplicaCountAbovePeerCount = "ReplicaCount cannot exceed the number of configured peers.";
     private const string ReplicaCountMustBePositive = "ReplicaCount must be greater than zero.";
     private const string UriHostRequired = "Uri must include a host.";
-    private const string UriSchemeRequired = "Uri must be an absolute tcp or https URI.";
     private const string UriOriginRequired = "Uri must be an origin URI without credentials, path, query, or fragment.";
+    private const string UriSchemeRequired = "Uri must be an absolute tcp or https URI.";
     private const string UriTooLong = "Uri cannot exceed 2048 characters.";
 
     private static readonly IReadOnlyList<string> NoValidationErrors = [];
@@ -107,7 +112,11 @@ internal static class TopologyValidator
     private static bool HasNonOriginParts(Uri value) => !string.IsNullOrEmpty(value.UserInfo) || !string.Equals(value.AbsolutePath, "/", StringComparison.OrdinalIgnoreCase) ||
                                                         !string.IsNullOrEmpty(value.Query) || !string.IsNullOrEmpty(value.Fragment);
 
-    private static bool IsTransportUri(Uri value) => value.IsAbsoluteUri && (string.Equals(value.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal) || string.Equals(value.Scheme, "tcp", StringComparison.Ordinal)) && value.Port >= 0;
+    private static bool IsTransportUri(Uri value) => value.IsAbsoluteUri &&
+                                                     (string.Equals(value.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal) || string.Equals(
+                                                         value.Scheme,
+                                                         "tcp",
+                                                         StringComparison.Ordinal)) && value.Port >= 0;
 
     private static void ValidateFailoverSwitches(List<string> failures, TopologyValidationArgs args)
     {
@@ -212,7 +221,13 @@ internal static class TopologyValidator
         ValidateFailoverSwitches(failures, args);
     }
 
-    private static void ValidateUri(List<string> failures, Uri? value, string schemeRequiredMessage, string tooLongMessage, string hostRequiredMessage, string originRequiredMessage)
+    private static void ValidateUri(
+        List<string> failures,
+        Uri? value,
+        string schemeRequiredMessage,
+        string tooLongMessage,
+        string hostRequiredMessage,
+        string originRequiredMessage)
     {
         if (value == null || !IsTransportUri(value))
         {

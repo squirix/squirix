@@ -36,6 +36,23 @@ internal static class TransportFixture
         TestNodeServices.Install(node, services);
     }
 
+    internal static async Task OpenStorageAsync(IServiceProvider services, CancellationToken token)
+    {
+        if (services.Find<CatalogHostState>() != null || services.Find<PersistenceOptions>() is not { } persistence ||
+            services.Find<ReplicaGroupActivation>() is not { } activation)
+        {
+            await ServerHostingComposition.OpenStorageAsync(services, token).ConfigureAwait(false);
+            return;
+        }
+
+        _ = services.Require<DataDirectoryLock>();
+        await ValidateStandaloneStorageAsync(persistence, token).ConfigureAwait(false);
+        var cluster = services.Require<TopologyOptions>();
+        await EnsureActivatedTopologyAsync(persistence.DataDir, activation.FingerprintBytes.AsMemory(), cluster.ConfigurationGeneration, cluster.ReplicaCount, token)
+           .ConfigureAwait(false);
+        await OpenAuthorizedStorageAsync(services, services.Require<ReplicaGroupRegistry>(), null, token).ConfigureAwait(false);
+    }
+
     internal static void Register(NodeServices services, TopologyOptions cluster, CompositionArgs args)
     {
         var ids = new string[cluster.Peers.Count];
@@ -85,22 +102,6 @@ internal static class TransportFixture
         ReplicaGroups.AddDataGroupMaintenance(services, args.ExpirationSweepInterval);
         if (cluster.AutomaticFailoverEnabled)
             ReplicaGroups.AddReplicaElection(services);
-    }
-
-    internal static async Task OpenStorageAsync(IServiceProvider services, CancellationToken token)
-    {
-        if (services.Find<CatalogHostState>() != null || services.Find<PersistenceOptions>() is not { } persistence ||
-            services.Find<ReplicaGroupActivation>() is not { } activation)
-        {
-            await ServerHostingComposition.OpenStorageAsync(services, token).ConfigureAwait(false);
-            return;
-        }
-
-        _ = services.Require<DataDirectoryLock>();
-        await ValidateStandaloneStorageAsync(persistence, token).ConfigureAwait(false);
-        var cluster = services.Require<TopologyOptions>();
-        await EnsureActivatedTopologyAsync(persistence.DataDir, activation.FingerprintBytes.AsMemory(), cluster.ConfigurationGeneration, cluster.ReplicaCount, token).ConfigureAwait(false);
-        await OpenAuthorizedStorageAsync(services, services.Require<ReplicaGroupRegistry>(), null, token).ConfigureAwait(false);
     }
 
     private static async Task EnsureActivatedTopologyAsync(

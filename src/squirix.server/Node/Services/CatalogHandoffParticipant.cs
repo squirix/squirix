@@ -10,8 +10,7 @@ internal sealed partial class CatalogHandoffParticipant : IRangeHandoffHandler, 
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupCommitters _committers;
 
-    internal CatalogHandoffParticipant(
-        CatalogHostState catalog, ReplicaGroupCommitters committers)
+    internal CatalogHandoffParticipant(CatalogHostState catalog, ReplicaGroupCommitters committers)
     {
         _catalog = catalog;
         _committers = committers;

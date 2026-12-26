@@ -16,8 +16,7 @@ internal sealed partial class RangeTransferPayload
     /// <param name="byteBudget">The maximum encoded batch size in bytes.</param>
     /// <param name="token">Cancels the asynchronous operation.</param>
     /// <returns>The planned end of the batch.</returns>
-    internal Task<RangeBatchFrontier> PlanBatchAsync(
-        RangeTransferIdentity id, RangeGroupImage image, int maximumKeys, int byteBudget, CancellationToken token) =>
+    internal Task<RangeBatchFrontier> PlanBatchAsync(RangeTransferIdentity id, RangeGroupImage image, int maximumKeys, int byteBudget, CancellationToken token) =>
         RangeBatchFrontier.PlanAsync(
             _inventory,
             id,
@@ -25,10 +24,9 @@ internal sealed partial class RangeTransferPayload
             key =>
             {
                 var entry = _raw.GetEntryRaw(key, token);
-                return entry?.ReplicaOrigin.IsKnown != true || entry.ReplicaOrigin.Group != image.Group ||
-                    entry.ReplicaOrigin.Index > image.Applied.Index
-                        ? throw ServerOpContract.SlotTransferInProgress()
-                        : PreparedJournalEntryBase.MeasureEncodedLength(entry);
+                return entry?.ReplicaOrigin.IsKnown != true || entry.ReplicaOrigin.Group != image.Group || entry.ReplicaOrigin.Index > image.Applied.Index
+                    ? throw ServerOpContract.SlotTransferInProgress()
+                    : PreparedJournalEntryBase.MeasureEncodedLength(entry);
             },
             token,
             maximumKeys,

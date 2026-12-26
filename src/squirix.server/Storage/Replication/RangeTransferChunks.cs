@@ -11,11 +11,11 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Single apply-driver receiver over a private generation. A failed stage must be rebuilt from the participant log.</summary>
 internal sealed class RangeTransferChunks
 {
-    private readonly Stream _stage;
     private readonly RangeTransferRecord _fence;
     private readonly RangeTransferReplay _replay;
-    private long _length;
+    private readonly Stream _stage;
     private bool _closed;
+    private long _length;
 
     internal RangeTransferChunks(RangeTransferRecord fence, Stream isolatedStage)
     {
@@ -26,6 +26,26 @@ internal sealed class RangeTransferChunks
         _fence = fence;
         _stage = isolatedStage;
         _replay = new RangeTransferReplay(fence.Identity.Cluster, fence.Identity.Target, fence.Identity.TargetConfiguration);
+    }
+
+    internal static async ValueTask<bool> CanReuseAsync(RangeTransferManifest expected, RangeTransferManifest local, Stream pinned, CancellationToken token)
+    {
+        if (local != expected || !expected.Identity.IsValid() || !expected.Freeze.IsValid() || !pinned.CanRead || !pinned.CanSeek || pinned.Length != expected.Length)
+            return false;
+
+        pinned.Position = 0;
+        var verified = await StreamAsync(expected.Identity, expected.Freeze, pinned, expected.Length, null, token).ConfigureAwait(false);
+        pinned.Position = 0;
+        return verified == expected;
+    }
+
+    internal static void RequireFence(RangeTransferRecord fence)
+    {
+        var emptyDigest = ReplicaTargetStageDigest.Empty;
+        if (fence.Step != RangeTransferStep.Freeze || fence.Sequence != 0 || !string.Equals(fence.Digest, emptyDigest, StringComparison.Ordinal))
+            throw new InvalidDataException("The export needs an exact source freeze.");
+
+        _ = fence.Encode();
     }
 
     /// <summary>The caller pins a dedicated source view. The send callback borrows the buffer until its await completes.</summary>
@@ -51,28 +71,6 @@ internal sealed class RangeTransferChunks
         return StreamAsync(fence.Identity, fence.Position, source, length, send, token, readAhead);
     }
 
-    internal static async ValueTask<bool> CanReuseAsync(
-        RangeTransferManifest expected, RangeTransferManifest local, Stream pinned, CancellationToken token)
-    {
-        if (local != expected || !expected.Identity.IsValid() || !expected.Freeze.IsValid() ||
-            !pinned.CanRead || !pinned.CanSeek || pinned.Length != expected.Length)
-            return false;
-
-        pinned.Position = 0;
-        var verified = await StreamAsync(expected.Identity, expected.Freeze, pinned, expected.Length, null, token).ConfigureAwait(false);
-        pinned.Position = 0;
-        return verified == expected;
-    }
-
-    internal static void RequireFence(RangeTransferRecord fence)
-    {
-        var emptyDigest = ReplicaTargetStageDigest.Empty;
-        if (fence.Step != RangeTransferStep.Freeze || fence.Sequence != 0 || !string.Equals(fence.Digest, emptyDigest, StringComparison.Ordinal))
-            throw new InvalidDataException("The export needs an exact source freeze.");
-
-        _ = fence.Encode();
-    }
-
     internal async ValueTask AppendAsync(RangeTransferRecord record, HandoffLogPosition expected, CancellationToken token)
     {
         RequireParticipant(record, RangeTransferStep.Chunk);
@@ -94,8 +92,7 @@ internal sealed class RangeTransferChunks
     /// <param name="token">Cancels the asynchronous operation.</param>
     /// <returns>An operation that completes after verification.</returns>
     /// <exception cref="InvalidDataException">The seal, manifest or staged bytes do not match the pinned export.</exception>
-    internal async ValueTask VerifyAsync(
-        RangeTransferManifest manifest, RangeTransferRecord seal, HandoffLogPosition expected, CancellationToken token)
+    internal async ValueTask VerifyAsync(RangeTransferManifest manifest, RangeTransferRecord seal, HandoffLogPosition expected, CancellationToken token)
     {
         RequireParticipant(seal, RangeTransferStep.Seal);
         _closed = true;
@@ -107,6 +104,48 @@ internal sealed class RangeTransferChunks
         await _stage.FlushAsync(token).ConfigureAwait(false);
         if (!await CanReuseAsync(manifest, actual, _stage, token).ConfigureAwait(false))
             throw new InvalidDataException("The isolated range stage failed readback.");
+    }
+
+    private static int ChunkCount(long length)
+    {
+        var maximumLength = Math.BigMul(int.MaxValue, ImageChunkBytes);
+        return length < 0 || length > maximumLength
+            ? throw new InvalidDataException("Unsupported range image length.")
+            : Convert.ToInt32((length + ImageChunkBytes - 1) / ImageChunkBytes);
+    }
+
+    private static async ValueTask EnsureEndAsync(Stream source, byte[] buffer, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (await source.ReadAsync(buffer.AsMemory(0, 1), token).ConfigureAwait(false) != 0)
+            throw new InvalidDataException("Trailing bytes after the range export.");
+    }
+
+    private static Memory<byte> Part(byte[][] buffers, long length, int index)
+    {
+        var remaining = length - Math.BigMul(index, ImageChunkBytes);
+        return buffers[index % buffers.Length].AsMemory(0, Convert.ToInt32(Math.Min(remaining, ImageChunkBytes)));
+    }
+
+    private static async Task ReadAfterAsync(Stream source, Task[] reads, int index, Memory<byte> destination, CancellationToken token)
+    {
+        // The stream has one cursor. Every prefetched read follows the previous slot in the ring.
+        if (index > 0)
+            await reads[(index - 1) % reads.Length].ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        await source.ReadExactlyAsync(destination, token).ConfigureAwait(false);
+    }
+
+    private static ValueTask ReadPartAsync(Stream source, Memory<byte> part, Task[] reads, int cell, CancellationToken token) =>
+        reads.Length == 1 ? source.ReadExactlyAsync(part, token) : new ValueTask(reads[cell]);
+
+    private static void ReturnBuffers(byte[][] buffers)
+    {
+        foreach (var buffer in buffers)
+        {
+            if (buffer != null)
+                ArrayPool<byte>.Shared.ReturnCleared(buffer);
+        }
     }
 
     private static async ValueTask<RangeTransferManifest> StreamAsync(
@@ -168,48 +207,6 @@ internal sealed class RangeTransferChunks
                 await tail.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                 ReturnBuffers(buffers);
             }
-        }
-    }
-
-    private static async Task ReadAfterAsync(Stream source, Task[] reads, int index, Memory<byte> destination, CancellationToken token)
-    {
-        // The stream has one cursor. Every prefetched read follows the previous slot in the ring.
-        if (index > 0)
-            await reads[(index - 1) % reads.Length].ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        await source.ReadExactlyAsync(destination, token).ConfigureAwait(false);
-    }
-
-    private static int ChunkCount(long length)
-    {
-        var maximumLength = Math.BigMul(int.MaxValue, ImageChunkBytes);
-        return length < 0 || length > maximumLength
-            ? throw new InvalidDataException("Unsupported range image length.")
-            : Convert.ToInt32((length + ImageChunkBytes - 1) / ImageChunkBytes);
-    }
-
-    private static Memory<byte> Part(byte[][] buffers, long length, int index)
-    {
-        var remaining = length - Math.BigMul(index, ImageChunkBytes);
-        return buffers[index % buffers.Length].AsMemory(0, Convert.ToInt32(Math.Min(remaining, ImageChunkBytes)));
-    }
-
-    private static ValueTask ReadPartAsync(Stream source, Memory<byte> part, Task[] reads, int cell, CancellationToken token) =>
-        reads.Length == 1 ? source.ReadExactlyAsync(part, token) : new ValueTask(reads[cell]);
-
-    private static async ValueTask EnsureEndAsync(Stream source, byte[] buffer, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        if (await source.ReadAsync(buffer.AsMemory(0, 1), token).ConfigureAwait(false) != 0)
-            throw new InvalidDataException("Trailing bytes after the range export.");
-    }
-
-    private static void ReturnBuffers(byte[][] buffers)
-    {
-        foreach (var buffer in buffers)
-        {
-            if (buffer != null)
-                ArrayPool<byte>.Shared.ReturnCleared(buffer);
         }
     }
 

@@ -16,6 +16,15 @@ internal sealed class HandoffCommitQueue<TCommand, TResult>
     private readonly Lock _sync = new();
     private Cohort? _pending;
 
+    internal void Detach(Cohort batch)
+    {
+        lock (_sync)
+        {
+            if (ReferenceEquals(_pending, batch))
+                _pending = null;
+        }
+    }
+
     internal (Cohort? Batch, int Offset, bool Leads) Join(TCommand command, int bytes)
     {
         if (bytes > HandoffCommitBounds.MaximumBytes)
@@ -56,15 +65,6 @@ internal sealed class HandoffCommitQueue<TCommand, TResult>
         return results[offset];
     }
 
-    internal void Detach(Cohort batch)
-    {
-        lock (_sync)
-        {
-            if (ReferenceEquals(_pending, batch))
-                _pending = null;
-        }
-    }
-
     private async Task LeadAsync(Cohort batch, Func<Cohort, CancellationToken, Task<TResult[]>> commit, TimeSpan duration, TimeProvider clock)
     {
         using var budget = new CancellationTokenSource(duration, clock);
@@ -89,9 +89,9 @@ internal sealed class HandoffCommitQueue<TCommand, TResult>
 
     internal sealed class Cohort
     {
-        internal List<TCommand> Commands { get; } = [];
-
         internal int Bytes { get; set; }
+
+        internal List<TCommand> Commands { get; } = [];
 
         internal TaskCompletionSource<TResult[]> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }

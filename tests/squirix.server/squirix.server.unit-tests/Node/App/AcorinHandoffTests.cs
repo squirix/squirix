@@ -78,8 +78,7 @@ public sealed class AcorinHandoffTests
             await VerifyTargetEvictionAsync(owner, key, probe, targetGroup, cancellationToken);
     }
 
-    private static async Task VerifySnapshotAsync(
-        ICacheOwner<StoredValue> owner, CacheKey key, NodeCacheEntry<StoredValue> moved, CancellationToken cancellationToken)
+    private static async Task VerifySnapshotAsync(ICacheOwner<StoredValue> owner, CacheKey key, NodeCacheEntry<StoredValue> moved, CancellationToken cancellationToken)
     {
         var count = 0;
         await foreach (var (snapshotKey, entry) in owner.EnumerateLiveAsync(cancellationToken))
@@ -94,8 +93,7 @@ public sealed class AcorinHandoffTests
         _ = await Assert.That(count).IsEqualTo(1);
     }
 
-    private static async Task VerifyTargetEvictionAsync(
-        ICacheOwner<StoredValue> owner, CacheKey key, CacheKey probe, Guid targetGroup, CancellationToken cancellationToken)
+    private static async Task VerifyTargetEvictionAsync(ICacheOwner<StoredValue> owner, CacheKey key, CacheKey probe, Guid targetGroup, CancellationToken cancellationToken)
     {
         var next = new ReplicaEntryOrigin(targetGroup, 19);
         var replacement = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(43)).WithReplicaOrigin(in next);

@@ -30,7 +30,12 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
         var composition = GroupComposition.Create(GroupId);
         var hooks = new CountingFollowerLogFaultHooks();
 
-        await using (var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks }))
+        await using (var log = new FollowerLog(
+                         dir,
+                         GroupId,
+                         composition,
+                         NullLogger<FollowerLog>.Instance,
+                         new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks }))
         {
             await log.OpenSeededAsync(cancellationToken);
 
@@ -42,7 +47,13 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
             var lastIndexOnly = hooks.Snapshot().Since(in before);
             _ = await Assert.That((lastIndexOnly.MetaWrites, lastIndexOnly.FrameWrites)).IsEqualTo((0L, 2L));
 
-            var carrying = new FollowerLogAppendRequest("leader", 1UL, 3UL, 1UL, 3UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(4UL, 1UL, Encoding.UTF8.GetBytes("d"))));
+            var carrying = new FollowerLogAppendRequest(
+                "leader",
+                1UL,
+                3UL,
+                1UL,
+                3UL,
+                ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(4UL, 1UL, Encoding.UTF8.GetBytes("d"))));
             before = hooks.Snapshot();
             _ = await log.AppendAsync(carrying, cancellationToken);
             var commitAdvancing = hooks.Snapshot().Since(in before);
@@ -62,6 +73,24 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
         _ = await Assert.That(IndexesOf(committed)).IsEqualTo("1,2,3");
     }
 
+    /// <summary>An empty log file is covered by the snapshot, so applied rises to the boundary.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task EmptyLogRaisesApplied(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-last-index-empty-log");
+        await AssertBoundaryRaisedAsync(dir, true, false, cancellationToken);
+    }
+
+    /// <summary>A header-only log file is covered by the snapshot, so applied rises to the boundary.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task HeaderOnlyLogRaisesApplied(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-last-index-header-only");
+        await AssertBoundaryRaisedAsync(dir, true, true, cancellationToken);
+    }
+
     /// <summary>A leader that restarts after appends no publish followed uses the walked last index for status, vote freshness, and the next append.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -71,7 +100,12 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
         var composition = GroupComposition.Create(GroupId);
         var hooks = new CountingFollowerLogFaultHooks();
 
-        await using (var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks }))
+        await using (var log = new FollowerLog(
+                         dir,
+                         GroupId,
+                         composition,
+                         NullLogger<FollowerLog>.Instance,
+                         new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks }))
         {
             await log.OpenSeededAsync(cancellationToken);
             _ = await log.AppendAsync(Append(1UL, "a"), cancellationToken);
@@ -91,7 +125,9 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
         var current = await reopened.RequestVoteAsync(new ElectionVoteRequest("candidate", 2UL, 3UL, 1UL), cancellationToken);
         _ = await Assert.That(current.Granted).IsTrue();
 
-        var next = await reopened.AppendAsync(new FollowerLogAppendRequest("candidate", 2UL, 3UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(4UL, 2UL, Encoding.UTF8.GetBytes("d")))), cancellationToken);
+        var next = await reopened.AppendAsync(
+            new FollowerLogAppendRequest("candidate", 2UL, 3UL, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(4UL, 2UL, Encoding.UTF8.GetBytes("d")))),
+            cancellationToken);
         _ = await Assert.That((next.Success, next.LastLogIndex)).IsEqualTo((true, 4UL));
     }
 
@@ -115,25 +151,6 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
         _ = await Assert.That((await ReadMetaAsync(dir, GroupId, cancellationToken)).LastAppliedIndex).IsEqualTo(0UL);
     }
 
-    /// <summary>A log that ends exactly at the snapshot boundary still holds the entries up to it, so applied is not raised.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LogEndingAtBoundaryKeepsEntriesUnapplied(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-last-index-at-boundary");
-        var composition = GroupComposition.Create(GroupId);
-        await SeedUnpublishedTailAsync(dir, composition, 3UL, cancellationToken);
-        await PublishSnapshotAsync(dir, GroupId, 3UL, cancellationToken);
-
-        await using var reopened = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await reopened.OpenAsync(cancellationToken);
-
-        var status = await reopened.GetStatusAsync(cancellationToken);
-        _ = await Assert.That((status.CommitIndex, status.LastAppliedIndex, status.LastLogIndex)).IsEqualTo((3UL, 0UL, 3UL));
-        var pending = await reopened.GetCommittedEntriesAsync(status.LastAppliedIndex, 10, cancellationToken);
-        _ = await Assert.That(IndexesOf(pending)).IsEqualTo("1,2,3");
-    }
-
     /// <summary>A log that ends below the snapshot boundary is covered by the snapshot, so applied rises to the boundary and is published.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -154,6 +171,25 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
         _ = await Assert.That((await ReadMetaAsync(dir, GroupId, cancellationToken)).LastAppliedIndex).IsEqualTo(4UL);
     }
 
+    /// <summary>A log that ends exactly at the snapshot boundary still holds the entries up to it, so applied is not raised.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LogEndingAtBoundaryKeepsEntriesUnapplied(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-last-index-at-boundary");
+        var composition = GroupComposition.Create(GroupId);
+        await SeedUnpublishedTailAsync(dir, composition, 3UL, cancellationToken);
+        await PublishSnapshotAsync(dir, GroupId, 3UL, cancellationToken);
+
+        await using var reopened = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await reopened.OpenAsync(cancellationToken);
+
+        var status = await reopened.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.CommitIndex, status.LastAppliedIndex, status.LastLogIndex)).IsEqualTo((3UL, 0UL, 3UL));
+        var pending = await reopened.GetCommittedEntriesAsync(status.LastAppliedIndex, 10, cancellationToken);
+        _ = await Assert.That(IndexesOf(pending)).IsEqualTo("1,2,3");
+    }
+
     /// <summary>A group without a log file is covered by the snapshot, so applied rises to the boundary.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -163,22 +199,29 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
         await AssertBoundaryRaisedAsync(dir, false, false, cancellationToken);
     }
 
-    /// <summary>An empty log file is covered by the snapshot, so applied rises to the boundary.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task EmptyLogRaisesApplied(CancellationToken cancellationToken)
+    private static async Task AssertBoundaryRaisedAsync(TempDirectory dir, bool createLog, bool withHeader, CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-last-index-empty-log");
-        await AssertBoundaryRaisedAsync(dir, true, false, cancellationToken);
-    }
+        var composition = GroupComposition.Create(GroupId);
+        await using (var seed = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
+            await seed.OpenSeededAsync(cancellationToken);
 
-    /// <summary>A header-only log file is covered by the snapshot, so applied rises to the boundary.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task HeaderOnlyLogRaisesApplied(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-last-index-header-only");
-        await AssertBoundaryRaisedAsync(dir, true, true, cancellationToken);
+        // The seed open creates an empty log file; the missing-log shape needs it removed, so recovery meets no file at all.
+        if (createLog)
+            WriteLogFile(dir, withHeader);
+        else
+            File.Delete(GroupLogFile.ActivePath(dir, GroupId));
+
+        _ = await Assert.That(File.Exists(GroupLogFile.ActivePath(dir, GroupId))).IsEqualTo(createLog);
+        await PublishSnapshotAsync(dir, GroupId, 2UL, cancellationToken);
+
+        await using (var reopened = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
+        {
+            await reopened.OpenAsync(cancellationToken);
+            var status = await reopened.GetStatusAsync(cancellationToken);
+            _ = await Assert.That((status.CommitIndex, status.LastAppliedIndex, status.LastLogIndex)).IsEqualTo((2UL, 2UL, 2UL));
+        }
+
+        _ = await Assert.That((await ReadMetaAsync(dir, GroupId, cancellationToken)).LastAppliedIndex).IsEqualTo(2UL);
     }
 
     /// <summary>Leaves a log holding <paramref name="lastIndex" /> frames of which the last metadata publish covered up to commit index two.</summary>
@@ -206,30 +249,5 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
         File.OpenHandle(path, FileMode.Create, FileAccess.Write).Dispose();
         if (withHeader)
             GroupLogFile.WriteHeader(path, 1UL);
-    }
-
-    private static async Task AssertBoundaryRaisedAsync(TempDirectory dir, bool createLog, bool withHeader, CancellationToken cancellationToken)
-    {
-        var composition = GroupComposition.Create(GroupId);
-        await using (var seed = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
-            await seed.OpenSeededAsync(cancellationToken);
-
-        // The seed open creates an empty log file; the missing-log shape needs it removed, so recovery meets no file at all.
-        if (createLog)
-            WriteLogFile(dir, withHeader);
-        else
-            File.Delete(GroupLogFile.ActivePath(dir, GroupId));
-
-        _ = await Assert.That(File.Exists(GroupLogFile.ActivePath(dir, GroupId))).IsEqualTo(createLog);
-        await PublishSnapshotAsync(dir, GroupId, 2UL, cancellationToken);
-
-        await using (var reopened = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System))
-        {
-            await reopened.OpenAsync(cancellationToken);
-            var status = await reopened.GetStatusAsync(cancellationToken);
-            _ = await Assert.That((status.CommitIndex, status.LastAppliedIndex, status.LastLogIndex)).IsEqualTo((2UL, 2UL, 2UL));
-        }
-
-        _ = await Assert.That((await ReadMetaAsync(dir, GroupId, cancellationToken)).LastAppliedIndex).IsEqualTo(2UL);
     }
 }

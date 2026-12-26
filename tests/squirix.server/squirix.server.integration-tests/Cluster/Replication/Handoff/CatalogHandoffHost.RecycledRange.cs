@@ -28,38 +28,19 @@ internal static partial class CatalogHandoffHost
         internal static async Task<Uri> LeaderAsync((ServerApplication App, Uri Address)[] hosts, string group, CancellationToken token) =>
             (await FindLeaderAsync(hosts, group, null, token)).Address;
 
-        internal static async Task<(ServerApplication First, ServerApplication Second)> MetadataPairAsync(
-            (ServerApplication App, Uri Address)[] hosts, CancellationToken token)
+        internal static async Task<(ServerApplication First, ServerApplication Second)> MetadataPairAsync((ServerApplication App, Uri Address)[] hosts, CancellationToken token)
         {
             var leader = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             return (leader.App, leader.App == hosts[0].App ? hosts[1].App : hosts[0].App);
         }
 
-        internal static async Task<RangePeerFrame> ReturnAsync(
-            (ServerApplication App, Uri Address)[] hosts, RangeRoute owner, string key, CancellationToken token)
-        {
-            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            var catalog = metadata.App.Services.Require<CatalogHostState>();
-            var target = Other(catalog.Current!.Groups!, owner.Owner);
-            var first = await ReserveAsync(metadata, owner, target, token);
-            var source = await FindLeaderAsync(hosts, owner.Owner.ToString("N"), null, token);
-            await WaitForCatalogAsync(source, first.Revision, token);
-            var identity = RangeHandoffWorker.Pending(first)[0].Identity;
-            var captured = await CaptureFreezeAsync(metadata, source, first, identity, token);
-            var away = await CompleteAsync(metadata, identity, token);
-            var next = Resolve(away, key);
-            _ = await Assert.That((next.Owner, next.Epoch)).IsEqualTo((target, owner.Epoch + 1));
-            var second = await ReserveAsync(metadata, next, owner.Owner, token);
-            var returned = await CompleteAsync(metadata, RangeHandoffWorker.Pending(second)[0].Identity, token);
-            var final = Resolve(returned, key);
-            _ = await Assert.That((final.Owner, final.Epoch)).IsEqualTo((owner.Owner, owner.Epoch + 2));
-            _ = await Assert.That(RangeHandoffWorker.Pending(returned)).IsEmpty();
-            _ = await Assert.That(await TransferRunner.CompactCommittedPrefixAsync(metadata, token)).IsGreaterThanOrEqualTo(returned.Revision);
-            return captured;
-        }
-
         internal static async Task ReplayAsync(
-            (ServerApplication App, Uri Address)[] hosts, ServerApplication former, RangePeerFrame request, string key, Action<string> stage, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            ServerApplication former,
+            RangePeerFrame request,
+            string key,
+            Action<string> stage,
+            CancellationToken token)
         {
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             var old = request.Identity;
@@ -95,32 +76,34 @@ internal static partial class CatalogHandoffHost
             await VerifyValueAsync(target.Address, key, updated, token);
         }
 
-        private static RangeRoute Resolve(CatalogCheckpoint state, string key) =>
-            NativeRangeAuthority.TryResolve(state, "default", key, out var owner) && owner.Attempt == Guid.Empty
-                ? owner.Parent
-                : throw new InvalidOperationException("The released range has no stable owner.");
-
-        private static async Task<CatalogCheckpoint> ReserveAsync(Authority metadata, RangeRoute parent, Guid target, CancellationToken token)
+        internal static async Task<RangePeerFrame> ReturnAsync((ServerApplication App, Uri Address)[] hosts, RangeRoute owner, string key, CancellationToken token)
         {
-            var state = metadata.App.Services.Require<CatalogHostState>().Current!;
-            var successor = parent with { Id = Guid.NewGuid(), Owner = target, Epoch = parent.Epoch + 1 };
-            var change = new RangeChange(
-                Guid.NewGuid(),
-                Guid.NewGuid(),
-                RangeDecisionLedger.Configuration(state, parent.Owner),
-                RangeDecisionLedger.Configuration(state, target),
-                [parent],
-                [successor]);
-            var reserve = new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change);
-            var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: reserve);
-            var pending = await metadata.Committer.CommitCatalogAsync(command, token);
-            _ = await Assert.That(RangeHandoffWorker.Pending(pending).Count).IsEqualTo(1);
-            _ = await Assert.That(RangeHandoffWorker.Pending(pending)[0].Identity).IsEqualTo(RangeHandoffProof.Identity(state.ClusterId, change));
-            return pending;
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            var catalog = metadata.App.Services.Require<CatalogHostState>();
+            var target = Other(catalog.Current!.Groups!, owner.Owner);
+            var first = await ReserveAsync(metadata, owner, target, token);
+            var source = await FindLeaderAsync(hosts, owner.Owner.ToString("N"), null, token);
+            await WaitForCatalogAsync(source, first.Revision, token);
+            var identity = RangeHandoffWorker.Pending(first)[0].Identity;
+            var captured = await CaptureFreezeAsync(metadata, source, first, identity, token);
+            var away = await CompleteAsync(metadata, identity, token);
+            var next = Resolve(away, key);
+            _ = await Assert.That((next.Owner, next.Epoch)).IsEqualTo((target, owner.Epoch + 1));
+            var second = await ReserveAsync(metadata, next, owner.Owner, token);
+            var returned = await CompleteAsync(metadata, RangeHandoffWorker.Pending(second)[0].Identity, token);
+            var final = Resolve(returned, key);
+            _ = await Assert.That((final.Owner, final.Epoch)).IsEqualTo((owner.Owner, owner.Epoch + 2));
+            _ = await Assert.That(RangeHandoffWorker.Pending(returned)).IsEmpty();
+            _ = await Assert.That(await TransferRunner.CompactCommittedPrefixAsync(metadata, token)).IsGreaterThanOrEqualTo(returned.Revision);
+            return captured;
         }
 
         private static async Task<RangePeerFrame> CaptureFreezeAsync(
-            Authority metadata, Authority source, CatalogCheckpoint state, RangeTransferIdentity identity, CancellationToken token)
+            Authority metadata,
+            Authority source,
+            CatalogCheckpoint state,
+            RangeTransferIdentity identity,
+            CancellationToken token)
         {
             var request = new RangePeerFrame
             {
@@ -191,14 +174,17 @@ internal static partial class CatalogHandoffHost
             {
                 var current = catalog.Current!;
                 var proof = RangeHandoffProof.Find(current, identity);
-                Console.WriteLine($"Cancelled attempt={identity.Attempt:N} catalog={current.Revision} decision={proof?.Decision} published={proof?.Published} released={proof?.Released} advances={advances} idle={idle} lastFailure={lastFailure?.GetType().Name}");
+                Console.WriteLine(
+                    $"Cancelled attempt={identity.Attempt:N} catalog={current.Revision} decision={proof?.Decision} published={proof?.Published} released={proof?.Released} advances={advances} idle={idle} lastFailure={lastFailure?.GetType().Name}");
                 throw;
             }
             catch (TimeoutException timeout)
             {
                 var current = catalog.Current!;
                 var proof = RangeHandoffProof.Find(current, identity);
-                throw new TimeoutException($"Attempt {identity.Attempt:N}, catalog {current.Revision}, decision {proof?.Decision}, publication {proof?.Published}, released {proof?.Released}, advances {advances}, idle {idle}, last failure {lastFailure}", timeout);
+                throw new TimeoutException(
+                    $"Attempt {identity.Attempt:N}, catalog {current.Revision}, decision {proof?.Decision}, publication {proof?.Published}, released {proof?.Released}, advances {advances}, idle {idle}, last failure {lastFailure}",
+                    timeout);
             }
 
             return catalog.Current!;
@@ -228,5 +214,29 @@ internal static partial class CatalogHandoffHost
             var owner = RangeHandoffWorker.Pending(receiver.Current!)[0].Identity.Parent;
             _ = await Assert.That((owner.Owner, owner.Epoch)).IsEqualTo((request.Identity.Parent.Owner, request.Identity.Parent.Epoch + 2));
         }
+
+        private static async Task<CatalogCheckpoint> ReserveAsync(Authority metadata, RangeRoute parent, Guid target, CancellationToken token)
+        {
+            var state = metadata.App.Services.Require<CatalogHostState>().Current!;
+            var successor = parent with { Id = Guid.NewGuid(), Owner = target, Epoch = parent.Epoch + 1 };
+            var change = new RangeChange(
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                RangeDecisionLedger.Configuration(state, parent.Owner),
+                RangeDecisionLedger.Configuration(state, target),
+                [parent],
+                [successor]);
+            var reserve = new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change);
+            var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: reserve);
+            var pending = await metadata.Committer.CommitCatalogAsync(command, token);
+            _ = await Assert.That(RangeHandoffWorker.Pending(pending).Count).IsEqualTo(1);
+            _ = await Assert.That(RangeHandoffWorker.Pending(pending)[0].Identity).IsEqualTo(RangeHandoffProof.Identity(state.ClusterId, change));
+            return pending;
+        }
+
+        private static RangeRoute Resolve(CatalogCheckpoint state, string key) =>
+            NativeRangeAuthority.TryResolve(state, "default", key, out var owner) && owner.Attempt == Guid.Empty
+                ? owner.Parent
+                : throw new InvalidOperationException("The released range has no stable owner.");
     }
 }

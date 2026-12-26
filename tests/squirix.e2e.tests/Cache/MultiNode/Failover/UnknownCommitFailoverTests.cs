@@ -90,6 +90,8 @@ public sealed class UnknownCommitFailoverTests
     /// <summary>Determines whether a failure is one the client may answer by sending the same operation again.</summary>
     /// <param name="exception">The failure.</param>
     /// <returns><see langword="true" /> for a retryable status or an unknown commit outcome; otherwise <see langword="false" />.</returns>
-    private static bool IsRetryable(Exception exception) =>
-        exception is CommitOutcomeUnknownException or WireCallException { StatusCode: WireStatus.Unavailable or WireStatus.Internal or WireStatus.DeadlineExceeded or WireStatus.Cancelled };
+    private static bool IsRetryable(Exception exception) => exception is CommitOutcomeUnknownException or WireCallException
+    {
+        StatusCode: WireStatus.Unavailable or WireStatus.Internal or WireStatus.DeadlineExceeded or WireStatus.Cancelled,
+    };
 }

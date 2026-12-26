@@ -12,13 +12,34 @@ namespace Squirix.Server.Node.Services;
 
 internal sealed partial class RangeParticipant
 {
+    private Guid _lastContinuationAttempt;
+    private long _lastContinuationInspection;
+
     /// <summary>Accessed only by the leader under the group commit gate. This throttle is not replicated state.</summary>
     private long _lastRetryInspection;
-    private long _lastContinuationInspection;
-    private Guid _lastContinuationAttempt;
 
     internal static class Retry
     {
+        internal static RangeServingPrefix ApplyRetryCollection(
+            RangeParticipant owner,
+            RangeRetryRecord item,
+            HandoffLogPosition position,
+            GroupIdempotencyState? outcomes,
+            bool recovering = false)
+        {
+            Volatile.Write(ref owner._applying, true);
+            if (item.Cluster != owner._cluster || item.Group != owner._group || item.Position != position || owner._current is not { } current)
+                throw new InvalidDataException("Mismatched receipt collection position.");
+
+            var replay = current.ForkReplay();
+            var image = RangeRetryCollection.Apply(current.Image, replay, item, outcomes ?? owner._log?.Idempotency);
+            var next = new RangeServingPrefix(image, replay);
+            Volatile.Write(ref owner._current, next);
+            if (!recovering)
+                Volatile.Write(ref owner._applying, false);
+            return next;
+        }
+
         internal static async ValueTask CollectRetriesAsync(
             RangeParticipant owner,
             ReplicaGroupCommitter committer,
@@ -27,8 +48,8 @@ internal sealed partial class RangeParticipant
             RangeTransferIdentity? continuation = null)
         {
             if (committer.RunningPipeline is not { VotingConfiguration: { IsJoint: false } voting, ExpiryQuorum: { } quorum } pipeline ||
-                committer.Election?.ReadRoute() is not { HasAuthority: true } view || view.Term != pipeline.Term ||
-                committer.Applier.ServingRangePrefix is not { } prefix || prefix.Image.Receipts.Length == 0 ||
+                committer.Election?.ReadRoute() is not { HasAuthority: true } view || view.Term != pipeline.Term || committer.Applier.ServingRangePrefix is not { } prefix ||
+                prefix.Image.Receipts.Length == 0 ||
                 !prefix.Matches(owner._cluster, owner._group, voting.Index, new HandoffLogPosition(committer.Applier.AppliedIndex, view.Term)) ||
                 committer.PeekNextIndex() != prefix.Image.Applied.Index + 1)
                 return;
@@ -78,23 +99,6 @@ internal sealed partial class RangeParticipant
                 throw ServerOpContract.CommitOutcomeUnknown();
         }
 
-        internal static RangeServingPrefix ApplyRetryCollection(RangeParticipant owner, RangeRetryRecord item, HandoffLogPosition position, GroupIdempotencyState? outcomes, bool recovering = false)
-        {
-            Volatile.Write(ref owner._applying, true);
-            if (item.Cluster != owner._cluster || item.Group != owner._group || item.Position != position || owner._current is not { } current)
-                throw new InvalidDataException("Mismatched receipt collection position.");
-
-            var replay = current.ForkReplay();
-            var image = RangeRetryCollection.Apply(current.Image, replay, item, outcomes ?? owner._log?.Idempotency);
-            var next = new RangeServingPrefix(image, replay);
-            Volatile.Write(ref owner._current, next);
-            if (!recovering)
-                Volatile.Write(ref owner._applying, false);
-            return next;
-        }
-
-        private static bool Recent(long previous, long now) => now - previous is >= 0 and < TimeSpan.TicksPerSecond;
-
         private static Guid PreviousAttempt(RangeParticipant owner, RangeTransferIdentity? continuation, RangeTransferReplay replay)
         {
             var previous = Guid.Empty;
@@ -102,13 +106,10 @@ internal sealed partial class RangeParticipant
             {
                 foreach (var prior in replay.Participants)
                 {
-                    if (prior.Step is RangeTransferStep.Publish or RangeTransferStep.Retire &&
-                        prior.Identity.Parent == next.Parent && prior.Identity.Plan == next.Plan &&
-                        prior.Identity.SourceConfiguration == next.SourceConfiguration &&
-                        prior.Identity.TargetConfiguration == next.TargetConfiguration &&
+                    if (prior.Step is RangeTransferStep.Publish or RangeTransferStep.Retire && prior.Identity.Parent == next.Parent && prior.Identity.Plan == next.Plan &&
+                        prior.Identity.SourceConfiguration == next.SourceConfiguration && prior.Identity.TargetConfiguration == next.TargetConfiguration &&
                         prior.Identity.Target == next.Target && prior.Identity.Through == next.After &&
-                        RangeHandoffProof.Find(owner._catalog(), prior.Identity) is { Released: > 0 } proof &&
-                        RangeHandoffProof.Matches(proof, prior, false))
+                        RangeHandoffProof.Find(owner._catalog(), prior.Identity) is { Released: > 0 } proof && RangeHandoffProof.Matches(proof, prior, false))
                     {
                         previous = prior.Identity.Attempt;
                         break;
@@ -118,5 +119,7 @@ internal sealed partial class RangeParticipant
 
             return previous;
         }
+
+        private static bool Recent(long previous, long now) => now - previous is >= 0 and < TimeSpan.TicksPerSecond;
     }
 }

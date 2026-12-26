@@ -12,47 +12,44 @@ namespace Squirix.RegisterTestKit;
 /// Contested keys require a joint search because numeric order across clients does not imply commit order.
 /// </summary>
 /// <remarks>
-/// <para>
-/// The model is textbook linearizability. An acknowledged write takes effect between its start and its end. A failed write is
-/// ambiguous: it never completed, so it may take effect at any point after its start, after later acknowledged writes of the same writer
-/// included (a forwarded request held by a partition can be appended late), or never. Zero stands for not found, the register before
-/// its first write. Real time orders two calls only when one ended strictly before the other started; equal timestamps overlap.
-/// </para>
-/// <para>Every successful read of a single-writer key must satisfy three rules, each a necessary condition in that model:</para>
-/// <list type="bullet">
-///   <item>it sees zero or a value some write of the key wrote, and that write started no later than the read returned;</item>
-///   <item>
-///     when it sees zero or an acknowledged value, the value is not below an acknowledged write that ended before the read started,
-///     so no acknowledged write is lost; a lower ambiguous value is allowed, since its write may have taken effect late;
-///   </item>
-///   <item>
-///     when it sees zero or an acknowledged value, the value is not below one a read that ended before it started saw, so reads never
-///     go back to an acknowledged past; again a lower ambiguous value is allowed.
-///   </item>
-/// </list>
-/// <para>
-/// The check is sound: it never fails a linearizable history. It is not complete, since it tests each rule pair by pair and does not
-/// search for one total order. It misses, for example, a read that sees a newer acknowledged value again after an earlier read saw the
-/// late effect of an older ambiguous write, which it allows on its own. Failed reads impose nothing and are only counted. Recording is thread
-/// safe; <see cref="Check(IReadOnlyList{RegisterWrite}, IReadOnlyList{RegisterRead})" /> is a pure function of the records.
-/// </para>
+///     <para>
+///     The model is textbook linearizability. An acknowledged write takes effect between its start and its end. A failed write is
+///     ambiguous: it never completed, so it may take effect at any point after its start, after later acknowledged writes of the same writer
+///     included (a forwarded request held by a partition can be appended late), or never. Zero stands for not found, the register before
+///     its first write. Real time orders two calls only when one ended strictly before the other started; equal timestamps overlap.
+///     </para>
+///     <para>Every successful read of a single-writer key must satisfy three rules, each a necessary condition in that model:</para>
+///     <list type="bullet">
+///         <item>it sees zero or a value some write of the key wrote, and that write started no later than the read returned;</item>
+///         <item>
+///         when it sees zero or an acknowledged value, the value is not below an acknowledged write that ended before the read started,
+///         so no acknowledged write is lost; a lower ambiguous value is allowed, since its write may have taken effect late;
+///         </item>
+///         <item>
+///         when it sees zero or an acknowledged value, the value is not below one a read that ended before it started saw, so reads never
+///         go back to an acknowledged past; again a lower ambiguous value is allowed.
+///         </item>
+///     </list>
+///     <para>
+///     The check is sound: it never fails a linearizable history. It is not complete, since it tests each rule pair by pair and does not
+///     search for one total order. It misses, for example, a read that sees a newer acknowledged value again after an earlier read saw the
+///     late effect of an older ambiguous write, which it allows on its own. Failed reads impose nothing and are only counted. Recording is thread
+///     safe;
+///     <see
+///         cref="Check(System.Collections.Generic.IReadOnlyList{Squirix.RegisterTestKit.RegisterWrite}, System.Collections.Generic.IReadOnlyList{Squirix.RegisterTestKit.RegisterRead})" />
+///     is a pure function of the records.
+///     </para>
 /// </remarks>
 internal sealed class RegisterHistory
 {
+    private readonly Dictionary<object, Guid> _clients = [with(ReferenceEqualityComparer.Instance)];
+    private readonly List<RegisterRead> _failedReadCalls = [];
     private readonly Lock _gate = new();
     private readonly Dictionary<string, long> _latestAcknowledgedStarts = [with(StringComparer.Ordinal)];
     private readonly List<RegisterRead> _reads = [];
-    private readonly List<RegisterRead> _failedReadCalls = [];
     private readonly List<RegisterWrite> _writes = [];
-    private readonly Dictionary<object, Guid> _clients = [with(ReferenceEqualityComparer.Instance)];
     private int _ambiguousWrites;
     private long _events;
-
-    internal string? Namespace { get; init; }
-
-    internal string[] Keys { get; init; } = [];
-
-    internal long EventCount => Interlocked.Read(ref _events);
 
     /// <summary>Gets the number of writes that failed, whose effect is ambiguous.</summary>
     internal int AmbiguousWrites
@@ -64,6 +61,8 @@ internal sealed class RegisterHistory
         }
     }
 
+    internal long EventCount => Interlocked.Read(ref _events);
+
     /// <summary>Gets the number of reads that failed.</summary>
     internal int FailedReads
     {
@@ -74,12 +73,15 @@ internal sealed class RegisterHistory
         }
     }
 
+    internal string[] Keys { get; init; } = [];
+
+    internal string? Namespace { get; init; }
+
     /// <summary>Checks a history and returns every violation found, in key order; an empty list means no rule of the check failed.</summary>
     /// <param name="writes">The writes, in any order.</param>
     /// <param name="reads">The successful reads, in any order.</param>
     /// <returns>One line per violation.</returns>
-    internal static List<string> Check(IReadOnlyList<RegisterWrite> writes, IReadOnlyList<RegisterRead> reads) =>
-        RegisterChecks.Evaluate(writes, reads);
+    internal static List<string> Check(IReadOnlyList<RegisterWrite> writes, IReadOnlyList<RegisterRead> reads) => RegisterChecks.Evaluate(writes, reads);
 
     internal static List<string> CheckCaptured(RegisterWrite[] writes, RegisterRead[] reads, CancellationToken token)
     {
@@ -90,9 +92,7 @@ internal sealed class RegisterHistory
         {
             if (write.Stamp.Refused)
                 continue;
-            writes[eligible++] = write.Stamp.Invocation == 0
-                ? write
-                : write with { Start = write.Stamp.Invocation, End = write.Stamp.Completion };
+            writes[eligible++] = write.Stamp.Invocation == 0 ? write : write with { Start = write.Stamp.Invocation, End = write.Stamp.Completion };
         }
 
         for (var i = 0; i < reads.Length; i++)
@@ -119,12 +119,6 @@ internal sealed class RegisterHistory
         }
     }
 
-    internal (long Completion, long End) End()
-    {
-        lock (_gate)
-            return (++_events, Stopwatch.GetTimestamp());
-    }
-
     /// <summary>Checks the recorded history with the complete per-key linearizability search.</summary>
     /// <param name="cancellationToken">Cancels the search without returning a verdict.</param>
     /// <returns>One line per violation; empty when a legal order exists.</returns>
@@ -141,41 +135,10 @@ internal sealed class RegisterHistory
         return CheckCaptured(writes, reads, cancellationToken);
     }
 
-    /// <summary>Captures an atomic snapshot for a portable history artifact.</summary>
-    /// <returns>The writes, successful reads, failed read count and failed call intervals.</returns>
-    internal (RegisterWrite[] Writes, RegisterRead[] Reads, int FailedReads, RegisterRead[] FailedCalls) Snapshot()
+    internal (long Completion, long End) End()
     {
         lock (_gate)
-            return ([.. _writes], [.. _reads], _failedReadCalls.Count, [.. _failedReadCalls]);
-    }
-
-    /// <summary>Records a failed read interval for diagnostics; it does not constrain the register state.</summary>
-    /// <param name="key">The register key.</param>
-    /// <param name="start">Invocation timestamp.</param>
-    /// <param name="end">Failure timestamp.</param>
-    /// <param name="stamp">Logical call identity and monotonic observer order.</param>
-    internal void RecordReadFailure(string key, long start, long end, in RegisterStamp stamp = default)
-    {
-        lock (_gate)
-            _failedReadCalls.Add(new RegisterRead(key, start, end, 0) { Stamp = stamp });
-    }
-
-    /// <summary>Counts the acknowledged writes and the successful reads that started at or after a point in time.</summary>
-    /// <param name="timestamp">The point in time, in <see cref="System.Diagnostics.Stopwatch" /> ticks.</param>
-    /// <returns>The number of acknowledged writes and of successful reads that started at or after it.</returns>
-    internal (int AckedWrites, int Reads) StartedAfter(long timestamp)
-    {
-        var (writes, reads) = (0, 0);
-        lock (_gate)
-        {
-            foreach (ref readonly var write in CollectionsMarshal.AsSpan(_writes))
-                writes += write.Acked && write.Start >= timestamp ? 1 : 0;
-
-            foreach (ref readonly var read in CollectionsMarshal.AsSpan(_reads))
-                reads += read.Start >= timestamp ? 1 : 0;
-        }
-
-        return (writes, reads);
+            return (++_events, Stopwatch.GetTimestamp());
     }
 
     /// <summary>Checks whether this key has an acknowledged write invoked at or after the recovery boundary.</summary>
@@ -210,6 +173,17 @@ internal sealed class RegisterHistory
             _reads.Add(read);
     }
 
+    /// <summary>Records a failed read interval for diagnostics; it does not constrain the register state.</summary>
+    /// <param name="key">The register key.</param>
+    /// <param name="start">Invocation timestamp.</param>
+    /// <param name="end">Failure timestamp.</param>
+    /// <param name="stamp">Logical call identity and monotonic observer order.</param>
+    internal void RecordReadFailure(string key, long start, long end, in RegisterStamp stamp = default)
+    {
+        lock (_gate)
+            _failedReadCalls.Add(new RegisterRead(key, start, end, 0) { Stamp = stamp });
+    }
+
     /// <summary>Records a write, acknowledged or failed.</summary>
     /// <param name="write">The write.</param>
     internal void RecordWrite(in RegisterWrite write)
@@ -222,6 +196,32 @@ internal sealed class RegisterHistory
             else if (!_latestAcknowledgedStarts.TryGetValue(write.Key, out var latest) || write.Start > latest)
                 _latestAcknowledgedStarts[write.Key] = write.Start;
         }
+    }
+
+    /// <summary>Captures an atomic snapshot for a portable history artifact.</summary>
+    /// <returns>The writes, successful reads, failed read count and failed call intervals.</returns>
+    internal (RegisterWrite[] Writes, RegisterRead[] Reads, int FailedReads, RegisterRead[] FailedCalls) Snapshot()
+    {
+        lock (_gate)
+            return ([.. _writes], [.. _reads], _failedReadCalls.Count, [.. _failedReadCalls]);
+    }
+
+    /// <summary>Counts the acknowledged writes and the successful reads that started at or after a point in time.</summary>
+    /// <param name="timestamp">The point in time, in <see cref="System.Diagnostics.Stopwatch" /> ticks.</param>
+    /// <returns>The number of acknowledged writes and of successful reads that started at or after it.</returns>
+    internal (int AckedWrites, int Reads) StartedAfter(long timestamp)
+    {
+        var (writes, reads) = (0, 0);
+        lock (_gate)
+        {
+            foreach (ref readonly var write in CollectionsMarshal.AsSpan(_writes))
+                writes += write.Acked && write.Start >= timestamp ? 1 : 0;
+
+            foreach (ref readonly var read in CollectionsMarshal.AsSpan(_reads))
+                reads += read.Start >= timestamp ? 1 : 0;
+        }
+
+        return (writes, reads);
     }
 
     /// <summary>Describes the recorded history in one line, for assertion messages.</summary>
@@ -269,17 +269,6 @@ internal sealed class RegisterHistory
             return violations;
         }
 
-        private static bool Contested(List<RegisterWrite> writes)
-        {
-            for (var i = 1; i < writes.Count; i++)
-            {
-                if (writes[i].Stamp.Client != writes[0].Stamp.Client)
-                    return true;
-            }
-
-            return false;
-        }
-
         /// <summary>
         /// Checks each read of a key against the writes: a value some write wrote, a write that started before the read returned, and no
         /// acknowledged value, or not found, once a later write was acknowledged before the read started.
@@ -320,71 +309,6 @@ internal sealed class RegisterHistory
                 else if (pinned && read.Observed < ackedBefore)
                     violations.Add(Describe(key, in read, $"a value below {ackedBefore}, acknowledged before the read started, so an acknowledged write is lost"));
             }
-        }
-
-        /// <summary>
-        /// Checks that no read of a key sees not found, or an acknowledged value, below a value a read that returned before it started saw;
-        /// a lower ambiguous value may still take effect late.
-        /// </summary>
-        /// <param name="key">The register key.</param>
-        /// <param name="writes">The writes of the key.</param>
-        /// <param name="reads">The reads of the key.</param>
-        /// <param name="violations">Receives one line per violation.</param>
-        private static void CheckMonotonic(string key, List<RegisterWrite> writes, List<RegisterRead> reads, List<string> violations)
-        {
-            var acked = new HashSet<long>();
-            foreach (ref readonly var write in CollectionsMarshal.AsSpan(writes))
-            {
-                if (write.Acked)
-                    _ = acked.Add(write.Value);
-            }
-
-            RegisterRead[] byEnd = [.. reads];
-            reads.Sort(static (a, b) => a.Start.CompareTo(b.Start));
-            Array.Sort(byEnd, static (a, b) => a.End.CompareTo(b.End));
-
-            // Sweep the reads in start order; the reads that returned before the current one started form a growing prefix of the end order.
-            var returned = 0;
-            var highest = (Value: 0L, Read: default(RegisterRead));
-            foreach (ref readonly var read in CollectionsMarshal.AsSpan(reads))
-            {
-                while (returned < byEnd.Length && byEnd[returned].End < read.Start)
-                {
-                    if (byEnd[returned].Observed > highest.Value)
-                        highest = (byEnd[returned].Observed, byEnd[returned]);
-
-                    returned++;
-                }
-
-                var pinned = read.Observed == 0 || acked.Contains(read.Observed);
-                if (pinned && read.Observed < highest.Value)
-                    violations.Add(Describe(key, in read, $"a value below {highest.Value}, seen by the read [{highest.Read.Start}, {highest.Read.End}] that returned before it started"));
-            }
-        }
-
-        /// <summary>Checks the single-writer contract of a key: positive values that increase in start order, one call at a time.</summary>
-        /// <param name="key">The register key.</param>
-        /// <param name="writes">The writes of the key; sorted by start on return.</param>
-        /// <param name="violations">Receives one line when the contract is broken.</param>
-        /// <returns><see langword="true" /> when the writes of the key keep the contract, so its reads can be checked.</returns>
-        private static bool CheckWriter(string key, List<RegisterWrite> writes, List<string> violations)
-        {
-            writes.Sort(static (a, b) => a.Start.CompareTo(b.Start));
-            var sorted = CollectionsMarshal.AsSpan(writes);
-            for (var i = 0; i < sorted.Length; i++)
-            {
-                ref readonly var write = ref sorted[i];
-                var ordered = write.Value > 0 && write.End >= write.Start && (i == 0 || (write.Value > sorted[i - 1].Value && write.Start >= sorted[i - 1].End));
-                if (ordered)
-                    continue;
-                var item = string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"key {key}: write of {write.Value} at [{write.Start}, {write.End}] breaks the single writer contract: positive values, increasing, one call at a time");
-                violations.Add(item);
-                return false;
-            }
-
-            return true;
         }
 
         private static void CheckContested(string key, List<RegisterWrite> writes, List<RegisterRead> reads, List<string> violations)
@@ -430,8 +354,88 @@ internal sealed class RegisterHistory
             }
         }
 
-        private static string Describe(string key, in RegisterRead read, string what) =>
-            string.Create(CultureInfo.InvariantCulture, $"key {key}: read at [{read.Start}, {read.End}] saw {read.Observed}, {what}");
+        /// <summary>
+        /// Checks that no read of a key sees not found, or an acknowledged value, below a value a read that returned before it started saw;
+        /// a lower ambiguous value may still take effect late.
+        /// </summary>
+        /// <param name="key">The register key.</param>
+        /// <param name="writes">The writes of the key.</param>
+        /// <param name="reads">The reads of the key.</param>
+        /// <param name="violations">Receives one line per violation.</param>
+        private static void CheckMonotonic(string key, List<RegisterWrite> writes, List<RegisterRead> reads, List<string> violations)
+        {
+            var acked = new HashSet<long>();
+            foreach (ref readonly var write in CollectionsMarshal.AsSpan(writes))
+            {
+                if (write.Acked)
+                    _ = acked.Add(write.Value);
+            }
+
+            RegisterRead[] byEnd = [.. reads];
+            reads.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+            Array.Sort(byEnd, static (a, b) => a.End.CompareTo(b.End));
+
+            // Sweep the reads in start order; the reads that returned before the current one started form a growing prefix of the end order.
+            var returned = 0;
+            var highest = (Value: 0L, Read: default(RegisterRead));
+            foreach (ref readonly var read in CollectionsMarshal.AsSpan(reads))
+            {
+                while (returned < byEnd.Length && byEnd[returned].End < read.Start)
+                {
+                    if (byEnd[returned].Observed > highest.Value)
+                        highest = (byEnd[returned].Observed, byEnd[returned]);
+
+                    returned++;
+                }
+
+                var pinned = read.Observed == 0 || acked.Contains(read.Observed);
+                if (pinned && read.Observed < highest.Value)
+                {
+                    violations.Add(
+                        Describe(key, in read, $"a value below {highest.Value}, seen by the read [{highest.Read.Start}, {highest.Read.End}] that returned before it started"));
+                }
+            }
+        }
+
+        /// <summary>Checks the single-writer contract of a key: positive values that increase in start order, one call at a time.</summary>
+        /// <param name="key">The register key.</param>
+        /// <param name="writes">The writes of the key; sorted by start on return.</param>
+        /// <param name="violations">Receives one line when the contract is broken.</param>
+        /// <returns><see langword="true" /> when the writes of the key keep the contract, so its reads can be checked.</returns>
+        private static bool CheckWriter(string key, List<RegisterWrite> writes, List<string> violations)
+        {
+            writes.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+            var sorted = CollectionsMarshal.AsSpan(writes);
+            for (var i = 0; i < sorted.Length; i++)
+            {
+                ref readonly var write = ref sorted[i];
+                var ordered = write.Value > 0 && write.End >= write.Start && (i == 0 || (write.Value > sorted[i - 1].Value && write.Start >= sorted[i - 1].End));
+                if (ordered)
+                    continue;
+                var item = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"key {key}: write of {write.Value} at [{write.Start}, {write.End}] breaks the single writer contract: positive values, increasing, one call at a time");
+                violations.Add(item);
+                return false;
+            }
+
+            return true;
+        }
+
+        private static bool Contested(List<RegisterWrite> writes)
+        {
+            for (var i = 1; i < writes.Count; i++)
+            {
+                if (writes[i].Stamp.Client != writes[0].Stamp.Client)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static string Describe(string key, in RegisterRead read, string what) => string.Create(
+            CultureInfo.InvariantCulture,
+            $"key {key}: read at [{read.Start}, {read.End}] saw {read.Observed}, {what}");
 
         /// <summary>Finds the write of the observed value without scanning the other writes.</summary>
         /// <param name="writes">Validated writes, sorted by increasing value.</param>
@@ -443,9 +447,7 @@ internal sealed class RegisterHistory
                 return (true, long.MinValue, false);
 
             var index = writes.BinarySearch(new RegisterWrite { Value = observed }, ValueOrder);
-            return index >= 0
-                ? (true, writes[index].Start, writes[index].Acked)
-                : default;
+            return index >= 0 ? (true, writes[index].Start, writes[index].Acked) : default;
         }
 
         private static Dictionary<string, List<RegisterRead>> GroupReads(IReadOnlyList<RegisterRead> reads)

@@ -37,6 +37,12 @@ internal sealed class SlotEntry<T>
     /// <summary>Gets the absolute UTC expiration time.</summary>
     internal DateTime? ExpiresUtc { get; init; }
 
+    /// <summary>Gets the origin inherited at handoff, when the copy moved groups.</summary>
+    internal EntryInheritedVersion? InheritedVersion { get; init; }
+
+    /// <summary>Gets the replica origin of the stored copy.</summary>
+    internal EntryOrigin ReplicaOrigin { get; init; }
+
     /// <summary>Gets the optional user-defined tags.</summary>
     internal FrozenDictionary<string, string>? Tags { get; init; }
 
@@ -56,12 +62,6 @@ internal sealed class SlotEntry<T>
             field = value;
         }
     }
-
-    /// <summary>Gets the replica origin of the stored copy.</summary>
-    internal EntryOrigin ReplicaOrigin { get; init; }
-
-    /// <summary>Gets the origin inherited at handoff, when the copy moved groups.</summary>
-    internal EntryInheritedVersion? InheritedVersion { get; init; }
 
     /// <summary>Copies the stored fields into a pending-write value.</summary>
     /// <returns>The write fields of this entry.</returns>

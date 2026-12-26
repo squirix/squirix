@@ -69,8 +69,20 @@ internal static partial class CatalogHandoffHost
                 await VerifyRecoveredAsync(cluster.Hosts, restored, (held, late.Intent.Parent.Epoch + 1, revision), writes, (scenario, keys, model), "after-restart", token);
             }
 
+            private static async Task<GroupIdempotencyRecord> LookupAsync(Authority leader, string operation, byte[] fingerprint)
+            {
+                var committer = leader.Committer;
+                _ = await Assert.That(committer.Registry.TryGetLog(committer.GroupId, out var log)).IsTrue();
+                var result = log!.Idempotency.Lookup(CursorWire.Cache, operation, fingerprint, out var outcome);
+                _ = await Assert.That(result).IsEqualTo(GroupIdempotencyLookup.Found);
+                _ = await Assert.That(outcome.IsResolved).IsTrue();
+                return outcome;
+            }
+
             private static async Task<Authority> RestartAndElectAsync(
-                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, string target, CancellationToken token)
+                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster,
+                string target,
+                CancellationToken token)
             {
                 var calls = new PartitionBallots();
                 try
@@ -103,30 +115,21 @@ internal static partial class CatalogHandoffHost
                 return applied;
             }
 
-            private static async Task<Receipt> WriteAsync(Authority leader, Keys key, ulong epoch, string phase, CancellationToken token)
+            private static async Task VerifyRecoveredAsync(
+                (ServerApplication App, Uri Address)[] hosts,
+                Authority leader,
+                (Keys Held, ulong Epoch, ulong Revision) late,
+                Receipt[] writes,
+                (ParallelSlots Scenario, Keys[] Keys, SlotRangeTrace Model) trace,
+                string phase,
+                CancellationToken token)
             {
-                var value = phase + "-" + key.Native;
-                var bytes = Encoding.UTF8.GetBytes(value);
-                var request = CreateWrite(key.Native);
-                request.CacheName = CursorWire.Cache;
-                request.Entry = new CacheEntryWire { Value = new CacheValue { BinaryValue = bytes } };
-                using var channel = CreateBinaryChannel(leader.Address);
-                var call = key.History!.Begin(leader, epoch, "Native", "SET", key.Native);
-                _ = await new CacheWireClient(channel).SetEntryAsync(request, cancellationToken: token);
-                call.Complete("ack", value);
-                var fingerprint = ReplicaOperationFingerprints.Set(request.OperationId, request.CacheName, key.Native, new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(bytes)));
-                var outcome = await LookupAsync(leader, request.OperationId, fingerprint);
-                return new Receipt(key, epoch, value, request.OperationId, fingerprint, outcome);
-            }
-
-            private static async Task<GroupIdempotencyRecord> LookupAsync(Authority leader, string operation, byte[] fingerprint)
-            {
-                var committer = leader.Committer;
-                _ = await Assert.That(committer.Registry.TryGetLog(committer.GroupId, out var log)).IsTrue();
-                var result = log!.Idempotency.Lookup(CursorWire.Cache, operation, fingerprint, out var outcome);
-                _ = await Assert.That(result).IsEqualTo(GroupIdempotencyLookup.Found);
-                _ = await Assert.That(outcome.IsResolved).IsTrue();
-                return outcome;
+                await WaitForCatalogAsync(leader, late.Revision, token);
+                await CursorWire.ReadAsync(leader, late.Epoch, Values(late.Held, "before"), late.Held.History, token);
+                await VerifyWritesAsync(leader, writes, token);
+                var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+                await WaitForCatalogAsync(metadata, late.Revision, token);
+                await trace.Scenario.EvidenceAsync(metadata, phase, trace.Keys, trace.Model, token);
             }
 
             private static async Task VerifyWritesAsync(Authority leader, Receipt[] writes, CancellationToken token)
@@ -143,21 +146,24 @@ internal static partial class CatalogHandoffHost
                 }
             }
 
-            private static async Task VerifyRecoveredAsync(
-                (ServerApplication App, Uri Address)[] hosts,
-                Authority leader,
-                (Keys Held, ulong Epoch, ulong Revision) late,
-                Receipt[] writes,
-                (ParallelSlots Scenario, Keys[] Keys, SlotRangeTrace Model) trace,
-                string phase,
-                CancellationToken token)
+            private static async Task<Receipt> WriteAsync(Authority leader, Keys key, ulong epoch, string phase, CancellationToken token)
             {
-                await WaitForCatalogAsync(leader, late.Revision, token);
-                await CursorWire.ReadAsync(leader, late.Epoch, Values(late.Held, "before"), late.Held.History, token);
-                await VerifyWritesAsync(leader, writes, token);
-                var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-                await WaitForCatalogAsync(metadata, late.Revision, token);
-                await trace.Scenario.EvidenceAsync(metadata, phase, trace.Keys, trace.Model, token);
+                var value = phase + "-" + key.Native;
+                var bytes = Encoding.UTF8.GetBytes(value);
+                var request = CreateWrite(key.Native);
+                request.CacheName = CursorWire.Cache;
+                request.Entry = new CacheEntryWire { Value = new CacheValue { BinaryValue = bytes } };
+                using var channel = CreateBinaryChannel(leader.Address);
+                var call = key.History!.Begin(leader, epoch, "Native", "SET", key.Native);
+                _ = await new CacheWireClient(channel).SetEntryAsync(request, cancellationToken: token);
+                call.Complete("ack", value);
+                var fingerprint = ReplicaOperationFingerprints.Set(
+                    request.OperationId,
+                    request.CacheName,
+                    key.Native,
+                    new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(bytes)));
+                var outcome = await LookupAsync(leader, request.OperationId, fingerprint);
+                return new Receipt(key, epoch, value, request.OperationId, fingerprint, outcome);
             }
 
             private sealed record Receipt(Keys Key, ulong Epoch, string Value, string Operation, byte[] Fingerprint, GroupIdempotencyRecord Outcome);

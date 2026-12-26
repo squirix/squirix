@@ -35,12 +35,12 @@ internal sealed class RecoveryDependencies<T>
 
     internal AsyncManualResetEvent AsyncManualResetEvent { get; }
 
+    internal ICacheRecovery<T> Cache { get; }
+
     /// <summary>Gets who decides expiry; under <see cref="CacheExpiryAuthority.CommittedRecords" /> replay keeps entries past their deadline.</summary>
     internal CacheExpiryAuthority Expiry { get; init; } = CacheExpiryAuthority.LocalClock;
 
     internal Ledger Ledger { get; }
-
-    internal ICacheRecovery<T> Cache { get; }
 
     internal PersistenceOptions Persistence { get; }
 

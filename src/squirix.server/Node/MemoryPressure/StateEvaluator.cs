@@ -7,8 +7,8 @@ namespace Squirix.Server.Node.MemoryPressure;
 [Immutable]
 internal sealed class StateEvaluator : IMemoryPressureStateEvaluator
 {
-    private readonly long _highBytes;
     private readonly long _criticalBytes;
+    private readonly long _highBytes;
 
     internal StateEvaluator(PressureOptions options)
     {

@@ -64,8 +64,7 @@ public sealed class RangePrecopyAdapterTests
         var deadline = harness.Clock.GetUtcNow().UtcDateTime.AddHours(1);
         var origin = new ReplicaEntryOrigin(source, 5);
         var prior = new ReplicaEntryOrigin(Guid.NewGuid(), 10);
-        var original = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11, deadline)
-            .WithReplicaOrigin(in prior).MoveToReplica(in origin);
+        var original = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11, deadline).WithReplicaOrigin(in prior).MoveToReplica(in origin);
         await harness.Cache.SetEntryAsync(NewOperationId(), key, original, null, (true, null), token);
         var copy = await Assert.That(await payload.PrepareAsync(id, new HandoffLogPosition(5, 1), token)).IsNotNull();
         var first = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)).IsNotNull();

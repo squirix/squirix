@@ -10,19 +10,19 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Drains applied range reservations during one metadata tenure. Placement is a separate decision.</summary>
 internal sealed class RangeHandoffWorker
 {
-    private static readonly TimeSpan ReportInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan Idle = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan ReportInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan Retry = TimeSpan.FromMilliseconds(25);
     private readonly TimeProvider _clock;
-    private readonly int _maximum;
-    private readonly RangeBatchScheduler _scheduler;
     private readonly RangeHandoffDriver _driver;
-    private readonly RangeHandoffDriver.Peers _peers;
     private readonly RangeHandoffEvents? _events;
-    private long? _lastReport;
-    private string? _lastError;
+    private readonly int _maximum;
+    private readonly RangeHandoffDriver.Peers _peers;
+    private readonly RangeBatchScheduler _scheduler;
     private int _geometryCursor;
     private int _grantCursor;
+    private string? _lastError;
+    private long? _lastReport;
     private int _retirementCursor;
 
     internal RangeHandoffWorker(TimeProvider clock, string localNode, int concurrency, RangeHandoffDriver.Peers peers, RangeHandoffEvents? events = null)
@@ -82,8 +82,7 @@ internal sealed class RangeHandoffWorker
                 var observed = pressure();
                 var load = observed.Pressure | (retry ? HandoffPressure.Quorum : HandoffPressure.None);
                 _scheduler.Observe(progress, load);
-                if (active.Count == 0 && _scheduler.CanStart &&
-                    catalog.Ranges?.Metadata.Expansion?.Split(catalog) is { } split && _scheduler.TryStartSplit())
+                if (active.Count == 0 && _scheduler.CanStart && catalog.Ranges?.Metadata.Expansion?.Split(catalog) is { } split && _scheduler.TryStartSplit())
                     active.Add(TryAdvanceAsync(catalog, [], token, split: split));
                 var work = Pending(catalog);
                 if (!retry)
@@ -157,6 +156,74 @@ internal sealed class RangeHandoffWorker
         return (progress, retry);
     }
 
+    /// <summary>
+    /// Spend one bounded turn on an existing reservation, alternating with transfer work.
+    /// Failed or unavailable owners cannot keep an unrelated reservation at the back forever.
+    /// </summary>
+    /// <param name="catalog">The catalog checkpoint.</param>
+    /// <param name="take">Whether to claim the pending work.</param>
+    /// <returns>The next geometry decision, if any.</returns>
+    private RangeDecision? NextGeometry(CatalogCheckpoint catalog, bool take)
+    {
+        if (_peers.GeometryAsync == null || catalog.Ranges == null)
+            return null;
+
+        var records = catalog.Ranges.Metadata.Decisions;
+        for (var i = 0; i < records.Length; i++)
+        {
+            var index = (_geometryCursor + i) % records.Length;
+            var decision = records[index];
+            if (decision.Released != 0 || decision.Change.IsTransfer)
+                continue;
+            if (take)
+                _geometryCursor = index + 1;
+            return decision;
+        }
+
+        return null;
+    }
+
+    private RangeGrantDecision? NextGrant(CatalogCheckpoint catalog, bool take)
+    {
+        if (_peers.GrantAsync == null || catalog.Ranges == null)
+            return null;
+
+        var records = catalog.Ranges.Metadata.GrantDecisions;
+        for (var i = 0; i < records.Length; i++)
+        {
+            var index = (_grantCursor + i) % records.Length;
+            var decision = records[index];
+            if (decision.Released != null)
+                continue;
+            if (take)
+                _grantCursor = index + 1;
+            return decision;
+        }
+
+        return null;
+    }
+
+    private Guid? NextRetirement(CatalogCheckpoint catalog, bool take)
+    {
+        if (_peers.RetirementAsync == null || catalog.Ranges == null)
+            return null;
+
+        var records = catalog.Ranges.Metadata.Lifecycle;
+        for (var i = 0; i < records.Length; i++)
+        {
+            var index = (_retirementCursor + i) % records.Length;
+            var record = records[index];
+            if (record.Proof != null || RangeGroupLifecycle.Referenced(catalog, record.Group))
+                continue;
+
+            if (take)
+                _retirementCursor = (index + 1) % records.Length;
+            return record.Group;
+        }
+
+        return null;
+    }
+
     private void ReportExpansion(CatalogCheckpoint catalog, int active, int pending, in CatalogHandoffLoad.Sample pressure, bool retry)
     {
         if (_events == null || catalog.Ranges?.Metadata.Expansion is not { Completed: 0 })
@@ -168,18 +235,6 @@ internal sealed class RangeHandoffWorker
 
         _lastReport = now;
         _events.Report(catalog, (active, pending, _scheduler.CanStart), in pressure, retry, Interlocked.Exchange(ref _lastError, null));
-    }
-
-    private Task WaitAsync(List<Task<bool>> active, int workCount, CancellationToken token)
-    {
-        if (active.Count == 0)
-            return Task.Delay(workCount == 0 ? Idle : Retry, _clock, token);
-
-        var pending = new Task[active.Count + 1];
-        for (var i = 0; i < active.Count; i++)
-            pending[i] = active[i];
-        pending[^1] = Task.Delay(Retry, _clock, token);
-        return Task.WhenAny(pending);
     }
 
     private async ValueTask ScheduleAsync(
@@ -255,74 +310,6 @@ internal sealed class RangeHandoffWorker
         }
     }
 
-    /// <summary>
-    /// Spend one bounded turn on an existing reservation, alternating with transfer work.
-    /// Failed or unavailable owners cannot keep an unrelated reservation at the back forever.
-    /// </summary>
-    /// <param name="catalog">The catalog checkpoint.</param>
-    /// <param name="take">Whether to claim the pending work.</param>
-    /// <returns>The next geometry decision, if any.</returns>
-    private RangeDecision? NextGeometry(CatalogCheckpoint catalog, bool take)
-    {
-        if (_peers.GeometryAsync == null || catalog.Ranges == null)
-            return null;
-
-        var records = catalog.Ranges.Metadata.Decisions;
-        for (var i = 0; i < records.Length; i++)
-        {
-            var index = (_geometryCursor + i) % records.Length;
-            var decision = records[index];
-            if (decision.Released != 0 || decision.Change.IsTransfer)
-                continue;
-            if (take)
-                _geometryCursor = index + 1;
-            return decision;
-        }
-
-        return null;
-    }
-
-    private RangeGrantDecision? NextGrant(CatalogCheckpoint catalog, bool take)
-    {
-        if (_peers.GrantAsync == null || catalog.Ranges == null)
-            return null;
-
-        var records = catalog.Ranges.Metadata.GrantDecisions;
-        for (var i = 0; i < records.Length; i++)
-        {
-            var index = (_grantCursor + i) % records.Length;
-            var decision = records[index];
-            if (decision.Released != null)
-                continue;
-            if (take)
-                _grantCursor = index + 1;
-            return decision;
-        }
-
-        return null;
-    }
-
-    private Guid? NextRetirement(CatalogCheckpoint catalog, bool take)
-    {
-        if (_peers.RetirementAsync == null || catalog.Ranges == null)
-            return null;
-
-        var records = catalog.Ranges.Metadata.Lifecycle;
-        for (var i = 0; i < records.Length; i++)
-        {
-            var index = (_retirementCursor + i) % records.Length;
-            var record = records[index];
-            if (record.Proof != null || RangeGroupLifecycle.Referenced(catalog, record.Group))
-                continue;
-
-            if (take)
-                _retirementCursor = (index + 1) % records.Length;
-            return record.Group;
-        }
-
-        return null;
-    }
-
     private async Task<bool> TryAdvanceAsync(
         CatalogCheckpoint catalog,
         IReadOnlyList<RangeBatchScheduler.Work> work,
@@ -336,16 +323,7 @@ internal sealed class RangeHandoffWorker
         {
             if (split != null)
             {
-                var command = new CatalogLogCommand(
-                    CatalogLogCommand.RangeVersion,
-                    catalog.ClusterId,
-                    0,
-                    0,
-                    CatalogOperation.Range,
-                    null,
-                    null,
-                    null,
-                    Range: split);
+                var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: split);
                 var result = await _peers.DecideAsync(command, token).ConfigureAwait(false);
                 return result.Revision > catalog.Revision;
             }
@@ -358,8 +336,7 @@ internal sealed class RangeHandoffWorker
                 _ => await _driver.AdvanceAsync(catalog, work, token).ConfigureAwait(false),
             };
         }
-        catch (Exception error) when (CatalogHandoffWorker.Retryable(error) ||
-            error is TimeoutException || (error is OperationCanceledException && !token.IsCancellationRequested))
+        catch (Exception error) when (CatalogHandoffWorker.Retryable(error) || error is TimeoutException || (error is OperationCanceledException && !token.IsCancellationRequested))
         {
             if (_events != null)
             {
@@ -376,6 +353,18 @@ internal sealed class RangeHandoffWorker
 
             return false;
         }
+    }
+
+    private Task WaitAsync(List<Task<bool>> active, int workCount, CancellationToken token)
+    {
+        if (active.Count == 0)
+            return Task.Delay(workCount == 0 ? Idle : Retry, _clock, token);
+
+        var pending = new Task[active.Count + 1];
+        for (var i = 0; i < active.Count; i++)
+            pending[i] = active[i];
+        pending[^1] = Task.Delay(Retry, _clock, token);
+        return Task.WhenAny(pending);
     }
 
     private sealed class Preference

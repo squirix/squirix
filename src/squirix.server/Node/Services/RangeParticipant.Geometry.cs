@@ -5,6 +5,7 @@ using System.Threading;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Services;
@@ -13,6 +14,35 @@ internal sealed partial class RangeParticipant
 {
     internal static class Geometry
     {
+        internal static RangeServingPrefix ApplyGeometry(RangeParticipant owner, RangeGeometryRecord item, bool recovering = false)
+        {
+            Volatile.Write(ref owner._applying, true);
+            RequireGeometry(owner, item);
+            var next = NextGeometry(owner, owner._current ?? ThrowHelper.Throw<RangeServingPrefix>(new ReplicaUnseededException("Missing geometry prefix.")), item);
+            Volatile.Write(ref owner._current, next);
+            if (!recovering)
+                Volatile.Write(ref owner._applying, false);
+            return next;
+        }
+
+        internal static bool AuthorizesGeometry(RangeParticipant owner, RangeGeometryRecord item)
+        {
+            var current = Volatile.Read(ref owner._current);
+            if (current == null || Volatile.Read(ref owner._applying) || item.Group != owner._group || item.Cluster != owner._cluster ||
+                GeometryProof(owner._catalog(), item) is not { Released: 0 } proof || !MatchesGeometry(proof, item) ||
+                (item.Step == RangeGeometryStep.Fence && proof.Decision != 0) || (item.Step == RangeGeometryStep.Apply && proof.Published != 0))
+                return false;
+            try
+            {
+                _ = NextGeometry(owner, current, item);
+                return true;
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
+        }
+
         internal static RangeDecision? GeometryProof(CatalogCheckpoint? state, RangeGeometryRecord item)
         {
             if (state?.Ranges == null || state.ClusterId != item.Cluster)
@@ -33,42 +63,11 @@ internal sealed partial class RangeParticipant
             {
                 _ when proof.Reservation != item.Reservation || !proof.Change.SameAs(item.Change) => false,
                 RangeGeometryStep.Abort => proof.Aborted && item.Decision == new HandoffLogPosition(proof.Decision, proof.DecisionTerm) &&
-                    (proof.Cleanup == null || proof.Cleanup == item.Position),
-                _ when proof.Aborted || proof.Decision == 0 =>
-                    item.Step == RangeGeometryStep.Fence && proof.Cleanup?.Follows(item.Position) != false,
+                                           (proof.Cleanup == null || proof.Cleanup == item.Position),
+                _ when proof.Aborted || proof.Decision == 0 => item.Step == RangeGeometryStep.Fence && proof.Cleanup?.Follows(item.Position) != false,
                 _ => proof.Barrier == item.Barrier && string.Equals(proof.Digest, item.FenceDigest(), StringComparison.Ordinal) &&
-                    (item.Step == RangeGeometryStep.Fence || MatchesDecision(proof, item)),
+                     (item.Step == RangeGeometryStep.Fence || MatchesDecision(proof, item)),
             };
-        }
-
-        internal static bool AuthorizesGeometry(RangeParticipant owner, RangeGeometryRecord item)
-        {
-            var current = Volatile.Read(ref owner._current);
-            if (current == null || Volatile.Read(ref owner._applying) || item.Group != owner._group || item.Cluster != owner._cluster ||
-                GeometryProof(owner._catalog(), item) is not { Released: 0 } proof || !MatchesGeometry(proof, item) ||
-                (item.Step == RangeGeometryStep.Fence && proof.Decision != 0) ||
-                (item.Step == RangeGeometryStep.Apply && proof.Published != 0))
-                return false;
-            try
-            {
-                _ = NextGeometry(owner, current, item);
-                return true;
-            }
-            catch (InvalidDataException)
-            {
-                return false;
-            }
-        }
-
-        internal static RangeServingPrefix ApplyGeometry(RangeParticipant owner, RangeGeometryRecord item, bool recovering = false)
-        {
-            Volatile.Write(ref owner._applying, true);
-            RequireGeometry(owner, item);
-            var next = NextGeometry(owner, owner._current ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new ReplicaUnseededException("Missing geometry prefix.")), item);
-            Volatile.Write(ref owner._current, next);
-            if (!recovering)
-                Volatile.Write(ref owner._applying, false);
-            return next;
         }
 
         internal static void RequireGeometry(RangeParticipant owner, RangeGeometryRecord item)
@@ -81,13 +80,6 @@ internal sealed partial class RangeParticipant
             if (!MatchesGeometry(proof, item))
                 throw new InvalidDataException("Geometry record contradicts its committed catalog decision.");
         }
-
-        private static bool MatchesDecision(RangeDecision proof, RangeGeometryRecord item) =>
-            item.Decision == new HandoffLogPosition(proof.Decision, proof.DecisionTerm) && (item.Step == RangeGeometryStep.Apply
-                ? proof.Applied == null || proof.Applied == item.Position
-                : item.Step == RangeGeometryStep.Release && proof.Published != 0 &&
-                    item.Publication == new HandoffLogPosition(proof.Published, proof.PublicationTerm) &&
-                    (proof.Cleanup == null || proof.Cleanup == item.Position));
 
         private static RangeGroupImage ApplyOwnership(RangeGroupImage image, RangeChange change)
         {
@@ -122,6 +114,15 @@ internal sealed partial class RangeParticipant
 
             return image;
         }
+
+        private static bool MatchesDecision(RangeDecision proof, RangeGeometryRecord item) => item.Decision == new HandoffLogPosition(proof.Decision, proof.DecisionTerm) &&
+                                                                                              (item.Step == RangeGeometryStep.Apply
+                                                                                                  ? proof.Applied == null || proof.Applied == item.Position
+                                                                                                  : item.Step == RangeGeometryStep.Release && proof.Published != 0 &&
+                                                                                                    item.Publication == new HandoffLogPosition(
+                                                                                                        proof.Published,
+                                                                                                        proof.PublicationTerm) &&
+                                                                                                    (proof.Cleanup == null || proof.Cleanup == item.Position));
 
         private static RangeServingPrefix NextGeometry(RangeParticipant owner, RangeServingPrefix current, RangeGeometryRecord item)
         {

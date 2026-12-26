@@ -12,30 +12,6 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Logical occupancy follows ordered effects. Wall time alone never releases a unit.</summary>
 internal static class RangeCharges
 {
-    internal static CacheKey? Select(
-        RangeGroupImage image, CacheKey key, Func<CacheKey, string, (bool Exists, CacheKey? Victim)>? inspect)
-    {
-        if (inspect != null && image.Quota is not { Limit: > 0 })
-            throw ServerOpContract.SlotTransferInProgress();
-        if (image.Quota is not { Limit: > 0 } quota)
-            return null;
-
-        var scope = quota.Materialize(image, key.Namespace);
-        var grant = scope.Grants[IndexOf(scope, key.Namespace)];
-        if (inspect == null)
-            throw ServerOpContract.SlotTransferInProgress();
-
-        var (exists, victim) = inspect(key, image.Group.ToString("N"));
-        if (grant.Keys.Contains(key.Key) != exists)
-            throw ServerOpContract.SlotTransferInProgress();
-        if (exists || grant.Charged < grant.Effective)
-            return null;
-
-        return victim is not { } target || !string.Equals(target.Namespace, key.Namespace, StringComparison.Ordinal) || !grant.Keys.Contains(target.Key)
-            ? throw Exhausted(grant.Charged == quota.Limit)
-            : target;
-    }
-
     internal static RangeGroupImage Apply(RangeGroupImage image, in ReplicaLogRecord record, ReplicaEffectKind effect)
     {
         if (image.Quota is not { } quota)
@@ -67,25 +43,38 @@ internal static class RangeCharges
         return image with { Grants = updated };
     }
 
-    private static ImmutableSortedSet<string> Upsert(RangeGrantState grant, string key, string? victim)
+    internal static CacheKey? Select(RangeGroupImage image, CacheKey key, Func<CacheKey, string, (bool Exists, CacheKey? Victim)>? inspect)
     {
-        var keys = grant.Keys;
-        if (victim != null)
-        {
-            if (keys.Contains(key) || !keys.Contains(victim) || grant.Charged != grant.Effective)
-                throw new InvalidDataException("A committed capacity victim does not match the grant.");
-            keys = keys.Remove(victim);
-        }
+        if (inspect != null && image.Quota is not { Limit: > 0 })
+            throw ServerOpContract.SlotTransferInProgress();
+        if (image.Quota is not { Limit: > 0 } quota)
+            return null;
 
-        return keys.Add(key);
+        var scope = quota.Materialize(image, key.Namespace);
+        var grant = scope.Grants[IndexOf(scope, key.Namespace)];
+        if (inspect == null)
+            throw ServerOpContract.SlotTransferInProgress();
+
+        var (exists, victim) = inspect(key, image.Group.ToString("N"));
+        if (grant.Keys.Contains(key.Key) != exists)
+            throw ServerOpContract.SlotTransferInProgress();
+        if (exists || grant.Charged < grant.Effective)
+            return null;
+
+        return victim is not { } target || !string.Equals(target.Namespace, key.Namespace, StringComparison.Ordinal) || !grant.Keys.Contains(target.Key)
+            ? throw Exhausted(grant.Charged == quota.Limit)
+            : target;
     }
 
-    private static ImmutableSortedSet<string> RemoveMany(ImmutableSortedSet<string> keys, in ReplicaLogRecord record)
+    /// <summary>A full local share is not proof that other groups have no spare capacity.</summary>
+    /// <param name="provenFull">Whether capacity exhaustion was established.</param>
+    /// <returns>The corresponding capacity error.</returns>
+    private static ServerCallException Exhausted(bool provenFull) => new(
+        FrameStatus.ResourceExhausted,
+        provenFull ? "range_namespace_capacity_exhausted" : "range_namespace_grant_exhausted")
     {
-        foreach (var member in ReplicaAtomicRemove.ReadKeys(in record))
-            keys = keys.Remove(member);
-        return keys;
-    }
+        RefusedBeforeAppend = true,
+    };
 
     private static int IndexOf(RangeGroupImage image, string cache)
     {
@@ -98,12 +87,23 @@ internal static class RangeCharges
         throw new InvalidDataException("Missing namespace grant.");
     }
 
-    /// <summary>A full local share is not proof that other groups have no spare capacity.</summary>
-    /// <param name="provenFull">Whether capacity exhaustion was established.</param>
-    /// <returns>The corresponding capacity error.</returns>
-    private static ServerCallException Exhausted(bool provenFull) =>
-        new(FrameStatus.ResourceExhausted, provenFull ? "range_namespace_capacity_exhausted" : "range_namespace_grant_exhausted")
+    private static ImmutableSortedSet<string> RemoveMany(ImmutableSortedSet<string> keys, in ReplicaLogRecord record)
+    {
+        foreach (var member in ReplicaAtomicRemove.ReadKeys(in record))
+            keys = keys.Remove(member);
+        return keys;
+    }
+
+    private static ImmutableSortedSet<string> Upsert(RangeGrantState grant, string key, string? victim)
+    {
+        var keys = grant.Keys;
+        if (victim != null)
         {
-            RefusedBeforeAppend = true,
-        };
+            if (keys.Contains(key) || !keys.Contains(victim) || grant.Charged != grant.Effective)
+                throw new InvalidDataException("A committed capacity victim does not match the grant.");
+            keys = keys.Remove(victim);
+        }
+
+        return keys.Add(key);
+    }
 }

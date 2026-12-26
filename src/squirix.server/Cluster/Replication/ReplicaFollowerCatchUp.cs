@@ -16,8 +16,8 @@ namespace Squirix.Server.Cluster.Replication;
 internal sealed class ReplicaFollowerCatchUp : IDisposable
 {
     private readonly ReplicaFollowerSender _sender;
-    private ulong _heldThrough;
     private int _disposed;
+    private ulong _heldThrough;
 
     internal ReplicaFollowerCatchUp(ReplicaFollowerSender sender, string nodeId)
     {
@@ -57,8 +57,7 @@ internal sealed class ReplicaFollowerCatchUp : IDisposable
     /// <see cref="OperationCanceledException" /> when the request timed out, the sender closed meanwhile, or
     /// <paramref name="cancellationToken" /> was canceled.
     /// </returns>
-    internal Task<FollowerLogAppendResult> SendAsync(in FollowerBatch batch, CancellationToken cancellationToken) =>
-        Volatile.Read(ref _disposed) != 0
-            ? Task.FromException<FollowerLogAppendResult>(new ObjectDisposedException(nameof(ReplicaFollowerCatchUp)))
-            : _sender.SendCatchUpAsync(in batch, cancellationToken);
+    internal Task<FollowerLogAppendResult> SendAsync(in FollowerBatch batch, CancellationToken cancellationToken) => Volatile.Read(ref _disposed) != 0
+        ? Task.FromException<FollowerLogAppendResult>(new ObjectDisposedException(nameof(ReplicaFollowerCatchUp)))
+        : _sender.SendCatchUpAsync(in batch, cancellationToken);
 }

@@ -8,8 +8,7 @@ namespace Squirix.Server.Node.Services;
 /// <param name="Receipts">Retained operation results.</param>
 /// <param name="Floors">Interval-specific rejection boundaries.</param>
 /// <param name="SourceGrants">Source capacity charges bound to the freeze.</param>
-internal sealed record RangeTransferPayloadResult(
-    GroupIdempotencyRecord[] Receipts, RangeRejectionFloor[] Floors, RangeFreezeGrant[] SourceGrants)
+internal sealed record RangeTransferPayloadResult(GroupIdempotencyRecord[] Receipts, RangeRejectionFloor[] Floors, RangeFreezeGrant[] SourceGrants)
 {
     internal Dictionary<string, List<string>> Entries { get; init; } = [with(StringComparer.Ordinal)];
 }

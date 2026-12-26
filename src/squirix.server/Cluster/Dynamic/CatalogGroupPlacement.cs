@@ -13,15 +13,16 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="ReadyRevision">The catalog index making the group eligible for slots.</param>
 /// <param name="Learner">The authorized learner, if a replacement is underway.</param>
 [Immutable]
-internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong DeclaringRevision, CatalogGroupProof? Proof, ulong ReadyRevision, CatalogLearnerAssignment? Learner = null)
+internal sealed record CatalogGroupPlacement(
+    CatalogGroupPlan Plan,
+    ulong DeclaringRevision,
+    CatalogGroupProof? Proof,
+    ulong ReadyRevision,
+    CatalogLearnerAssignment? Learner = null)
 {
-    internal string StorageId { get; } = Plan.StorageId;
+    internal CatalogGroupPlan EffectivePlan => Plan with { Voters = EffectiveVoters, PreferredLeader = PreferredVoter };
 
-    [JsonInclude]
-    internal ImmutableArray<CatalogLearnerAssignment> PriorLearners { get; init; } = [];
-
-    internal CatalogLearnerPromotion? EffectivePromotion =>
-        Learner?.Promotion ?? (PriorLearners.IsEmpty ? null : PriorLearners[^1].Promotion);
+    internal CatalogLearnerPromotion? EffectivePromotion => Learner?.Promotion ?? (PriorLearners.IsEmpty ? null : PriorLearners[^1].Promotion);
 
     internal ImmutableArray<string> EffectiveVoters
     {
@@ -31,19 +32,19 @@ internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong Declar
             foreach (var previous in PriorLearners)
                 voters = voters.Replace(previous.Plan.ReplacedNodeId, previous.Plan.CandidateNodeId, StringComparer.Ordinal);
 
-            return Learner is { Promotion: not null } assignment
-                ? voters.Replace(assignment.Plan.ReplacedNodeId, assignment.Plan.CandidateNodeId, StringComparer.Ordinal)
-                : voters;
+            return Learner is { Promotion: not null } assignment ? voters.Replace(assignment.Plan.ReplacedNodeId, assignment.Plan.CandidateNodeId, StringComparer.Ordinal) : voters;
         }
     }
 
-    internal CatalogGroupPlan EffectivePlan => Plan with { Voters = EffectiveVoters, PreferredLeader = PreferredVoter };
-
     internal string PreferredVoter => EffectiveVoters.AsSpan().Contains(Plan.PreferredLeader) ? Plan.PreferredLeader : EffectiveVoters[0];
 
-    internal bool IsAssigned(string nodeId) =>
-        EffectiveVoters.AsSpan().Contains(nodeId) ||
-        (Learner is { Promotion: null } learner && string.Equals(learner.Plan.CandidateNodeId, nodeId, StringComparison.Ordinal));
+    [JsonInclude]
+    internal ImmutableArray<CatalogLearnerAssignment> PriorLearners { get; init; } = [];
+
+    internal string StorageId { get; } = Plan.StorageId;
+
+    internal bool AcceptsProof(CatalogLearnerProof proof) =>
+        EffectivePromotion is not { } previous || (proof.CommitIndex >= previous.ConfigurationIndex && proof.LeaderTerm >= previous.ConfigurationTerm);
 
     internal bool CanAssign(CatalogLearnerPlan learner, CatalogMembership membership)
     {
@@ -61,44 +62,8 @@ internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong Declar
         return !string.Equals(Learner?.Plan.ReplacedNodeId, learner.CandidateNodeId, StringComparison.Ordinal);
     }
 
-    internal bool AcceptsProof(CatalogLearnerProof proof) =>
-        EffectivePromotion is not { } previous ||
-        (proof.CommitIndex >= previous.ConfigurationIndex && proof.LeaderTerm >= previous.ConfigurationTerm);
-
-    internal bool ValidHistory(CatalogMembership membership, ulong revision)
-    {
-        if (PriorLearners.IsDefault || (Learner == null && !PriorLearners.IsEmpty))
-            return false;
-
-        var plan = Plan;
-        HashSet<string>? retired = null;
-        var boundary = ReadyRevision;
-        CatalogLearnerPromotion? last = null;
-        for (var i = 0; i <= PriorLearners.Length; i++)
-        {
-            var current = i < PriorLearners.Length ? PriorLearners[i] : Learner;
-            if (current == null)
-                return i == PriorLearners.Length;
-
-            if (Proof == null || !current.IsValid(plan, boundary, membership, revision) ||
-                retired?.Contains(current.Plan.CandidateNodeId) == true ||
-                !FollowsPromotion(current, last))
-                return false;
-
-            if (i == PriorLearners.Length)
-                return true;
-
-            if (current.Promotion == null)
-                return false;
-            retired ??= new HashSet<string>(PriorLearners.Length, StringComparer.Ordinal);
-            _ = retired.Add(current.Plan.ReplacedNodeId);
-            plan = plan with { Voters = plan.Voters.Replace(current.Plan.ReplacedNodeId, current.Plan.CandidateNodeId, StringComparer.Ordinal) };
-            boundary = current.PromotionRevision;
-            last = current.Promotion;
-        }
-
-        return true;
-    }
+    internal bool IsAssigned(string nodeId) => EffectiveVoters.AsSpan().Contains(nodeId) ||
+                                               (Learner is { Promotion: null } learner && string.Equals(learner.Plan.CandidateNodeId, nodeId, StringComparison.Ordinal));
 
     internal bool RetainsHistory(CatalogGroupPlacement next, ulong previousRevision)
     {
@@ -119,7 +84,41 @@ internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong Declar
         return following != null && following.Revision > previousRevision;
     }
 
-    private static bool FollowsPromotion(CatalogLearnerAssignment current, CatalogLearnerPromotion? last) =>
-        last == null || current.Proof is not { } proof ||
-        (proof.CommitIndex >= last.ConfigurationIndex && proof.LeaderTerm >= last.ConfigurationTerm);
+    internal bool ValidHistory(CatalogMembership membership, ulong revision)
+    {
+        if (PriorLearners.IsDefault || (Learner == null && !PriorLearners.IsEmpty))
+            return false;
+
+        var plan = Plan;
+        HashSet<string>? retired = null;
+        var boundary = ReadyRevision;
+        CatalogLearnerPromotion? last = null;
+        for (var i = 0; i <= PriorLearners.Length; i++)
+        {
+            var current = i < PriorLearners.Length ? PriorLearners[i] : Learner;
+            if (current == null)
+                return i == PriorLearners.Length;
+
+            if (Proof == null || !current.IsValid(plan, boundary, membership, revision) || retired?.Contains(current.Plan.CandidateNodeId) == true ||
+                !FollowsPromotion(current, last))
+                return false;
+
+            if (i == PriorLearners.Length)
+                return true;
+
+            if (current.Promotion == null)
+                return false;
+            retired ??= new HashSet<string>(PriorLearners.Length, StringComparer.Ordinal);
+            _ = retired.Add(current.Plan.ReplacedNodeId);
+            plan = plan with { Voters = plan.Voters.Replace(current.Plan.ReplacedNodeId, current.Plan.CandidateNodeId, StringComparer.Ordinal) };
+            boundary = current.PromotionRevision;
+            last = current.Promotion;
+        }
+
+        return true;
+    }
+
+    private static bool FollowsPromotion(CatalogLearnerAssignment current, CatalogLearnerPromotion? last) => last == null || current.Proof is not { } proof ||
+                                                                                                             (proof.CommitIndex >= last.ConfigurationIndex &&
+                                                                                                              proof.LeaderTerm >= last.ConfigurationTerm);
 }

@@ -12,6 +12,5 @@ internal readonly record struct RangeCatalogPolicy(int Version, ulong Revision, 
     [JsonRequired]
     internal RangePlacementExecution Execution { get; init; }
 
-    internal bool ValidSettings => Version == 1 && Low > 0 && High < 10000 && Low < High &&
-        Concurrency is >= 1 and <= 4;
+    internal bool ValidSettings => Version == 1 && Low > 0 && High < 10000 && Low < High && Concurrency is >= 1 and <= 4;
 }

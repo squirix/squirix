@@ -63,7 +63,11 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         var applied = kind switch
         {
             ReplicaMutationKinds.Set => await SetAsync(admission, cancellationToken),
-            ReplicaMutationKinds.TryAdd => await admission.TryAddEntryAsync(NewOperationId(), new CacheKey(CacheName, Key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("w")), cancellationToken),
+            ReplicaMutationKinds.TryAdd => await admission.TryAddEntryAsync(
+                NewOperationId(),
+                new CacheKey(CacheName, Key),
+                new NodeCacheEntry<StoredValue>(StoredValue.FromText("w")),
+                cancellationToken),
             _ => await admission.TouchAsync(NewOperationId(), new CacheKey(CacheName, Key), Ttl, cancellationToken),
         };
 
@@ -210,7 +214,11 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
             _ = await Assert.That(log.Count(4005)).IsEqualTo(1);
             _ = await Assert.That(log.Count(4032)).IsLessThanOrEqualTo(1);
             _ = await Assert.That(stuck.IsCompleted).IsFalse();
-            _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, NodeCacheEntry<StoredValue>?>(new ValueTask<NodeCacheEntry<StoredValue>?>(expiry), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, NodeCacheEntry<StoredValue>?>(
+                new ValueTask<NodeCacheEntry<StoredValue>?>(expiry),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
 
             gateway.Release();
             gateway.ReleaseHeld();
@@ -267,7 +275,11 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         leader.Gateway.Set("n3", FollowerMode.Down);
         clock.Advance(Ttl);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(leader.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(
+            leader.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(refused.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         _ = await Assert.That(refused.Message).IsEqualTo(ServerOpContract.ExpirationPendingDetail);
@@ -291,7 +303,11 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         leader.Gateway.Set("n3", FollowerMode.Down);
         clock.Advance(Ttl);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException, bool>(admission.UpdateAsync(NewOperationId(), new CacheKey(CacheName, Key), StoredValue.FromText("w"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException, bool>(
+            admission.UpdateAsync(NewOperationId(), new CacheKey(CacheName, Key), StoredValue.FromText("w"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(StoredValueProbe.Text(leader.Raw(cancellationToken)?.Value)).IsEqualTo("v");
     }
@@ -393,7 +409,11 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         await using (var leader = new Leader(registry, clock))
         {
             var admission = CreateAdmission(leader, meter);
-            await admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, Key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
+            await admission.SetEntryAsync(
+                NewOperationId(),
+                new CacheKey(CacheName, Key),
+                new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl),
+                cancellationToken);
             clock.Advance(Ttl);
             var before = (await StatusAsync(registry, cancellationToken)).LastLogIndex;
 
@@ -454,11 +474,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
     /// <returns>The admission decorator.</returns>
     private static MemoryAdmissionCacheDecorator<StoredValue> CreateAdmission(Leader leader, Meter meter)
     {
-        var gate = new PressureGate(
-            new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 10_000_000_000 }),
-            new MemoryUsageAccounting(leader.Physical),
-            "n1",
-            meter);
+        var gate = new PressureGate(new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 10_000_000_000 }), new MemoryUsageAccounting(leader.Physical), "n1", meter);
         return CachePipelineRegistration.CreateAdmissionDecorator(
             leader.Cache,
             gate,
@@ -468,7 +484,8 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
                 static r => (cacheName, _, operationId) => r.HasRecordedOutcome("n1", cacheName, operationId)));
     }
 
-    private static async Task<string> LastKindAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken) => (await RecordsAsync(registry, cancellationToken))[^1].MutationKind;
+    private static async Task<string> LastKindAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken) =>
+        (await RecordsAsync(registry, cancellationToken))[^1].MutationKind;
 
     private static async Task<List<ReplicaLogRecord>> RecordsAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken)
     {

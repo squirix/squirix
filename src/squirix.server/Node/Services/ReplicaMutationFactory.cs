@@ -64,20 +64,21 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         SelectCapacityVictim = selectCapacityVictim;
     }
 
-    internal Func<CacheKey, string, (bool Exists, CacheKey? Victim)>? InspectGrant { get; init; }
+    internal AtomicRemovalWriter AtomicRemovals => new(this);
 
-    internal Func<CacheKey, CacheKey?>? SelectCapacityVictim { get; }
-
-    internal ReplacementAdmission<StoredValue>? ReplacementAdmission { private get; init; }
-
-    internal Func<bool>? HasMemberPressure { private get; init; }
+    internal ReplicaEntryPolicy EntryPolicy { private get; init; }
 
     internal ReplicaExpiryQuorum? ExpiryQuorum { private get; init; }
 
-    internal RangeParticipant? RangeWriter { private get; init; }
-    internal ReplicaEntryPolicy EntryPolicy { private get; init; }
+    internal Func<bool>? HasMemberPressure { private get; init; }
 
-    internal AtomicRemovalWriter AtomicRemovals => new(this);
+    internal Func<CacheKey, string, (bool Exists, CacheKey? Victim)>? InspectGrant { get; init; }
+
+    internal RangeParticipant? RangeWriter { private get; init; }
+
+    internal ReplacementAdmission<StoredValue>? ReplacementAdmission { private get; init; }
+
+    internal Func<CacheKey, CacheKey?>? SelectCapacityVictim { get; }
 
     /// <inheritdoc />
     public PreparedReplicaMutation Rebuild(FollowerLogEntry entry)
@@ -279,6 +280,29 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         return Build(cacheName, record, index, key, decision.Entry);
     }
 
+    internal async ValueTask<PreparedReplicaMutation> PrepareReplaceEntryAsync(
+        string operationId,
+        string cacheName,
+        string key,
+        NodeCacheEntry<StoredValue> entry,
+        ulong index,
+        CancellationToken cancellationToken)
+    {
+        var current = await _local.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
+        var now = DecisionTime(current, entry.ExpectedVersion == null && UsesRelativeTime(entry));
+        if (entry.ExpectedVersion != null && !EntryPolicy.IsDynamic)
+            throw new ServerCallException(FrameStatus.Unimplemented, "Versioned updates require a dynamic replica group.");
+
+        var decision = ReplicaMutationDecisions.DecideReplaceEntry(current, entry, now);
+        if (decision.Entry != null && ReplacementAdmission is { } admission)
+        {
+            var replacement = entry.ExpectedVersion != null ? new NodeCacheEntry<StoredValue>(entry.Value, current!.Version, current.ExpiresUtc, tags: current.Tags) : entry;
+            admission.Check(new CacheKey(cacheName, key), current!, replacement, HasMemberPressure);
+        }
+
+        return BuildUpdate(operationId, cacheName, key, index, now, ReplicaOperationFingerprints.ReplaceEntry(operationId, cacheName, key, entry), in decision);
+    }
+
     /// <summary>Prepares a replicated unconditional write.</summary>
     /// <param name="operationId">Client operation identifier.</param>
     /// <param name="cacheName">Target cache name.</param>
@@ -420,31 +444,6 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         return BuildUpdate(operationId, cacheName, key, index, now, ReplicaOperationFingerprints.Update(operationId, cacheName, key, in value), in decision);
     }
 
-    internal async ValueTask<PreparedReplicaMutation> PrepareReplaceEntryAsync(
-        string operationId,
-        string cacheName,
-        string key,
-        NodeCacheEntry<StoredValue> entry,
-        ulong index,
-        CancellationToken cancellationToken)
-    {
-        var current = await _local.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
-        var now = DecisionTime(current, entry.ExpectedVersion == null && UsesRelativeTime(entry));
-        if (entry.ExpectedVersion != null && !EntryPolicy.IsDynamic)
-            throw new ServerCallException(FrameStatus.Unimplemented, "Versioned updates require a dynamic replica group.");
-
-        var decision = ReplicaMutationDecisions.DecideReplaceEntry(current, entry, now);
-        if (decision.Entry != null && ReplacementAdmission is { } admission)
-        {
-            var replacement = entry.ExpectedVersion != null
-                ? new NodeCacheEntry<StoredValue>(entry.Value, current!.Version, current.ExpiresUtc, tags: current.Tags)
-                : entry;
-            admission.Check(new CacheKey(cacheName, key), current!, replacement, HasMemberPressure);
-        }
-
-        return BuildUpdate(operationId, cacheName, key, index, now, ReplicaOperationFingerprints.ReplaceEntry(operationId, cacheName, key, entry), in decision);
-    }
-
     private static ReplicaLogRecord DecodeRecord(ReadOnlyMemory<byte> payload, ulong logIndex) => ReplicaLogCodec.DecodeBorrowed(payload) ??
                                                                                                   ThrowHelper.Throw<ReplicaLogRecord>(
                                                                                                       new InvalidDataException(
@@ -460,63 +459,10 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     private static bool UsesRelativeTime(NodeCacheEntry<StoredValue> entry) =>
         entry.Expiration != null || entry.PendingWrite is { HasSlidingExpiration: true } or { TtlTicks: not null };
 
-    private DateTime DecisionTime(NodeCacheEntry<StoredValue>? current, bool relative = false)
-    {
-        var now = _clock.GetUtcNow().UtcDateTime;
-        if (ExpiryQuorum == null)
-            return now;
-
-        ExpiryQuorum.RequireAgreement(current?.ExpiresUtc, now);
-        if (!relative)
-            return now;
-
-        var start = ExpiryQuorum.RelativeStart(now, _log, _groupId);
-        return current?.ExpiresUtc is { } deadline && (start >= deadline) != (now >= deadline)
-            ? throw ServerOpContract.ExpirationPending(new InvalidOperationException("The deadline crossed during expiration preparation."))
-            : start;
-    }
-
-    private PreparedReplicaMutation RebuildControl(in FollowerLogEntry entry)
-    {
-        if (!EntryPolicy.IsDynamic || !EntryPolicy.IsWellFormed(_groupId, in entry))
-            throw new InvalidDataException($"Replica log entry {entry.LogIndex} carries an invalid control record.");
-
-        var identity = new ReplicaOperationIdentity(
-            _groupId, GroupRecordKinds.ControlScope, ReplicaLeaderOperationId.Create(entry.Term, entry.LogIndex), SHA256.HashData(entry.PayloadSpan));
-        var payload = new ReplicaMutationPayload(entry.Payload, ReadOnlyMemory<byte>.Empty, Crc32C.Compute(entry.PayloadSpan));
-        return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload) { IsControlRecord = true };
-    }
-
-    private PreparedReplicaMutation BuildUpdate(
-        string operationId,
-        string cacheName,
-        string key,
-        ulong index,
-        DateTime now,
-        byte[] fingerprint,
-        in ReplicaMutationDecisions.ReplicaDecision decision)
-    {
-        var record = new ReplicaLogRecord(
-            index,
-            _term,
-            operationId,
-            cacheName,
-            fingerprint,
-            GroupRecordKinds.UserMutation,
-            cacheName,
-            ReadOnlyMemory<byte>.Empty,
-            ReplicaMutationKinds.Update,
-            ReadOnlyMemory<byte>.Empty,
-            decision.Outcome,
-            decision.ExpiresUtcTicks,
-            now.Ticks,
-            0);
-        return Build(cacheName, record, index, key, decision.Entry);
-    }
-
     /// <summary>Encodes a decided record and checks that its effect agrees with its outcome.</summary>
     /// <remarks>
-    /// Only the shape is checked: the entry the decision just encoded is not decoded again on every write. The mutation retains its fingerprint, immutable outcome and canonical payload without copying them.
+    /// Only the shape is checked: the entry the decision just encoded is not decoded again on every write. The mutation retains its fingerprint, immutable outcome and canonical payload
+    /// without copying them.
     /// </remarks>
     /// <param name="scope">Operation scope.</param>
     /// <param name="record">The decided record.</param>
@@ -587,10 +533,68 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         return receiptBytes == 0 ? prepared : prepared with { RangeReceiptBytes = receiptBytes };
     }
 
+    private PreparedReplicaMutation BuildUpdate(
+        string operationId,
+        string cacheName,
+        string key,
+        ulong index,
+        DateTime now,
+        byte[] fingerprint,
+        in ReplicaMutationDecisions.ReplicaDecision decision)
+    {
+        var record = new ReplicaLogRecord(
+            index,
+            _term,
+            operationId,
+            cacheName,
+            fingerprint,
+            GroupRecordKinds.UserMutation,
+            cacheName,
+            ReadOnlyMemory<byte>.Empty,
+            ReplicaMutationKinds.Update,
+            ReadOnlyMemory<byte>.Empty,
+            decision.Outcome,
+            decision.ExpiresUtcTicks,
+            now.Ticks,
+            0);
+        return Build(cacheName, record, index, key, decision.Entry);
+    }
+
+    private DateTime DecisionTime(NodeCacheEntry<StoredValue>? current, bool relative = false)
+    {
+        var now = _clock.GetUtcNow().UtcDateTime;
+        if (ExpiryQuorum == null)
+            return now;
+
+        ExpiryQuorum.RequireAgreement(current?.ExpiresUtc, now);
+        if (!relative)
+            return now;
+
+        var start = ExpiryQuorum.RelativeStart(now, _log, _groupId);
+        return current?.ExpiresUtc is { } deadline && start >= deadline != now >= deadline
+            ? throw ServerOpContract.ExpirationPending(new InvalidOperationException("The deadline crossed during expiration preparation."))
+            : start;
+    }
+
+    private PreparedReplicaMutation RebuildControl(in FollowerLogEntry entry)
+    {
+        if (!EntryPolicy.IsDynamic || !EntryPolicy.IsWellFormed(_groupId, in entry))
+            throw new InvalidDataException($"Replica log entry {entry.LogIndex} carries an invalid control record.");
+
+        var identity = new ReplicaOperationIdentity(
+            _groupId,
+            GroupRecordKinds.ControlScope,
+            ReplicaLeaderOperationId.Create(entry.Term, entry.LogIndex),
+            SHA256.HashData(entry.PayloadSpan));
+        var payload = new ReplicaMutationPayload(entry.Payload, ReadOnlyMemory<byte>.Empty, Crc32C.Compute(entry.PayloadSpan));
+        return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload) { IsControlRecord = true };
+    }
+
     private ReplicaLogRecord WithCapacityVictim(ReplicaLogRecord record, string? key, PreparedJournalEntryBase? entry)
     {
         if ((RangeWriter != null || SelectCapacityVictim != null) && key != null && entry != null &&
-            (string.Equals(record.MutationKind, ReplicaMutationKinds.Set, StringComparison.Ordinal) || string.Equals(record.MutationKind, ReplicaMutationKinds.TryAdd, StringComparison.Ordinal)))
+            (string.Equals(record.MutationKind, ReplicaMutationKinds.Set, StringComparison.Ordinal) ||
+             string.Equals(record.MutationKind, ReplicaMutationKinds.TryAdd, StringComparison.Ordinal)))
         {
             var address = new CacheKey(record.CacheName, key);
             var victim = RangeWriter != null ? RangeWriter.SelectVictim(address, InspectGrant) : SelectCapacityVictim!(address);

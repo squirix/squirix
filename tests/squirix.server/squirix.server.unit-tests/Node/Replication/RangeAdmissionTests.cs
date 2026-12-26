@@ -18,29 +18,6 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 /// <summary>Range membership and its persisted mirror agree on the same peer contract.</summary>
 public sealed class RangeAdmissionTests
 {
-    /// <summary>A fresh node must support the complete CP policy before creating a request.</summary>
-    [Test]
-    public void RejectsUnsafeJoinPolicy()
-    {
-        CatalogHosting.RequireRangeJoinPolicy(Options(3));
-        CatalogHosting.RequireRangeJoinPolicy(Options(4));
-        CatalogHosting.RequireRangeJoinPolicy(Options(5));
-        foreach (var invalid in new[] { Options(1), Options(2), Options(6), Options(3, false), Options(5, failover: false), Options(3, reads: false) })
-            _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(invalid, static item => CatalogHosting.RequireRangeJoinPolicy(item));
-        return;
-
-        static TopologyOptions Options(int count, bool replication = true, bool failover = true, bool reads = true)
-        {
-            return new TopologyOptions(Array.Empty<ServerPeer>())
-            {
-                ReplicaCount = count,
-                ReplicationEnabled = replication,
-                AutomaticFailoverEnabled = failover,
-                QuorumReadsEnabled = reads,
-            };
-        }
-    }
-
     /// <summary>Four data voters retain a separate three-voter catalog and reject an incorrect joining width.</summary>
     [Test]
     public async Task FourVotersRequireThreeMatchingSurvivors()
@@ -81,18 +58,41 @@ public sealed class RangeAdmissionTests
         _ = await Assert.That(members.ApplyAdmission(request, "d", 3).Admission).IsEqualTo(admitted);
         _ = await Assert.That(members.FindReceipt(request, "c")).IsNull();
         foreach (var invalid in new[]
-        {
-            request with { ProtocolVersion = 1, Agreement = null },
-            request with { ProtocolVersion = 1 },
-            request with { ExpectedReplicaCount = 0 },
-            request with { ExpectedReplicaCount = 5 },
-            request with { Agreement = null },
-            request with { Agreement = Convert.ToHexString(RangeVolume.Agreement(Id(11))) },
-            request with { Agreement = "00" + request.Agreement![2..] },
-        })
+                 {
+                     request with { ProtocolVersion = 1, Agreement = null },
+                     request with { ProtocolVersion = 1 },
+                     request with { ExpectedReplicaCount = 0 },
+                     request with { ExpectedReplicaCount = 5 },
+                     request with { Agreement = null },
+                     request with { Agreement = Convert.ToHexString(RangeVolume.Agreement(Id(11))) },
+                     request with { Agreement = "00" + request.Agreement![2..] },
+                 })
         {
             _ = await Assert.That(genesis.ApplyAdmission(invalid, "d", 2).Admission).IsNull();
             _ = await Assert.That(members.FindReceipt(invalid, "d")).IsNull();
+        }
+    }
+
+    /// <summary>A fresh node must support the complete CP policy before creating a request.</summary>
+    [Test]
+    public void RejectsUnsafeJoinPolicy()
+    {
+        CatalogHosting.RequireRangeJoinPolicy(Options(3));
+        CatalogHosting.RequireRangeJoinPolicy(Options(4));
+        CatalogHosting.RequireRangeJoinPolicy(Options(5));
+        foreach (var invalid in new[] { Options(1), Options(2), Options(6), Options(3, false), Options(5, failover: false), Options(3, reads: false) })
+            _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(invalid, static item => CatalogHosting.RequireRangeJoinPolicy(item));
+        return;
+
+        static TopologyOptions Options(int count, bool replication = true, bool failover = true, bool reads = true)
+        {
+            return new TopologyOptions(Array.Empty<ServerPeer>())
+            {
+                ReplicaCount = count,
+                ReplicationEnabled = replication,
+                AutomaticFailoverEnabled = failover,
+                QuorumReadsEnabled = reads,
+            };
         }
     }
 
@@ -152,8 +152,19 @@ public sealed class RangeAdmissionTests
         _ = await Assert.That(reopened.Current.Ranges).IsNotNull();
     }
 
-    private static async Task RejectAsync(Task attempt, CancellationToken token) =>
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(attempt, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+    private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) => new(
+        node.NodeId,
+        node.Incarnation,
+        node.NodeId,
+        node.NodeId,
+        true,
+        64,
+        32,
+        new RangePlacementResources(100, 100, 100, 100, 100),
+        default,
+        new RangePlacementResources(1, 1, 1, 1, 1));
+
+    private static Guid Id(int index) => new(index, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static GenesisManifest Manifest()
     {
@@ -162,19 +173,6 @@ public sealed class RangeAdmissionTests
         return new GenesisManifest(2, Id(9), [.. hosts]) { InitialGroups = 1, PlacementBudget = budget }.Canonicalize();
     }
 
-    private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
-        new(
-            node.NodeId,
-            node.Incarnation,
-            node.NodeId,
-            node.NodeId,
-            true,
-            64,
-            32,
-            new RangePlacementResources(100, 100, 100, 100, 100),
-            default,
-            new RangePlacementResources(1, 1, 1, 1, 1));
-
     private static CatalogNodeIdentity Node(string node, int incarnation) => new(
         node,
         Id(incarnation),
@@ -182,5 +180,6 @@ public sealed class RangeAdmissionTests
         new Uri($"https://{node}.example:6000"),
         new Uri($"rediss://{node}.example:7200"));
 
-    private static Guid Id(int index) => new(index, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private static async Task RejectAsync(Task attempt, CancellationToken token) =>
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(attempt, TimeSpan.FromSeconds(10), TimeProvider.System, token);
 }

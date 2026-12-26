@@ -382,7 +382,11 @@ public sealed class ReplicaFollowerSenderCommitIndexTests : ServerUnitTestBase
     /// <param name="index">The zero-based arrival number of the call.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The call, once it arrived.</returns>
-    private static async Task<ParkingFollowerGateway.Call> AdvanceUntilCallAsync(FakeTimeProvider time, ParkingFollowerGateway gateway, int index, CancellationToken cancellationToken)
+    private static async Task<ParkingFollowerGateway.Call> AdvanceUntilCallAsync(
+        FakeTimeProvider time,
+        ParkingFollowerGateway gateway,
+        int index,
+        CancellationToken cancellationToken)
     {
         var arrival = gateway.CallAsync(index);
         for (var step = 0; step < MaxClockSteps && !arrival.IsCompleted; step++)

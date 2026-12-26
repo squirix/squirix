@@ -21,11 +21,11 @@ namespace Squirix.Server.Acorin;
     Justification = "Each member is one gated entry point of the node-cache facade over its groups; moving some to another type would split the groups-owned invariants.")]
 internal sealed partial class NodeCache<T>
 {
-    private readonly Group<T>[] _groups;
-    private readonly Lock _deadlineListingLock = new();
     private readonly MemoryStore? _backing;
     private readonly PayloadStore.BackingCompaction? _compaction;
+    private readonly Lock _deadlineListingLock = new();
     private readonly AdmissionBounds _eviction;
+    private readonly Group<T>[] _groups;
 
     internal NodeCache(
         TimeProvider timeProvider,
@@ -93,6 +93,16 @@ internal sealed partial class NodeCache<T>
 
     internal bool HasCapacity => _eviction.Capacity != null;
 
+    internal ReadOnlyMemory<byte>? AccessDistributed(SlotKey key, bool refresh, CancellationToken cancellationToken)
+    {
+        using var encoded = PrepareMutation(key, stackalloc byte[256], out var group, out var prepared);
+        return group.AccessDistributed(key, refresh, cancellationToken, in prepared);
+    }
+
+    internal bool CanReadWithoutRenewal(SlotEntry<T> entry) => _groups[0].CanReadWithoutRenewal(entry);
+
+    internal bool CanReadWithoutRenewal(T? value, DateTime? expiresUtc) => _groups[0].CanReadWithoutRenewal(value, expiresUtc);
+
     internal IAsyncEnumerable<(SlotKey Key, SlotEntry<T> Entry)> EnumerateLiveAsync(CancellationToken cancellationToken) => _groups.Length == 1
         ? _groups[0].Snapshot.EnumerateLiveAsync(cancellationToken)
         : Snapshots.LiveEntriesAsync(_groups, cancellationToken);
@@ -101,32 +111,14 @@ internal sealed partial class NodeCache<T>
         ? _groups[0].Snapshot.EnumerateLiveKeysAsync(cancellationToken, includeExpired)
         : Snapshots.LiveKeysAsync(_groups, cancellationToken, includeExpired);
 
-    internal SlotEntry<T>? GetEntryRaw(SlotKey key, CancellationToken cancellationToken) =>
-        TryRead(key, false, cancellationToken, out var read) ? read.ToSlotEntry() : null;
-
-    internal IReadOnlyList<SlotKey> ListExpired(DateTime nowUtc, int max, Func<SlotKey, bool> include)
-    {
-        lock (_deadlineListingLock)
-            return Group<T>.DeadlineIndex.ListAcrossGroups(_groups, nowUtc, max, include);
-    }
-
-    internal int RemoveExpired()
-    {
-        var removed = 0;
-        foreach (var group in _groups)
-            removed += group.ExpiredKeys.RemoveExpired();
-        return removed;
-    }
-
     internal SlotEntry<T>? GetEntry(SlotKey key, CancellationToken cancellationToken) => TryRead(key, true, cancellationToken, out var read) ? read.ToSlotEntry() : null;
+
+    internal SlotEntry<T>? GetEntryRaw(SlotKey key, CancellationToken cancellationToken) => TryRead(key, false, cancellationToken, out var read) ? read.ToSlotEntry() : null;
 
     internal CacheEntryRead<T>? GetEntryRead(SlotKey key, CancellationToken cancellationToken) => TryRead(key, true, cancellationToken, out var read) ? read : null;
 
     internal SlotReadResult<T> GetValue(SlotKey key, CancellationToken cancellationToken) =>
         TryRead(key, true, cancellationToken, out var read) ? new SlotReadResult<T>(true, read.Value) : default;
-
-    internal SlotRead<T> GetValueWithDeadline(SlotKey key, CancellationToken cancellationToken) =>
-        TryRead(key, true, cancellationToken, out var read) ? new SlotRead<T>(true, read.Value, read.ExpiresUtc) : default;
 
     internal SlotReadResult<T> GetValueUtf8(string cacheName, in SlotUtf8Key key, CancellationToken cancellationToken)
     {
@@ -135,6 +127,9 @@ internal sealed partial class NodeCache<T>
         var policyGroup = HasCapacity ? PolicyGroup(cacheName) : null;
         return TryRead(in lookup, key.Hash, policyGroup, true, out var read, key.Destination) ? new SlotReadResult<T>(true, read.Value) : default;
     }
+
+    internal SlotRead<T> GetValueWithDeadline(SlotKey key, CancellationToken cancellationToken) =>
+        TryRead(key, true, cancellationToken, out var read) ? new SlotRead<T>(true, read.Value, read.ExpiresUtc) : default;
 
     internal ValueTask InsertRecoveryAsync(SlotKey key, SlotEntry<T> entry, CancellationToken cancellationToken, int? encodedLength = null) =>
         InsertRecoveryAsync(key, entry.ToEntryWrite(), cancellationToken, encodedLength);
@@ -145,7 +140,15 @@ internal sealed partial class NodeCache<T>
         return ValueTask.CompletedTask;
     }
 
-    internal ValueTask<bool> RemoveRecoveryAsync(SlotKey key, CancellationToken cancellationToken) => ValueTask.FromResult(Remove(key, cancellationToken));
+    internal (bool Exists, SlotKey? Victim)? InspectGrant(SlotKey key, string group) => HasCapacity ? PolicyGroup(key.Namespace).InspectGrant(key, group) : null;
+
+    internal IReadOnlyList<SlotKey> ListExpired(DateTime nowUtc, int max, Func<SlotKey, bool> include)
+    {
+        lock (_deadlineListingLock)
+            return Group<T>.DeadlineIndex.ListAcrossGroups(_groups, nowUtc, max, include);
+    }
+
+    internal int PolicyGroupIndex(string scope) => StringComparer.Ordinal.GetHashCode(scope) & (_groups.Length - 1);
 
     internal bool Remove(SlotKey key, CancellationToken cancellationToken)
     {
@@ -157,6 +160,33 @@ internal sealed partial class NodeCache<T>
     {
         using var encoded = PrepareMutation(key, stackalloc byte[256], out var group, out var prepared);
         return group.RemoveExpiration(key, cancellationToken, in prepared);
+    }
+
+    internal int RemoveExpired()
+    {
+        var removed = 0;
+        foreach (var group in _groups)
+            removed += group.ExpiredKeys.RemoveExpired();
+        return removed;
+    }
+
+    internal ValueTask<bool> RemoveRecoveryAsync(SlotKey key, CancellationToken cancellationToken) => ValueTask.FromResult(Remove(key, cancellationToken));
+
+    internal SlotKey? SelectCapacityVictim(SlotKey key) => HasCapacity ? PolicyGroup(key.Namespace).SelectCapacityVictim(key) : null;
+
+    internal SlotKey? SelectPressureVictim(string group)
+    {
+        if (!_eviction.EvictOnMemoryPressure)
+            return null;
+
+        (SlotKey Key, long Stamp)? oldest = null;
+        foreach (var partition in _groups)
+        {
+            if (partition.SelectPressureVictim(group) is { } candidate && (oldest == null || candidate.Stamp < oldest.Value.Stamp))
+                oldest = candidate;
+        }
+
+        return oldest?.Key;
     }
 
     internal void Set(SlotKey key, SlotEntry<T> entry, CancellationToken cancellationToken, int? encodedLength = null) =>
@@ -177,11 +207,9 @@ internal sealed partial class NodeCache<T>
     internal bool TryAdd(SlotKey key, EntryWrite<T> entry, CancellationToken cancellationToken, int? encodedLength = null) =>
         Upsert(key, entry, encodedLength, WriteKind.TryAdd, cancellationToken);
 
-    internal bool TryReplace(SlotKey key, SlotEntry<T> entry, CancellationToken cancellationToken) =>
-        TryReplace(key, entry.ToEntryWrite(), cancellationToken);
+    internal bool TryReplace(SlotKey key, SlotEntry<T> entry, CancellationToken cancellationToken) => TryReplace(key, entry.ToEntryWrite(), cancellationToken);
 
-    internal bool TryReplace(SlotKey key, EntryWrite<T> entry, CancellationToken cancellationToken) =>
-        Upsert(key, entry, null, WriteKind.TryReplace, cancellationToken);
+    internal bool TryReplace(SlotKey key, EntryWrite<T> entry, CancellationToken cancellationToken) => Upsert(key, entry, null, WriteKind.TryReplace, cancellationToken);
 
     internal bool Update(SlotKey key, T? value, CancellationToken cancellationToken)
     {
@@ -199,36 +227,6 @@ internal sealed partial class NodeCache<T>
                     throw;
             }
         }
-    }
-
-    internal bool CanReadWithoutRenewal(SlotEntry<T> entry) => _groups[0].CanReadWithoutRenewal(entry);
-
-    internal bool CanReadWithoutRenewal(T? value, DateTime? expiresUtc) => _groups[0].CanReadWithoutRenewal(value, expiresUtc);
-
-    internal ReadOnlyMemory<byte>? AccessDistributed(SlotKey key, bool refresh, CancellationToken cancellationToken)
-    {
-        using var encoded = PrepareMutation(key, stackalloc byte[256], out var group, out var prepared);
-        return group.AccessDistributed(key, refresh, cancellationToken, in prepared);
-    }
-
-    internal SlotKey? SelectCapacityVictim(SlotKey key) => HasCapacity ? PolicyGroup(key.Namespace).SelectCapacityVictim(key) : null;
-
-    internal (bool Exists, SlotKey? Victim)? InspectGrant(SlotKey key, string group) =>
-        HasCapacity ? PolicyGroup(key.Namespace).InspectGrant(key, group) : null;
-
-    internal SlotKey? SelectPressureVictim(string group)
-    {
-        if (!_eviction.EvictOnMemoryPressure)
-            return null;
-
-        (SlotKey Key, long Stamp)? oldest = null;
-        foreach (var partition in _groups)
-        {
-            if (partition.SelectPressureVictim(group) is { } candidate && (oldest == null || candidate.Stamp < oldest.Value.Stamp))
-                oldest = candidate;
-        }
-
-        return oldest?.Key;
     }
 
     internal bool Upsert(SlotKey key, SlotEntry<T> entry, int? encodedLength, WriteKind writeKind, CancellationToken cancellationToken, SlotKey? victim = null) =>
@@ -253,7 +251,10 @@ internal sealed partial class NodeCache<T>
         }
     }
 
-    internal int PolicyGroupIndex(string scope) => StringComparer.Ordinal.GetHashCode(scope) & (_groups.Length - 1);
+    /// <summary>Keep capacity writes and their victims under one lock. A handoff changes the eviction queue, never the physical partition.</summary>
+    /// <param name="scope">The policy namespace.</param>
+    /// <returns>The group responsible for this eviction scope.</returns>
+    private Group<T> PolicyGroup(string scope) => _groups[PolicyGroupIndex(scope)];
 
     private KeyedSlotIndex<T>.EncodedKey PrepareMutation(SlotKey key, Span<byte> scratch, out Group<T> group, out PreparedAcorinKey prepared)
     {
@@ -293,16 +294,9 @@ internal sealed partial class NodeCache<T>
         return group.Reader.TryRead(in lookup, textHash, live, out read, in prepared);
     }
 
-    /// <summary>Keep capacity writes and their victims under one lock. A handoff changes the eviction queue, never the physical partition.</summary>
-    /// <param name="scope">The policy namespace.</param>
-    /// <returns>The group responsible for this eviction scope.</returns>
-    private Group<T> PolicyGroup(string scope) => _groups[PolicyGroupIndex(scope)];
-
     private static class Snapshots
     {
-        internal static async IAsyncEnumerable<(SlotKey Key, SlotEntry<T> Entry)> LiveEntriesAsync(
-            Group<T>[] groups,
-            [EnumeratorCancellation] CancellationToken cancellationToken)
+        internal static async IAsyncEnumerable<(SlotKey Key, SlotEntry<T> Entry)> LiveEntriesAsync(Group<T>[] groups, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             foreach (var group in groups)
             {

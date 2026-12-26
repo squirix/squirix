@@ -15,10 +15,10 @@ internal static class LeaderAuthoritySetup
     /// <summary>The span of one leader tick of <see cref="LeadForAsync" />.</summary>
     internal static readonly TimeSpan Slice = TimeSpan.FromMilliseconds(400);
 
+    internal static readonly string[] Three = ["n2", "n1", "n3"];
+
     /// <summary>The smallest step of fake time.</summary>
     internal static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(1);
-
-    internal static readonly string[] Three = ["n2", "n1", "n3"];
 
     /// <summary>Starts a driver of a three-member group and runs it until it won the election after its full timeout.</summary>
     /// <param name="scope">The driver parts.</param>

@@ -403,8 +403,8 @@ internal sealed class ConnectionPump
     [StructLayout(LayoutKind.Auto)]
     internal readonly record struct RequestFrame(int Id, int Size, int Control, int? ValueBytes = null)
     {
-        internal bool RequiresMutationOrder => Unsafe.BitCast<int, BinaryOperation>(Frames.ReadOperationId(Control))
-            is not (BinaryOperation.GetDistributed or BinaryOperation.GetValue);
+        internal bool RequiresMutationOrder =>
+            Unsafe.BitCast<int, BinaryOperation>(Frames.ReadOperationId(Control)) is not (BinaryOperation.GetDistributed or BinaryOperation.GetValue);
     }
 
     private readonly record struct FrameBody(byte[] Bytes, int Offset = 0, ReadPage? Page = null)
@@ -444,13 +444,7 @@ internal sealed class ConnectionPump
 
     private readonly record struct PendingResponse(int Slot, int Id, BinaryResponse Response);
 
-    private readonly record struct QueuedCall(
-        int Slot,
-        RequestFrame Frame,
-        FrameBody Body,
-        long Received,
-        Task Predecessor,
-        TaskCompletionSource? Completion);
+    private readonly record struct QueuedCall(int Slot, RequestFrame Frame, FrameBody Body, long Received, Task Predecessor, TaskCompletionSource? Completion);
 
     [Mutable]
     private readonly record struct ResponseBatch(PendingResponse First, PendingResponse[]? Remaining, int Count)
@@ -647,6 +641,23 @@ internal sealed class ConnectionPump
 
     private static class FrameIo
     {
+        internal static RequestFrame ReadHeader(in ReadOnlySequence<byte> buffer)
+        {
+            var first = buffer.FirstSpan;
+            if (first.Length >= Frames.RequestBytes)
+                return ReadHeader(first);
+
+            Span<byte> header = stackalloc byte[Frames.RequestBytes];
+            buffer.Slice(0, Frames.RequestBytes).CopyTo(header);
+            return ReadHeader(header);
+        }
+
+        internal static RequestFrame ReadHeader(ReadOnlySpan<byte> header)
+        {
+            var (id, size, control) = Frames.ReadRequest(header);
+            return new RequestFrame(id, size, control);
+        }
+
         internal static async ValueTask<bool> ReadPartialAsync(ConnectionPump pump, PipeReader input, PartialFrame partial, CancellationToken stop)
         {
             var stream = input.AsStream(true);
@@ -679,23 +690,6 @@ internal sealed class ConnectionPump
             return true;
         }
 
-        internal static RequestFrame ReadHeader(in ReadOnlySequence<byte> buffer)
-        {
-            var first = buffer.FirstSpan;
-            if (first.Length >= Frames.RequestBytes)
-                return ReadHeader(first);
-
-            Span<byte> header = stackalloc byte[Frames.RequestBytes];
-            buffer.Slice(0, Frames.RequestBytes).CopyTo(header);
-            return ReadHeader(header);
-        }
-
-        internal static RequestFrame ReadHeader(ReadOnlySpan<byte> header)
-        {
-            var (id, size, control) = Frames.ReadRequest(header);
-            return new RequestFrame(id, size, control);
-        }
-
         private static async ValueTask<byte[]> ReadBodyAsync(Stream input, int size, CancellationToken cancellationToken)
         {
             var body = ArrayPool<byte>.Shared.Rent(size);
@@ -709,38 +703,6 @@ internal sealed class ConnectionPump
             {
                 ArrayPool<byte>.Shared.Return(body);
                 throw;
-            }
-        }
-
-        private static async ValueTask<(int Size, int ValueBytes)> ReadExtensionAsync(Stream input, CancellationToken cancellationToken)
-        {
-            var bytes = ArrayPool<byte>.Shared.Rent(Frames.ExtendedRequestBytes);
-            try
-            {
-                await input.ReadExactlyAsync(bytes.AsMemory(0, Frames.ExtendedRequestBytes), cancellationToken).ConfigureAwait(false);
-                return (Frames.ReadExtendedSize(bytes), BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(sizeof(int))));
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(bytes);
-            }
-        }
-
-        private static async ValueTask SkipBodyAsync(Stream input, int size, CancellationToken cancellationToken)
-        {
-            var buffer = ArrayPool<byte>.Shared.Rent(Frames.MaxBatchBytes);
-            try
-            {
-                while (size > 0)
-                {
-                    var length = Math.Min(size, Frames.MaxBatchBytes);
-                    await input.ReadExactlyAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
-                    size -= length;
-                }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buffer);
             }
         }
 
@@ -774,6 +736,38 @@ internal sealed class ConnectionPump
             {
                 admission.Release(size);
                 throw;
+            }
+        }
+
+        private static async ValueTask<(int Size, int ValueBytes)> ReadExtensionAsync(Stream input, CancellationToken cancellationToken)
+        {
+            var bytes = ArrayPool<byte>.Shared.Rent(Frames.ExtendedRequestBytes);
+            try
+            {
+                await input.ReadExactlyAsync(bytes.AsMemory(0, Frames.ExtendedRequestBytes), cancellationToken).ConfigureAwait(false);
+                return (Frames.ReadExtendedSize(bytes), BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(sizeof(int))));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(bytes);
+            }
+        }
+
+        private static async ValueTask SkipBodyAsync(Stream input, int size, CancellationToken cancellationToken)
+        {
+            var buffer = ArrayPool<byte>.Shared.Rent(Frames.MaxBatchBytes);
+            try
+            {
+                while (size > 0)
+                {
+                    var length = Math.Min(size, Frames.MaxBatchBytes);
+                    await input.ReadExactlyAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+                    size -= length;
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
             }
         }
     }
@@ -912,8 +906,7 @@ internal sealed class ConnectionPump
 
         internal Task[] Jobs { get; } = new Task[MaxPending];
 
-        internal Channel<ResponseBatch> Outgoing { get; } = Channel.CreateBounded<ResponseBatch>(
-            new BoundedChannelOptions(MaxPending) { SingleReader = true });
+        internal Channel<ResponseBatch> Outgoing { get; } = Channel.CreateBounded<ResponseBatch>(new BoundedChannelOptions(MaxPending) { SingleReader = true });
 
         internal Channel<int> Slots { get; } = Channel.CreateBounded<int>(MaxPending);
     }

@@ -24,6 +24,32 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Verifies range ownership, grant accounting, and physical installation.</summary>
 public sealed partial class RangeParticipantGrantTests
 {
+    /// <summary>Catalog admission must not reserve an intent that a data-group record cannot represent.</summary>
+    [Test]
+    public async Task CatalogAndWalRejectReservedGrantIds()
+    {
+        var intent = new RangeGrantIntent(Guid.NewGuid(), "cache", Source.GroupId, Target.GroupId, 1, 1, 1, 0, 0);
+        var command = new RangeCatalogCommand(RangeCatalogAction.Grant, 6, Grant: intent);
+        var record = new RangeGrantRecord(ClusterId, new RangeGrantDecision(intent, new HandoffLogPosition(7, 2)), false, new HandoffLogPosition(2, 2));
+        _ = await Assert.That(command.HasShape()).IsTrue();
+        _ = await Assert.That(RangeGrantRecord.Decode(record.Encode())).IsEqualTo(record);
+        foreach (var invalid in new[]
+                 {
+                     intent with { Attempt = Guid.AllBitsSet },
+                     intent with { Donor = Guid.AllBitsSet },
+                     intent with { Recipient = Guid.AllBitsSet },
+                     intent with { DonorRevision = int.MaxValue },
+                     intent with { RecipientRevision = int.MaxValue },
+                     intent with { DonorConfiguration = ulong.MaxValue },
+                     intent with { RecipientConfiguration = ulong.MaxValue },
+                 })
+        {
+            _ = await Assert.That((command with { Grant = invalid }).HasShape()).IsFalse();
+            var rejected = record with { Proof = record.Proof with { Intent = invalid } };
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(rejected, static input => input.Encode());
+        }
+    }
+
     /// <summary>AR33. Recover a donor after losing the debit or refusal reply, then replay settlement against a closed catalog.</summary>
     /// <param name="refuse">Whether to refuse the grant request.</param>
     /// <param name="compact">Whether to compact before recovery.</param>
@@ -105,15 +131,16 @@ public sealed partial class RangeParticipantGrantTests
         var prefix = new RangeServingPrefix(image);
         var refused = RangeGrantEffects.Prepare(image, proof, new HandoffLogPosition(2, 2));
         _ = await Assert.That(refused.Refused).IsTrue();
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((prefix, refused), static input => RangeGrantEffects.Apply(input.prefix, input.refused with { Refused = false }));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (prefix, refused),
+            static input => RangeGrantEffects.Apply(input.prefix, input.refused with { Refused = false }));
         var earlier = RangeGrantEffects.Apply(prefix, refused);
         var removal = Removal(3);
         var freed = RangeCharges.Apply(earlier.Image, in removal, ReplicaEffectKind.Delete) with { Applied = new HandoffLogPosition(3, 2) };
         var recovered = new RangeServingPrefix(RangeGroupImage.Unpack(freed.Pack()));
         _ = await Assert.That(recovered.Image.Grants[0].Charged).IsEqualTo(0);
         _ = await Assert.That(recovered.Image.Grants[0].Effective).IsEqualTo(2);
-        _ = await Assert.That(RangeGrantEffects.Result(recovered.Image, proof))
-            .IsEqualTo(new RangeGrantResult(intent.Attempt, Source.GroupId, refused.Position, true));
+        _ = await Assert.That(RangeGrantEffects.Result(recovered.Image, proof)).IsEqualTo(new RangeGrantResult(intent.Attempt, Source.GroupId, refused.Position, true));
         var retry = RangeGrantEffects.Prepare(recovered.Image, proof, new HandoffLogPosition(4, 3));
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((recovered, retry), static input => RangeGrantEffects.Apply(input.recovered, input.retry));
         var forged = proof with { Decision = new HandoffLogPosition(8, 2), DonorResult = refused.Position, Credit = new HandoffLogPosition(2, 2), CreditedAt = 9 };
@@ -184,32 +211,6 @@ public sealed partial class RangeParticipantGrantTests
         _ = await Assert.That(RangeGrantEffects.MatchesCatalog(RangeGroupImage.Unpack(valid.Pack()), catalog)).IsTrue();
     }
 
-    /// <summary>Catalog admission must not reserve an intent that a data-group record cannot represent.</summary>
-    [Test]
-    public async Task CatalogAndWalRejectReservedGrantIds()
-    {
-        var intent = new RangeGrantIntent(Guid.NewGuid(), "cache", Source.GroupId, Target.GroupId, 1, 1, 1, 0, 0);
-        var command = new RangeCatalogCommand(RangeCatalogAction.Grant, 6, Grant: intent);
-        var record = new RangeGrantRecord(ClusterId, new RangeGrantDecision(intent, new HandoffLogPosition(7, 2)), false, new HandoffLogPosition(2, 2));
-        _ = await Assert.That(command.HasShape()).IsTrue();
-        _ = await Assert.That(RangeGrantRecord.Decode(record.Encode())).IsEqualTo(record);
-        foreach (var invalid in new[]
-        {
-            intent with { Attempt = Guid.AllBitsSet },
-            intent with { Donor = Guid.AllBitsSet },
-            intent with { Recipient = Guid.AllBitsSet },
-            intent with { DonorRevision = int.MaxValue },
-            intent with { RecipientRevision = int.MaxValue },
-            intent with { DonorConfiguration = ulong.MaxValue },
-            intent with { RecipientConfiguration = ulong.MaxValue },
-        })
-        {
-            _ = await Assert.That((command with { Grant = invalid }).HasShape()).IsFalse();
-            var rejected = record with { Proof = record.Proof with { Intent = invalid } };
-            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(rejected, static input => input.Encode());
-        }
-    }
-
     private static async Task AppendGrantAsync(IFollowerLog log, RangeGrantRecord record, CancellationToken token)
     {
         var index = record.Position.Index;
@@ -227,6 +228,24 @@ public sealed partial class RangeParticipantGrantTests
 
     private static class GrantChecks
     {
+        internal static async Task<RangeGrantDecision> CreditAsync(Guid recipient, RangeGrantDecision proof, RangeGrantIntent intent)
+        {
+            var target = new RangeServingPrefix(
+                new RangeGroupImage(ClusterId, recipient, 1, new HandoffLogPosition(1, 1), [], [], [], [])
+                {
+                    Quota = new RangeQuotaShare(4, 2),
+                });
+            var credit = RangeGrantEffects.Prepare(target.Image, proof, new HandoffLogPosition(2, 3));
+            var credited = RangeGrantEffects.Apply(target, RangeGrantRecord.Decode(credit.Encode()));
+            var saved = new RangeServingPrefix(RangeGroupImage.Unpack(credited.Image.Pack()));
+            _ = await Assert.That(saved.Image.Grants[0].Effective).IsEqualTo(3);
+            _ = await Assert.That(RangeGrantEffects.Result(saved.Image, proof)).IsEqualTo(new RangeGrantResult(intent.Attempt, recipient, credit.Position, false));
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+                (saved, credit),
+                static input => RangeGrantEffects.Apply(input.saved, input.credit with { Position = new HandoffLogPosition(3, 3) }));
+            return proof with { Credit = credit.Position, CreditedAt = 9 };
+        }
+
         internal static async Task ReserveGrantAsync(
             string root,
             CatalogGroupPlan donor,
@@ -245,7 +264,9 @@ public sealed partial class RangeParticipantGrantTests
             var initial = await participant.RestoreAsync(log, 1, token);
             var command = RangeGrantEffects.Prepare(initial!.Image, proof, first);
             _ = await Assert.That(command.Refused).IsEqualTo(refuse);
-            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((initial, command, refuse), static input => RangeGrantEffects.Apply(input.initial, input.command with { Refused = !input.refuse }));
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+                (initial, command, refuse),
+                static input => RangeGrantEffects.Apply(input.initial, input.command with { Refused = !input.refuse }));
             await AppendGrantAsync(log, command, token);
             var applied = participant.ApplyGrant(command);
             _ = await log.AdvanceAppliedAsync(2, token);
@@ -255,22 +276,6 @@ public sealed partial class RangeParticipantGrantTests
                 log.BindRangeCapture(ClusterId, participant.CaptureForTransfer);
                 _ = await Assert.That(await log.CompactThroughAsync(2, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
             }
-        }
-
-        internal static async Task<RangeGrantDecision> CreditAsync(Guid recipient, RangeGrantDecision proof, RangeGrantIntent intent)
-        {
-            var target = new RangeServingPrefix(new RangeGroupImage(ClusterId, recipient, 1, new HandoffLogPosition(1, 1), [], [], [], [])
-            {
-                Quota = new RangeQuotaShare(4, 2),
-            });
-            var credit = RangeGrantEffects.Prepare(target.Image, proof, new HandoffLogPosition(2, 3));
-            var credited = RangeGrantEffects.Apply(target, RangeGrantRecord.Decode(credit.Encode()));
-            var saved = new RangeServingPrefix(RangeGroupImage.Unpack(credited.Image.Pack()));
-            _ = await Assert.That(saved.Image.Grants[0].Effective).IsEqualTo(3);
-            _ = await Assert.That(RangeGrantEffects.Result(saved.Image, proof))
-                .IsEqualTo(new RangeGrantResult(intent.Attempt, recipient, credit.Position, false));
-            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((saved, credit), static input => RangeGrantEffects.Apply(input.saved, input.credit with { Position = new HandoffLogPosition(3, 3) }));
-            return proof with { Credit = credit.Position, CreditedAt = 9 };
         }
 
         internal static async Task VerifyGrantAsync(

@@ -30,31 +30,136 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan Wait = TimeSpan.FromMinutes(5);
 
-    /// <summary>The same records applied to two caches whose clocks are apart write identical entries.</summary>
+    /// <summary>A try-add decided false while the key was live stays rejected when applied after the key expired.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task SkewedClocksApplyIdenticalEntries(CancellationToken cancellationToken)
+    public async Task AddExpiringBeforeApplyStaysRejected(CancellationToken cancellationToken)
+    {
+        var harness = new Harness(new FakeTimeProvider());
+        await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("a"), 1, harness.Now.Add(Ttl)), cancellationToken);
+        var prepared = await harness.Factory.PrepareTryAddAsync("op-2", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("b")), 2UL, cancellationToken);
+
+        harness.Clock.Advance(Wait);
+        await harness.ApplyAsync(prepared, cancellationToken);
+
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(prepared.OutcomePayload)).IsFalse();
+        _ = await Assert.That(StoredValueProbe.Text(harness.Raw(cancellationToken)?.Value)).IsEqualTo("a");
+    }
+
+    /// <summary>A key that is live, or absent, needs no tombstone; the live entry is handed back.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ExpireOfLiveKeyPreparesNothing(CancellationToken cancellationToken)
+    {
+        var harness = new Harness(new FakeTimeProvider(), true);
+        var (absentTombstone, absentCurrent) = await harness.Factory.PrepareExpireAsync(CacheName, Key, 1UL, cancellationToken);
+        await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 1, harness.Now.Add(Ttl)), cancellationToken);
+
+        var (tombstone, current) = await harness.Factory.PrepareExpireAsync(CacheName, Key, 2UL, cancellationToken);
+
+        _ = await Assert.That(absentTombstone).IsNull();
+        _ = await Assert.That(absentCurrent).IsNull();
+        _ = await Assert.That(tombstone).IsNull();
+        _ = await Assert.That(StoredValueProbe.Text(current?.Value)).IsEqualTo("v1");
+    }
+
+    /// <summary>A tombstone takes the identity of the expired entry under the scope reserved for expiration, and reports nothing applied.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ExpireRecordCarriesExpiredIdentity(CancellationToken cancellationToken)
+    {
+        var harness = new Harness(new FakeTimeProvider(), true);
+        var deadline = harness.Now.Add(Ttl);
+        await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 4, deadline), cancellationToken);
+        harness.Clock.Advance(Ttl);
+
+        var (tombstone, current) = await harness.Factory.PrepareExpireAsync(CacheName, Key, 2UL, cancellationToken);
+
+        var record = ReplicaLogCodec.DecodeBorrowed(tombstone!.CanonicalPayload);
+        _ = await Assert.That(current).IsNull();
+        _ = await Assert.That(tombstone.OperationScope).IsEqualTo(ReplicaExpirationOperationId.OperationScope);
+        _ = await Assert.That(tombstone.OperationId).IsEqualTo(ReplicaExpirationOperationId.Create("g1", CacheName, Key, 4, deadline));
+        _ = await Assert.That(record?.MutationKind).IsEqualTo(ReplicaMutationKinds.Expire);
+        _ = await Assert.That(record?.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(tombstone.OutcomePayload)).IsFalse();
+    }
+
+    /// <summary>The leader decides expiry once: the tombstone it commits deletes the key on replicas whose clocks are apart, and before it the key stays.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ExpireRecordDeletesOnSkewedClocks(CancellationToken cancellationToken)
     {
         var leaderClock = new FakeTimeProvider();
-        var leader = new Harness(leaderClock);
-        var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["t"] = "1" }.ToFrozenDictionary(StringComparer.Ordinal);
-        var records = new List<PreparedReplicaMutation>();
-        await LeaderAppliesAsync(leader, records, leader.Factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 3, null, Ttl * 10, tags), 1UL), cancellationToken);
-        await LeaderAppliesAsync(leader, records, await leader.Factory.PrepareTouchAsync("op-2", CacheName, Key, Ttl * 20, 2UL, cancellationToken), cancellationToken);
-        await LeaderAppliesAsync(leader, records, await leader.Factory.PrepareUpdateAsync("op-3", CacheName, Key, StoredValue.FromText("v2"), 3UL, cancellationToken), cancellationToken);
-        await LeaderAppliesAsync(leader, records, await leader.Factory.PrepareTryAddAsync("op-4", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v3")), 4UL, cancellationToken), cancellationToken);
+        var leader = new Harness(leaderClock, true);
+        var set = leader.Factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 1, null, Ttl), 1UL);
+        await leader.ApplyAsync(set, cancellationToken);
+        var early = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(-30)), true);
+        var late = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(90)), true);
+        await early.ApplyAsync(set, cancellationToken);
+        await late.ApplyAsync(set, cancellationToken);
+        _ = await Assert.That(StoredValueProbe.Text((await late.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken))?.Value)).IsEqualTo("v1");
 
-        var early = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(-30)));
-        var late = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(30)));
-        foreach (var record in records)
+        leaderClock.Advance(Ttl);
+        var (tombstone, _) = await leader.Factory.PrepareExpireAsync(CacheName, Key, 2UL, cancellationToken);
+        await early.ApplyAsync(tombstone!, cancellationToken);
+        await late.ApplyAsync(tombstone!, cancellationToken);
+
+        _ = await Assert.That(early.Raw(cancellationToken)).IsNull();
+        _ = await Assert.That(late.Raw(cancellationToken)).IsNull();
+    }
+
+    /// <summary>A try-add writes over an expired key, and a remove of it deletes it but reports nothing removed.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ExpiredKeyCountsAsAbsentForAddAndRemove(CancellationToken cancellationToken)
+    {
+        var harness = new Harness(new FakeTimeProvider(), true);
+        await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 1, harness.Now.Add(Ttl)), cancellationToken);
+        harness.Clock.Advance(Ttl);
+
+        var add = await harness.Factory.PrepareTryAddAsync(
+            "op-2",
+            CacheName,
+            Key,
+            new NodeCacheEntry<StoredValue>(StoredValue.FromText("v2"), 1, harness.Now.Add(Ttl)),
+            2UL,
+            cancellationToken);
+        await harness.ApplyAsync(add, cancellationToken);
+        var added = harness.Raw(cancellationToken);
+        harness.Clock.Advance(Ttl);
+        var remove = await harness.Factory.PrepareRemoveAsync("op-3", CacheName, Key, 3UL, cancellationToken);
+        await harness.ApplyAsync(remove, cancellationToken);
+
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(add.OutcomePayload)).IsTrue();
+        _ = await Assert.That(StoredValueProbe.Text(added?.Value)).IsEqualTo("v2");
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(remove.OutcomePayload)).IsFalse();
+        _ = await Assert.That(harness.Raw(cancellationToken)).IsNull();
+    }
+
+    /// <summary>An update, a touch and an expiration removal that find the key expired delete it and report nothing applied.</summary>
+    /// <param name="kind">The conditional mutation kind.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>A task that completes when the test has run.</returns>
+    [Test]
+    [Arguments(ReplicaMutationKinds.Update)]
+    [Arguments(ReplicaMutationKinds.Touch)]
+    [Arguments(ReplicaMutationKinds.RemoveExpiration)]
+    public async Task ExpiredKeyFoldsIntoConditionalWrite(string kind, CancellationToken cancellationToken)
+    {
+        var harness = new Harness(new FakeTimeProvider(), true);
+        await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 1, harness.Now.Add(Ttl)), cancellationToken);
+        harness.Clock.Advance(Ttl);
+
+        var prepared = kind switch
         {
-            await early.ApplyAsync(record, cancellationToken);
-            await late.ApplyAsync(record, cancellationToken);
-        }
+            ReplicaMutationKinds.Update => await harness.Factory.PrepareUpdateAsync("op-2", CacheName, Key, StoredValue.FromText("v2"), 2UL, cancellationToken),
+            ReplicaMutationKinds.Touch => await harness.Factory.PrepareTouchAsync("op-2", CacheName, Key, Ttl, 2UL, cancellationToken),
+            _ => await harness.Factory.PrepareRemoveExpirationAsync("op-2", CacheName, Key, 2UL, cancellationToken),
+        };
+        await harness.ApplyAsync(prepared, cancellationToken);
 
-        var expected = leader.Raw(cancellationToken);
-        await AssertSameEntryAsync(early.Raw(cancellationToken), expected);
-        await AssertSameEntryAsync(late.Raw(cancellationToken), expected);
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(prepared.OutcomePayload)).IsFalse();
+        _ = await Assert.That(harness.Raw(cancellationToken)).IsNull();
     }
 
     /// <summary>A removal of the expiration decided while the key was live clears the deadline even when the key expired before the apply.</summary>
@@ -107,130 +212,43 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
         _ = await Assert.That(replica.Raw(cancellationToken)).IsNull();
     }
 
-    /// <summary>A try-add decided false while the key was live stays rejected when applied after the key expired.</summary>
+    /// <summary>The same records applied to two caches whose clocks are apart write identical entries.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task AddExpiringBeforeApplyStaysRejected(CancellationToken cancellationToken)
-    {
-        var harness = new Harness(new FakeTimeProvider());
-        await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("a"), 1, harness.Now.Add(Ttl)), cancellationToken);
-        var prepared = await harness.Factory.PrepareTryAddAsync("op-2", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("b")), 2UL, cancellationToken);
-
-        harness.Clock.Advance(Wait);
-        await harness.ApplyAsync(prepared, cancellationToken);
-
-        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(prepared.OutcomePayload)).IsFalse();
-        _ = await Assert.That(StoredValueProbe.Text(harness.Raw(cancellationToken)?.Value)).IsEqualTo("a");
-    }
-
-    /// <summary>The leader decides expiry once: the tombstone it commits deletes the key on replicas whose clocks are apart, and before it the key stays.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ExpireRecordDeletesOnSkewedClocks(CancellationToken cancellationToken)
+    public async Task SkewedClocksApplyIdenticalEntries(CancellationToken cancellationToken)
     {
         var leaderClock = new FakeTimeProvider();
-        var leader = new Harness(leaderClock, true);
-        var set = leader.Factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 1, null, Ttl), 1UL);
-        await leader.ApplyAsync(set, cancellationToken);
-        var early = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(-30)), true);
-        var late = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(90)), true);
-        await early.ApplyAsync(set, cancellationToken);
-        await late.ApplyAsync(set, cancellationToken);
-        _ = await Assert.That(StoredValueProbe.Text((await late.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken))?.Value)).IsEqualTo("v1");
+        var leader = new Harness(leaderClock);
+        var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["t"] = "1" }.ToFrozenDictionary(StringComparer.Ordinal);
+        var records = new List<PreparedReplicaMutation>();
+        await LeaderAppliesAsync(
+            leader,
+            records,
+            leader.Factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 3, null, Ttl * 10, tags), 1UL),
+            cancellationToken);
+        await LeaderAppliesAsync(leader, records, await leader.Factory.PrepareTouchAsync("op-2", CacheName, Key, Ttl * 20, 2UL, cancellationToken), cancellationToken);
+        await LeaderAppliesAsync(
+            leader,
+            records,
+            await leader.Factory.PrepareUpdateAsync("op-3", CacheName, Key, StoredValue.FromText("v2"), 3UL, cancellationToken),
+            cancellationToken);
+        await LeaderAppliesAsync(
+            leader,
+            records,
+            await leader.Factory.PrepareTryAddAsync("op-4", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v3")), 4UL, cancellationToken),
+            cancellationToken);
 
-        leaderClock.Advance(Ttl);
-        var (tombstone, _) = await leader.Factory.PrepareExpireAsync(CacheName, Key, 2UL, cancellationToken);
-        await early.ApplyAsync(tombstone!, cancellationToken);
-        await late.ApplyAsync(tombstone!, cancellationToken);
-
-        _ = await Assert.That(early.Raw(cancellationToken)).IsNull();
-        _ = await Assert.That(late.Raw(cancellationToken)).IsNull();
-    }
-
-    /// <summary>A tombstone takes the identity of the expired entry under the scope reserved for expiration, and reports nothing applied.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ExpireRecordCarriesExpiredIdentity(CancellationToken cancellationToken)
-    {
-        var harness = new Harness(new FakeTimeProvider(), true);
-        var deadline = harness.Now.Add(Ttl);
-        await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 4, deadline), cancellationToken);
-        harness.Clock.Advance(Ttl);
-
-        var (tombstone, current) = await harness.Factory.PrepareExpireAsync(CacheName, Key, 2UL, cancellationToken);
-
-        var record = ReplicaLogCodec.DecodeBorrowed(tombstone!.CanonicalPayload);
-        _ = await Assert.That(current).IsNull();
-        _ = await Assert.That(tombstone.OperationScope).IsEqualTo(ReplicaExpirationOperationId.OperationScope);
-        _ = await Assert.That(tombstone.OperationId).IsEqualTo(ReplicaExpirationOperationId.Create("g1", CacheName, Key, 4, deadline));
-        _ = await Assert.That(record?.MutationKind).IsEqualTo(ReplicaMutationKinds.Expire);
-        _ = await Assert.That(record?.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
-        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(tombstone.OutcomePayload)).IsFalse();
-    }
-
-    /// <summary>A key that is live, or absent, needs no tombstone; the live entry is handed back.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ExpireOfLiveKeyPreparesNothing(CancellationToken cancellationToken)
-    {
-        var harness = new Harness(new FakeTimeProvider(), true);
-        var (absentTombstone, absentCurrent) = await harness.Factory.PrepareExpireAsync(CacheName, Key, 1UL, cancellationToken);
-        await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 1, harness.Now.Add(Ttl)), cancellationToken);
-
-        var (tombstone, current) = await harness.Factory.PrepareExpireAsync(CacheName, Key, 2UL, cancellationToken);
-
-        _ = await Assert.That(absentTombstone).IsNull();
-        _ = await Assert.That(absentCurrent).IsNull();
-        _ = await Assert.That(tombstone).IsNull();
-        _ = await Assert.That(StoredValueProbe.Text(current?.Value)).IsEqualTo("v1");
-    }
-
-    /// <summary>An update, a touch and an expiration removal that find the key expired delete it and report nothing applied.</summary>
-    /// <param name="kind">The conditional mutation kind.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>A task that completes when the test has run.</returns>
-    [Test]
-    [Arguments(ReplicaMutationKinds.Update)]
-    [Arguments(ReplicaMutationKinds.Touch)]
-    [Arguments(ReplicaMutationKinds.RemoveExpiration)]
-    public async Task ExpiredKeyFoldsIntoConditionalWrite(string kind, CancellationToken cancellationToken)
-    {
-        var harness = new Harness(new FakeTimeProvider(), true);
-        await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 1, harness.Now.Add(Ttl)), cancellationToken);
-        harness.Clock.Advance(Ttl);
-
-        var prepared = kind switch
+        var early = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(-30)));
+        var late = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(30)));
+        foreach (var record in records)
         {
-            ReplicaMutationKinds.Update => await harness.Factory.PrepareUpdateAsync("op-2", CacheName, Key, StoredValue.FromText("v2"), 2UL, cancellationToken),
-            ReplicaMutationKinds.Touch => await harness.Factory.PrepareTouchAsync("op-2", CacheName, Key, Ttl, 2UL, cancellationToken),
-            _ => await harness.Factory.PrepareRemoveExpirationAsync("op-2", CacheName, Key, 2UL, cancellationToken),
-        };
-        await harness.ApplyAsync(prepared, cancellationToken);
+            await early.ApplyAsync(record, cancellationToken);
+            await late.ApplyAsync(record, cancellationToken);
+        }
 
-        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(prepared.OutcomePayload)).IsFalse();
-        _ = await Assert.That(harness.Raw(cancellationToken)).IsNull();
-    }
-
-    /// <summary>A try-add writes over an expired key, and a remove of it deletes it but reports nothing removed.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ExpiredKeyCountsAsAbsentForAddAndRemove(CancellationToken cancellationToken)
-    {
-        var harness = new Harness(new FakeTimeProvider(), true);
-        await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 1, harness.Now.Add(Ttl)), cancellationToken);
-        harness.Clock.Advance(Ttl);
-
-        var add = await harness.Factory.PrepareTryAddAsync("op-2", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v2"), 1, harness.Now.Add(Ttl)), 2UL, cancellationToken);
-        await harness.ApplyAsync(add, cancellationToken);
-        var added = harness.Raw(cancellationToken);
-        harness.Clock.Advance(Ttl);
-        var remove = await harness.Factory.PrepareRemoveAsync("op-3", CacheName, Key, 3UL, cancellationToken);
-        await harness.ApplyAsync(remove, cancellationToken);
-
-        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(add.OutcomePayload)).IsTrue();
-        _ = await Assert.That(StoredValueProbe.Text(added?.Value)).IsEqualTo("v2");
-        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(remove.OutcomePayload)).IsFalse();
-        _ = await Assert.That(harness.Raw(cancellationToken)).IsNull();
+        var expected = leader.Raw(cancellationToken);
+        await AssertSameEntryAsync(early.Raw(cancellationToken), expected);
+        await AssertSameEntryAsync(late.Raw(cancellationToken), expected);
     }
 
     /// <summary>A sub-millisecond TTL is rounded up to the next whole millisecond, so the entry is still live when it is decided.</summary>
@@ -321,12 +339,6 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
         _ = await Assert.That(raw?.Tags?["t"]).IsEqualTo("1");
     }
 
-    private static async Task LeaderAppliesAsync(Harness leader, List<PreparedReplicaMutation> records, PreparedReplicaMutation prepared, CancellationToken cancellationToken)
-    {
-        await leader.ApplyAsync(prepared, cancellationToken);
-        records.Add(prepared);
-    }
-
     private static async Task AssertSameEntryAsync(NodeCacheEntry<StoredValue>? actual, NodeCacheEntry<StoredValue>? expected)
     {
         var actualEntry = await Assert.That(actual).IsNotNull();
@@ -335,6 +347,12 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
         _ = await Assert.That(actualEntry.ExpiresUtc).IsEqualTo(expectedEntry.ExpiresUtc);
         _ = await Assert.That(actualEntry.Version).IsEqualTo(expectedEntry.Version);
         _ = await Assert.That(actualEntry.Tags?["t"]).IsEqualTo(expectedEntry.Tags?["t"]);
+    }
+
+    private static async Task LeaderAppliesAsync(Harness leader, List<PreparedReplicaMutation> records, PreparedReplicaMutation prepared, CancellationToken cancellationToken)
+    {
+        await leader.ApplyAsync(prepared, cancellationToken);
+        records.Add(prepared);
     }
 
     /// <summary>A cache on its own clock with the factory that prepares against it.</summary>
@@ -358,11 +376,10 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
 
         internal DateTime Now => Clock.GetUtcNow().UtcDateTime;
 
-        internal Task ApplyAsync(PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
-            ReplicaCacheApplier.ApplyAsync(
-                Cache,
-                ReplicaLogCodec.DecodeBorrowed(mutation.CanonicalPayload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record must decode.")),
-                cancellationToken);
+        internal Task ApplyAsync(PreparedReplicaMutation mutation, CancellationToken cancellationToken) => ReplicaCacheApplier.ApplyAsync(
+            Cache,
+            ReplicaLogCodec.DecodeBorrowed(mutation.CanonicalPayload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record must decode.")),
+            cancellationToken);
 
         internal NodeCacheEntry<StoredValue>? Raw(CancellationToken cancellationToken) => _physical.RawReader.GetEntryRaw(new CacheKey(CacheName, Key), cancellationToken);
 

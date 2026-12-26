@@ -23,12 +23,12 @@ namespace Squirix.Server.Benchmarks;
 [Config(typeof(ContentionBenchmarkConfig))]
 public class NodeCacheContentionBenchmarks
 {
-    private const int OperationsPerWorker = 65536;
-    private const int WriteEvery = 20;
-    private const int WorkerStride = 104729;
     private const int KeyStride = 7919;
-    private static readonly StoredValue SmallText = StoredValue.FromText("v");
+    private const int OperationsPerWorker = 65536;
+    private const int WorkerStride = 104729;
+    private const int WriteEvery = 20;
     private static readonly TimeSpan EntryTtl = TimeSpan.FromDays(1);
+    private static readonly StoredValue SmallText = StoredValue.FromText("v");
     private static readonly NodeCacheEntry<StoredValue> Template = new(SmallText, 1, null, EntryTtl);
     private ConcurrentDictionary<CacheKey, NodeCacheEntry<StoredValue>> _baseline = new();
     private ICacheOwner<StoredValue>? _bounded;
@@ -170,7 +170,12 @@ public class NodeCacheContentionBenchmarks
         for (var w = 0; w < workers; w++)
         {
             var run = new WorkerRun(this, mode, w, ready, start);
-            tasks[w] = Task.Factory.StartNew(static state => Unsafe.As<WorkerRun>(state)!.Execute(), run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            tasks[w] = Task.Factory.StartNew(
+                static state => Unsafe.As<WorkerRun>(state)!.Execute(),
+                run,
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
         }
 
         ready.Wait(CancellationToken.None);

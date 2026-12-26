@@ -17,8 +17,7 @@ internal static class PlacementLoadReport
     private const string Header = "index,due,started,completed,operation,result";
     private const int MinimumSuccesses = 10_000;
 
-    internal static async Task SaveAsync(
-        string directory, PlacementSchedule schedule, PlacementLoad.Sample[] samples, CancellationToken token)
+    internal static async Task SaveAsync(string directory, PlacementSchedule schedule, PlacementLoad.Sample[] samples, CancellationToken token)
     {
         _ = Directory.CreateDirectory(directory);
         await SaveSlotsAsync(Path.Join(directory, "placement-load.csv"), schedule, samples, token);
@@ -55,9 +54,31 @@ internal static class PlacementLoadReport
             throw new InvalidDataException("Unexpected trailing placement samples.");
 
         var expected = BuildReport(schedule, samples, digest, out var accepted);
-        return accepted && JsonNode.DeepEquals(saved, expected)
-            ? expected
-            : throw new InvalidDataException("Invalid placement trace or mismatched placement summary.");
+        return accepted && JsonNode.DeepEquals(saved, expected) ? expected : throw new InvalidDataException("Invalid placement trace or mismatched placement summary.");
+    }
+
+    private static JsonObject BuildReport(PlacementSchedule schedule, PlacementLoad.Sample[] samples, string digest, out bool accepted)
+    {
+        var warmup = Summarize(schedule, samples, 0, schedule.WarmupCount, 30, out var warmed);
+        var measurement = Summarize(schedule, samples, schedule.WarmupCount, schedule.Count, 120, out var measured);
+        accepted = samples.Length == schedule.Count && warmed && measured;
+        return new JsonObject
+        {
+            ["csvSha256"] = digest,
+            ["frequencyHz"] = Stopwatch.Frequency,
+            ["workers"] = schedule.Workers,
+            ["recorded"] = samples.Length,
+            ["warmup"] = warmup,
+            ["measurement"] = measurement,
+            ["accepted"] = accepted,
+        };
+    }
+
+    private static long Number(ReadOnlySpan<char> text)
+    {
+        return (text.Length <= 1 || text[0] != '0') && long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+            ? number
+            : throw new InvalidDataException("Invalid placement timestamp or index.");
     }
 
     private static JsonObject ParseReport(string text)
@@ -79,9 +100,7 @@ internal static class PlacementLoadReport
     {
         var row = line.AsSpan();
         Span<Range> fields = stackalloc Range[7];
-        if (row.Split(fields, ',') != 6 ||
-            Number(row[fields[0]]) != index ||
-            !row[fields[4]].SequenceEqual(schedule.IsWrite(index) ? "write" : "read"))
+        if (row.Split(fields, ',') != 6 || Number(row[fields[0]]) != index || !row[fields[4]].SequenceEqual(schedule.IsWrite(index) ? "write" : "read"))
             throw new InvalidDataException("Invalid placement sample row or operation.");
 
         var result = row[fields[5]] switch
@@ -95,32 +114,7 @@ internal static class PlacementLoadReport
         return new PlacementLoad.Sample(Number(row[fields[1]]), Number(row[fields[2]]), Number(row[fields[3]]), result);
     }
 
-    private static long Number(ReadOnlySpan<char> text)
-    {
-        return (text.Length <= 1 || text[0] != '0') && long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
-            ? number
-            : throw new InvalidDataException("Invalid placement timestamp or index.");
-    }
-
-    private static JsonObject BuildReport(PlacementSchedule schedule, PlacementLoad.Sample[] samples, string digest, out bool accepted)
-    {
-        var warmup = Summarize(schedule, samples, 0, schedule.WarmupCount, 30, out var warmed);
-        var measurement = Summarize(schedule, samples, schedule.WarmupCount, schedule.Count, 120, out var measured);
-        accepted = samples.Length == schedule.Count && warmed && measured;
-        return new JsonObject
-        {
-            ["csvSha256"] = digest,
-            ["frequencyHz"] = Stopwatch.Frequency,
-            ["workers"] = schedule.Workers,
-            ["recorded"] = samples.Length,
-            ["warmup"] = warmup,
-            ["measurement"] = measurement,
-            ["accepted"] = accepted,
-        };
-    }
-
-    private static async Task SaveSlotsAsync(
-        string path, PlacementSchedule schedule, PlacementLoad.Sample[] samples, CancellationToken token)
+    private static async Task SaveSlotsAsync(string path, PlacementSchedule schedule, PlacementLoad.Sample[] samples, CancellationToken token)
     {
         await using var writer = new StreamWriter(path);
         await writer.WriteLineAsync(Header.AsMemory(), token);
@@ -136,8 +130,7 @@ internal static class PlacementLoadReport
         }
     }
 
-    private static JsonObject Summarize(
-        PlacementSchedule schedule, ReadOnlySpan<PlacementLoad.Sample> samples, int first, int end, int seconds, out bool accepted)
+    private static JsonObject Summarize(PlacementSchedule schedule, ReadOnlySpan<PlacementLoad.Sample> samples, int first, int end, int seconds, out bool accepted)
     {
         var cutoff = (first == 0 ? 30 : 150) * Stopwatch.Frequency;
         var window = new Window { Invalid = end - Math.Clamp(samples.Length, first, end) };
@@ -156,32 +149,28 @@ internal static class PlacementLoadReport
     private static bool Valid(PlacementSchedule schedule, ReadOnlySpan<PlacementLoad.Sample> samples, int index)
     {
         ref readonly var sample = ref samples[index];
-        if (sample.Due != schedule.DueTicks(index, Stopwatch.Frequency) ||
-            sample.Started < sample.Due || sample.Completed < sample.Started ||
+        if (sample.Due != schedule.DueTicks(index, Stopwatch.Frequency) || sample.Started < sample.Due || sample.Completed < sample.Started ||
             (index >= schedule.Workers && samples[index - schedule.Workers].Completed > sample.Started))
             return false;
 
-        var cutoff = schedule.Workers < schedule.Count - index
-            ? schedule.DueTicks(index + schedule.Workers, Stopwatch.Frequency)
-            : 150 * Stopwatch.Frequency;
-        var issued = sample.Result == PlacementLoad.Outcome.Success ||
-            sample.Result == PlacementLoad.Outcome.TransportFailure ||
-            (sample.Result == PlacementLoad.Outcome.UnknownCommit && schedule.IsWrite(index));
-        return sample.Result == PlacementLoad.Outcome.Missed
-            ? sample.Started >= cutoff && sample.Completed == sample.Started
-            : sample.Started < cutoff && issued;
+        var cutoff = schedule.Workers < schedule.Count - index ? schedule.DueTicks(index + schedule.Workers, Stopwatch.Frequency) : 150 * Stopwatch.Frequency;
+        var issued = sample.Result == PlacementLoad.Outcome.Success || sample.Result == PlacementLoad.Outcome.TransportFailure ||
+                     (sample.Result == PlacementLoad.Outcome.UnknownCommit && schedule.IsWrite(index));
+        return sample.Result == PlacementLoad.Outcome.Missed ? sample.Started >= cutoff && sample.Completed == sample.Started : sample.Started < cutoff && issued;
     }
 
     private sealed class Window
     {
         private readonly List<long> _latencies = [];
         private int _completed;
-        private int _succeeded;
-        private int _missed;
         private int _errors;
+        private int _missed;
+        private int _succeeded;
         private int _unknown;
 
         internal int Invalid { get; set; }
+
+        internal bool Accepted(bool warmup) => Invalid == 0 && _missed == 0 && _errors == 0 && _unknown == 0 && (warmup || _succeeded >= MinimumSuccesses);
 
         internal void Add(in PlacementLoad.Sample sample, long cutoff)
         {
@@ -211,24 +200,20 @@ internal static class PlacementLoadReport
             }
         }
 
-        internal bool Accepted(bool warmup) =>
-            Invalid == 0 && _missed == 0 && _errors == 0 && _unknown == 0 && (warmup || _succeeded >= MinimumSuccesses);
-
-        internal JsonObject Report(int offered, int seconds) =>
-            new()
-            {
-                ["seconds"] = seconds,
-                ["offered"] = offered,
-                ["completedInWindow"] = _completed,
-                ["succeeded"] = _latencies.Count,
-                ["succeededInWindow"] = _succeeded,
-                ["missed"] = _missed,
-                ["transportFailures"] = _errors,
-                ["unknownCommits"] = _unknown,
-                ["invalid"] = Invalid,
-                ["goodput"] = _succeeded / double.CreateChecked(seconds),
-                ["p99Milliseconds"] = Percentile(_latencies),
-            };
+        internal JsonObject Report(int offered, int seconds) => new()
+        {
+            ["seconds"] = seconds,
+            ["offered"] = offered,
+            ["completedInWindow"] = _completed,
+            ["succeeded"] = _latencies.Count,
+            ["succeededInWindow"] = _succeeded,
+            ["missed"] = _missed,
+            ["transportFailures"] = _errors,
+            ["unknownCommits"] = _unknown,
+            ["invalid"] = Invalid,
+            ["goodput"] = _succeeded / double.CreateChecked(seconds),
+            ["p99Milliseconds"] = Percentile(_latencies),
+        };
 
         private static double? Percentile(List<long> latencies)
         {

@@ -25,16 +25,16 @@ namespace Squirix.Server.TestKit.Hosting;
 internal sealed class FailoverTimeline<TOptions> : IAsyncDisposable
     where TOptions : ClusterStartOptions
 {
+    private readonly LeaderRoute _baseline;
     private readonly TestCluster<TOptions> _cluster;
     private readonly List<(TimeSpan At, string What)> _events = [];
     private readonly Lock _gate = new();
     private readonly string _groupId;
     private readonly Dictionary<FailoverPhase, TimeSpan> _phases = [];
-    private readonly Dictionary<FailoverPhase, long> _timestamps = [];
     private readonly Task _sampling;
     private readonly long _started;
     private readonly CancellationTokenSource _stop = new();
-    private readonly LeaderRoute _baseline;
+    private readonly Dictionary<FailoverPhase, long> _timestamps = [];
     private int _disposed;
     private Exception? _fault;
     private LeaderRoute _newLeader;
@@ -125,7 +125,9 @@ internal sealed class FailoverTimeline<TOptions> : IAsyncDisposable
 
         lines.Sort(static (a, b) => a.At.CompareTo(b.At));
         var text = new StringBuilder();
-        _ = text.Append(CultureInfo.InvariantCulture, $"Failover timeline of group {_groupId}, started under leader '{_baseline.NodeId}' in term {_baseline.Term}, {samples} samples:");
+        _ = text.Append(
+            CultureInfo.InvariantCulture,
+            $"Failover timeline of group {_groupId}, started under leader '{_baseline.NodeId}' in term {_baseline.Term}, {samples} samples:");
         foreach (var (at, what) in lines)
             _ = text.AppendLine().Append(CultureInfo.InvariantCulture, $"  +{at.TotalMilliseconds,8:F0} ms  {what}");
 
@@ -133,19 +135,6 @@ internal sealed class FailoverTimeline<TOptions> : IAsyncDisposable
             _ = text.AppendLine().Append(CultureInfo.InvariantCulture, $"  sampling failed: {fault}");
 
         return text.ToString();
-    }
-
-    /// <summary>Gets when a phase was first seen, as a timestamp of the system monotonic clock; <see langword="null" /> until it is.</summary>
-    /// <param name="phase">The phase.</param>
-    /// <returns>The timestamp of the first sample that saw the phase, comparable with <see cref="TimeProvider.GetTimestamp" /> of the system clock.</returns>
-    /// <exception cref="InvalidOperationException">A sample failed and ended the sampling; the failure is the inner exception.</exception>
-    internal long? TimestampOf(FailoverPhase phase)
-    {
-        lock (_gate)
-        {
-            ThrowIfFaulted();
-            return _timestamps.TryGetValue(phase, out var at) ? at : null;
-        }
     }
 
     /// <summary>Records an event of the test, such as the start of a fault, at the current time.</summary>
@@ -166,6 +155,19 @@ internal sealed class FailoverTimeline<TOptions> : IAsyncDisposable
             var node = _cluster.Topology[i].NodeId;
             if (LeaderTableReads.TryRead(_cluster, node, _groupId, out var view))
                 Mark($"{node}: {view}");
+        }
+    }
+
+    /// <summary>Gets when a phase was first seen, as a timestamp of the system monotonic clock; <see langword="null" /> until it is.</summary>
+    /// <param name="phase">The phase.</param>
+    /// <returns>The timestamp of the first sample that saw the phase, comparable with <see cref="TimeProvider.GetTimestamp" /> of the system clock.</returns>
+    /// <exception cref="InvalidOperationException">A sample failed and ended the sampling; the failure is the inner exception.</exception>
+    internal long? TimestampOf(FailoverPhase phase)
+    {
+        lock (_gate)
+        {
+            ThrowIfFaulted();
+            return _timestamps.TryGetValue(phase, out var at) ? at : null;
         }
     }
 
@@ -207,14 +209,6 @@ internal sealed class FailoverTimeline<TOptions> : IAsyncDisposable
             _timestamps.Add(phase, now);
     }
 
-    /// <summary>Throws the failure that ended the sampling; called under the gate.</summary>
-    /// <exception cref="InvalidOperationException">A sample failed; the failure is the inner exception.</exception>
-    private void ThrowIfFaulted()
-    {
-        if (_fault != null)
-            throw new InvalidOperationException($"The failover timeline of group {_groupId} stopped sampling.", _fault);
-    }
-
     private async Task RunAsync(CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(10), TimeProvider.System);
@@ -223,12 +217,6 @@ internal sealed class FailoverTimeline<TOptions> : IAsyncDisposable
             return;
         lock (_gate)
             _fault = failure;
-    }
-
-    private async Task SampleLoopAsync(PeriodicTimer timer, CancellationToken cancellationToken)
-    {
-        while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
-            Sample();
     }
 
     private void Sample()
@@ -265,5 +253,19 @@ internal sealed class FailoverTimeline<TOptions> : IAsyncDisposable
             if (converged)
                 Record(FailoverPhase.Converged, now);
         }
+    }
+
+    private async Task SampleLoopAsync(PeriodicTimer timer, CancellationToken cancellationToken)
+    {
+        while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            Sample();
+    }
+
+    /// <summary>Throws the failure that ended the sampling; called under the gate.</summary>
+    /// <exception cref="InvalidOperationException">A sample failed; the failure is the inner exception.</exception>
+    private void ThrowIfFaulted()
+    {
+        if (_fault != null)
+            throw new InvalidOperationException($"The failover timeline of group {_groupId} stopped sampling.", _fault);
     }
 }

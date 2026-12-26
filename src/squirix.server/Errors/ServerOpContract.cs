@@ -7,11 +7,11 @@ internal static class ServerOpContract
 {
     internal const string CommitOutcomeUnknownDetail = "COMMIT_OUTCOME_UNKNOWN";
 
-    /// <summary>The stable detail of the refusal of an operation whose route went stale again after its single reroute; nothing was written.</summary>
-    internal const string LeaderChangedDetail = ClusterNativeRedirect.LeaderChanged;
-
     /// <summary>The stable detail of the refusal of a read whose expired entry the leader could not remove yet.</summary>
     internal const string ExpirationPendingDetail = "replica_expiration_pending";
+
+    /// <summary>The stable detail of the refusal of an operation whose route went stale again after its single reroute; nothing was written.</summary>
+    internal const string LeaderChangedDetail = ClusterNativeRedirect.LeaderChanged;
 
     /// <summary>The stable detail of the refusal of a read or write while no node is known to lead its group with authority.</summary>
     internal const string NoLeaderAuthorityDetail = ClusterNativeRedirect.NoLeaderAuthority;
@@ -30,7 +30,8 @@ internal static class ServerOpContract
     internal const string RingFencedDetail =
         "Cache operations are refused: the key owner or this node detected a cluster ring mismatch with a peer; make the peer lists agree and restart the affected nodes.";
 
-    internal const string RingMismatchDetail = "Cluster ring mismatch: the forwarding node and the key owner disagree on the peer list, ring settings or server version; nothing was executed.";
+    internal const string RingMismatchDetail =
+        "Cluster ring mismatch: the forwarding node and the key owner disagree on the peer list, ring settings or server version; nothing was executed.";
 
     internal const string SlotTransferInProgressDetail = ClusterNativeRedirect.Retry;
 
@@ -42,33 +43,6 @@ internal static class ServerOpContract
 
     private const string InsertVersionMustExceedCurrentPrefix = "Version must be greater than current (current=";
 
-    /// <summary>Creates the refusal of a replicated write before its local append, while the group has no verified write majority.</summary>
-    /// <returns><see cref="FrameStatus.Unavailable" /> without the unknown-outcome code: nothing was written, so a retry may run elsewhere or later.</returns>
-    internal static ServerCallException NoWriteMajority() => new(FrameStatus.Unavailable, NoWriteMajorityDetail) { RefusedBeforeAppend = true };
-
-    /// <summary>Creates the refusal of a read or write in a group this node may not serve while no other leader of it is known.</summary>
-    /// <returns><see cref="FrameStatus.Unavailable" /> without the unknown-outcome code: nothing was written, so a retry may run elsewhere or later.</returns>
-    internal static ServerCallException NoLeaderAuthority() => new(FrameStatus.Unavailable, NoLeaderAuthorityDetail);
-
-    /// <summary>Creates the refusal of an operation whose route went stale after its single reroute, or that found no other route.</summary>
-    /// <returns><see cref="FrameStatus.Unavailable" /> with <see cref="LeaderChangedDetail" />: nothing was written, so a retry with the same operation id is safe.</returns>
-    internal static ServerCallException LeaderChanged() => new(FrameStatus.Unavailable, LeaderChangedDetail);
-
-    /// <summary>Creates the refusal of a read that found its entry expired while the tombstone of the entry could not commit.</summary>
-    /// <param name="cause">The failure of the tombstone commit.</param>
-    /// <returns><see cref="FrameStatus.Unavailable" /> with <see cref="ExpirationPendingDetail" />: nothing was read, so a retry may succeed later.</returns>
-    internal static ServerCallException ExpirationPending(Exception cause) => new(FrameStatus.Unavailable, ExpirationPendingDetail, cause);
-
-    /// <summary>Creates the refusal of a leader read whose read index no majority confirmed in the leader term in time.</summary>
-    /// <returns><see cref="FrameStatus.Unavailable" /> with <see cref="ReadQuorumUnconfirmedDetail" />: nothing was read, so a retry may succeed later.</returns>
-    internal static ServerCallException ReadQuorumUnconfirmed() => new(FrameStatus.Unavailable, ReadQuorumUnconfirmedDetail);
-
-    /// <summary>Creates the refusal of a leader read whose confirmed read index memory did not apply in time.</summary>
-    /// <returns><see cref="FrameStatus.Unavailable" /> with <see cref="ReadIndexUnappliedDetail" />: nothing was read, so a retry may succeed later.</returns>
-    internal static ServerCallException ReadIndexUnapplied() => new(FrameStatus.Unavailable, ReadIndexUnappliedDetail);
-
-    internal static ServerCallException SlotTransferInProgress() => new(FrameStatus.Unavailable, SlotTransferInProgressDetail);
-
     internal static SquirixException CommitOutcomeUnknown() => new(SquirixErrorCode.CommitOutcomeUnknown, "CommitOutcomeUnknown", CommitOutcomeUnknownDetail);
 
     internal static SquirixException EntryTagCountExceeded() => new(SquirixErrorCode.InvalidEntryTags, "InvalidEntryTags", EntryTagCountExceededDetail);
@@ -76,6 +50,11 @@ internal static class ServerOpContract
     internal static SquirixException EntryTagKeyTooLarge() => new(SquirixErrorCode.InvalidEntryTags, "InvalidEntryTags", EntryTagKeyTooLargeDetail);
 
     internal static SquirixException EntryTagValueTooLarge() => new(SquirixErrorCode.InvalidEntryTags, "InvalidEntryTags", EntryTagValueTooLargeDetail);
+
+    /// <summary>Creates the refusal of a read that found its entry expired while the tombstone of the entry could not commit.</summary>
+    /// <param name="cause">The failure of the tombstone commit.</param>
+    /// <returns><see cref="FrameStatus.Unavailable" /> with <see cref="ExpirationPendingDetail" />: nothing was read, so a retry may succeed later.</returns>
+    internal static ServerCallException ExpirationPending(Exception cause) => new(FrameStatus.Unavailable, ExpirationPendingDetail, cause);
 
     internal static SquirixException InvalidCacheKey(string detail) => new(SquirixErrorCode.InvalidCacheKey, "InvalidCacheKey", detail);
 
@@ -100,7 +79,19 @@ internal static class ServerOpContract
 
     internal static SquirixException JournalDiskQuota() => new(SquirixErrorCode.JournalDiskQuota, "JournalDiskQuota", JournalCapacityExceededException.StableDetail);
 
+    /// <summary>Creates the refusal of an operation whose route went stale after its single reroute, or that found no other route.</summary>
+    /// <returns><see cref="FrameStatus.Unavailable" /> with <see cref="LeaderChangedDetail" />: nothing was written, so a retry with the same operation id is safe.</returns>
+    internal static ServerCallException LeaderChanged() => new(FrameStatus.Unavailable, LeaderChangedDetail);
+
     internal static SquirixException MemoryPressure() => new(SquirixErrorCode.MemoryPressure, "MemoryPressure", ResourceExhaustedException.StableDetail);
+
+    /// <summary>Creates the refusal of a read or write in a group this node may not serve while no other leader of it is known.</summary>
+    /// <returns><see cref="FrameStatus.Unavailable" /> without the unknown-outcome code: nothing was written, so a retry may run elsewhere or later.</returns>
+    internal static ServerCallException NoLeaderAuthority() => new(FrameStatus.Unavailable, NoLeaderAuthorityDetail);
+
+    /// <summary>Creates the refusal of a replicated write before its local append, while the group has no verified write majority.</summary>
+    /// <returns><see cref="FrameStatus.Unavailable" /> without the unknown-outcome code: nothing was written, so a retry may run elsewhere or later.</returns>
+    internal static ServerCallException NoWriteMajority() => new(FrameStatus.Unavailable, NoWriteMajorityDetail) { RefusedBeforeAppend = true };
 
     internal static SquirixException OperationIdInvalidFormat() => new(
         SquirixErrorCode.OperationIdInvalidFormat,
@@ -116,10 +107,17 @@ internal static class ServerOpContract
 
     internal static SquirixException OperationIdTooLong() => new(SquirixErrorCode.OperationIdTooLong, "OperationIdTooLong", RpcMutationContracts.OperationIdTooLongDetail);
 
-    internal static SquirixException PayloadTooLarge(int limit) => new(
-        SquirixErrorCode.PayloadTooLarge,
-        "PayloadTooLarge",
-        $"Payload size limit is {limit} bytes.");
+    internal static SquirixException PayloadTooLarge(int limit) => new(SquirixErrorCode.PayloadTooLarge, "PayloadTooLarge", $"Payload size limit is {limit} bytes.");
+
+    /// <summary>Creates the refusal of a leader read whose confirmed read index memory did not apply in time.</summary>
+    /// <returns><see cref="FrameStatus.Unavailable" /> with <see cref="ReadIndexUnappliedDetail" />: nothing was read, so a retry may succeed later.</returns>
+    internal static ServerCallException ReadIndexUnapplied() => new(FrameStatus.Unavailable, ReadIndexUnappliedDetail);
+
+    /// <summary>Creates the refusal of a leader read whose read index no majority confirmed in the leader term in time.</summary>
+    /// <returns><see cref="FrameStatus.Unavailable" /> with <see cref="ReadQuorumUnconfirmedDetail" />: nothing was read, so a retry may succeed later.</returns>
+    internal static ServerCallException ReadQuorumUnconfirmed() => new(FrameStatus.Unavailable, ReadQuorumUnconfirmedDetail);
+
+    internal static ServerCallException SlotTransferInProgress() => new(FrameStatus.Unavailable, SlotTransferInProgressDetail);
 
     internal static SquirixException TooManyRequests(string reason) => new(SquirixErrorCode.TooManyRequests, "TooManyRequests", $"Server is overloaded ({reason}).");
 }

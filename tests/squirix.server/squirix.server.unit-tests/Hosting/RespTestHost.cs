@@ -46,6 +46,24 @@ internal sealed class RespTestHost : IAsyncDisposable
         }
     }
 
+    internal static string Command(params string[] arguments)
+    {
+        var wire = new StringBuilder();
+        _ = wire.Append(CultureInfo.InvariantCulture, $"*{arguments.Length}\r\n");
+        foreach (var argument in arguments)
+            _ = wire.Append(CultureInfo.InvariantCulture, $"${Encoding.UTF8.GetByteCount(argument)}\r\n{argument}\r\n");
+        return wire.ToString();
+    }
+
+    internal static string FirstHelloReply(int protocol)
+    {
+        const string version = BuildMetadata.InformationalVersion;
+        var header = protocol == 3 ? "%7\r\n" : "*14\r\n";
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{header}$6\r\nserver\r\n$7\r\nsquirix\r\n$7\r\nversion\r\n${version.Length}\r\n{version}\r\n$5\r\nproto\r\n:{protocol}\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n$10\r\nstandalone\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n");
+    }
+
     internal static async ValueTask<RespTestHost> StartAsync(
         CancellationToken cancellationToken,
         RespOptions? resp = null,
@@ -84,7 +102,10 @@ internal sealed class RespTestHost : IAsyncDisposable
             register?.Invoke(services);
             var server = services.BuildNode();
             reserved.Dispose();
-            var lifetime = await SquirixServer.ApplicationHandle.StartApplicationAsync(server, static (app, token) => ServerHostingComposition.OpenStorageAsync(app.Services, token), cancellationToken);
+            var lifetime = await SquirixServer.ApplicationHandle.StartApplicationAsync(
+                server,
+                static (app, token) => ServerHostingComposition.OpenStorageAsync(app.Services, token),
+                cancellationToken);
             return new RespTestHost(certificate, lifetime, server, uri);
         }
         catch
@@ -92,24 +113,6 @@ internal sealed class RespTestHost : IAsyncDisposable
             certificate.Dispose();
             throw;
         }
-    }
-
-    internal static string Command(params string[] arguments)
-    {
-        var wire = new StringBuilder();
-        _ = wire.Append(CultureInfo.InvariantCulture, $"*{arguments.Length}\r\n");
-        foreach (var argument in arguments)
-            _ = wire.Append(CultureInfo.InvariantCulture, $"${Encoding.UTF8.GetByteCount(argument)}\r\n{argument}\r\n");
-        return wire.ToString();
-    }
-
-    internal static string FirstHelloReply(int protocol)
-    {
-        const string version = BuildMetadata.InformationalVersion;
-        var header = protocol == 3 ? "%7\r\n" : "*14\r\n";
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"{header}$6\r\nserver\r\n$7\r\nsquirix\r\n$7\r\nversion\r\n${version.Length}\r\n{version}\r\n$5\r\nproto\r\n:{protocol}\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n$10\r\nstandalone\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n");
     }
 
     internal async Task<SslStream> ConnectAsync(CancellationToken cancellationToken)

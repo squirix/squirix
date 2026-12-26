@@ -10,11 +10,11 @@ internal sealed class EvictionScope<T>
 {
     private const int SampleSize = 16;
     private readonly Lock _gate = new();
-    private readonly List<EvictionNode<T>>? _sample;
     private readonly ReplacementPolicy _policy;
+    private readonly List<EvictionNode<T>>? _sample;
     private int _cursor;
-    private EvictionNode<T>? _oldest;
     private EvictionNode<T>? _newest;
+    private EvictionNode<T>? _oldest;
 
     internal EvictionScope(ReplacementPolicy policy, (string Namespace, string Group) key)
     {
@@ -24,11 +24,11 @@ internal sealed class EvictionScope<T>
         _sample = policy == ReplacementPolicy.Lru ? [] : null;
     }
 
+    internal int Count { get; private set; }
+
     internal (string Namespace, string Group) Key { get; }
 
     internal Guid ReplicaGroup { get; }
-
-    internal int Count { get; private set; }
 
     internal void Add(EvictionNode<T> node)
     {
@@ -52,14 +52,6 @@ internal sealed class EvictionScope<T>
         }
     }
 
-    internal void Touch(EvictionNode<T> node)
-    {
-        if (_sample != null)
-            node.MarkRecent();
-        else if (_policy == ReplacementPolicy.Lfu && node.Position >= 0)
-            Unlink(node);
-    }
-
     internal void Remove(EvictionNode<T> node)
     {
         Count--;
@@ -76,6 +68,14 @@ internal sealed class EvictionScope<T>
         _sample.RemoveAt(_sample.Count - 1);
         if (_sample.Capacity > SampleSize && _sample.Count <= _sample.Capacity / 4)
             _sample.TrimExcess();
+    }
+
+    internal void Touch(EvictionNode<T> node)
+    {
+        if (_sample != null)
+            node.MarkRecent();
+        else if (_policy == ReplacementPolicy.Lfu && node.Position >= 0)
+            Unlink(node);
     }
 
     internal EvictionNode<T>? Victim()

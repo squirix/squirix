@@ -31,8 +31,16 @@ public sealed class CacheQuotaDecoratorTests : DisposableServerUnitTestBase
         var inner = CreateThrowingInner();
         var cache = new MetricsCacheDecorator<string>(inner, new CacheMetrics(_testMeter));
 
-        _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey("c", "k"), CreateEntry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException, bool>(cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey("c", "k"), CreateEntry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
+            cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey("c", "k"), CreateEntry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException, bool>(
+            cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey("c", "k"), CreateEntry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <summary>Tracing decorator rethrows journal capacity from void and result operations.</summary>
@@ -43,8 +51,16 @@ public sealed class CacheQuotaDecoratorTests : DisposableServerUnitTestBase
         var inner = CreateThrowingInner();
         var cache = new TracingCacheDecorator<string>(inner, "node-a");
 
-        _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey("c", "k"), CreateEntry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException, bool>(cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey("c", "k"), CreateEntry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException>(
+            cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey("c", "k"), CreateEntry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<JournalCapacityExceededException, bool>(
+            cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey("c", "k"), CreateEntry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <inheritdoc />
@@ -57,8 +73,8 @@ public sealed class CacheQuotaDecoratorTests : DisposableServerUnitTestBase
         var expectations = IRequestCache<string>.Mock(MockBehavior.Strict);
         _ = expectations.GetEntryAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                         .ReturnsAsync(static (_, _, _) => ValueTask.FromException<NodeCacheEntry<string>?>(new JournalCapacityExceededException()));
-        _ = expectations.GetValueAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-                        .ReturnsAsync(static (_, _, _) => ValueTask.FromException<NodeCacheValueResult<string>>(new JournalCapacityExceededException()));
+        _ = expectations.GetValueAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(static (_, _, _) =>
+            ValueTask.FromException<NodeCacheValueResult<string>>(new JournalCapacityExceededException()));
         _ = expectations.RemoveAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                         .ReturnsAsync(static (_, _, _, _) => ValueTask.FromException<bool>(new JournalCapacityExceededException()));
         _ = expectations.RemoveExpirationAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())

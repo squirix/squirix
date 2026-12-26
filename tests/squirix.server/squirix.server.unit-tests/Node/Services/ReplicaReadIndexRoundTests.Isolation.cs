@@ -14,6 +14,43 @@ namespace Squirix.Server.UnitTests.Node.Services;
 
 public sealed partial class ReplicaReadIndexRoundTests
 {
+    /// <summary>A late higher term still revokes the tenure. It fails both the active reader and the next waiting reader.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    [Test]
+    public async Task HigherTermFencesAllReaders(CancellationToken token)
+    {
+        var leader = new Leader(8);
+        var header = RoundRequest.Header("left");
+        var wire = new HeldGateway();
+        var gateway = leader.Rounds.Observing(wire, ["n1", "n2", "n3"], in header);
+        try
+        {
+            var first = leader.ConfirmAsync(token);
+            var ticket = await leader.NextBeatAsync(token);
+            var delayed = gateway.AppendEntriesAsync("n2", header, RoundRequest.Batch(true), token);
+            var held = await wire.NextAsync(token);
+            leader.Rounds.Observe(ticket, 2, Accepted(Term));
+            _ = await Assert.That(await first.WaitAsync(HangGuard, TimeProvider.System, token)).IsEqualTo(8UL);
+            leader.Commit++;
+            var active = leader.ConfirmAsync(token);
+            var next = await leader.NextBeatAsync(token);
+            var waiting = leader.ConfirmAsync(token);
+            _ = held.TrySetResult(Accepted(Term + 1));
+            _ = await delayed.WaitAsync(HangGuard, TimeProvider.System, token);
+            leader.Rounds.Observe(next, 2, Accepted(Term));
+            foreach (var reader in new[] { active, waiting, leader.ConfirmAsync(token) })
+            {
+                var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(reader, HangGuard, TimeProvider.System, token);
+                _ = await Assert.That((error.StatusCode, error.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
+            }
+        }
+        finally
+        {
+            wire.ReleaseAll();
+            leader.Rounds.Close();
+        }
+    }
+
     /// <summary>One slow shared peer and crossed response order must neither stall nor authorize the other group.</summary>
     /// <param name="replicas">Replication factor.</param>
     /// <param name="append">Whether to append the entry.</param>
@@ -86,12 +123,12 @@ public sealed partial class ReplicaReadIndexRoundTests
             var current = await leader.NextBeatAsync(token);
             leader.Rounds.Observe(current + 1, 1, Accepted(Term));
             foreach (var header in new[]
-            {
-                expected with { GroupId = "right" },
-                expected with { Term = Term - 1 },
-                expected with { ConfigurationGeneration = 2 },
-                expected with { EffectiveVotingBytes = new byte[] { 1 } },
-            })
+                     {
+                         expected with { GroupId = "right" },
+                         expected with { Term = Term - 1 },
+                         expected with { ConfigurationGeneration = 2 },
+                         expected with { EffectiveVotingBytes = new byte[] { 1 } },
+                     })
             {
                 var response = await gateway.AppendEntriesAsync("n2", header, RoundRequest.Batch(false), token).WaitAsync(HangGuard, TimeProvider.System, token);
                 _ = await Assert.That(response.Success).IsFalse();
@@ -108,55 +145,16 @@ public sealed partial class ReplicaReadIndexRoundTests
         }
     }
 
-    /// <summary>A late higher term still revokes the tenure. It fails both the active reader and the next waiting reader.</summary>
-    /// <param name="token">Cancels the scenario.</param>
-    [Test]
-    public async Task HigherTermFencesAllReaders(CancellationToken token)
-    {
-        var leader = new Leader(8);
-        var header = RoundRequest.Header("left");
-        var wire = new HeldGateway();
-        var gateway = leader.Rounds.Observing(wire, ["n1", "n2", "n3"], in header);
-        try
-        {
-            var first = leader.ConfirmAsync(token);
-            var ticket = await leader.NextBeatAsync(token);
-            var delayed = gateway.AppendEntriesAsync("n2", header, RoundRequest.Batch(true), token);
-            var held = await wire.NextAsync(token);
-            leader.Rounds.Observe(ticket, 2, Accepted(Term));
-            _ = await Assert.That(await first.WaitAsync(HangGuard, TimeProvider.System, token)).IsEqualTo(8UL);
-            leader.Commit++;
-            var active = leader.ConfirmAsync(token);
-            var next = await leader.NextBeatAsync(token);
-            var waiting = leader.ConfirmAsync(token);
-            _ = held.TrySetResult(Accepted(Term + 1));
-            _ = await delayed.WaitAsync(HangGuard, TimeProvider.System, token);
-            leader.Rounds.Observe(next, 2, Accepted(Term));
-            foreach (var reader in new[] { active, waiting, leader.ConfirmAsync(token) })
-            {
-                var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(reader, HangGuard, TimeProvider.System, token);
-                _ = await Assert.That((error.StatusCode, error.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
-            }
-        }
-        finally
-        {
-            wire.ReleaseAll();
-            leader.Rounds.Close();
-        }
-    }
-
     private static class RoundRequest
     {
-        internal static ReplicaRpcHeader Header(string group) => new(group, new byte[] { 1 }, 1, Term, "n1", "n1");
+        internal static FollowerBatch Batch(bool append) => new(append ? [new FollowerLogEntry(8, Term, new byte[] { 1 })] : [], "n1", Term, 7, Term, 7);
 
-        internal static FollowerBatch Batch(bool append) =>
-            new(append ? [new FollowerLogEntry(8, Term, new byte[] { 1 })] : [], "n1", Term, 7, Term, 7);
+        internal static ReplicaRpcHeader Header(string group) => new(group, new byte[] { 1 }, 1, Term, "n1", "n1");
     }
 
     private sealed class EchoGateway : IReplicaRpcGateway
     {
-        public Task<FollowerLogAppendResult> AppendEntriesAsync(
-            string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken) =>
+        public Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken) =>
             Task.FromResult(Accepted(Term));
     }
 }

@@ -10,7 +10,7 @@ namespace Squirix.Server.Runtime.Contracts;
 [StructLayout(LayoutKind.Auto)]
 internal readonly record struct HandoffLogPosition(ulong Index, ulong Term)
 {
-    internal bool IsValid() => Index > 0 && Term > 0;
-
     internal bool Follows(in HandoffLogPosition previous) => Index > previous.Index && Term >= previous.Term;
+
+    internal bool IsValid() => Index > 0 && Term > 0;
 }

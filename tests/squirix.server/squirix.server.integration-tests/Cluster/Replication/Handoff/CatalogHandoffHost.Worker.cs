@@ -20,14 +20,14 @@ internal static partial class CatalogHandoffHost
     {
         private sealed class WorkerRecovery
         {
-            private readonly ParallelSlots _scenario;
-            private readonly TaskCompletionSource _refused = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            private readonly TaskCompletionSource<string> _resumed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            private readonly TaskCompletionSource _waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private readonly Guid _held;
-            private string? _former;
+            private readonly TaskCompletionSource _refused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource<string> _resumed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly ParallelSlots _scenario;
+            private readonly TaskCompletionSource _waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private bool _allowSibling;
+            private string? _former;
 
             internal WorkerRecovery(ParallelSlots scenario, Guid held)
             {
@@ -36,7 +36,13 @@ internal static partial class CatalogHandoffHost
             }
 
             internal async Task RunAsync(
-                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, Authority metadata, ParallelBatch first, ParallelBatch second, Keys[] keys, SlotRangeTrace model, CancellationToken token)
+                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster,
+                Authority metadata,
+                ParallelBatch first,
+                ParallelBatch second,
+                Keys[] keys,
+                SlotRangeTrace model,
+                CancellationToken token)
             {
                 // Seed the two durable attempts. From restart onward only the hosted worker can advance either slot.
                 await _scenario.DecideAsync(metadata, first, model, keys, token);
@@ -81,19 +87,6 @@ internal static partial class CatalogHandoffHost
                 await _scenario.ColdRestartAsync(cluster, revision, groups, keys, model, intent.Parent.Epoch, token);
             }
 
-            private async Task PublishedAsync(Authority metadata, ParallelBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
-            {
-                var catalog = metadata.App.Services.Require<CatalogHostState>();
-                var intent = pending.Intent;
-                await (catalog, intent).WaitUntilAsync(
-                    static state => RangeHandoffProof.Find(state.catalog.Current, state.intent) is { Published: > 0, Released: > 0, Aborted: false },
-                    TimeSpan.FromSeconds(15),
-                    TimeProvider.System,
-                    token);
-                _ = await Assert.That(model.Publish(pending.Slot, pending.ClaimIndex, pending.AttemptIndex, catalog.Current!.Revision, true)).IsTrue();
-                await _scenario.EvidenceAsync(metadata, "worker-published", keys, model, token);
-            }
-
             private void Attach(TestServiceCollection services)
             {
                 var index = services.FindIndex(static entry => entry.ServiceType == typeof(IRangeHandoffHandler));
@@ -105,6 +98,19 @@ internal static partial class CatalogHandoffHost
                         ? new Barrier(this, inner)
                         : throw new InvalidOperationException("Missing handoff participant."),
                 };
+            }
+
+            private async Task PublishedAsync(Authority metadata, ParallelBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
+            {
+                var catalog = metadata.App.Services.Require<CatalogHostState>();
+                var intent = pending.Intent;
+                await (catalog, intent).WaitUntilAsync(
+                    static state => RangeHandoffProof.Find(state.catalog.Current, state.intent) is { Published: > 0, Released: > 0, Aborted: false },
+                    TimeSpan.FromSeconds(15),
+                    TimeProvider.System,
+                    token);
+                _ = await Assert.That(model.Publish(pending.Slot, pending.ClaimIndex, pending.AttemptIndex, catalog.Current!.Revision, true)).IsTrue();
+                await _scenario.EvidenceAsync(metadata, "worker-published", keys, model, token);
             }
 
             private sealed record Barrier(WorkerRecovery Gate, IRangeHandoffHandler Inner) : IRangeHandoffHandler

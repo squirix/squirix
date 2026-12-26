@@ -7,8 +7,8 @@ namespace Squirix.Transport.Wire;
 /// <summary>Generates operation identifiers for mutating cache RPCs.</summary>
 public static class RpcOperationIdentity
 {
-    private const int IdentityByteCount = 16;
     private const int BufferByteCount = 4096;
+    private const int IdentityByteCount = 16;
 
     /// <summary>
     /// Per-thread block of CSPRNG bytes filled in bulk, so most identifiers need no RNG call. Each UUIDv7 keeps 74 fresh random bits.

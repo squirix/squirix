@@ -68,7 +68,11 @@ public sealed class JournalRecoveryReadinessIntegrationTests : NodeIntegrationTe
         _ = await Assert.That(beforeReplay.Found).IsFalse();
 
         var entry = BuildEntry("during-recovery");
-        var writeTask = cache.SetEntryAsync(IntegrationMutationOpIds.Default, new CacheKey(ServerCacheNames.DefaultNamespace, DuringRecoveryKey), entry, cancellationToken).AsTask();
+        var writeTask = cache.SetEntryAsync(
+            IntegrationMutationOpIds.Default,
+            new CacheKey(ServerCacheNames.DefaultNamespace, DuringRecoveryKey),
+            entry,
+            cancellationToken).AsTask();
 
         // Replay is held by the test until Release, so this negative window cannot fail falsely; it only gives a premature completion time to surface.
         var writeStarted = await Task.WhenAny(writeTask, Task.Delay(TimeSpan.FromMilliseconds(250), TimeProvider.System, cancellationToken));
@@ -76,7 +80,10 @@ public sealed class JournalRecoveryReadinessIntegrationTests : NodeIntegrationTe
 
         replayDelay.Release();
         await writeTask.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-        await node.ManagementUri.WaitUntilValueAsync(async (uri, token) => await GetReadyStatusCodeAsync(uri, token) == HttpStatusCode.OK, TimeSpan.FromSeconds(10), cancellationToken);
+        await node.ManagementUri.WaitUntilValueAsync(
+            async (uri, token) => await GetReadyStatusCodeAsync(uri, token) == HttpStatusCode.OK,
+            TimeSpan.FromSeconds(10),
+            cancellationToken);
     }
 
     private async Task<HttpStatusCode> GetLiveStatusCodeAsync(Uri uri, CancellationToken cancellationToken)
@@ -95,7 +102,11 @@ public sealed class JournalRecoveryReadinessIntegrationTests : NodeIntegrationTe
     {
         await using var seedCluster = await StartClusterAsync(NodeId, new IntegrationStartOptions { UsePersistence = true, ExtraScope = Scope }, cancellationToken);
         var seedCache = GetCache(seedCluster[NodeId]);
-        await seedCache.SetEntryAsync(IntegrationMutationOpIds.Default, new CacheKey(ServerCacheNames.DefaultNamespace, PersistedKey), BuildEntry("persisted-value"), cancellationToken);
+        await seedCache.SetEntryAsync(
+            IntegrationMutationOpIds.Default,
+            new CacheKey(ServerCacheNames.DefaultNamespace, PersistedKey),
+            BuildEntry("persisted-value"),
+            cancellationToken);
     }
 
     private ValueTask<TestCluster<IntegrationStartOptions>> StartDelayedReplayNodeAsync(Uri restartUrl, RecoveryReplayDelaySignal replayDelay, CancellationToken cancellationToken)

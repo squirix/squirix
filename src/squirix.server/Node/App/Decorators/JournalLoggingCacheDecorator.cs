@@ -58,6 +58,51 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
     public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
         RemoveAsync(operationId, cacheKey, false, cancellationToken, request?.LogScope);
 
+    public ValueTask<bool> RemoveAsync(
+        string operationId,
+        CacheKey cacheKey,
+        bool replicaApply,
+        CancellationToken cancellationToken,
+        object? scope = null,
+        ReplicaEntryOrigin retiredThrough = default)
+    {
+        var ordered = string.Equals(cacheKey.Namespace, _orderedReadCacheName, StringComparison.Ordinal);
+        return _executor.ExecuteAsync(
+            cacheKey,
+            ordered || retiredThrough.IsKnown ? EvaluateRemovePreconditionAsync : static (_, _) => ValueTask.FromResult(DurableMutationCondition<bool>.Apply()),
+            new DurableMutationPipeline<RemoveMutationArgs, bool>(
+                new RemoveMutationArgs(this, cacheKey, operationId, ordered ? new StrongBox<bool>() : null) { RetiredThrough = retiredThrough },
+                static (s, ownership, ct) => s.Self._journal.AppendRemoveAsync(ownership, s.Key, ct),
+                ordered ? ApplyOrderedRemoveAsync : static (s, ct) => s.Self._inner.RemoveAsync(s.OperationId, s.Key, ct)),
+            cancellationToken,
+            replicaApply,
+            scope);
+
+        static async ValueTask<DurableMutationCondition<bool>> EvaluateRemovePreconditionAsync(RemoveMutationArgs state, CancellationToken cancellationToken)
+        {
+            var current = state.RetiredThrough.IsKnown
+                ? state.Self._rawReader.GetEntryRaw(state.Key, cancellationToken)
+                : await state.Self.ReadCurrentAsync(state.Key, cancellationToken).ConfigureAwait(false);
+
+            var origin = current?.ReplicaOrigin ?? default;
+            if (state.RetiredThrough.IsKnown && (!origin.IsKnown || origin.Group != state.RetiredThrough.Group || origin.Index > state.RetiredThrough.Index))
+                return DurableMutationCondition<bool>.Skip(false);
+
+            // A missing value can still have a put in the journal, including a value expired by this process's clock.
+            if (state.RecordedPresence is { } presence)
+                presence.Value = current != null;
+
+            return DurableMutationCondition<bool>.Apply();
+        }
+
+        static async ValueTask<bool> ApplyOrderedRemoveAsync(RemoveMutationArgs state, CancellationToken cancellationToken)
+        {
+            // Report presence at the decision point even if the deadline passes while the journal flushes.
+            _ = await state.Self._inner.RemoveAsync(state.OperationId, state.Key, cancellationToken).ConfigureAwait(false);
+            return state.RecordedPresence!.Value;
+        }
+    }
+
     public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         return ExecuteDecidedUpsertAsync(
@@ -153,46 +198,6 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             cancellationToken).ConfigureAwait(false);
     }
 
-    public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, bool replicaApply, CancellationToken cancellationToken, object? scope = null, ReplicaEntryOrigin retiredThrough = default)
-    {
-        var ordered = string.Equals(cacheKey.Namespace, _orderedReadCacheName, StringComparison.Ordinal);
-        return _executor.ExecuteAsync(
-            cacheKey,
-            ordered || retiredThrough.IsKnown ? EvaluateRemovePreconditionAsync : static (_, _) => ValueTask.FromResult(DurableMutationCondition<bool>.Apply()),
-            new DurableMutationPipeline<RemoveMutationArgs, bool>(
-                new RemoveMutationArgs(this, cacheKey, operationId, ordered ? new StrongBox<bool>() : null) { RetiredThrough = retiredThrough },
-                static (s, ownership, ct) => s.Self._journal.AppendRemoveAsync(ownership, s.Key, ct),
-                ordered ? ApplyOrderedRemoveAsync : static (s, ct) => s.Self._inner.RemoveAsync(s.OperationId, s.Key, ct)),
-            cancellationToken,
-            replicaApply,
-            scope);
-
-        static async ValueTask<DurableMutationCondition<bool>> EvaluateRemovePreconditionAsync(RemoveMutationArgs state, CancellationToken cancellationToken)
-        {
-            var current = state.RetiredThrough.IsKnown
-                ? state.Self._rawReader.GetEntryRaw(state.Key, cancellationToken)
-                : await state.Self.ReadCurrentAsync(state.Key, cancellationToken).ConfigureAwait(false);
-
-            var origin = current?.ReplicaOrigin ?? default;
-            if (state.RetiredThrough.IsKnown &&
-                (!origin.IsKnown || origin.Group != state.RetiredThrough.Group || origin.Index > state.RetiredThrough.Index))
-                return DurableMutationCondition<bool>.Skip(false);
-
-            // A missing value can still have a put in the journal, including a value expired by this process's clock.
-            if (state.RecordedPresence is { } presence)
-                presence.Value = current != null;
-
-            return DurableMutationCondition<bool>.Apply();
-        }
-
-        static async ValueTask<bool> ApplyOrderedRemoveAsync(RemoveMutationArgs state, CancellationToken cancellationToken)
-        {
-            // Report presence at the decision point even if the deadline passes while the journal flushes.
-            _ = await state.Self._inner.RemoveAsync(state.OperationId, state.Key, cancellationToken).ConfigureAwait(false);
-            return state.RecordedPresence!.Value;
-        }
-    }
-
     /// <summary>
     /// Fixes a relative expiration to an absolute deadline on this decorator's clock. The journal frame and the
     /// in-memory apply must both receive the resolved entry, so replay restores the exact deadline memory holds.
@@ -244,72 +249,12 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
         }
     }
 
-    private ValueTask<bool> TryAddEntryWithPreparedPayloadAsync(
-        string operationId,
-        CacheKey cacheKey,
-        NodeCacheEntry<T> entry,
-        PreparedJournalEntryBase prepared,
-        object? scope,
-        CancellationToken cancellationToken)
-    {
-        var args = new TryAddMutationArgs(operationId, cacheKey, entry, prepared, _capacityCache == null ? null : new CapacityDecision());
-        return _executor.ExecuteAsync(
-            cacheKey,
-            static (s, ct) => EvaluateTryAddPreconditionAsync(s.Self, s.Args, ct),
-            new DurableMutationPipeline<(JournalLoggingCacheDecorator<T> Self, TryAddMutationArgs Args), bool>(
-                (this, args),
-                static async (s, ownership, ct) =>
-                {
-                    using var payload = JournalEntryPayload.Encode(s.Args.Prepared);
-                    await CapacityDecision.AppendPutAsync(s.Self, in ownership, s.Args.CacheKey, payload.Memory, s.Args.Capacity, ct).ConfigureAwait(false);
-                },
-                static (s, ct) => s.Args.Capacity is { } capacity
-                    ? ValueTask.FromResult(
-                        s.Self._capacityCache!.TryAddJournaled(
-                            s.Args.CacheKey,
-                            s.Args.Entry,
-                            s.Args.Prepared.EncodedLength,
-                            ct,
-                            capacity.Victim))
-                    : s.Self._inner.TryAddEntryAsync(s.Args.OperationId, s.Args.CacheKey, s.Args.Entry, s.Args.Prepared.EncodedLength, ct),
-                static (s, actual) =>
-                {
-                    // The precondition predicted an add under the key lock: an apply that refused it leaves a put frame the memory never took.
-                    if (!actual)
-                    {
-                        s.Self._journal.FailJournalPipeline(
-                            new InvalidOperationException("an add predicted to take effect was refused by memory after its journal frame entered the ring."));
-                    }
-                }),
-            cancellationToken,
-            false,
-            scope);
-
-        static async ValueTask<DurableMutationCondition<bool>> EvaluateTryAddPreconditionAsync(
-            JournalLoggingCacheDecorator<T> self,
-            TryAddMutationArgs args,
-            CancellationToken cancellationToken)
-        {
-            var existing = await self._inner.GetValueAsync(args.CacheKey, cancellationToken).ConfigureAwait(false);
-            return existing.Found ? DurableMutationCondition<bool>.Skip(false) : DurableMutationCondition<bool>.Apply();
-        }
-    }
-
     private async ValueTask<bool> ApplySetEntryAsync(SetMemoryArgs args, CancellationToken cancellationToken)
     {
         if (args.Capacity is { } capacity)
-        {
-            _ = _capacityCache!.SetJournaled(
-                args.CacheKey,
-                args.Entry,
-                args.EncodedLength,
-                cancellationToken,
-                capacity.Victim);
-        }
+            _ = _capacityCache!.SetJournaled(args.CacheKey, args.Entry, args.EncodedLength, cancellationToken, capacity.Victim);
         else
-        {
             await _inner.SetEntryAsync(args.OperationId, args.CacheKey, args.Entry, args.EncodedLength, cancellationToken).ConfigureAwait(false);
-        }
 
         return true;
     }
@@ -357,6 +302,65 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
         return null;
     }
 
+    private ValueTask<bool> TryAddEntryWithPreparedPayloadAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        PreparedJournalEntryBase prepared,
+        object? scope,
+        CancellationToken cancellationToken)
+    {
+        var args = new TryAddMutationArgs(operationId, cacheKey, entry, prepared, _capacityCache == null ? null : new CapacityDecision());
+        return _executor.ExecuteAsync(
+            cacheKey,
+            static (s, ct) => EvaluateTryAddPreconditionAsync(s.Self, s.Args, ct),
+            new DurableMutationPipeline<(JournalLoggingCacheDecorator<T> Self, TryAddMutationArgs Args), bool>(
+                (this, args),
+                static async (s, ownership, ct) =>
+                {
+                    using var payload = JournalEntryPayload.Encode(s.Args.Prepared);
+                    await CapacityDecision.AppendPutAsync(s.Self, in ownership, s.Args.CacheKey, payload.Memory, s.Args.Capacity, ct).ConfigureAwait(false);
+                },
+                static (s, ct) => s.Args.Capacity is { } capacity
+                    ? ValueTask.FromResult(s.Self._capacityCache!.TryAddJournaled(s.Args.CacheKey, s.Args.Entry, s.Args.Prepared.EncodedLength, ct, capacity.Victim))
+                    : s.Self._inner.TryAddEntryAsync(s.Args.OperationId, s.Args.CacheKey, s.Args.Entry, s.Args.Prepared.EncodedLength, ct),
+                static (s, actual) =>
+                {
+                    // The precondition predicted an add under the key lock: an apply that refused it leaves a put frame the memory never took.
+                    if (!actual)
+                    {
+                        s.Self._journal.FailJournalPipeline(
+                            new InvalidOperationException("an add predicted to take effect was refused by memory after its journal frame entered the ring."));
+                    }
+                }),
+            cancellationToken,
+            false,
+            scope);
+
+        static async ValueTask<DurableMutationCondition<bool>> EvaluateTryAddPreconditionAsync(
+            JournalLoggingCacheDecorator<T> self,
+            TryAddMutationArgs args,
+            CancellationToken cancellationToken)
+        {
+            var existing = await self._inner.GetValueAsync(args.CacheKey, cancellationToken).ConfigureAwait(false);
+            return existing.Found ? DurableMutationCondition<bool>.Skip(false) : DurableMutationCondition<bool>.Apply();
+        }
+    }
+
+    [Immutable]
+    private readonly record struct DecidedUpsertState<TArgs>(
+        JournalLoggingCacheDecorator<T> Self,
+        string OperationId,
+        CacheKey CacheKey,
+        TArgs Args,
+        Func<NodeCacheEntry<T>, DateTime, TArgs, DecidedUpsert, NodeCacheEntry<T>?> Decide,
+        PreparedJournalValue? PreparedValue,
+        DecidedUpsert Upsert);
+
+    /// <summary>Decision arguments for a mutation that needs none.</summary>
+    [Immutable]
+    private readonly record struct NoDecisionArgs;
+
     [Immutable]
     private readonly record struct PutJournalArgs(CacheKey CacheKey, ReadOnlyMemory<byte> Payload);
 
@@ -376,20 +380,6 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
         NodeCacheEntry<T> Entry,
         PreparedJournalEntryBase Prepared,
         CapacityDecision? Capacity);
-
-    [Immutable]
-    private readonly record struct DecidedUpsertState<TArgs>(
-        JournalLoggingCacheDecorator<T> Self,
-        string OperationId,
-        CacheKey CacheKey,
-        TArgs Args,
-        Func<NodeCacheEntry<T>, DateTime, TArgs, DecidedUpsert, NodeCacheEntry<T>?> Decide,
-        PreparedJournalValue? PreparedValue,
-        DecidedUpsert Upsert);
-
-    /// <summary>Decision arguments for a mutation that needs none.</summary>
-    [Immutable]
-    private readonly record struct NoDecisionArgs;
 
     [Mutable]
     private sealed class CapacityDecision
@@ -431,12 +421,6 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             _payload?.Dispose();
         }
 
-        internal void ReserveGrowth(ReplacementAdmission<T>? admission, CacheKey key, NodeCacheEntry<T> current, NodeCacheEntry<T> replacement)
-        {
-            _reservedGrowth = admission?.ReserveJournalGrowth(key, current, replacement) ?? 0;
-            _admission = admission;
-        }
-
         internal void ReleaseGrowth()
         {
             if (_reservedGrowth == 0)
@@ -444,6 +428,12 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
 
             _admission!.ReleaseJournalGrowth(_reservedGrowth);
             _reservedGrowth = 0;
+        }
+
+        internal void ReserveGrowth(ReplacementAdmission<T>? admission, CacheKey key, NodeCacheEntry<T> current, NodeCacheEntry<T> replacement)
+        {
+            _reservedGrowth = admission?.ReserveJournalGrowth(key, current, replacement) ?? 0;
+            _admission = admission;
         }
 
         internal void Set(NodeCacheEntry<T> entry, PooledJournalPayload payload)

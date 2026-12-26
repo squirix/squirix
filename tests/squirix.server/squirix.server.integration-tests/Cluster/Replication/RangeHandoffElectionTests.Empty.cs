@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.ProtocolModel;
@@ -49,74 +50,6 @@ public sealed partial class RangeHandoffElectionTests
 
         /// <summary>The source has yet to reconstruct its outcomes.</summary>
         NotRebuilt = 7,
-    }
-
-    /// <summary>Checks the authoritative source projection, including races with creation and recovery.</summary>
-    /// <param name="evidence">State present when the source evaluates the fence.</param>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    [Arguments(SourceEvidence.None)]
-    [Arguments(SourceEvidence.Write)]
-    [Arguments(SourceEvidence.ElapsedDeadline)]
-    [Arguments(SourceEvidence.RemoveReceipt)]
-    [Arguments(SourceEvidence.Pending)]
-    [Arguments(SourceEvidence.Unapplied)]
-    [Arguments(SourceEvidence.WrongTerm)]
-    [Arguments(SourceEvidence.NotRebuilt)]
-    public async Task SourceCertificateTraceMatchesModel(SourceEvidence evidence, CancellationToken token)
-    {
-        using var root = new TempDirectory("range-empty-source");
-        await using var group = new Group(root, A);
-        await group.StartAsync(token);
-        var id = RangeHandoffProof.Identity(Cluster, First);
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch.AddDays(1));
-        var keys = new NodeCache<int>(clock, null, (null, true), expiry: DeadlineAuthority.CommittedRecords);
-        keys.Set(new SlotKey("cache", "a"), new SlotEntry<int>(42), token);
-        if (evidence is SourceEvidence.Write or SourceEvidence.ElapsedDeadline)
-        {
-            DateTime? deadline = evidence == SourceEvidence.Write ? null : clock.GetUtcNow().UtcDateTime.AddSeconds(1);
-            keys.Set(new SlotKey("cache", "abc"), new SlotEntry<int>(10, 1, deadline), token);
-            clock.Advance(TimeSpan.FromSeconds(2));
-        }
-
-        var fence = await group.FreezePrecopyAsync(id, token);
-        var status = await group.LeaderLog.GetStatusAsync(token);
-        var receipt = new GroupIdempotencyRecord(
-            "cache",
-            "00000000000a70008000000000000000",
-            System.Text.Encoding.UTF8.GetBytes("identity"),
-            ReplicaOutcomeCodec.Applied,
-            GroupRecordKind.UserMutation,
-            DateTime.UnixEpoch,
-            DateTime.UnixEpoch,
-            2,
-            group.Term)
-        {
-            RoutingKey = System.Text.Encoding.UTF8.GetBytes("abc"),
-        };
-        var image = new RangeGroupImage(
-            Cluster,
-            A,
-            1,
-            fence.Position,
-            [Left],
-            [new RangeRejectionFloor(0, Left.End, -1)],
-            evidence == SourceEvidence.RemoveReceipt ? [receipt] : [],
-            [fence.Encode()]);
-        var applied = evidence != SourceEvidence.Unapplied;
-        var exact = evidence != SourceEvidence.WrongTerm;
-        var pin = new RangeBatchPin(
-            image,
-            applied ? status : status with { LastAppliedIndex = group.Index - 1 },
-            fence.Position,
-            evidence != SourceEvidence.NotRebuilt,
-            evidence == SourceEvidence.Pending);
-        var wrong = fence.Position with { Term = group.Term + 1 };
-        var request = exact ? fence : fence with { Position = wrong, Freeze = wrong };
-        var proposed = await RangeBatchFrontier.CanSealEmptyAsync(keys.RangeKeys(), request, () => pin, token);
-        var blocked = evidence is SourceEvidence.Write or SourceEvidence.ElapsedDeadline or SourceEvidence.RemoveReceipt or SourceEvidence.Pending or SourceEvidence.NotRebuilt;
-        var expected = EmptyIntervalTrace.CanCertify(exact, applied, blocked);
-        _ = await Assert.That(proposed).IsEqualTo(expected);
     }
 
     /// <summary>Check key and byte limits independently with a suffix after a tuple boundary.</summary>
@@ -189,16 +122,77 @@ public sealed partial class RangeHandoffElectionTests
         void Verify(RangeTransferRecord? ready, RangeTransferManifest? proof, bool certified, bool matches)
         {
             var step = RangeHandoffProgress.Next(catalog, id, fence, ready, proof);
-            if ((step == RangeHandoffProgress.Action.Commit) != EmptyIntervalTrace.CanDecide(certified, matches))
+            if (step == RangeHandoffProgress.Action.Commit != EmptyIntervalTrace.CanDecide(certified, matches))
                 throw new InvalidDataException("Empty range decision diverged from the protocol model.");
         }
     }
 
-    private static async Task VerifySourceServingAsync(RangeGroupImage image, Group source)
+    /// <summary>Checks the authoritative source projection, including races with creation and recovery.</summary>
+    /// <param name="evidence">State present when the source evaluates the fence.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(SourceEvidence.None)]
+    [Arguments(SourceEvidence.Write)]
+    [Arguments(SourceEvidence.ElapsedDeadline)]
+    [Arguments(SourceEvidence.RemoveReceipt)]
+    [Arguments(SourceEvidence.Pending)]
+    [Arguments(SourceEvidence.Unapplied)]
+    [Arguments(SourceEvidence.WrongTerm)]
+    [Arguments(SourceEvidence.NotRebuilt)]
+    public async Task SourceCertificateTraceMatchesModel(SourceEvidence evidence, CancellationToken token)
     {
-        var prefix = new RangeServingPrefix(image);
-        var (sourceServes, _) = EmptyIntervalTrace.Serving(true, false, true, true);
-        _ = await Assert.That(prefix.Covers(Cluster, source.Index, 1, source.Term, "cache", "abc")).IsEqualTo(sourceServes);
+        using var root = new TempDirectory("range-empty-source");
+        await using var group = new Group(root, A);
+        await group.StartAsync(token);
+        var id = RangeHandoffProof.Identity(Cluster, First);
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch.AddDays(1));
+        var keys = new NodeCache<int>(clock, null, (null, true), expiry: DeadlineAuthority.CommittedRecords);
+        keys.Set(new SlotKey("cache", "a"), new SlotEntry<int>(42), token);
+        if (evidence is SourceEvidence.Write or SourceEvidence.ElapsedDeadline)
+        {
+            DateTime? deadline = evidence == SourceEvidence.Write ? null : clock.GetUtcNow().UtcDateTime.AddSeconds(1);
+            keys.Set(new SlotKey("cache", "abc"), new SlotEntry<int>(10, 1, deadline), token);
+            clock.Advance(TimeSpan.FromSeconds(2));
+        }
+
+        var fence = await group.FreezePrecopyAsync(id, token);
+        var status = await group.LeaderLog.GetStatusAsync(token);
+        var receipt = new GroupIdempotencyRecord(
+            "cache",
+            "00000000000a70008000000000000000",
+            Encoding.UTF8.GetBytes("identity"),
+            ReplicaOutcomeCodec.Applied,
+            GroupRecordKind.UserMutation,
+            DateTime.UnixEpoch,
+            DateTime.UnixEpoch,
+            2,
+            group.Term)
+        {
+            RoutingKey = Encoding.UTF8.GetBytes("abc"),
+        };
+        var image = new RangeGroupImage(
+            Cluster,
+            A,
+            1,
+            fence.Position,
+            [Left],
+            [new RangeRejectionFloor(0, Left.End, -1)],
+            evidence == SourceEvidence.RemoveReceipt ? [receipt] : [],
+            [fence.Encode()]);
+        var applied = evidence != SourceEvidence.Unapplied;
+        var exact = evidence != SourceEvidence.WrongTerm;
+        var pin = new RangeBatchPin(
+            image,
+            applied ? status : status with { LastAppliedIndex = group.Index - 1 },
+            fence.Position,
+            evidence != SourceEvidence.NotRebuilt,
+            evidence == SourceEvidence.Pending);
+        var wrong = fence.Position with { Term = group.Term + 1 };
+        var request = exact ? fence : fence with { Position = wrong, Freeze = wrong };
+        var proposed = await RangeBatchFrontier.CanSealEmptyAsync(keys.RangeKeys(), request, () => pin, token);
+        var blocked = evidence is SourceEvidence.Write or SourceEvidence.ElapsedDeadline or SourceEvidence.RemoveReceipt or SourceEvidence.Pending or SourceEvidence.NotRebuilt;
+        var expected = EmptyIntervalTrace.CanCertify(exact, applied, blocked);
+        _ = await Assert.That(proposed).IsEqualTo(expected);
     }
 
     private static void RejectStaleSeal(RangeTransferRecord seal, HandoffLogPosition point, RangeTransferRecord activation, ulong term)
@@ -227,5 +221,12 @@ public sealed partial class RangeHandoffElectionTests
         _ = await targetCache.Payload.ActivateAsync(manifest, activation, stream, current => current == target.Read(id), token);
         _ = await Assert.That(targetCache.Values.ContainsKey(selected)).IsFalse();
         _ = await Assert.That(targetCache.Values[neighbor].Value.Integer).IsEqualTo(42L);
+    }
+
+    private static async Task VerifySourceServingAsync(RangeGroupImage image, Group source)
+    {
+        var prefix = new RangeServingPrefix(image);
+        var (sourceServes, _) = EmptyIntervalTrace.Serving(true, false, true, true);
+        _ = await Assert.That(prefix.Covers(Cluster, source.Index, 1, source.Term, "cache", "abc")).IsEqualTo(sourceServes);
     }
 }

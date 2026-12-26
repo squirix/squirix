@@ -12,9 +12,9 @@ internal sealed class SafetyViolation
         StateFingerprint = stateFingerprint;
     }
 
-    internal string Invariant { get; }
-
     internal string Detail { get; }
+
+    internal string Invariant { get; }
 
     internal string StateFingerprint { get; }
 }

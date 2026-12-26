@@ -14,6 +14,63 @@ namespace Squirix.Server.UnitTests.Hosting;
 [Immutable]
 public sealed class PairingStoreTests
 {
+    /// <summary>Two separate store instances cannot both redeem one ticket.</summary>
+    [Test]
+    public async Task ConcurrentRedemptionHasOneWinner()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var path = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        _ = Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            var store = new PairingStore(path, "https://localhost:7443", TimeProvider.System);
+            var other = new PairingStore(path, "https://localhost:7443", TimeProvider.System);
+            var ticket = store.Issue().Split('=')[1];
+            using var start = new Barrier(2);
+            var first = Task.Factory.StartNew(() => RedeemTogether(store, ticket, start), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var second = Task.Factory.StartNew(() => RedeemTogether(other, ticket, start), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var results = await Task.WhenAll(first, second);
+            var winners = 0;
+            foreach (var result in results)
+            {
+                if (result != null)
+                    winners++;
+            }
+
+            _ = await Assert.That(winners).IsEqualTo(1);
+            _ = await Assert.That(store.List().Length).IsEqualTo(1);
+            _ = await Assert.That(store.Redeem(ticket)).IsNull();
+        }
+        finally
+        {
+            Directory.Delete(path, true);
+        }
+    }
+
+    /// <summary>The exact five-minute boundary expires the ticket without creating a grant.</summary>
+    [Test]
+    public async Task ExpirationDoesNotCreateGrant()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var path = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        _ = Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            var clock = new TestClock();
+            var store = new PairingStore(path, "https://localhost:7443", clock);
+            var ticket = store.Issue().Split('=')[1];
+            clock.Advance();
+            _ = await Assert.That(store.Redeem(ticket)).IsNull();
+            _ = await Assert.That(store.List().Length).IsEqualTo(0);
+        }
+        finally
+        {
+            Directory.Delete(path, true);
+        }
+    }
+
     /// <summary>Replacement invalidates the old ticket and revocation survives a new store instance.</summary>
     [Test]
     public async Task ReplacementReplayAndRevocationPersist()
@@ -45,63 +102,6 @@ public sealed class PairingStoreTests
             _ = await Assert.That(restarted.Revoke(restarted.List()[0])).IsTrue();
             _ = await Assert.That(store.Authenticate(key)).IsFalse();
             _ = await Assert.That(store.Authenticate(otherKey)).IsTrue();
-        }
-        finally
-        {
-            Directory.Delete(path, true);
-        }
-    }
-
-    /// <summary>The exact five-minute boundary expires the ticket without creating a grant.</summary>
-    [Test]
-    public async Task ExpirationDoesNotCreateGrant()
-    {
-        if (OperatingSystem.IsWindows())
-            return;
-        var path = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
-        _ = Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        try
-        {
-            var clock = new TestClock();
-            var store = new PairingStore(path, "https://localhost:7443", clock);
-            var ticket = store.Issue().Split('=')[1];
-            clock.Advance();
-            _ = await Assert.That(store.Redeem(ticket)).IsNull();
-            _ = await Assert.That(store.List().Length).IsEqualTo(0);
-        }
-        finally
-        {
-            Directory.Delete(path, true);
-        }
-    }
-
-    /// <summary>Two separate store instances cannot both redeem one ticket.</summary>
-    [Test]
-    public async Task ConcurrentRedemptionHasOneWinner()
-    {
-        if (OperatingSystem.IsWindows())
-            return;
-        var path = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
-        _ = Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        try
-        {
-            var store = new PairingStore(path, "https://localhost:7443", TimeProvider.System);
-            var other = new PairingStore(path, "https://localhost:7443", TimeProvider.System);
-            var ticket = store.Issue().Split('=')[1];
-            using var start = new Barrier(2);
-            var first = Task.Factory.StartNew(() => RedeemTogether(store, ticket, start), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            var second = Task.Factory.StartNew(() => RedeemTogether(other, ticket, start), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            var results = await Task.WhenAll(first, second);
-            var winners = 0;
-            foreach (var result in results)
-            {
-                if (result != null)
-                    winners++;
-            }
-
-            _ = await Assert.That(winners).IsEqualTo(1);
-            _ = await Assert.That(store.List().Length).IsEqualTo(1);
-            _ = await Assert.That(store.Redeem(ticket)).IsNull();
         }
         finally
         {

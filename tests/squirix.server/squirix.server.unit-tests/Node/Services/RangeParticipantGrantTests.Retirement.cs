@@ -64,11 +64,11 @@ public sealed partial class RangeParticipantGrantTests
         RangeParticipant Create()
         {
             return new RangeParticipant(
-            ClusterId,
-            Source.GroupId,
-            () => state,
-            UnusedPayload(),
-            static (_, _) => throw new InvalidOperationException("Unexpected physical source cleanup."));
+                ClusterId,
+                Source.GroupId,
+                () => state,
+                UnusedPayload(),
+                static (_, _) => throw new InvalidOperationException("Unexpected physical source cleanup."));
         }
     }
 
@@ -93,19 +93,20 @@ public sealed partial class RangeParticipantGrantTests
         _ = await Assert.That(new RangeInstall(image, () => state, UnusedPayload()).IsCurrent()).IsFalse();
     }
 
-    private static CatalogCheckpoint CompletedSource() => Catalog(new RangeDecision(
-        Change,
-        6,
-        Cut,
-        new HandoffLogPosition(3, 2),
-        ReplicaTargetStageDigest.Empty,
-        8,
-        Applied: new HandoffLogPosition(4, 2),
-        Published: 9,
-        Cleanup: new HandoffLogPosition(3, 2),
-        Released: 10,
-        DecisionTerm: 3,
-        PublicationTerm: 3));
+    private static CatalogCheckpoint CompletedSource() => Catalog(
+        new RangeDecision(
+            Change,
+            6,
+            Cut,
+            new HandoffLogPosition(3, 2),
+            ReplicaTargetStageDigest.Empty,
+            8,
+            Applied: new HandoffLogPosition(4, 2),
+            Published: 9,
+            Cleanup: new HandoffLogPosition(3, 2),
+            Released: 10,
+            DecisionTerm: 3,
+            PublicationTerm: 3));
 
     private static CatalogCheckpoint RetiredSource(CatalogCheckpoint state)
     {

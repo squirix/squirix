@@ -44,15 +44,47 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), stopping);
-            await using var a = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(volumes, nodes[0].NodeId), stopping, configuration: (manifest.Voters[0].RespAddress, null, null, null));
-            await using var b = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(volumes, nodes[1].NodeId), stopping, configuration: (manifest.Voters[1].RespAddress, null, null, null));
-            await using var c = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(volumes, nodes[2].NodeId), stopping, configuration: (manifest.Voters[2].RespAddress, null, null, null));
+            await using var a = await StartVoterAsync(
+                owned,
+                (nodes[0], peers),
+                path,
+                Path.Join(volumes, nodes[0].NodeId),
+                stopping,
+                configuration: (manifest.Voters[0].RespAddress, null, null, null));
+            await using var b = await StartVoterAsync(
+                owned,
+                (nodes[1], peers),
+                path,
+                Path.Join(volumes, nodes[1].NodeId),
+                stopping,
+                configuration: (manifest.Voters[1].RespAddress, null, null, null));
+            await using var c = await StartVoterAsync(
+                owned,
+                (nodes[2], peers),
+                path,
+                Path.Join(volumes, nodes[2].NodeId),
+                stopping,
+                configuration: (manifest.Voters[2].RespAddress, null, null, null));
             await ExerciseAsync([a, b, c], manifest, stopping);
         }
         finally
         {
             CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters);
         }
+    }
+
+    private static string DescribePressure(ServerApplication host)
+    {
+        var metadata = host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId);
+        if (metadata == null)
+            return "no-authority";
+
+        var load = host.Services.Require<CatalogHandoffLoad>();
+        var pressure = load.ObserveGroup(metadata) | load.ObserveProcess();
+        return metadata.HandoffDurability is IJournalCoordinator journal
+            ? $"{pressure} refused={metadata.AppendProgress().Refused} slow={metadata.LocalAppends.HasSlowDurability}" +
+              $" highWater={journal.AtHighWater} appends={journal.AppendedOps} latencyMs={journal.RecentAppendLatencyMs} journalBusy={load.JournalBusy(journal)}"
+            : $"{pressure} journal=absent";
     }
 
     private static async Task ExerciseAsync(ServerApplication[] hosts, GenesisManifest manifest, CancellationToken token)
@@ -72,8 +104,7 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
         var (coordinator, _, _) = await LeaderAsync(hosts, manifest, CatalogLogCommand.GroupId, token);
         var worker = PlacementWorker(coordinator);
         var operation = Guid.NewGuid();
-        var target = await Assert.That(
-            await worker.DeclareGroupAsync(manifest.ClusterId, operation, "n2", ["n1", "n2", "n3"], token)).IsNotNull();
+        var target = await Assert.That(await worker.DeclareGroupAsync(manifest.ClusterId, operation, "n2", ["n1", "n2", "n3"], token)).IsNotNull();
         _ = await Assert.That(target).IsNotEqualTo(parent.Owner);
         await catalogs.WaitUntilAsync(states => Array.TrueForAll(states, c => c.Current?.Groups?.FindPlacement(target)?.Proof != null), token);
         _ = await LeaderAsync(hosts, manifest, target.ToString("N"), token);
@@ -108,55 +139,29 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(read.Value!.StringValue).IsEqualTo("catalog-ready");
     }
 
-    private static async Task WaitForExpansionAsync(
-        ServerApplication[] hosts, CatalogHostState[] catalogs, Guid operation, CancellationToken token)
+    private static async Task<(ServerApplication Host, CatalogNodeIdentity Local, ulong Term)> LeaderAsync(
+        ServerApplication[] hosts,
+        GenesisManifest manifest,
+        string group,
+        CancellationToken token)
     {
-        try
-        {
-            await catalogs.WaitUntilAsync(
-                static states => Array.TrueForAll(states, static c => c.Current?.Ranges?.Metadata.Expansion is { Completed: > 0 }),
-                TimeSpan.FromSeconds(25),
-                TimeProvider.System,
-                token);
-        }
-        catch (TimeoutException error)
-        {
-            var reports = new string[hosts.Length];
-            for (var i = 0; i < hosts.Length; i++)
+        (ServerApplication Host, CatalogNodeIdentity Local, ulong Term) result = default;
+        await hosts.WaitUntilAsync(
+            all =>
             {
-                var host = hosts[i];
-                var view = catalogs[i].Current;
-                var ranges = view?.Ranges;
-                var pressure = DescribePressure(host);
-                var decisions = "no-map";
-                if (ranges != null)
+                for (var i = 0; i < all.Length; i++)
                 {
-                    var details = new List<string>();
-                    foreach (var step in ranges.Metadata.Decisions)
-                        details.Add($"{step.Reservation}/{step.Decision}/{step.Published}/{step.Released}");
-                    decisions = string.Join(',', details);
+                    if (all[i].Services.Require<ReplicaGroupCommitters>().FindAuthorized(group)?.Tenure is { Authorized: true } tenure)
+                    {
+                        result = (all[i], manifest.Voters[i], tenure.Term);
+                        return true;
+                    }
                 }
 
-                reports[i] = $"{catalogs[i].LocalNodeId} catalog={view?.Revision} map={ranges?.Revision} " +
-                    $"pressure={pressure} complete={ranges?.Metadata.Expansion?.Completed} steps=[{decisions}]";
-            }
-
-            throw new TimeoutException($"Expansion {operation:N} stalled. {string.Join("; ", reports)}", error);
-        }
-    }
-
-    private static string DescribePressure(ServerApplication host)
-    {
-        var metadata = host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId);
-        if (metadata == null)
-            return "no-authority";
-
-        var load = host.Services.Require<CatalogHandoffLoad>();
-        var pressure = load.ObserveGroup(metadata) | load.ObserveProcess();
-        return metadata.HandoffDurability is IJournalCoordinator journal
-            ? $"{pressure} refused={metadata.AppendProgress().Refused} slow={metadata.LocalAppends.HasSlowDurability}" +
-              $" highWater={journal.AtHighWater} appends={journal.AppendedOps} latencyMs={journal.RecentAppendLatencyMs} journalBusy={load.JournalBusy(journal)}"
-            : $"{pressure} journal=absent";
+                return false;
+            },
+            token);
+        return result;
     }
 
     private static async Task VerifyExpansionAsync(CatalogHostState[] catalogs, RangeRoute parent, RangeCatalogState expected, Guid target, Guid operation)
@@ -195,25 +200,39 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
         }
     }
 
-    private static async Task<(ServerApplication Host, CatalogNodeIdentity Local, ulong Term)> LeaderAsync(
-        ServerApplication[] hosts, GenesisManifest manifest, string group, CancellationToken token)
+    private static async Task WaitForExpansionAsync(ServerApplication[] hosts, CatalogHostState[] catalogs, Guid operation, CancellationToken token)
     {
-        (ServerApplication Host, CatalogNodeIdentity Local, ulong Term) result = default;
-        await hosts.WaitUntilAsync(
-            all =>
+        try
         {
-            for (var i = 0; i < all.Length; i++)
+            await catalogs.WaitUntilAsync(
+                static states => Array.TrueForAll(states, static c => c.Current?.Ranges?.Metadata.Expansion is { Completed: > 0 }),
+                TimeSpan.FromSeconds(25),
+                TimeProvider.System,
+                token);
+        }
+        catch (TimeoutException error)
+        {
+            var reports = new string[hosts.Length];
+            for (var i = 0; i < hosts.Length; i++)
             {
-                if (all[i].Services.Require<ReplicaGroupCommitters>().FindAuthorized(group)?.Tenure is { Authorized: true } tenure)
+                var host = hosts[i];
+                var view = catalogs[i].Current;
+                var ranges = view?.Ranges;
+                var pressure = DescribePressure(host);
+                var decisions = "no-map";
+                if (ranges != null)
                 {
-                    result = (all[i], manifest.Voters[i], tenure.Term);
-                    return true;
+                    var details = new List<string>();
+                    foreach (var step in ranges.Metadata.Decisions)
+                        details.Add($"{step.Reservation}/{step.Decision}/{step.Published}/{step.Released}");
+                    decisions = string.Join(',', details);
                 }
+
+                reports[i] = $"{catalogs[i].LocalNodeId} catalog={view?.Revision} map={ranges?.Revision} " +
+                             $"pressure={pressure} complete={ranges?.Metadata.Expansion?.Completed} steps=[{decisions}]";
             }
 
-            return false;
-        },
-            token);
-        return result;
+            throw new TimeoutException($"Expansion {operation:N} stalled. {string.Join("; ", reports)}", error);
+        }
     }
 }

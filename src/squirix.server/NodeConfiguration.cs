@@ -59,8 +59,6 @@ internal static class NodeConfiguration
             return null;
 
         var opt = options.Journal.ToPersistenceOptions();
-        return options.UsesClusterCatalog || !string.IsNullOrWhiteSpace(options.DataDirectory)
-            ? opt with { DataDir = Configurator.ResolveEffectiveDataDirectory(options) }
-            : opt;
+        return options.UsesClusterCatalog || !string.IsNullOrWhiteSpace(options.DataDirectory) ? opt with { DataDir = Configurator.ResolveEffectiveDataDirectory(options) } : opt;
     }
 }

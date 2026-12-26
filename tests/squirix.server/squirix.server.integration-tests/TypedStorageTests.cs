@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,7 +32,7 @@ public sealed class TypedStorageTests : NodeIntegrationTestBase
         foreach (var entry in new[] { fromDocument, fromElement })
         {
             _ = await Assert.That(entry.Value.Kind).IsEqualTo(StoredValueKind.Json);
-            _ = await Assert.That(System.Text.Encoding.UTF8.GetString(entry.Value.Bytes)).IsEqualTo(json);
+            _ = await Assert.That(Encoding.UTF8.GetString(entry.Value.Bytes)).IsEqualTo(json);
         }
     }
 
@@ -58,7 +59,7 @@ public sealed class TypedStorageTests : NodeIntegrationTestBase
             new() { DoubleValue = -0d },
             new() { StringValue = "Ж漢😀" },
             new() { BinaryValue = new byte[] { 0, 255 } },
-            new() { JsonUtf8 = System.Text.Encoding.UTF8.GetBytes("""{ "n":12345678901234567890,"n":2 }""") },
+            new() { JsonUtf8 = Encoding.UTF8.GetBytes("""{ "n":12345678901234567890,"n":2 }""") },
             new() { StringValue = string.Empty },
             new() { BinaryValue = ReadOnlyMemory<byte>.Empty },
             CacheValueWire.Null(),

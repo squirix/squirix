@@ -28,13 +28,10 @@ internal sealed record RangeGeometryRecord(
     HandoffLogPosition Publication = default)
 {
     private const byte Geometry = 0x80;
-    private const byte Split = 1;
     private const byte Merge = 2;
+    private const byte Split = 1;
 
     internal Guid Group => Change.Parents[0].Owner;
-
-    internal static bool HasMarker(ReadOnlySpan<byte> payload) =>
-        payload.Length >= 8 && payload.StartsWith("SQR3"u8) && payload[7] == Geometry;
 
     internal static RangeGeometryRecord Decode(ReadOnlySpan<byte> bytes)
     {
@@ -66,15 +63,7 @@ internal sealed record RangeGeometryRecord(
         var change = shape == Split
             ? new RangeChange(plan, attempt, configuration, configuration, [whole], [left, right])
             : new RangeChange(plan, attempt, configuration, configuration, [left, right], [whole]);
-        var record = new RangeGeometryRecord(
-            cluster,
-            change,
-            reservation,
-            step,
-            position,
-            ReadPosition(ref reader),
-            ReadPosition(ref reader),
-            ReadPosition(ref reader));
+        var record = new RangeGeometryRecord(cluster, change, reservation, step, position, ReadPosition(ref reader), ReadPosition(ref reader), ReadPosition(ref reader));
         if (reader.Remaining != 0)
             throw new InvalidDataException("Unexpected trailing geometry bytes.");
 
@@ -82,11 +71,7 @@ internal sealed record RangeGeometryRecord(
         return record;
     }
 
-    internal string FenceDigest()
-    {
-        var fence = new RangeGeometryRecord(Cluster, Change, Reservation, RangeGeometryStep.Fence, Barrier, Barrier);
-        return ReplicaTargetStageDigest.Hash(fence.Encode());
-    }
+    internal static bool HasMarker(ReadOnlySpan<byte> payload) => payload.Length >= 8 && payload.StartsWith("SQR3"u8) && payload[7] == Geometry;
 
     internal byte[] Encode()
     {
@@ -124,11 +109,16 @@ internal sealed record RangeGeometryRecord(
         return [.. buffer.WrittenSpan];
     }
 
+    internal string FenceDigest()
+    {
+        var fence = new RangeGeometryRecord(Cluster, Change, Reservation, RangeGeometryStep.Fence, Barrier, Barrier);
+        return ReplicaTargetStageDigest.Hash(fence.Encode());
+    }
+
     private (byte Shape, RangeRoute Whole, RangeRoute Left, RangeRoute Right) Validate()
     {
-        if (Cluster == Guid.Empty || Reservation == 0 || Change == null || Change.Plan == Guid.Empty || Change.Attempt == Guid.Empty ||
-            Change.After != null || Change.Through != null || Change.Parents.IsDefaultOrEmpty || Change.Successors.IsDefaultOrEmpty ||
-            Change.SourceConfiguration == 0 ||
+        if (Cluster == Guid.Empty || Reservation == 0 || Change == null || Change.Plan == Guid.Empty || Change.Attempt == Guid.Empty || Change.After != null ||
+            Change.Through != null || Change.Parents.IsDefaultOrEmpty || Change.Successors.IsDefaultOrEmpty || Change.SourceConfiguration == 0 ||
             Change.TargetConfiguration != Change.SourceConfiguration || Group == Guid.Empty || Group == Guid.AllBitsSet)
             throw new InvalidDataException("Invalid range geometry identity.");
 
@@ -141,11 +131,9 @@ internal sealed record RangeGeometryRecord(
         var fresh = shape == Split
             ? whole.Epoch > 0 && left.Epoch > whole.Epoch && right.Epoch > whole.Epoch
             : left.Epoch > 0 && right.Epoch > 0 && whole.Epoch > Math.Max(left.Epoch, right.Epoch);
-        if (!fresh || whole.Id == Guid.Empty || left.Id == Guid.Empty || right.Id == Guid.Empty ||
-            whole.Id == left.Id || whole.Id == right.Id || left.Id == right.Id ||
-            whole.Owner != Group || left.Owner != Group || right.Owner != Group ||
-            whole.Start != left.Start || left.Start >= left.End || left.End != right.Start || right.Start >= right.End ||
-            right.End != whole.End || whole.End > RangeBoundaryCodec.EndOfSpace)
+        if (!fresh || whole.Id == Guid.Empty || left.Id == Guid.Empty || right.Id == Guid.Empty || whole.Id == left.Id || whole.Id == right.Id || left.Id == right.Id ||
+            whole.Owner != Group || left.Owner != Group || right.Owner != Group || whole.Start != left.Start || left.Start >= left.End || left.End != right.Start ||
+            right.Start >= right.End || right.End != whole.End || whole.End > RangeBoundaryCodec.EndOfSpace)
             throw new InvalidDataException("Invalid split or merge geometry.");
 
         ValidatePositions();

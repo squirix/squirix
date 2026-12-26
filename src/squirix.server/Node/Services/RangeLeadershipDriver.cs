@@ -11,8 +11,8 @@ internal sealed class RangeLeadershipDriver
     private static readonly TimeSpan ElectionBudget = TimeSpan.FromSeconds(30);
     private readonly TimeProvider _clock;
     private Guid _attempt;
-    private long _started;
     private long? _lastRequest;
+    private long _started;
 
     internal RangeLeadershipDriver(TimeProvider clock)
     {
@@ -20,15 +20,13 @@ internal sealed class RangeLeadershipDriver
     }
 
     internal static bool Authorize(CatalogCheckpoint? state, string group, string source, string target, ulong term, Guid id) =>
-        state?.Ranges is { Metadata.Placement.Pending: { Kind: RangePlacementKind.Leader } plan } ranges &&
-        plan.Id == id && string.Equals(plan.Group.ToString("N"), group, StringComparison.Ordinal) && plan.LeaderTerm == term &&
-        string.Equals(plan.SourceNode, source, StringComparison.Ordinal) && string.Equals(plan.Target, target, StringComparison.Ordinal) && plan.MapRevision == ranges.Revision &&
-        ranges.Metadata.Policy is { Paused: false, ObserveOnly: false, Execution.Leader: true } policy &&
-        plan.PolicyRevision == policy.Revision &&
+        state?.Ranges is { Metadata.Placement.Pending: { Kind: RangePlacementKind.Leader } plan } ranges && plan.Id == id &&
+        string.Equals(plan.Group.ToString("N"), group, StringComparison.Ordinal) && plan.LeaderTerm == term && string.Equals(plan.SourceNode, source, StringComparison.Ordinal) &&
+        string.Equals(plan.Target, target, StringComparison.Ordinal) && plan.MapRevision == ranges.Revision &&
+        ranges.Metadata.Policy is { Paused: false, ObserveOnly: false, Execution.Leader: true } policy && plan.PolicyRevision == policy.Revision &&
         state.Groups?.FindPlacement(plan.Group) is { Learner: not { Promotion: null } } placement &&
-        (placement.Learner == null || placement.Learner.PromotionRevision < ranges.Metadata.Placement.AcceptedAt) &&
-        placement.EffectiveVoters.AsSpan().Contains(source) && placement.EffectiveVoters.AsSpan().Contains(target) &&
-        !RangeDecisionLedger.Uses(state, plan.Group) && !RangeGroupLifecycle.IsDraining(state, plan.Group) &&
+        (placement.Learner == null || placement.Learner.PromotionRevision < ranges.Metadata.Placement.AcceptedAt) && placement.EffectiveVoters.AsSpan().Contains(source) &&
+        placement.EffectiveVoters.AsSpan().Contains(target) && !RangeDecisionLedger.Uses(state, plan.Group) && !RangeGroupLifecycle.IsDraining(state, plan.Group) &&
         !RangeGroupLifecycle.IsRetired(state, plan.Group);
 
     internal async Task<CatalogLogCommand?> NextAsync(
@@ -49,8 +47,7 @@ internal sealed class RangeLeadershipDriver
 
         var enabled = Authorize(state, intent.Group.ToString("N"), intent.SourceNode, intent.Target, intent.LeaderTerm, intent.Id);
         var expired = _clock.GetElapsedTime(_started) >= ElectionBudget;
-        var request = enabled && !expired &&
-            (_lastRequest == null || _clock.GetElapsedTime(_lastRequest.Value) >= TimeSpan.FromSeconds(1));
+        var request = enabled && !expired && (_lastRequest == null || _clock.GetElapsedTime(_lastRequest.Value) >= TimeSpan.FromSeconds(1));
         if (request)
             _lastRequest = _clock.GetTimestamp();
         var observed = await probe(state, intent, request, token).ConfigureAwait(false);

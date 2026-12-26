@@ -44,35 +44,6 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
         (await next).Dispose();
     }
 
-    /// <summary>Disposing the gate faults an entry queued on the capacity and one queued on a key stripe, and a lease still out returns its slot without a throw.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DisposeFaultsQueuedEntries(CancellationToken cancellationToken)
-    {
-        var gate = new ReplicaMutationGate(2, 2);
-        using var first = await gate.EnterAsync(0, cancellationToken);
-        using var second = await gate.EnterAsync(1, cancellationToken);
-        var onCapacity = gate.EnterAsync(0, CancellationToken.None);
-        _ = await Assert.That(onCapacity.IsCompleted).IsFalse();
-
-        // Capacity of one more slot: the next entry passes the capacity and queues behind the first lease on its stripe.
-        var stripeGate = new ReplicaMutationGate(2, 1);
-        using var holder = await stripeGate.EnterAsync(0, cancellationToken);
-        var onStripe = stripeGate.EnterAsync(0, CancellationToken.None);
-        _ = await Assert.That(onStripe.IsCompleted).IsFalse();
-
-        gate.Dispose();
-        stripeGate.Dispose();
-
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, ReplicaMutationLease>(onCapacity, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, ReplicaMutationLease>(onStripe, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, ReplicaMutationLease>(gate.EnterAsync(0, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        first.Dispose();
-        second.Dispose();
-        holder.Dispose();
-    }
-
     /// <summary>The final index cannot complete an append; the boundary stays refused.</summary>
     [Test]
     public void CompleteFinalIndexAppendThrows()
@@ -113,57 +84,57 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
             _ = await Assert.That(indexes[i]).IsEqualTo(expected++);
     }
 
+    /// <summary>Disposing the gate faults an entry queued on the capacity and one queued on a key stripe, and a lease still out returns its slot without a throw.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DisposeFaultsQueuedEntries(CancellationToken cancellationToken)
+    {
+        var gate = new ReplicaMutationGate(2, 2);
+        using var first = await gate.EnterAsync(0, cancellationToken);
+        using var second = await gate.EnterAsync(1, cancellationToken);
+        var onCapacity = gate.EnterAsync(0, CancellationToken.None);
+        _ = await Assert.That(onCapacity.IsCompleted).IsFalse();
+
+        // Capacity of one more slot: the next entry passes the capacity and queues behind the first lease on its stripe.
+        var stripeGate = new ReplicaMutationGate(2, 1);
+        using var holder = await stripeGate.EnterAsync(0, cancellationToken);
+        var onStripe = stripeGate.EnterAsync(0, CancellationToken.None);
+        _ = await Assert.That(onStripe.IsCompleted).IsFalse();
+
+        gate.Dispose();
+        stripeGate.Dispose();
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, ReplicaMutationLease>(onCapacity, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, ReplicaMutationLease>(onStripe, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, ReplicaMutationLease>(
+            gate.EnterAsync(0, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        first.Dispose();
+        second.Dispose();
+        holder.Dispose();
+    }
+
     /// <summary>An exhausted index is refused at reservation time instead of handed out and failed later.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ExhaustedLogIndexRefusesReservation(CancellationToken cancellationToken)
     {
         using var sequencer = new ReplicaLogIndexSequencer(ulong.MaxValue - 1);
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReplicaIndexReservation>(sequencer.ReserveAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReplicaIndexReservation>(
+            sequencer.ReserveAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         // The refused reservation must release the gate: a second attempt fails instead of hanging.
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReplicaIndexReservation>(sequencer.ReserveAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
-    /// <summary>A reserved range of indexes advances the sequencer by its whole count once appended, and the next reservation starts right after it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReservedRangeAdvancesByItsCount(CancellationToken cancellationToken)
-    {
-        using var sequencer = new ReplicaLogIndexSequencer(7);
-        using (var range = await sequencer.ReserveAsync(3, cancellationToken))
-        {
-            _ = await Assert.That((range.Index, range.Count)).IsEqualTo((8UL, 3));
-            range.MarkAppended();
-        }
-
-        using var next = await sequencer.ReserveAsync(cancellationToken);
-        _ = await Assert.That(next.Index).IsEqualTo(11UL);
-    }
-
-    /// <summary>A released range consumes no index: the next reservation starts at the same place.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReleasedRangeConsumesNoIndex(CancellationToken cancellationToken)
-    {
-        using var sequencer = new ReplicaLogIndexSequencer(7);
-        using (var failed = await sequencer.ReserveAsync(4, cancellationToken))
-            _ = await Assert.That(failed.Index).IsEqualTo(8UL);
-
-        using var retry = await sequencer.ReserveAsync(2, cancellationToken);
-        _ = await Assert.That(retry.Index).IsEqualTo(8UL);
-    }
-
-    /// <summary>A range that would run past the last index is refused at reservation time, while one that ends exactly before it is granted.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RangePastLastIndexRefusesReservation(CancellationToken cancellationToken)
-    {
-        using var sequencer = new ReplicaLogIndexSequencer(ulong.MaxValue - 4);
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReplicaIndexReservation>(sequencer.ReserveAsync(4, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        using var fits = await sequencer.ReserveAsync(3, cancellationToken);
-        _ = await Assert.That(fits.Index).IsEqualTo(ulong.MaxValue - 3);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReplicaIndexReservation>(
+            sequencer.ReserveAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <summary>A failed local append leaves its index available to the next mutation.</summary>
@@ -193,6 +164,51 @@ public sealed class ReplicationOrderingTests : DisposableServerUnitTestBase
 
         // ReSharper disable once DisposeOnUsingVariable — intentional early release: the test asserts it succeeds after the gate is gone.
         lease.Dispose();
+    }
+
+    /// <summary>A range that would run past the last index is refused at reservation time, while one that ends exactly before it is granted.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RangePastLastIndexRefusesReservation(CancellationToken cancellationToken)
+    {
+        using var sequencer = new ReplicaLogIndexSequencer(ulong.MaxValue - 4);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReplicaIndexReservation>(
+            sequencer.ReserveAsync(4, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        using var fits = await sequencer.ReserveAsync(3, cancellationToken);
+        _ = await Assert.That(fits.Index).IsEqualTo(ulong.MaxValue - 3);
+    }
+
+    /// <summary>A released range consumes no index: the next reservation starts at the same place.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReleasedRangeConsumesNoIndex(CancellationToken cancellationToken)
+    {
+        using var sequencer = new ReplicaLogIndexSequencer(7);
+        using (var failed = await sequencer.ReserveAsync(4, cancellationToken))
+            _ = await Assert.That(failed.Index).IsEqualTo(8UL);
+
+        using var retry = await sequencer.ReserveAsync(2, cancellationToken);
+        _ = await Assert.That(retry.Index).IsEqualTo(8UL);
+    }
+
+    /// <summary>A reserved range of indexes advances the sequencer by its whole count once appended, and the next reservation starts right after it.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReservedRangeAdvancesByItsCount(CancellationToken cancellationToken)
+    {
+        using var sequencer = new ReplicaLogIndexSequencer(7);
+        using (var range = await sequencer.ReserveAsync(3, cancellationToken))
+        {
+            _ = await Assert.That((range.Index, range.Count)).IsEqualTo((8UL, 3));
+            range.MarkAppended();
+        }
+
+        using var next = await sequencer.ReserveAsync(cancellationToken);
+        _ = await Assert.That(next.Index).IsEqualTo(11UL);
     }
 
     /// <summary>An append on a reservation the sequencer has already moved past fails, and still frees the gate.</summary>

@@ -57,9 +57,9 @@ public sealed class ResourceExhaustedException : Exception
 
     internal long? BackingWriteLimit { get; }
 
-    /// <summary>Gets the critical state observed by RAM-only admission, when the refusal still needs to be recorded.</summary>
-    internal bool? WasCritical { get; }
-
     /// <summary>Gets a value indicating whether RAM-only admission refused a conditional insert.</summary>
     internal bool IsTryAdd { get; }
+
+    /// <summary>Gets the critical state observed by RAM-only admission, when the refusal still needs to be recorded.</summary>
+    internal bool? WasCritical { get; }
 }

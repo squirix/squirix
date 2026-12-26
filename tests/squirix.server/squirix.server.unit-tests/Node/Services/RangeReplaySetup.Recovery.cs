@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
@@ -37,27 +38,16 @@ internal static partial class RangeReplaySetup
         var receipt = new GroupIdempotencyRecord(
             "cache",
             "00000000000a70008000000000000000",
-            System.Text.Encoding.UTF8.GetBytes("identity"),
-            System.Text.Encoding.UTF8.GetBytes("gone"),
+            Encoding.UTF8.GetBytes("identity"),
+            Encoding.UTF8.GetBytes("gone"),
             GroupRecordKind.UserMutation,
             DateTime.UnixEpoch,
             DateTime.UnixEpoch,
             1,
             1)
-        { RoutingKey = System.Text.Encoding.UTF8.GetBytes("gone") };
+        { RoutingKey = Encoding.UTF8.GetBytes("gone") };
         var image = Image(Source) with { Applied = Cut, History = [Freeze.Encode()], Receipts = [receipt] };
-        var status = new FollowerLogStatus(
-            Source.StorageId,
-            default,
-            1,
-            2,
-            "b",
-            2,
-            2,
-            2,
-            2,
-            FollowerLogReadiness.Ready,
-            GroupMemberState.Complete)
+        var status = new FollowerLogStatus(Source.StorageId, default, 1, 2, "b", 2, 2, 2, 2, FollowerLogReadiness.Ready, GroupMemberState.Complete)
         {
             VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
         };
@@ -65,7 +55,7 @@ internal static partial class RangeReplaySetup
         foreach (var name in Recovery.ExportNames(includeTail))
         {
             var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText(name + new string('x', padding)), string.Equals(name, "first", StringComparison.Ordinal) ? 11 : 12)
-                .WithReplicaOrigin(new ReplicaEntryOrigin(Source.GroupId, 1));
+               .WithReplicaOrigin(new ReplicaEntryOrigin(Source.GroupId, 1));
             inventory.Set(new SlotKey("cache", name), new SlotEntry<SlotValue>(SlotValue.FromText(name)), token);
             await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", name), entry, null, (true, null), token);
         }
@@ -119,58 +109,7 @@ internal static partial class RangeReplaySetup
             return (chunk, seal);
         }
 
-        internal static async Task VerifyPinAsync(RangeServingPrefix state, IFollowerLog durable, RangeTransferRecord freeze, CancellationToken token)
-        {
-            var status = await durable.GetStatusAsync(token);
-            var joint = new ReplicaVotingRecord(1, 1, ["a", "b", "c", "d"], new ReplicaVotingConfiguration(4, 7, 11));
-            var pin = new RangeBatchPin(state.Image, status, state.Image.Applied, true, false);
-            _ = await Assert.That(pin.Covers(freeze, true)).IsTrue();
-            var changing = pin with { Status = status with { VotingConfiguration = joint } };
-            _ = await Assert.That(changing.Covers(freeze, true)).IsFalse();
-            _ = await Assert.That((pin with { InventoryThrough = Cut }).Covers(freeze, true)).IsFalse();
-        }
-
         internal static string[] ExportNames(bool includeTail) => includeTail ? ["first", "second", "tail"] : ["first", "second"];
-
-        internal static async Task<RangeDecision> StageLeaderAsync(
-            string root,
-            RangeDecision decision,
-            (RangeTransferRecord Chunk, RangeTransferRecord Seal, byte[] Bytes) stage,
-            Func<RangeParticipant> create,
-            CancellationToken token)
-        {
-            var (chunk, seal, bytes) = stage;
-            using var leader = new TempDirectory("range-sealing-log");
-            await StageAsync(leader);
-            await StageAsync(root);
-            await LosePayloadAsync(leader, seal, bytes, token);
-            var options = new FollowerLogOptions { LocalNodeId = "a", TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
-            await using var damaged = new FollowerLog(
-                leader,
-                Target.StorageId,
-                GroupComposition.Create(Target.StorageId),
-                NullLogger<FollowerLog>.Instance,
-                options,
-                ClusterId);
-            _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(damaged.OpenAsync(token), TimeSpan.FromSeconds(3), TimeProvider.System, token);
-            _ = await Assert.That(damaged.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
-            return decision with { Barrier = Cut, Ready = seal.Position, Digest = seal.Digest, Decision = 8, DecisionTerm = 3 };
-
-            async Task StageAsync(string folder)
-            {
-                await using var registry = Registry(folder);
-                var log = await OpenAsync(registry, Target, token);
-                await SeedAsync(log, Target, token);
-                var participant = create();
-                _ = await participant.RestoreAsync(log, 1, token);
-                foreach (var item in new[] { chunk, seal })
-                {
-                    await AppendAsync(log, item, token);
-                    _ = await participant.ApplyAsync(item, token);
-                    _ = await log.AdvanceAppliedAsync(item.Position.Index, token);
-                }
-            }
-        }
 
         internal static async Task InterruptInstallAsync(
             string root,
@@ -218,102 +157,6 @@ internal static partial class RangeReplaySetup
             }
         }
 
-        internal static async Task ReplayActivationAsync(
-            string root,
-            (Func<RangeParticipant> Create, Action Publish) control,
-            (RangeTransferRecord Activate, RangeTransferRecord Publish) records,
-            NodeCache<SlotValue> inventory,
-            FusedWriteHarness harness,
-            CancellationToken token)
-        {
-            var (activate, publish) = records;
-            await using var registry = Registry(root);
-            var log = await OpenAsync(registry, Target, token);
-            var participant = control.Create();
-            _ = await participant.RestoreAsync(log, 3, token);
-            var status = await log.GetStatusAsync(token);
-            _ = await Assert.That((status.LastAppliedIndex, status.CommitIndex)).IsEqualTo((3UL, 4UL));
-            var entry = await log.ReadEntriesAsync(4, 1, token);
-            var replayed = await participant.ApplyAsync(RangeTransferRecord.Decode(entry.Entries[0].PayloadSpan), token);
-            _ = await Assert.That(replayed.Covers(ClusterId, 4, 1, 2, "cache", "first")).IsFalse();
-            await VerifyImportedOutcomeAsync(replayed.Image);
-            _ = await Assert.That(replayed.Image.Imports[0].Activation).IsEqualTo(activate.Position);
-            _ = await log.AdvanceAppliedAsync(4, token);
-            control.Publish();
-            await AppendAsync(log, publish, token);
-            var ready = await participant.ApplyAsync(publish, token);
-            _ = await log.AdvanceAppliedAsync(5, token);
-            foreach (var name in new[] { "first", "second", "tail" })
-            {
-                _ = await Assert.That(ready.Covers(ClusterId, 5, 1, 2, "cache", name)).IsTrue();
-                inventory.Set(new SlotKey("cache", name), new SlotEntry<SlotValue>(SlotValue.FromText(name)), token);
-                var stored = harness.Physical.RawReader.GetEntryRaw(new CacheKey("cache", name), token)!;
-                _ = await Assert.That(stored.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(Target.GroupId, 4));
-                _ = await Assert.That(System.Text.Encoding.UTF8.GetString(stored.Value.Memory.Span)).IsEqualTo(name);
-                _ = await Assert.That(stored.Version).IsEqualTo(string.Equals(name, "first", StringComparison.Ordinal) ? 11L : 12L);
-            }
-
-            log.BindRangeCapture(ClusterId, participant.Capture);
-            _ = await Assert.That(await log.CompactThroughAsync(5, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
-        }
-
-        internal static async Task VerifyObsoleteAsync(
-            (FusedWriteHarness Harness, StallableJournal Journal) storage,
-            (NodeCache<SlotValue> Inventory, RangeTransferPayload Payload) target,
-            NodeCacheEntry<StoredValue> previous,
-            RangeServingPrefix restored,
-            RangeTransferRecord publish,
-            CancellationToken token)
-        {
-            var (harness, journal) = storage;
-            var (inventory, payload) = target;
-            var obsolete = new CacheKey("cache", "obsolete");
-            inventory.Set(new SlotKey("cache", obsolete.Key), new SlotEntry<SlotValue>(SlotValue.FromText("obsolete")), token);
-            await harness.Cache.SetEntryAsync(NewOperationId(), obsolete, previous, null, (true, null), token);
-            var prior = new RangeChange(
-                Guid.NewGuid(),
-                Guid.NewGuid(),
-                1,
-                1,
-                [Child with { Epoch = 1 }],
-                [Parent with { Epoch = 2 }]);
-            var cleanup = new RangeTransferRecord(
-                RangeHandoffProof.Identity(ClusterId, prior),
-                new HandoffLogPosition(3, 2),
-                RangeTransferStep.Retire,
-                Cut,
-                0,
-                ReplicaTargetStageDigest.Empty,
-                Seal: new HandoffLogPosition(2, 2),
-                Decision: new HandoffLogPosition(4, 3),
-                Publication: new HandoffLogPosition(5, 3));
-
-            for (var pass = 0; pass < 2; pass++)
-            {
-                await payload.RetireAsync(cleanup, IsCleanup, token);
-                _ = await Assert.That(harness.Physical.GetEntry(obsolete, token)).IsNull();
-                _ = await Assert.That(restored.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(publish);
-                await VerifyImportedOutcomeAsync(restored.Image);
-            }
-
-            await journal.ShutdownAsync();
-            var physical = await harness.RecoverAsync(token);
-            foreach (var name in new[] { "first", "second", "tail" })
-            {
-                var value = physical.GetEntry(new CacheKey("cache", name), token);
-                _ = await Assert.That(value?.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(Target.GroupId, string.Equals(name, "first", StringComparison.Ordinal) ? 6UL : 4UL));
-                _ = await Assert.That(System.Text.Encoding.UTF8.GetString(value!.Value.Memory.Span)).IsEqualTo(string.Equals(name, "first", StringComparison.Ordinal) ? "newer" : name);
-            }
-
-            _ = await Assert.That(physical.GetEntry(obsolete, token)).IsNull();
-            return;
-
-            bool IsCleanup(RangeTransferRecord candidate)
-            {
-                return candidate == cleanup;
-            }
-        }
-
         internal static async Task ReleaseSiblingAsync(
             string root,
             RangeGroupImage seed,
@@ -346,16 +189,49 @@ internal static partial class RangeReplaySetup
             _ = await Assert.That((await log.ReadEntriesAsync(2, 1, token)).Entries[0].PayloadSpan.SequenceEqual(a.Encode())).IsTrue();
         }
 
+        internal static async Task ReplayActivationAsync(
+            string root,
+            (Func<RangeParticipant> Create, Action Publish) control,
+            (RangeTransferRecord Activate, RangeTransferRecord Publish) records,
+            NodeCache<SlotValue> inventory,
+            FusedWriteHarness harness,
+            CancellationToken token)
+        {
+            var (activate, publish) = records;
+            await using var registry = Registry(root);
+            var log = await OpenAsync(registry, Target, token);
+            var participant = control.Create();
+            _ = await participant.RestoreAsync(log, 3, token);
+            var status = await log.GetStatusAsync(token);
+            _ = await Assert.That((status.LastAppliedIndex, status.CommitIndex)).IsEqualTo((3UL, 4UL));
+            var entry = await log.ReadEntriesAsync(4, 1, token);
+            var replayed = await participant.ApplyAsync(RangeTransferRecord.Decode(entry.Entries[0].PayloadSpan), token);
+            _ = await Assert.That(replayed.Covers(ClusterId, 4, 1, 2, "cache", "first")).IsFalse();
+            await VerifyImportedOutcomeAsync(replayed.Image);
+            _ = await Assert.That(replayed.Image.Imports[0].Activation).IsEqualTo(activate.Position);
+            _ = await log.AdvanceAppliedAsync(4, token);
+            control.Publish();
+            await AppendAsync(log, publish, token);
+            var ready = await participant.ApplyAsync(publish, token);
+            _ = await log.AdvanceAppliedAsync(5, token);
+            foreach (var name in new[] { "first", "second", "tail" })
+            {
+                _ = await Assert.That(ready.Covers(ClusterId, 5, 1, 2, "cache", name)).IsTrue();
+                inventory.Set(new SlotKey("cache", name), new SlotEntry<SlotValue>(SlotValue.FromText(name)), token);
+                var stored = harness.Physical.RawReader.GetEntryRaw(new CacheKey("cache", name), token)!;
+                _ = await Assert.That(stored.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(Target.GroupId, 4));
+                _ = await Assert.That(Encoding.UTF8.GetString(stored.Value.Memory.Span)).IsEqualTo(name);
+                _ = await Assert.That(stored.Version).IsEqualTo(string.Equals(name, "first", StringComparison.Ordinal) ? 11L : 12L);
+            }
+
+            log.BindRangeCapture(ClusterId, participant.Capture);
+            _ = await Assert.That(await log.CompactThroughAsync(5, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+        }
+
         internal static RangeDecision Reserve(in RangeRoute route, ulong revision)
         {
             return new RangeDecision(
-                new RangeChange(
-                    Guid.NewGuid(),
-                    Guid.NewGuid(),
-                    1,
-                    1,
-                    [route],
-                    [route with { Id = Guid.NewGuid(), Epoch = 2, Owner = Target.GroupId }]),
+                new RangeChange(Guid.NewGuid(), Guid.NewGuid(), 1, 1, [route], [route with { Id = Guid.NewGuid(), Epoch = 2, Owner = Target.GroupId }]),
                 revision);
         }
 
@@ -402,10 +278,7 @@ internal static partial class RangeReplaySetup
             var state = Catalog(decision);
             var ranges = state.Ranges!;
             state = state with { Ranges = ranges with { Routes = [.. image.Owned], Metadata = ranges.Metadata with { NamespaceQuota = new RangeNamespaceQuota(1, 1) } } };
-            var payload = new RangeTransferPayload(
-                new NodeCache<SlotValue>(harness.Clock, null, (null, true)).RangeKeys(),
-                harness.Physical.RawReader,
-                harness.Cache);
+            var payload = new RangeTransferPayload(new NodeCache<SlotValue>(harness.Clock, null, (null, true)).RangeKeys(), harness.Physical.RawReader, harness.Cache);
             var replay = new RangeParticipant(
                 ClusterId,
                 fixture.Plan.GroupId,
@@ -416,26 +289,123 @@ internal static partial class RangeReplaySetup
             return (entry, replay);
         }
 
+        internal static async Task<RangeDecision> StageLeaderAsync(
+            string root,
+            RangeDecision decision,
+            (RangeTransferRecord Chunk, RangeTransferRecord Seal, byte[] Bytes) stage,
+            Func<RangeParticipant> create,
+            CancellationToken token)
+        {
+            var (chunk, seal, bytes) = stage;
+            using var leader = new TempDirectory("range-sealing-log");
+            await StageAsync(leader);
+            await StageAsync(root);
+            await LosePayloadAsync(leader, seal, bytes, token);
+            var options = new FollowerLogOptions { LocalNodeId = "a", TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
+            await using var damaged = new FollowerLog(leader, Target.StorageId, GroupComposition.Create(Target.StorageId), NullLogger<FollowerLog>.Instance, options, ClusterId);
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(damaged.OpenAsync(token), TimeSpan.FromSeconds(3), TimeProvider.System, token);
+            _ = await Assert.That(damaged.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
+            return decision with { Barrier = Cut, Ready = seal.Position, Digest = seal.Digest, Decision = 8, DecisionTerm = 3 };
+
+            async Task StageAsync(string folder)
+            {
+                await using var registry = Registry(folder);
+                var log = await OpenAsync(registry, Target, token);
+                await SeedAsync(log, Target, token);
+                var participant = create();
+                _ = await participant.RestoreAsync(log, 1, token);
+                foreach (var item in new[] { chunk, seal })
+                {
+                    await AppendAsync(log, item, token);
+                    _ = await participant.ApplyAsync(item, token);
+                    _ = await log.AdvanceAppliedAsync(item.Position.Index, token);
+                }
+            }
+        }
+
+        internal static async Task VerifyObsoleteAsync(
+            (FusedWriteHarness Harness, StallableJournal Journal) storage,
+            (NodeCache<SlotValue> Inventory, RangeTransferPayload Payload) target,
+            NodeCacheEntry<StoredValue> previous,
+            RangeServingPrefix restored,
+            RangeTransferRecord publish,
+            CancellationToken token)
+        {
+            var (harness, journal) = storage;
+            var (inventory, payload) = target;
+            var obsolete = new CacheKey("cache", "obsolete");
+            inventory.Set(new SlotKey("cache", obsolete.Key), new SlotEntry<SlotValue>(SlotValue.FromText("obsolete")), token);
+            await harness.Cache.SetEntryAsync(NewOperationId(), obsolete, previous, null, (true, null), token);
+            var prior = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), 1, 1, [Child with { Epoch = 1 }], [Parent with { Epoch = 2 }]);
+            var cleanup = new RangeTransferRecord(
+                RangeHandoffProof.Identity(ClusterId, prior),
+                new HandoffLogPosition(3, 2),
+                RangeTransferStep.Retire,
+                Cut,
+                0,
+                ReplicaTargetStageDigest.Empty,
+                Seal: new HandoffLogPosition(2, 2),
+                Decision: new HandoffLogPosition(4, 3),
+                Publication: new HandoffLogPosition(5, 3));
+
+            for (var pass = 0; pass < 2; pass++)
+            {
+                await payload.RetireAsync(cleanup, IsCleanup, token);
+                _ = await Assert.That(harness.Physical.GetEntry(obsolete, token)).IsNull();
+                _ = await Assert.That(restored.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(publish);
+                await VerifyImportedOutcomeAsync(restored.Image);
+            }
+
+            await journal.ShutdownAsync();
+            var physical = await harness.RecoverAsync(token);
+            foreach (var name in new[] { "first", "second", "tail" })
+            {
+                var value = physical.GetEntry(new CacheKey("cache", name), token);
+                _ = await Assert.That(value?.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(Target.GroupId, string.Equals(name, "first", StringComparison.Ordinal) ? 6UL : 4UL));
+                _ = await Assert.That(Encoding.UTF8.GetString(value!.Value.Memory.Span)).IsEqualTo(string.Equals(name, "first", StringComparison.Ordinal) ? "newer" : name);
+            }
+
+            _ = await Assert.That(physical.GetEntry(obsolete, token)).IsNull();
+            return;
+
+            bool IsCleanup(RangeTransferRecord candidate)
+            {
+                return candidate == cleanup;
+            }
+        }
+
+        internal static async Task VerifyPinAsync(RangeServingPrefix state, IFollowerLog durable, RangeTransferRecord freeze, CancellationToken token)
+        {
+            var status = await durable.GetStatusAsync(token);
+            var joint = new ReplicaVotingRecord(1, 1, ["a", "b", "c", "d"], new ReplicaVotingConfiguration(4, 7, 11));
+            var pin = new RangeBatchPin(state.Image, status, state.Image.Applied, true, false);
+            _ = await Assert.That(pin.Covers(freeze, true)).IsTrue();
+            var changing = pin with { Status = status with { VotingConfiguration = joint } };
+            _ = await Assert.That(changing.Covers(freeze, true)).IsFalse();
+            _ = await Assert.That((pin with { InventoryThrough = Cut }).Covers(freeze, true)).IsFalse();
+        }
+
         private static ReadOnlyMemory<byte> AtomicRemoval(QuotaFixture fixture)
         {
             var keys = ReplicaAtomicRemove.ValidateKeys(["gone", "held"]);
             var encoded = ReplicaAtomicRemove.EncodeKeys(keys);
             var remove = Removal(3);
-            return fixture.Participant.PrepareMutation(remove with
-            {
-                OperationFingerprint = ReplicaOperationFingerprints.RemoveMany(remove.OperationId, "cache", keys, encoded),
-                MutationKind = ReplicaAtomicRemove.Kind,
-                MutationPayload = encoded,
-                OutcomePayload = ReplicaAtomicRemove.EncodeRemoved(1),
-                RangeFramed = true,
-            });
+            return fixture.Participant.PrepareMutation(
+                remove with
+                {
+                    OperationFingerprint = ReplicaOperationFingerprints.RemoveMany(remove.OperationId, "cache", keys, encoded),
+                    MutationKind = ReplicaAtomicRemove.Kind,
+                    MutationPayload = encoded,
+                    OutcomePayload = ReplicaAtomicRemove.EncodeRemoved(1),
+                    RangeFramed = true,
+                });
         }
     }
 
     internal sealed class InterruptedInstall : IReplicaCacheMutations<StoredValue>
     {
-        private readonly IReplicaCacheMutations<StoredValue> _inner;
         private readonly int _cut;
+        private readonly IReplicaCacheMutations<StoredValue> _inner;
         private bool _failed;
 
         internal InterruptedInstall(IReplicaCacheMutations<StoredValue> inner, int cut)
@@ -444,11 +414,11 @@ internal static partial class RangeReplaySetup
             _cut = cut;
         }
 
+        internal int Installed { get; private set; }
+
         internal TaskCompletionSource Paused { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        internal int Installed { get; private set; }
 
         public ValueTask<bool> RemoveAsync(
             string operationId,
@@ -456,8 +426,7 @@ internal static partial class RangeReplaySetup
             bool replicaApply,
             CancellationToken cancellationToken,
             object? scope = null,
-            ReplicaEntryOrigin retiredThrough = default) =>
-            _inner.RemoveAsync(operationId, cacheKey, replicaApply, cancellationToken, scope, retiredThrough);
+            ReplicaEntryOrigin retiredThrough = default) => _inner.RemoveAsync(operationId, cacheKey, replicaApply, cancellationToken, scope, retiredThrough);
 
         public async ValueTask SetEntryAsync(
             string operationId,

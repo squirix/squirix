@@ -86,13 +86,6 @@ public sealed class BinaryResponseWriterTests
         }
     }
 
-    private static BinaryResponse Reply(int id, int payloadBytes) => id switch
-    {
-        0 => new BinaryResponse(FrameStatus.Ok),
-        5 => new BinaryResponse(FrameStatus.InvalidArgument),
-        _ => new BinaryResponse(FrameStatus.Ok, new GetValueAsyncResponse { Found = true, Value = new CacheValue { StringValue = new string(Convert.ToChar('a' + id), id == 9 ? 20000 : payloadBytes + id) } }),
-    };
-
     private static byte[] Expected(int first, int last, int payloadBytes)
     {
         using var bytes = new MemoryStream();
@@ -109,6 +102,15 @@ public sealed class BinaryResponseWriterTests
         return bytes.ToArray();
     }
 
+    private static BinaryResponse Reply(int id, int payloadBytes) => id switch
+    {
+        0 => new BinaryResponse(FrameStatus.Ok),
+        5 => new BinaryResponse(FrameStatus.InvalidArgument),
+        _ => new BinaryResponse(
+            FrameStatus.Ok,
+            new GetValueAsyncResponse { Found = true, Value = new CacheValue { StringValue = new string(Convert.ToChar('a' + id), id == 9 ? 20000 : payloadBytes + id) } }),
+    };
+
     private static void Send(PipeWriter writer, int id)
     {
         Frames.WriteRequest(writer.GetSpan(Frames.RequestBytes), id, 0, (Unsafe.BitCast<BinaryOperation, int>(BinaryOperation.SetEntry) << 16) | 5000);
@@ -117,11 +119,11 @@ public sealed class BinaryResponseWriterTests
 
     private sealed class GatedStream : MemoryStream
     {
-        internal Channel<byte[]> Writes { get; } = Channel.CreateUnbounded<byte[]>();
+        internal int FirstBufferCapacity { get; private set; }
 
         internal TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal int FirstBufferCapacity { get; private set; }
+        internal Channel<byte[]> Writes { get; } = Channel.CreateUnbounded<byte[]>();
 
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {

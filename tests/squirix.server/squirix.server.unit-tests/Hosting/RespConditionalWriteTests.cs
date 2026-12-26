@@ -44,6 +44,27 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
         await RespExchange.ExchangeAsync(first, RespTestHost.Command("GET", "x") + RespTestHost.Command("PTTL", "x"), expected, cancellationToken);
     }
 
+    /// <summary>Condition-specific native authorization hooks are respected.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(30_000)]
+    public async Task ConditionalWritesUseNativeAuthorization(CancellationToken cancellationToken)
+    {
+        var credentials = TestJwtHelper.CreateRandomCredentials();
+        await using var host = await RespTestHost.StartAsync(
+            cancellationToken,
+            jwt: credentials,
+            register: static services => { _ = services.AddSingleton<IBinaryAuthorizationHook>(new DenyConditionalWrites()); });
+        await using var stream = await host.ConnectAsync(cancellationToken);
+        var commands = RespTestHost.Command("AUTH", TestJwtHelper.CreateBearerToken(credentials)) + RespTestHost.Command("SET", "live", "old") +
+                       RespTestHost.Command("SETEX", "literalNx", "30", "NX") + RespTestHost.Command("PSETEX", "literalXx", "30000", "XX") +
+                       RespTestHost.Command("SETNX", "miss", "no") + RespTestHost.Command("SET", "miss", "no", "PX", "300", "NX") +
+                       RespTestHost.Command("SET", "live", "no", "XX") + RespTestHost.Command("GET", "live") + RespTestHost.Command("GET", "miss");
+        const string expected =
+            "+OK\r\n+OK\r\n+OK\r\n+OK\r\n-NOPERM cache operation denied\r\n-NOPERM cache operation denied\r\n-NOPERM cache operation denied\r\n$3\r\nold\r\n$-1\r\n";
+        await RespExchange.ExchangeAsync(stream, commands, expected, cancellationToken);
+    }
+
     /// <summary>Failures preserve the current value and deadline and write no journal frame.</summary>
     /// <param name="persistent">Whether to enable the journal.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -69,6 +90,26 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
         var afterExpiry = RespTestHost.Command("SET", "live", "new", "XX") + RespTestHost.Command("SETNX", "live", "created") +
                           RespTestHost.Command("SET", "live", "updated", "XX") + RespTestHost.Command("PTTL", "live") + RespTestHost.Command("GET", "live");
         await RespExchange.ExchangeAsync(stream, afterExpiry, "$-1\r\n:1\r\n+OK\r\n:-1\r\n$7\r\nupdated\r\n", cancellationToken);
+    }
+
+    /// <summary>Replacement acknowledges the value and exact deadline as one recoverable put.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(30_000)]
+    public async Task ReplacementDeadlineSurvivesRestart(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        await using (var first = await StartAsync(clock, true, cancellationToken))
+        await using (var stream = await first.ConnectAsync(cancellationToken))
+        {
+            var writes = RespTestHost.Command("SET", "x", "old", "NX", "EX", "120") + RespTestHost.Command("SET", "x", "new", "XX", "PX", "3100");
+            await RespExchange.ExchangeAsync(stream, writes, "+OK\r\n+OK\r\n", cancellationToken);
+        }
+
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await using var restored = await StartAsync(clock, true, cancellationToken);
+        await using var reader = await restored.ConnectAsync(cancellationToken);
+        await RespExchange.ExchangeAsync(reader, RespTestHost.Command("GET", "x") + RespTestHost.Command("PTTL", "x"), "$3\r\nnew\r\n:3099\r\n", cancellationToken);
     }
 
     /// <summary>A competing native writer cannot leave the value and TTL from different requests.</summary>
@@ -112,47 +153,6 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
         _ = await Assert.That((value, pair.Remaining)).IsEqualTo(expected);
     }
 
-    /// <summary>Replacement acknowledges the value and exact deadline as one recoverable put.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Timeout(30_000)]
-    public async Task ReplacementDeadlineSurvivesRestart(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        await using (var first = await StartAsync(clock, true, cancellationToken))
-        await using (var stream = await first.ConnectAsync(cancellationToken))
-        {
-            var writes = RespTestHost.Command("SET", "x", "old", "NX", "EX", "120") + RespTestHost.Command("SET", "x", "new", "XX", "PX", "3100");
-            await RespExchange.ExchangeAsync(stream, writes, "+OK\r\n+OK\r\n", cancellationToken);
-        }
-
-        clock.Advance(TimeSpan.FromMilliseconds(1));
-        await using var restored = await StartAsync(clock, true, cancellationToken);
-        await using var reader = await restored.ConnectAsync(cancellationToken);
-        await RespExchange.ExchangeAsync(reader, RespTestHost.Command("GET", "x") + RespTestHost.Command("PTTL", "x"), "$3\r\nnew\r\n:3099\r\n", cancellationToken);
-    }
-
-    /// <summary>Condition-specific native authorization hooks are respected.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Timeout(30_000)]
-    public async Task ConditionalWritesUseNativeAuthorization(CancellationToken cancellationToken)
-    {
-        var credentials = TestJwtHelper.CreateRandomCredentials();
-        await using var host = await RespTestHost.StartAsync(
-            cancellationToken,
-            jwt: credentials,
-            register: static services => { _ = services.AddSingleton<IBinaryAuthorizationHook>(new DenyConditionalWrites()); });
-        await using var stream = await host.ConnectAsync(cancellationToken);
-        var commands = RespTestHost.Command("AUTH", TestJwtHelper.CreateBearerToken(credentials)) + RespTestHost.Command("SET", "live", "old") +
-                       RespTestHost.Command("SETEX", "literalNx", "30", "NX") + RespTestHost.Command("PSETEX", "literalXx", "30000", "XX") +
-                       RespTestHost.Command("SETNX", "miss", "no") + RespTestHost.Command("SET", "miss", "no", "PX", "300", "NX") +
-                       RespTestHost.Command("SET", "live", "no", "XX") + RespTestHost.Command("GET", "live") + RespTestHost.Command("GET", "miss");
-        const string expected =
-            "+OK\r\n+OK\r\n+OK\r\n+OK\r\n-NOPERM cache operation denied\r\n-NOPERM cache operation denied\r\n-NOPERM cache operation denied\r\n$3\r\nold\r\n$-1\r\n";
-        await RespExchange.ExchangeAsync(stream, commands, expected, cancellationToken);
-    }
-
     /// <summary>Conditional replacement can change expiry and requires permission to write the full entry.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -193,12 +193,6 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
         },
         register: services => { _ = services.AddSingleton(clock); });
 
-    private sealed class DenyFullEntryWrites : IBinaryAuthorizationHook
-    {
-        public ValueTask<FrameStatus> AuthorizeAsync(CacheRequestContext request) =>
-            ValueTask.FromResult(request.Path.EndsWith("/SetEntry", StringComparison.Ordinal) ? FrameStatus.PermissionDenied : FrameStatus.Ok);
-    }
-
     private sealed class DenyConditionalWrites : IBinaryAuthorizationHook
     {
         public ValueTask<FrameStatus> AuthorizeAsync(CacheRequestContext request)
@@ -206,5 +200,11 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
             var denied = request.Path.EndsWith("/TryAddEntry", StringComparison.Ordinal) || request.Path.EndsWith("/Update", StringComparison.Ordinal);
             return ValueTask.FromResult(denied ? FrameStatus.PermissionDenied : FrameStatus.Ok);
         }
+    }
+
+    private sealed class DenyFullEntryWrites : IBinaryAuthorizationHook
+    {
+        public ValueTask<FrameStatus> AuthorizeAsync(CacheRequestContext request) =>
+            ValueTask.FromResult(request.Path.EndsWith("/SetEntry", StringComparison.Ordinal) ? FrameStatus.PermissionDenied : FrameStatus.Ok);
     }
 }

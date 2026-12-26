@@ -13,6 +13,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.IO;
+using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
@@ -46,27 +47,68 @@ public sealed partial class RangeHandoffElectionTests
         await new MergeScenario(source, owner, abort, in leftFloor, in rightFloor, token).RunAsync();
     }
 
+    private sealed partial class Group
+    {
+        internal async Task SeedMergeFloorAsync(RangeRejectionFloor floor, CancellationToken token)
+        {
+            foreach (IFollowerLog log in Logs)
+            {
+                var previous = await log.ReadRangeImageAsync(token) ?? ThrowHelper.Throw<RangeGroupImage>(new InvalidDataException("Missing initial retry interval."));
+                var checkpoint = previous with { Applied = new HandoffLogPosition(Index, Term), Floors = [floor] };
+                Fixture.BindCheckpoint(log, checkpoint);
+                _ = await Assert.That(await log.CompactThroughAsync(Index, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+            }
+        }
+
+        internal async Task WriteMergeEntryAsync(RangeRoute route, string key, RecoveryCache cache, long issued, DateTime? deadline, CancellationToken token)
+        {
+            var hash = RangePartitioner.Hash(key);
+            if (!Authorized || route.Owner != GroupId || hash < route.Start || hash >= route.End)
+                throw new InvalidDataException("A merge fixture wrote outside its ownership.");
+            var value = new NodeCacheEntry<StoredValue>(StoredValue.FromText(key), Convert.ToInt64(Index) + 1, deadline);
+            var time = DateTimeOffset.FromUnixTimeMilliseconds(issued);
+            var operation = Guid.CreateVersion7(time).ToString("N");
+            var record = new ReplicaLogRecord(
+                Index + 1,
+                Term,
+                operation,
+                "cache",
+                ReplicaOperationFingerprints.Set(operation, "cache", key, value),
+                GroupRecordKinds.UserMutation,
+                "cache",
+                Encoding.UTF8.GetBytes(key),
+                ReplicaMutationKinds.Set,
+                ReplicaCacheApplier.EncodeEntry(value),
+                ReplicaOutcomeCodec.Applied,
+                deadline?.Ticks ?? 0,
+                time.UtcTicks,
+                0);
+            await CommitAsync(new RangeMutationCodec(Cluster, route, 1).Encode(in record), token);
+            await cache.SetEntryAsync(operation, new CacheKey("cache", key), value.WithReplicaOrigin(new ReplicaEntryOrigin(GroupId, Index)), null, (true, null), token);
+        }
+    }
+
     private sealed class MergeScenario
     {
-        private const long Issued = 1_800_000_000_000;
         private const string Deleted = "abc";
         private const string Expiring = "x{a}";
+        private const long Issued = 1_800_000_000_000;
         private const string Resident = "a";
-        private readonly Group _source;
-        private readonly Group _owner;
         private readonly bool _abort;
-        private readonly RangeRejectionFloor _leftFloor;
-        private readonly RangeRejectionFloor _rightFloor;
-        private readonly CancellationToken _token;
-        private readonly RecoveryCache _original;
-        private readonly RecoveryCache _local;
         private readonly List<RangeGeometryEvent> _events;
+        private readonly RangeRejectionFloor _leftFloor;
+        private readonly RecoveryCache _local;
         private readonly RangeChange _move;
+        private readonly RecoveryCache _original;
+        private readonly Group _owner;
+        private readonly RangeRejectionFloor _rightFloor;
+        private readonly Group _source;
         private readonly RangeChange _stale;
-        private CatalogCheckpoint _catalog;
-        private GeometryPlan _plan;
+        private readonly CancellationToken _token;
         private RangeParticipant? _actor;
+        private CatalogCheckpoint _catalog;
         private RangeServingPrefix? _current;
+        private GeometryPlan _plan;
 
         internal MergeScenario(Group source, Group owner, bool abort, in RangeRejectionFloor leftFloor, in RangeRejectionFloor rightFloor, CancellationToken token)
         {
@@ -89,9 +131,9 @@ public sealed partial class RangeHandoffElectionTests
 
         private static DateTime Deadline => DateTimeOffset.FromUnixTimeMilliseconds(Issued + 60_000).UtcDateTime;
 
-        private RangeServingPrefix Prefix => _current ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing restored merge prefix."));
+        private RangeParticipant Actor => _actor ?? ThrowHelper.Throw<RangeParticipant>(new InvalidDataException("Missing merge participant."));
 
-        private RangeParticipant Actor => _actor ?? Utils.ThrowHelper.Throw<RangeParticipant>(new InvalidDataException("Missing merge participant."));
+        private RangeServingPrefix Prefix => _current ?? ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing restored merge prefix."));
 
         internal async Task RunAsync()
         {
@@ -127,6 +169,183 @@ public sealed partial class RangeHandoffElectionTests
         }
 
         private static GeometrySpan Span(RangeRoute route) => new(route.Id, route.Start, route.End, route.Owner, route.Epoch);
+
+        private async Task<RangeTransferRecord> AppendAsync(Guid attempt, Group group, RangeParticipant participant, RangeTransferRecord command, GeometryStep? step)
+        {
+            var position = new HandoffLogPosition(group.Index + 1, group.Term);
+            var record = command with
+            {
+                Position = position,
+                Freeze = command.Step == RangeTransferStep.Freeze ? position : command.Freeze,
+                Seal = command.Step == RangeTransferStep.Seal ? position : command.Seal,
+            };
+            _ = await Assert.That(participant.Authorizes(record)).IsTrue();
+            await group.CommitRecoveryIntentAsync(record, _token);
+            var state = await participant.ApplyAsync(record, _token);
+            _ = await Assert.That((await group.LeaderLog.AdvanceAppliedAsync(position.Index, _token)).Success).IsTrue();
+            if (record.Group == C)
+            {
+                _current = state;
+            }
+            else if (step == GeometryStep.Release)
+            {
+                // Cleanup transfers ownership and retries, not the ten unused units.
+                _ = await Assert.That(state.Image.Owned.Length).IsEqualTo(0);
+                _ = await Assert.That(state.Image.Receipts.Length).IsEqualTo(0);
+                _ = await Assert.That(state.Image.Grants[0].Effective).IsEqualTo(10);
+                _ = await Assert.That(RangeRetirementDriver.IsEmpty(state)).IsFalse();
+            }
+
+            if (step != null)
+            {
+                _events.Add(
+                    new RangeGeometryEvent(
+                        _events.Count + 1,
+                        step.Value,
+                        record.Group,
+                        1,
+                        _plan,
+                        Term: position.Term,
+                        Applied: position.Index,
+                        Recoverable: step is GeometryStep.Seal or GeometryStep.Activate));
+            }
+
+            return state.ForkReplay().Latest(attempt)!;
+        }
+
+        private async Task ApplyAsync(RangeGeometryRecord item, GeometryStep step)
+        {
+            _ = await Assert.That(RangeParticipant.Geometry.AuthorizesGeometry(Actor, item)).IsTrue();
+            _current = await _owner.ApplySplitAsync(item, Actor, _token);
+            _events.Add(
+                new RangeGeometryEvent(
+                    _events.Count + 1,
+                    step,
+                    C,
+                    1,
+                    _plan,
+                    Term: Prefix.Image.Applied.Term,
+                    Applied: Prefix.Image.Applied.Index,
+                    Recoverable: step == GeometryStep.Activate));
+        }
+
+        private async Task CheckCleanupAsync(RangeParticipant sender, RangeTransferRecord retirement, HandoffLogPosition decision, RangeGeometryRecord terminal, RangeChange change)
+        {
+            _ = await Assert.That(sender.Authorizes(retirement with { Position = new HandoffLogPosition(_source.Index + 1, _source.Term) })).IsFalse();
+            _ = await Assert.That(Actor.Authorizes(retirement with { Position = Next() })).IsFalse();
+            var staleCleanup = new RangeCatalogCommand(RangeCatalogAction.Release, _catalog.Revision, _move, Decision: decision.Index, Cleanup: terminal.Position);
+            _ = await Assert.That(RangeDecisionLedger.Apply(_catalog, staleCleanup, _catalog.Revision + 1, 1).Revision).IsEqualTo(_catalog.Revision);
+            foreach (var span in _abort ? change.Parents : change.Successors)
+                _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Serve, C, 1, Authority: Span(span), Term: _owner.Term, Applied: _owner.Index));
+            GeometrySpan[] initial = [Span(Left), Span(Right)];
+            _ = await Assert.That(RangeGeometryTrace.Replay(initial, _events, _events.Count, true)).IsTrue();
+            _events[^1] = _events[^1] with { Authority = Span(_abort ? _stale.Successors[0] : _move.Successors[0]) };
+            _ = await Assert.That(RangeGeometryTrace.Replay(initial, _events, _events.Count, true)).IsFalse();
+        }
+
+        private async Task CheckHistoryAsync(ReplicaLogRecord compare, RangeGrantState[] grants)
+        {
+            var image = Prefix.Image;
+            _ = await Assert.That(image.Floors.Length).IsEqualTo(2);
+            _ = await Assert.That(image.Floors[0]).IsEqualTo(_leftFloor);
+            _ = await Assert.That(image.Floors[1]).IsEqualTo(_rightFloor);
+            _ = await Assert.That(image.Receipts.Length).IsEqualTo(5);
+            _ = await Assert.That(image.Imports.Length).IsEqualTo(4);
+            _ = await Assert.That(RangeGrantCheckpoint.Pack(C, image.Applied, image.Grants).AsSpan().SequenceEqual(RangeGrantCheckpoint.Pack(C, image.Applied, grants))).IsTrue();
+            _ = await Assert.That(_local.Values.Count).IsEqualTo(2);
+            _ = await Assert.That(_local.GetEntryRaw(new CacheKey("cache", Deleted), _token)).IsNull();
+            _ = await Assert.That(_local.Values[new CacheKey("cache", Expiring)].ExpiresUtc).IsEqualTo(Deadline);
+            _ = await Assert.That(_local.Values[new CacheKey("cache", Resident)].ExpiresUtc).IsNull();
+            var now = DateTimeOffset.FromUnixTimeMilliseconds(Issued + 500);
+            var prior = Request(Deleted, compare.OperationId);
+            _ = await Assert.That(prior.LookupRange(image, now.AddMinutes(-1), out var saved)).IsEqualTo(GroupIdempotencyLookup.Found);
+            _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(saved.OutcomePayload)).IsTrue();
+            _ = await Assert.That(Request(Resident, compare.OperationId).LookupRange(image, now, out _)).IsEqualTo(GroupIdempotencyLookup.Mismatch);
+            var newId = Guid.CreateVersion7(DateTimeOffset.FromUnixTimeMilliseconds(Issued)).ToString("N");
+            _ = await Assert.That(Request(Expiring, newId).LookupRange(image, now, out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
+            _ = await Assert.That(Request(Resident, newId).LookupRange(image, now, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+            return;
+
+            ReplicaCommitRequestBase Request(string key, string id)
+            {
+                return new ReplicaStateCommitRequest<byte[]>(
+                    ("cache", id, key),
+                    compare.OperationFingerprint.ToArray(),
+                    static value => value,
+                    static (_, _, _, _) => throw new InvalidOperationException("A duplicate must not prepare a fresh write."));
+            }
+        }
+
+        private void CheckServing(bool serving)
+        {
+            if (Prefix.Covers(Cluster, _owner.Index, 1, _owner.Term, "cache", Expiring) != serving ||
+                Prefix.Covers(Cluster, _owner.Index, 1, _owner.Term, "cache", Resident) != serving)
+                throw new InvalidDataException("Merge exposed one or both intervals at the wrong boundary.");
+        }
+
+        private async Task<RangeTransferRecord> ColocateAsync(RangeParticipant sender)
+        {
+            var identity = RangeHandoffProof.Identity(Cluster, _move);
+            Decide(new RangeCatalogCommand(RangeCatalogAction.Reserve, _catalog.Revision, _move), GeometryStep.Reserve);
+            var freeze = await AppendAsync(identity.Attempt, _source, sender, RangeHandoffProgress.ParticipantStep(_catalog, identity, null, null), GeometryStep.Fence);
+            await using var export = await sender.ExportAsync(freeze, _token);
+            var manifest = await RangeTransferChunks.SendAsync(
+                freeze,
+                export,
+                export.Length,
+                async (sequence, data, digest, ct) =>
+                {
+                    _ = ct;
+                    var chunk = new RangeTransferRecord(identity, default, RangeTransferStep.Chunk, freeze.Position, sequence, digest, data);
+                    _ = await AppendAsync(identity.Attempt, _owner, Actor, chunk, null);
+                },
+                _token);
+            var sealRecord = new RangeTransferRecord(identity, default, RangeTransferStep.Seal, freeze.Position, manifest.Count, manifest.Digest);
+            var seal = await AppendAsync(identity.Attempt, _owner, Actor, sealRecord, GeometryStep.Seal);
+            Decide(RangeHandoffProgress.CatalogStep(_catalog, identity, freeze, seal, manifest), GeometryStep.Decide);
+            var activation = await AppendAsync(identity.Attempt, _owner, Actor, RangeHandoffProgress.ParticipantStep(_catalog, identity, freeze, seal), GeometryStep.Activate);
+            Decide(RangeHandoffProgress.CatalogStep(_catalog, identity, freeze, activation, null), GeometryStep.Publish);
+            var publish = await AppendAsync(identity.Attempt, _owner, Actor, RangeHandoffProgress.ParticipantStep(_catalog, identity, freeze, activation), null);
+            var retire = await AppendAsync(identity.Attempt, _source, sender, RangeHandoffProgress.ParticipantStep(_catalog, identity, freeze, publish), GeometryStep.Release);
+            Decide(RangeHandoffProgress.CatalogStep(_catalog, identity, retire, publish, null), GeometryStep.Finish);
+            _ = await Assert.That(_original.Values.Count).IsEqualTo(0);
+            return retire;
+        }
+
+        private void Decide(RangeCatalogCommand command, GeometryStep? step)
+        {
+            var next = RangeDecisionLedger.Apply(_catalog, command, _catalog.Revision + 1, 1);
+            if (next.Revision != _catalog.Revision + 1)
+                throw new InvalidDataException($"Catalog declined {command.Action}.");
+            _catalog = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next));
+            if (step != null)
+                _events.Add(new RangeGeometryEvent(_events.Count + 1, step.Value, RangeGeometryTrace.Catalog, 1, _plan, Term: 1, Applied: _catalog.Revision));
+        }
+
+        private HandoffLogPosition Next() => new(_owner.Index + 1, _owner.Term);
+
+        private RangeParticipant Participant() => new(Cluster, C, () => _catalog, _local.Payload, static (_, _) => Task.CompletedTask);
+
+        private void Recovered(Group group, RangeServingPrefix recovered)
+        {
+            _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Crash, recovered.Image.Group, 1));
+            _events.Add(
+                new RangeGeometryEvent(
+                    _events.Count + 1,
+                    GeometryStep.Recover,
+                    recovered.Image.Group,
+                    1,
+                    Term: group.Term,
+                    Applied: group.Index,
+                    Recoverable: group.Authorized && recovered.Image.Applied == new HandoffLogPosition(group.Index, group.Term)));
+        }
+
+        private void RejectReservation(RangeChange proposal)
+        {
+            var command = new RangeCatalogCommand(RangeCatalogAction.Reserve, _catalog.Revision, proposal);
+            if (RangeDecisionLedger.Apply(_catalog, command, _catalog.Revision + 1, 1).Revision != _catalog.Revision)
+                throw new InvalidDataException("The catalog accepted stale or unproven colocation.");
+        }
 
         private async Task<(HandoffLogPosition Decision, RangeGeometryRecord Terminal)> ResolveAsync(
             RangeChange change,
@@ -179,6 +398,9 @@ public sealed partial class RangeHandoffElectionTests
             return (decision, terminal);
         }
 
+        private async Task<RangeServingPrefix> RestoreOwnerAsync() => await Actor.RestoreAsync(_owner.LeaderLog, _owner.Index, _token) ??
+                                                                      ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing merge prefix."));
+
         private async Task VerifyRestoreAsync(RangeInstall oldDisk, ReplicaLogRecord compare, RangeGrantState[] grants, RangeChange change, RangeGeometryRecord terminal)
         {
             var log = _owner.LeaderLog;
@@ -196,251 +418,6 @@ public sealed partial class RangeHandoffElectionTests
             _ = await Assert.That(Prefix.Image.Owned.AsSpan().SequenceEqual(expected.AsSpan())).IsTrue();
             _ = await Assert.That(_catalog.Ranges!.Routes.AsSpan().SequenceEqual(expected.AsSpan())).IsTrue();
             _ = await Assert.That(RangeParticipant.Geometry.AuthorizesGeometry(Actor, terminal with { Position = Next() })).IsFalse();
-        }
-
-        private async Task CheckCleanupAsync(RangeParticipant sender, RangeTransferRecord retirement, HandoffLogPosition decision, RangeGeometryRecord terminal, RangeChange change)
-        {
-            _ = await Assert.That(sender.Authorizes(retirement with { Position = new HandoffLogPosition(_source.Index + 1, _source.Term) })).IsFalse();
-            _ = await Assert.That(Actor.Authorizes(retirement with { Position = Next() })).IsFalse();
-            var staleCleanup = new RangeCatalogCommand(
-                RangeCatalogAction.Release,
-                _catalog.Revision,
-                _move,
-                Decision: decision.Index,
-                Cleanup: terminal.Position);
-            _ = await Assert.That(RangeDecisionLedger.Apply(_catalog, staleCleanup, _catalog.Revision + 1, 1).Revision).IsEqualTo(_catalog.Revision);
-            foreach (var span in _abort ? change.Parents : change.Successors)
-                _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Serve, C, 1, Authority: Span(span), Term: _owner.Term, Applied: _owner.Index));
-            GeometrySpan[] initial = [Span(Left), Span(Right)];
-            _ = await Assert.That(RangeGeometryTrace.Replay(initial, _events, _events.Count, true)).IsTrue();
-            _events[^1] = _events[^1] with { Authority = Span(_abort ? _stale.Successors[0] : _move.Successors[0]) };
-            _ = await Assert.That(RangeGeometryTrace.Replay(initial, _events, _events.Count, true)).IsFalse();
-        }
-
-        private RangeParticipant Participant() => new(Cluster, C, () => _catalog, _local.Payload, static (_, _) => Task.CompletedTask);
-
-        private HandoffLogPosition Next() => new(_owner.Index + 1, _owner.Term);
-
-        private async Task<RangeServingPrefix> RestoreOwnerAsync() => await Actor.RestoreAsync(_owner.LeaderLog, _owner.Index, _token) ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing merge prefix."));
-
-        private void CheckServing(bool serving)
-        {
-            if (Prefix.Covers(Cluster, _owner.Index, 1, _owner.Term, "cache", Expiring) != serving ||
-                Prefix.Covers(Cluster, _owner.Index, 1, _owner.Term, "cache", Resident) != serving)
-                throw new InvalidDataException("Merge exposed one or both intervals at the wrong boundary.");
-        }
-
-        private void Recovered(Group group, RangeServingPrefix recovered)
-        {
-            _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Crash, recovered.Image.Group, 1));
-            _events.Add(new RangeGeometryEvent(
-                _events.Count + 1,
-                GeometryStep.Recover,
-                recovered.Image.Group,
-                1,
-                Term: group.Term,
-                Applied: group.Index,
-                Recoverable: group.Authorized && recovered.Image.Applied == new HandoffLogPosition(group.Index, group.Term)));
-        }
-
-        private void Decide(RangeCatalogCommand command, GeometryStep? step)
-        {
-            var next = RangeDecisionLedger.Apply(_catalog, command, _catalog.Revision + 1, 1);
-            if (next.Revision != _catalog.Revision + 1)
-                throw new InvalidDataException($"Catalog declined {command.Action}.");
-            _catalog = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next));
-            if (step != null)
-                _events.Add(new RangeGeometryEvent(_events.Count + 1, step.Value, RangeGeometryTrace.Catalog, 1, _plan, Term: 1, Applied: _catalog.Revision));
-        }
-
-        private void RejectReservation(RangeChange proposal)
-        {
-            var command = new RangeCatalogCommand(RangeCatalogAction.Reserve, _catalog.Revision, proposal);
-            if (RangeDecisionLedger.Apply(_catalog, command, _catalog.Revision + 1, 1).Revision != _catalog.Revision)
-                throw new InvalidDataException("The catalog accepted stale or unproven colocation.");
-        }
-
-        private async Task ApplyAsync(RangeGeometryRecord item, GeometryStep step)
-        {
-            _ = await Assert.That(RangeParticipant.Geometry.AuthorizesGeometry(Actor, item)).IsTrue();
-            _current = await _owner.ApplySplitAsync(item, Actor, _token);
-            _events.Add(new RangeGeometryEvent(
-                _events.Count + 1,
-                step,
-                C,
-                1,
-                _plan,
-                Term: Prefix.Image.Applied.Term,
-                Applied: Prefix.Image.Applied.Index,
-                Recoverable: step == GeometryStep.Activate));
-        }
-
-        private async Task CheckHistoryAsync(ReplicaLogRecord compare, RangeGrantState[] grants)
-        {
-            var image = Prefix.Image;
-            _ = await Assert.That(image.Floors.Length).IsEqualTo(2);
-            _ = await Assert.That(image.Floors[0]).IsEqualTo(_leftFloor);
-            _ = await Assert.That(image.Floors[1]).IsEqualTo(_rightFloor);
-            _ = await Assert.That(image.Receipts.Length).IsEqualTo(5);
-            _ = await Assert.That(image.Imports.Length).IsEqualTo(4);
-            _ = await Assert.That(RangeGrantCheckpoint.Pack(C, image.Applied, image.Grants).AsSpan()
-                .SequenceEqual(RangeGrantCheckpoint.Pack(C, image.Applied, grants))).IsTrue();
-            _ = await Assert.That(_local.Values.Count).IsEqualTo(2);
-            _ = await Assert.That(_local.GetEntryRaw(new CacheKey("cache", Deleted), _token)).IsNull();
-            _ = await Assert.That(_local.Values[new CacheKey("cache", Expiring)].ExpiresUtc).IsEqualTo(Deadline);
-            _ = await Assert.That(_local.Values[new CacheKey("cache", Resident)].ExpiresUtc).IsNull();
-            var now = DateTimeOffset.FromUnixTimeMilliseconds(Issued + 500);
-            var prior = Request(Deleted, compare.OperationId);
-            _ = await Assert.That(prior.LookupRange(image, now.AddMinutes(-1), out var saved)).IsEqualTo(GroupIdempotencyLookup.Found);
-            _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(saved.OutcomePayload)).IsTrue();
-            _ = await Assert.That(Request(Resident, compare.OperationId).LookupRange(image, now, out _)).IsEqualTo(GroupIdempotencyLookup.Mismatch);
-            var newId = Guid.CreateVersion7(DateTimeOffset.FromUnixTimeMilliseconds(Issued)).ToString("N");
-            _ = await Assert.That(Request(Expiring, newId).LookupRange(image, now, out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
-            _ = await Assert.That(Request(Resident, newId).LookupRange(image, now, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
-            return;
-
-            ReplicaCommitRequestBase Request(string key, string id)
-            {
-                return new ReplicaStateCommitRequest<byte[]>(
-                    ("cache", id, key),
-                    compare.OperationFingerprint.ToArray(),
-                    static value => value,
-                    static (_, _, _, _) => throw new InvalidOperationException("A duplicate must not prepare a fresh write."));
-            }
-        }
-
-        private async Task<RangeTransferRecord> ColocateAsync(RangeParticipant sender)
-        {
-            var identity = RangeHandoffProof.Identity(Cluster, _move);
-            Decide(new RangeCatalogCommand(RangeCatalogAction.Reserve, _catalog.Revision, _move), GeometryStep.Reserve);
-            var freeze = await AppendAsync(identity.Attempt, _source, sender, RangeHandoffProgress.ParticipantStep(_catalog, identity, null, null), GeometryStep.Fence);
-            await using var export = await sender.ExportAsync(freeze, _token);
-            var manifest = await RangeTransferChunks.SendAsync(
-                freeze,
-                export,
-                export.Length,
-                async (sequence, data, digest, ct) =>
-                {
-                    _ = ct;
-                    var chunk = new RangeTransferRecord(identity, default, RangeTransferStep.Chunk, freeze.Position, sequence, digest, data);
-                    _ = await AppendAsync(identity.Attempt, _owner, Actor, chunk, null);
-                },
-                _token);
-            var sealRecord = new RangeTransferRecord(
-                identity,
-                default,
-                RangeTransferStep.Seal,
-                freeze.Position,
-                manifest.Count,
-                manifest.Digest);
-            var seal = await AppendAsync(identity.Attempt, _owner, Actor, sealRecord, GeometryStep.Seal);
-            Decide(RangeHandoffProgress.CatalogStep(_catalog, identity, freeze, seal, manifest), GeometryStep.Decide);
-            var activation = await AppendAsync(
-                identity.Attempt,
-                _owner,
-                Actor,
-                RangeHandoffProgress.ParticipantStep(_catalog, identity, freeze, seal),
-                GeometryStep.Activate);
-            Decide(RangeHandoffProgress.CatalogStep(_catalog, identity, freeze, activation, null), GeometryStep.Publish);
-            var publish = await AppendAsync(identity.Attempt, _owner, Actor, RangeHandoffProgress.ParticipantStep(_catalog, identity, freeze, activation), null);
-            var retire = await AppendAsync(
-                identity.Attempt,
-                _source,
-                sender,
-                RangeHandoffProgress.ParticipantStep(_catalog, identity, freeze, publish),
-                GeometryStep.Release);
-            Decide(RangeHandoffProgress.CatalogStep(_catalog, identity, retire, publish, null), GeometryStep.Finish);
-            _ = await Assert.That(_original.Values.Count).IsEqualTo(0);
-            return retire;
-        }
-
-        private async Task<RangeTransferRecord> AppendAsync(Guid attempt, Group group, RangeParticipant participant, RangeTransferRecord command, GeometryStep? step)
-        {
-            var position = new HandoffLogPosition(group.Index + 1, group.Term);
-            var record = command with
-            {
-                Position = position,
-                Freeze = command.Step == RangeTransferStep.Freeze ? position : command.Freeze,
-                Seal = command.Step == RangeTransferStep.Seal ? position : command.Seal,
-            };
-            _ = await Assert.That(participant.Authorizes(record)).IsTrue();
-            await group.CommitRecoveryIntentAsync(record, _token);
-            var state = await participant.ApplyAsync(record, _token);
-            _ = await Assert.That((await group.LeaderLog.AdvanceAppliedAsync(position.Index, _token)).Success).IsTrue();
-            if (record.Group == C)
-            {
-                _current = state;
-            }
-            else if (step == GeometryStep.Release)
-            {
-                // Cleanup transfers ownership and retries, not the ten unused units.
-                _ = await Assert.That(state.Image.Owned.Length).IsEqualTo(0);
-                _ = await Assert.That(state.Image.Receipts.Length).IsEqualTo(0);
-                _ = await Assert.That(state.Image.Grants[0].Effective).IsEqualTo(10);
-                _ = await Assert.That(RangeRetirementDriver.IsEmpty(state)).IsFalse();
-            }
-
-            if (step != null)
-            {
-                _events.Add(new RangeGeometryEvent(
-                    _events.Count + 1,
-                    step.Value,
-                    record.Group,
-                    1,
-                    _plan,
-                    Term: position.Term,
-                    Applied: position.Index,
-                    Recoverable: step is GeometryStep.Seal or GeometryStep.Activate));
-            }
-
-            return state.ForkReplay().Latest(attempt)!;
-        }
-    }
-
-    private sealed partial class Group
-    {
-        internal async Task SeedMergeFloorAsync(RangeRejectionFloor floor, CancellationToken token)
-        {
-            foreach (IFollowerLog log in Logs)
-            {
-                var previous = await log.ReadRangeImageAsync(token) ?? Utils.ThrowHelper.Throw<RangeGroupImage>(new InvalidDataException("Missing initial retry interval."));
-                var checkpoint = previous with { Applied = new HandoffLogPosition(Index, Term), Floors = [floor] };
-                Fixture.BindCheckpoint(log, checkpoint);
-                _ = await Assert.That(await log.CompactThroughAsync(Index, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
-            }
-        }
-
-        internal async Task WriteMergeEntryAsync(RangeRoute route, string key, RecoveryCache cache, long issued, DateTime? deadline, CancellationToken token)
-        {
-            var hash = RangePartitioner.Hash(key);
-            if (!Authorized || route.Owner != GroupId || hash < route.Start || hash >= route.End)
-                throw new InvalidDataException("A merge fixture wrote outside its ownership.");
-            var value = new NodeCacheEntry<StoredValue>(StoredValue.FromText(key), Convert.ToInt64(Index) + 1, deadline);
-            var time = DateTimeOffset.FromUnixTimeMilliseconds(issued);
-            var operation = Guid.CreateVersion7(time).ToString("N");
-            var record = new ReplicaLogRecord(
-                Index + 1,
-                Term,
-                operation,
-                "cache",
-                ReplicaOperationFingerprints.Set(operation, "cache", key, value),
-                GroupRecordKinds.UserMutation,
-                "cache",
-                Encoding.UTF8.GetBytes(key),
-                ReplicaMutationKinds.Set,
-                ReplicaCacheApplier.EncodeEntry(value),
-                ReplicaOutcomeCodec.Applied,
-                deadline?.Ticks ?? 0,
-                time.UtcTicks,
-                0);
-            await CommitAsync(new RangeMutationCodec(Cluster, route, 1).Encode(in record), token);
-            await cache.SetEntryAsync(
-                operation,
-                new CacheKey("cache", key),
-                value.WithReplicaOrigin(new ReplicaEntryOrigin(GroupId, Index)),
-                null,
-                (true, null),
-                token);
         }
     }
 }

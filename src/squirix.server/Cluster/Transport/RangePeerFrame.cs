@@ -14,40 +14,34 @@ internal sealed class RangePeerFrame : WireMessage
     internal static WireParser<RangePeerFrame> Parser { get; } = new(Read);
 
     internal required RangePeerAction Action { get; init; }
-    internal required Guid Group { get; init; }
-    internal required RangeTransferIdentity Identity { get; init; }
-    internal RangeTransferRecord? Record { get; init; }
-    internal bool Precopy { get; init; }
-    internal ulong Term { get; init; }
-    internal int Part { get; init; }
-    internal long Length { get; init; }
-    internal Guid Session { get; init; }
-    internal ReadOnlyMemory<byte> Bytes { get; init; }
-    internal int MaximumKeys { get; init; }
+
     internal int ByteBudget { get; init; }
+
+    internal ReadOnlyMemory<byte> Bytes { get; init; }
+
+    internal required Guid Group { get; init; }
+
+    internal required RangeTransferIdentity Identity { get; init; }
+
+    internal long Length { get; init; }
+
+    internal int MaximumKeys { get; init; }
+
+    internal int Part { get; init; }
+
     internal int PlannedKeys { get; init; }
+
+    internal bool Precopy { get; init; }
+
+    internal RangeTransferRecord? Record { get; init; }
+
+    internal Guid Session { get; init; }
+
+    internal ulong Term { get; init; }
+
     internal HandoffBoundary? Through { get; init; }
 
     internal static bool HasMarker(ReadOnlySpan<byte> body) => body.StartsWith("SQR3"u8);
-
-    internal bool IsRequest() => Identity.IsValid() && Identity.Start == Identity.Parent.Start && Identity.End == Identity.Parent.End &&
-        Through == null && PlannedKeys == 0 && (Action == RangePeerAction.Plan || (MaximumKeys == 0 && ByteBudget == 0)) &&
-        (!Precopy || (Action == RangePeerAction.Append && Record?.Step == RangeTransferStep.Freeze)) &&
-        (Group == Identity.Parent.Owner || Group == Identity.Target) && Length == 0 && Bytes.IsEmpty && Action switch
-        {
-            RangePeerAction.Read => Record == null && Term == 0 && Part == 0 && Session == Guid.Empty,
-            RangePeerAction.Plan => Record == null && Term == 0 && Part == 0 && Session == Guid.Empty &&
-                Identity.Through == null && Group == Identity.Parent.Owner && MaximumKeys is > 0 and <= MaximumPlannedKeys &&
-                ByteBudget is >= ImageChunkBytes and <= ReplicaTransferOptions.EntryBatchTargetBytes,
-            RangePeerAction.Append => Record != null && Record.Identity == Identity && Record.Group == Group &&
-                Record.Position == default && Term > 0 && Part == 0 && Session == Guid.Empty &&
-                (Record.Step != RangeTransferStep.Freeze || Record.Freeze == default) &&
-                (Record.Step != RangeTransferStep.Seal || Record.Seal == null),
-            RangePeerAction.Export => Record is { Step: RangeTransferStep.Freeze } && Record.Identity == Identity &&
-                Record.Group == Group && Record.Position.IsValid() && Record.Position == Record.Freeze &&
-                Part >= 0 && Session != Guid.Empty && Term >= Record.Position.Term,
-            _ => false,
-        };
 
     internal override void Encode(ref WireWriter writer)
     {
@@ -99,6 +93,35 @@ internal sealed class RangePeerFrame : WireMessage
         writer.Bytes(Bytes);
     }
 
+    internal bool IsRequest() => Identity.IsValid() && Identity.Start == Identity.Parent.Start && Identity.End == Identity.Parent.End && Through == null && PlannedKeys == 0 &&
+                                 (Action == RangePeerAction.Plan || (MaximumKeys == 0 && ByteBudget == 0)) &&
+                                 (!Precopy || (Action == RangePeerAction.Append && Record?.Step == RangeTransferStep.Freeze)) &&
+                                 (Group == Identity.Parent.Owner || Group == Identity.Target) && Length == 0 && Bytes.IsEmpty && Action switch
+                                 {
+                                     RangePeerAction.Read => Record == null && Term == 0 && Part == 0 && Session == Guid.Empty,
+                                     RangePeerAction.Plan => Record == null && Term == 0 && Part == 0 && Session == Guid.Empty && Identity.Through == null &&
+                                                             Group == Identity.Parent.Owner && MaximumKeys is > 0 and <= MaximumPlannedKeys &&
+                                                             ByteBudget is >= ImageChunkBytes and <= ReplicaTransferOptions.EntryBatchTargetBytes,
+                                     RangePeerAction.Append => Record != null && Record.Identity == Identity && Record.Group == Group && Record.Position == default && Term > 0 &&
+                                                               Part == 0 && Session == Guid.Empty && (Record.Step != RangeTransferStep.Freeze || Record.Freeze == default) &&
+                                                               (Record.Step != RangeTransferStep.Seal || Record.Seal == null),
+                                     RangePeerAction.Export => Record is { Step: RangeTransferStep.Freeze } && Record.Identity == Identity && Record.Group == Group &&
+                                                               Record.Position.IsValid() && Record.Position == Record.Freeze && Part >= 0 && Session != Guid.Empty &&
+                                                               Term >= Record.Position.Term,
+                                     _ => false,
+                                 };
+
+    private static byte EncodeAction(RangePeerAction value) => value switch
+    {
+        RangePeerAction.Read => 1,
+        RangePeerAction.Append => 2,
+        RangePeerAction.Export => 3,
+        RangePeerAction.Plan => 4,
+        RangePeerAction.ExportTooLarge => 5,
+        RangePeerAction.StageTooLarge => 6,
+        _ => throw new InvalidDataException("Unknown range action tag."),
+    };
+
     private static RangePeerFrame Read(ref WireReader reader)
     {
         if (reader.Remaining > ImageChunkBytes + 32768 || !HasMarker(reader.ReadBytes(4, out _).Span) || reader.Byte() != 1)
@@ -137,10 +160,19 @@ internal sealed class RangePeerFrame : WireMessage
             Through = through,
         };
 
-        return frame.IsMalformed(reader.Remaining)
-            ? throw new InvalidDataException("Malformed range peer frame.")
-            : frame;
+        return frame.IsMalformed(reader.Remaining) ? throw new InvalidDataException("Malformed range peer frame.") : frame;
     }
+
+    private static RangePeerAction ReadAction(byte tag) => tag switch
+    {
+        1 => RangePeerAction.Read,
+        2 => RangePeerAction.Append,
+        3 => RangePeerAction.Export,
+        4 => RangePeerAction.Plan,
+        5 => RangePeerAction.ExportTooLarge,
+        6 => RangePeerAction.StageTooLarge,
+        _ => throw new InvalidDataException("Unknown range action tag."),
+    };
 
     private static RangeTransferIdentity ReadIdentity(ref WireReader reader)
     {
@@ -176,7 +208,7 @@ internal sealed class RangePeerFrame : WireMessage
         var digest = reader.Text();
         var chunk = reader.Bytes(out _);
         var invalid = chunk.Length > ImageChunkBytes || digest.Length != 64 || !HandoffBoundary.IsHex(digest) ||
-            step is < RangeTransferStep.Freeze or > RangeTransferStep.ReleaseFence;
+                      step is < RangeTransferStep.Freeze or > RangeTransferStep.ReleaseFence;
         var payload = chunk.IsEmpty ? default : chunk;
         return invalid
             ? throw new InvalidDataException("Invalid participant frame.")
@@ -193,37 +225,14 @@ internal sealed class RangePeerFrame : WireMessage
                 ReadOptionalPosition(ref reader));
     }
 
-    private static byte EncodeAction(RangePeerAction value) => value switch
-    {
-        RangePeerAction.Read => 1,
-        RangePeerAction.Append => 2,
-        RangePeerAction.Export => 3,
-        RangePeerAction.Plan => 4,
-        RangePeerAction.ExportTooLarge => 5,
-        RangePeerAction.StageTooLarge => 6,
-        _ => throw new InvalidDataException("Unknown range action tag."),
-    };
-
-    private static RangePeerAction ReadAction(byte tag) => tag switch
-    {
-        1 => RangePeerAction.Read,
-        2 => RangePeerAction.Append,
-        3 => RangePeerAction.Export,
-        4 => RangePeerAction.Plan,
-        5 => RangePeerAction.ExportTooLarge,
-        6 => RangePeerAction.StageTooLarge,
-        _ => throw new InvalidDataException("Unknown range action tag."),
-    };
-
-    private bool IsMalformed(int remaining) =>
-        !Identity.IsValid() || (Group != Identity.Parent.Owner && Group != Identity.Target) ||
-        Action is < RangePeerAction.Read or > RangePeerAction.StageTooLarge ||
-        (Action == RangePeerAction.Plan && (MaximumKeys is <= 0 or > MaximumPlannedKeys ||
-            ByteBudget is < ImageChunkBytes or > ReplicaTransferOptions.EntryBatchTargetBytes)) ||
-        (Action == RangePeerAction.StageTooLarge && (Part != 0 || !Bytes.IsEmpty || Length != 0 || Precopy ||
-            Record != null || Term == 0 || Session != Guid.Empty || Group != Identity.Target)) ||
-        (Action == RangePeerAction.ExportTooLarge && (Part != 0 || !Bytes.IsEmpty || Length != 0 || Precopy ||
-            Record is not { Step: RangeTransferStep.Freeze } || Term == 0 || Session == Guid.Empty || Group != Identity.Parent.Owner)) ||
-        (Through != null && !(Identity with { Through = Through }).IsValid()) ||
-        Bytes.Length > ImageChunkBytes || remaining != 0;
+    private bool IsMalformed(int remaining) => !Identity.IsValid() || (Group != Identity.Parent.Owner && Group != Identity.Target) ||
+                                               Action is < RangePeerAction.Read or > RangePeerAction.StageTooLarge ||
+                                               (Action == RangePeerAction.Plan && (MaximumKeys is <= 0 or > MaximumPlannedKeys ||
+                                                                                   ByteBudget is < ImageChunkBytes or > ReplicaTransferOptions.EntryBatchTargetBytes)) ||
+                                               (Action == RangePeerAction.StageTooLarge && (Part != 0 || !Bytes.IsEmpty || Length != 0 || Precopy || Record != null || Term == 0 ||
+                                                                                            Session != Guid.Empty || Group != Identity.Target)) ||
+                                               (Action == RangePeerAction.ExportTooLarge && (Part != 0 || !Bytes.IsEmpty || Length != 0 || Precopy ||
+                                                                                             Record is not { Step: RangeTransferStep.Freeze } || Term == 0 ||
+                                                                                             Session == Guid.Empty || Group != Identity.Parent.Owner)) ||
+                                               (Through != null && !(Identity with { Through = Through }).IsValid()) || Bytes.Length > ImageChunkBytes || remaining != 0;
 }

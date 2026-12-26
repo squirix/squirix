@@ -17,32 +17,6 @@ public sealed class OidcJwtAuthTests : ServerSurfaceTestBase
 {
     private const string Audience = "squirix-oidc-smoke";
 
-    /// <summary>Ensures gRPC cache RPCs accept a valid OIDC bearer token and reject missing credentials.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CacheRpcEnforcesOidcJwtAuth(CancellationToken cancellationToken)
-    {
-        await using var authority = await MockOidcAuthority.StartAsync(cancellationToken);
-
-        await using var cluster = await StartClusterAsync(
-            "node-oidc-auth",
-            _ => new BlackBoxStartOptions { Security = authority.ToSecurityOptions(Audience) },
-            cancellationToken);
-        var uri = cluster["node-oidc-auth"].Uri;
-
-        using var channel = CreateBinaryChannel(uri);
-        var client = new CacheWireClient(channel);
-        var request = new GetValueAsyncRequest { CacheName = "default", Key = "oidc-smoke" };
-
-        var missingAuth = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.GetValueAsync(request, cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(missingAuth.StatusCode).IsEqualTo(FrameStatus.Unauthenticated);
-
-        using var authenticated = CreateBinaryChannel(uri, authority.CreateBearerToken(Audience));
-        var authenticatedClient = new CacheWireClient(authenticated);
-        var response = await authenticatedClient.GetValueAsync(request, cancellationToken: cancellationToken);
-        _ = await Assert.That(response.Found).IsFalse();
-    }
-
     /// <summary>Explicit issuer trust combines with authority keys while unrelated issuers and signatures remain denied.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -71,10 +45,39 @@ public sealed class OidcJwtAuthTests : ServerSurfaceTestBase
         _ = await Assert.That(response.Found).IsFalse();
         using var metadata = CreateBinaryChannel(uri, authority.CreateBearerToken(Audience));
         var metadataClient = new CacheWireClient(metadata);
-        var metadataResponse = await metadataClient.GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = "metadata-issuer" }, cancellationToken: cancellationToken);
+        var metadataResponse = await metadataClient.GetValueAsync(
+            new GetValueAsyncRequest { CacheName = "default", Key = "metadata-issuer" },
+            cancellationToken: cancellationToken);
         _ = await Assert.That(metadataResponse.Found).IsFalse();
         await AssertCredentialRejectedAsync(uri, authority.CreateBearerToken(Audience, issuer: "https://untrusted-issuer.test"), cancellationToken);
         await AssertCredentialRejectedAsync(uri, unrelated.CreateBearerToken(Audience, issuer: issuer), cancellationToken);
+    }
+
+    /// <summary>Ensures gRPC cache RPCs accept a valid OIDC bearer token and reject missing credentials.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CacheRpcEnforcesOidcJwtAuth(CancellationToken cancellationToken)
+    {
+        await using var authority = await MockOidcAuthority.StartAsync(cancellationToken);
+
+        await using var cluster = await StartClusterAsync("node-oidc-auth", _ => new BlackBoxStartOptions { Security = authority.ToSecurityOptions(Audience) }, cancellationToken);
+        var uri = cluster["node-oidc-auth"].Uri;
+
+        using var channel = CreateBinaryChannel(uri);
+        var client = new CacheWireClient(channel);
+        var request = new GetValueAsyncRequest { CacheName = "default", Key = "oidc-smoke" };
+
+        var missingAuth = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            client.GetValueAsync(request, cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await Assert.That(missingAuth.StatusCode).IsEqualTo(FrameStatus.Unauthenticated);
+
+        using var authenticated = CreateBinaryChannel(uri, authority.CreateBearerToken(Audience));
+        var authenticatedClient = new CacheWireClient(authenticated);
+        var response = await authenticatedClient.GetValueAsync(request, cancellationToken: cancellationToken);
+        _ = await Assert.That(response.Found).IsFalse();
     }
 
     /// <summary>Static signing keys can authenticate the metadata issuer without an explicit issuer setting.</summary>

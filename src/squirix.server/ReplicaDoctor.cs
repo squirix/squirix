@@ -50,15 +50,14 @@ public static class ReplicaDoctor
 
             var node = genesis?.LocalNodeId ?? joined!.Admission.Node.NodeId;
             var incompatible = manifest.Version != GenesisManifest.RangeVersion || cluster != manifest.ClusterId ||
-                !string.Equals(node, options.NodeId, StringComparison.Ordinal) || manifest.DataReplicaCount != options.ReplicaCount ||
-                (!string.Equals(options.ClusterId, "cluster", StringComparison.Ordinal) &&
-                 (!Guid.TryParse(options.ClusterId, out var configured) || configured != manifest.ClusterId));
+                               !string.Equals(node, options.NodeId, StringComparison.Ordinal) || manifest.DataReplicaCount != options.ReplicaCount ||
+                               (!string.Equals(options.ClusterId, "cluster", StringComparison.Ordinal) &&
+                                (!Guid.TryParse(options.ClusterId, out var configured) || configured != manifest.ClusterId));
             if (incompatible)
                 return new ReplicaDoctorReport(true, ["Catalog identity does not match the volume, configured node, cluster or replica count."]);
 
             var main = await new CatalogCheckpointStore(dataDirectory, rangeFormat: true).ReadAsync(cancellationToken).ConfigureAwait(false);
-            var learner = await new CatalogCheckpointStore(dataDirectory, CatalogCheckpointStore.LearnerName, true)
-                .ReadAsync(cancellationToken).ConfigureAwait(false);
+            var learner = await new CatalogCheckpointStore(dataDirectory, CatalogCheckpointStore.LearnerName, true).ReadAsync(cancellationToken).ConfigureAwait(false);
             return await InspectCatalogAsync(options, dataDirectory, manifest, joined, Latest(main, learner), cancellationToken).ConfigureAwait(false);
         }
         catch (InvalidDataException ex)
@@ -67,37 +66,13 @@ public static class ReplicaDoctor
         }
     }
 
-    private static ReplicaDoctorReport InspectUnmarked(SquirixServerOptions options, string directory)
-    {
-        if (Path.Exists(Path.Join(directory, ActivatedTopologyStampStore.StampFileName)))
-            return new ReplicaDoctorReport(true, ["Legacy topology stamp found. Use a fresh volume."]);
-
-        if (options.UsesClusterCatalog && Directory.Exists(directory))
-        {
-            if (ActivatedTopologyStampStore.HasDurableCacheJournalState(directory))
-                return new ReplicaDoctorReport(true, ["Standalone journal cannot be opened as a cluster."]);
-
-            using var entries = Directory.EnumerateFileSystemEntries(directory).GetEnumerator();
-            if (entries.MoveNext())
-                return new ReplicaDoctorReport(true, ["Missing range cluster descriptor. Use a compatible cluster volume."]);
-        }
-
-        foreach (var name in new[]
-        {
-            GroupStoragePaths.RootSegment, CatalogGenesisStore.GenesisName,
-            CatalogJoinStore.RequestName, CatalogJoinStore.ReceiptName, CatalogCheckpointStore.FirstName, CatalogCheckpointStore.SecondName,
-            CatalogCheckpointStore.LearnerName + ".0", CatalogCheckpointStore.LearnerName + ".1",
-        })
-        {
-            if (Path.Exists(Path.Join(directory, name)))
-                return new ReplicaDoctorReport(true, ["Cluster state without a range descriptor cannot be opened as Standalone."]);
-        }
-
-        return new ReplicaDoctorReport(false, ["Replication: not activated"]);
-    }
-
     private static async Task<ReplicaDoctorReport> InspectCatalogAsync(
-        SquirixServerOptions options, string dataDirectory, GenesisManifest manifest, CatalogJoinReceipt? joined, CatalogCheckpoint? current, CancellationToken cancellationToken)
+        SquirixServerOptions options,
+        string dataDirectory,
+        GenesisManifest manifest,
+        CatalogJoinReceipt? joined,
+        CatalogCheckpoint? current,
+        CancellationToken cancellationToken)
     {
         var node = options.NodeId;
         var digest = CatalogGenesisStore.ComputeDigest(manifest);
@@ -125,8 +100,42 @@ public static class ReplicaDoctor
             $"genesis fingerprint: {digest}",
         };
         var mismatch = ReplicaDoctorReportBuilder.AppendGroupLines(
-            dataDirectory, groups, Convert.FromHexString(digest), SquirixServerOptions.BuildTopology(options).ConfigurationGeneration, lines, cancellationToken);
+            dataDirectory,
+            groups,
+            Convert.FromHexString(digest),
+            SquirixServerOptions.BuildTopology(options).ConfigurationGeneration,
+            lines,
+            cancellationToken);
         return new ReplicaDoctorReport(mismatch, lines);
+    }
+
+    private static ReplicaDoctorReport InspectUnmarked(SquirixServerOptions options, string directory)
+    {
+        if (Path.Exists(Path.Join(directory, ActivatedTopologyStampStore.StampFileName)))
+            return new ReplicaDoctorReport(true, ["Legacy topology stamp found. Use a fresh volume."]);
+
+        if (options.UsesClusterCatalog && Directory.Exists(directory))
+        {
+            if (ActivatedTopologyStampStore.HasDurableCacheJournalState(directory))
+                return new ReplicaDoctorReport(true, ["Standalone journal cannot be opened as a cluster."]);
+
+            using var entries = Directory.EnumerateFileSystemEntries(directory).GetEnumerator();
+            if (entries.MoveNext())
+                return new ReplicaDoctorReport(true, ["Missing range cluster descriptor. Use a compatible cluster volume."]);
+        }
+
+        foreach (var name in new[]
+                 {
+                     GroupStoragePaths.RootSegment, CatalogGenesisStore.GenesisName,
+                     CatalogJoinStore.RequestName, CatalogJoinStore.ReceiptName, CatalogCheckpointStore.FirstName, CatalogCheckpointStore.SecondName,
+                     CatalogCheckpointStore.LearnerName + ".0", CatalogCheckpointStore.LearnerName + ".1",
+                 })
+        {
+            if (Path.Exists(Path.Join(directory, name)))
+                return new ReplicaDoctorReport(true, ["Cluster state without a range descriptor cannot be opened as Standalone."]);
+        }
+
+        return new ReplicaDoctorReport(false, ["Replication: not activated"]);
     }
 
     private static CatalogCheckpoint? Latest(CatalogCheckpoint? main, CatalogCheckpoint? learner)
@@ -149,8 +158,10 @@ public static class ReplicaDoctor
     private static List<string> LocalGroups(CatalogCheckpoint current, GenesisManifest manifest, string node)
     {
         var groups = new List<string>();
-        if ((current.MetadataVoting?.CanVote(node) ?? manifest.IsVoter(node)) ||
-            string.Equals(CatalogMetadataLearners.Pending(current.MetadataLearners)?.Plan.CandidateNodeId, node, StringComparison.Ordinal))
+        if ((current.MetadataVoting?.CanVote(node) ?? manifest.IsVoter(node)) || string.Equals(
+                CatalogMetadataLearners.Pending(current.MetadataLearners)?.Plan.CandidateNodeId,
+                node,
+                StringComparison.Ordinal))
             groups.Add(CatalogLogCommand.GroupId);
 
         if (current.Groups is { } directory)

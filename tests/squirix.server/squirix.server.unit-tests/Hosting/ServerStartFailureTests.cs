@@ -18,45 +18,6 @@ public sealed class ServerStartFailureTests
 {
     private const int CleanupFailedEventId = 3018;
 
-    /// <summary>A hosted service that fails to start leaves no running service and the original exception reaches the caller.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FailedStartStopsStartedServices(CancellationToken cancellationToken)
-    {
-        var probe = new StartProbe();
-        var failure = new InvalidOperationException("Probe start failure.");
-        var app = BuildApp(probe, failure);
-
-        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
-            StartAppAsync(app, static (_, _) => Task.CompletedTask, CancellationToken.None),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-
-        _ = await Assert.That(thrown).IsSameReferenceAs(failure);
-        _ = await Assert.That(probe.StopCalls).IsEqualTo(1);
-        _ = await Assert.That(probe.DependencyDisposed).IsTrue();
-    }
-
-    /// <summary>A cancelled start disposes the application and surfaces the cancellation.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CancelledStartDisposesApplication(CancellationToken cancellationToken)
-    {
-        var probe = new StartProbe();
-        var app = BuildApp(probe, null);
-        using var cts = new CancellationTokenSource();
-        await cts.CancelAsync();
-
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(
-            StartAppAsync(app, static (_, _) => Task.CompletedTask, cts.Token),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-
-        _ = await Assert.That(IsContainerDisposed(app)).IsTrue();
-    }
-
     /// <summary>A start cancelled after a hosted service started stops that service, disposes its dependency and surfaces the cancellation.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -77,19 +38,22 @@ public sealed class ServerStartFailureTests
         _ = await Assert.That(IsContainerDisposed(app)).IsTrue();
     }
 
-    /// <summary>A failure before startup begins disposes the built application and rethrows the original exception.</summary>
+    /// <summary>A cancelled start disposes the application and surfaces the cancellation.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task FailedConfigureDisposesApplication(CancellationToken cancellationToken)
+    public async Task CancelledStartDisposesApplication(CancellationToken cancellationToken)
     {
         var probe = new StartProbe();
-        var failure = new InvalidOperationException("Configure failure.");
         var app = BuildApp(probe, null);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
 
-        var start = StartAppAsync(app, (_, _) => throw failure, CancellationToken.None);
-        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(start, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(
+            StartAppAsync(app, static (_, _) => Task.CompletedTask, cts.Token),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
-        _ = await Assert.That(thrown).IsSameReferenceAs(failure);
         _ = await Assert.That(IsContainerDisposed(app)).IsTrue();
     }
 
@@ -117,6 +81,42 @@ public sealed class ServerStartFailureTests
         _ = await Assert.That(entry?.Cause).IsTypeOf<InvalidOperationException>();
     }
 
+    /// <summary>A failure before startup begins disposes the built application and rethrows the original exception.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FailedConfigureDisposesApplication(CancellationToken cancellationToken)
+    {
+        var probe = new StartProbe();
+        var failure = new InvalidOperationException("Configure failure.");
+        var app = BuildApp(probe, null);
+
+        var start = StartAppAsync(app, (_, _) => throw failure, CancellationToken.None);
+        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(start, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(thrown).IsSameReferenceAs(failure);
+        _ = await Assert.That(IsContainerDisposed(app)).IsTrue();
+    }
+
+    /// <summary>A hosted service that fails to start leaves no running service and the original exception reaches the caller.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FailedStartStopsStartedServices(CancellationToken cancellationToken)
+    {
+        var probe = new StartProbe();
+        var failure = new InvalidOperationException("Probe start failure.");
+        var app = BuildApp(probe, failure);
+
+        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            StartAppAsync(app, static (_, _) => Task.CompletedTask, CancellationToken.None),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(thrown).IsSameReferenceAs(failure);
+        _ = await Assert.That(probe.StopCalls).IsEqualTo(1);
+        _ = await Assert.That(probe.DependencyDisposed).IsTrue();
+    }
+
     /// <summary>A logger that throws while recording the cleanup failure does not replace the original startup exception.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -134,24 +134,6 @@ public sealed class ServerStartFailureTests
 
         _ = await Assert.That(thrown).IsSameReferenceAs(failure);
         _ = await Assert.That(probe.DependencyDisposed).IsTrue();
-    }
-
-    private static Task<SquirixServer.ApplicationHandle> StartAppAsync(
-        ServerApplication app,
-        Func<ServerApplication, CancellationToken, Task> configure,
-        CancellationToken cancellationToken) => SquirixServer.ApplicationHandle.StartApplicationAsync(app, configure, cancellationToken).AsTask();
-
-    private static bool IsContainerDisposed(ServerApplication app)
-    {
-        try
-        {
-            _ = app.Services.Find<StartProbe>();
-            return false;
-        }
-        catch (ObjectDisposedException)
-        {
-            return true;
-        }
     }
 
     private static ServerApplication BuildApp(
@@ -182,24 +164,47 @@ public sealed class ServerStartFailureTests
         return ServerApplication.Build(services);
     }
 
-    private sealed class StartProbe
+    private static bool IsContainerDisposed(ServerApplication app)
     {
-        private int _stopCalls;
-        private volatile bool _dependencyDisposed;
-
-        internal int StopCalls => Volatile.Read(ref _stopCalls);
-
-        internal bool DependencyDisposed
+        try
         {
-            get => _dependencyDisposed;
-            set => _dependencyDisposed = value;
+            _ = app.Services.Find<StartProbe>();
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
+    }
+
+    private static Task<SquirixServer.ApplicationHandle> StartAppAsync(
+        ServerApplication app,
+        Func<ServerApplication, CancellationToken, Task> configure,
+        CancellationToken cancellationToken) => SquirixServer.ApplicationHandle.StartApplicationAsync(app, configure, cancellationToken).AsTask();
+
+    private sealed class CancellationObservingService : INodeService
+    {
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
         }
 
-        internal bool ThrowOnDependencyDispose { get; init; }
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
 
-        internal CancellationTokenSource? CancelOnStart { get; init; }
+    private sealed class FailingService : INodeService
+    {
+        private readonly Exception _failure;
 
-        internal void RecordStop() => _ = Interlocked.Increment(ref _stopCalls);
+        internal FailingService(Exception failure)
+        {
+            _failure = failure;
+        }
+
+        public Task StartAsync(CancellationToken cancellationToken) => Task.FromException(_failure);
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class ProbeDependency : IDisposable
@@ -239,29 +244,24 @@ public sealed class ServerStartFailureTests
         }
     }
 
-    private sealed class FailingService : INodeService
+    private sealed class StartProbe
     {
-        private readonly Exception _failure;
+        private volatile bool _dependencyDisposed;
+        private int _stopCalls;
 
-        internal FailingService(Exception failure)
+        internal CancellationTokenSource? CancelOnStart { get; init; }
+
+        internal bool DependencyDisposed
         {
-            _failure = failure;
+            get => _dependencyDisposed;
+            set => _dependencyDisposed = value;
         }
 
-        public Task StartAsync(CancellationToken cancellationToken) => Task.FromException(_failure);
+        internal int StopCalls => Volatile.Read(ref _stopCalls);
 
-        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-    }
+        internal bool ThrowOnDependencyDispose { get; init; }
 
-    private sealed class CancellationObservingService : INodeService
-    {
-        public Task StartAsync(CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Task.CompletedTask;
-        }
-
-        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        internal void RecordStop() => _ = Interlocked.Increment(ref _stopCalls);
     }
 
     private sealed class ThrowingLogger : IServerLogger

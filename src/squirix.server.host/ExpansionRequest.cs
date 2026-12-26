@@ -88,28 +88,27 @@ internal sealed record ExpansionRequest(
         }
     }
 
-    private static Task ReportFailureAsync(Exception error) =>
-        Console.Error.WriteLineAsync($"Expansion request stopped: {error.Message}".AsMemory(), CancellationToken.None);
-
     private static async Task<ExpansionRequest> ReadAsync(string path, CancellationToken token)
     {
         if (new FileInfo(path).Length is <= 0 or > 65536)
             throw new InvalidDataException("Invalid expansion file length.");
         var bytes = await File.ReadAllBytesAsync(path, token).ConfigureAwait(false);
         var request = JsonSerializer.Deserialize(bytes, ExpansionJsonContext.Default.ExpansionRequest);
-        if (request == null || request.ClusterId == Guid.Empty || request.OperationId == Guid.Empty ||
-            request.AdmissionId == Guid.Empty || request.Incarnation == Guid.Empty ||
-            string.IsNullOrWhiteSpace(request.Candidate) || string.IsNullOrWhiteSpace(request.Host) ||
-            string.IsNullOrWhiteSpace(request.Domain) || request.Capacity == null || request.Reserved == null ||
-            request.PerReplica == null || request.Voters is not { Length: >= 3 and <= 5 } ||
-            Array.IndexOf(request.Voters, request.Candidate) < 0)
+        if (request == null || request.ClusterId == Guid.Empty || request.OperationId == Guid.Empty || request.AdmissionId == Guid.Empty || request.Incarnation == Guid.Empty ||
+            string.IsNullOrWhiteSpace(request.Candidate) || string.IsNullOrWhiteSpace(request.Host) || string.IsNullOrWhiteSpace(request.Domain) || request.Capacity == null ||
+            request.Reserved == null || request.PerReplica == null || request.Voters is not { Length: >= 3 and <= 5 } || Array.IndexOf(request.Voters, request.Candidate) < 0)
             throw new InvalidDataException("Missing expansion identity, membership or capacity.");
 
-        var invalidReplacement = request.Replacement is { } replacement && (replacement.GroupId == Guid.Empty ||
-            replacement.OperationId == Guid.Empty || replacement.OperationId == request.OperationId ||
-            string.IsNullOrWhiteSpace(replacement.ReplacedNodeId) || string.Equals(replacement.ReplacedNodeId, request.Candidate, StringComparison.Ordinal));
+        var invalidReplacement = request.Replacement is { } replacement && (replacement.GroupId == Guid.Empty || replacement.OperationId == Guid.Empty ||
+                                                                            replacement.OperationId == request.OperationId ||
+                                                                            string.IsNullOrWhiteSpace(replacement.ReplacedNodeId) || string.Equals(
+                                                                                replacement.ReplacedNodeId,
+                                                                                request.Candidate,
+                                                                                StringComparison.Ordinal));
         return invalidReplacement ? throw new InvalidDataException("Invalid follow-up replica replacement.") : request;
     }
+
+    private static Task ReportFailureAsync(Exception error) => Console.Error.WriteLineAsync($"Expansion request stopped: {error.Message}".AsMemory(), CancellationToken.None);
 
     private async Task<bool> ApplyAsync(SquirixServer server, CancellationToken token)
     {
@@ -150,22 +149,20 @@ internal sealed record ExpansionRequest(
         return accepted && Replacement == null;
     }
 
-    private void ValidatePolicy(SquirixPlacementPolicy policy)
+    private async Task<bool> ResumeAsync(SquirixServer server, SquirixPlacementPolicy policy, SquirixPlacementHost host, CancellationToken token)
     {
-        if (policy.ClusterId != ClusterId || policy.Paused || policy.ExpansionBlocked)
-            throw new InvalidDataException("Foreign, paused or blocked expansion.");
-        if (policy.ObserveOnly && policy.PolicyRevision != 1)
-            throw new InvalidDataException("Expansion cannot override an edited observation policy.");
-    }
-
-    private void ValidateBudget(SquirixPlacementHost host)
-    {
-        if (host.Enrolled && (!string.Equals(host.Host, Host, StringComparison.Ordinal) || !string.Equals(host.Domain, Domain, StringComparison.Ordinal) || host.ReplicaLimit != ReplicaLimit ||
-            host.LeaderLimit != LeaderLimit || !Capacity.Matches(host.Capacity) || !Reserved.Matches(host.Reserved) ||
-            !PerReplica.Matches(host.PerReplica) || host.DiskBytesPerSecond != DiskBytesPerSecond ||
-            host.ReservedDiskBytesPerSecond != ReservedDiskBytesPerSecond || host.ControlP99Ticks != ControlP99Ticks ||
-            host.ControlRequestsPerSecond != ControlRequestsPerSecond))
-            throw new InvalidDataException("The admitted disk has a different placement budget.");
+        if (policy.ExpansionOperation != OperationId ||
+            await server.DeclareGroupAsync(ClusterId, OperationId, Candidate, Voters, token).ConfigureAwait(false) != policy.ExpansionTarget)
+            throw new InvalidDataException("Another expansion owns this catalog.");
+        if (Replacement == null)
+            return true;
+        var ready = policy.ExpansionCompleted && host.CatalogRevision == policy.CatalogRevision;
+        return ready switch
+        {
+            false => false,
+            _ when policy.ObserveOnly || !policy.Replica => throw new InvalidDataException("Replica changes are disabled."),
+            _ => await server.TryAssignReplicaAsync(host, Replacement.OperationId, Replacement.GroupId, Replacement.ReplacedNodeId, token).ConfigureAwait(false),
+        };
     }
 
     private void SetBudget(SquirixPlacementHost host)
@@ -183,20 +180,21 @@ internal sealed record ExpansionRequest(
         host.ControlRequestsPerSecond = ControlRequestsPerSecond;
     }
 
-    private async Task<bool> ResumeAsync(
-        SquirixServer server, SquirixPlacementPolicy policy, SquirixPlacementHost host, CancellationToken token)
+    private void ValidateBudget(SquirixPlacementHost host)
     {
-        if (policy.ExpansionOperation != OperationId ||
-            await server.DeclareGroupAsync(ClusterId, OperationId, Candidate, Voters, token).ConfigureAwait(false) != policy.ExpansionTarget)
-            throw new InvalidDataException("Another expansion owns this catalog.");
-        if (Replacement == null)
-            return true;
-        var ready = policy.ExpansionCompleted && host.CatalogRevision == policy.CatalogRevision;
-        return ready switch
-        {
-            false => false,
-            _ when policy.ObserveOnly || !policy.Replica => throw new InvalidDataException("Replica changes are disabled."),
-            _ => await server.TryAssignReplicaAsync(host, Replacement.OperationId, Replacement.GroupId, Replacement.ReplacedNodeId, token).ConfigureAwait(false),
-        };
+        if (host.Enrolled && (!string.Equals(host.Host, Host, StringComparison.Ordinal) || !string.Equals(host.Domain, Domain, StringComparison.Ordinal) ||
+                              host.ReplicaLimit != ReplicaLimit || host.LeaderLimit != LeaderLimit || !Capacity.Matches(host.Capacity) || !Reserved.Matches(host.Reserved) ||
+                              !PerReplica.Matches(host.PerReplica) || host.DiskBytesPerSecond != DiskBytesPerSecond ||
+                              host.ReservedDiskBytesPerSecond != ReservedDiskBytesPerSecond || host.ControlP99Ticks != ControlP99Ticks ||
+                              host.ControlRequestsPerSecond != ControlRequestsPerSecond))
+            throw new InvalidDataException("The admitted disk has a different placement budget.");
+    }
+
+    private void ValidatePolicy(SquirixPlacementPolicy policy)
+    {
+        if (policy.ClusterId != ClusterId || policy.Paused || policy.ExpansionBlocked)
+            throw new InvalidDataException("Foreign, paused or blocked expansion.");
+        if (policy.ObserveOnly && policy.PolicyRevision != 1)
+            throw new InvalidDataException("Expansion cannot override an edited observation policy.");
     }
 }

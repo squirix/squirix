@@ -27,11 +27,11 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
     /// </summary>
     private static readonly TimeSpan CommitBudget = TimeSpan.FromMilliseconds(200);
 
-    /// <summary>Past the coordinator's 5 s bound on the first wait of background follower observation.</summary>
-    private static readonly TimeSpan PastObserveBound = TimeSpan.FromSeconds(6);
-
     /// <summary>The coordinator's bound on the first wait of background follower observation, as the due time its timer is armed with.</summary>
     private static readonly TimeSpan ObserveBound = TimeSpan.FromSeconds(5);
+
+    /// <summary>Past the coordinator's 5 s bound on the first wait of background follower observation.</summary>
+    private static readonly TimeSpan PastObserveBound = TimeSpan.FromSeconds(6);
 
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
@@ -46,8 +46,7 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
         var control = CreateMutation(1, "00000000000000000000000000000001", 11) with { IsControlRecord = true };
         _ = await coordinator.CommitAsync(control, StallTimeout, cancellationToken);
         _ = await Assert.That(pipeline.LocalAppendCount).IsEqualTo(1);
-        _ = await Assert.That(state.Lookup(control.OperationScope, control.OperationId, control.OperationFingerprint.Span, out _))
-            .IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That(state.Lookup(control.OperationScope, control.OperationId, control.OperationFingerprint.Span, out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
         _ = await Assert.That(state.HasUnresolvedThrough(1)).IsFalse();
         _ = await Assert.That(state.ExportResolved(out _).Count).IsEqualTo(0);
     }
@@ -60,18 +59,22 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
     [Arguments(true)]
     public async Task AppliedControlUnpinsBeforeReplyFailure(bool responseReady, CancellationToken cancellationToken)
     {
-        var state = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
+        var provider = TimeProvider.System;
+        var state = new GroupIdempotencyState(4, TimeSpan.MaxValue, provider);
         var pipeline = new ScriptedPipeline(false);
         pipeline.ReleaseFollower();
         var stage = responseReady ? ReplicaCommitStage.ResponseReady : ReplicaCommitStage.MemoryApplied;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var fault = new InvalidOperationException("Injected failure after control application.");
         var hooks = ReplicaFaultHooks.CreateAtStage(stage, entered, Task.FromException(fault));
-        await using var coordinator = new ReplicaCommitCoordinator(new ReplicaCommitCoordinatorOptions(2, 0, 0, 1), pipeline, hooks, state)
-        { ObserveTimeProvider = TimeProvider.System, BudgetTimeProvider = TimeProvider.System };
+        var options = new ReplicaCommitCoordinatorOptions(2, 0, 0, 1);
+        await using var coordinator = new ReplicaCommitCoordinator(options, pipeline, hooks, state) { ObserveTimeProvider = provider, BudgetTimeProvider = provider };
         var control = CreateMutation(1, "00000000000000000000000000000001", 11) with { IsControlRecord = true };
         var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
-            coordinator.CommitAsync(control, StallTimeout, cancellationToken), StallTimeout, TimeProvider.System, cancellationToken);
+            coordinator.CommitAsync(control, StallTimeout, cancellationToken),
+            StallTimeout,
+            provider,
+            cancellationToken);
 
         _ = await Assert.That(entered.Task.IsCompletedSuccessfully).IsTrue();
         _ = await Assert.That(failure.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
@@ -79,48 +82,12 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync([1UL], pipeline.AppliedIndexes());
         _ = await Assert.That(coordinator.HasPendingApply).IsFalse();
         _ = await Assert.That(state.HasUnresolvedThrough(1)).IsFalse();
-        _ = await Assert.That(state.Lookup(control.OperationScope, control.OperationId, control.OperationFingerprint.Span, out _))
-            .IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That(state.Lookup(control.OperationScope, control.OperationId, control.OperationFingerprint.Span, out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
         _ = await Assert.That(state.ExportResolved(out _).Count).IsEqualTo(0);
         int outstanding;
         lock (coordinator.OwnedSync)
             outstanding = coordinator.Operations.Count;
         _ = await Assert.That(outstanding).IsEqualTo(0);
-    }
-
-    /// <summary>A foreign commit finishes the earlier control before resolving only the new client's outcome.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FailedControlPinsUntilForeignApply(CancellationToken cancellationToken)
-    {
-        var state = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
-        var pipeline = new ReplicaCommitTestKit.FailFirstApplyPipeline();
-        await using var coordinator = new ReplicaCommitCoordinator(
-            new ReplicaCommitCoordinatorOptions(2, 0, 0, 1), pipeline, ReplicaFaultHooks.CreateNoOp(), state)
-        { ObserveTimeProvider = TimeProvider.System, BudgetTimeProvider = TimeProvider.System };
-        var control = CreateMutation(1, "00000000000000000000000000000001", 11) with { IsControlRecord = true };
-        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
-            coordinator.CommitAsync(control, StallTimeout, cancellationToken), StallTimeout, TimeProvider.System, cancellationToken);
-        _ = await Assert.That(failure.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
-        _ = await Assert.That(state.Lookup(control.OperationScope, control.OperationId, control.OperationFingerprint.Span, out _))
-            .IsEqualTo(GroupIdempotencyLookup.Unresolved);
-        _ = await Assert.That(state.HasUnresolvedThrough(1)).IsTrue();
-        _ = await Assert.That(state.ExportResolved(out _).Count).IsEqualTo(0);
-
-        var client = CreateMutation(2, ForeignOperationId, 22);
-        var response = await coordinator.CommitAsync(client, StallTimeout, cancellationToken);
-        await SequenceAssert.EqualMemoryAsync(client.OutcomePayload, response);
-        await SequenceAssert.EqualAsync([1UL, 2UL], pipeline.AppliedIndexes);
-        _ = await Assert.That(state.HasUnresolvedThrough(2)).IsFalse();
-        _ = await Assert.That(state.Lookup(control.OperationScope, control.OperationId, control.OperationFingerprint.Span, out _))
-            .IsEqualTo(GroupIdempotencyLookup.Miss);
-        _ = await Assert.That(state.Lookup(client.OperationScope, client.OperationId, client.OperationFingerprint.Span, out var retained))
-            .IsEqualTo(GroupIdempotencyLookup.Found);
-        await SequenceAssert.EqualMemoryAsync(client.OutcomePayload, retained.OutcomePayload);
-        var exported = state.ExportResolved(out _, client.LogIndex);
-        _ = await Assert.That(exported.Count).IsEqualTo(1);
-        _ = await Assert.That(exported[0].OperationId).IsEqualTo(client.OperationId);
-        await SequenceAssert.EqualMemoryAsync(client.OutcomePayload, exported[0].OutcomePayload);
     }
 
     /// <summary>
@@ -164,6 +131,42 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
         {
             pipeline.ReleaseFollower();
         }
+    }
+
+    /// <summary>A foreign commit finishes the earlier control before resolving only the new client's outcome.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FailedControlPinsUntilForeignApply(CancellationToken cancellationToken)
+    {
+        var system = TimeProvider.System;
+        var state = new GroupIdempotencyState(4, TimeSpan.MaxValue, system);
+        var pipeline = new ReplicaCommitTestKit.FailFirstApplyPipeline();
+        var options = new ReplicaCommitCoordinatorOptions(2, 0, 0, 1);
+        var op = ReplicaFaultHooks.CreateNoOp();
+        await using var coordinator = new ReplicaCommitCoordinator(options, pipeline, op, state) { ObserveTimeProvider = system, BudgetTimeProvider = system };
+        var control = CreateMutation(1, "00000000000000000000000000000001", 11) with { IsControlRecord = true };
+        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+            coordinator.CommitAsync(control, StallTimeout, cancellationToken),
+            StallTimeout,
+            system,
+            cancellationToken);
+        _ = await Assert.That(failure.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
+        _ = await Assert.That(state.Lookup(control.OperationScope, control.OperationId, control.OperationFingerprint.Span, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+        _ = await Assert.That(state.HasUnresolvedThrough(1)).IsTrue();
+        _ = await Assert.That(state.ExportResolved(out _).Count).IsEqualTo(0);
+
+        var client = CreateMutation(2, ForeignOperationId, 22);
+        var response = await coordinator.CommitAsync(client, StallTimeout, cancellationToken);
+        await SequenceAssert.EqualMemoryAsync(client.OutcomePayload, response);
+        await SequenceAssert.EqualAsync([1UL, 2UL], pipeline.AppliedIndexes);
+        _ = await Assert.That(state.HasUnresolvedThrough(2)).IsFalse();
+        _ = await Assert.That(state.Lookup(control.OperationScope, control.OperationId, control.OperationFingerprint.Span, out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That(state.Lookup(client.OperationScope, client.OperationId, client.OperationFingerprint.Span, out var retained)).IsEqualTo(GroupIdempotencyLookup.Found);
+        await SequenceAssert.EqualMemoryAsync(client.OutcomePayload, retained.OutcomePayload);
+        var exported = state.ExportResolved(out _, client.LogIndex);
+        _ = await Assert.That(exported.Count).IsEqualTo(1);
+        _ = await Assert.That(exported[0].OperationId).IsEqualTo(client.OperationId);
+        await SequenceAssert.EqualMemoryAsync(client.OutcomePayload, exported[0].OutcomePayload);
     }
 
     /// <summary>
@@ -260,14 +263,17 @@ public sealed class ReplicaPendingApplyTests : ServerUnitTestBase
     public async Task ReappliedEntryNotStampedWithForeignId(CancellationToken cancellationToken)
     {
         var pipeline = new ScriptedPipeline(true);
-        await using var coordinator = new ReplicaCommitCoordinator(
-            new ReplicaCommitCoordinatorOptions(2, 0, 0, 1),
-            pipeline,
-            ReplicaFaultHooks.CreateNoOp(),
-            new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System))
-        { ObserveTimeProvider = TimeProvider.System, BudgetTimeProvider = TimeProvider.System };
+        var time = TimeProvider.System;
+        var groupIdempotencyState = new GroupIdempotencyState(4, TimeSpan.MaxValue, time);
+        var options = new ReplicaCommitCoordinatorOptions(2, 0, 0, 1);
+        var op = ReplicaFaultHooks.CreateNoOp();
+        await using var coordinator = new ReplicaCommitCoordinator(options, pipeline, op, groupIdempotencyState) { ObserveTimeProvider = time, BudgetTimeProvider = time };
         pipeline.ReleaseFollower();
-        var firstError = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(coordinator.CommitAsync(CreateMutation(1, "00000000000000000000000000000001", 11), StallTimeout, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var firstError = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+            coordinator.CommitAsync(CreateMutation(1, "00000000000000000000000000000001", 11), StallTimeout, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            time,
+            cancellationToken);
         _ = await Assert.That(firstError.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
 
         using var activity = new Activity(nameof(ReplicaPendingApplyTests));

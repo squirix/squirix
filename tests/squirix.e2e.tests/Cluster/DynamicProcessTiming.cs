@@ -9,10 +9,10 @@ namespace Squirix.E2ETests.Cluster;
 internal sealed class DynamicProcessTiming : IDisposable
 {
     private readonly string _label;
-    private readonly long _start = Stopwatch.GetTimestamp();
     private readonly JsonArray _phases = [];
-    private long _since;
+    private readonly long _start = Stopwatch.GetTimestamp();
     private string? _phase;
+    private long _since;
 
     internal DynamicProcessTiming(DynamicProcessScenario.Scenario scenario, int replicas)
     {

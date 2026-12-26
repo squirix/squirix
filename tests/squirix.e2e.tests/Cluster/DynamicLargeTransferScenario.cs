@@ -23,12 +23,7 @@ internal static class DynamicLargeTransferScenario
     private const string Markers = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!?.-";
     private const int ValueBytes = 1024 * 1024;
 
-    internal static async Task VerifyAsync(
-        string directory,
-        Guid clusterId,
-        DynamicProcessNode[] nodes,
-        ServerProcess[] processes,
-        CancellationToken token)
+    internal static async Task VerifyAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, CancellationToken token)
     {
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(nodes[0].Uri);
@@ -66,27 +61,19 @@ internal static class DynamicLargeTransferScenario
         await failed.StopAsync(token);
         var (replacement, replacementTerm) = await DynamicTopologyProbe.FindLeaderAsync(survivor.Uri, Key(0), epoch, victim, token);
         _ = await Assert.That(replacementTerm).IsGreaterThan(term);
-        var recovered = await Eventually.SucceedsAsync(
-            cache,
-            static (current, stopping) => current.GetEntryAsync(Key(0), stopping),
-            TimeSpan.FromSeconds(60),
-            [],
-            token);
+        var recovered = await Eventually.SucceedsAsync(cache, static (current, stopping) => current.GetEntryAsync(Key(0), stopping), TimeSpan.FromSeconds(60), [], token);
         var recoveredAfter = Stopwatch.GetElapsedTime(faultAt);
         _ = await Assert.That(recovered.Found).IsTrue();
         await VerifyValuesAsync(cache, deadlines, token);
         await SaveAsync(directory, (source, target, epoch, movedAfter), (victim, term, replacement, replacementTerm, recoveredAfter), token);
     }
 
+    private static string Key(int index) => RangeProcessKeys.Moving(string.Create(CultureInfo.InvariantCulture, $"item-{index:D2}"));
+
     private static async Task<DeadlineWindow[]> PrepareAsync(ICache<string> cache, ServerProcess[] processes, CancellationToken token)
     {
         // Published ownership does not imply that the current leader can serve Native requests.
-        var beforeSeed = await Eventually.SucceedsAsync(
-            cache,
-            static (current, stopping) => current.GetEntryAsync(Key(0), stopping),
-            TimeSpan.FromSeconds(30),
-            [],
-            token);
+        var beforeSeed = await Eventually.SucceedsAsync(cache, static (current, stopping) => current.GetEntryAsync(Key(0), stopping), TimeSpan.FromSeconds(30), [], token);
         _ = await Assert.That(beforeSeed.Found).IsFalse();
         var deadlines = new DeadlineWindow[Markers.Length];
         Array.Fill(deadlines, new DeadlineWindow(0, long.MaxValue));
@@ -105,7 +92,22 @@ internal static class DynamicLargeTransferScenario
         return deadlines;
     }
 
-    private static string Key(int index) => RangeProcessKeys.Moving(string.Create(CultureInfo.InvariantCulture, $"item-{index:D2}"));
+    private static async Task<(string Group, ulong Epoch, string[] Voters)> ReadCompletedOwnershipAsync(Uri endpoint, ulong epoch, CancellationToken token)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(8), TimeProvider.System);
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token);
+        while (true)
+        {
+            try
+            {
+                return await DynamicTopologyProbe.ReadOwnershipAsync(endpoint, Key(0), epoch, attempt.Token);
+            }
+            catch (OperationCanceledException) when (!attempt.IsCancellationRequested)
+            {
+                await Console.Out.WriteLineAsync((await DynamicTopologyProbe.DescribeAsync(endpoint, Key(0), attempt.Token)).AsMemory(), attempt.Token);
+            }
+        }
+    }
 
     private static async Task ReportClockRefusalsAsync(ServerProcess[] processes)
     {
@@ -129,6 +131,31 @@ internal static class DynamicLargeTransferScenario
                 Console.WriteLine($"{member.Uri} {failure.Message}");
             }
         }
+    }
+
+    private static Task SaveAsync(
+        string directory,
+        (string Source, string Target, ulong Epoch, TimeSpan Duration) move,
+        (Uri Victim, ulong Term, Uri Replacement, ulong ReplacementTerm, TimeSpan Recovery) fault,
+        CancellationToken token)
+    {
+        var results = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? directory;
+        _ = Directory.CreateDirectory(results);
+        var summary = new JsonObject
+        {
+            ["keys"] = Markers.Length,
+            ["bytes"] = Markers.Length * ValueBytes,
+            ["source"] = move.Source,
+            ["destination"] = move.Target,
+            ["epoch"] = move.Epoch,
+            ["joinToMoveSeconds"] = move.Duration.TotalSeconds,
+            ["victim"] = fault.Victim.AbsoluteUri,
+            ["victimTerm"] = fault.Term,
+            ["replacement"] = fault.Replacement.AbsoluteUri,
+            ["replacementTerm"] = fault.ReplacementTerm,
+            ["firstSuccessfulReadSeconds"] = fault.Recovery.TotalSeconds,
+        };
+        return File.WriteAllTextAsync(Path.Join(results, "rf3-large-transfer.json"), summary.ToJsonString(), token);
     }
 
     private static async Task SeedAsync(ICache<string> cache, CancellationToken token)
@@ -155,7 +182,7 @@ internal static class DynamicLargeTransferScenario
                     return;
                 }
                 catch (SquirixTransportException error) when (error.StatusCode == CacheTransportStatusCode.Unavailable &&
-                    string.Equals(error.Message, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal))
+                                                              string.Equals(error.Message, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal))
                 {
                     // This is a refusal before append. An ambiguous write outcome must still fail the test.
                     await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, limit.Token);
@@ -199,55 +226,13 @@ internal static class DynamicLargeTransferScenario
         }
     }
 
-    private static async Task<(string Group, ulong Epoch, string[] Voters)> ReadCompletedOwnershipAsync(Uri endpoint, ulong epoch, CancellationToken token)
-    {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(8), TimeProvider.System);
-        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token);
-        while (true)
-        {
-            try
-            {
-                return await DynamicTopologyProbe.ReadOwnershipAsync(endpoint, Key(0), epoch, attempt.Token);
-            }
-            catch (OperationCanceledException) when (!attempt.IsCancellationRequested)
-            {
-                await Console.Out.WriteLineAsync((await DynamicTopologyProbe.DescribeAsync(endpoint, Key(0), attempt.Token)).AsMemory(), attempt.Token);
-            }
-        }
-    }
-
-    private static Task SaveAsync(
-        string directory,
-        (string Source, string Target, ulong Epoch, TimeSpan Duration) move,
-        (Uri Victim, ulong Term, Uri Replacement, ulong ReplacementTerm, TimeSpan Recovery) fault,
-        CancellationToken token)
-    {
-        var results = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? directory;
-        _ = Directory.CreateDirectory(results);
-        var summary = new JsonObject
-        {
-            ["keys"] = Markers.Length,
-            ["bytes"] = Markers.Length * ValueBytes,
-            ["source"] = move.Source,
-            ["destination"] = move.Target,
-            ["epoch"] = move.Epoch,
-            ["joinToMoveSeconds"] = move.Duration.TotalSeconds,
-            ["victim"] = fault.Victim.AbsoluteUri,
-            ["victimTerm"] = fault.Term,
-            ["replacement"] = fault.Replacement.AbsoluteUri,
-            ["replacementTerm"] = fault.ReplacementTerm,
-            ["firstSuccessfulReadSeconds"] = fault.Recovery.TotalSeconds,
-        };
-        return File.WriteAllTextAsync(Path.Join(results, "rf3-large-transfer.json"), summary.ToJsonString(), token);
-    }
-
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct DeadlineWindow(long First, long Last)
     {
-        internal DeadlineWindow Intersect(DateTime earliest, DateTime latest) =>
-            new(Math.Max(First, CeilingMilliseconds(earliest)), Math.Min(Last, latest.Ticks / TimeSpan.TicksPerMillisecond));
+        internal DeadlineWindow Intersect(DateTime earliest, DateTime latest) => new(
+            Math.Max(First, CeilingMilliseconds(earliest)),
+            Math.Min(Last, latest.Ticks / TimeSpan.TicksPerMillisecond));
 
-        private static long CeilingMilliseconds(DateTime time) =>
-            (time.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond;
+        private static long CeilingMilliseconds(DateTime time) => (time.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond;
     }
 }

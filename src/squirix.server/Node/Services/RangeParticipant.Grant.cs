@@ -8,25 +8,6 @@ namespace Squirix.Server.Node.Services;
 
 internal sealed partial class RangeParticipant
 {
-    internal bool CurrentGrant(RangeGrantDecision proof, RangeServingPrefix prefix)
-    {
-        if (Volatile.Read(ref _applying) || !ReferenceEquals(prefix, Volatile.Read(ref _current)) ||
-            proof.Released != null || _catalog() is not { Ranges: { } ranges } state || state.ClusterId != _cluster ||
-            RangeGroupLifecycle.IsRetired(state, _group) ||
-            RangeGrantLedger.Find(ranges.Metadata, proof.Intent.Attempt) != proof ||
-            !RangeGrantEffects.MatchesCatalog(prefix.Image, state))
-            return false;
-
-        foreach (var change in ranges.Metadata.Decisions)
-        {
-            if (change.Released == 0 && (change.Change.Parents[0].Owner == _group ||
-                change.Change.Successors[0].Owner == _group))
-                return false;
-        }
-
-        return true;
-    }
-
     internal RangeServingPrefix ApplyGrant(RangeGrantRecord item, bool recovering = false)
     {
         Volatile.Write(ref _applying, true);
@@ -34,10 +15,8 @@ internal sealed partial class RangeParticipant
             throw new InvalidDataException("Foreign grant participant.");
 
         var state = _catalog();
-        if (state?.Ranges == null || state.ClusterId != _cluster ||
-            RangeGrantLedger.Find(state.Ranges.Metadata, item.Proof.Intent.Attempt) is not { } known ||
-            (item.Proof.Decision != null && known.Decision == null) ||
-            (item.Proof.Credit != null && known.Credit == null))
+        if (state?.Ranges == null || state.ClusterId != _cluster || RangeGrantLedger.Find(state.Ranges.Metadata, item.Proof.Intent.Attempt) is not { } known ||
+            (item.Proof.Decision != null && known.Decision == null) || (item.Proof.Credit != null && known.Credit == null))
             throw new ReplicaUnseededException("Waiting for the grant reservation and catalog decision.");
 
         // Replay can see a later catalog. Compare the exact predecessor facts used by this step.
@@ -55,5 +34,21 @@ internal sealed partial class RangeParticipant
         if (!recovering)
             Volatile.Write(ref _applying, false);
         return next;
+    }
+
+    internal bool CurrentGrant(RangeGrantDecision proof, RangeServingPrefix prefix)
+    {
+        if (Volatile.Read(ref _applying) || !ReferenceEquals(prefix, Volatile.Read(ref _current)) || proof.Released != null || _catalog() is not { Ranges: { } ranges } state ||
+            state.ClusterId != _cluster || RangeGroupLifecycle.IsRetired(state, _group) || RangeGrantLedger.Find(ranges.Metadata, proof.Intent.Attempt) != proof ||
+            !RangeGrantEffects.MatchesCatalog(prefix.Image, state))
+            return false;
+
+        foreach (var change in ranges.Metadata.Decisions)
+        {
+            if (change.Released == 0 && (change.Change.Parents[0].Owner == _group || change.Change.Successors[0].Owner == _group))
+                return false;
+        }
+
+        return true;
     }
 }

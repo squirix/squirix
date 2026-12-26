@@ -14,7 +14,10 @@ using Squirix.Server.Utils;
 
 namespace Squirix.Server.Storage.Journaling;
 
-/// <summary>Single-writer pipelined journal coordinator with binary frames (see <see href="https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/journal-binary-format.md">the journal binary format</see>).</summary>
+/// <summary>
+/// Single-writer pipelined journal coordinator with binary frames (see
+/// <see href="https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/journal-binary-format.md">the journal binary format</see>).
+/// </summary>
 internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordinatorShutdown, IJournalCoordinatorAppendState, IJournalCoordinatorState,
     IJournalCoordinatorSnapshotState
 {
@@ -33,12 +36,12 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
     };
 
     private readonly VolatileDouble _appendLatency = new();
+    private readonly JournalCoordinatorAppendPipeline _appendPipeline;
 
     private readonly JournalMutationBarrier _barrier;
-    private readonly JournalCoordinatorAppendPipeline _appendPipeline;
     private readonly VolatileField<Exception> _flushLoopFailure = new();
-    private readonly JournalSlowOperationReporter _slowOperations;
     private readonly JournalProducerGate _producerGate = new();
+    private readonly JournalSlowOperationReporter _slowOperations;
 
     private readonly JournalStopper _stopper;
     private long _bytes;
@@ -46,7 +49,13 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
     private ulong _nextSequence;
     private long _ops;
 
-    internal JournalCoordinator(PersistenceOptions opt, State manifest, Ledger manifestStore, AsyncManualResetEvent startupGate, IServerLoggerFactory loggerFactory, TimeProvider timeProvider)
+    internal JournalCoordinator(
+        PersistenceOptions opt,
+        State manifest,
+        Ledger manifestStore,
+        AsyncManualResetEvent startupGate,
+        IServerLoggerFactory loggerFactory,
+        TimeProvider timeProvider)
         : this(opt, manifest, manifestStore, startupGate, JournalSegmentWriterFactory.Create(), loggerFactory, timeProvider)
     {
     }
@@ -93,7 +102,15 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
         manifestStore.CapacityResync.AttachWake(Ring.NotifyWorkAvailable);
 
         // The group-commit window runs on the system clock: on a clock nobody advances, a waiting flush would never be released.
-        GroupCommit = Options.IsJournalGroupCommitEnabled ? new JournalDurabilityGroupCommit(EventLoop.FlushGroupCommitOnJournalThread, Ring.NotifyWorkAvailable, DurabilityPipeline.FailJournalPipeline, Options, TimeProvider.System, StallProbe.ReportWaitCanceled) : null;
+        GroupCommit = Options.IsJournalGroupCommitEnabled
+            ? new JournalDurabilityGroupCommit(
+                EventLoop.FlushGroupCommitOnJournalThread,
+                Ring.NotifyWorkAvailable,
+                DurabilityPipeline.FailJournalPipeline,
+                Options,
+                TimeProvider.System,
+                StallProbe.ReportWaitCanceled)
+            : null;
         EventLoop.AttachGroupCommit(GroupCommit);
         _ = DirectoryEx.CreateDirectory(Options.DataDir);
         _nextSequence = JournalRecoveryScan.DetermineNextSequence(manifest, Options);
@@ -123,8 +140,6 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
 
     public JournalEventLoop EventLoop { get; }
 
-    public JournalStallProbe StallProbe { get; }
-
     public JournalDurabilityGroupCommit? GroupCommit { get; }
 
     public long HighWaterBytes => EventLoop.Policy.HighWaterBytes;
@@ -152,6 +167,8 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
     public double RecentAppendLatencyMs => _appendLatency.Read();
 
     public BoundedJournalRing Ring { get; } = new(RingCapacity);
+
+    public JournalStallProbe StallProbe { get; }
 
     public AsyncManualResetEvent StartupGate { get; }
 
@@ -219,13 +236,20 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
     }
 
     public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken) =>
-        _appendPipeline.AppendRecordCoreAsync(_appendPipeline.AllocateRecord(ownership.Ownership, key, JournalOperationKind.Put, entryBytes), ownership.ReleaseAfterEnqueue, cancellationToken);
-
-    public ValueTask AppendPutWithEvictionAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, string evictedKey, CancellationToken cancellationToken) =>
         _appendPipeline.AppendRecordCoreAsync(
-            _appendPipeline.AllocateRecord(ownership.Ownership, key, JournalOperationKind.Put, entryBytes, evictedKey),
+            _appendPipeline.AllocateRecord(ownership.Ownership, key, JournalOperationKind.Put, entryBytes),
             ownership.ReleaseAfterEnqueue,
             cancellationToken);
+
+    public ValueTask AppendPutWithEvictionAsync(
+        JournalAppendContext ownership,
+        CacheKey key,
+        ReadOnlyMemory<byte> entryBytes,
+        string evictedKey,
+        CancellationToken cancellationToken) => _appendPipeline.AppendRecordCoreAsync(
+        _appendPipeline.AllocateRecord(ownership.Ownership, key, JournalOperationKind.Put, entryBytes, evictedKey),
+        ownership.ReleaseAfterEnqueue,
+        cancellationToken);
 
     public ValueTask AppendRemoveAsync(JournalAppendContext ownership, CacheKey key, CancellationToken cancellationToken) => _appendPipeline.AppendRecordCoreAsync(
         _appendPipeline.AllocateRecord(ownership.Ownership, key, JournalOperationKind.Remove),
@@ -248,49 +272,6 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
     }
 
     public ValueTask DisposeAsync() => Interlocked.Exchange(ref _disposed, 1) == 1 ? ValueTask.CompletedTask : _stopper.StopOnDisposeAsync();
-
-    public async ValueTask<TResult> ExecuteSnapshotCutAsync<TState, TBarrier, TResult>(
-        TState state,
-        Func<TState, ulong, CancellationToken, ValueTask<TBarrier>> captureUnderBarrier,
-        Func<TState, ulong, TBarrier, CancellationToken, ValueTask<TResult>> buildOutsideBarrier,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(captureUnderBarrier);
-        ArgumentNullException.ThrowIfNull(buildOutsideBarrier);
-        DurabilityPipeline.ThrowIfJournalThreadFailed();
-        await StartupGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        var (seqAtFlush, barrierState, checkpoint) = await CaptureSnapshotCutAsync(state, captureUnderBarrier, cancellationToken).ConfigureAwait(false);
-
-        // A faulted or canceled checkpoint aborts the cut: nothing is built or published over frames that may never become durable.
-        await DurabilityPipeline.AwaitFlushAsync(new ValueTask<TaskCompletionSource>(checkpoint), cancellationToken).ConfigureAwait(false);
-        return await buildOutsideBarrier(state, seqAtFlush, barrierState, cancellationToken).ConfigureAwait(false);
-    }
-
-    public ValueTask<TResult> ExecuteAppendBarrierAsync<TState, TResult>(
-        TState state,
-        Func<TState, JournalAppendContext, CancellationToken, ValueTask<TResult>> action,
-        CancellationToken cancellationToken) => _barrier.ExecuteAppendBarrierAsync(state, action, cancellationToken);
-
-    public ValueTask<TResult> ExecuteUnderSnapshotBarrierAsync<TResult>(
-        Func<AsyncLockOwnership, CancellationToken, ValueTask<TResult>> action,
-        CancellationToken cancellationToken) => ExecuteUnderSnapshotBarrierAsync(action, static (handler, ownership, ct) => handler(ownership, ct), cancellationToken);
-
-    public ValueTask<TResult> ExecuteUnderSnapshotBarrierAsync<TState, TResult>(
-        TState state,
-        Func<TState, AsyncLockOwnership, CancellationToken, ValueTask<TResult>> action,
-        CancellationToken cancellationToken) => _barrier.ExecuteUnderSnapshotBarrierAsync(state, action, cancellationToken);
-
-    public ValueTask ExecuteUnderSnapshotBarrierAsync<TState>(
-        TState state,
-        Func<TState, AsyncLockOwnership, CancellationToken, ValueTask> action,
-        CancellationToken cancellationToken) => _barrier.ExecuteUnderSnapshotBarrierAsync(state, action, cancellationToken);
-
-    public void FailJournalPipeline(Exception reason) => DurabilityPipeline.FailJournalPipeline(reason);
-
-    public Exception? GetJournalThreadFailure() => _flushLoopFailure.Read();
-
-    /// <inheritdoc />
-    public ValueTask StopAsync() => _stopper.StopAsync(ShutdownBudget);
 
     void IJournalCoordinatorAppendState.EnsureAppendAdmission(int frameLength)
     {
@@ -325,6 +306,46 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
         EventLoop.Policy.EnsureAdmissionOrThrow(in snapshot, frameLength);
     }
 
+    public ValueTask<TResult> ExecuteAppendBarrierAsync<TState, TResult>(
+        TState state,
+        Func<TState, JournalAppendContext, CancellationToken, ValueTask<TResult>> action,
+        CancellationToken cancellationToken) => _barrier.ExecuteAppendBarrierAsync(state, action, cancellationToken);
+
+    public async ValueTask<TResult> ExecuteSnapshotCutAsync<TState, TBarrier, TResult>(
+        TState state,
+        Func<TState, ulong, CancellationToken, ValueTask<TBarrier>> captureUnderBarrier,
+        Func<TState, ulong, TBarrier, CancellationToken, ValueTask<TResult>> buildOutsideBarrier,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(captureUnderBarrier);
+        ArgumentNullException.ThrowIfNull(buildOutsideBarrier);
+        DurabilityPipeline.ThrowIfJournalThreadFailed();
+        await StartupGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var (seqAtFlush, barrierState, checkpoint) = await CaptureSnapshotCutAsync(state, captureUnderBarrier, cancellationToken).ConfigureAwait(false);
+
+        // A faulted or canceled checkpoint aborts the cut: nothing is built or published over frames that may never become durable.
+        await DurabilityPipeline.AwaitFlushAsync(new ValueTask<TaskCompletionSource>(checkpoint), cancellationToken).ConfigureAwait(false);
+        return await buildOutsideBarrier(state, seqAtFlush, barrierState, cancellationToken).ConfigureAwait(false);
+    }
+
+    public ValueTask<TResult> ExecuteUnderSnapshotBarrierAsync<TResult>(
+        Func<AsyncLockOwnership, CancellationToken, ValueTask<TResult>> action,
+        CancellationToken cancellationToken) => ExecuteUnderSnapshotBarrierAsync(action, static (handler, ownership, ct) => handler(ownership, ct), cancellationToken);
+
+    public ValueTask<TResult> ExecuteUnderSnapshotBarrierAsync<TState, TResult>(
+        TState state,
+        Func<TState, AsyncLockOwnership, CancellationToken, ValueTask<TResult>> action,
+        CancellationToken cancellationToken) => _barrier.ExecuteUnderSnapshotBarrierAsync(state, action, cancellationToken);
+
+    public ValueTask ExecuteUnderSnapshotBarrierAsync<TState>(
+        TState state,
+        Func<TState, AsyncLockOwnership, CancellationToken, ValueTask> action,
+        CancellationToken cancellationToken) => _barrier.ExecuteUnderSnapshotBarrierAsync(state, action, cancellationToken);
+
+    public void FailJournalPipeline(Exception reason) => DurabilityPipeline.FailJournalPipeline(reason);
+
+    public Exception? GetJournalThreadFailure() => _flushLoopFailure.Read();
+
     void IJournalCoordinatorAppendState.RecordAppendMetrics(int frameLength, long startedMs)
     {
         var elapsedMs = Math.Max(0, Environment.TickCount64 - startedMs);
@@ -340,6 +361,9 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
         _ = Interlocked.Increment(ref _ops);
         OnAppended?.Invoke(this, EventArgs.Empty);
     }
+
+    /// <inheritdoc />
+    public ValueTask StopAsync() => _stopper.StopAsync(ShutdownBudget);
 
     public bool TrySetJournalThreadFailure(Exception reason) => _flushLoopFailure.TryWriteIfNull(reason);
 
@@ -380,6 +404,204 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
         {
             _barrier.ExitMutationGate(holder, acquiredTimestamp, nameof(ExecuteSnapshotCutAsync));
         }
+    }
+
+    /// <summary>Append encoding and ring enqueue for a journal coordinator.</summary>
+    [Immutable]
+    private sealed class JournalCoordinatorAppendPipeline
+    {
+        private readonly IJournalCoordinatorAppendState _owner;
+        private readonly JournalProducerGate _producerGate;
+        private readonly TimeProvider _timeProvider;
+
+        internal JournalCoordinatorAppendPipeline(IJournalCoordinatorAppendState owner, JournalProducerGate producerGate, TimeProvider timeProvider)
+        {
+            _owner = owner;
+            _producerGate = producerGate;
+            _timeProvider = timeProvider;
+        }
+
+        internal JournalRecord AllocateRecord(
+            AsyncLockOwnership ownership,
+            CacheKey key,
+            JournalOperationKind operation,
+            ReadOnlyMemory<byte> putEntryBytes = default,
+            string? evictedKey = null)
+        {
+            // Allocated before renting: a caller refused for not holding the gate leaves no record out of the pool.
+            var sequence = _owner.AllocateSequence(in ownership);
+            var record = JournalRecord.RentForAppend();
+            record.Sequence = sequence;
+            record.UnixMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+            record.Operation = operation;
+            record.Key = key;
+            record.PutEntryBytes = putEntryBytes;
+            record.EvictedKey = evictedKey;
+            return record;
+        }
+
+        internal async ValueTask AppendRecordCoreAsync(JournalRecord record, Action? releaseAfterEnqueue, CancellationToken cancellationToken)
+        {
+            _owner.DurabilityPipeline.ThrowIfJournalThreadFailed();
+            await _owner.StartupGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var encode = BinaryJournalCodec.PrepareEncode(record);
+                if (encode.BodyLength > JournalSegmentLimits.MaxFramePayloadBytes)
+                    throw new JournalCapacityExceededException("journal frame exceeds the format limit.");
+
+                var frameLen = JournalFraming.FrameTotalLength(encode.BodyLength);
+
+                // Refused before the buffer is rented, the frame is tracked, or its idempotency stamp is reported: nothing reaches the ring.
+                _owner.EnsureAppendAdmission(frameLen);
+                var frameBytes = PayloadBuffer.Rent(frameLen);
+                const int bodyOffset = JournalFraming.FrameHeaderSize;
+                try
+                {
+                    _ = BinaryJournalCodec.Encode(record, frameBytes.AsSpan(bodyOffset, encode.BodyLength), in encode);
+                    JournalFraming.SealFrame(frameBytes.AsSpan(0, frameLen));
+                }
+                catch
+                {
+                    PayloadBuffer.Release(frameBytes);
+                    throw;
+                }
+
+                var startedMs = Environment.TickCount64;
+                await EnqueueAppendAsync(frameBytes, frameLen, releaseAfterEnqueue, cancellationToken).ConfigureAwait(false);
+
+                _owner.RecordAppendMetrics(frameLen, startedMs);
+            }
+            finally
+            {
+                record.ReturnToAppendPool();
+            }
+        }
+
+        /// <summary>Waits for the journal thread's write ack of a frame already on the ring.</summary>
+        /// <param name="appendAck">Write ack of the enqueued frame.</param>
+        /// <returns>An asynchronous operation.</returns>
+        /// <exception cref="JournalPostEnqueueFaultException">Shutdown or the failure latch faulted the ack; the frame may still become durable.</exception>
+        /// <exception cref="JournalCapacityExceededException">The journal thread rejected the frame before writing it.</exception>
+        private static async ValueTask AwaitWriteAckAfterEnqueueAsync(TaskCompletionSource appendAck)
+        {
+            try
+            {
+                await appendAck.Task.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not JournalCapacityExceededException)
+            {
+                // Past the ring enqueue the caller cannot treat the fault as a failed append: mark it so it is reported as commit-unknown.
+                throw new JournalPostEnqueueFaultException(JournalPostEnqueueFaultException.WriteAckFaultedMessage, ex);
+            }
+        }
+
+        private async ValueTask EnqueueAppendAsync(byte[] frameBytes, int frameLength, Action? releaseAfterEnqueue, CancellationToken cancellationToken)
+        {
+            var appendAck = _owner.Options.IsJournalGroupCommitEnabled ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+            var item = JournalWorkItem.Append(frameBytes, frameLength, appendAck);
+            try
+            {
+                await EnqueueTrackedAppendAsync(item, frameBytes, frameLength, appendAck, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // A drain can fault the private ack before the ring accepts the frame. The enqueue failure is reported to the
+                // caller here, so the normal write-ack wait below will never run; observe even a drain still finishing its ack.
+                if (appendAck != null)
+                    _ = appendAck.Task.CaptureFailureAsync().AsTask();
+
+                throw;
+            }
+
+            if (appendAck != null)
+            {
+                // The frame is on the ring in sequence order. Its key lease and in-flight slot remain held through apply.
+                releaseAfterEnqueue?.Invoke();
+                await AwaitWriteAckAfterEnqueueAsync(appendAck).ConfigureAwait(false);
+            }
+        }
+
+        private async ValueTask EnqueueTrackedAppendAsync(
+            JournalWorkItem item,
+            byte[] frameBytes,
+            int frameLength,
+            TaskCompletionSource? trackAck,
+            CancellationToken cancellationToken)
+        {
+            // Increment first (as before): the slot is owned from admission, so a drain racing
+            // below always balances. The Track-failure path compensates symmetrically.
+            _ = Interlocked.Increment(ref _owner.QueuedAppendsCounter.Value);
+            try
+            {
+                // Track before the ring enqueue (and its semaphore wait) so the fail-fast latch,
+                // not the semaphore, bounds producers after a failure drain.
+                _owner.PendingAppends.Track(item, frameBytes, frameLength, trackAck);
+            }
+            catch
+            {
+                // Fail-fast after a drain: the frame never entered the ring, so compensate the
+                // slot and return the rented buffer here. Surface the pipeline failure, not the latch.
+                _ = Interlocked.Decrement(ref _owner.QueuedAppendsCounter.Value);
+                PayloadBuffer.Release(frameBytes);
+                _owner.DurabilityPipeline.ThrowIfJournalThreadFailed();
+                throw;
+            }
+
+            _producerGate.Enter();
+            try
+            {
+                // Shutdown rejection lands in the same cleanup below: the frame never entered
+                // the ring, so the buffer and the queued-append slot are released here.
+                _producerGate.ThrowIfShutdownInitiated();
+                await _owner.Ring.EnqueueAsync(item, cancellationToken, _owner.DurabilityPipeline.ThrowIfJournalThreadFailedCheck).ConfigureAwait(false);
+            }
+            catch when (_owner.PendingAppends.Untrack(item, out _))
+            {
+                PayloadBuffer.Release(frameBytes);
+                _ = Interlocked.Decrement(ref _owner.QueuedAppendsCounter.Value);
+                throw;
+            }
+            finally
+            {
+                _producerGate.Exit();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Forwards <see cref="IJournalEventLoopHost" /> callbacks from <see cref="JournalEventLoop" />
+    /// to <see cref="JournalCoordinator" /> without the coordinator implementing the interface directly.
+    /// </summary>
+    [Immutable]
+    private sealed class JournalEventLoopBridge : IJournalEventLoopHost
+    {
+        private readonly JournalCoordinator _coordinator;
+        private readonly JournalDurabilityCoordinator _durabilityPipeline;
+
+        internal JournalEventLoopBridge(JournalCoordinator coordinator, JournalDurabilityCoordinator durabilityPipeline)
+        {
+            _coordinator = coordinator;
+            _durabilityPipeline = durabilityPipeline;
+        }
+
+        PendingAppendRegistry IJournalEventLoopHost.PendingAppends => _coordinator.PendingAppends;
+
+        void IJournalEventLoopHost.CompleteDurabilityCheckpoint(JournalWorkItem item) => _durabilityPipeline.CompleteCheckpointOnJournalThread(item);
+
+        void IJournalEventLoopHost.DecrementQueuedAppends() => _ = Interlocked.Decrement(ref _coordinator.QueuedAppendsCounter.Value);
+
+        void IJournalEventLoopHost.FailPipeline(Exception reason) => _durabilityPipeline.FailJournalPipeline(reason);
+
+        void IJournalEventLoopHost.PublishRoll(int targetSegmentIndex)
+        {
+            var sequence = Volatile.Read(ref _coordinator._nextSequence);
+            _coordinator.Ledger.EnqueueRoll(targetSegmentIndex, sequence, _durabilityPipeline.OnManifestRollSucceeded, _durabilityPipeline.OnManifestRollFailed);
+        }
+
+        void IJournalEventLoopHost.SetNextSequence(ulong value) => Volatile.Write(ref _coordinator._nextSequence, value);
+
+        void IJournalEventLoopHost.ThrowIfJournalThreadFailed() => _durabilityPipeline.ThrowIfJournalThreadFailed();
     }
 
     /// <summary>Controls admission, release and hold-time measurement for mutation barrier acquisitions.</summary>
@@ -483,194 +705,6 @@ internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordina
 
             return (gateGuard, _owner.StallProbe.GateAcquired(nameof(ExecuteUnderSnapshotBarrierAsync)));
         }
-    }
-
-    /// <summary>Append encoding and ring enqueue for a journal coordinator.</summary>
-    [Immutable]
-    private sealed class JournalCoordinatorAppendPipeline
-    {
-        private readonly IJournalCoordinatorAppendState _owner;
-        private readonly JournalProducerGate _producerGate;
-        private readonly TimeProvider _timeProvider;
-
-        internal JournalCoordinatorAppendPipeline(IJournalCoordinatorAppendState owner, JournalProducerGate producerGate, TimeProvider timeProvider)
-        {
-            _owner = owner;
-            _producerGate = producerGate;
-            _timeProvider = timeProvider;
-        }
-
-        internal JournalRecord AllocateRecord(AsyncLockOwnership ownership, CacheKey key, JournalOperationKind operation, ReadOnlyMemory<byte> putEntryBytes = default, string? evictedKey = null)
-        {
-            // Allocated before renting: a caller refused for not holding the gate leaves no record out of the pool.
-            var sequence = _owner.AllocateSequence(in ownership);
-            var record = JournalRecord.RentForAppend();
-            record.Sequence = sequence;
-            record.UnixMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-            record.Operation = operation;
-            record.Key = key;
-            record.PutEntryBytes = putEntryBytes;
-            record.EvictedKey = evictedKey;
-            return record;
-        }
-
-        internal async ValueTask AppendRecordCoreAsync(JournalRecord record, Action? releaseAfterEnqueue, CancellationToken cancellationToken)
-        {
-            _owner.DurabilityPipeline.ThrowIfJournalThreadFailed();
-            await _owner.StartupGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                var encode = BinaryJournalCodec.PrepareEncode(record);
-                if (encode.BodyLength > JournalSegmentLimits.MaxFramePayloadBytes)
-                    throw new JournalCapacityExceededException("journal frame exceeds the format limit.");
-
-                var frameLen = JournalFraming.FrameTotalLength(encode.BodyLength);
-
-                // Refused before the buffer is rented, the frame is tracked, or its idempotency stamp is reported: nothing reaches the ring.
-                _owner.EnsureAppendAdmission(frameLen);
-                var frameBytes = PayloadBuffer.Rent(frameLen);
-                const int bodyOffset = JournalFraming.FrameHeaderSize;
-                try
-                {
-                    _ = BinaryJournalCodec.Encode(record, frameBytes.AsSpan(bodyOffset, encode.BodyLength), in encode);
-                    JournalFraming.SealFrame(frameBytes.AsSpan(0, frameLen));
-                }
-                catch
-                {
-                    PayloadBuffer.Release(frameBytes);
-                    throw;
-                }
-
-                var startedMs = Environment.TickCount64;
-                await EnqueueAppendAsync(frameBytes, frameLen, releaseAfterEnqueue, cancellationToken).ConfigureAwait(false);
-
-                _owner.RecordAppendMetrics(frameLen, startedMs);
-            }
-            finally
-            {
-                record.ReturnToAppendPool();
-            }
-        }
-
-        /// <summary>Waits for the journal thread's write ack of a frame already on the ring.</summary>
-        /// <param name="appendAck">Write ack of the enqueued frame.</param>
-        /// <returns>An asynchronous operation.</returns>
-        /// <exception cref="JournalPostEnqueueFaultException">Shutdown or the failure latch faulted the ack; the frame may still become durable.</exception>
-        /// <exception cref="JournalCapacityExceededException">The journal thread rejected the frame before writing it.</exception>
-        private static async ValueTask AwaitWriteAckAfterEnqueueAsync(TaskCompletionSource appendAck)
-        {
-            try
-            {
-                await appendAck.Task.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not JournalCapacityExceededException)
-            {
-                // Past the ring enqueue the caller cannot treat the fault as a failed append: mark it so it is reported as commit-unknown.
-                throw new JournalPostEnqueueFaultException(JournalPostEnqueueFaultException.WriteAckFaultedMessage, ex);
-            }
-        }
-
-        private async ValueTask EnqueueAppendAsync(byte[] frameBytes, int frameLength, Action? releaseAfterEnqueue, CancellationToken cancellationToken)
-        {
-            var appendAck = _owner.Options.IsJournalGroupCommitEnabled ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
-            var item = JournalWorkItem.Append(frameBytes, frameLength, appendAck);
-            try
-            {
-                await EnqueueTrackedAppendAsync(item, frameBytes, frameLength, appendAck, cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                // A drain can fault the private ack before the ring accepts the frame. The enqueue failure is reported to the
-                // caller here, so the normal write-ack wait below will never run; observe even a drain still finishing its ack.
-                if (appendAck != null)
-                    _ = appendAck.Task.CaptureFailureAsync().AsTask();
-
-                throw;
-            }
-
-            if (appendAck != null)
-            {
-                // The frame is on the ring in sequence order. Its key lease and in-flight slot remain held through apply.
-                releaseAfterEnqueue?.Invoke();
-                await AwaitWriteAckAfterEnqueueAsync(appendAck).ConfigureAwait(false);
-            }
-        }
-
-        private async ValueTask EnqueueTrackedAppendAsync(JournalWorkItem item, byte[] frameBytes, int frameLength, TaskCompletionSource? trackAck, CancellationToken cancellationToken)
-        {
-            // Increment first (as before): the slot is owned from admission, so a drain racing
-            // below always balances. The Track-failure path compensates symmetrically.
-            _ = Interlocked.Increment(ref _owner.QueuedAppendsCounter.Value);
-            try
-            {
-                // Track before the ring enqueue (and its semaphore wait) so the fail-fast latch,
-                // not the semaphore, bounds producers after a failure drain.
-                _owner.PendingAppends.Track(item, frameBytes, frameLength, trackAck);
-            }
-            catch
-            {
-                // Fail-fast after a drain: the frame never entered the ring, so compensate the
-                // slot and return the rented buffer here. Surface the pipeline failure, not the latch.
-                _ = Interlocked.Decrement(ref _owner.QueuedAppendsCounter.Value);
-                PayloadBuffer.Release(frameBytes);
-                _owner.DurabilityPipeline.ThrowIfJournalThreadFailed();
-                throw;
-            }
-
-            _producerGate.Enter();
-            try
-            {
-                // Shutdown rejection lands in the same cleanup below: the frame never entered
-                // the ring, so the buffer and the queued-append slot are released here.
-                _producerGate.ThrowIfShutdownInitiated();
-                await _owner.Ring.EnqueueAsync(item, cancellationToken, _owner.DurabilityPipeline.ThrowIfJournalThreadFailedCheck).ConfigureAwait(false);
-            }
-            catch when (_owner.PendingAppends.Untrack(item, out _))
-            {
-                PayloadBuffer.Release(frameBytes);
-                _ = Interlocked.Decrement(ref _owner.QueuedAppendsCounter.Value);
-                throw;
-            }
-            finally
-            {
-                _producerGate.Exit();
-            }
-        }
-    }
-
-    /// <summary>
-    /// Forwards <see cref="IJournalEventLoopHost" /> callbacks from <see cref="JournalEventLoop" />
-    /// to <see cref="JournalCoordinator" /> without the coordinator implementing the interface directly.
-    /// </summary>
-    [Immutable]
-    private sealed class JournalEventLoopBridge : IJournalEventLoopHost
-    {
-        private readonly JournalCoordinator _coordinator;
-        private readonly JournalDurabilityCoordinator _durabilityPipeline;
-
-        internal JournalEventLoopBridge(JournalCoordinator coordinator, JournalDurabilityCoordinator durabilityPipeline)
-        {
-            _coordinator = coordinator;
-            _durabilityPipeline = durabilityPipeline;
-        }
-
-        PendingAppendRegistry IJournalEventLoopHost.PendingAppends => _coordinator.PendingAppends;
-
-        void IJournalEventLoopHost.CompleteDurabilityCheckpoint(JournalWorkItem item) => _durabilityPipeline.CompleteCheckpointOnJournalThread(item);
-
-        void IJournalEventLoopHost.DecrementQueuedAppends() => _ = Interlocked.Decrement(ref _coordinator.QueuedAppendsCounter.Value);
-
-        void IJournalEventLoopHost.FailPipeline(Exception reason) => _durabilityPipeline.FailJournalPipeline(reason);
-
-        void IJournalEventLoopHost.PublishRoll(int targetSegmentIndex)
-        {
-            var sequence = Volatile.Read(ref _coordinator._nextSequence);
-            _coordinator.Ledger.EnqueueRoll(targetSegmentIndex, sequence, _durabilityPipeline.OnManifestRollSucceeded, _durabilityPipeline.OnManifestRollFailed);
-        }
-
-        void IJournalEventLoopHost.SetNextSequence(ulong value) => Volatile.Write(ref _coordinator._nextSequence, value);
-
-        void IJournalEventLoopHost.ThrowIfJournalThreadFailed() => _durabilityPipeline.ThrowIfJournalThreadFailed();
     }
 
     /// <summary>Records every segment I/O call in a <see cref="JournalStallProbe" /> so a stalled journal thread is visible while it is blocked.</summary>

@@ -28,15 +28,15 @@ internal readonly record struct ReplicaVotingConfiguration
         NewMajority = Majority(newVoters);
     }
 
-    internal int SlotCount { get; }
+    internal int NewMajority { get; }
+
+    internal ulong NewVoters { get; }
 
     internal int OldMajority { get; }
 
-    internal int NewMajority { get; }
-
     internal ulong OldVoters { get; }
 
-    internal ulong NewVoters { get; }
+    internal int SlotCount { get; }
 
     internal ulong Voters => OldVoters | NewVoters;
 
@@ -45,12 +45,6 @@ internal readonly record struct ReplicaVotingConfiguration
         var slots = SlotsMask(slotCount);
         return new ReplicaVotingConfiguration(slotCount, slots, slots);
     }
-
-    internal bool Contains(int slot) => slot >= 0 && slot < SlotCount && (Voters & (1UL << slot)) != 0;
-
-    internal bool HasQuorum(ulong approvals) =>
-        OldVoters != 0 && BitOperations.PopCount(approvals & OldVoters) >= OldMajority &&
-        (OldVoters == NewVoters || BitOperations.PopCount(approvals & NewVoters) >= NewMajority);
 
     internal ulong CommittableIndex(Span<ulong> indexes)
     {
@@ -63,6 +57,11 @@ internal readonly record struct ReplicaVotingConfiguration
         var oldIndex = QuorumIndex(indexes, OldVoters, OldMajority);
         return OldVoters == NewVoters ? oldIndex : Math.Min(oldIndex, QuorumIndex(indexes, NewVoters, NewMajority));
     }
+
+    internal bool Contains(int slot) => slot >= 0 && slot < SlotCount && (Voters & (1UL << slot)) != 0;
+
+    internal bool HasQuorum(ulong approvals) => OldVoters != 0 && BitOperations.PopCount(approvals & OldVoters) >= OldMajority &&
+                                                (OldVoters == NewVoters || BitOperations.PopCount(approvals & NewVoters) >= NewMajority);
 
     private static int Majority(ulong voters) => (BitOperations.PopCount(voters) / 2) + 1;
 

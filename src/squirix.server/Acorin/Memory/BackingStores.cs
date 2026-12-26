@@ -15,17 +15,17 @@ internal sealed class BackingStores : IDisposable
     internal const int SegmentCount = 8;
 
     internal static readonly (Action Enter, Action Exit) ExclusiveMaintenance = (NoMaintenance, NoMaintenance);
-
-    private const int SegmentMask = SegmentCount - 1;
     private const long MaintenanceGrowth = 4L << 20;
 
-    private readonly DiskStore[] _stores;
+    private const int SegmentMask = SegmentCount - 1;
+    private readonly long _emptySegmentBytes;
     private readonly long[]? _lastCompactedBytes;
     private readonly long[]? _lastCompactedTurns;
-    private readonly ScratchSpace? _space;
     private readonly int _residentSets;
     private readonly int _segmentMask;
-    private readonly long _emptySegmentBytes;
+    private readonly ScratchSpace? _space;
+
+    private readonly DiskStore[] _stores;
     private long _maintenanceTurn = -1;
 
     internal BackingStores(string path, in DiskStore.Options options, LargeValueCache? values, long? scratchBudget, int residentSets, int residentGroups, IDiagnosticSink logger)
@@ -84,25 +84,15 @@ internal sealed class BackingStores : IDisposable
         }
     }
 
-    internal Action? BeforeHeadPublication => Primary.BeforeHeadPublication;
-
-    internal DiskStore Primary => _stores[0];
-
-    internal bool Segmented => _space != null;
-
-    internal StoreLifetime[]? SegmentLifetimes { get; }
-
-    internal int SegmentGroupStride => _segmentMask + 1;
-
-    internal long BackingBytes => Sum(static store => store.BackingBytes);
+    internal long AllocatedBackingBytes => _space?.Bytes ?? Primary.BackingBytes;
 
     internal long AppendLimit => _space?.AppendLimit ?? long.MaxValue;
 
-    internal long AllocatedBackingBytes => _space?.Bytes ?? Primary.BackingBytes;
+    internal long BackingBytes => Sum(static store => store.BackingBytes);
+
+    internal Action? BeforeHeadPublication => Primary.BeforeHeadPublication;
 
     internal long DeferredDeletionCount => Sum(static store => store.DeferredDeletionCount);
-
-    internal long PressureFences => Sum(static store => store.PressureFences);
 
     internal bool NeedsCompaction
     {
@@ -120,6 +110,16 @@ internal sealed class BackingStores : IDisposable
             return false;
         }
     }
+
+    internal long PressureFences => Sum(static store => store.PressureFences);
+
+    internal DiskStore Primary => _stores[0];
+
+    internal int SegmentGroupStride => _segmentMask + 1;
+
+    internal StoreLifetime[]? SegmentLifetimes { get; }
+
+    internal bool Segmented => _space != null;
 
     public void Dispose()
     {
@@ -149,14 +149,46 @@ internal sealed class BackingStores : IDisposable
 
     internal static string SegmentStem(string path, int segment) => path + $"-segment-{segment}";
 
-    internal DiskStore For(ulong hash) => _stores[KeyHasher.Reduce(hash, _residentSets) & _segmentMask];
-
-    internal StoreLifetime? LifetimeForGroup(int group) => SegmentLifetimes?[group & _segmentMask];
-
-    internal void SetBeforeHeadPublication(Action? value)
+    internal DiskStore.CompactionResult CompactScratch(
+        (Action Enter, Action Exit) maintenance,
+        long now,
+        Func<string, FileOptions, SafeFileHandle>? temporary,
+        bool reconcileChanges)
     {
-        foreach (var store in _stores)
-            store.BeforeHeadPublication = value;
+        if (!Segmented)
+            return Primary.CompactScratch(maintenance, now, temporary, reconcileChanges);
+
+        var before = BackingBytes;
+        var examined = 0L;
+        var kept = 0L;
+        var pause = TimeSpan.Zero;
+        var wait = TimeSpan.Zero;
+        var published = false;
+        var capturedBytes = before;
+        Func<bool>? validate = reconcileChanges ? null : () => BackingBytes == capturedBytes;
+        for (var i = 0; i < _stores.Length; i++)
+        {
+            var store = _stores[i];
+            if (store.RetirementBusy || (store.BackingBytes == _emptySegmentBytes && store.DeferredDeletionCount == 0))
+                continue;
+
+            // A caller requiring an unchanged snapshot also observes mutations on other segments.
+            capturedBytes = BackingBytes;
+            var result = store.CompactScratch(maintenance, now, temporary, reconcileChanges, validate);
+            if (!result.Published && !reconcileChanges && BackingBytes != capturedBytes)
+                return new DiskStore.CompactionResult(before, BackingBytes, examined, kept, pause, wait, false);
+
+            if (result.Published)
+                Volatile.Write(ref _lastCompactedBytes![i], result.BytesAfter);
+            temporary = null;
+            examined += result.Examined;
+            kept += result.Kept;
+            pause += result.ExclusivePause;
+            wait += result.LockWait;
+            published |= result.Published;
+        }
+
+        return new DiskStore.CompactionResult(before, BackingBytes, examined, kept, pause, wait, published);
     }
 
     internal (long Data, long Index, long Hints, long Errors) Flush()
@@ -177,6 +209,10 @@ internal sealed class BackingStores : IDisposable
 
         return (data, index, hints, errors);
     }
+
+    internal DiskStore For(ulong hash) => _stores[KeyHasher.Reduce(hash, _residentSets) & _segmentMask];
+
+    internal StoreLifetime? LifetimeForGroup(int group) => SegmentLifetimes?[group & _segmentMask];
 
     internal DiskStore.CompactionResult Maintain((Func<int, bool> TryEnter, Action<int> Exit) maintenance, long now, bool seekReclamation)
     {
@@ -221,46 +257,10 @@ internal sealed class BackingStores : IDisposable
         }
     }
 
-    internal DiskStore.CompactionResult CompactScratch(
-        (Action Enter, Action Exit) maintenance,
-        long now,
-        Func<string, FileOptions, SafeFileHandle>? temporary,
-        bool reconcileChanges)
+    internal void SetBeforeHeadPublication(Action? value)
     {
-        if (!Segmented)
-            return Primary.CompactScratch(maintenance, now, temporary, reconcileChanges);
-
-        var before = BackingBytes;
-        var examined = 0L;
-        var kept = 0L;
-        var pause = TimeSpan.Zero;
-        var wait = TimeSpan.Zero;
-        var published = false;
-        var capturedBytes = before;
-        Func<bool>? validate = reconcileChanges ? null : () => BackingBytes == capturedBytes;
-        for (var i = 0; i < _stores.Length; i++)
-        {
-            var store = _stores[i];
-            if (store.RetirementBusy || (store.BackingBytes == _emptySegmentBytes && store.DeferredDeletionCount == 0))
-                continue;
-
-            // A caller requiring an unchanged snapshot also observes mutations on other segments.
-            capturedBytes = BackingBytes;
-            var result = store.CompactScratch(maintenance, now, temporary, reconcileChanges, validate);
-            if (!result.Published && !reconcileChanges && BackingBytes != capturedBytes)
-                return new DiskStore.CompactionResult(before, BackingBytes, examined, kept, pause, wait, false);
-
-            if (result.Published)
-                Volatile.Write(ref _lastCompactedBytes![i], result.BytesAfter);
-            temporary = null;
-            examined += result.Examined;
-            kept += result.Kept;
-            pause += result.ExclusivePause;
-            wait += result.LockWait;
-            published |= result.Published;
-        }
-
-        return new DiskStore.CompactionResult(before, BackingBytes, examined, kept, pause, wait, published);
+        foreach (var store in _stores)
+            store.BeforeHeadPublication = value;
     }
 
     internal DiskStore.CompactionResult SkipCompaction()

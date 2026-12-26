@@ -28,8 +28,7 @@ internal static class PlacementLoad
         UnknownCommit = 4,
     }
 
-    internal static async Task<Sample[]> RunAsync(
-        PlacementSchedule schedule, ICache<string> cache, string[] keys, string value, CancellationToken token)
+    internal static async Task<Sample[]> RunAsync(PlacementSchedule schedule, ICache<string> cache, string[] keys, string value, CancellationToken token)
     {
         var samples = new Sample[schedule.Count];
         var start = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -51,9 +50,7 @@ internal static class PlacementLoad
                 token.ThrowIfCancellationRequested();
                 var due = schedule.DueTicks(i, clock.TimestampFrequency);
                 var next = i + schedule.Workers;
-                var cutoff = next < schedule.Count
-                    ? schedule.DueTicks(next, clock.TimestampFrequency)
-                    : 150 * clock.TimestampFrequency;
+                var cutoff = next < schedule.Count ? schedule.DueTicks(next, clock.TimestampFrequency) : 150 * clock.TimestampFrequency;
                 var started = await WaitUntilAsync(clock, timer, origin, due, token);
                 if (started >= cutoff)
                 {
@@ -67,24 +64,7 @@ internal static class PlacementLoad
         }
     }
 
-    private static async ValueTask<long> WaitUntilAsync(TimeProvider clock, PlacementTimer? timer, long origin, long due, CancellationToken token)
-    {
-        var now = clock.GetTimestamp() - origin;
-        while (now < due)
-        {
-            var remaining = clock.GetElapsedTime(now, due);
-            if (OperatingSystem.IsWindows() && timer != null)
-                await timer.DelayAsync(remaining, token);
-            else
-                await Task.Delay(remaining < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : remaining, clock, token);
-            now = clock.GetTimestamp() - origin;
-        }
-
-        return now;
-    }
-
-    private static async ValueTask<Outcome> InvokeAsync(
-        ICache<string> cache, string key, string value, bool write, CancellationToken token)
+    private static async ValueTask<Outcome> InvokeAsync(ICache<string> cache, string key, string value, bool write, CancellationToken token)
     {
         try
         {
@@ -111,6 +91,22 @@ internal static class PlacementLoad
             token.ThrowIfCancellationRequested();
             return Outcome.UnknownCommit;
         }
+    }
+
+    private static async ValueTask<long> WaitUntilAsync(TimeProvider clock, PlacementTimer? timer, long origin, long due, CancellationToken token)
+    {
+        var now = clock.GetTimestamp() - origin;
+        while (now < due)
+        {
+            var remaining = clock.GetElapsedTime(now, due);
+            if (OperatingSystem.IsWindows() && timer != null)
+                await timer.DelayAsync(remaining, token);
+            else
+                await Task.Delay(remaining < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : remaining, clock, token);
+            now = clock.GetTimestamp() - origin;
+        }
+
+        return now;
     }
 
     [StructLayout(LayoutKind.Auto)]

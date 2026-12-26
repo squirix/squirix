@@ -18,6 +18,28 @@ public sealed class CatalogMembershipTests
     private static readonly Guid Cluster = Id(11);
     private static readonly Guid Operation = Id(19);
 
+    /// <summary>Admission advances catalog state while the existing route and its epoch remain valid.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AdmissionDoesNotAdvanceRangeRevision(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("admission-routing");
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
+        var original = Bootstrap();
+        var published = RangeHostingManifest.CreateReady(Manifest());
+        await store.WriteAsync(published, cancellationToken);
+
+        var (admitted, _) = original.ApplyAdmission(Request(), "d", published.Revision + 1);
+        await store.WriteAsync(published with { Revision = published.Revision + 1, Membership = admitted }, cancellationToken);
+
+        var restored = await new CatalogCheckpointStore(directory, rangeFormat: true).ReadAsync(cancellationToken);
+        _ = await Assert.That(restored!.Revision).IsEqualTo(published.Revision + 1);
+        _ = await Assert.That(restored.Ranges!.Revision).IsEqualTo(published.Ranges!.Revision);
+        _ = await Assert.That(restored.Ranges.Routes.AsSpan().SequenceEqual(published.Ranges.Routes.AsSpan())).IsTrue();
+        _ = await Assert.That(restored.Ranges.Routes[0].Epoch).IsEqualTo(1UL);
+        _ = await Assert.That(restored.Membership!.Admissions.Length).IsEqualTo(4);
+    }
+
     /// <summary>Retrying admission using a reopened catalog returns the original admitted node and operation.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -40,28 +62,6 @@ public sealed class CatalogMembershipTests
         _ = await Assert.That(response!.OperationId).IsEqualTo(Operation);
         _ = await Assert.That(response).IsEqualTo(first);
         _ = await Assert.That(response.Node.RespAddress).IsEqualTo(new Uri("rediss://d.example:7200"));
-    }
-
-    /// <summary>Admission advances catalog state while the existing route and its epoch remain valid.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AdmissionDoesNotAdvanceRangeRevision(CancellationToken cancellationToken)
-    {
-        using var directory = new TempDirectory("admission-routing");
-        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
-        var original = Bootstrap();
-        var published = RangeHostingManifest.CreateReady(Manifest());
-        await store.WriteAsync(published, cancellationToken);
-
-        var (admitted, _) = original.ApplyAdmission(Request(), "d", published.Revision + 1);
-        await store.WriteAsync(published with { Revision = published.Revision + 1, Membership = admitted }, cancellationToken);
-
-        var restored = await new CatalogCheckpointStore(directory, rangeFormat: true).ReadAsync(cancellationToken);
-        _ = await Assert.That(restored!.Revision).IsEqualTo(published.Revision + 1);
-        _ = await Assert.That(restored.Ranges!.Revision).IsEqualTo(published.Ranges!.Revision);
-        _ = await Assert.That(restored.Ranges.Routes.AsSpan().SequenceEqual(published.Ranges.Routes.AsSpan())).IsTrue();
-        _ = await Assert.That(restored.Ranges.Routes[0].Epoch).IsEqualTo(1UL);
-        _ = await Assert.That(restored.Membership!.Admissions.Length).IsEqualTo(4);
     }
 
     /// <summary>Refuses conflicts in cluster identity, peer identity, protocol, addresses and disk incarnation.</summary>
@@ -119,25 +119,6 @@ public sealed class CatalogMembershipTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((checkpoint, stale), static pair => pair.checkpoint.ValidateSuccessor(pair.stale));
     }
 
-    /// <summary>A new admission must follow the last committed catalog checkpoint.</summary>
-    /// <param name="index">The proposed admission index.</param>
-    /// <param name="accepted">Whether that index is beyond the previous snapshot.</param>
-    [Test]
-    [Arguments(50UL, false)]
-    [Arguments(100UL, false)]
-    [Arguments(101UL, true)]
-    public void ValidatesAdmissionAtCheckpoint(ulong index, bool accepted)
-    {
-        var original = Bootstrap();
-        var current = Pending(100, original);
-        var (membership, _) = original.ApplyAdmission(Request(), "d", index);
-        var successor = current with { Revision = 101, Membership = membership };
-        if (accepted)
-            current.ValidateSuccessor(successor);
-        else
-            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((current, successor), static pair => pair.current.ValidateSuccessor(pair.successor));
-    }
-
     /// <summary>A reverse replacement cannot occupy the pending slot after retirement.</summary>
     [Test]
     public async Task RetiredVoterCannotBlockNextReplacement()
@@ -160,23 +141,30 @@ public sealed class CatalogMembershipTests
         _ = await Assert.That(CatalogMetadataLearners.Pending(accepted.MetadataLearners)?.Plan).IsEqualTo(valid);
     }
 
-    private static GenesisManifest Manifest() =>
-        RangeHostingManifest.Create(Cluster, [Node("a", 1), Node("b", 2), Node("c", 3)]);
+    /// <summary>A new admission must follow the last committed catalog checkpoint.</summary>
+    /// <param name="index">The proposed admission index.</param>
+    /// <param name="accepted">Whether that index is beyond the previous snapshot.</param>
+    [Test]
+    [Arguments(50UL, false)]
+    [Arguments(100UL, false)]
+    [Arguments(101UL, true)]
+    public void ValidatesAdmissionAtCheckpoint(ulong index, bool accepted)
+    {
+        var original = Bootstrap();
+        var current = Pending(100, original);
+        var (membership, _) = original.ApplyAdmission(Request(), "d", index);
+        var successor = current with { Revision = 101, Membership = membership };
+        if (accepted)
+            current.ValidateSuccessor(successor);
+        else
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((current, successor), static pair => pair.current.ValidateSuccessor(pair.successor));
+    }
 
-    private static CatalogCheckpoint Pending(ulong revision, CatalogMembership membership) =>
-        new(Cluster, revision, membership)
-        {
-            Ranges = new RangeCatalogState(0, [], new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])
-            {
-                Budget = Manifest().PlacementBudget,
-                NamespaceQuota = RangeNamespaceQuota.From(Manifest()),
-            }),
-        };
+    private static CatalogMembership Bootstrap() => CatalogMembership.Bootstrap(Manifest(), 1);
 
-    private static CatalogMembership Bootstrap() =>
-        CatalogMembership.Bootstrap(Manifest(), 1);
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
-    private static CatalogJoinRequest Request() => CatalogJoinRequest.ForRange(Cluster, Operation, Node("d", 4), 3);
+    private static GenesisManifest Manifest() => RangeHostingManifest.Create(Cluster, [Node("a", 1), Node("b", 2), Node("c", 3)]);
 
     private static CatalogNodeIdentity Node(string name, int incarnation) => new(
         name,
@@ -185,5 +173,17 @@ public sealed class CatalogMembershipTests
         new Uri($"https://{name}.example:6000"),
         new Uri($"rediss://{name}.example:7200"));
 
-    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private static CatalogCheckpoint Pending(ulong revision, CatalogMembership membership) => new(Cluster, revision, membership)
+    {
+        Ranges = new RangeCatalogState(
+            0,
+            [],
+            new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])
+            {
+                Budget = Manifest().PlacementBudget,
+                NamespaceQuota = RangeNamespaceQuota.From(Manifest()),
+            }),
+    };
+
+    private static CatalogJoinRequest Request() => CatalogJoinRequest.ForRange(Cluster, Operation, Node("d", 4), 3);
 }

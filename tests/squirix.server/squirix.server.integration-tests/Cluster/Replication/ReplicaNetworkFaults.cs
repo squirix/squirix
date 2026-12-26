@@ -17,16 +17,32 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 internal sealed partial class ReplicaNetworkFaults
 {
     private readonly Lock _roundGate = new();
-    private Link? _link;
+    private CandidateGate? _candidate;
     private DataCut? _dataCut;
     private HeldReplies? _held;
-    private HeldAppend? _pendingAppend;
-    private CandidateGate? _candidate;
     private LeaderCut? _leaderCut;
+    private Link? _link;
+    private HeldAppend? _pendingAppend;
 
     internal bool IncludeTransferLinks { get; init; }
 
     internal PartitionBallots? Recovery { get; set; }
+
+    internal void AdmitOnlyCandidate(string group, string node) => Volatile.Write(ref _candidate, new CandidateGate(group, node));
+
+    internal HeldReplies Arm(string leader, (string Group, ulong Term) source, (string Group, ulong Term) target, int replicas, Func<(Task Source, Task Target)> startReads)
+    {
+        var required = replicas / 2;
+        var held = new HeldReplies(leader, new HeldReply(source.Group, source.Term, required), new HeldReply(target.Group, target.Term, required));
+        lock (_roundGate)
+        {
+            // Read-index confirmation starts synchronously. An append already on the wire cannot be counted as a held probe.
+            Volatile.Write(ref _held, held);
+            held.Confirmations = startReads();
+        }
+
+        return held;
+    }
 
     internal Action<TestServiceCollection> Bind(string from, Action<TestServiceCollection>? configure = null) => services =>
     {
@@ -42,22 +58,6 @@ internal sealed partial class ReplicaNetworkFaults
         configure?.Invoke(services);
     };
 
-    internal void Isolate() => Volatile.Write(ref _link, new Link(string.Empty, string.Empty));
-
-    internal void Heal() => Volatile.Write(ref _link, null);
-
-    internal void CutDataVoters(string group, string first, string second) =>
-        Volatile.Write(ref _dataCut, new DataCut(group, new Link(first, second)));
-
-    internal void IsolateDataGroup(string group) => Volatile.Write(ref _dataCut, new DataCut(group, null));
-
-    internal void RestoreDataVoters() => Volatile.Write(ref _dataCut, null);
-
-    internal void AdmitOnlyCandidate(string group, string node) =>
-        Volatile.Write(ref _candidate, new CandidateGate(group, node));
-
-    internal void RestoreCandidates() => Volatile.Write(ref _candidate, null);
-
     internal Link Connect(string left, string right)
     {
         var current = new Link(left, right);
@@ -65,20 +65,9 @@ internal sealed partial class ReplicaNetworkFaults
         return current;
     }
 
-    internal HeldReplies Arm(
-        string leader, (string Group, ulong Term) source, (string Group, ulong Term) target, int replicas, Func<(Task Source, Task Target)> startReads)
-    {
-        var required = replicas / 2;
-        var held = new HeldReplies(leader, new HeldReply(source.Group, source.Term, required), new HeldReply(target.Group, target.Term, required));
-        lock (_roundGate)
-        {
-            // Read-index confirmation starts synchronously. An append already on the wire cannot be counted as a held probe.
-            Volatile.Write(ref _held, held);
-            held.Confirmations = startReads();
-        }
+    internal void CutDataVoters(string group, string first, string second) => Volatile.Write(ref _dataCut, new DataCut(group, new Link(first, second)));
 
-        return held;
-    }
+    internal void Heal() => Volatile.Write(ref _link, null);
 
     internal HeldAppend HoldAppend(string? leader, string group, string operation, string? learner = null)
     {
@@ -87,6 +76,10 @@ internal sealed partial class ReplicaNetworkFaults
         return pending;
     }
 
+    internal void Isolate() => Volatile.Write(ref _link, new Link(string.Empty, string.Empty));
+
+    internal void IsolateDataGroup(string group) => Volatile.Write(ref _dataCut, new DataCut(group, null));
+
     internal void ObservePreVote(string from, string to, in ReplicaRpcHeader header)
     {
         var current = Volatile.Read(ref _link);
@@ -94,42 +87,68 @@ internal sealed partial class ReplicaNetworkFaults
             current.Observe(from, to);
     }
 
+    internal void RestoreCandidates() => Volatile.Write(ref _candidate, null);
+
+    internal void RestoreDataVoters() => Volatile.Write(ref _dataCut, null);
+
     private HeldReplies? CaptureRound()
     {
         lock (_roundGate)
             return _held;
     }
 
-    private void RequireLink(string from, string to, in ReplicaRpcHeader header)
-    {
-        RequireLeaderLink(from, to, header.GroupId);
-        if ((string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) &&
-             Volatile.Read(ref _link)?.Contains(from, to) == false) ||
-            (Volatile.Read(ref _dataCut) is { } data && string.Equals(data.Group, header.GroupId, StringComparison.Ordinal) && data.Pair?.Contains(from, to) != false) ||
-            Volatile.Read(ref _held)?.Cuts(from, to, header.GroupId) == true ||
-            Volatile.Read(ref _pendingAppend)?.Cuts(from, to, header.GroupId) == true)
-            throw new IOException("The scheduled replica link is partitioned.");
-    }
-
     private void RequireCampaign(string from, string group)
     {
-        if (Volatile.Read(ref _candidate) is { } gate &&
-            string.Equals(gate.Group, group, StringComparison.Ordinal) &&
-            !string.Equals(gate.Node, from, StringComparison.Ordinal))
+        if (Volatile.Read(ref _candidate) is { } gate && string.Equals(gate.Group, group, StringComparison.Ordinal) && !string.Equals(gate.Node, from, StringComparison.Ordinal))
             throw new IOException("That fixture candidate's ballots are paused during authority setup.");
     }
 
+    private void RequireLink(string from, string to, in ReplicaRpcHeader header)
+    {
+        RequireLeaderLink(from, to, header.GroupId);
+        if ((string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) && Volatile.Read(ref _link)?.Contains(from, to) == false) ||
+            (Volatile.Read(ref _dataCut) is { } data && string.Equals(data.Group, header.GroupId, StringComparison.Ordinal) && data.Pair?.Contains(from, to) != false) ||
+            Volatile.Read(ref _held)?.Cuts(from, to, header.GroupId) == true || Volatile.Read(ref _pendingAppend)?.Cuts(from, to, header.GroupId) == true)
+            throw new IOException("The scheduled replica link is partitioned.");
+    }
+
+    internal sealed record Link(string Left, string Right)
+    {
+        private readonly HashSet<(string From, string To)> _attempts = [];
+        private readonly Lock _gate = new();
+
+        internal TaskCompletionSource Ballots { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal bool Contains(string from, string to) => (string.Equals(Left, from, StringComparison.Ordinal) && string.Equals(Right, to, StringComparison.Ordinal)) ||
+                                                          (string.Equals(Left, to, StringComparison.Ordinal) && string.Equals(Right, from, StringComparison.Ordinal));
+
+        internal bool Includes(string node) => string.Equals(Left, node, StringComparison.Ordinal) || string.Equals(Right, node, StringComparison.Ordinal);
+
+        internal void Observe(string from, string to)
+        {
+            lock (_gate)
+            {
+                if (!_attempts.Add((from, to)))
+                    _ = Ballots.TrySetResult();
+            }
+        }
+    }
+
+    private sealed record CandidateGate(string Group, string Node);
+
+    private sealed record DataCut(string Group, Link? Pair);
+
     internal sealed class HeldAppend : IDisposable
     {
-        private readonly string? _leader;
         private readonly string _group;
-        private readonly string _operation;
-        private readonly string? _learner;
         private readonly TaskCompletionSource<FollowerLogEntry> _intercepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource<FollowerLogAppendResult?> _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly string? _leader;
+        private readonly string? _learner;
         private readonly TaskCompletionSource? _learnerReplies;
-        private ReusedPosition? _replacement;
+        private readonly string _operation;
+        private readonly TaskCompletionSource<FollowerLogAppendResult?> _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _isolated;
+        private ReusedPosition? _replacement;
 
         internal HeldAppend(string? leader, string group, string operation, string? learner)
         {
@@ -148,18 +167,13 @@ internal sealed partial class ReplicaNetworkFaults
             Release();
         }
 
-        internal void Isolate() => Volatile.Write(ref _isolated, 1);
+        internal bool Cuts(string from, string to, string group) => Volatile.Read(ref _isolated) != 0 && Same(_group, group) && (Same(_leader, from) || Same(_leader, to));
+
+        internal void DeliveryObserved() => _ = Volatile.Read(ref _replacement)?.Delivered.TrySetResult();
 
         internal void Heal() => Volatile.Write(ref _isolated, 0);
 
-        internal void Release() => _ = _release.TrySetResult(null);
-
-        internal ReusedPosition TrackReplacement(ulong index, ulong term)
-        {
-            var replacement = new ReusedPosition(index, term);
-            Volatile.Write(ref _replacement, replacement);
-            return replacement;
-        }
+        internal void Isolate() => Volatile.Write(ref _isolated, 1);
 
         internal void ObserveReply(string group, in FollowerBatch batch, in FollowerLogAppendResult result)
         {
@@ -167,11 +181,18 @@ internal sealed partial class ReplicaNetworkFaults
                 Volatile.Read(ref _replacement)?.Observe(in batch, in result);
         }
 
-        internal void ReturnReplacement(in FollowerLogAppendResult result) => _release.SetResult(result);
-
-        internal void DeliveryObserved() => _ = Volatile.Read(ref _replacement)?.Delivered.TrySetResult();
+        internal void Release() => _ = _release.TrySetResult(null);
 
         internal void ResumeLearnerReplies() => _ = _learnerReplies?.TrySetResult();
+
+        internal void ReturnReplacement(in FollowerLogAppendResult result) => _release.SetResult(result);
+
+        internal ReusedPosition TrackReplacement(ulong index, ulong term)
+        {
+            var replacement = new ReusedPosition(index, term);
+            Volatile.Write(ref _replacement, replacement);
+            return replacement;
+        }
 
         /// <summary>Holds successful learner replies until the test commits the suffix, while refusals can still trigger snapshot installation.</summary>
         /// <param name="to">The destination node.</param>
@@ -181,12 +202,6 @@ internal sealed partial class ReplicaNetworkFaults
         internal Task WaitBeforeLearnerReplyAsync(string to, string group, CancellationToken token) =>
             _learnerReplies is { } ready && Same(_learner, to) && Same(_group, group) ? ready.Task.WaitAsync(token) : Task.CompletedTask;
 
-        internal Task<FollowerLogEntry> WaitForEntryAsync(CancellationToken token) =>
-            _intercepted.Task.WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
-
-        internal bool Cuts(string from, string to, string group) =>
-            Volatile.Read(ref _isolated) != 0 && Same(_group, group) && (Same(_leader, from) || Same(_leader, to));
-
         internal Task<FollowerLogAppendResult?> WaitBeforeSendingAsync(string from, string to, string group, in FollowerBatch batch)
         {
             if ((_leader != null && !Same(_leader, from)) || (_learner != null && !Same(_learner, to)) || !Same(_group, group))
@@ -194,8 +209,7 @@ internal sealed partial class ReplicaNetworkFaults
 
             foreach (var entry in batch.Entries)
             {
-                if (!ReplicaEntryPolicy.IsControlRecord(entry.PayloadSpan) &&
-                    Same(RangeMutationCodec.ReadData(in entry)?.OperationId, _operation))
+                if (!ReplicaEntryPolicy.IsControlRecord(entry.PayloadSpan) && Same(RangeMutationCodec.ReadData(in entry)?.OperationId, _operation))
                 {
                     return _intercepted.TrySetResult(entry) && _learner != null
                         ? Task.FromException<FollowerLogAppendResult?>(new IOException("The learner suffix was interrupted before the first append."))
@@ -206,15 +220,17 @@ internal sealed partial class ReplicaNetworkFaults
             return Task.FromResult<FollowerLogAppendResult?>(null);
         }
 
+        internal Task<FollowerLogEntry> WaitForEntryAsync(CancellationToken token) => _intercepted.Task.WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
+
         private static bool Same(string? left, string right) => string.Equals(left, right, StringComparison.Ordinal);
     }
 
     internal sealed class HeldReplies : IDisposable
     {
         private readonly string _leader;
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly HeldReply _source;
         private readonly HeldReply _target;
-        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _isolated;
 
         internal HeldReplies(string leader, HeldReply source, HeldReply target)
@@ -232,21 +248,8 @@ internal sealed partial class ReplicaNetworkFaults
             Release();
         }
 
-        internal void Isolate() => Volatile.Write(ref _isolated, 1);
-
-        internal void Release() => _ = _release.TrySetResult();
-
-        internal Task WaitForRepliesAsync(CancellationToken token) =>
-            Task.WhenAll(_source.Held, _target.Held).WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
-
-        internal Task WaitForDeliveryAsync(CancellationToken token) =>
-            Task.WhenAll(_source.Delivered, _target.Delivered).WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
-
         internal bool Cuts(string from, string to, string group) =>
             Volatile.Read(ref _isolated) != 0 && (MatchesLeader(from) || MatchesLeader(to)) && (_source.Owns(group) || _target.Owns(group));
-
-        internal bool Intercept(string sender, string node, string group, ulong term) =>
-            MatchesLeader(sender) && (_source.Intercept(node, group, term) || _target.Intercept(node, group, term));
 
         internal async Task DeliverAsync(string group)
         {
@@ -255,19 +258,31 @@ internal sealed partial class ReplicaNetworkFaults
             reply.MarkDelivered();
         }
 
+        internal bool Intercept(string sender, string node, string group, ulong term) =>
+            MatchesLeader(sender) && (_source.Intercept(node, group, term) || _target.Intercept(node, group, term));
+
+        internal void Isolate() => Volatile.Write(ref _isolated, 1);
+
+        internal void Release() => _ = _release.TrySetResult();
+
+        internal Task WaitForDeliveryAsync(CancellationToken token) =>
+            Task.WhenAll(_source.Delivered, _target.Delivered).WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
+
+        internal Task WaitForRepliesAsync(CancellationToken token) => Task.WhenAll(_source.Held, _target.Held).WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
+
         private bool MatchesLeader(string node) => string.Equals(node, _leader, StringComparison.Ordinal);
     }
 
     internal sealed class HeldReply
     {
-        private readonly string _group;
-        private readonly ulong _term;
-        private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _delivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Lock _gate = new();
+        private readonly string _group;
+        private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly HashSet<string> _nodes;
 
         private readonly int _required;
-        private readonly Lock _gate = new();
-        private readonly HashSet<string> _nodes;
+        private readonly ulong _term;
         private int _received;
 
         internal HeldReply(string group, ulong term, int required)
@@ -278,11 +293,9 @@ internal sealed partial class ReplicaNetworkFaults
             _term = term;
         }
 
-        internal Task Held => _held.Task;
-
         internal Task Delivered => _delivered.Task;
 
-        internal bool Owns(string group) => string.Equals(group, _group, StringComparison.Ordinal);
+        internal Task Held => _held.Task;
 
         internal bool Intercept(string node, string group, ulong term)
         {
@@ -303,42 +316,17 @@ internal sealed partial class ReplicaNetworkFaults
             if (Interlocked.Increment(ref _received) >= _required)
                 _ = _delivered.TrySetResult();
         }
+
+        internal bool Owns(string group) => string.Equals(group, _group, StringComparison.Ordinal);
     }
-
-    internal sealed record Link(string Left, string Right)
-    {
-        private readonly HashSet<(string From, string To)> _attempts = [];
-        private readonly Lock _gate = new();
-
-        internal TaskCompletionSource Ballots { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        internal bool Includes(string node) => string.Equals(Left, node, StringComparison.Ordinal) || string.Equals(Right, node, StringComparison.Ordinal);
-
-        internal void Observe(string from, string to)
-        {
-            lock (_gate)
-            {
-                if (!_attempts.Add((from, to)))
-                    _ = Ballots.TrySetResult();
-            }
-        }
-
-        internal bool Contains(string from, string to) =>
-            (string.Equals(Left, from, StringComparison.Ordinal) && string.Equals(Right, to, StringComparison.Ordinal)) ||
-            (string.Equals(Left, to, StringComparison.Ordinal) && string.Equals(Right, from, StringComparison.Ordinal));
-    }
-
-    private sealed record CandidateGate(string Group, string Node);
-
-    private sealed record DataCut(string Group, Link? Pair);
 
     private sealed partial class Gateway : IReplicaRpcGateway, IReplicaVoteGateway
     {
-        private readonly ReplicaRpcGateway _inner;
-        private readonly ReplicaTransferRpcGateway _transfer;
         private readonly ReplicaBootstrapRpcGateway _bootstrap;
         private readonly string _from;
+        private readonly ReplicaRpcGateway _inner;
         private readonly ReplicaNetworkFaults _limits;
+        private readonly ReplicaTransferRpcGateway _transfer;
 
         internal Gateway(ReplicaRpcGateway inner, IServerClientPool pool, string from, ReplicaNetworkFaults limits)
         {
@@ -377,7 +365,8 @@ internal sealed partial class ReplicaNetworkFaults
                 throw;
             }
 
-            observe?.Invoke($"term={header.Term} prev={batch.PrevLogIndex} entries={batch.Entries.Count} success={reply.Success} replyTerm={reply.CurrentTerm} last={reply.LastLogIndex} refusal={reply.RefusalCode}");
+            observe?.Invoke(
+                $"term={header.Term} prev={batch.PrevLogIndex} entries={batch.Entries.Count} success={reply.Success} replyTerm={reply.CurrentTerm} last={reply.LastLogIndex} refusal={reply.RefusalCode}");
             _limits.RequireLeaderLink(_from, nodeId, header.GroupId);
             if (reply.Success && Volatile.Read(ref _limits._pendingAppend) is { } learner)
             {
@@ -428,13 +417,6 @@ internal sealed partial class ReplicaNetworkFaults
             return reply;
         }
 
-        public async Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
-        {
-            _limits.RequireLink(_from, target, in header);
-            await _inner.SendTransferAsync(target, header, cancellationToken);
-            _limits.RequireLeaderLink(_from, target, header.GroupId);
-        }
-
         public async Task<FollowerLogVoteResult> PreVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken)
         {
             _limits.ObservePreVote(_from, nodeId, in header);
@@ -445,13 +427,25 @@ internal sealed partial class ReplicaNetworkFaults
             return reply;
         }
 
-        public async Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken)
+        public async Task<FollowerLogVoteResult> RequestVoteAsync(
+            string nodeId,
+            ReplicaRpcHeader header,
+            ulong lastLogIndex,
+            ulong lastLogTerm,
+            CancellationToken cancellationToken)
         {
             _limits.RequireLink(_from, nodeId, in header);
             _limits.RequireCampaign(_from, header.GroupId);
             var reply = await _inner.RequestVoteAsync(nodeId, header, lastLogIndex, lastLogTerm, cancellationToken);
             _limits.RequireLink(_from, nodeId, in header);
             return reply;
+        }
+
+        public async Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
+        {
+            _limits.RequireLink(_from, target, in header);
+            await _inner.SendTransferAsync(target, header, cancellationToken);
+            _limits.RequireLeaderLink(_from, target, header.GroupId);
         }
     }
 }

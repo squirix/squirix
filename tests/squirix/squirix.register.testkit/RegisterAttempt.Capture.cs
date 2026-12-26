@@ -21,19 +21,35 @@ internal readonly partial record struct RegisterAttempt
         {
             SquirixTransportException { Status.IsWindowRefusal: true } => ClusterNativeRedirect.WindowRefused,
             SquirixTransportException { Status.IsAuthorityRefusal: true } refusal => refusal.Status.Detail,
-            SquirixTransportException { StatusCode: CacheTransportStatusCode.Unavailable } error
-                when string.Equals(error.Status.Detail, CommitOutcomeUnknownException.StableDetail, StringComparison.Ordinal) => CommitOutcomeUnknownException.StableDetail,
+            SquirixTransportException { StatusCode: CacheTransportStatusCode.Unavailable } error when string.Equals(
+                error.Status.Detail,
+                CommitOutcomeUnknownException.StableDetail,
+                StringComparison.Ordinal) => CommitOutcomeUnknownException.StableDetail,
             SquirixTransportException transport => Enum.GetName(transport.StatusCode) ?? $"{transport.StatusCode:D}",
             Exception other => other.GetType().Name,
             null => null,
         };
-        return new RegisterAttempt(number, attempt.Cache, attempt.Key, attempt.Operation, attempt.Endpoint, attempt.Group, attempt.Term, attempt.Epoch, attempt.Asking, attempt.Start, attempt.End, outcome, code);
+        return new RegisterAttempt(
+            number,
+            attempt.Cache,
+            attempt.Key,
+            attempt.Operation,
+            attempt.Endpoint,
+            attempt.Group,
+            attempt.Term,
+            attempt.Epoch,
+            attempt.Asking,
+            attempt.Start,
+            attempt.End,
+            outcome,
+            code);
     }
 
-    internal static bool Refusal(SquirixTransportException error) =>
-        error.Status.IsRouteRefusal || error.Status.IsClockRefusal || error.Status.IsWindowRefusal || error.Status.IsAuthorityRefusal ||
-        error.StatusCode == CacheTransportStatusCode.ResourceExhausted ||
-        (error.StatusCode == CacheTransportStatusCode.Unavailable &&
-         (string.Equals(error.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal) ||
-          string.Equals(error.Status.Detail, Frames.OwnerUnreachableDetail, StringComparison.Ordinal)));
+    internal static bool Refusal(SquirixTransportException error) => error.Status.IsRouteRefusal || error.Status.IsClockRefusal || error.Status.IsWindowRefusal ||
+                                                                     error.Status.IsAuthorityRefusal || error.StatusCode == CacheTransportStatusCode.ResourceExhausted ||
+                                                                     (error.StatusCode == CacheTransportStatusCode.Unavailable &&
+                                                                      (string.Equals(error.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal) || string.Equals(
+                                                                          error.Status.Detail,
+                                                                          Frames.OwnerUnreachableDetail,
+                                                                          StringComparison.Ordinal)));
 }

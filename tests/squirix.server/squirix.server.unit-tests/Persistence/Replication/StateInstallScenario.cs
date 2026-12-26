@@ -45,8 +45,13 @@ internal static class StateInstallScenario
     /// <param name="dir">The data directory.</param>
     /// <param name="faults">The fault hooks.</param>
     /// <returns>The log.</returns>
-    internal static FollowerLog NewLog(TempDirectory dir, IFollowerLogFaultHooks faults) =>
-        new(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, faults, TimeProvider.System);
+    internal static FollowerLog NewLog(TempDirectory dir, IFollowerLogFaultHooks faults) => new(
+        dir,
+        GroupId,
+        GroupComposition.Create(GroupId),
+        NullLogger<FollowerLog>.Instance,
+        faults,
+        TimeProvider.System);
 
     /// <summary>Opens a complete copy holding the first two entries of the leader log, committed and applied.</summary>
     /// <param name="log">The log to open.</param>
@@ -82,16 +87,6 @@ internal static class StateInstallScenario
         return bytes;
     }
 
-    /// <summary>Reads the member state each of the two metadata slots holds when read alone.</summary>
-    /// <param name="bytes">The bytes of the metadata file.</param>
-    /// <returns>The member state each slot alone reads, in slot order.</returns>
-    internal static (GroupMemberState First, GroupMemberState Second) SlotStates(byte[] bytes)
-    {
-        var first = SlotAlone(bytes, 0);
-        var second = SlotAlone(bytes, 1);
-        return (first, second);
-    }
-
     /// <summary>Reads the record a metadata file holds when only one of its slots is kept.</summary>
     /// <param name="bytes">The bytes of the metadata file.</param>
     /// <param name="slot">The slot that is kept.</param>
@@ -104,6 +99,16 @@ internal static class StateInstallScenario
         Array.Clear(alone, (1 - slot) * GroupMetadataSlots.SlotSize, GroupMetadataSlots.SlotSize);
         var read = GroupMetadataSlots.Select(alone);
         return read.Status == GroupMetadataReadStatus.Valid ? read.Metadata : throw new InvalidOperationException($"Slot {slot} alone holds no valid record ({read.Status}).");
+    }
+
+    /// <summary>Reads the member state each of the two metadata slots holds when read alone.</summary>
+    /// <param name="bytes">The bytes of the metadata file.</param>
+    /// <returns>The member state each slot alone reads, in slot order.</returns>
+    internal static (GroupMemberState First, GroupMemberState Second) SlotStates(byte[] bytes)
+    {
+        var first = SlotAlone(bytes, 0);
+        var second = SlotAlone(bytes, 1);
+        return (first, second);
     }
 
     private static GroupMemberState SlotAlone(byte[] bytes, int slot) => SlotRecord(bytes, slot).MemberState;

@@ -31,148 +31,22 @@ public sealed class ReplicaVoteRoundTests
 
     private static readonly ElectionTimerOptions Timing = new() { VoteRpcTimeout = TimeSpan.FromMilliseconds(250), JitterSeed = 3UL };
 
-    /// <summary>A round that already has a majority returns at once, and the call to the silent voter is canceled.</summary>
-    /// <param name="preVote">Whether the round is a pre-vote.</param>
+    /// <summary>Cancellation of the caller throws although the gateway reports it as a transport cancellation.</summary>
     /// <returns>An asynchronous operation.</returns>
+    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task WinDoesNotWaitForSilentVoter(bool preVote)
+    public async Task CallerCancelThrowsOnTransportCancel(CancellationToken cancellationToken)
     {
         var voters = new ScriptedVoters();
-        voters.Answer("n2", Grant(preVote));
-        _ = voters.Hang("n3");
+        _ = voters.Hang("n2", true);
+        _ = voters.Hang("n3", true);
         var scope = new RoundScope(voters, 3);
+        using var source = new CancellationTokenSource();
 
-        var outcome = await scope.RunAsync(preVote, CandidateTerm, CancellationToken.None);
+        var round = scope.RunAsync(false, CandidateTerm, source.Token);
+        await source.CancelAsync();
 
-        _ = await Assert.That(outcome).IsEqualTo((2, 0UL));
-        _ = await Assert.That(voters.WasCanceled("n3")).IsTrue();
-    }
-
-    /// <summary>A round that can no longer reach a majority returns at once, and the call to the silent voter is canceled.</summary>
-    /// <returns>An asynchronous operation.</returns>
-    [Test]
-    public async Task DecidedLossDoesNotWaitForSilentVoter()
-    {
-        var voters = new ScriptedVoters();
-        voters.Answer("n2", Refusal());
-        voters.Fail("n3");
-        voters.Answer("n4", Refusal());
-        _ = voters.Hang("n5");
-        var scope = new RoundScope(voters, 5);
-
-        var outcome = await scope.RunAsync(false, CandidateTerm, CancellationToken.None);
-
-        _ = await Assert.That(outcome).IsEqualTo((1, CandidateTerm));
-        _ = await Assert.That(voters.WasCanceled("n5")).IsTrue();
-    }
-
-    /// <summary>Synchronous transport failures are no votes and do not disturb the tally of the grants that follow them.</summary>
-    /// <returns>An asynchronous operation.</returns>
-    [Test]
-    public async Task SyncFailuresDoNotDisturbTally()
-    {
-        var voters = new ScriptedVoters();
-        voters.Fail("n2");
-        voters.Fail("n3");
-        voters.Answer("n4", Grant(false));
-        voters.Answer("n5", Grant(false));
-        var scope = new RoundScope(voters, 5);
-
-        var outcome = await scope.RunAsync(false, CandidateTerm, CancellationToken.None);
-
-        _ = await Assert.That(outcome).IsEqualTo((3, 0UL));
-    }
-
-    /// <summary>A win with two silent voters returns without them, and both calls are canceled.</summary>
-    /// <returns>An asynchronous operation.</returns>
-    [Test]
-    public async Task WinDoesNotWaitForTwoSilentVoters()
-    {
-        var voters = new ScriptedVoters();
-        voters.Answer("n2", Grant(false));
-        voters.Answer("n3", Grant(false));
-        _ = voters.Hang("n4");
-        _ = voters.Hang("n5");
-        var scope = new RoundScope(voters, 5);
-
-        var outcome = await scope.RunAsync(false, CandidateTerm, CancellationToken.None);
-
-        _ = await Assert.That(outcome).IsEqualTo((3, 0UL));
-        _ = await Assert.That((voters.WasCanceled("n4"), voters.WasCanceled("n5"))).IsEqualTo((true, true));
-    }
-
-    /// <summary>A round whose outcome depends on a silent voter waits for the vote timeout of that call.</summary>
-    /// <returns>An asynchronous operation.</returns>
-    [Test]
-    public async Task UndecidedRoundWaitsForVoteTimeout()
-    {
-        var voters = new ScriptedVoters();
-        voters.Answer("n2", Refusal());
-        _ = voters.Hang("n3");
-        var scope = new RoundScope(voters, 3);
-
-        var round = scope.RunAsync(false, CandidateTerm, CancellationToken.None);
-        var pending = !round.IsCompleted;
-        scope.Time.Advance(Timing.VoteRpcTimeout);
-        var outcome = await round;
-
-        _ = await Assert.That(pending).IsTrue();
-        _ = await Assert.That(outcome).IsEqualTo((1, CandidateTerm));
-    }
-
-    /// <summary>A round that depends on a slow voter counts its grant when it arrives.</summary>
-    /// <returns>An asynchronous operation.</returns>
-    [Test]
-    public async Task UndecidedRoundCountsSlowGrant()
-    {
-        var voters = new ScriptedVoters();
-        voters.Answer("n2", Refusal());
-        var slow = voters.Hang("n3");
-        var scope = new RoundScope(voters, 3);
-
-        var round = scope.RunAsync(false, CandidateTerm, CancellationToken.None);
-        var pending = !round.IsCompleted;
-        slow.SetResult(Grant(false));
-        var outcome = await round;
-
-        _ = await Assert.That(pending).IsTrue();
-        _ = await Assert.That(outcome).IsEqualTo((2, CandidateTerm));
-    }
-
-    /// <summary>A vote reply with a term above the candidate term ends the round and is reported.</summary>
-    /// <returns>An asynchronous operation.</returns>
-    [Test]
-    public async Task HigherTermEndsRound()
-    {
-        var voters = new ScriptedVoters();
-        voters.Answer("n2", new FollowerLogVoteResult(false, "term", 7UL));
-        _ = voters.Hang("n3");
-        _ = voters.Hang("n4");
-        _ = voters.Hang("n5");
-        var scope = new RoundScope(voters, 5);
-
-        var outcome = await scope.RunAsync(false, CandidateTerm, CancellationToken.None);
-
-        _ = await Assert.That(outcome).IsEqualTo((1, 7UL));
-        _ = await Assert.That((voters.WasCanceled("n3"), voters.WasCanceled("n4"), voters.WasCanceled("n5"))).IsEqualTo((true, true, true));
-    }
-
-    /// <summary>A pre-vote reply above the durable term of the candidate ends the round although it is below the proposed term.</summary>
-    /// <returns>An asynchronous operation.</returns>
-    [Test]
-    public async Task HigherTermEndsPreVoteRound()
-    {
-        var voters = new ScriptedVoters();
-        voters.Answer("n2", new FollowerLogVoteResult(false, "term", 1UL));
-        _ = voters.Hang("n3");
-        var scope = new RoundScope(voters, 3);
-
-        var outcome = await scope.RunAsync(true, 2UL, 0UL, CancellationToken.None);
-
-        _ = await Assert.That(outcome).IsEqualTo((1, 1UL));
-        _ = await Assert.That(voters.WasCanceled("n3")).IsTrue();
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(round, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
     /// <summary>Cancellation of the caller ends the round by throwing.</summary>
@@ -193,22 +67,22 @@ public sealed class ReplicaVoteRoundTests
         _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(round, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
-    /// <summary>Cancellation of the caller throws although the gateway reports it as a transport cancellation.</summary>
+    /// <summary>A round that can no longer reach a majority returns at once, and the call to the silent voter is canceled.</summary>
     /// <returns>An asynchronous operation.</returns>
-    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task CallerCancelThrowsOnTransportCancel(CancellationToken cancellationToken)
+    public async Task DecidedLossDoesNotWaitForSilentVoter()
     {
         var voters = new ScriptedVoters();
-        _ = voters.Hang("n2", true);
-        _ = voters.Hang("n3", true);
-        var scope = new RoundScope(voters, 3);
-        using var source = new CancellationTokenSource();
+        voters.Answer("n2", Refusal());
+        voters.Fail("n3");
+        voters.Answer("n4", Refusal());
+        _ = voters.Hang("n5");
+        var scope = new RoundScope(voters, 5);
 
-        var round = scope.RunAsync(false, CandidateTerm, source.Token);
-        await source.CancelAsync();
+        var outcome = await scope.RunAsync(false, CandidateTerm, CancellationToken.None);
 
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(round, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(outcome).IsEqualTo((1, CandidateTerm));
+        _ = await Assert.That(voters.WasCanceled("n5")).IsTrue();
     }
 
     /// <summary>An unexpected fault of a call cancels the others and is rethrown.</summary>
@@ -247,6 +121,40 @@ public sealed class ReplicaVoteRoundTests
         _ = await Assert.That(outcome).IsEqualTo((2, 9UL));
     }
 
+    /// <summary>A pre-vote reply above the durable term of the candidate ends the round although it is below the proposed term.</summary>
+    /// <returns>An asynchronous operation.</returns>
+    [Test]
+    public async Task HigherTermEndsPreVoteRound()
+    {
+        var voters = new ScriptedVoters();
+        voters.Answer("n2", new FollowerLogVoteResult(false, "term", 1UL));
+        _ = voters.Hang("n3");
+        var scope = new RoundScope(voters, 3);
+
+        var outcome = await scope.RunAsync(true, 2UL, 0UL, CancellationToken.None);
+
+        _ = await Assert.That(outcome).IsEqualTo((1, 1UL));
+        _ = await Assert.That(voters.WasCanceled("n3")).IsTrue();
+    }
+
+    /// <summary>A vote reply with a term above the candidate term ends the round and is reported.</summary>
+    /// <returns>An asynchronous operation.</returns>
+    [Test]
+    public async Task HigherTermEndsRound()
+    {
+        var voters = new ScriptedVoters();
+        voters.Answer("n2", new FollowerLogVoteResult(false, "term", 7UL));
+        _ = voters.Hang("n3");
+        _ = voters.Hang("n4");
+        _ = voters.Hang("n5");
+        var scope = new RoundScope(voters, 5);
+
+        var outcome = await scope.RunAsync(false, CandidateTerm, CancellationToken.None);
+
+        _ = await Assert.That(outcome).IsEqualTo((1, 7UL));
+        _ = await Assert.That((voters.WasCanceled("n3"), voters.WasCanceled("n4"), voters.WasCanceled("n5"))).IsEqualTo((true, true, true));
+    }
+
     /// <summary>Joint elections require both majorities and never ask a learner to vote.</summary>
     /// <param name="preVote">Whether to run a pre-vote.</param>
     /// <param name="grants">The follower that grants its vote.</param>
@@ -277,6 +185,98 @@ public sealed class ReplicaVoteRoundTests
         _ = await Assert.That(hasQuorum).IsEqualTo(wins);
     }
 
+    /// <summary>Synchronous transport failures are no votes and do not disturb the tally of the grants that follow them.</summary>
+    /// <returns>An asynchronous operation.</returns>
+    [Test]
+    public async Task SyncFailuresDoNotDisturbTally()
+    {
+        var voters = new ScriptedVoters();
+        voters.Fail("n2");
+        voters.Fail("n3");
+        voters.Answer("n4", Grant(false));
+        voters.Answer("n5", Grant(false));
+        var scope = new RoundScope(voters, 5);
+
+        var outcome = await scope.RunAsync(false, CandidateTerm, CancellationToken.None);
+
+        _ = await Assert.That(outcome).IsEqualTo((3, 0UL));
+    }
+
+    /// <summary>A round that depends on a slow voter counts its grant when it arrives.</summary>
+    /// <returns>An asynchronous operation.</returns>
+    [Test]
+    public async Task UndecidedRoundCountsSlowGrant()
+    {
+        var voters = new ScriptedVoters();
+        voters.Answer("n2", Refusal());
+        var slow = voters.Hang("n3");
+        var scope = new RoundScope(voters, 3);
+
+        var round = scope.RunAsync(false, CandidateTerm, CancellationToken.None);
+        var pending = !round.IsCompleted;
+        slow.SetResult(Grant(false));
+        var outcome = await round;
+
+        _ = await Assert.That(pending).IsTrue();
+        _ = await Assert.That(outcome).IsEqualTo((2, CandidateTerm));
+    }
+
+    /// <summary>A round whose outcome depends on a silent voter waits for the vote timeout of that call.</summary>
+    /// <returns>An asynchronous operation.</returns>
+    [Test]
+    public async Task UndecidedRoundWaitsForVoteTimeout()
+    {
+        var voters = new ScriptedVoters();
+        voters.Answer("n2", Refusal());
+        _ = voters.Hang("n3");
+        var scope = new RoundScope(voters, 3);
+
+        var round = scope.RunAsync(false, CandidateTerm, CancellationToken.None);
+        var pending = !round.IsCompleted;
+        scope.Time.Advance(Timing.VoteRpcTimeout);
+        var outcome = await round;
+
+        _ = await Assert.That(pending).IsTrue();
+        _ = await Assert.That(outcome).IsEqualTo((1, CandidateTerm));
+    }
+
+    /// <summary>A round that already has a majority returns at once, and the call to the silent voter is canceled.</summary>
+    /// <param name="preVote">Whether the round is a pre-vote.</param>
+    /// <returns>An asynchronous operation.</returns>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task WinDoesNotWaitForSilentVoter(bool preVote)
+    {
+        var voters = new ScriptedVoters();
+        voters.Answer("n2", Grant(preVote));
+        _ = voters.Hang("n3");
+        var scope = new RoundScope(voters, 3);
+
+        var outcome = await scope.RunAsync(preVote, CandidateTerm, CancellationToken.None);
+
+        _ = await Assert.That(outcome).IsEqualTo((2, 0UL));
+        _ = await Assert.That(voters.WasCanceled("n3")).IsTrue();
+    }
+
+    /// <summary>A win with two silent voters returns without them, and both calls are canceled.</summary>
+    /// <returns>An asynchronous operation.</returns>
+    [Test]
+    public async Task WinDoesNotWaitForTwoSilentVoters()
+    {
+        var voters = new ScriptedVoters();
+        voters.Answer("n2", Grant(false));
+        voters.Answer("n3", Grant(false));
+        _ = voters.Hang("n4");
+        _ = voters.Hang("n5");
+        var scope = new RoundScope(voters, 5);
+
+        var outcome = await scope.RunAsync(false, CandidateTerm, CancellationToken.None);
+
+        _ = await Assert.That(outcome).IsEqualTo((3, 0UL));
+        _ = await Assert.That((voters.WasCanceled("n4"), voters.WasCanceled("n5"))).IsEqualTo((true, true));
+    }
+
     private static FollowerLogVoteResult Grant(bool preVote) => new(true, string.Empty, preVote ? 0UL : CandidateTerm);
 
     private static FollowerLogVoteResult Refusal() => new(false, "refused", CandidateTerm);
@@ -298,8 +298,7 @@ public sealed class ReplicaVoteRoundTests
 
         internal FakeTimeProvider Time { get; }
 
-        internal Task<(int Granted, ulong Highest)> RunAsync(bool preVote, ulong term, CancellationToken cancellationToken) =>
-            RunAsync(preVote, term, term, cancellationToken);
+        internal Task<(int Granted, ulong Highest)> RunAsync(bool preVote, ulong term, CancellationToken cancellationToken) => RunAsync(preVote, term, term, cancellationToken);
 
         internal async Task<(int Granted, ulong Highest)> RunAsync(bool preVote, ulong term, ulong ownTerm, CancellationToken cancellationToken)
         {
@@ -339,10 +338,6 @@ public sealed class ReplicaVoteRoundTests
 
         internal void Fail(string nodeId) => _faulty[SlotOf(nodeId)] = true;
 
-        internal void Throw(string nodeId) => _thrown[SlotOf(nodeId)] = true;
-
-        internal bool WasCanceled(string nodeId) => Volatile.Read(ref _canceled[SlotOf(nodeId)]);
-
         internal TaskCompletionSource<FollowerLogVoteResult> Hang(string nodeId, bool transportCancel = false)
         {
             var source = new TaskCompletionSource<FollowerLogVoteResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -356,6 +351,10 @@ public sealed class ReplicaVoteRoundTests
             _ignoring[SlotOf(nodeId)] = true;
             return Hang(nodeId);
         }
+
+        internal void Throw(string nodeId) => _thrown[SlotOf(nodeId)] = true;
+
+        internal bool WasCanceled(string nodeId) => Volatile.Read(ref _canceled[SlotOf(nodeId)]);
 
         private static int SlotOf(string nodeId) => nodeId[1] - '1';
 
@@ -382,9 +381,7 @@ public sealed class ReplicaVoteRoundTests
         private void Cancel(int slot, TaskCompletionSource<FollowerLogVoteResult> source, CancellationToken cancellationToken)
         {
             Volatile.Write(ref _canceled[slot], true);
-            _ = _transportCancel[slot]
-                ? source.TrySetException(new ServerCallException(FrameStatus.Cancelled, "Call canceled."))
-                : source.TrySetCanceled(cancellationToken);
+            _ = _transportCancel[slot] ? source.TrySetException(new ServerCallException(FrameStatus.Cancelled, "Call canceled.")) : source.TrySetCanceled(cancellationToken);
         }
     }
 }

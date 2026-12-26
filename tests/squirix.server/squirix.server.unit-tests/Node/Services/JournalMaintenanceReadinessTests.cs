@@ -48,6 +48,38 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
         _ = await Assert.That(result.Description).Contains("memory apply failed", StringComparison.Ordinal);
     }
 
+    /// <summary>Snapshots that keep failing degrade readiness and name the count and the last failure; the node keeps serving.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FailingSnapshotsAreDegraded(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
+        await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
+        var failure = new SnapshotFailure(nameof(InvalidDataException), "snapshot too large", 3, DateTimeOffset.UnixEpoch);
+
+        var result = await CreateCheck(traced, null, TimeProvider.System, new SnapshotStatus(failure, false)).CheckHealthAsync(cancellationToken);
+
+        _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Degraded);
+        _ = await Assert.That(result.Description).Contains("3 in a row", StringComparison.Ordinal);
+        _ = await Assert.That(result.Description).Contains($"{nameof(InvalidDataException)}: snapshot too large", StringComparison.Ordinal);
+    }
+
+    /// <summary>A snapshot service that latched fatally makes readiness unhealthy, asks for a restart and names the cause.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FatalSnapshotFailureIsUnhealthy(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
+        await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
+        var failure = new SnapshotFailure(nameof(ArgumentException), "unexpected", 1, DateTimeOffset.UnixEpoch);
+
+        var result = await CreateCheck(traced, null, TimeProvider.System, new SnapshotStatus(failure, true)).CheckHealthAsync(cancellationToken);
+
+        _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Unhealthy);
+        _ = await Assert.That(result.Description).Contains("restart required", StringComparison.Ordinal);
+        _ = await Assert.That(result.Description).Contains($"{nameof(ArgumentException)}: unexpected", StringComparison.Ordinal);
+    }
+
     /// <summary>A healthy journal that commits durably keeps readiness healthy.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -146,29 +178,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
         _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Healthy);
     }
 
-    /// <summary>A flush in progress for the threshold degrades readiness and names the operation; readiness recovers once the flush returns.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StalledFlushIsDegraded(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
-        var check = CreateCheck(traced, journal.Journal.StallProbe, new ShiftedClock(Threshold));
-        journal.Writer.Flush.Arm();
-        await traced.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
-        var commit = traced.AwaitDurabilityCommitAsync(cancellationToken).AsTask();
-        await journal.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, cancellationToken);
-
-        var stalled = await check.CheckHealthAsync(cancellationToken);
-        journal.Writer.Flush.Release();
-        await commit.WaitAsync(Bound, TimeProvider.System, cancellationToken);
-        var recovered = await check.CheckHealthAsync(cancellationToken);
-
-        _ = await Assert.That(stalled.Status).IsEqualTo(ReadinessStatus.Degraded);
-        _ = await Assert.That(stalled.Description).Contains($": {nameof(IJournalSegmentWriter.FlushToDisk)} ", StringComparison.Ordinal);
-        _ = await Assert.That(recovered.Status).IsEqualTo(ReadinessStatus.Healthy);
-    }
-
     /// <summary>A flush in progress degrades readiness once the journal clock passes the threshold, with no real stall.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -191,6 +200,29 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
 
         _ = await Assert.That(fresh.Status).IsEqualTo(ReadinessStatus.Healthy);
         _ = await Assert.That(stalled.Status).IsEqualTo(ReadinessStatus.Degraded);
+    }
+
+    /// <summary>A flush in progress for the threshold degrades readiness and names the operation; readiness recovers once the flush returns.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StalledFlushIsDegraded(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
+        await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
+        var check = CreateCheck(traced, journal.Journal.StallProbe, new ShiftedClock(Threshold));
+        journal.Writer.Flush.Arm();
+        await traced.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
+        var commit = traced.AwaitDurabilityCommitAsync(cancellationToken).AsTask();
+        await journal.Writer.Flush.Entered.WaitAsync(Bound, TimeProvider.System, cancellationToken);
+
+        var stalled = await check.CheckHealthAsync(cancellationToken);
+        journal.Writer.Flush.Release();
+        await commit.WaitAsync(Bound, TimeProvider.System, cancellationToken);
+        var recovered = await check.CheckHealthAsync(cancellationToken);
+
+        _ = await Assert.That(stalled.Status).IsEqualTo(ReadinessStatus.Degraded);
+        _ = await Assert.That(stalled.Description).Contains($": {nameof(IJournalSegmentWriter.FlushToDisk)} ", StringComparison.Ordinal);
+        _ = await Assert.That(recovered.Status).IsEqualTo(ReadinessStatus.Healthy);
     }
 
     /// <summary>A segment write in progress for the threshold degrades readiness and names the operation; readiness recovers once it returns.</summary>
@@ -220,38 +252,6 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
         _ = await Assert.That(recovered.Status).IsEqualTo(ReadinessStatus.Healthy);
     }
 
-    /// <summary>Snapshots that keep failing degrade readiness and name the count and the last failure; the node keeps serving.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FailingSnapshotsAreDegraded(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
-        var failure = new SnapshotFailure(nameof(InvalidDataException), "snapshot too large", 3, DateTimeOffset.UnixEpoch);
-
-        var result = await CreateCheck(traced, null, TimeProvider.System, new SnapshotStatus(failure, false)).CheckHealthAsync(cancellationToken);
-
-        _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Degraded);
-        _ = await Assert.That(result.Description).Contains("3 in a row", StringComparison.Ordinal);
-        _ = await Assert.That(result.Description).Contains($"{nameof(InvalidDataException)}: snapshot too large", StringComparison.Ordinal);
-    }
-
-    /// <summary>A snapshot service that latched fatally makes readiness unhealthy, asks for a restart and names the cause.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FatalSnapshotFailureIsUnhealthy(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        await using var traced = new TracingJournalCoordinatorDecorator(journal.Journal, new OpenTelemetryJournalOperationTracer());
-        var failure = new SnapshotFailure(nameof(ArgumentException), "unexpected", 1, DateTimeOffset.UnixEpoch);
-
-        var result = await CreateCheck(traced, null, TimeProvider.System, new SnapshotStatus(failure, true)).CheckHealthAsync(cancellationToken);
-
-        _ = await Assert.That(result.Status).IsEqualTo(ReadinessStatus.Unhealthy);
-        _ = await Assert.That(result.Description).Contains("restart required", StringComparison.Ordinal);
-        _ = await Assert.That(result.Description).Contains($"{nameof(ArgumentException)}: unexpected", StringComparison.Ordinal);
-    }
-
     /// <summary>Creates the check over <paramref name="journal" />; callers pass the tracing decorator, as production resolves it from the container.</summary>
     /// <param name="journal">Journal coordinator to observe.</param>
     /// <returns>The readiness check with healthy snapshot state and no stall probe.</returns>
@@ -271,22 +271,11 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
     /// <param name="clock">Clock the stall duration is measured with.</param>
     /// <param name="snapshot">The snapshot state the check reports.</param>
     /// <returns>The readiness check with the default stall threshold.</returns>
-    private static JournalMaintenanceReadinessHealthCheck CreateCheck(IJournalCoordinator journal, JournalStallProbe? stallProbe, TimeProvider clock, ISnapshotReadinessStatus snapshot) =>
-        new(journal, snapshot, stallProbe, new PersistenceOptions().JournalStallDegradedThreshold, clock);
-
-    [Immutable]
-    private sealed class SnapshotStatus : ISnapshotReadinessStatus
-    {
-        internal SnapshotStatus(SnapshotFailure? currentFailure, bool hasFatalFailure)
-        {
-            CurrentFailure = currentFailure;
-            HasFatalFailure = hasFatalFailure;
-        }
-
-        public SnapshotFailure? CurrentFailure { get; }
-
-        public bool HasFatalFailure { get; }
-    }
+    private static JournalMaintenanceReadinessHealthCheck CreateCheck(
+        IJournalCoordinator journal,
+        JournalStallProbe? stallProbe,
+        TimeProvider clock,
+        ISnapshotReadinessStatus snapshot) => new(journal, snapshot, stallProbe, new PersistenceOptions().JournalStallDegradedThreshold, clock);
 
     /// <summary>The system clock shifted forward by a fixed amount, so an operation in progress looks that much older than it is.</summary>
     [Immutable]
@@ -300,5 +289,19 @@ public sealed class JournalMaintenanceReadinessTests : IsolatedStorageTestBase
         }
 
         public override long GetTimestamp() => base.GetTimestamp() + _shift;
+    }
+
+    [Immutable]
+    private sealed class SnapshotStatus : ISnapshotReadinessStatus
+    {
+        internal SnapshotStatus(SnapshotFailure? currentFailure, bool hasFatalFailure)
+        {
+            CurrentFailure = currentFailure;
+            HasFatalFailure = hasFatalFailure;
+        }
+
+        public SnapshotFailure? CurrentFailure { get; }
+
+        public bool HasFatalFailure { get; }
     }
 }

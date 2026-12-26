@@ -84,6 +84,20 @@ internal static partial class CatalogHandoffHost
             }
         }
 
+        private static async Task<RemoveAsyncRequest> DeleteAndRecreateAsync(Authority destination, RangeRoute route, CancellationToken token)
+        {
+            using var channel = CreateBinaryChannel(destination.Address);
+            var client = new CacheWireClient(channel);
+            var key = KeyInRange(in route, "deduplicated");
+            await VerifyWriteAsync(client, key, token);
+            var remove = new RemoveAsyncRequest { CacheName = "default", Key = key, OperationId = RpcOperationIdentity.New() };
+            _ = await Assert.That((await client.RemoveAsync(remove, cancellationToken: token)).Removed).IsTrue();
+            var replacement = CreateWrite(key);
+            replacement.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "recreated" } };
+            _ = await client.SetEntryAsync(replacement, cancellationToken: token);
+            return remove;
+        }
+
         private static async Task<Move> MoveAsync((ServerApplication App, Uri Address)[] hosts, CancellationToken token)
         {
             var catalog = hosts[0].App.Services.Require<CatalogHostState>();
@@ -122,29 +136,17 @@ internal static partial class CatalogHandoffHost
             return new Move(source, group, image, settled.Revision, successor, intent);
         }
 
-        private static async Task<RemoveAsyncRequest> DeleteAndRecreateAsync(Authority destination, RangeRoute route, CancellationToken token)
-        {
-            using var channel = CreateBinaryChannel(destination.Address);
-            var client = new CacheWireClient(channel);
-            var key = KeyInRange(in route, "deduplicated");
-            await VerifyWriteAsync(client, key, token);
-            var remove = new RemoveAsyncRequest { CacheName = "default", Key = key, OperationId = RpcOperationIdentity.New() };
-            _ = await Assert.That((await client.RemoveAsync(remove, cancellationToken: token)).Removed).IsTrue();
-            var replacement = CreateWrite(key);
-            replacement.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "recreated" } };
-            _ = await client.SetEntryAsync(replacement, cancellationToken: token);
-            return remove;
-        }
-
         private static async Task VerifyLearnerAsync(
-            ServerApplication learner, Move moved, (Authority Target, ulong Through, RemoveAsyncRequest Replay) transfer, CancellationToken token)
+            ServerApplication learner,
+            Move moved,
+            (Authority Target, ulong Through, RemoveAsyncRequest Replay) transfer,
+            CancellationToken token)
         {
             var registry = learner.Services.Require<ReplicaGroupRegistry>();
             await (registry, moved.Group, transfer.Through).WaitUntilValueAsync(
-                static async (state, stopping) =>
-                    state.registry.TryGetLog(state.Group, out var replica) &&
-                    (await replica.GetRetentionAsync(stopping)).SnapshotIndex >= state.Through &&
-                    (await replica.GetStatusAsync(stopping)).MemberState == GroupMemberState.Complete,
+                static async (state, stopping) => state.registry.TryGetLog(state.Group, out var replica) &&
+                                                  (await replica.GetRetentionAsync(stopping)).SnapshotIndex >= state.Through &&
+                                                  (await replica.GetStatusAsync(stopping)).MemberState == GroupMemberState.Complete,
                 TimeSpan.FromSeconds(90),
                 token);
             _ = await Assert.That(registry.TryGetLog(moved.Source.Committer.GroupId, out _)).IsFalse();

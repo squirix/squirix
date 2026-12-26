@@ -9,14 +9,14 @@ namespace Squirix.Transport.Wire.Primitives;
 /// <remarks>The default secret is defined by the <see href="https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md">XXH3 format specification</see>.</remarks>
 internal static class XxHash3
 {
+    private const int BlockSize = 1024;
     private const ulong Prime1 = 0x9E37_79B1_85EB_CA87;
     private const ulong Prime2 = 0xC2B2_AE3D_27D4_EB4F;
     private const ulong Prime3 = 0x1656_67B1_9E37_79F9;
     private const ulong Prime4 = 0x85EB_CA77_C2B2_AE63;
     private const ulong Prime5 = 0x27D4_EB2F_1656_67C5;
-    private const int StripeSize = 64;
-    private const int BlockSize = 1024;
     private const int SecretSize = 192;
+    private const int StripeSize = 64;
 
     private static ReadOnlySpan<byte> Secret =>
     [
@@ -45,6 +45,123 @@ internal static class XxHash3
         _ => HashLong(key, seed),
     };
 
+    private static void AddStripe(Span<ulong> lanes, ReadOnlySpan<byte> data, ReadOnlySpan<byte> secret)
+    {
+        for (var lane = 0; lane < lanes.Length; lane += 2)
+        {
+            var offset = lane * sizeof(ulong);
+            var first = ReadWord(data[offset..]);
+            var second = ReadWord(data[(offset + sizeof(ulong))..]);
+            var keyedFirst = first ^ ReadWord(secret[offset..]);
+            var keyedSecond = second ^ ReadWord(secret[(offset + sizeof(ulong))..]);
+            lanes[lane] = unchecked(lanes[lane] + second + MultiplyHalves(keyedFirst));
+            lanes[lane + 1] = unchecked(lanes[lane + 1] + first + MultiplyHalves(keyedSecond));
+        }
+    }
+
+    private static void AddStripes(Span<ulong> lanes, ReadOnlySpan<byte> block, ReadOnlySpan<byte> secret)
+    {
+        var secretOffset = 0;
+        for (var offset = 0; offset < block.Length; offset += StripeSize)
+        {
+            AddStripe(lanes, block[offset..], secret[secretOffset..]);
+            secretOffset += sizeof(ulong);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong Finish(ulong value)
+    {
+        var mixed = unchecked((value ^ (value >> 37)) * 0x1656_6791_9E37_79F9UL);
+        return mixed ^ (mixed >> 32);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong FinishSmall(ulong value)
+    {
+        var mixed = unchecked((value ^ (value >> 33)) * Prime2);
+        mixed = unchecked((mixed ^ (mixed >> 29)) * Prime3);
+        return mixed ^ (mixed >> 32);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong FoldProduct(ulong left, ulong right)
+    {
+        var high = Math.BigMul(left, right, out var low);
+        return high ^ low;
+    }
+
+    private static ulong HashExtended(ReadOnlySpan<byte> key, ulong seed)
+    {
+        var leading = unchecked((ulong.CreateTruncating(key.Length) * Prime1) + MixSequence(key[..128], Secret, seed));
+        var trailing = MixSequence(key[128..], Secret[3..], seed);
+        return Finish(unchecked(Finish(leading) + trailing + MixPair(key[^16..], Secret[119..], seed)));
+    }
+
+    private static ulong HashLong(ReadOnlySpan<byte> key, ulong seed)
+    {
+        if (seed == 0)
+            return HashStripes(key, Secret);
+
+        Span<byte> seededSecret = stackalloc byte[SecretSize];
+        for (var offset = 0; offset < seededSecret.Length; offset += 16)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(seededSecret[offset..], unchecked(ReadWord(Secret[offset..]) + seed));
+            BinaryPrimitives.WriteUInt64LittleEndian(seededSecret[(offset + 8)..], unchecked(ReadWord(Secret[(offset + 8)..]) - seed));
+        }
+
+        return HashStripes(key, seededSecret);
+    }
+
+    private static ulong HashMedium(ReadOnlySpan<byte> key, ulong seed)
+    {
+        var result = unchecked(ulong.CreateTruncating(key.Length) * Prime1);
+        var pairs = (key.Length + 31) / 32;
+        for (var pair = 0; pair < pairs; pair++)
+        {
+            var inputOffset = pair * 16;
+            var secretOffset = pair * 32;
+            result = unchecked(result + MixPair(key[inputOffset..], Secret[secretOffset..], seed));
+            result = unchecked(result + MixPair(key[(key.Length - 16 - inputOffset)..], Secret[(secretOffset + 16)..], seed));
+        }
+
+        return Finish(result);
+    }
+
+    private static ulong HashPair(ReadOnlySpan<byte> key, ulong seed)
+    {
+        var head = ReadWord(key) ^ unchecked(SecretDifference(24) + seed);
+        var tail = ReadWord(key[^8..]) ^ unchecked(SecretDifference(40) - seed);
+        return Finish(unchecked(ulong.CreateTruncating(key.Length) + BinaryPrimitives.ReverseEndianness(head) + tail + FoldProduct(head, tail)));
+    }
+
+    private static ulong HashStripes(ReadOnlySpan<byte> key, ReadOnlySpan<byte> secret)
+    {
+        Span<ulong> lanes = [0xC2B2_AE3D, Prime1, Prime2, Prime3, Prime4, 0x85EB_CA77, Prime5, 0x9E37_79B1];
+        var rest = key;
+        while (rest.Length > BlockSize)
+        {
+            AddStripes(lanes, rest[..BlockSize], secret);
+            Scramble(lanes, secret[^StripeSize..]);
+            rest = rest[BlockSize..];
+        }
+
+        var normalLength = (rest.Length - 1) / StripeSize * StripeSize;
+        AddStripes(lanes, rest[..normalLength], secret);
+        AddStripe(lanes, key[^StripeSize..], secret[^71..]);
+
+        var result = unchecked(ulong.CreateTruncating(key.Length) * Prime1);
+        for (var i = 0; i < lanes.Length; i += 2)
+        {
+            var offset = 11 + (i * sizeof(ulong));
+            var left = lanes[i] ^ ReadWord(secret[offset..]);
+            var right = lanes[i + 1] ^ ReadWord(secret[(offset + sizeof(ulong))..]);
+            result = unchecked(result + FoldProduct(left, right));
+        }
+
+        return Finish(result);
+    }
+
     private static ulong HashTiny(ReadOnlySpan<byte> key, ulong seed)
     {
         ulong last = key[^1], first = key[0], middle = key[key.Length / 2];
@@ -67,34 +184,10 @@ internal static class XxHash3
         return mixed ^ (mixed >> 28);
     }
 
-    private static ulong HashPair(ReadOnlySpan<byte> key, ulong seed)
-    {
-        var head = ReadWord(key) ^ unchecked(SecretDifference(24) + seed);
-        var tail = ReadWord(key[^8..]) ^ unchecked(SecretDifference(40) - seed);
-        return Finish(unchecked(ulong.CreateTruncating(key.Length) + BinaryPrimitives.ReverseEndianness(head) + tail + FoldProduct(head, tail)));
-    }
-
-    private static ulong HashMedium(ReadOnlySpan<byte> key, ulong seed)
-    {
-        var result = unchecked(ulong.CreateTruncating(key.Length) * Prime1);
-        var pairs = (key.Length + 31) / 32;
-        for (var pair = 0; pair < pairs; pair++)
-        {
-            var inputOffset = pair * 16;
-            var secretOffset = pair * 32;
-            result = unchecked(result + MixPair(key[inputOffset..], Secret[secretOffset..], seed));
-            result = unchecked(result + MixPair(key[(key.Length - 16 - inputOffset)..], Secret[(secretOffset + 16)..], seed));
-        }
-
-        return Finish(result);
-    }
-
-    private static ulong HashExtended(ReadOnlySpan<byte> key, ulong seed)
-    {
-        var leading = unchecked((ulong.CreateTruncating(key.Length) * Prime1) + MixSequence(key[..128], Secret, seed));
-        var trailing = MixSequence(key[128..], Secret[3..], seed);
-        return Finish(unchecked(Finish(leading) + trailing + MixPair(key[^16..], Secret[119..], seed)));
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong MixPair(ReadOnlySpan<byte> data, ReadOnlySpan<byte> secret, ulong seed) => FoldProduct(
+        ReadWord(data) ^ unchecked(ReadWord(secret) + seed),
+        ReadWord(data[8..]) ^ unchecked(ReadWord(secret[8..]) - seed));
 
     private static ulong MixSequence(ReadOnlySpan<byte> key, ReadOnlySpan<byte> secret, ulong seed)
     {
@@ -104,71 +197,11 @@ internal static class XxHash3
         return total;
     }
 
-    private static ulong HashLong(ReadOnlySpan<byte> key, ulong seed)
-    {
-        if (seed == 0)
-            return HashStripes(key, Secret);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong MultiplyHalves(ulong word) => ulong.CreateTruncating(uint.CreateTruncating(word)) * (word >> 32);
 
-        Span<byte> seededSecret = stackalloc byte[SecretSize];
-        for (var offset = 0; offset < seededSecret.Length; offset += 16)
-        {
-            BinaryPrimitives.WriteUInt64LittleEndian(seededSecret[offset..], unchecked(ReadWord(Secret[offset..]) + seed));
-            BinaryPrimitives.WriteUInt64LittleEndian(seededSecret[(offset + 8)..], unchecked(ReadWord(Secret[(offset + 8)..]) - seed));
-        }
-
-        return HashStripes(key, seededSecret);
-    }
-
-    private static ulong HashStripes(ReadOnlySpan<byte> key, ReadOnlySpan<byte> secret)
-    {
-        Span<ulong> lanes = [0xC2B2_AE3D, Prime1, Prime2, Prime3, Prime4, 0x85EB_CA77, Prime5, 0x9E37_79B1];
-        var rest = key;
-        while (rest.Length > BlockSize)
-        {
-            AddStripes(lanes, rest[..BlockSize], secret);
-            Scramble(lanes, secret[^StripeSize..]);
-            rest = rest[BlockSize..];
-        }
-
-        var normalLength = ((rest.Length - 1) / StripeSize) * StripeSize;
-        AddStripes(lanes, rest[..normalLength], secret);
-        AddStripe(lanes, key[^StripeSize..], secret[^71..]);
-
-        var result = unchecked(ulong.CreateTruncating(key.Length) * Prime1);
-        for (var i = 0; i < lanes.Length; i += 2)
-        {
-            var offset = 11 + (i * sizeof(ulong));
-            var left = lanes[i] ^ ReadWord(secret[offset..]);
-            var right = lanes[i + 1] ^ ReadWord(secret[(offset + sizeof(ulong))..]);
-            result = unchecked(result + FoldProduct(left, right));
-        }
-
-        return Finish(result);
-    }
-
-    private static void AddStripes(Span<ulong> lanes, ReadOnlySpan<byte> block, ReadOnlySpan<byte> secret)
-    {
-        var secretOffset = 0;
-        for (var offset = 0; offset < block.Length; offset += StripeSize)
-        {
-            AddStripe(lanes, block[offset..], secret[secretOffset..]);
-            secretOffset += sizeof(ulong);
-        }
-    }
-
-    private static void AddStripe(Span<ulong> lanes, ReadOnlySpan<byte> data, ReadOnlySpan<byte> secret)
-    {
-        for (var lane = 0; lane < lanes.Length; lane += 2)
-        {
-            var offset = lane * sizeof(ulong);
-            var first = ReadWord(data[offset..]);
-            var second = ReadWord(data[(offset + sizeof(ulong))..]);
-            var keyedFirst = first ^ ReadWord(secret[offset..]);
-            var keyedSecond = second ^ ReadWord(secret[(offset + sizeof(ulong))..]);
-            lanes[lane] = unchecked(lanes[lane] + second + MultiplyHalves(keyedFirst));
-            lanes[lane + 1] = unchecked(lanes[lane + 1] + first + MultiplyHalves(keyedSecond));
-        }
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ReadWord(ReadOnlySpan<byte> value) => BinaryPrimitives.ReadUInt64LittleEndian(value);
 
     private static void Scramble(Span<ulong> lanes, ReadOnlySpan<byte> secret)
     {
@@ -179,37 +212,5 @@ internal static class XxHash3
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong MixPair(ReadOnlySpan<byte> data, ReadOnlySpan<byte> secret, ulong seed) =>
-        FoldProduct(ReadWord(data) ^ unchecked(ReadWord(secret) + seed), ReadWord(data[8..]) ^ unchecked(ReadWord(secret[8..]) - seed));
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong FoldProduct(ulong left, ulong right)
-    {
-        var high = Math.BigMul(left, right, out var low);
-        return high ^ low;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong MultiplyHalves(ulong word) => ulong.CreateTruncating(uint.CreateTruncating(word)) * (word >> 32);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong ReadWord(ReadOnlySpan<byte> value) => BinaryPrimitives.ReadUInt64LittleEndian(value);
-
     private static ulong SecretDifference(int offset) => ReadWord(Secret[offset..]) ^ ReadWord(Secret[(offset + 8)..]);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong Finish(ulong value)
-    {
-        var mixed = unchecked((value ^ (value >> 37)) * 0x1656_6791_9E37_79F9UL);
-        return mixed ^ (mixed >> 32);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong FinishSmall(ulong value)
-    {
-        var mixed = unchecked((value ^ (value >> 33)) * Prime2);
-        mixed = unchecked((mixed ^ (mixed >> 29)) * Prime3);
-        return mixed ^ (mixed >> 32);
-    }
 }

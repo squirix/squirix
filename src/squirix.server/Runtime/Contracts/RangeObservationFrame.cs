@@ -11,8 +11,10 @@ internal sealed class RangeObservationFrame : WireMessage
     internal const int MaximumPayload = (8 * 1024 * 1024) - 128;
 
     internal static WireParser<RangeObservationFrame> Parser { get; } = new(Read);
-    internal required RangeObservationScope Scope { get; init; }
+
     internal ReadOnlyMemory<byte> Payload { get; init; }
+
+    internal required RangeObservationScope Scope { get; init; }
 
     internal override void Encode(ref WireWriter writer)
     {
@@ -32,8 +34,7 @@ internal sealed class RangeObservationFrame : WireMessage
 
     private static RangeObservationFrame Read(ref WireReader reader)
     {
-        if (reader.Remaining > MaximumPayload + 128 || !reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) ||
-            reader.Byte() != 1 || reader.Byte() != "O"u8[0])
+        if (reader.Remaining > MaximumPayload + 128 || !reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) || reader.Byte() != 1 || reader.Byte() != "O"u8[0])
             throw new InvalidDataException("Invalid placement observation envelope.");
 
         var result = new RangeObservationFrame
@@ -54,9 +55,8 @@ internal sealed class RangeObservationFrame : WireMessage
 
     private void Validate()
     {
-        if (Scope.Cluster == Guid.Empty || Scope.Revision == 0 || Scope.MapRevision == 0 || Scope.Term == 0 ||
-            Scope.Coordinator == Guid.Empty || Scope.Host == Guid.Empty || Scope.Request == Guid.Empty ||
-            Payload.Length > MaximumPayload)
+        if (Scope.Cluster == Guid.Empty || Scope.Revision == 0 || Scope.MapRevision == 0 || Scope.Term == 0 || Scope.Coordinator == Guid.Empty || Scope.Host == Guid.Empty ||
+            Scope.Request == Guid.Empty || Payload.Length > MaximumPayload)
             throw new InvalidDataException("Missing observation scope or oversized response.");
     }
 }

@@ -11,28 +11,6 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Derives local ownership from the founding map and the published transfer history.</summary>
 internal static class RangeImageOwnership
 {
-    internal static RangeQuotaShare? QuotaFor(CatalogCheckpoint? catalog, Guid group) =>
-        catalog?.Ranges?.Metadata.NamespaceQuota is { } policy
-            ? new RangeQuotaShare(policy.Limit, policy.Initial(catalog.ClusterId, group))
-            : null;
-
-    internal static RangeGroupImage WithInitial(RangeGroupImage image, CatalogCheckpoint? catalog)
-    {
-        if (image.Quota == null && QuotaFor(catalog, image.Group) is { } quota)
-        {
-            quota.Validate(image.Grants);
-            image = image with { Quota = quota };
-        }
-
-        return catalog?.Ranges switch
-        {
-            null => image,
-            _ when image.Owned.Length != 0 || image.History.Length != 0 => image,
-            { Revision: > 0 } => Initial(image, catalog),
-            _ => WithFounder(image, catalog),
-        };
-    }
-
     internal static RangeGroupImage Add(RangeGroupImage image, in RangeRoute route)
     {
         var owned = new List<RangeRoute>(image.Owned);
@@ -58,16 +36,32 @@ internal static class RangeImageOwnership
         return image with { Owned = [.. owned] };
     }
 
+    internal static RangeQuotaShare? QuotaFor(CatalogCheckpoint? catalog, Guid group) => catalog?.Ranges?.Metadata.NamespaceQuota is { } policy
+        ? new RangeQuotaShare(policy.Limit, policy.Initial(catalog.ClusterId, group))
+        : null;
+
     internal static RangeGroupImage Remove(RangeGroupImage image, in RangeRoute route)
     {
         var owned = new List<RangeRoute>(image.Owned);
-        return !owned.Remove(route)
-            ? throw new InvalidDataException("Cannot retire a different range generation.")
-            : image with { Owned = [.. owned] };
+        return !owned.Remove(route) ? throw new InvalidDataException("Cannot retire a different range generation.") : image with { Owned = [.. owned] };
     }
 
-    private static RangeGroupImage WithFounder(RangeGroupImage image, CatalogCheckpoint catalog) =>
-        RangeInitialPlacement.Founder(catalog, image.Group) is { } route ? Add(image, in route) : image;
+    internal static RangeGroupImage WithInitial(RangeGroupImage image, CatalogCheckpoint? catalog)
+    {
+        if (image.Quota == null && QuotaFor(catalog, image.Group) is { } quota)
+        {
+            quota.Validate(image.Grants);
+            image = image with { Quota = quota };
+        }
+
+        return catalog?.Ranges switch
+        {
+            null => image,
+            _ when image.Owned.Length != 0 || image.History.Length != 0 => image,
+            { Revision: > 0 } => Initial(image, catalog),
+            _ => WithFounder(image, catalog),
+        };
+    }
 
     private static RangeGroupImage Initial(RangeGroupImage image, CatalogCheckpoint catalog)
     {
@@ -94,4 +88,7 @@ internal static class RangeImageOwnership
 
         return image;
     }
+
+    private static RangeGroupImage WithFounder(RangeGroupImage image, CatalogCheckpoint catalog) =>
+        RangeInitialPlacement.Founder(catalog, image.Group) is { } route ? Add(image, in route) : image;
 }

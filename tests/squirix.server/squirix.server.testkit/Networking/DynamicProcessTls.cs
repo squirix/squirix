@@ -18,6 +18,10 @@ internal static class DynamicProcessTls
 
     private static readonly ConcurrentDictionary<int, byte> NativePorts = new();
 
+    internal static SslClientAuthenticationOptions CreateClientOptions() => new() { RemoteCertificateValidationCallback = Validate };
+
+    internal static SslClientAuthenticationOptions? ForNativeEndpoint(Uri endpoint) => endpoint.IsLoopback && NativePorts.ContainsKey(endpoint.Port) ? CreateClientOptions() : null;
+
     internal static void RegisterNativePort(int port)
     {
         if (!NativePorts.TryAdd(port, 0))
@@ -26,32 +30,7 @@ internal static class DynamicProcessTls
 
     internal static void ReleaseNativePort(int port) => _ = NativePorts.TryRemove(port, out _);
 
-    internal static SslClientAuthenticationOptions? ForNativeEndpoint(Uri endpoint) =>
-        endpoint.IsLoopback && NativePorts.ContainsKey(endpoint.Port) ? CreateClientOptions() : null;
-
-    internal static SslClientAuthenticationOptions CreateClientOptions() =>
-        new() { RemoteCertificateValidationCallback = Validate };
-
-    internal static Task WriteCertificateAsync(string path, CancellationToken token) =>
-        File.WriteAllBytesAsync(path, Certificates.Value.Pfx, token);
-
-    private static bool Validate(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
-    {
-        _ = sender;
-        _ = chain;
-        if (certificate is not X509Certificate2 leaf || (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != SslPolicyErrors.None)
-            return false;
-
-        using var root = X509CertificateLoader.LoadCertificate(Certificates.Value.Root);
-        using var scopedChain = new X509Chain();
-        var policy = scopedChain.ChainPolicy;
-        policy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-        policy.RevocationMode = X509RevocationMode.NoCheck;
-        policy.DisableCertificateDownloads = true;
-        _ = policy.CustomTrustStore.Add(root);
-        _ = policy.ApplicationPolicy.Add(new Oid(ServerAuthentication));
-        return scopedChain.Build(leaf);
-    }
+    internal static Task WriteCertificateAsync(string path, CancellationToken token) => File.WriteAllBytesAsync(path, Certificates.Value.Pfx, token);
 
     private static Material CreateCertificates()
     {
@@ -75,6 +54,24 @@ internal static class DynamicProcessTls
         using var leaf = request.Create(ca, start, end, Guid.NewGuid().ToByteArray());
         using var server = leaf.CopyWithPrivateKey(key);
         return new Material(ca.RawData, server.Export(X509ContentType.Pfx));
+    }
+
+    private static bool Validate(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
+    {
+        _ = sender;
+        _ = chain;
+        if (certificate is not X509Certificate2 leaf || (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != SslPolicyErrors.None)
+            return false;
+
+        using var root = X509CertificateLoader.LoadCertificate(Certificates.Value.Root);
+        using var scopedChain = new X509Chain();
+        var policy = scopedChain.ChainPolicy;
+        policy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        policy.RevocationMode = X509RevocationMode.NoCheck;
+        policy.DisableCertificateDownloads = true;
+        _ = policy.CustomTrustStore.Add(root);
+        _ = policy.ApplicationPolicy.Add(new Oid(ServerAuthentication));
+        return scopedChain.Build(leaf);
     }
 
     private sealed record Material(byte[] Root, byte[] Pfx);

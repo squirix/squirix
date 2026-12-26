@@ -15,7 +15,8 @@ internal static class ReplicationDispatch
         {
             PeerOperation.AppendReplicaEntries => await service.AppendReplicaEntriesAsync(AppendReplicaEntriesRequest.Parser.ParseFrom(body.Span), context).ConfigureAwait(false),
             PeerOperation.GetReplicaStatus => await service.GetReplicaStatusAsync(GetReplicaStatusRequest.Parser.ParseFrom(body.Span), context).ConfigureAwait(false),
-            PeerOperation.OfferReplicaBootstrap => await service.OfferReplicaBootstrapAsync(OfferReplicaBootstrapRequest.Parser.ParseFrom(body.Span), context).ConfigureAwait(false),
+            PeerOperation.OfferReplicaBootstrap => await service.OfferReplicaBootstrapAsync(OfferReplicaBootstrapRequest.Parser.ParseFrom(body.Span), context)
+                                                                .ConfigureAwait(false),
             PeerOperation.TransferLeadership => await service.TransferLeadershipAsync(LeadershipTransferRequest.Parser.ParseFrom(body.Span), context).ConfigureAwait(false),
             PeerOperation.TransferPreVote => await service.PreVoteAsync(ReplicaVoteRequest.Parser.ParseFrom(body.Span), context, true).ConfigureAwait(false),
             PeerOperation.PreVote => await service.PreVoteAsync(ReplicaVoteRequest.Parser.ParseFrom(body.Span), context).ConfigureAwait(false),

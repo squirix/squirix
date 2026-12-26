@@ -19,35 +19,9 @@ namespace Squirix.UnitTests;
 /// <summary>Only native calls and redirects bound to a range may cross the SDK wire boundary.</summary>
 public sealed class NativeRangeWireTests
 {
-    private const string Group = "00000000000000000000000000000001";
     private const string Address = "https://localhost:55812/";
+    private const string Group = "00000000000000000000000000000001";
     private const string Key = "key{tag}";
-
-    /// <summary>A complete legacy request with a valid operation body cannot bypass range validation.</summary>
-    [Test]
-    public void RejectsLegacyDirectCall()
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new WireWriter(buffer);
-        writer.Byte(1);
-        writer.UInt32(Unsafe.BitCast<BinaryOperation, uint>(BinaryOperation.GetDistributed));
-        WriteLegacyHint(ref writer);
-        writer.Raw(Request().ToByteArray());
-        _ = ExceptionAssert.For<InvalidDataException>().Throws(
-            buffer.WrittenMemory,
-            static frame => _ = ClusterDirectCall.Parser.ParseFrom(frame.Span));
-    }
-
-    /// <summary>Missing coordinates cannot implicitly downgrade either message to v1.</summary>
-    [Test]
-    public void RejectsMissingRangeOnEncode()
-    {
-        var hint = new ClusterDirectHint(Group, 3, 4);
-        var call = new ClusterDirectCall { Operation = BinaryOperation.GetDistributed, Hint = hint, PayloadMessage = Request() };
-        var redirect = new ClusterNativeRedirect { Hint = hint, Address = Address };
-        _ = ExceptionAssert.For<InvalidDataException>().Throws(call, static value => _ = value.ToByteArray());
-        _ = ExceptionAssert.For<InvalidDataException>().Throws(redirect, static value => _ = value.ToByteArray());
-    }
 
     /// <summary>A legacy redirect in a normal error reply must neither retarget a call nor trigger transport retries.</summary>
     /// <param name="slot">An endpoint of the former slot space.</param>
@@ -66,13 +40,34 @@ public sealed class NativeRangeWireTests
 
         await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(1), 3, TimeSpan.Zero, TimeSpan.Zero);
         var attempts = 0;
-        var call = policy.ExecuteAsync(
-            (error, _) => ++attempts == 1 ? ValueTask.FromException<int>(error) : ValueTask.FromResult(42),
-            failure,
-            token);
+        var call = policy.ExecuteAsync((error, _) => ++attempts == 1 ? ValueTask.FromException<int>(error) : ValueTask.FromResult(42), failure, token);
         var caught = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(call, TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(caught.StatusCode).IsEqualTo(CacheTransportStatusCode.DataLoss);
         _ = await Assert.That(attempts).IsEqualTo(1);
+    }
+
+    /// <summary>A complete legacy request with a valid operation body cannot bypass range validation.</summary>
+    [Test]
+    public void RejectsLegacyDirectCall()
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new WireWriter(buffer);
+        writer.Byte(1);
+        writer.UInt32(Unsafe.BitCast<BinaryOperation, uint>(BinaryOperation.GetDistributed));
+        WriteLegacyHint(ref writer);
+        writer.Raw(Request().ToByteArray());
+        _ = ExceptionAssert.For<InvalidDataException>().Throws(buffer.WrittenMemory, static frame => _ = ClusterDirectCall.Parser.ParseFrom(frame.Span));
+    }
+
+    /// <summary>Missing coordinates cannot implicitly downgrade either message to v1.</summary>
+    [Test]
+    public void RejectsMissingRangeOnEncode()
+    {
+        var hint = new ClusterDirectHint(Group, 3, 4);
+        var call = new ClusterDirectCall { Operation = BinaryOperation.GetDistributed, Hint = hint, PayloadMessage = Request() };
+        var redirect = new ClusterNativeRedirect { Hint = hint, Address = Address };
+        _ = ExceptionAssert.For<InvalidDataException>().Throws(call, static value => _ = value.ToByteArray());
+        _ = ExceptionAssert.For<InvalidDataException>().Throws(redirect, static value => _ = value.ToByteArray());
     }
 
     /// <summary>Preserve the full range identity, attempt and clear revision in both directions.</summary>
@@ -108,19 +103,12 @@ public sealed class NativeRangeWireTests
         _ = await Assert.That(failure.Status.Redirect.Address).IsEqualTo(Address);
     }
 
-    private static GetDistributedAsyncRequest Request() => new()
+    private static SquirixTransportException DecodeFailure(byte[] frame)
     {
-        CacheName = "cache",
-        Key = Key,
-        OperationId = "019f185fa20070008000000000000001",
-    };
-
-    private static void WriteLegacyHint(ref WireWriter writer)
-    {
-        writer.Text(Group);
-        writer.Unsigned(3);
-        writer.Unsigned(4);
-        writer.Boolean(false);
+        var error = new BinaryCallError { Detail = ClusterNativeRedirect.Detail };
+        error.Trailers.Add(new BinaryCallError.Types.Trailer { Key = ClusterNativeRedirect.Trailer, Binary = frame });
+        var status = Unsafe.BitCast<CacheTransportStatusCode, int>(CacheTransportStatusCode.FailedPrecondition);
+        return BinaryClientProtocol.ParseReply(GetDistributedAsyncResponse.Parser, status, error.ToByteArray()).Failure!;
     }
 
     private static byte[] LegacyRedirect(uint slot)
@@ -134,11 +122,18 @@ public sealed class NativeRangeWireTests
         return [.. buffer.WrittenSpan];
     }
 
-    private static SquirixTransportException DecodeFailure(byte[] frame)
+    private static GetDistributedAsyncRequest Request() => new()
     {
-        var error = new BinaryCallError { Detail = ClusterNativeRedirect.Detail };
-        error.Trailers.Add(new BinaryCallError.Types.Trailer { Key = ClusterNativeRedirect.Trailer, Binary = frame });
-        var status = Unsafe.BitCast<CacheTransportStatusCode, int>(CacheTransportStatusCode.FailedPrecondition);
-        return BinaryClientProtocol.ParseReply(GetDistributedAsyncResponse.Parser, status, error.ToByteArray()).Failure!;
+        CacheName = "cache",
+        Key = Key,
+        OperationId = "019f185fa20070008000000000000001",
+    };
+
+    private static void WriteLegacyHint(ref WireWriter writer)
+    {
+        writer.Text(Group);
+        writer.Unsigned(3);
+        writer.Unsigned(4);
+        writer.Boolean(false);
     }
 }

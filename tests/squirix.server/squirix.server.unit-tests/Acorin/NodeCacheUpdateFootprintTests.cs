@@ -45,7 +45,9 @@ public sealed class NodeCacheUpdateFootprintTests : ServerUnitTestBase
         var tags = withTags ? new Dictionary<string, string>(StringComparer.Ordinal) { ["color"] = "blue", ["tier"] = "gold" }.ToFrozenDictionary(StringComparer.Ordinal) : null;
         cache.Set(Key, new SlotEntry<SlotValue>(SlotValue.FromText("initial"), 1, expiresUtc, tags: tags), cancellationToken);
 
-        var updated = jsonValue ? SlotValue.FromJson(Encoding.UTF8.GetBytes("""{"name":"value","items":[1,2,3],"nested":{"flag":true}}""")) : SlotValue.FromText("a different value");
+        var updated = jsonValue
+            ? SlotValue.FromJson(Encoding.UTF8.GetBytes("""{"name":"value","items":[1,2,3],"nested":{"flag":true}}"""))
+            : SlotValue.FromText("a different value");
         var updatedHere = cache.Update(Key, updated, cancellationToken);
 
         var stored = cache.GetEntryRaw(Key, cancellationToken);

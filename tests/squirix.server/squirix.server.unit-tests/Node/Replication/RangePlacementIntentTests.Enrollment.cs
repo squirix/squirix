@@ -43,9 +43,7 @@ public sealed partial class RangePlacementIntentTests
         _ = await Assert.That(SquirixPlacementHost.Confirmed(accepted, update)).IsTrue();
         _ = await Assert.That(SquirixPlacementHost.Confirmed(accepted, conflict)).IsFalse();
         _ = await Assert.That(ReferenceEquals(accepted, RangeDecisionLedger.Apply(accepted, conflict, 7, 3))).IsTrue();
-        _ = await Assert.That(ReferenceEquals(
-            accepted,
-            RangeDecisionLedger.Apply(accepted, conflict with { ExpectedRevision = 6 }, 7, 3))).IsTrue();
+        _ = await Assert.That(ReferenceEquals(accepted, RangeDecisionLedger.Apply(accepted, conflict with { ExpectedRevision = 6 }, 7, 3))).IsTrue();
         _ = await Assert.That(new SquirixPlacementHost(accepted, "delta").Capacity.DiskBytes).IsEqualTo(100L);
         _ = await Assert.That(accepted.Ranges!.Routes[0]).IsEqualTo(state.Ranges!.Routes[0]);
         _ = await Assert.That(accepted.Groups!.FindPlacement(Group)!.EffectiveVoters.AsSpan().Contains("delta")).IsFalse();
@@ -71,25 +69,27 @@ public sealed partial class RangePlacementIntentTests
         var update = allowed.Update(admitted)!;
         var host = update.Host!;
         foreach (var invalid in new[]
-        {
-            host with { Host = "ALPHA" }, host with { Domain = " invalid" }, host with { Host = "wrong\uD800" },
-            host with { Foreground = null }, host with { Foreground = host.Foreground! with { ControlP99Ticks = 0 } },
-            host with { Foreground = host.Foreground with { ReservedDiskBytesPerSecond = host.Foreground.DiskBytesPerSecond } },
-            host with { Capacity = host.Capacity with { Cpu = 0 } }, host with { LeaderLimit = host.ReplicaLimit + 1 },
-            host with { Reserved = host.Reserved with { Disk = 78 } },
-            host with { PerReplica = host.PerReplica with { Memory = 26 } },
-            host with { PerReplica = host.PerReplica with { Network = 11 } },
-        })
+                 {
+                     host with { Host = "ALPHA" }, host with { Domain = " invalid" }, host with { Host = "wrong\uD800" },
+                     host with { Foreground = null }, host with { Foreground = host.Foreground! with { ControlP99Ticks = 0 } },
+                     host with { Foreground = host.Foreground with { ReservedDiskBytesPerSecond = host.Foreground.DiskBytesPerSecond } },
+                     host with { Capacity = host.Capacity with { Cpu = 0 } }, host with { LeaderLimit = host.ReplicaLimit + 1 },
+                     host with { Reserved = host.Reserved with { Disk = 78 } },
+                     host with { PerReplica = host.PerReplica with { Memory = 26 } },
+                     host with { PerReplica = host.PerReplica with { Network = 11 } },
+                 })
         {
             var next = RangeDecisionLedger.Apply(admitted, update with { Host = invalid }, 6, 1);
             _ = await Assert.That(ReferenceEquals(next, admitted)).IsTrue();
         }
 
         var budget = admitted.Ranges!.Metadata.Budget!;
-        var malformed = PlacementSetup.WithBudget(admitted with { Revision = 6 }, budget with
-        {
-            Hosts = budget.Hosts.Add(host with { EnrolledAt = 6, Foreground = null }),
-        });
+        var malformed = PlacementSetup.WithBudget(
+            admitted with { Revision = 6 },
+            budget with
+            {
+                Hosts = budget.Hosts.Add(host with { EnrolledAt = 6, Foreground = null }),
+            });
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(malformed, static item => item.Validate());
         allowed.ControlRequestsPerSecond = 0;
         _ = await Assert.That(allowed.Update(admitted)).IsNull();

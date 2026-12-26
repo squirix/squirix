@@ -37,7 +37,7 @@ internal sealed class PressureException : Exception
 
     internal long? BackingWriteLimit { get; }
 
-    internal bool? WasCritical { get; }
-
     internal bool IsTryAdd { get; }
+
+    internal bool? WasCritical { get; }
 }

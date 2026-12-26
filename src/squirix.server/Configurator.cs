@@ -205,6 +205,16 @@ public static class Configurator
     public static Task<SquirixServerOptions> LoadAsync(string settingsFilePath, CancellationToken cancellationToken = default) =>
         LoadHostingSettingsAsync(settingsFilePath, MissingCluster.Reject, cancellationToken);
 
+    /// <summary>Attempts to load <c language="csharp">Squirix:Cluster</c> from a settings file.</summary>
+    /// <param name="path">Path to the settings JSON file.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>
+    /// A tuple where <c language="csharp">Success</c> is <see langword="true" /> when loading and validation succeed,
+    /// <c language="csharp">Options</c> holds the validated options, and <c language="csharp">Error</c> holds failure text when applicable.
+    /// </returns>
+    public static Task<(bool Success, SquirixServerOptions? Options, string? Error)> LoadFromFileAsync(string path, CancellationToken cancellationToken = default) =>
+        LoadFromFileAsync(path, MissingCluster.Reject, false, cancellationToken);
+
     /// <summary>Loads settings from the discovered settings file or, when no settings file exists, creates ephemeral local defaults.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Validated server options.</returns>
@@ -241,19 +251,12 @@ public static class Configurator
     /// <exception cref="ArgumentException">Thrown when the path is empty, contains invalid characters, or has <c language="csharp">.</c> / <c language="csharp">..</c> segments.</exception>
     public static string ResolveValidatedFilePath(string path) => FilePathValidator.ResolveValidatedFilePath(path);
 
-    /// <summary>Attempts to load <c language="csharp">Squirix:Cluster</c> from a settings file.</summary>
-    /// <param name="path">Path to the settings JSON file.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>
-    /// A tuple where <c language="csharp">Success</c> is <see langword="true" /> when loading and validation succeed,
-    /// <c language="csharp">Options</c> holds the validated options, and <c language="csharp">Error</c> holds failure text when applicable.
-    /// </returns>
-    public static Task<(bool Success, SquirixServerOptions? Options, string? Error)> LoadFromFileAsync(string path, CancellationToken cancellationToken = default) =>
-        LoadFromFileAsync(path, MissingCluster.Reject, false, cancellationToken);
-
     /// <summary>Validates cluster and, when <paramref name="strict" /> is <see langword="true" />, optional settings sections.</summary>
     /// <param name="settingsFilePath">Path to the settings JSON file.</param>
-    /// <param name="strict">When <see langword="true" />, also validates <c language="csharp">MemoryPressure</c>, <c language="csharp">Snapshot</c>, and <c language="csharp">PrometheusMetrics</c> sections.</param>
+    /// <param name="strict">
+    /// When <see langword="true" />, also validates <c language="csharp">MemoryPressure</c>, <c language="csharp">Snapshot</c>, and
+    /// <c language="csharp">PrometheusMetrics</c> sections.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>
     /// A tuple where <c language="csharp">Success</c> is <see langword="true" /> when validation succeeds and <c language="csharp">Error</c> holds failure text when applicable.
@@ -308,12 +311,34 @@ public static class Configurator
         };
     }
 
+    private static SquirixServerOptions CreateDefaultOptions(MissingCluster missingCluster)
+    {
+        if (missingCluster != MissingCluster.UseEphemeralDefaults)
+            return new SquirixServerOptions();
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        try
+        {
+            listener.Start();
+            return listener.LocalEndpoint is IPEndPoint endpoint
+                ? new SquirixServerOptions { Uri = new Uri(InvariantDigitStrings.FormatTcpOrigin("localhost", endpoint.Port)) }
+                : throw new InvalidOperationException("TcpListener did not expose a local IPEndPoint.");
+        }
+        finally
+        {
+            try
+            {
+                listener.Stop();
+            }
+            catch (Exception exception) when (exception is ObjectDisposedException or SocketException)
+            {
+                // Best-effort probe cleanup: the listener is disposed right after and a failed release changes nothing.
+            }
+        }
+    }
+
     private static async Task<(bool Success, SquirixServerOptions? Options, string? Error)> LoadFromFileAsync(
-        string path,
-        MissingCluster missingCluster,
-        bool applyRespEnvironment,
-        CancellationToken cancellationToken,
-        bool validateAfterOverrides = false)
+        string path, MissingCluster missingCluster, bool applyRespEnvironment, CancellationToken cancellationToken, bool validateAfterOverrides = false)
     {
         string validatedPath;
         try
@@ -375,7 +400,11 @@ public static class Configurator
         }
     }
 
-    private static async Task<SquirixServerOptions> LoadHostingSettingsAsync(string? path, MissingCluster missingCluster, CancellationToken cancellationToken, bool validateAfterOverrides = false)
+    private static async Task<SquirixServerOptions> LoadHostingSettingsAsync(
+        string? path,
+        MissingCluster missingCluster,
+        CancellationToken cancellationToken,
+        bool validateAfterOverrides = false)
     {
         if (path == null)
         {
@@ -393,32 +422,6 @@ public static class Configurator
         options.PrometheusMetricsEnabled = metrics.Enabled;
         options.PrometheusMetricsPath = metrics.Path;
         return options;
-    }
-
-    private static SquirixServerOptions CreateDefaultOptions(MissingCluster missingCluster)
-    {
-        if (missingCluster != MissingCluster.UseEphemeralDefaults)
-            return new SquirixServerOptions();
-
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        try
-        {
-            listener.Start();
-            return listener.LocalEndpoint is IPEndPoint endpoint
-                ? new SquirixServerOptions { Uri = new Uri(InvariantDigitStrings.FormatTcpOrigin("localhost", endpoint.Port)) }
-                : throw new InvalidOperationException("TcpListener did not expose a local IPEndPoint.");
-        }
-        finally
-        {
-            try
-            {
-                listener.Stop();
-            }
-            catch (Exception exception) when (exception is ObjectDisposedException or SocketException)
-            {
-                // Best-effort probe cleanup: the listener is disposed right after and a failed release changes nothing.
-            }
-        }
     }
 
     private static class RespSettings

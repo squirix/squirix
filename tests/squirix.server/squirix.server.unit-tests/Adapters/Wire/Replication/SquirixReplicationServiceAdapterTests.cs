@@ -56,9 +56,7 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     {
         MtlsOptions? mtlsOptions = null;
 
-        _ = NodeExceptionAssert.For<ArgumentNullException>().Throws(
-            mtlsOptions,
-            static mtls => _ = new SquirixReplicationServiceAdapter(CreateTopology(), mtls!, null));
+        _ = NodeExceptionAssert.For<ArgumentNullException>().Throws(mtlsOptions, static mtls => _ = new SquirixReplicationServiceAdapter(CreateTopology(), mtls!, null));
     }
 
     /// <summary>Verifies that a disabled mTLS material makes the internal listener unavailable.</summary>
@@ -66,10 +64,17 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     [Test]
     public async Task DisabledMtlsMaterialIsRejected(CancellationToken cancellationToken)
     {
-        var adapter = new SquirixReplicationServiceAdapter(CreateTopology(), new MtlsOptions { InternalListenPort = 6001 }, ReplicationPeers.Create(CreateTopology(), MtlsCertificate.Load(new MtlsOptions(), null, false), TimeProvider.System));
+        var adapter = new SquirixReplicationServiceAdapter(
+            CreateTopology(),
+            new MtlsOptions { InternalListenPort = 6001 },
+            ReplicationPeers.Create(CreateTopology(), MtlsCertificate.Load(new MtlsOptions(), null, false), TimeProvider.System));
         var request = new GetReplicaStatusRequest { Header = CreateValidHeader() };
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(adapter.GetReplicaStatusAsync(request, new PeerCallContext()), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            adapter.GetReplicaStatusAsync(request, new PeerCallContext()),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.Unavailable);
     }
@@ -115,33 +120,6 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
         _ = await Assert.That(result.RefusalCode).IsEqualTo(RefusalCodes.NotReady);
     }
 
-    /// <summary>Verifies that the refusing stub of a node without groups reports no memory pressure, even when the node is at critical pressure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StubRefusalReportsNoMemoryPressureAsync(CancellationToken cancellationToken)
-    {
-        var peer = new ServerPeer { NodeId = "node-a", Uri = new Uri("https://localhost:6001") };
-        var topology = new TopologyOptions(peer);
-        var mtls = new MtlsOptions { InternalListenPort = 6001 };
-        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
-        using var peerCertificate = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, peer.NodeId);
-        using var mtlsMaterial = MtlsCertificate.Create(peerCertificate, bundle.Ca);
-        var pressure = new SwitchableMemoryPressure();
-        pressure.Set(true);
-        var adapter = new SquirixReplicationServiceAdapter(topology, mtls, ReplicationPeers.Create(topology, mtlsMaterial, TimeProvider.System), memoryPressure: pressure);
-        var request = new AppendReplicaEntriesRequest { Header = new EnvelopeHeader { SchemaVersion = EnvelopeSchema.Version, SenderNodeId = peer.NodeId, LeaderNodeId = peer.NodeId } };
-        var httpContext = new PeerCallContext
-        {
-            LocalPort = mtls.InternalListenPort,
-            ClientCertificate = peerCertificate,
-            InternalListener = true,
-        };
-
-        var result = await adapter.AppendReplicaEntriesAsync(request, httpContext);
-
-        _ = await Assert.That((result.Success, result.RefusalCode, result.MemoryPressure)).IsEqualTo((false, RefusalCodes.NotReady, false));
-    }
-
     /// <summary>Verifies that a call on an open connection whose certificate expired since its first call is unauthenticated.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -163,7 +141,11 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
 
         _ = await adapter.GetReplicaStatusAsync(request, httpContext);
         clock.Advance(TimeSpan.FromHours(2));
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(adapter.GetReplicaStatusAsync(request, httpContext), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            adapter.GetReplicaStatusAsync(request, httpContext),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.Unauthenticated);
     }
@@ -181,7 +163,11 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
             InternalListener = true,
         };
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(fixture.Adapter.GetReplicaStatusAsync(request, httpContext), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            fixture.Adapter.GetReplicaStatusAsync(request, httpContext),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.Unauthenticated);
     }
@@ -193,7 +179,11 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
     {
         using var fixture = await CreateAdapterAsync(cancellationToken);
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(fixture.Adapter.GetReplicaStatusAsync(new GetReplicaStatusRequest(), fixture.CreateHttpContext()), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            fixture.Adapter.GetReplicaStatusAsync(new GetReplicaStatusRequest(), fixture.CreateHttpContext()),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
     }
@@ -209,7 +199,11 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
             Header = new EnvelopeHeader { SchemaVersion = EnvelopeSchema.Version, SenderNodeId = " " },
         };
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(fixture.Adapter.GetReplicaStatusAsync(request, fixture.CreateHttpContext()), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            fixture.Adapter.GetReplicaStatusAsync(request, fixture.CreateHttpContext()),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
     }
@@ -266,9 +260,40 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
         using var fixture = await CreateAdapterAsync(cancellationToken);
         var request = new GetReplicaStatusRequest { Header = CreateValidHeader("node-b") };
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(fixture.Adapter.GetReplicaStatusAsync(request, fixture.CreateHttpContext()), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            fixture.Adapter.GetReplicaStatusAsync(request, fixture.CreateHttpContext()),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.Unauthenticated);
+    }
+
+    /// <summary>Verifies that the refusing stub of a node without groups reports no memory pressure, even when the node is at critical pressure.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StubRefusalReportsNoMemoryPressureAsync(CancellationToken cancellationToken)
+    {
+        var peer = new ServerPeer { NodeId = "node-a", Uri = new Uri("https://localhost:6001") };
+        var topology = new TopologyOptions(peer);
+        var mtls = new MtlsOptions { InternalListenPort = 6001 };
+        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
+        using var peerCertificate = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, peer.NodeId);
+        using var mtlsMaterial = MtlsCertificate.Create(peerCertificate, bundle.Ca);
+        var pressure = new SwitchableMemoryPressure();
+        pressure.Set(true);
+        var adapter = new SquirixReplicationServiceAdapter(topology, mtls, ReplicationPeers.Create(topology, mtlsMaterial, TimeProvider.System), memoryPressure: pressure);
+        var request = new AppendReplicaEntriesRequest { Header = new EnvelopeHeader { SchemaVersion = EnvelopeSchema.Version, SenderNodeId = peer.NodeId, LeaderNodeId = peer.NodeId } };
+        var httpContext = new PeerCallContext
+        {
+            LocalPort = mtls.InternalListenPort,
+            ClientCertificate = peerCertificate,
+            InternalListener = true,
+        };
+
+        var result = await adapter.AppendReplicaEntriesAsync(request, httpContext);
+
+        _ = await Assert.That((result.Success, result.RefusalCode, result.MemoryPressure)).IsEqualTo((false, RefusalCodes.NotReady, false));
     }
 
     /// <summary>Verifies that a certificate not bound to a configured peer is unauthenticated.</summary>
@@ -291,7 +316,11 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
             InternalListener = true,
         };
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(adapter.GetReplicaStatusAsync(request, httpContext), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            adapter.GetReplicaStatusAsync(request, httpContext),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.Unauthenticated);
     }
@@ -307,7 +336,11 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
             Header = new EnvelopeHeader { SchemaVersion = 99, SenderNodeId = "node-a" },
         };
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(fixture.Adapter.GetReplicaStatusAsync(request, fixture.CreateHttpContext()), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            fixture.Adapter.GetReplicaStatusAsync(request, fixture.CreateHttpContext()),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
     }
@@ -322,7 +355,11 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
         _ = await fixture.Adapter.GetReplicaStatusAsync(new GetReplicaStatusRequest { Header = CreateValidHeader() }, httpContext);
         var request = new GetReplicaStatusRequest { Header = CreateValidHeader("node-c") };
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(fixture.Adapter.GetReplicaStatusAsync(request, httpContext), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            fixture.Adapter.GetReplicaStatusAsync(request, httpContext),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.Unauthenticated);
     }
@@ -341,7 +378,11 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
             InternalListener = true,
         };
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(fixture.Adapter.GetReplicaStatusAsync(request, httpContext), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            fixture.Adapter.GetReplicaStatusAsync(request, httpContext),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
     }

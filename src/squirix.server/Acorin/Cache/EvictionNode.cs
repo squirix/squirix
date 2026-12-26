@@ -15,19 +15,19 @@ internal sealed class EvictionNode<T>
         Scope = scope;
     }
 
+    internal EvictionNode<T>? Newer { get; set; }
+
     internal CacheSlot<T> Occupant { get; set; }
 
-    internal EvictionScope<T> Scope { get; }
-
     internal EvictionNode<T>? Older { get; set; }
-
-    internal EvictionNode<T>? Newer { get; set; }
 
     internal int Position
     {
         get => Volatile.Read(ref field);
         set => Volatile.Write(ref field, value);
     }
+
+    internal EvictionScope<T> Scope { get; }
 
     internal long Stamp => Volatile.Read(ref _stamp);
 

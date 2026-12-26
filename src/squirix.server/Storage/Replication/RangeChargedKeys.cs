@@ -15,16 +15,6 @@ internal static class RangeChargedKeys
         return order == 0 ? string.CompareOrdinal(left, right) : order;
     });
 
-    internal static void Write(ref WireWriter writer, RangeGrantState[] grants)
-    {
-        foreach (var grant in grants)
-        {
-            writer.ItemCount(grant.Keys.Count, GroupSnapshotStore.DefaultMaxSnapshotBytes);
-            foreach (var key in grant.Keys)
-                writer.Text(key);
-        }
-    }
-
     internal static void Read(ref WireReader reader, RangeGrantState[] grants)
     {
         for (var i = 0; i < grants.Length; i++)
@@ -45,6 +35,16 @@ internal static class RangeChargedKeys
             }
 
             grants[i] = grants[i] with { Keys = keys.ToImmutable() };
+        }
+    }
+
+    internal static void Write(ref WireWriter writer, RangeGrantState[] grants)
+    {
+        foreach (var grant in grants)
+        {
+            writer.ItemCount(grant.Keys.Count, GroupSnapshotStore.DefaultMaxSnapshotBytes);
+            foreach (var key in grant.Keys)
+                writer.Text(key);
         }
     }
 }

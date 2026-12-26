@@ -45,7 +45,10 @@ internal static class PolicyOptions
     internal const long RfIdempotencyMaxOutcomeBytes = GroupIdempotencyState.DefaultMaxOutcomeBytes;
 
     /// <summary>The difference between the wall clocks of two nodes that group idempotency tolerates; operators keep node clocks within it.</summary>
-    /// <remarks>An outcome is aged on a node from the decision time the leader stamped, so a node clock that runs ahead by this much still keeps the outcome for the retry window the SDK needs.</remarks>
+    /// <remarks>
+    /// An outcome is aged on a node from the decision time the leader stamped, so a node clock that runs ahead by this much still keeps the outcome for the retry window the SDK
+    /// needs.
+    /// </remarks>
     internal static readonly TimeSpan RfIdempotencyClockSkewAllowance = TimeSpan.FromSeconds(10);
 
     /// <summary>The time after its decision an outcome is always replayable: twice the SDK operation deadline.</summary>
@@ -56,9 +59,9 @@ internal static class PolicyOptions
     /// </remarks>
     internal static readonly TimeSpan RfIdempotencyRetryWindow = RpcAttemptTimeout.OperationDeadline * 2;
 
-    /// <summary>Default RF>1 idempotency retention ticks included in the fingerprint: the retry window, with no longer soft retention.</summary>
-    internal static readonly long RfIdempotencyRetentionTicks = RfIdempotencyRetryWindow.Ticks;
-
     /// <summary>Default RF>1 minimum idempotency retention ticks (an outcome is always replayable this long) included in the fingerprint.</summary>
     internal static readonly long RfIdempotencyMinRetentionTicks = RfIdempotencyRetryWindow.Ticks;
+
+    /// <summary>Default RF>1 idempotency retention ticks included in the fingerprint: the retry window, with no longer soft retention.</summary>
+    internal static readonly long RfIdempotencyRetentionTicks = RfIdempotencyRetryWindow.Ticks;
 }

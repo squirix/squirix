@@ -11,16 +11,16 @@ namespace Squirix.Server.Node.Services;
 /// <summary>One collector per host. The sampler detaches a window before allocating or sorting snapshots.</summary>
 internal sealed class RangeTelemetry : IRangeDemandMeter
 {
-    private readonly Lock _gate = new();
     private readonly TimeProvider _clock;
+    private readonly Lock _gate = new();
     private Dictionary<(Guid Group, Guid Range), Counter> _active = [];
-    private RangeSamplingPolicy _policy;
     private Dictionary<Guid, RangeRoute>? _bounds;
-    private Dictionary<Guid, (Guid Target, ulong Through)>? _prefixes;
-    private long _start;
-    private long _sequence;
-    private bool _missing;
     private RangeObservation? _latest;
+    private bool _missing;
+    private RangeSamplingPolicy _policy;
+    private Dictionary<Guid, (Guid Target, ulong Through)>? _prefixes;
+    private long _sequence;
+    private long _start;
 
     internal RangeTelemetry(TimeProvider clock)
     {
@@ -80,8 +80,6 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
         }
     }
 
-    internal void Publish(RangeObservation? observation) => Volatile.Write(ref _latest, observation);
-
     internal void Applied(Guid group, Guid range, int bytes, bool expired, Guid? evictedRange, long elapsedTicks = 0)
     {
         lock (_gate)
@@ -104,23 +102,7 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
         }
     }
 
-    internal void Transfer(Guid group, Guid range, int bytes, long elapsedTicks = 0)
-    {
-        lock (_gate)
-        {
-            if (bytes < 0)
-            {
-                _missing = true;
-                return;
-            }
-
-            if (Get(group, range) is { } counter)
-            {
-                counter.Transfer = AddDuration(counter.Transfer, elapsedTicks);
-                counter.TransferBytes += bytes;
-            }
-        }
-    }
+    internal void Publish(RangeObservation? observation) => Volatile.Write(ref _latest, observation);
 
     internal RangeDemandWindow Rotate(RangeSamplingPolicy next, RangeCatalogState? catalog = null)
     {
@@ -152,8 +134,7 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
             start = _start;
             previous = _policy;
             var duration = _clock.GetElapsedTime(start, end);
-            complete = !_missing && previous.Valid && previous == next &&
-                duration >= RangeSamplingPolicy.Duration && duration < RangeSamplingPolicy.MaximumAge;
+            complete = !_missing && previous.Valid && previous == next && duration >= RangeSamplingPolicy.Duration && duration < RangeSamplingPolicy.MaximumAge;
             frozen = _active;
             _active = [];
             sequence = ++_sequence;
@@ -172,22 +153,22 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
         return new RangeDemandWindow(previous, sequence, start, end, complete, rows);
     }
 
-    private bool RecordLoad(Counter counter, Guid group, Guid range, ulong hash, bool write, long bytes)
+    internal void Transfer(Guid group, Guid range, int bytes, long elapsedTicks = 0)
     {
-        if (_bounds != null)
+        lock (_gate)
         {
-            if (!_bounds.TryGetValue(range, out var route) || hash < route.Start || hash >= route.End ||
-                (route.Owner != group && (_prefixes == null || !_prefixes.TryGetValue(range, out var prefix) ||
-                 prefix.Target != group || hash > prefix.Through)))
+            if (bytes < 0)
             {
                 _missing = true;
-                return false;
+                return;
             }
 
-            (counter.Load ??= new RangeLoadBins(route.Start, route.End)).Observe(hash, write, bytes);
+            if (Get(group, range) is { } counter)
+            {
+                counter.Transfer = AddDuration(counter.Transfer, elapsedTicks);
+                counter.TransferBytes += bytes;
+            }
         }
-
-        return true;
     }
 
     private long AddDuration(long sum, long ticks)
@@ -232,73 +213,90 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
         return counter;
     }
 
+    private bool RecordLoad(Counter counter, Guid group, Guid range, ulong hash, bool write, long bytes)
+    {
+        if (_bounds != null)
+        {
+            if (!_bounds.TryGetValue(range, out var route) || hash < route.Start || hash >= route.End || (route.Owner != group &&
+                                                                                                          (_prefixes == null || !_prefixes.TryGetValue(range, out var prefix) ||
+                                                                                                           prefix.Target != group || hash > prefix.Through)))
+            {
+                _missing = true;
+                return false;
+            }
+
+            (counter.Load ??= new RangeLoadBins(route.Start, route.End)).Observe(hash, write, bytes);
+        }
+
+        return true;
+    }
+
     private sealed class Counter
     {
-        internal int Events { get; set; }
-
-        internal long Service { get; set; }
+        internal long Ambiguous { get; set; }
 
         internal long Apply { get; set; }
 
-        internal long Transfer { get; set; }
-
-        internal long Reads { get; set; }
-
-        internal long Writes { get; set; }
-
         internal long Bytes { get; set; }
 
-        internal long Queue { get; set; }
-
-        internal long Refusals { get; set; }
-
-        internal long Failures { get; set; }
-
-        internal long Ambiguous { get; set; }
-
-        internal long Local { get; set; }
-
-        internal long Full { get; set; }
-
-        internal long ReplicaWrites { get; set; }
-
-        internal long ReplicaBytes { get; set; }
-
-        internal long Expirations { get; set; }
+        internal int Events { get; set; }
 
         internal long Evictions { get; set; }
 
-        internal long TransferBytes { get; set; }
+        internal long Expirations { get; set; }
 
-        internal RangeDemandSketch? Sketch { get; set; }
+        internal long Failures { get; set; }
+
+        internal long Full { get; set; }
 
         internal RangeLoadBins? Load { get; set; }
 
-        internal RangeDemand Snapshot(Guid group, Guid range) =>
-            new(
-                group,
-                range,
-                Reads,
-                Writes,
-                Bytes,
-                Queue,
-                Refusals,
-                Failures,
-                Ambiguous,
-                Local,
-                Full,
-                ReplicaWrites,
-                ReplicaBytes,
-                Expirations,
-                Evictions,
-                TransferBytes,
-                Sketch?.Histogram() ?? [],
-                Sketch?.Keys() ?? [])
-            {
-                ServiceTicks = Service,
-                ApplyTicks = Apply,
-                TransferTicks = Transfer,
-                Bins = Load?.Snapshot() ?? [],
-            };
+        internal long Local { get; set; }
+
+        internal long Queue { get; set; }
+
+        internal long Reads { get; set; }
+
+        internal long Refusals { get; set; }
+
+        internal long ReplicaBytes { get; set; }
+
+        internal long ReplicaWrites { get; set; }
+
+        internal long Service { get; set; }
+
+        internal RangeDemandSketch? Sketch { get; set; }
+
+        internal long Transfer { get; set; }
+
+        internal long TransferBytes { get; set; }
+
+        internal long Writes { get; set; }
+
+        internal RangeDemand Snapshot(Guid group, Guid range) => new(
+            group,
+            range,
+            Reads,
+            Writes,
+            Bytes,
+            Queue,
+            Refusals,
+            Failures,
+            Ambiguous,
+            Local,
+            Full,
+            ReplicaWrites,
+            ReplicaBytes,
+            Expirations,
+            Evictions,
+            TransferBytes,
+            Sketch?.Histogram() ?? [],
+            Sketch?.Keys() ?? [])
+        {
+            ServiceTicks = Service,
+            ApplyTicks = Apply,
+            TransferTicks = Transfer,
+            Bins = Load?.Snapshot() ?? [],
+        };
     }
 }

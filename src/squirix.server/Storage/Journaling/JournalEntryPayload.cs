@@ -63,7 +63,13 @@ internal static class JournalEntryPayload
         if (entry.Expiration != null)
             throw CreateRelativeExpirationException();
 
-        var length = CacheEntryCodec.ComputeEncodedLength(entry.ExpiresUtc, entry.Expiration, entry.Tags, value.EncodedLength, entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null);
+        var length = CacheEntryCodec.ComputeEncodedLength(
+            entry.ExpiresUtc,
+            entry.Expiration,
+            entry.Tags,
+            value.EncodedLength,
+            entry.ReplicaOrigin.IsKnown,
+            entry.InheritedVersion != null);
         var pooledBuffer = PayloadBuffer.Rent(length);
         try
         {

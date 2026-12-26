@@ -9,31 +9,13 @@ internal static class HandoffFields
     internal const int ImageChunkBytes = 256 * 1024;
     internal const int MaximumPlannedKeys = 64;
 
-    internal static void WriteGuid(ref WireWriter writer, Guid value)
-    {
-        Span<byte> bytes = stackalloc byte[16];
-        _ = value.TryWriteBytes(bytes, true, out _);
-        writer.Raw(bytes);
-    }
+    internal static HandoffBoundary? ReadBoundary(ref WireReader reader) => reader.Boolean() ? new HandoffBoundary(reader.Text(), reader.Text()) : null;
 
     internal static Guid ReadGuid(ref WireReader reader) => new(reader.ReadBytes(16, out _).Span, true);
 
-    internal static void WritePosition(ref WireWriter writer, HandoffLogPosition position)
-    {
-        writer.Unsigned(position.Index);
-        writer.Unsigned(position.Term);
-    }
+    internal static HandoffLogPosition? ReadOptionalPosition(ref WireReader reader) => reader.Boolean() ? ReadPosition(ref reader) : null;
 
     internal static HandoffLogPosition ReadPosition(ref WireReader reader) => new(reader.Unsigned(), reader.Unsigned());
-
-    internal static void WriteOptionalPosition(ref WireWriter writer, HandoffLogPosition? position)
-    {
-        writer.Boolean(position != null);
-        if (position is { } value)
-            WritePosition(ref writer, value);
-    }
-
-    internal static HandoffLogPosition? ReadOptionalPosition(ref WireReader reader) => reader.Boolean() ? ReadPosition(ref reader) : null;
 
     internal static void WriteBoundary(ref WireWriter writer, HandoffBoundary? boundary)
     {
@@ -45,5 +27,23 @@ internal static class HandoffFields
         writer.Text(boundary.Key);
     }
 
-    internal static HandoffBoundary? ReadBoundary(ref WireReader reader) => reader.Boolean() ? new HandoffBoundary(reader.Text(), reader.Text()) : null;
+    internal static void WriteGuid(ref WireWriter writer, Guid value)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        _ = value.TryWriteBytes(bytes, true, out _);
+        writer.Raw(bytes);
+    }
+
+    internal static void WriteOptionalPosition(ref WireWriter writer, HandoffLogPosition? position)
+    {
+        writer.Boolean(position != null);
+        if (position is { } value)
+            WritePosition(ref writer, value);
+    }
+
+    internal static void WritePosition(ref WireWriter writer, HandoffLogPosition position)
+    {
+        writer.Unsigned(position.Index);
+        writer.Unsigned(position.Term);
+    }
 }

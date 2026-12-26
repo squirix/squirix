@@ -13,36 +13,13 @@ internal static class RangeRetryCollection
 {
     /// <summary>Proposal scheduling only. Replicas always apply the full committed cutoff.</summary>
     private const int BatchSize = 8;
+
     private const long MaxDelay = 5 * TimeSpan.TicksPerSecond;
-
-    internal static bool HasEligible(
-        RangeGroupImage image, RangeTransferReplay replay, long cutoff, Guid previousBatch = default, RangeReceiptBudget? ordinaryWrite = null)
-    {
-        if (!replay.Matches(image) || replay.Pins(image.Applied.Index))
-            return false;
-
-        var cut = Boundary(image, replay, previousBatch);
-        var floors = BoundFloors(image, cut);
-        var batch = ordinaryWrite is { } used && previousBatch == Guid.Empty &&
-            used.Fits(RangeReceiptBudget.MaximumBytes / 2, RangeReceiptBudget.MaximumCount / 2);
-        var count = 0;
-        foreach (var receipt in image.Receipts)
-        {
-            if (EligibleFloor(image, replay, in receipt, cutoff, cut, floors, out _) < 0)
-                continue;
-
-            if (!batch || ++count >= BatchSize || receipt.ResolvedUtc!.Value.Ticks <= cutoff - MaxDelay)
-                return true;
-        }
-
-        return false;
-    }
 
     internal static RangeGroupImage Apply(RangeGroupImage image, RangeTransferReplay replay, RangeRetryRecord item, GroupIdempotencyState? outcomes)
     {
-        if (item.Cluster != image.Cluster || item.Group != image.Group || item.Configuration != image.Configuration ||
-            item.Position.Index != image.Applied.Index + 1 || !item.Position.Follows(image.Applied) ||
-            !replay.Matches(image) || replay.Pins(image.Applied.Index))
+        if (item.Cluster != image.Cluster || item.Group != image.Group || item.Configuration != image.Configuration || item.Position.Index != image.Applied.Index + 1 ||
+            !item.Position.Follows(image.Applied) || !replay.Matches(image) || replay.Pins(image.Applied.Index))
             throw new InvalidDataException("Receipt collection requires an unpinned predecessor in this group configuration.");
 
         var cut = Boundary(image, replay, item.PreviousBatch);
@@ -84,37 +61,25 @@ internal static class RangeRetryCollection
         return next;
     }
 
-    private static void ForgetCollected(RangeGroupImage image, GroupIdempotencyState? outcomes, int[] indices)
+    internal static bool HasEligible(RangeGroupImage image, RangeTransferReplay replay, long cutoff, Guid previousBatch = default, RangeReceiptBudget? ordinaryWrite = null)
     {
-        if (outcomes != null)
+        if (!replay.Matches(image) || replay.Pins(image.Applied.Index))
+            return false;
+
+        var cut = Boundary(image, replay, previousBatch);
+        var floors = BoundFloors(image, cut);
+        var batch = ordinaryWrite is { } used && previousBatch == Guid.Empty && used.Fits(RangeReceiptBudget.MaximumBytes / 2, RangeReceiptBudget.MaximumCount / 2);
+        var count = 0;
+        foreach (var receipt in image.Receipts)
         {
-            for (var i = 0; i < indices.Length; i++)
-            {
-                if (indices[i] < 0)
-                    outcomes.ForgetCollected(in image.Receipts[i]);
-            }
-        }
-    }
+            if (EligibleFloor(image, replay, in receipt, cutoff, cut, floors, out _) < 0)
+                continue;
 
-    private static Cut? Boundary(RangeGroupImage image, RangeTransferReplay replay, Guid previous)
-    {
-        if (previous == Guid.Empty)
-            return null;
-
-        var record = replay.Latest(previous);
-        if (record == null || record.Step is not (RangeTransferStep.Publish or RangeTransferStep.Retire) ||
-            record.Identity.Through is not { } cursor || record.Group != image.Group)
-            throw new InvalidDataException("A continuation requires its completed local batch.");
-
-        foreach (var later in replay.Participants)
-        {
-            if (later.Identity.Parent == record.Identity.Parent && later.Position.Index > record.Position.Index &&
-                later.Step is RangeTransferStep.Publish or RangeTransferStep.Retire)
-                throw new InvalidDataException("Receipt collection names a superseded batch boundary.");
+            if (!batch || ++count >= BatchSize || receipt.ResolvedUtc!.Value.Ticks <= cutoff - MaxDelay)
+                return true;
         }
 
-        var key = Convert.FromHexString(cursor.Key);
-        return new Cut(record.Identity, RangePartitioner.HashUtf8(key), Convert.FromHexString(cursor.Namespace), key);
+        return false;
     }
 
     /// <summary>
@@ -149,6 +114,27 @@ internal static class RangeRetryCollection
         return [.. result];
     }
 
+    private static Cut? Boundary(RangeGroupImage image, RangeTransferReplay replay, Guid previous)
+    {
+        if (previous == Guid.Empty)
+            return null;
+
+        var record = replay.Latest(previous);
+        if (record == null || record.Step is not (RangeTransferStep.Publish or RangeTransferStep.Retire) || record.Identity.Through is not { } cursor ||
+            record.Group != image.Group)
+            throw new InvalidDataException("A continuation requires its completed local batch.");
+
+        foreach (var later in replay.Participants)
+        {
+            if (later.Identity.Parent == record.Identity.Parent && later.Position.Index > record.Position.Index &&
+                later.Step is RangeTransferStep.Publish or RangeTransferStep.Retire)
+                throw new InvalidDataException("Receipt collection names a superseded batch boundary.");
+        }
+
+        var key = Convert.FromHexString(cursor.Key);
+        return new Cut(record.Identity, RangePartitioner.HashUtf8(key), Convert.FromHexString(cursor.Namespace), key);
+    }
+
     private static int EligibleFloor(
         RangeGroupImage image,
         RangeTransferReplay replay,
@@ -159,27 +145,43 @@ internal static class RangeRetryCollection
         out long issued)
     {
         issued = RangeRejectionFloor.IssuedAt(receipt.OperationId);
-        if (issued < 0 || issued > (cutoff - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond ||
-            receipt.CreatedUtc.Ticks > cutoff || receipt.ResolvedUtc is not { } resolved || resolved.Ticks > cutoff)
+        if (issued < 0 || issued > (cutoff - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond || receipt.CreatedUtc.Ticks > cutoff ||
+            receipt.ResolvedUtc is not { } resolved || resolved.Ticks > cutoff)
             return -1;
 
         var hash = RangePartitioner.HashUtf8(receipt.RoutingKey.Span);
         if (cut is { } boundary && hash >= boundary.Identity.Start && hash < boundary.Identity.End)
         {
-            var moved = hash < boundary.Hash || (hash == boundary.Hash &&
-                RangeTupleComparer.Compare(
-                    hash,
-                    WireReader.Utf8.GetBytes(receipt.OperationScope),
-                    receipt.RoutingKey.Span,
-                    hash,
-                    boundary.Name,
-                    boundary.Key) <= 0);
-            return moved == (image.Group == boundary.Identity.Target)
-                ? Find(floors, hash, boundary.Identity.Start, boundary.Identity.End)
-                : -1;
+            var moved = hash < boundary.Hash || (hash == boundary.Hash && RangeTupleComparer.Compare(
+                hash,
+                WireReader.Utf8.GetBytes(receipt.OperationScope),
+                receipt.RoutingKey.Span,
+                hash,
+                boundary.Name,
+                boundary.Key) <= 0);
+            return moved == (image.Group == boundary.Identity.Target) ? Find(floors, hash, boundary.Identity.Start, boundary.Identity.End) : -1;
         }
 
         return FindOwnedFloor(image, replay, floors, hash);
+    }
+
+    private static int Find(RangeRejectionFloor[] floors, ulong hash, ulong start, UInt128 end)
+    {
+        var low = 0;
+        var high = floors.Length;
+        while (low < high)
+        {
+            var i = low + ((high - low) / 2);
+            var floor = floors[i];
+            if (hash < floor.Start)
+                high = i;
+            else if (hash >= floor.End)
+                low = i + 1;
+            else
+                return floor.Start >= start && floor.End <= end ? i : -1;
+        }
+
+        throw new InvalidDataException("Missing rejection interval for an owned receipt.");
     }
 
     private static int FindOwnedFloor(RangeGroupImage image, RangeTransferReplay replay, RangeRejectionFloor[] floors, ulong hash)
@@ -202,23 +204,16 @@ internal static class RangeRetryCollection
         return -1;
     }
 
-    private static int Find(RangeRejectionFloor[] floors, ulong hash, ulong start, UInt128 end)
+    private static void ForgetCollected(RangeGroupImage image, GroupIdempotencyState? outcomes, int[] indices)
     {
-        var low = 0;
-        var high = floors.Length;
-        while (low < high)
+        if (outcomes != null)
         {
-            var i = low + ((high - low) / 2);
-            var floor = floors[i];
-            if (hash < floor.Start)
-                high = i;
-            else if (hash >= floor.End)
-                low = i + 1;
-            else
-                return floor.Start >= start && floor.End <= end ? i : -1;
+            for (var i = 0; i < indices.Length; i++)
+            {
+                if (indices[i] < 0)
+                    outcomes.ForgetCollected(in image.Receipts[i]);
+            }
         }
-
-        throw new InvalidDataException("Missing rejection interval for an owned receipt.");
     }
 
     private readonly record struct Cut(RangeTransferIdentity Identity, ulong Hash, byte[] Name, byte[] Key);

@@ -10,21 +10,26 @@ internal static partial class CatalogHandoffHost
     private sealed class TransferProgress
     {
         private readonly Stopwatch _elapsed = Stopwatch.StartNew();
-        private string _phase = "initial";
-        private string? _lastRetry;
-        private string? _source;
-        private string? _target;
-        private long _phaseStart;
-        private long _exportMs;
         private long _appendMs;
         private long _bytes;
+        private long _exportMs;
         private int _exports;
-        private int _retries;
+        private string? _lastRetry;
         private int _nextChunk;
+        private string _phase = "initial";
+        private long _phaseStart;
+        private int _retries;
+        private string? _source;
+        private string? _target;
 
-        public override string ToString() =>
-            $"phase={_phase} phaseMs={_elapsed.ElapsedMilliseconds - _phaseStart} exports={_exports} exportMs={_exportMs} " +
-            $"bytes={_bytes} nextChunk={_nextChunk} appendMs={_appendMs} source={_source} target={_target} retries={_retries} lastRetry={_lastRetry ?? "none"}";
+        public override string ToString() => $"phase={_phase} phaseMs={_elapsed.ElapsedMilliseconds - _phaseStart} exports={_exports} exportMs={_exportMs} " +
+                                             $"bytes={_bytes} nextChunk={_nextChunk} appendMs={_appendMs} source={_source} target={_target} retries={_retries} lastRetry={_lastRetry ?? "none"}";
+
+        internal void Begin(string phase)
+        {
+            _phase = phase;
+            _phaseStart = _elapsed.ElapsedMilliseconds;
+        }
 
         internal void Retry(ulong revision, Exception error)
         {
@@ -72,11 +77,5 @@ internal static partial class CatalogHandoffHost
                 return state;
             },
         };
-
-        internal void Begin(string phase)
-        {
-            _phase = phase;
-            _phaseStart = _elapsed.ElapsedMilliseconds;
-        }
     }
 }

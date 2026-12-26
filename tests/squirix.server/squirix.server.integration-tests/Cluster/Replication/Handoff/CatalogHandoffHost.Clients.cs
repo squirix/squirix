@@ -11,10 +11,10 @@ internal static partial class CatalogHandoffHost
 {
     private sealed class ClientHistory
     {
-        private readonly Lock _sync = new();
         private readonly List<Observation> _completed = [];
         private readonly SlotRangeTrace _model;
         private readonly Func<string, int> _resolve;
+        private readonly Lock _sync = new();
         private long _sequence;
 
         internal ClientHistory(SlotRangeTrace model, Func<string, int> resolve)
@@ -27,7 +27,16 @@ internal static partial class CatalogHandoffHost
         {
             var slot = _resolve(key);
             var group = Guid.ParseExact(endpoint.Committer.GroupId, "N");
-            var operation = new SlotClientOperation(slot, group, epoch, _model.Current(slot).Attempt, string.Equals(command, "ADD", StringComparison.Ordinal) ? "default" : CursorWire.Cache, key, command, string.Empty, null);
+            var operation = new SlotClientOperation(
+                slot,
+                group,
+                epoch,
+                _model.Current(slot).Attempt,
+                string.Equals(command, "ADD", StringComparison.Ordinal) ? "default" : CursorWire.Cache,
+                key,
+                command,
+                string.Empty,
+                null);
             var address = string.Equals(protocol, "RESP", StringComparison.Ordinal) ? CursorWire.RespEndpoint(endpoint.App) : endpoint.Address;
             return new Call(this, Interlocked.Increment(ref _sequence), address, endpoint.Term, protocol, operation);
         }
@@ -72,7 +81,10 @@ internal static partial class CatalogHandoffHost
                 var completed = Interlocked.Increment(ref _sequence);
                 var operation = call.Operation with { Result = result, Value = value };
                 if (!_model.AcceptClient(operation))
-                    throw new InvalidOperationException($"Client divergence at {call.Invoked}..{completed} {call.Protocol} {call.Address} term={call.Term} {operation} expected={_model.Current(operation.Slot)}");
+                {
+                    throw new InvalidOperationException(
+                        $"Client divergence at {call.Invoked}..{completed} {call.Protocol} {call.Address} term={call.Term} {operation} expected={_model.Current(operation.Slot)}");
+                }
 
                 _completed.Add(new Observation(call, completed, operation));
             }

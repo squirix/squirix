@@ -16,9 +16,6 @@ internal static class GroupRecordKinds
     /// <summary>The canonical name of a user-mutation record.</summary>
     internal const string UserMutation = "user-mutation";
 
-    internal static GroupRecordKind Of(PreparedReplicaMutation mutation) =>
-        mutation.IsControlRecord ? GroupRecordKind.Control : FromScope(mutation.OperationScope);
-
     /// <summary>Returns the record kind of an operation scope.</summary>
     /// <param name="scope">The operation scope of the record.</param>
     /// <returns>
@@ -31,4 +28,6 @@ internal static class GroupRecordKinds
         ReplicaLeaderOperationId.OperationScope => GroupRecordKind.LeaderTerm,
         _ => GroupRecordKind.UserMutation,
     };
+
+    internal static GroupRecordKind Of(PreparedReplicaMutation mutation) => mutation.IsControlRecord ? GroupRecordKind.Control : FromScope(mutation.OperationScope);
 }

@@ -20,15 +20,15 @@ internal sealed class PolicyViolation
         EventTrace = eventTrace;
     }
 
-    /// <summary>Gets the name of the rule that was broken.</summary>
-    internal string Policy { get; }
-
     /// <summary>Gets what was observed, in words that name the nodes and the term.</summary>
     internal string Detail { get; }
 
-    /// <summary>Gets the fingerprint of the whole state in which the step was taken.</summary>
-    internal string StateFingerprint { get; }
-
     /// <summary>Gets the event that broke the rule, rendered so the counterexample can be read without the binaries.</summary>
     internal string EventTrace { get; }
+
+    /// <summary>Gets the name of the rule that was broken.</summary>
+    internal string Policy { get; }
+
+    /// <summary>Gets the fingerprint of the whole state in which the step was taken.</summary>
+    internal string StateFingerprint { get; }
 }

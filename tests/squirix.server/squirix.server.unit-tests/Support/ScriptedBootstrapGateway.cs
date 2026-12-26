@@ -63,25 +63,9 @@ internal sealed class ScriptedBootstrapGateway : IReplicaBootstrapGateway
         return member.OfferFault == null ? Task.FromResult(answer) : Task.FromException<ReplicaBootstrapOfferResult>(member.OfferFault);
     }
 
-    /// <summary>Sets the status a member reports; the member is reachable and accepts offers.</summary>
-    /// <param name="nodeId">The member.</param>
-    /// <param name="status">The status.</param>
-    internal void Report(string nodeId, in ReplicaMemberStatus status) => _members[nodeId] = new Member { Status = status };
-
     /// <summary>Makes a member unreachable.</summary>
     /// <param name="nodeId">The member.</param>
     internal void Down(string nodeId) => _members[nodeId] = new Member { Status = default, Down = true };
-
-    /// <summary>Makes a member refuse every offer.</summary>
-    /// <param name="nodeId">The member.</param>
-    internal void RefuseOffers(string nodeId) => _members[nodeId].Refuses = true;
-
-    /// <summary>Makes the status call of a member run a callback and then fail with an exception.</summary>
-    /// <param name="nodeId">The member.</param>
-    /// <param name="exception">The exception the call fails with.</param>
-    /// <param name="callback">What runs when the call arrives, before it fails.</param>
-    internal void FailStatus(string nodeId, Exception exception, Action callback) =>
-        _members[nodeId] = new Member { Status = default, StatusFault = exception, StatusCallback = callback };
 
     /// <summary>Makes the offer call of a reachable member run a callback and then fail with an exception.</summary>
     /// <param name="nodeId">The member.</param>
@@ -93,6 +77,22 @@ internal sealed class ScriptedBootstrapGateway : IReplicaBootstrapGateway
         member.OfferFault = exception;
         member.OfferCallback = callback;
     }
+
+    /// <summary>Makes the status call of a member run a callback and then fail with an exception.</summary>
+    /// <param name="nodeId">The member.</param>
+    /// <param name="exception">The exception the call fails with.</param>
+    /// <param name="callback">What runs when the call arrives, before it fails.</param>
+    internal void FailStatus(string nodeId, Exception exception, Action callback) =>
+        _members[nodeId] = new Member { Status = default, StatusFault = exception, StatusCallback = callback };
+
+    /// <summary>Makes a member refuse every offer.</summary>
+    /// <param name="nodeId">The member.</param>
+    internal void RefuseOffers(string nodeId) => _members[nodeId].Refuses = true;
+
+    /// <summary>Sets the status a member reports; the member is reachable and accepts offers.</summary>
+    /// <param name="nodeId">The member.</param>
+    /// <param name="status">The status.</param>
+    internal void Report(string nodeId, in ReplicaMemberStatus status) => _members[nodeId] = new Member { Status = status };
 
     /// <summary>Waits until a number of status calls arrived since the last wait consumed them.</summary>
     /// <param name="count">The number of status calls to wait for.</param>
@@ -107,15 +107,15 @@ internal sealed class ScriptedBootstrapGateway : IReplicaBootstrapGateway
     [Mutable]
     private sealed class Member
     {
-        internal required ReplicaMemberStatus Status { get; init; }
-
         internal bool Down { get; init; }
-
-        internal bool Refuses { get; set; }
 
         internal Action? OfferCallback { get; set; }
 
         internal Exception? OfferFault { get; set; }
+
+        internal bool Refuses { get; set; }
+
+        internal required ReplicaMemberStatus Status { get; init; }
 
         internal Action? StatusCallback { get; init; }
 

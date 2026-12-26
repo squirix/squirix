@@ -37,26 +37,23 @@ public sealed class OwnerRouterSilentLeaderTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan LeaderWait = TimeSpan.FromSeconds(2);
 
-    /// <summary>A call entering through a follower whose leader went silent parks and makes no forward attempt.</summary>
+    /// <summary>A leader heard from within the election timeout is forwarded to at once, without any wait.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task SilentLeaderWaitsInsteadOfForwarding(CancellationToken cancellationToken)
+    public async Task FreshLeaderIsForwardedAtOnce(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-router-silent-wait");
+        using var dir = new TempDirectory("squirix-router-fresh-leader");
         var time = new FakeTimeProvider();
         await using var registry = await OpenRegistryAsync(dir, time, cancellationToken);
         registry.StateFor(Group).ObserveLeaderContact(First, 3UL);
-        time.Advance(registry.Election.ElectionTimeout);
+        time.Advance(registry.Election.ElectionTimeout - TimeSpan.FromMilliseconds(1));
         var targets = new List<string>();
 
         var call = RunAsync(registry, time, targets, false);
 
-        var parked = call.IsCompleted;
-        time.Advance(LeaderWait);
-
-        _ = await Assert.That(parked).IsFalse();
-        _ = await Assert.That(targets.Count).IsEqualTo(0);
-        _ = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(call.IsCompleted).IsTrue();
+        _ = await Assert.That(await call).IsEqualTo(First);
+        _ = await Assert.That(string.Join(',', targets)).IsEqualTo(First);
     }
 
     /// <summary>A trusted internal call reaching a follower whose leader went silent is refused as having no leader, not as stale-owner.</summary>
@@ -78,6 +75,28 @@ public sealed class OwnerRouterSilentLeaderTests : ServerUnitTestBase
         _ = await Assert.That(silent.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         _ = await Assert.That(silent.Message).IsEqualTo(ServerOpContract.NoLeaderAuthorityDetail);
         _ = await Assert.That(targets.Count).IsEqualTo(0);
+    }
+
+    /// <summary>A call entering through a follower whose leader went silent parks and makes no forward attempt.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SilentLeaderWaitsInsteadOfForwarding(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-router-silent-wait");
+        var time = new FakeTimeProvider();
+        await using var registry = await OpenRegistryAsync(dir, time, cancellationToken);
+        registry.StateFor(Group).ObserveLeaderContact(First, 3UL);
+        time.Advance(registry.Election.ElectionTimeout);
+        var targets = new List<string>();
+
+        var call = RunAsync(registry, time, targets, false);
+
+        var parked = call.IsCompleted;
+        time.Advance(LeaderWait);
+
+        _ = await Assert.That(parked).IsFalse();
+        _ = await Assert.That(targets.Count).IsEqualTo(0);
+        _ = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
     /// <summary>A parked call resumes as soon as a new leader is named, and goes to it.</summary>
@@ -120,23 +139,20 @@ public sealed class OwnerRouterSilentLeaderTests : ServerUnitTestBase
         _ = await Assert.That(targets.Count).IsEqualTo(0);
     }
 
-    /// <summary>A leader heard from within the election timeout is forwarded to at once, without any wait.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FreshLeaderIsForwardedAtOnce(CancellationToken cancellationToken)
+    private static async Task<ReplicaGroupRegistry> OpenRegistryAsync(TempDirectory dir, TimeProvider time, CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-router-fresh-leader");
-        var time = new FakeTimeProvider();
-        await using var registry = await OpenRegistryAsync(dir, time, cancellationToken);
-        registry.StateFor(Group).ObserveLeaderContact(First, 3UL);
-        time.Advance(registry.Election.ElectionTimeout - TimeSpan.FromMilliseconds(1));
-        var targets = new List<string>();
+        var registry = new ReplicaGroupRegistry(dir, [Group], 3, Fingerprint, 1UL, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }) { ElectionClock = time };
+        try
+        {
+            await registry.OpenAsync(cancellationToken);
+        }
+        catch
+        {
+            await registry.DisposeAsync();
+            throw;
+        }
 
-        var call = RunAsync(registry, time, targets, false);
-
-        _ = await Assert.That(call.IsCompleted).IsTrue();
-        _ = await Assert.That(await call).IsEqualTo(First);
-        _ = await Assert.That(string.Join(',', targets)).IsEqualTo(First);
+        return registry;
     }
 
     private static Task<string> RunAsync(ReplicaGroupRegistry registry, TimeProvider time, List<string> targets, bool internalCall)
@@ -147,14 +163,7 @@ public sealed class OwnerRouterSilentLeaderTests : ServerUnitTestBase
         var invocation = IRemoteInvocationState.Mock(MockBehavior.Strict);
         _ = invocation.IsInternalOwnerInvocation.Returns(internalCall);
         var locator = OwnerRouters.Locator(Self, First, Second, Other, Group);
-        var router = new OwnerRouter(
-            ownership.Object,
-            invocation.Object,
-            RingAgreements.Create(),
-            new ReplicaLeaderTable(registry, Self, locator),
-            LeaderWait,
-            time,
-            locator);
+        var router = new OwnerRouter(ownership.Object, invocation.Object, RingAgreements.Create(), new ReplicaLeaderTable(registry, Self, locator), LeaderWait, time, locator);
 
         return router.ExecuteAsync(
             "cache",
@@ -171,21 +180,5 @@ public sealed class OwnerRouterSilentLeaderTests : ServerUnitTestBase
                 return ValueTask.FromResult("local");
             },
             CancellationToken.None).AsTask();
-    }
-
-    private static async Task<ReplicaGroupRegistry> OpenRegistryAsync(TempDirectory dir, TimeProvider time, CancellationToken cancellationToken)
-    {
-        var registry = new ReplicaGroupRegistry(dir, [Group], 3, Fingerprint, 1UL, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }) { ElectionClock = time };
-        try
-        {
-            await registry.OpenAsync(cancellationToken);
-        }
-        catch
-        {
-            await registry.DisposeAsync();
-            throw;
-        }
-
-        return registry;
     }
 }

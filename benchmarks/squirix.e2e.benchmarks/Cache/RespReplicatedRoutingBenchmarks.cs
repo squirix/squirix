@@ -20,26 +20,59 @@ namespace Squirix.E2EBenchmarks.Cache;
 [BenchmarkCategory("e2e", "resp", "replication")]
 public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
 {
+    private const int Keys = 256;
     private const int Operations = 1024;
     private const int Tenants = 16;
-    private const int Keys = 256;
+    private readonly Dictionary<Uri, ConnectionMultiplexer> _clients = [];
     private readonly double[] _latencies = new double[Operations];
     private readonly ReplicatedRoutingSamples _routes = new();
-    private readonly Dictionary<Uri, ConnectionMultiplexer> _clients = [];
-    private TestCluster<ClusterStartOptions>? _cluster;
     private IDatabase? _baseline;
-    private Func<string, Uri>? _resolve;
+    private TestCluster<ClusterStartOptions>? _cluster;
     private TempDirectory? _directory;
-    private bool _tagged;
-    private long _scheduled;
-    private long _writes;
     private long _reads;
+    private Func<string, Uri>? _resolve;
+    private long _scheduled;
+    private bool _tagged;
+    private long _writes;
 
     /// <summary>Gets or sets the number of concurrent clients represented by independent operation loops.</summary>
     [Params(1, 48)]
     public int Clients { get; set; }
 
     private string RoutingCounters => string.Create(CultureInfo.InvariantCulture, $"requests={_routes.RespRequests} redirects={_routes.RespRedirects} forwards={_routes.Forwards}");
+
+    /// <summary>Reports request latency and physically received requests, then closes the sample.</summary>
+    [GlobalCleanup]
+    public Task CleanupAsync()
+    {
+        Array.Sort(_latencies);
+        var reads = Interlocked.Read(ref _reads);
+        var writes = Interlocked.Read(ref _writes);
+        if (reads > 0 && writes > 0)
+        {
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"// Replicated RESP throughput (Clients={Clients}): p50={Percentile(50):F2} ms p95={Percentile(95):F2} ms p99={Percentile(99):F2} ms operations={reads + writes} reads={reads} writes={writes} {RoutingCounters}"));
+        }
+
+        return ReleaseAsync();
+    }
+
+    /// <summary>Starts a fresh sample for the next workload invocation.</summary>
+    [IterationSetup]
+    public void ClearLatencies() => Array.Clear(_latencies);
+
+    /// <summary>Measures equal shares of acknowledged writes and successful reads with the same key distribution.</summary>
+    [Benchmark(OperationsPerInvoke = Operations)]
+    public Task ReadAndWriteAsync()
+    {
+        var tasks = new Task[Clients];
+        for (var client = 0; client < tasks.Length; client++)
+            tasks[client] = RunClientAsync(client);
+
+        return Task.WhenAll(tasks);
+    }
 
     /// <summary>Creates the durable group logs and warms the Redis client's topology and TLS connections.</summary>
     [GlobalSetup]
@@ -82,39 +115,6 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         }
     }
 
-    /// <summary>Starts a fresh sample for the next workload invocation.</summary>
-    [IterationSetup]
-    public void ClearLatencies() => Array.Clear(_latencies);
-
-    /// <summary>Measures equal shares of acknowledged writes and successful reads with the same key distribution.</summary>
-    [Benchmark(OperationsPerInvoke = Operations)]
-    public Task ReadAndWriteAsync()
-    {
-        var tasks = new Task[Clients];
-        for (var client = 0; client < tasks.Length; client++)
-            tasks[client] = RunClientAsync(client);
-
-        return Task.WhenAll(tasks);
-    }
-
-    /// <summary>Reports request latency and physically received requests, then closes the sample.</summary>
-    [GlobalCleanup]
-    public Task CleanupAsync()
-    {
-        Array.Sort(_latencies);
-        var reads = Interlocked.Read(ref _reads);
-        var writes = Interlocked.Read(ref _writes);
-        if (reads > 0 && writes > 0)
-        {
-            Console.WriteLine(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"// Replicated RESP throughput (Clients={Clients}): p50={Percentile(50):F2} ms p95={Percentile(95):F2} ms p99={Percentile(99):F2} ms operations={reads + writes} reads={reads} writes={writes} {RoutingCounters}"));
-        }
-
-        return ReleaseAsync();
-    }
-
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
@@ -136,16 +136,6 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         return TestCluster<ClusterStartOptions>.CreateDynamic(nodes, resp);
     }
 
-    private static async Task WaitForLeadersAsync(TestCluster<ClusterStartOptions> cluster)
-    {
-        var probe = new ClusterLeaderProbe<ClusterStartOptions>(cluster);
-        string[] members = ["nodeA", "nodeB", "nodeC"];
-        foreach (var group in members)
-            _ = await probe.WaitForStableLeaderAsync(group, members, TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
-    }
-
-    private static Uri ThrowNoRespListener() => throw new InvalidDataException("RESP listener did not start.");
-
     private static ConfigurationOptions RedisOptions(Uri endpoint)
     {
         var options = new ConfigurationOptions
@@ -162,29 +152,14 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         return options;
     }
 
-    private async Task WarmKeysAsync()
-    {
-        using var ready = new CancellationTokenSource(TimeSpan.FromSeconds(35), TimeProvider.System);
-        for (var i = 0; i < Keys; i++)
-        {
-            var key = Key(i);
-            var data = _baseline ?? _clients[_resolve!(key)].GetDatabase();
-            while (true)
-            {
-                try
-                {
-                    _ = await data.StringGetAsync(key).WaitAsync(ready.Token).ConfigureAwait(false);
-                    break;
-                }
-                catch (RedisServerException error) when (error.Message.StartsWith("TRYAGAIN ", StringComparison.Ordinal))
-                {
-                    await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, ready.Token).ConfigureAwait(false);
-                }
-            }
+    private static Uri ThrowNoRespListener() => throw new InvalidDataException("RESP listener did not start.");
 
-            if (!await data.StringSetAsync(key, "confirmed").WaitAsync(ready.Token).ConfigureAwait(false))
-                throw new InvalidDataException("The warm-up write did not reach a quorum.");
-        }
+    private static async Task WaitForLeadersAsync(TestCluster<ClusterStartOptions> cluster)
+    {
+        var probe = new ClusterLeaderProbe<ClusterStartOptions>(cluster);
+        string[] members = ["nodeA", "nodeB", "nodeC"];
+        foreach (var group in members)
+            _ = await probe.WaitForStableLeaderAsync(group, members, TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
     }
 
     private string Key(int index) =>
@@ -193,6 +168,22 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
             : string.Create(CultureInfo.InvariantCulture, $"resp-bench-{index}");
 
     private double Percentile(int percent) => _latencies[(((_latencies.Length * percent) + 99) / 100) - 1];
+
+    private async Task ReleaseAsync()
+    {
+        _routes.Dispose();
+        foreach (var client in _clients.Values)
+            await client.DisposeAsync().ConfigureAwait(false);
+        _clients.Clear();
+        _baseline = null;
+        _resolve = null;
+
+        if (_cluster != null)
+            await _cluster.DisposeAsync().ConfigureAwait(false);
+        _cluster = null;
+        _directory?.Dispose();
+        _directory = null;
+    }
 
     private async Task RunClientAsync(int client)
     {
@@ -231,19 +222,28 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         DataDir = PathKit.Combine(_directory!, node),
     };
 
-    private async Task ReleaseAsync()
+    private async Task WarmKeysAsync()
     {
-        _routes.Dispose();
-        foreach (var client in _clients.Values)
-            await client.DisposeAsync().ConfigureAwait(false);
-        _clients.Clear();
-        _baseline = null;
-        _resolve = null;
+        using var ready = new CancellationTokenSource(TimeSpan.FromSeconds(35), TimeProvider.System);
+        for (var i = 0; i < Keys; i++)
+        {
+            var key = Key(i);
+            var data = _baseline ?? _clients[_resolve!(key)].GetDatabase();
+            while (true)
+            {
+                try
+                {
+                    _ = await data.StringGetAsync(key).WaitAsync(ready.Token).ConfigureAwait(false);
+                    break;
+                }
+                catch (RedisServerException error) when (error.Message.StartsWith("TRYAGAIN ", StringComparison.Ordinal))
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, ready.Token).ConfigureAwait(false);
+                }
+            }
 
-        if (_cluster != null)
-            await _cluster.DisposeAsync().ConfigureAwait(false);
-        _cluster = null;
-        _directory?.Dispose();
-        _directory = null;
+            if (!await data.StringSetAsync(key, "confirmed").WaitAsync(ready.Token).ConfigureAwait(false))
+                throw new InvalidDataException("The warm-up write did not reach a quorum.");
+        }
     }
 }

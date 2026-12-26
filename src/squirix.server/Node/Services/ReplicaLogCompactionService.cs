@@ -21,7 +21,8 @@ namespace Squirix.Server.Node.Services;
 /// never cut short. Afterwards it persists the applied
 /// index of every follower group the same way and compacts that group's log through it once the log reaches a threshold. A change of a
 /// group's compaction outcome is logged once, not on every pass. A failed step of one group is retried on the next pass without holding back the other groups; a follower
-/// group's failure is logged when it starts or changes, not on every pass. Every pass also sweeps the expired idempotency outcomes of each served group. The service runs on the host lifetime and stops with it.
+/// group's failure is logged when it starts or changes, not on every pass. Every pass also sweeps the expired idempotency outcomes of each served group. The service runs on the host
+/// lifetime and stops with it.
 /// </remarks>
 internal sealed class ReplicaLogCompactionService : NodeWorkerBase
 {
@@ -38,11 +39,11 @@ internal sealed class ReplicaLogCompactionService : NodeWorkerBase
     private readonly ReplicaLogCompactionPolicy _policy;
     private readonly ReplicaGroupRegistry _registry;
 
-    /// <summary>The follower groups whose pass a leadership skips, logged once until a pass runs again; written by the service loop only.</summary>
-    private readonly HashSet<string> _skipped = [with(StringComparer.Ordinal)];
-
     /// <summary>The compaction outcome last reported per group; the passes run one at a time, on the service loop only.</summary>
     private readonly Dictionary<string, ReplicaLogCompactionOutcome> _reported = [with(StringComparer.Ordinal)];
+
+    /// <summary>The follower groups whose pass a leadership skips, logged once until a pass runs again; written by the service loop only.</summary>
+    private readonly HashSet<string> _skipped = [with(StringComparer.Ordinal)];
 
     private readonly TimeProvider _timeProvider;
 
@@ -131,32 +132,6 @@ internal sealed class ReplicaLogCompactionService : NodeWorkerBase
         }
     }
 
-    /// <summary>Persists the applied index of one led group, then compacts its log once it reaches a threshold.</summary>
-    /// <param name="committer">The committer of the group.</param>
-    /// <param name="stoppingToken">The host stopping token.</param>
-    /// <returns>A task that completes when the group was maintained or its failure was logged.</returns>
-    private async Task MaintainLedLogAsync(ReplicaGroupCommitter committer, CancellationToken stoppingToken)
-    {
-        try
-        {
-            await committer.FlushAppliedAsync(_durability, stoppingToken).ConfigureAwait(false);
-            var participant = committer.Applier.RangeParticipant as RangeParticipant;
-            var required = participant?.Work.Pressured == true &&
-                _registry.TryGetLog(committer.GroupId, out var log) &&
-                _policy.IsPastRetentionLimit(await log.GetRetentionAsync(stoppingToken).ConfigureAwait(false));
-            using var snapshot = participant?.Work.AcquireSnapshot(required);
-            if (participant != null && snapshot == null)
-                return;
-            Report(committer.GroupId, await committer.CompactOwnedLogAsync(_policy, _durability, stoppingToken).ConfigureAwait(false));
-        }
-        catch (Exception exception) when (exception is IOException or InvalidOperationException && !stoppingToken.IsCancellationRequested)
-        {
-            // Storage and journal faults are retried on the next pass; unexpected exceptions still fault the service so the host fails
-            // fast instead of silently retaining every applied entry.
-            ReplicaMaintenanceLog.ReplicaLogMaintenanceRetry(_log, committer.GroupId, exception);
-        }
-    }
-
     /// <summary>
     /// Persists the applied index of one follower group once the cache journal holds its applied entries durably, then compacts the
     /// group log through it.
@@ -185,8 +160,7 @@ internal sealed class ReplicaLogCompactionService : NodeWorkerBase
         {
             await applier.FlushAsync(log, _durability, stoppingToken).ConfigureAwait(false);
             var participant = applier.RangeParticipant as RangeParticipant;
-            var required = participant?.Work.Pressured == true &&
-                _policy.IsPastRetentionLimit(await log.GetRetentionAsync(stoppingToken).ConfigureAwait(false));
+            var required = participant?.Work.Pressured == true && _policy.IsPastRetentionLimit(await log.GetRetentionAsync(stoppingToken).ConfigureAwait(false));
             using var snapshot = participant?.Work.AcquireSnapshot(required);
             if (participant != null && snapshot == null)
                 return;
@@ -208,6 +182,31 @@ internal sealed class ReplicaLogCompactionService : NodeWorkerBase
         }
 
         _ = _failed.Remove(groupId);
+    }
+
+    /// <summary>Persists the applied index of one led group, then compacts its log once it reaches a threshold.</summary>
+    /// <param name="committer">The committer of the group.</param>
+    /// <param name="stoppingToken">The host stopping token.</param>
+    /// <returns>A task that completes when the group was maintained or its failure was logged.</returns>
+    private async Task MaintainLedLogAsync(ReplicaGroupCommitter committer, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await committer.FlushAppliedAsync(_durability, stoppingToken).ConfigureAwait(false);
+            var participant = committer.Applier.RangeParticipant as RangeParticipant;
+            var required = participant?.Work.Pressured == true && _registry.TryGetLog(committer.GroupId, out var log) &&
+                           _policy.IsPastRetentionLimit(await log.GetRetentionAsync(stoppingToken).ConfigureAwait(false));
+            using var snapshot = participant?.Work.AcquireSnapshot(required);
+            if (participant != null && snapshot == null)
+                return;
+            Report(committer.GroupId, await committer.CompactOwnedLogAsync(_policy, _durability, stoppingToken).ConfigureAwait(false));
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException && !stoppingToken.IsCancellationRequested)
+        {
+            // Storage and journal faults are retried on the next pass; unexpected exceptions still fault the service so the host fails
+            // fast instead of silently retaining every applied entry.
+            ReplicaMaintenanceLog.ReplicaLogMaintenanceRetry(_log, committer.GroupId, exception);
+        }
     }
 
     private void Report(string groupId, ReplicaLogCompactionOutcome outcome)

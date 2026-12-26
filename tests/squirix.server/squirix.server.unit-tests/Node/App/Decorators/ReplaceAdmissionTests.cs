@@ -18,42 +18,6 @@ namespace Squirix.Server.UnitTests.Node.App.Decorators;
 /// <summary>Verifies memory admission for conditional replacements decided by the single-copy journal.</summary>
 public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
 {
-    /// <summary>A queued replacement uses the size left by the preceding durable replacement.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Timeout(30_000)]
-    public async Task QueuedReplacementChecksGrowthAfterShrink(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        var harness = new FusedWriteHarness(Dir, journal, replacementAdmission: static _ => CriticalAdmission());
-        const string cacheName = FusedWriteHarness.CacheName;
-        const string key = FusedWriteHarness.Key;
-        var shrink = Entry("small");
-        var growth = Entry(new string('b', 512));
-        await harness.Cache.SetEntryAsync(string.Empty, new CacheKey(cacheName, key), Entry(new string('a', 1024)), cancellationToken);
-
-        journal.Writer.Flush.Arm();
-        var shrinking = harness.Cache.TryReplaceEntryAsync(string.Empty, new CacheKey(cacheName, key), shrink, cancellationToken).AsTask();
-        try
-        {
-            await journal.Writer.Flush.Entered.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-            var growing = harness.Cache.TryReplaceEntryAsync(string.Empty, new CacheKey(cacheName, key), growth, cancellationToken).AsTask();
-            _ = await Assert.That(growing.IsCompleted).IsFalse();
-            journal.Writer.Flush.Release();
-
-            _ = await Assert.That(await shrinking).IsTrue();
-            _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(growing, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            journal.Writer.Flush.Release();
-        }
-
-        var current = await harness.Cache.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken);
-        _ = await Assert.That(current!.Value.Memory.Span.SequenceEqual(shrink.Value.Memory.Span)).IsTrue();
-        _ = await Assert.That(harness.ReadFrames(cancellationToken).Count).IsEqualTo(2);
-    }
-
     /// <summary>A missing key reports a failed condition without being admitted or recorded as a write.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -61,7 +25,11 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
         var harness = new FusedWriteHarness(Dir, journal, replacementAdmission: static _ => CriticalAdmission());
-        var result = await harness.Cache.TryReplaceEntryAsync(string.Empty, new CacheKey(FusedWriteHarness.CacheName, FusedWriteHarness.Key), Entry(new string('b', 512)), cancellationToken);
+        var result = await harness.Cache.TryReplaceEntryAsync(
+            string.Empty,
+            new CacheKey(FusedWriteHarness.CacheName, FusedWriteHarness.Key),
+            Entry(new string('b', 512)),
+            cancellationToken);
 
         _ = await Assert.That(result).IsFalse();
         _ = await Assert.That(journal.Journal.AppendedOps).IsEqualTo(0);
@@ -114,7 +82,41 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
         _ = await Assert.That(harness.ReadFrames(cancellationToken).Count).IsEqualTo(5);
     }
 
-    private static NodeCacheEntry<StoredValue> Entry(string value) => new() { Value = StoredValue.FromText(value) };
+    /// <summary>A queued replacement uses the size left by the preceding durable replacement.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(30_000)]
+    public async Task QueuedReplacementChecksGrowthAfterShrink(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
+        var harness = new FusedWriteHarness(Dir, journal, replacementAdmission: static _ => CriticalAdmission());
+        const string cacheName = FusedWriteHarness.CacheName;
+        const string key = FusedWriteHarness.Key;
+        var shrink = Entry("small");
+        var growth = Entry(new string('b', 512));
+        await harness.Cache.SetEntryAsync(string.Empty, new CacheKey(cacheName, key), Entry(new string('a', 1024)), cancellationToken);
+
+        journal.Writer.Flush.Arm();
+        var shrinking = harness.Cache.TryReplaceEntryAsync(string.Empty, new CacheKey(cacheName, key), shrink, cancellationToken).AsTask();
+        try
+        {
+            await journal.Writer.Flush.Entered.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+            var growing = harness.Cache.TryReplaceEntryAsync(string.Empty, new CacheKey(cacheName, key), growth, cancellationToken).AsTask();
+            _ = await Assert.That(growing.IsCompleted).IsFalse();
+            journal.Writer.Flush.Release();
+
+            _ = await Assert.That(await shrinking).IsTrue();
+            _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(growing, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            journal.Writer.Flush.Release();
+        }
+
+        var current = await harness.Cache.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken);
+        _ = await Assert.That(current!.Value.Memory.Span.SequenceEqual(shrink.Value.Memory.Span)).IsTrue();
+        _ = await Assert.That(harness.ReadFrames(cancellationToken).Count).IsEqualTo(2);
+    }
 
     private static ReplacementAdmission<StoredValue> CriticalAdmission()
     {
@@ -124,4 +126,6 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
         var pressure = new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 10_000, CriticalPressureThresholdPercent = 95 });
         return new ReplacementAdmission<StoredValue>(new PressureGate(pressure, accounting.Object, "node", null), new AdmissionSizeEstimator<StoredValue>());
     }
+
+    private static NodeCacheEntry<StoredValue> Entry(string value) => new() { Value = StoredValue.FromText(value) };
 }

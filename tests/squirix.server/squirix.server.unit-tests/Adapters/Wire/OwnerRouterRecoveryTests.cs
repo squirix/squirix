@@ -41,6 +41,69 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan LeaderWait = TimeSpan.FromSeconds(2);
 
+    /// <summary>Peer-relayed failures and unknown commit outcomes never enter the recovery wait.</summary>
+    /// <param name="kind">The failure to relay.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task AmbiguousFailureDoesNotWait(int kind, CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("router-recovery-ambiguous");
+        await using var scene = await Scene.OpenAsync(dir, cancellationToken);
+        ServerCallException[] failures =
+        [
+            new(FrameStatus.Unavailable, ServerOpContract.OwnerUnreachableDetail),
+            new(FrameStatus.Unavailable, ServerOpContract.OwnerUnreachableDetail, new IOException("connection reset")),
+            new(FrameStatus.Unavailable, ServerOpContract.CommitOutcomeUnknownDetail),
+            new(FrameStatus.DeadlineExceeded, "forward timed out"),
+        ];
+        scene.Failures.Enqueue(failures[kind]);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(scene.RunAsync(cancellationToken), HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(failure).IsSameReferenceAs(failures[kind]);
+        _ = await Assert.That(scene.Targets.Count).IsEqualTo(1);
+    }
+
+    /// <summary>Caller cancellation ends a recovery wait without sending another request.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CancellationEndsRecoveryWait(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("router-recovery-cancel");
+        await using var scene = await Scene.OpenAsync(dir, cancellationToken);
+        scene.Failures.Enqueue(Unreachable());
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var call = scene.RunAsync(cancel.Token);
+        var pending = !call.IsCompleted;
+
+        await cancel.CancelAsync();
+
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(call, HangGuard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(pending).IsTrue();
+        _ = await Assert.That(scene.Targets.Count).IsEqualTo(1);
+    }
+
+    /// <summary>A failure at the refusal boundary leaves no time for a recovery wait.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ExpiredRerouteBudgetDoesNotWait(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("router-recovery-expired");
+        await using var scene = await Scene.OpenAsync(dir, cancellationToken);
+        var unreachable = Unreachable();
+        scene.Failures.Enqueue(unreachable);
+        scene.OnFailure = () => scene.Clock.Advance(LeaderWait);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(scene.RunAsync(cancellationToken), HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(failure).IsSameReferenceAs(unreachable);
+        _ = await Assert.That(scene.Targets.Count).IsEqualTo(1);
+    }
+
     /// <summary>A failed connect waits for a different route and preserves the mutation request.</summary>
     /// <param name="replacement">The node leading the next term.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -92,48 +155,6 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
         _ = await Assert.That(string.Join(',', scene.Targets)).IsEqualTo($"{First},{Second}");
     }
 
-    /// <summary>A timed-out recovery leaves the old leader usable by a later call.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task WaitExpiresWithoutRefutingLeader(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("router-recovery-timeout");
-        await using var scene = await Scene.OpenAsync(dir, cancellationToken);
-        var unreachable = Unreachable();
-        scene.Failures.Enqueue(unreachable);
-        var call = scene.RunAsync(cancellationToken);
-        var pending = !call.IsCompleted;
-
-        scene.Clock.Advance(LeaderWait);
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, HangGuard, TimeProvider.System, cancellationToken);
-        scene.State.ObserveLeaderContact(First, 3UL);
-        var next = await scene.RunAsync(cancellationToken).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(pending).IsTrue();
-        _ = await Assert.That(failure).IsSameReferenceAs(unreachable);
-        _ = await Assert.That(next).IsEqualTo(First);
-        _ = await Assert.That(string.Join(',', scene.Targets)).IsEqualTo($"{First},{First}");
-    }
-
-    /// <summary>Caller cancellation ends a recovery wait without sending another request.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CancellationEndsRecoveryWait(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("router-recovery-cancel");
-        await using var scene = await Scene.OpenAsync(dir, cancellationToken);
-        scene.Failures.Enqueue(Unreachable());
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var call = scene.RunAsync(cancel.Token);
-        var pending = !call.IsCompleted;
-
-        await cancel.CancelAsync();
-
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(call, HangGuard, TimeProvider.System, cancellationToken);
-        _ = await Assert.That(pending).IsTrue();
-        _ = await Assert.That(scene.Targets.Count).IsEqualTo(1);
-    }
-
     /// <summary>A second connect failure ends the call after its single recovery reroute.</summary>
     /// <param name="staleFirst">Whether a stale reply consumed the reroute before the failed connect.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -153,89 +174,6 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
 
         _ = await Assert.That(failure).IsSameReferenceAs(second);
         _ = await Assert.That(string.Join(',', scene.Targets)).IsEqualTo($"{First},{Second}");
-    }
-
-    /// <summary>A stale reply cannot add a third send after a recovery reroute.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StaleReplyAfterRecoveryDoesNotSendAgain(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("router-recovery-stale");
-        await using var scene = await Scene.OpenAsync(dir, cancellationToken);
-        scene.Failures.Enqueue(Unreachable());
-        scene.Failures.Enqueue(StaleOwnerFailure.Create(First, Second, 5UL));
-        scene.OnFailure = () => scene.State.ObserveLeaderContact(Second, 4UL);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(scene.RunAsync(cancellationToken), HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.LeaderChangedDetail);
-        _ = await Assert.That(scene.Targets.Count).IsEqualTo(2);
-    }
-
-    /// <summary>Peer-relayed failures and unknown commit outcomes never enter the recovery wait.</summary>
-    /// <param name="kind">The failure to relay.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(0)]
-    [Arguments(1)]
-    [Arguments(2)]
-    [Arguments(3)]
-    public async Task AmbiguousFailureDoesNotWait(int kind, CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("router-recovery-ambiguous");
-        await using var scene = await Scene.OpenAsync(dir, cancellationToken);
-        ServerCallException[] failures =
-        [
-            new(FrameStatus.Unavailable, ServerOpContract.OwnerUnreachableDetail),
-            new(FrameStatus.Unavailable, ServerOpContract.OwnerUnreachableDetail, new IOException("connection reset")),
-            new(FrameStatus.Unavailable, ServerOpContract.CommitOutcomeUnknownDetail),
-            new(FrameStatus.DeadlineExceeded, "forward timed out"),
-        ];
-        scene.Failures.Enqueue(failures[kind]);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(scene.RunAsync(cancellationToken), HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure).IsSameReferenceAs(failures[kind]);
-        _ = await Assert.That(scene.Targets.Count).IsEqualTo(1);
-    }
-
-    /// <summary>The first forward's elapsed time and the refusal margin reduce the recovery wait.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RecoveryWaitSharesOriginalBudget(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("router-recovery-budget");
-        await using var scene = await Scene.OpenAsync(dir, cancellationToken);
-        scene.Failures.Enqueue(Unreachable());
-        scene.OnFailure = () => scene.Clock.Advance(TimeSpan.FromMilliseconds(500));
-        var deadline = ServerDeadlineBudget.Start(scene.Clock.GetUtcNow().UtcDateTime + TimeSpan.FromSeconds(2), scene.Clock);
-        var call = scene.RunAsync(cancellationToken, deadline);
-        var pending = !call.IsCompleted;
-        scene.Clock.Advance(TimeSpan.FromMilliseconds(499));
-        var beforeBoundary = !call.IsCompleted;
-
-        scene.Clock.Advance(TimeSpan.FromMilliseconds(1));
-        _ = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(pending && beforeBoundary).IsTrue();
-        _ = await Assert.That(scene.Targets.Count).IsEqualTo(1);
-    }
-
-    /// <summary>A failure at the refusal boundary leaves no time for a recovery wait.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ExpiredRerouteBudgetDoesNotWait(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("router-recovery-expired");
-        await using var scene = await Scene.OpenAsync(dir, cancellationToken);
-        var unreachable = Unreachable();
-        scene.Failures.Enqueue(unreachable);
-        scene.OnFailure = () => scene.Clock.Advance(LeaderWait);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(scene.RunAsync(cancellationToken), HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure).IsSameReferenceAs(unreachable);
-        _ = await Assert.That(scene.Targets.Count).IsEqualTo(1);
     }
 
     /// <summary>A parked recovery does not block routing a request of another group.</summary>
@@ -263,7 +201,71 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
         _ = await Assert.That(await waiting.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(Second);
     }
 
+    /// <summary>The first forward's elapsed time and the refusal margin reduce the recovery wait.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RecoveryWaitSharesOriginalBudget(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("router-recovery-budget");
+        await using var scene = await Scene.OpenAsync(dir, cancellationToken);
+        scene.Failures.Enqueue(Unreachable());
+        scene.OnFailure = () => scene.Clock.Advance(TimeSpan.FromMilliseconds(500));
+        var deadline = ServerDeadlineBudget.Start(scene.Clock.GetUtcNow().UtcDateTime + TimeSpan.FromSeconds(2), scene.Clock);
+        var call = scene.RunAsync(cancellationToken, deadline);
+        var pending = !call.IsCompleted;
+        scene.Clock.Advance(TimeSpan.FromMilliseconds(499));
+        var beforeBoundary = !call.IsCompleted;
+
+        scene.Clock.Advance(TimeSpan.FromMilliseconds(1));
+        _ = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(pending && beforeBoundary).IsTrue();
+        _ = await Assert.That(scene.Targets.Count).IsEqualTo(1);
+    }
+
+    /// <summary>A stale reply cannot add a third send after a recovery reroute.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StaleReplyAfterRecoveryDoesNotSendAgain(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("router-recovery-stale");
+        await using var scene = await Scene.OpenAsync(dir, cancellationToken);
+        scene.Failures.Enqueue(Unreachable());
+        scene.Failures.Enqueue(StaleOwnerFailure.Create(First, Second, 5UL));
+        scene.OnFailure = () => scene.State.ObserveLeaderContact(Second, 4UL);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(scene.RunAsync(cancellationToken), HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.LeaderChangedDetail);
+        _ = await Assert.That(scene.Targets.Count).IsEqualTo(2);
+    }
+
+    /// <summary>A timed-out recovery leaves the old leader usable by a later call.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task WaitExpiresWithoutRefutingLeader(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("router-recovery-timeout");
+        await using var scene = await Scene.OpenAsync(dir, cancellationToken);
+        var unreachable = Unreachable();
+        scene.Failures.Enqueue(unreachable);
+        var call = scene.RunAsync(cancellationToken);
+        var pending = !call.IsCompleted;
+
+        scene.Clock.Advance(LeaderWait);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, HangGuard, TimeProvider.System, cancellationToken);
+        scene.State.ObserveLeaderContact(First, 3UL);
+        var next = await scene.RunAsync(cancellationToken).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(pending).IsTrue();
+        _ = await Assert.That(failure).IsSameReferenceAs(unreachable);
+        _ = await Assert.That(next).IsEqualTo(First);
+        _ = await Assert.That(string.Join(',', scene.Targets)).IsEqualTo($"{First},{First}");
+    }
+
     private static ServerCallException Unreachable() => OwnerUnreachableFailure.Create(new HttpRequestException(HttpRequestError.ConnectionError, "connection refused"));
+
+    private sealed record MutationRequest(string OperationId);
 
     [Mutable]
     private sealed class Scene : IAsyncDisposable
@@ -280,14 +282,7 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
             var invocation = IRemoteInvocationState.Mock(MockBehavior.Strict);
             _ = invocation.IsInternalOwnerInvocation.Returns(false);
             var locator = OwnerRouters.Locator(Self, First, Second, Group, Other);
-            Router = new OwnerRouter(
-                ownership.Object,
-                invocation.Object,
-                RingAgreements.Create(),
-                new ReplicaLeaderTable(registry, Self, locator),
-                LeaderWait,
-                clock,
-                locator);
+            Router = new OwnerRouter(ownership.Object, invocation.Object, RingAgreements.Create(), new ReplicaLeaderTable(registry, Self, locator), LeaderWait, clock, locator);
         }
 
         internal FakeTimeProvider Clock { get; }
@@ -296,11 +291,11 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
 
         internal Action? OnFailure { get; set; }
 
+        internal required ReplicaGroupRegistry Registry { get; init; }
+
         internal MutationRequest Request { get; } = new("recovery-operation");
 
         internal List<MutationRequest> Requests { get; } = [];
-
-        internal required ReplicaGroupRegistry Registry { get; init; }
 
         internal OwnerRouter Router { get; }
 
@@ -354,6 +349,4 @@ public sealed class OwnerRouterRecoveryTests : ServerUnitTestBase
             return Task.FromException<string>(failure);
         }
     }
-
-    private sealed record MutationRequest(string OperationId);
 }

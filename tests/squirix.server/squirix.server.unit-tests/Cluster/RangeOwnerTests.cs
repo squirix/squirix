@@ -20,86 +20,6 @@ public sealed class RangeOwnerTests : ServerUnitTestBase
 {
     private const int LongKeyLength = 1024;
 
-    /// <summary>Alternating cache names and keys always match an independent XXH3 range model.</summary>
-    [Test]
-    public async Task InterleavedLookupsMatchIndependentRanges()
-    {
-        string[] nodes = ["n1", "n2", "n3"];
-        var locator = new FixtureRangeLocator(nodes);
-        var reference = new ReferenceRanges(nodes);
-        _ = NodeExceptionAssert.For<ArgumentException>().Throws(locator, static input => _ = input.GetOwner("cache", string.Empty));
-        var keys = SampleKeys();
-        for (var i = 0; i < keys.Count * 2; i++)
-        {
-            var (cacheName, key) = keys[i % keys.Count];
-            _ = await Assert.That(locator.GetOwner(cacheName, key)).IsEqualTo(reference.OwnerOf(key));
-        }
-    }
-
-    /// <summary>The same key under another cache name matches the independent range model.</summary>
-    [Test]
-    public async Task OtherCacheNameMatchesIndependentRanges()
-    {
-        string[] nodes = ["n1", "n2", "n3", "n4"];
-        var locator = new FixtureRangeLocator(nodes);
-        var reference = new ReferenceRanges(nodes);
-        for (var i = 0; i < 200; i++)
-        {
-            var key = "key-" + i.ToString(CultureInfo.InvariantCulture);
-            _ = await Assert.That(locator.GetOwner("cache-a", key)).IsEqualTo(reference.OwnerOf(key));
-            _ = await Assert.That(locator.GetOwner("cache-b", key)).IsEqualTo(reference.OwnerOf(key));
-        }
-    }
-
-    /// <summary>Repeated lookups of the same key return a stable owner.</summary>
-    [Test]
-    public async Task RepeatedLookupsMatchIndependentRanges()
-    {
-        string[] nodes = ["n1", "n2", "n3"];
-        var locator = new FixtureRangeLocator(nodes);
-        var reference = new ReferenceRanges(nodes);
-        var keys = SampleKeys();
-        for (var i = 0; i < keys.Count; i++)
-        {
-            var (cacheName, key) = keys[i];
-            var expected = reference.OwnerOf(key);
-            for (var repeat = 0; repeat < 3; repeat++)
-                _ = await Assert.That(locator.GetOwner(cacheName, key)).IsEqualTo(expected);
-        }
-    }
-
-    /// <summary>Lookup reuse cannot carry an owner from another partition instance.</summary>
-    [Test]
-    public async Task InterleavedPartitionsKeepTheirOwners()
-    {
-        var first = new FixtureRangeLocator(["first"]);
-        var second = new FixtureRangeLocator(["second"]);
-        for (var i = 0; i < 10; i++)
-        {
-            var firstOwner = first.GetOwner("cache", "key");
-            var secondOwner = second.GetOwner("cache", "key");
-            var firstAgain = first.GetOwner("cache", "key");
-            _ = await Assert.That(firstOwner).IsEqualTo("first");
-            _ = await Assert.That(secondOwner).IsEqualTo("second");
-            _ = await Assert.That(firstAgain).IsEqualTo("first");
-        }
-    }
-
-    /// <summary>Equal strings with different identities still resolve through the normal lookup.</summary>
-    [Test]
-    public async Task EqualStringsKeepTheirOwners()
-    {
-        string[] nodes = ["n1", "n2", "n3"];
-        var locator = new FixtureRangeLocator(nodes);
-        var reference = new ReferenceRanges(nodes);
-        foreach (var (cacheName, key) in SampleKeys())
-        {
-            var expected = reference.OwnerOf(key);
-            _ = await Assert.That(locator.GetOwner(cacheName, key)).IsEqualTo(expected);
-            _ = await Assert.That(locator.GetOwner(new string(cacheName.AsSpan()), new string(key.AsSpan()))).IsEqualTo(expected);
-        }
-    }
-
     /// <summary>Concurrent keys and namespaces keep matching independently calculated owners.</summary>
     [Test]
     public Task ConcurrentLookupsMatchIndependentRanges()
@@ -140,6 +60,86 @@ public sealed class RangeOwnerTests : ServerUnitTestBase
         return Task.WhenAll(tasks);
     }
 
+    /// <summary>Equal strings with different identities still resolve through the normal lookup.</summary>
+    [Test]
+    public async Task EqualStringsKeepTheirOwners()
+    {
+        string[] nodes = ["n1", "n2", "n3"];
+        var locator = new FixtureRangeLocator(nodes);
+        var reference = new ReferenceRanges(nodes);
+        foreach (var (cacheName, key) in SampleKeys())
+        {
+            var expected = reference.OwnerOf(key);
+            _ = await Assert.That(locator.GetOwner(cacheName, key)).IsEqualTo(expected);
+            _ = await Assert.That(locator.GetOwner(new string(cacheName.AsSpan()), new string(key.AsSpan()))).IsEqualTo(expected);
+        }
+    }
+
+    /// <summary>Alternating cache names and keys always match an independent XXH3 range model.</summary>
+    [Test]
+    public async Task InterleavedLookupsMatchIndependentRanges()
+    {
+        string[] nodes = ["n1", "n2", "n3"];
+        var locator = new FixtureRangeLocator(nodes);
+        var reference = new ReferenceRanges(nodes);
+        _ = NodeExceptionAssert.For<ArgumentException>().Throws(locator, static input => _ = input.GetOwner("cache", string.Empty));
+        var keys = SampleKeys();
+        for (var i = 0; i < keys.Count * 2; i++)
+        {
+            var (cacheName, key) = keys[i % keys.Count];
+            _ = await Assert.That(locator.GetOwner(cacheName, key)).IsEqualTo(reference.OwnerOf(key));
+        }
+    }
+
+    /// <summary>Lookup reuse cannot carry an owner from another partition instance.</summary>
+    [Test]
+    public async Task InterleavedPartitionsKeepTheirOwners()
+    {
+        var first = new FixtureRangeLocator(["first"]);
+        var second = new FixtureRangeLocator(["second"]);
+        for (var i = 0; i < 10; i++)
+        {
+            var firstOwner = first.GetOwner("cache", "key");
+            var secondOwner = second.GetOwner("cache", "key");
+            var firstAgain = first.GetOwner("cache", "key");
+            _ = await Assert.That(firstOwner).IsEqualTo("first");
+            _ = await Assert.That(secondOwner).IsEqualTo("second");
+            _ = await Assert.That(firstAgain).IsEqualTo("first");
+        }
+    }
+
+    /// <summary>The same key under another cache name matches the independent range model.</summary>
+    [Test]
+    public async Task OtherCacheNameMatchesIndependentRanges()
+    {
+        string[] nodes = ["n1", "n2", "n3", "n4"];
+        var locator = new FixtureRangeLocator(nodes);
+        var reference = new ReferenceRanges(nodes);
+        for (var i = 0; i < 200; i++)
+        {
+            var key = "key-" + i.ToString(CultureInfo.InvariantCulture);
+            _ = await Assert.That(locator.GetOwner("cache-a", key)).IsEqualTo(reference.OwnerOf(key));
+            _ = await Assert.That(locator.GetOwner("cache-b", key)).IsEqualTo(reference.OwnerOf(key));
+        }
+    }
+
+    /// <summary>Repeated lookups of the same key return a stable owner.</summary>
+    [Test]
+    public async Task RepeatedLookupsMatchIndependentRanges()
+    {
+        string[] nodes = ["n1", "n2", "n3"];
+        var locator = new FixtureRangeLocator(nodes);
+        var reference = new ReferenceRanges(nodes);
+        var keys = SampleKeys();
+        for (var i = 0; i < keys.Count; i++)
+        {
+            var (cacheName, key) = keys[i];
+            var expected = reference.OwnerOf(key);
+            for (var repeat = 0; repeat < 3; repeat++)
+                _ = await Assert.That(locator.GetOwner(cacheName, key)).IsEqualTo(expected);
+        }
+    }
+
     private static List<(string CacheName, string Key)> SampleKeys()
     {
         var keys = new List<(string CacheName, string Key)>
@@ -159,8 +159,10 @@ public sealed class RangeOwnerTests : ServerUnitTestBase
         return keys;
     }
 
-    /// <summary>Independent System.IO.Hashing.XxHash3 vectors. Each digit is floor(hash * owners / 2^64)
-    /// for SampleKeys in order, extending the numbered keys through key-199 for four owners.</summary>
+    /// <summary>
+    /// Independent System.IO.Hashing.XxHash3 vectors. Each digit is floor(hash * owners / 2^64)
+    /// for SampleKeys in order, extending the numbered keys through key-199 for four owners.
+    /// </summary>
     private sealed class ReferenceRanges
     {
         private readonly FrozenDictionary<string, string> _owners;

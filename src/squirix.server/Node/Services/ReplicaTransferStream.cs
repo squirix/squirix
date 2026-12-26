@@ -15,18 +15,18 @@ namespace Squirix.Server.Node.Services;
 
 /// <summary>Streams the state of one replica group to one follower: the snapshot image, the wipe, the entries of the group and the end, one request at a time.</summary>
 /// <remarks>
-/// <para>
-/// A transfer is a begin, the chunks of the published snapshot image of at most one MiB, wipe steps repeated while the receiver reports more, the
-/// entries of the group in batches under the message budget, and an end that carries the count and the CRC32C of the entries. Every request is
-/// bounded by the step timeout and by the cancellation of the pass and of the sender behind the follower, so a retirement ends it. The walk of the
-/// entries runs while writes continue: every effect is absolute per key and the follower replays the log above the snapshot index afterwards.
-/// </para>
-/// <para>
-/// A follower whose journal is at its high-water mark answers journal-busy and keeps the transfer: the stream waits, with a growing delay, and sends
-/// the identical message again. Every accepted reply restarts the stall clock; a follower that stays busy for the stall budget gets an abort and the
-/// stream ends as journal-full. Any other refusal ends the stream without an abort; a transport fault or a timeout sends one abort, best effort. Not
-/// thread-safe: one transfer runs one request at a time.
-/// </para>
+///     <para>
+///     A transfer is a begin, the chunks of the published snapshot image of at most one MiB, wipe steps repeated while the receiver reports more, the
+///     entries of the group in batches under the message budget, and an end that carries the count and the CRC32C of the entries. Every request is
+///     bounded by the step timeout and by the cancellation of the pass and of the sender behind the follower, so a retirement ends it. The walk of the
+///     entries runs while writes continue: every effect is absolute per key and the follower replays the log above the snapshot index afterwards.
+///     </para>
+///     <para>
+///     A follower whose journal is at its high-water mark answers journal-busy and keeps the transfer: the stream waits, with a growing delay, and sends
+///     the identical message again. Every accepted reply restarts the stall clock; a follower that stays busy for the stall budget gets an abort and the
+///     stream ends as journal-full. Any other refusal ends the stream without an abort; a transport fault or a timeout sends one abort, best effort. Not
+///     thread-safe: one transfer runs one request at a time.
+///     </para>
 /// </remarks>
 internal sealed class ReplicaTransferStream
 {
@@ -100,17 +100,17 @@ internal sealed class ReplicaTransferStream
     /// <param name="frozen">The immutable physical range image captured with this snapshot.</param>
     /// <returns>How the stream ended, and the refusal code of the follower when it refused.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>
-    internal Task<Result> RunAsync(
-        in GroupSnapshot snapshot,
-        ReplicaGroupEntries walk,
-        CancellationToken cancellationToken,
-        ReplicaGroupEntries.Frozen? frozen = null)
+    internal Task<Result> RunAsync(in GroupSnapshot snapshot, ReplicaGroupEntries walk, CancellationToken cancellationToken, ReplicaGroupEntries.Frozen? frozen = null)
     {
         ArgumentNullException.ThrowIfNull(walk);
-        if (!snapshot.RangeImage.IsEmpty && (frozen?.Matches(snapshot.RangeImage) != true ||
-            !snapshot.CatalogImage.IsEmpty || !string.Equals(snapshot.GroupId, _header.GroupId, StringComparison.Ordinal) || snapshot.LastIncludedTerm > _header.Term ||
-            snapshot.CommitIndex != snapshot.LastIncludedIndex || snapshot.VotingConfiguration is not { } voting ||
-            !RangeGroupImage.Matches(snapshot.RangeImage.Span, snapshot.GroupId, voting.Index, snapshot.LastIncludedIndex, snapshot.LastIncludedTerm)))
+        if (!snapshot.RangeImage.IsEmpty && (frozen?.Matches(snapshot.RangeImage) != true || !snapshot.CatalogImage.IsEmpty ||
+                                             !string.Equals(snapshot.GroupId, _header.GroupId, StringComparison.Ordinal) || snapshot.LastIncludedTerm > _header.Term ||
+                                             snapshot.CommitIndex != snapshot.LastIncludedIndex || snapshot.VotingConfiguration is not { } voting || !RangeGroupImage.Matches(
+                                                 snapshot.RangeImage.Span,
+                                                 snapshot.GroupId,
+                                                 voting.Index,
+                                                 snapshot.LastIncludedIndex,
+                                                 snapshot.LastIncludedTerm)))
             return Task.FromResult(new Result(ReplicaTransferOutcome.NotReady, string.Empty));
 
         int length;
@@ -126,27 +126,8 @@ internal sealed class ReplicaTransferStream
         return RunGuardedAsync(snapshot, length, walk, snapshot.RangeImage.IsEmpty ? null : frozen, cancellationToken);
     }
 
-    private static bool IsTransportFault(Exception exception) => exception is ServerCallException or IOException or HttpRequestException or TimeoutException or InvalidOperationException;
-
-    private ReplicaTransferBaseline EncodeBaseline(Memory<byte> image, in GroupSnapshot snapshot)
-    {
-        GroupSnapshotStore.EncodePublished(image.Span, in snapshot);
-        var crc = BinaryPrimitives.ReadUInt32LittleEndian(image.Span[^sizeof(uint)..]);
-        return new ReplicaTransferBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, image.Length, crc, _header.TopologyFingerprint, _header.ConfigurationGeneration, CeilingChecked);
-    }
-
-    private Result? Ended(in ReplicaTransferReply reply) => reply.Success ? null : Refused(in reply);
-
-    private Result Refused(in ReplicaTransferReply reply) =>
-        (reply.Term > _header.Term, string.Equals(reply.RefusalCode, YieldedCode, StringComparison.Ordinal)) switch
-        {
-            (true, _) => new Result(ReplicaTransferOutcome.Superseded, string.Empty),
-            (false, true) => new Result(ReplicaTransferOutcome.Yielded, string.Empty),
-            (false, false) => new Result(ReplicaTransferOutcome.FollowerRefused, reply.RefusalCode),
-        };
-
-    private ReplicaTransferMessage Next(ReplicaTransferStep step, string transferId) =>
-        new() { Step = step, GroupId = _header.GroupId, TransferId = transferId, Sequence = ++_sequence };
+    private static bool IsTransportFault(Exception exception) =>
+        exception is ServerCallException or IOException or HttpRequestException or TimeoutException or InvalidOperationException;
 
     /// <summary>Sends the best-effort abort of a transfer that failed in transport or timed out; the receiver drops a silent transfer on its own.</summary>
     /// <param name="transferId">The transfer to abort.</param>
@@ -166,6 +147,12 @@ internal sealed class ReplicaTransferStream
         {
             // The follower is unreachable: its idle timeout releases the group.
         }
+    }
+
+    private async Task<Result?> BeginUploadAsync(string transferId, ReplicaTransferBaseline baseline, ReadOnlyMemory<byte> image, CancellationToken token)
+    {
+        var begin = await CallPatientlyAsync(transferId, call => _gateway.BeginAsync(_nodeId, _header, transferId, baseline, call), token).ConfigureAwait(false);
+        return Ended(in begin) ?? await UploadAsync(transferId, image, token).ConfigureAwait(false);
     }
 
     /// <summary>Sends one request bounded by the step timeout and hands its reply to the callback.</summary>
@@ -200,9 +187,7 @@ internal sealed class ReplicaTransferStream
     {
         // Waiting for the full election interval would lose leadership and restart the stall budget.
         // Only the next real reply can renew contact, never the timer itself.
-        var maximum = ContactTimeout is { } timeout
-            ? Math.Min(BusyBackoffMax.Ticks, Math.Max(1, timeout.Ticks / 2))
-            : BusyBackoffMax.Ticks;
+        var maximum = ContactTimeout is { } timeout ? Math.Min(BusyBackoffMax.Ticks, Math.Max(1, timeout.Ticks / 2)) : BusyBackoffMax.Ticks;
         var delay = TimeSpan.FromTicks(Math.Min(BusyBackoffStart.Ticks, maximum));
         long? stalledSince = null;
         while (true)
@@ -232,6 +217,22 @@ internal sealed class ReplicaTransferStream
         }
     }
 
+    private ReplicaTransferBaseline EncodeBaseline(Memory<byte> image, in GroupSnapshot snapshot)
+    {
+        GroupSnapshotStore.EncodePublished(image.Span, in snapshot);
+        var crc = BinaryPrimitives.ReadUInt32LittleEndian(image.Span[^sizeof(uint)..]);
+        return new ReplicaTransferBaseline(
+            snapshot.LastIncludedIndex,
+            snapshot.LastIncludedTerm,
+            image.Length,
+            crc,
+            _header.TopologyFingerprint,
+            _header.ConfigurationGeneration,
+            CeilingChecked);
+    }
+
+    private Result? Ended(in ReplicaTransferReply reply) => reply.Success ? null : Refused(in reply);
+
     private async Task<Result?> EntriesAsync(string transferId, ReplicaGroupEntries walk, CancellationToken token)
     {
         using var batch = new ReplicaTransferBatch();
@@ -244,28 +245,6 @@ internal sealed class ReplicaTransferStream
                 return ended;
 
             var entry = batch.Add(item.CacheName, item.Key, keyBytes, payload, item.Entry.ExpiresUtc?.Ticks ?? 0L, size);
-            _checksum.Add(in entry);
-        }
-
-        return batch.Count == 0 ? null : await FlushAsync(transferId, batch, token).ConfigureAwait(false);
-    }
-
-    private async Task<Result?> FrozenEntriesAsync(string transferId, ReplicaGroupEntries.Frozen frozen, CancellationToken token)
-    {
-        using var batch = new ReplicaTransferBatch();
-        await foreach (var item in frozen.ReadAsync(token).ConfigureAwait(false))
-        {
-            var size = ReplicaTransferBatch.SizeOf(item.CacheName, item.Key.Length, item.Payload.Length);
-            if (!batch.Fits(size) && await FlushAsync(transferId, batch, token).ConfigureAwait(false) is { } ended)
-                return ended;
-
-            var entry = batch.Add(
-                item.CacheName,
-                WireReader.Utf8.GetString(item.Key.Span),
-                item.Key.Length,
-                item.Payload.ToArray(),
-                item.ExpiresUtcTicks,
-                size);
             _checksum.Add(in entry);
         }
 
@@ -293,6 +272,32 @@ internal sealed class ReplicaTransferStream
         batch.Clear();
         return Ended(in reply);
     }
+
+    private async Task<Result?> FrozenEntriesAsync(string transferId, ReplicaGroupEntries.Frozen frozen, CancellationToken token)
+    {
+        using var batch = new ReplicaTransferBatch();
+        await foreach (var item in frozen.ReadAsync(token).ConfigureAwait(false))
+        {
+            var size = ReplicaTransferBatch.SizeOf(item.CacheName, item.Key.Length, item.Payload.Length);
+            if (!batch.Fits(size) && await FlushAsync(transferId, batch, token).ConfigureAwait(false) is { } ended)
+                return ended;
+
+            var entry = batch.Add(item.CacheName, WireReader.Utf8.GetString(item.Key.Span), item.Key.Length, item.Payload.ToArray(), item.ExpiresUtcTicks, size);
+            _checksum.Add(in entry);
+        }
+
+        return batch.Count == 0 ? null : await FlushAsync(transferId, batch, token).ConfigureAwait(false);
+    }
+
+    private ReplicaTransferMessage Next(ReplicaTransferStep step, string transferId) =>
+        new() { Step = step, GroupId = _header.GroupId, TransferId = transferId, Sequence = ++_sequence };
+
+    private Result Refused(in ReplicaTransferReply reply) => (reply.Term > _header.Term, string.Equals(reply.RefusalCode, YieldedCode, StringComparison.Ordinal)) switch
+    {
+        (true, _) => new Result(ReplicaTransferOutcome.Superseded, string.Empty),
+        (false, true) => new Result(ReplicaTransferOutcome.Yielded, string.Empty),
+        (false, false) => new Result(ReplicaTransferOutcome.FollowerRefused, reply.RefusalCode),
+    };
 
     /// <summary>Runs the steps of the transfer, sending an abort when a message fails in transport or times out.</summary>
     /// <param name="snapshot">The captured snapshot to encode.</param>
@@ -332,9 +337,7 @@ internal sealed class ReplicaTransferStream
             else if (ended == null && snapshot.CatalogImage.IsEmpty)
                 ended = await EntriesAsync(transferId, walk, linked.Token).ConfigureAwait(false);
 
-            return ended ??
-                   await FinishAsync(transferId, linked.Token).ConfigureAwait(false) ??
-                   new Result(ReplicaTransferOutcome.Transferred, string.Empty);
+            return ended ?? await FinishAsync(transferId, linked.Token).ConfigureAwait(false) ?? new Result(ReplicaTransferOutcome.Transferred, string.Empty);
         }
         catch (InvalidDataException) when (transferId != null && frozen != null)
         {
@@ -357,14 +360,10 @@ internal sealed class ReplicaTransferStream
         }
     }
 
-    private Task<ReplicaTransferReply> SendAsync(ReplicaTransferMessage message, CancellationToken token) =>
-        CallPatientlyAsync(message.TransferId, call => _gateway.SendAsync(_nodeId, _header, message, call), token);
-
-    private async Task<Result?> BeginUploadAsync(string transferId, ReplicaTransferBaseline baseline, ReadOnlyMemory<byte> image, CancellationToken token)
-    {
-        var begin = await CallPatientlyAsync(transferId, call => _gateway.BeginAsync(_nodeId, _header, transferId, baseline, call), token).ConfigureAwait(false);
-        return Ended(in begin) ?? await UploadAsync(transferId, image, token).ConfigureAwait(false);
-    }
+    private Task<ReplicaTransferReply> SendAsync(ReplicaTransferMessage message, CancellationToken token) => CallPatientlyAsync(
+        message.TransferId,
+        call => _gateway.SendAsync(_nodeId, _header, message, call),
+        token);
 
     private async Task<Result?> UploadAsync(string transferId, ReadOnlyMemory<byte> image, CancellationToken token)
     {

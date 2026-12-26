@@ -17,6 +17,7 @@ internal static class CacheKeyValidator
 
     /// <summary>Maps U+0000 through U+001F and U+0080 through U+009F to zero. DEL is checked separately.</summary>
     private const ushort ControlRangeMask = 0xFF60;
+
     private const ushort DeleteControl = 0x007F;
     private const ushort FirstPrintable = ' ';
     private const ushort PrintableWidth = '~' - FirstPrintable;
@@ -35,6 +36,25 @@ internal static class CacheKeyValidator
         ServerKeyValidationError.InvalidEncoding => "Cache key contains invalid UTF-16.",
         _ => throw new ArgumentOutOfRangeException(nameof(error), "Unsupported cache key validation error."),
     };
+
+    [SkipLocalsInit]
+    internal static bool TryPrepareUtf8(string cacheName, ReadOnlyMemory<byte> key, out Utf8CacheKey lookup)
+    {
+        lookup = default;
+        if (key.IsEmpty || key.Length > MaxLength * 3)
+            return false;
+
+        Span<char> chars = stackalloc char[Math.Min(key.Length, MaxLength)];
+        if (Utf8.ToUtf16(key.Span, chars, out _, out var written, false) != OperationStatus.Done)
+            return false;
+
+        ReadOnlySpan<char> decoded = chars[..written];
+        if (IsWhiteSpaceOnly(decoded) || ContainsControl(decoded))
+            return false;
+
+        lookup = new Utf8CacheKey(key, CacheKey.LookupHash(cacheName, decoded));
+        return true;
+    }
 
     /// <summary>Attempts to validate a key without throwing.</summary>
     /// <param name="key">The key to validate.</param>
@@ -77,25 +97,6 @@ internal static class CacheKeyValidator
         return true;
     }
 
-    [SkipLocalsInit]
-    internal static bool TryPrepareUtf8(string cacheName, ReadOnlyMemory<byte> key, out Utf8CacheKey lookup)
-    {
-        lookup = default;
-        if (key.IsEmpty || key.Length > MaxLength * 3)
-            return false;
-
-        Span<char> chars = stackalloc char[Math.Min(key.Length, MaxLength)];
-        if (Utf8.ToUtf16(key.Span, chars, out _, out var written, false) != OperationStatus.Done)
-            return false;
-
-        ReadOnlySpan<char> decoded = chars[..written];
-        if (IsWhiteSpaceOnly(decoded) || ContainsControl(decoded))
-            return false;
-
-        lookup = new Utf8CacheKey(key, CacheKey.LookupHash(cacheName, decoded));
-        return true;
-    }
-
     internal static bool TryValidate(string? key, IRoutedKeyContext? routing, out ServerKeyValidationError error)
     {
         if (routing?.TryGet(key, out var routedError) != true)
@@ -113,6 +114,56 @@ internal static class CacheKeyValidator
     /// <exception cref="ArgumentException">Thrown when <paramref name="key" /> is invalid.</exception>
     internal static string Validate(string? key, string parameterName, IRoutedKeyContext? routing = null) =>
         TryValidate(key, routing, out var error) ? key! : throw new ArgumentException(GetMessage(error), parameterName);
+
+    /// <summary>Checks the key for C0 and C1 control characters.</summary>
+    /// <param name="key">The key to inspect.</param>
+    /// <returns><see langword="true" /> when the key contains a control character.</returns>
+    private static bool ContainsControl(ReadOnlySpan<char> key)
+    {
+        if (Vector256.IsHardwareAccelerated && key.Length >= Vector256<ushort>.Count)
+            return ContainsControl256(MemoryMarshal.Cast<char, ushort>(key));
+
+        if (Vector128.IsHardwareAccelerated && key.Length >= Vector128<ushort>.Count)
+            return ContainsControl128(MemoryMarshal.Cast<char, ushort>(key));
+
+        for (var i = 0; i < key.Length; i++)
+        {
+            if (char.IsControl(key[i]))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsControl128(ReadOnlySpan<ushort> key)
+    {
+        var width = Vector128<ushort>.Count;
+        var last = key.Length - width;
+        var mask = Vector128.Create(ControlRangeMask);
+        var delete = Vector128.Create(DeleteControl);
+        for (var offset = 0; offset < last; offset += width)
+        {
+            if (MatchesControl(Vector128.Create(key[offset..]), mask, delete))
+                return true;
+        }
+
+        return MatchesControl(Vector128.Create(key[last..]), mask, delete);
+    }
+
+    private static bool ContainsControl256(ReadOnlySpan<ushort> key)
+    {
+        var width = Vector256<ushort>.Count;
+        var last = key.Length - width;
+        var mask = Vector256.Create(ControlRangeMask);
+        var delete = Vector256.Create(DeleteControl);
+        for (var offset = 0; offset < last; offset += width)
+        {
+            if (MatchesControl(Vector256.Create(key[offset..]), mask, delete))
+                return true;
+        }
+
+        return MatchesControl(Vector256.Create(key[last..]), mask, delete);
+    }
 
     private static bool IsPrintableAscii(ReadOnlySpan<char> key)
     {
@@ -158,54 +209,15 @@ internal static class CacheKeyValidator
         return !Vector128.GreaterThanAny(Vector128.Create(units[last..]) - start, limit);
     }
 
-    /// <summary>Checks the key for C0 and C1 control characters.</summary>
-    /// <param name="key">The key to inspect.</param>
-    /// <returns><see langword="true" /> when the key contains a control character.</returns>
-    private static bool ContainsControl(ReadOnlySpan<char> key)
+    private static bool IsWhiteSpaceOnly(ReadOnlySpan<char> key)
     {
-        if (Vector256.IsHardwareAccelerated && key.Length >= Vector256<ushort>.Count)
-            return ContainsControl256(MemoryMarshal.Cast<char, ushort>(key));
-
-        if (Vector128.IsHardwareAccelerated && key.Length >= Vector128<ushort>.Count)
-            return ContainsControl128(MemoryMarshal.Cast<char, ushort>(key));
-
         for (var i = 0; i < key.Length; i++)
         {
-            if (char.IsControl(key[i]))
-                return true;
+            if (!char.IsWhiteSpace(key[i]))
+                return false;
         }
 
-        return false;
-    }
-
-    private static bool ContainsControl256(ReadOnlySpan<ushort> key)
-    {
-        var width = Vector256<ushort>.Count;
-        var last = key.Length - width;
-        var mask = Vector256.Create(ControlRangeMask);
-        var delete = Vector256.Create(DeleteControl);
-        for (var offset = 0; offset < last; offset += width)
-        {
-            if (MatchesControl(Vector256.Create(key[offset..]), mask, delete))
-                return true;
-        }
-
-        return MatchesControl(Vector256.Create(key[last..]), mask, delete);
-    }
-
-    private static bool ContainsControl128(ReadOnlySpan<ushort> key)
-    {
-        var width = Vector128<ushort>.Count;
-        var last = key.Length - width;
-        var mask = Vector128.Create(ControlRangeMask);
-        var delete = Vector128.Create(DeleteControl);
-        for (var offset = 0; offset < last; offset += width)
-        {
-            if (MatchesControl(Vector128.Create(key[offset..]), mask, delete))
-                return true;
-        }
-
-        return MatchesControl(Vector128.Create(key[last..]), mask, delete);
+        return true;
     }
 
     private static bool MatchesControl(Vector256<ushort> key, Vector256<ushort> mask, Vector256<ushort> delete)
@@ -218,16 +230,5 @@ internal static class CacheKeyValidator
     {
         var ranges = Vector128.Equals(key & mask, Vector128<ushort>.Zero);
         return (ranges | Vector128.Equals(key, delete)) != Vector128<ushort>.Zero;
-    }
-
-    private static bool IsWhiteSpaceOnly(ReadOnlySpan<char> key)
-    {
-        for (var i = 0; i < key.Length; i++)
-        {
-            if (!char.IsWhiteSpace(key[i]))
-                return false;
-        }
-
-        return true;
     }
 }

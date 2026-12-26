@@ -12,8 +12,7 @@ internal sealed partial class RangeTransferPayload
     {
         // Seek past all colliding tuples rather than walking every namespace with that hash.
         var first = await FirstHashAsync(child.Start).ConfigureAwait(false);
-        return first != null && first.Value + 1 < child.End &&
-            await FirstHashAsync(checked((ulong)(first.Value + 1))).ConfigureAwait(false) != null;
+        return first != null && first.Value + 1 < child.End && await FirstHashAsync(checked((ulong)(first.Value + 1))).ConfigureAwait(false) != null;
 
         async Task<UInt128?> FirstHashAsync(ulong start)
         {
@@ -25,10 +24,9 @@ internal sealed partial class RangeTransferPayload
             var key = keys.Current;
             var hash = AcorinRangePosition.For(key).Hash;
             var entry = _raw.GetEntryRaw(key, token);
-            return hash < start || hash >= child.End || entry?.ReplicaOrigin.IsKnown != true ||
-                entry.ReplicaOrigin.Group != child.Owner || entry.ReplicaOrigin.Index >= barrier
-                    ? null
-                    : hash;
+            return hash < start || hash >= child.End || entry?.ReplicaOrigin.IsKnown != true || entry.ReplicaOrigin.Group != child.Owner || entry.ReplicaOrigin.Index >= barrier
+                ? null
+                : hash;
         }
     }
 }

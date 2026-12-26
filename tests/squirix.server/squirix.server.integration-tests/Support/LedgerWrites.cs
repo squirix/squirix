@@ -22,26 +22,36 @@ internal static class LedgerWrites
     /// <param name="value">The written value, when it must differ from the operation identifier.</param>
     /// <returns>A task that completes once the write committed.</returns>
     /// <remarks>Every attempt carries the same operation identifier, so a retry never writes twice.</remarks>
-    internal static Task CommitAsync(GroupAuthorityLedger<IntegrationStartOptions> ledger, ITestNodeHost node, string cacheName, string key, CancellationToken cancellationToken, string? operationId = null, string? value = null) =>
-        ledger.UntilValueAsync(
-            (Committers: node.GetRequiredService<ReplicaGroupCommitters>(), CacheName: cacheName, Key: key, OperationId: operationId ?? Guid.NewGuid().ToString("N"), Value: value),
-            static async (write, token) =>
+    internal static Task CommitAsync(
+        GroupAuthorityLedger<IntegrationStartOptions> ledger,
+        ITestNodeHost node,
+        string cacheName,
+        string key,
+        CancellationToken cancellationToken,
+        string? operationId = null,
+        string? value = null) => ledger.UntilValueAsync(
+        (Committers: node.GetRequiredService<ReplicaGroupCommitters>(), CacheName: cacheName, Key: key, OperationId: operationId ?? Guid.NewGuid().ToString("N"), Value: value),
+        static async (write, token) =>
+        {
+            try
             {
-                try
-                {
-                    await write.Committers.ForKey(write.CacheName, write.Key)
-                        .CommitSetAsync(write.OperationId, write.CacheName, write.Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(write.Value ?? write.OperationId) }, token);
-                    return true;
-                }
-                catch (ServerCallException exception) when (exception.StatusCode is FrameStatus.Unavailable or FrameStatus.ResourceExhausted)
-                {
-                    return false;
-                }
-                catch (SquirixException)
-                {
-                    return false;
-                }
-            },
-            "a write commits",
-            cancellationToken);
+                await write.Committers.ForKey(write.CacheName, write.Key).CommitSetAsync(
+                    write.OperationId,
+                    write.CacheName,
+                    write.Key,
+                    new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(write.Value ?? write.OperationId) },
+                    token);
+                return true;
+            }
+            catch (ServerCallException exception) when (exception.StatusCode is FrameStatus.Unavailable or FrameStatus.ResourceExhausted)
+            {
+                return false;
+            }
+            catch (SquirixException)
+            {
+                return false;
+            }
+        },
+        "a write commits",
+        cancellationToken);
 }

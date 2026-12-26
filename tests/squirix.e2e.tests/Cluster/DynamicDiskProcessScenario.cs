@@ -17,8 +17,7 @@ namespace Squirix.E2ETests.Cluster;
 
 internal static class DynamicDiskProcessScenario
 {
-    internal static async Task VerifyAsync(
-        string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] originals, CancellationToken token)
+    internal static async Task VerifyAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] originals, CancellationToken token)
     {
         var inspection = nodes[0].Uri;
         var initial = await DynamicTopologyProbe.ReadInitialMapAsync(inspection, nodes.Length, token);
@@ -49,7 +48,11 @@ internal static class DynamicDiskProcessScenario
         var replacement = await DynamicTopologyProbe.FindLeaderAsync(inspection, key, epoch, former.Endpoint, token);
         _ = await Assert.That(replacement.Term).IsGreaterThan(former.Term);
         var read = await Eventually.SucceedsAsync(
-            (cache, key), static (current, stopping) => current.cache.GetValueAsync(current.key, stopping), TimeSpan.FromSeconds(20), [], token);
+            (cache, key),
+            static (current, stopping) => current.cache.GetValueAsync(current.key, stopping),
+            TimeSpan.FromSeconds(20),
+            [],
+            token);
         _ = await Assert.That(read.Value).IsEqualTo("confirmed-before-disk-loss");
         await cache.SetAsync(key, "confirmed-with-disk-away", cancellationToken: token);
 

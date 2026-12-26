@@ -22,6 +22,26 @@ public sealed class GroupMemberStateLogTests : ServerUnitTestBase
 {
     private const string GroupId = "member-state-log";
 
+    /// <summary>A log opened over a metadata file of an earlier version fails readiness with the earlier-build message and leaves the file unchanged.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task EarlierVersionFileFailsReadiness(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-member-state-earlier");
+        _ = Directory.CreateDirectory(GroupStoragePaths.GetGroupDirectory(dir, GroupId));
+        var path = GroupStoragePaths.GetMetadataPath(dir, GroupId);
+        var image = EarlierGroupMemberState.EarlierImage();
+        await File.WriteAllBytesAsync(path, image, cancellationToken);
+
+        await using var log = OpenLog(dir);
+        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(log.OpenAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(ex.Message).Contains("written by an earlier build and is not supported", StringComparison.Ordinal);
+        _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
+        var after = await File.ReadAllBytesAsync(path, cancellationToken);
+        await SequenceAssert.EqualAsync(image, after);
+    }
+
     /// <summary>A fresh log opens unseeded and not offered, ready, reports it, and holds it durably.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -39,33 +59,6 @@ public sealed class GroupMemberStateLogTests : ServerUnitTestBase
 
         var durable = GroupMetadataStore.Read(GroupStoragePaths.GetMetadataPath(dir, GroupId)).Metadata;
         _ = await Assert.That((durable.MemberState, durable.BootstrapOffered)).IsEqualTo((GroupMemberState.Unseeded, false));
-    }
-
-    /// <summary>A term step, a vote, an append, a commit advance and a reopen leave the state and the offer as they were.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StateSurvivesLogOperations(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-member-state-operations");
-
-        await using (var log = OpenLog(dir))
-        {
-            await log.OpenSeededAsync(cancellationToken);
-            _ = await log.ObserveTermAsync(3UL, cancellationToken);
-            await AssertCompleteAsync(dir, log, cancellationToken);
-            _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", 4UL, 0UL, 0UL), cancellationToken);
-            await AssertCompleteAsync(dir, log, cancellationToken);
-            _ = await log.AppendAsync(FollowerFoundationScenario.Append("leader", 1UL, 4UL, "a"), cancellationToken);
-            _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
-            await AssertCompleteAsync(dir, log, cancellationToken);
-        }
-
-        await using var reopened = OpenLog(dir);
-        await reopened.OpenAsync(cancellationToken);
-
-        await AssertCompleteAsync(dir, reopened, cancellationToken);
-        var status = await reopened.GetStatusAsync(cancellationToken);
-        _ = await Assert.That((status.CurrentTerm, status.VotedFor, status.CommitIndex)).IsEqualTo((4UL, "node-b", 1UL));
     }
 
     /// <summary>A state transfer marks the copy incomplete durably and its completion marks it complete again, also after a reopen.</summary>
@@ -105,24 +98,31 @@ public sealed class GroupMemberStateLogTests : ServerUnitTestBase
         await AssertCompleteAsync(dir, reopened, cancellationToken);
     }
 
-    /// <summary>A log opened over a metadata file of an earlier version fails readiness with the earlier-build message and leaves the file unchanged.</summary>
+    /// <summary>A term step, a vote, an append, a commit advance and a reopen leave the state and the offer as they were.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task EarlierVersionFileFailsReadiness(CancellationToken cancellationToken)
+    public async Task StateSurvivesLogOperations(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-member-state-earlier");
-        _ = Directory.CreateDirectory(GroupStoragePaths.GetGroupDirectory(dir, GroupId));
-        var path = GroupStoragePaths.GetMetadataPath(dir, GroupId);
-        var image = EarlierGroupMemberState.EarlierImage();
-        await File.WriteAllBytesAsync(path, image, cancellationToken);
+        using var dir = new TempDirectory("squirix-member-state-operations");
 
-        await using var log = OpenLog(dir);
-        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(log.OpenAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        await using (var log = OpenLog(dir))
+        {
+            await log.OpenSeededAsync(cancellationToken);
+            _ = await log.ObserveTermAsync(3UL, cancellationToken);
+            await AssertCompleteAsync(dir, log, cancellationToken);
+            _ = await log.RequestVoteAsync(new ElectionVoteRequest("node-b", 4UL, 0UL, 0UL), cancellationToken);
+            await AssertCompleteAsync(dir, log, cancellationToken);
+            _ = await log.AppendAsync(FollowerFoundationScenario.Append("leader", 1UL, 4UL, "a"), cancellationToken);
+            _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
+            await AssertCompleteAsync(dir, log, cancellationToken);
+        }
 
-        _ = await Assert.That(ex.Message).Contains("written by an earlier build and is not supported", StringComparison.Ordinal);
-        _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
-        var after = await File.ReadAllBytesAsync(path, cancellationToken);
-        await SequenceAssert.EqualAsync(image, after);
+        await using var reopened = OpenLog(dir);
+        await reopened.OpenAsync(cancellationToken);
+
+        await AssertCompleteAsync(dir, reopened, cancellationToken);
+        var status = await reopened.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.CurrentTerm, status.VotedFor, status.CommitIndex)).IsEqualTo((4UL, "node-b", 1UL));
     }
 
     private static async Task AssertCompleteAsync(TempDirectory dir, FollowerLog log, CancellationToken cancellationToken)

@@ -1,3 +1,4 @@
+using Squirix.ProtocolModel.Tests;
 using TUnit.Core;
 
-[assembly: ParallelLimiter<Squirix.ProtocolModel.Tests.ProtocolModelProcessorCountLimit>]
+[assembly: ParallelLimiter<ProtocolModelProcessorCountLimit>]

@@ -11,7 +11,7 @@ public static class AsyncTestSupport
 
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(25);
 
-    /// <summary>Polls <paramref name="condition"/> against <paramref name="state"/> until it holds, with the default budget.</summary>
+    /// <summary>Polls <paramref name="condition" /> against <paramref name="state" /> until it holds, with the default budget.</summary>
     /// <typeparam name="T">Observed state type.</typeparam>
     /// <param name="state">Observed state.</param>
     /// <param name="condition">Poll predicate.</param>
@@ -20,7 +20,7 @@ public static class AsyncTestSupport
     public static Task WaitUntilAsync<T>(this T state, Func<T, bool> condition, CancellationToken cancellationToken) =>
         state.WaitUntilAsync(condition, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
 
-    /// <summary>Polls <paramref name="condition"/> until it holds or <paramref name="timeout"/> expires, using <paramref name="timeProvider"/>.</summary>
+    /// <summary>Polls <paramref name="condition" /> until it holds or <paramref name="timeout" /> expires, using <paramref name="timeProvider" />.</summary>
     /// <typeparam name="T">Observed state type.</typeparam>
     /// <param name="state">Observed state.</param>
     /// <param name="condition">Poll predicate.</param>
@@ -28,8 +28,8 @@ public static class AsyncTestSupport
     /// <param name="timeProvider">Clock used for the deadline and poll interval.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the condition holds.</returns>
-    /// <exception cref="ArgumentNullException">Thrown when <paramref name="condition"/> or <paramref name="timeProvider"/> is <see langword="null"/>.</exception>
-    /// <exception cref="TimeoutException">Thrown when the condition stays unsatisfied past <paramref name="timeout"/>.</exception>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="condition" /> or <paramref name="timeProvider" /> is <see langword="null" />.</exception>
+    /// <exception cref="TimeoutException">Thrown when the condition stays unsatisfied past <paramref name="timeout" />.</exception>
     public static Task WaitUntilAsync<T>(this T state, Func<T, bool> condition, TimeSpan timeout, TimeProvider timeProvider, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(condition);
@@ -37,7 +37,7 @@ public static class AsyncTestSupport
         return WaitUntilCoreAsync(state, condition, timeout, timeProvider, cancellationToken);
     }
 
-    /// <summary>Polls the asynchronous <paramref name="condition"/> against <paramref name="state"/> until it holds, with the default budget.</summary>
+    /// <summary>Polls the asynchronous <paramref name="condition" /> against <paramref name="state" /> until it holds, with the default budget.</summary>
     /// <typeparam name="T">Observed state type.</typeparam>
     /// <param name="state">Observed state.</param>
     /// <param name="condition">Asynchronous poll predicate.</param>
@@ -46,20 +46,16 @@ public static class AsyncTestSupport
     public static Task WaitUntilValueAsync<T>(this T state, Func<T, CancellationToken, ValueTask<bool>> condition, CancellationToken cancellationToken) =>
         state.WaitUntilValueAsync(condition, TimeSpan.FromSeconds(10), cancellationToken);
 
-    /// <summary>Polls the asynchronous <paramref name="condition"/> until it holds or <paramref name="timeout"/> expires, using system time.</summary>
+    /// <summary>Polls the asynchronous <paramref name="condition" /> until it holds or <paramref name="timeout" /> expires, using system time.</summary>
     /// <typeparam name="T">Observed state type.</typeparam>
     /// <param name="state">Observed state.</param>
     /// <param name="condition">Asynchronous poll predicate.</param>
     /// <param name="timeout">Maximum time to keep polling.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes when the condition holds.</returns>
-    /// <exception cref="ArgumentNullException">Thrown when <paramref name="condition"/> is <see langword="null"/>.</exception>
-    /// <exception cref="TimeoutException">Thrown when the condition stays unsatisfied past <paramref name="timeout"/>.</exception>
-    public static Task WaitUntilValueAsync<T>(
-        this T state,
-        Func<T, CancellationToken, ValueTask<bool>> condition,
-        TimeSpan timeout,
-        CancellationToken cancellationToken)
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="condition" /> is <see langword="null" />.</exception>
+    /// <exception cref="TimeoutException">Thrown when the condition stays unsatisfied past <paramref name="timeout" />.</exception>
+    public static Task WaitUntilValueAsync<T>(this T state, Func<T, CancellationToken, ValueTask<bool>> condition, TimeSpan timeout, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(condition);
         return WaitUntilValueCoreAsync(state, condition, timeout, cancellationToken);
@@ -78,11 +74,7 @@ public static class AsyncTestSupport
         }
     }
 
-    private static async Task WaitUntilValueCoreAsync<T>(
-        T state,
-        Func<T, CancellationToken, ValueTask<bool>> condition,
-        TimeSpan timeout,
-        CancellationToken cancellationToken)
+    private static async Task WaitUntilValueCoreAsync<T>(T state, Func<T, CancellationToken, ValueTask<bool>> condition, TimeSpan timeout, CancellationToken cancellationToken)
     {
         using var timeoutSource = new CancellationTokenSource(timeout, TimeProvider.System);
         using var linkedSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);

@@ -17,7 +17,11 @@ internal static class StaleOwnerFailure
     /// <param name="self">This node.</param>
     /// <param name="leaderTerm">The term of that leader.</param>
     /// <returns><see cref="FrameStatus.FailedPrecondition" /> with the stale-owner trailer and the leader hint trailers.</returns>
-    internal static ServerCallException Create(string leader, string self, ulong leaderTerm) => CreateRefusal(Detail(leader, self), StaleOwnerMarkers.StaleOwnerErrorCodeValue, leader, leaderTerm);
+    internal static ServerCallException Create(string leader, string self, ulong leaderTerm) => CreateRefusal(
+        Detail(leader, self),
+        StaleOwnerMarkers.StaleOwnerErrorCodeValue,
+        leader,
+        leaderTerm);
 
     internal static ServerCallException CreateRefusal(string detail, string code, string? leader, ulong term)
     {
@@ -30,6 +34,8 @@ internal static class StaleOwnerFailure
         return new ServerCallException(FrameStatus.FailedPrecondition, error);
     }
 
+    private static string Detail(string owner, string self) => $"Key is owned by '{owner}', not current node '{self}'.";
+
     private static bool IsPrintableLeader(string leader)
     {
         foreach (var character in leader)
@@ -40,6 +46,4 @@ internal static class StaleOwnerFailure
 
         return true;
     }
-
-    private static string Detail(string owner, string self) => $"Key is owned by '{owner}', not current node '{self}'.";
 }

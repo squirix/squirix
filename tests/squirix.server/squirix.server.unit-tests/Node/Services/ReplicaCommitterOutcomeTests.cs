@@ -65,6 +65,27 @@ public sealed class ReplicaCommitterOutcomeTests : IsolatedStorageTestBase
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(1UL);
     }
 
+    /// <summary>A committed identifier reused with another request is reported as a reuse, and the group keeps committing.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CommittedIdReuseIsMismatch(CancellationToken cancellationToken)
+    {
+        using var hooks = new StallableFollowerLogFaultHooks();
+        await using var registry = await OpenRegistryAsync(hooks, cancellationToken);
+        await using var committer = CreateCommitter(registry, new FakeTimeProvider());
+        var operationId = Guid.NewGuid().ToString("N");
+        await committer.CommitSetAsync(operationId, "cache", "k1", Entry(), cancellationToken);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ServerOpIdMismatchException>(
+            committer.CommitSetAsync(operationId, "cache", "k2", Entry(), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        await committer.CommitSetAsync(Guid.NewGuid().ToString("N"), "cache", "k3", Entry(), cancellationToken);
+
+        _ = await Assert.That((await Log(registry).GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(2UL);
+    }
+
     /// <summary>An append whose frames reached the disk before its metadata write failed is an unknown outcome, never a refusal.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -107,28 +128,18 @@ public sealed class ReplicaCommitterOutcomeTests : IsolatedStorageTestBase
         _ = await Assert.That((await Log(registry).GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(2UL);
     }
 
-    /// <summary>A committed identifier reused with another request is reported as a reuse, and the group keeps committing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CommittedIdReuseIsMismatch(CancellationToken cancellationToken)
-    {
-        using var hooks = new StallableFollowerLogFaultHooks();
-        await using var registry = await OpenRegistryAsync(hooks, cancellationToken);
-        await using var committer = CreateCommitter(registry, new FakeTimeProvider());
-        var operationId = Guid.NewGuid().ToString("N");
-        await committer.CommitSetAsync(operationId, "cache", "k1", Entry(), cancellationToken);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<ServerOpIdMismatchException>(committer.CommitSetAsync(operationId, "cache", "k2", Entry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        await committer.CommitSetAsync(Guid.NewGuid().ToString("N"), "cache", "k3", Entry(), cancellationToken);
-
-        _ = await Assert.That((await Log(registry).GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(2UL);
-    }
-
     private static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, TimeProvider budgetClock)
     {
         var local = new ScriptedApplyCache(ApplyMode.Fail);
         local.Recover();
-        return new ReplicaGroupCommitter(registry, new TwoNodeLocator(), new AcceptingGateway(), local, (OwnedGroup, OwnedGroup), new ReplicaTopologyStamp(Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
+        return new ReplicaGroupCommitter(
+            registry,
+            new TwoNodeLocator(),
+            new AcceptingGateway(),
+            local,
+            (OwnedGroup, OwnedGroup),
+            new ReplicaTopologyStamp(Fingerprint, 1),
+            NullLogger<ReplicaGroupCommitter>.Instance)
         {
             Clock = TimeProvider.System,
             ShutdownTimeProvider = TimeProvider.System,

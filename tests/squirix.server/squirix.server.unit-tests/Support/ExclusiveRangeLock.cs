@@ -15,9 +15,9 @@ internal sealed partial class ExclusiveRangeLock : IDisposable
 {
     private const uint ExclusiveFlag = 0x2;
     private const uint FailImmediatelyFlag = 0x1;
+    private readonly SafeFileHandle _handle;
 
     private readonly uint _length;
-    private readonly SafeFileHandle _handle;
 
     internal ExclusiveRangeLock(string path, int length)
     {
@@ -38,11 +38,11 @@ internal sealed partial class ExclusiveRangeLock : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct Overlapped
     {
+        internal nint Event;
         internal nuint Internal;
         internal nuint InternalHigh;
         internal uint Offset;
         internal uint OffsetHigh;
-        internal nint Event;
     }
 
     private static partial class NativeMethods

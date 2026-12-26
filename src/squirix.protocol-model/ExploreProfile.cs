@@ -8,11 +8,11 @@ namespace Squirix.ProtocolModel;
 [Immutable]
 internal sealed class ExploreProfile
 {
-    private const int TraceReplicaCount = 3;
-    private const int TraceMaxLogEntries = 1;
     private const int TraceMaxInFlight = 2;
-    private const int TraceStateBudget = 50_000;
+    private const int TraceMaxLogEntries = 1;
     private const int TraceReadStateBudget = 300_000;
+    private const int TraceReplicaCount = 3;
+    private const int TraceStateBudget = 50_000;
 
     private ExploreProfile(string name, in ExploreBounds bounds, ExploreFlags flags)
     {
@@ -31,12 +31,19 @@ internal sealed class ExploreProfile
         LeaderTransfer = flags.LeaderTransfer;
     }
 
+    internal bool AllowCrash { get; }
+
     /// <summary>Gets a value indicating whether one node may lose its disk and a leader may repair it.</summary>
     internal bool AllowDiskLoss { get; }
 
-    internal bool AllowCrash { get; }
-
     internal bool AllowPartition { get; }
+
+    /// <summary>Gets a value indicating whether a leader may hand the term to one successor and a member refuses to campaign while it hears a live leader.</summary>
+    /// <remarks>
+    /// Off in the other profiles on purpose: their faults are reached by a member campaigning while a leader is reachable, which is
+    /// exactly what the leader-contact rule forbids, so turning it on everywhere would make those counterexamples unreachable.
+    /// </remarks>
+    internal bool LeaderTransfer { get; }
 
     /// <summary>
     /// Gets a value indicating whether the profile is about the log and the commit rule: an election is one step, a leader resends the next
@@ -47,13 +54,6 @@ internal sealed class ExploreProfile
     /// explored by the other profiles. The resend is what lets an entry of an earlier term reach a majority in a later term.
     /// </remarks>
     internal bool LogRules { get; }
-
-    /// <summary>Gets a value indicating whether a leader may hand the term to one successor and a member refuses to campaign while it hears a live leader.</summary>
-    /// <remarks>
-    /// Off in the other profiles on purpose: their faults are reached by a member campaigning while a leader is reachable, which is
-    /// exactly what the leader-contact rule forbids, so turning it on everywhere would make those counterexamples unreachable.
-    /// </remarks>
-    internal bool LeaderTransfer { get; }
 
     internal int Majority => (ReplicaCount / 2) + 1;
 
@@ -73,12 +73,10 @@ internal sealed class ExploreProfile
 
     internal bool SymmetryReduce { get; }
 
-    /// <summary>Builds bounds for deterministic client-history schedules, including disk repair and quorum reads.</summary>
-    /// <returns>A three-node profile with six terms, eight entries and one pending read per node.</returns>
-    internal static ExploreProfile ForClientHistory() => new(
-        "client-history",
-        new ExploreBounds(3, 6, 8, 32, 1, 10_000),
-        new ExploreFlags(true, false, false, true, false));
+    /// <summary>Builds the log-rules profile that reaches the loss of an earlier-term entry: four terms, two entries, one message in flight.</summary>
+    /// <returns>The profile.</returns>
+    /// <remarks>Its fixed point is about one million states; the unit tests stop at the first violation of a broken rule, the full profile explores it.</remarks>
+    internal static ExploreProfile EarlierTermLogRules() => ForLogRules(4, 2, 1, 1_500_000);
 
     internal static ExploreProfile ForCli(string profile, bool symmetryReduce)
     {
@@ -94,16 +92,9 @@ internal sealed class ExploreProfile
         };
     }
 
-    internal static ExploreProfile ForReplicaCount(int replicaCount, int maxTerm, int maxLogEntries, int maxInFlight, int maxPendingReads, bool allowCrash, bool symmetryReduce)
-    {
-        // Vote/read ack bits are packed in Int32 masks (node id 0..31).
-        if (replicaCount is < 1 or > 32)
-            throw new ArgumentOutOfRangeException(nameof(replicaCount), replicaCount, "Replica count must be between 1 and 32.");
-
-        var bounds = new ExploreBounds(replicaCount, maxTerm, maxLogEntries, maxInFlight, maxPendingReads, 50_000);
-        var flags = new ExploreFlags(allowCrash, replicaCount >= 3 && allowCrash, symmetryReduce, false, false);
-        return new ExploreProfile("rf-" + replicaCount.ToString(CultureInfo.InvariantCulture), in bounds, flags);
-    }
+    /// <summary>Builds bounds for deterministic client-history schedules, including disk repair and quorum reads.</summary>
+    /// <returns>A three-node profile with six terms, eight entries and one pending read per node.</returns>
+    internal static ExploreProfile ForClientHistory() => new("client-history", new ExploreBounds(3, 6, 8, 32, 1, 10_000), new ExploreFlags(true, false, false, true, false));
 
     /// <summary>Builds a profile in which one node may lose its disk and a leader may repair it, with crashes and without partitions.</summary>
     /// <param name="replicaCount">The number of replicas.</param>
@@ -118,19 +109,6 @@ internal sealed class ExploreProfile
         return new ExploreProfile("disk-loss-rf-" + replicaCount.ToString(CultureInfo.InvariantCulture), in bounds, new ExploreFlags(true, false, true, true, false));
     }
 
-    /// <summary>Builds the small disk-loss profile: three replicas, two terms, one entry.</summary>
-    /// <returns>The profile.</returns>
-    internal static ExploreProfile SmallDiskLoss() => ForDiskLoss(3, 2, 2, 2_000_000);
-
-    /// <summary>Builds the small log-rules profile: three terms, two entries, one message in flight; it reaches its fixed point.</summary>
-    /// <returns>The profile.</returns>
-    internal static ExploreProfile SmallLogRules() => ForLogRules(3, 2, 1, 2_000_000);
-
-    /// <summary>Builds the log-rules profile that reaches the loss of an earlier-term entry: four terms, two entries, one message in flight.</summary>
-    /// <returns>The profile.</returns>
-    /// <remarks>Its fixed point is about one million states; the unit tests stop at the first violation of a broken rule, the full profile explores it.</remarks>
-    internal static ExploreProfile EarlierTermLogRules() => ForLogRules(4, 2, 1, 1_500_000);
-
     /// <summary>Builds a profile for the log rules: three replicas, crashes, no partitions, no reads.</summary>
     /// <param name="maxTerm">The highest term explored.</param>
     /// <param name="maxLogEntries">The longest log explored.</param>
@@ -142,6 +120,17 @@ internal sealed class ExploreProfile
     {
         var bounds = new ExploreBounds(3, maxTerm, maxLogEntries, maxInFlight, 0, maxStates);
         return new ExploreProfile("log-rules-rf-3-terms-" + maxTerm.ToString(CultureInfo.InvariantCulture), in bounds, new ExploreFlags(true, false, true, false, true));
+    }
+
+    internal static ExploreProfile ForReplicaCount(int replicaCount, int maxTerm, int maxLogEntries, int maxInFlight, int maxPendingReads, bool allowCrash, bool symmetryReduce)
+    {
+        // Vote/read ack bits are packed in Int32 masks (node id 0..31).
+        if (replicaCount is < 1 or > 32)
+            throw new ArgumentOutOfRangeException(nameof(replicaCount), replicaCount, "Replica count must be between 1 and 32.");
+
+        var bounds = new ExploreBounds(replicaCount, maxTerm, maxLogEntries, maxInFlight, maxPendingReads, 50_000);
+        var flags = new ExploreFlags(allowCrash, replicaCount >= 3 && allowCrash, symmetryReduce, false, false);
+        return new ExploreProfile("rf-" + replicaCount.ToString(CultureInfo.InvariantCulture), in bounds, flags);
     }
 
     /// <summary>Builds the profile a production trace is matched in: the small commit bounds with the terms the trace uses and one read when it has one.</summary>
@@ -156,7 +145,15 @@ internal sealed class ExploreProfile
 
     internal static ExploreProfile SmallCommit(bool symmetryReduce = true) => SmallProfile("small-commit", 0, symmetryReduce);
 
+    /// <summary>Builds the small disk-loss profile: three replicas, two terms, one entry.</summary>
+    /// <returns>The profile.</returns>
+    internal static ExploreProfile SmallDiskLoss() => ForDiskLoss(3, 2, 2, 2_000_000);
+
     internal static ExploreProfile SmallElection(bool symmetryReduce = true) => SmallProfile("small-election", 0, symmetryReduce);
+
+    /// <summary>Builds the small log-rules profile: three terms, two entries, one message in flight; it reaches its fixed point.</summary>
+    /// <returns>The profile.</returns>
+    internal static ExploreProfile SmallLogRules() => ForLogRules(3, 2, 1, 2_000_000);
 
     internal static ExploreProfile SmallRead(bool symmetryReduce = true) => SmallProfile("small-read", 1, symmetryReduce, 300_000);
 

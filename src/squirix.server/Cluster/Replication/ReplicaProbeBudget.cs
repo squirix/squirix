@@ -15,11 +15,7 @@ namespace Squirix.Server.Cluster.Replication;
 /// <param name="AlreadyAnswered">Voting slots already counted before dispatch.</param>
 [Immutable]
 [StructLayout(LayoutKind.Auto)]
-internal readonly record struct ReplicaProbeBudget(
-    TimeSpan Timeout,
-    int AnswersNeeded,
-    ReplicaVotingConfiguration? Voting = null,
-    ulong AlreadyAnswered = 0)
+internal readonly record struct ReplicaProbeBudget(TimeSpan Timeout, int AnswersNeeded, ReplicaVotingConfiguration? Voting = null, ulong AlreadyAnswered = 0)
 {
     internal bool IsComplete(int answers, ulong voters) => Voting is { } voting ? voting.HasQuorum(voters) : answers >= AnswersNeeded;
 }

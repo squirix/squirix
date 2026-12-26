@@ -51,7 +51,13 @@ internal static class ReplicaGroupCommitterReads
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                ReplicaCommitLog.ReadRefused(committer.Log, committer.GroupId, pipeline.Term, confirmed ? "apply-timeout" : "read-index-cancelled", readIndex, committer.Applier.AppliedIndex);
+                ReplicaCommitLog.ReadRefused(
+                    committer.Log,
+                    committer.GroupId,
+                    pipeline.Term,
+                    confirmed ? "apply-timeout" : "read-index-cancelled",
+                    readIndex,
+                    committer.Applier.AppliedIndex);
                 throw confirmed ? ServerOpContract.ReadIndexUnapplied() : ServerOpContract.ReadQuorumUnconfirmed();
             }
 

@@ -76,10 +76,10 @@ internal static class GroupLogFrameCopy
 
     internal sealed class Preparation : IWorkPoolItem
     {
-        private readonly string _source;
-        private readonly string _standby;
         private readonly GroupLogDurability _durability;
         private readonly (long Start, long End, ulong First, ulong Last) _retained;
+        private readonly string _source;
+        private readonly string _standby;
         private CancellationToken _cancellationToken;
 
         internal Preparation(string source, string standby, GroupLogDurability durability, (long Start, long End, ulong First, ulong Last) retained)

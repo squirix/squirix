@@ -8,16 +8,16 @@ namespace Squirix.ProtocolModel.Tests;
 
 /// <summary>Independent review probes for shutdown admission and its process-lifecycle boundary.</summary>
 /// <remarks>
-/// <para>
-/// These three probes come from the review of this branch and check the fix from angles the schedule-based tests in
-/// <see cref="TransferAdrReviewTests" /> do not: every reachable state rather than one walk, the hint path rather than the
-/// timeout path, and the restart that is supposed to reopen admission rather than only the retirement that closes it.
-/// </para>
-/// <para>
-/// The restart probe also pins what a restart is in this model. It is not only the loss of a disk and the repair that
-/// follows: the crash transition rebuilds the runtime value from the durable state, and the rebuilt value carries no
-/// stop, so a crash with an intact disk already reopens admission.
-/// </para>
+///     <para>
+///     These three probes come from the review of this branch and check the fix from angles the schedule-based tests in
+///     <see cref="TransferAdrReviewTests" /> do not: every reachable state rather than one walk, the hint path rather than the
+///     timeout path, and the restart that is supposed to reopen admission rather than only the retirement that closes it.
+///     </para>
+///     <para>
+///     The restart probe also pins what a restart is in this model. It is not only the loss of a disk and the repair that
+///     follows: the crash transition rebuilds the runtime value from the durable state, and the rebuilt value carries no
+///     stop, so a crash with an intact disk already reopens admission.
+///     </para>
 /// </remarks>
 public sealed class StoppingReviewTests
 {
@@ -35,10 +35,8 @@ public sealed class StoppingReviewTests
         var nodes = ModelTransitionUtil.CloneNodes(running.Nodes);
         nodes[1] = ModelTransitionUtil.Patch(nodes[1], new NodePatch { Stopping = true });
         var stopped = running.WithNodes(nodes);
-        _ = await Assert.That(Campaigns(running, 1)).IsGreaterThan(0)
-            .Because("a hint naming a running follower has to make it campaign, or the fixture proves nothing");
-        _ = await Assert.That(Campaigns(stopped, 1)).IsEqualTo(0)
-            .Because("the same hint must not reopen a receiver whose process has stopped");
+        _ = await Assert.That(Campaigns(running, 1)).IsGreaterThan(0).Because("a hint naming a running follower has to make it campaign, or the fixture proves nothing");
+        _ = await Assert.That(Campaigns(stopped, 1)).IsEqualTo(0).Because("the same hint must not reopen a receiver whose process has stopped");
     }
 
     /// <summary>No reachable stopped process campaigns or leads in the shipped sound transfer profile.</summary>
@@ -60,10 +58,8 @@ public sealed class StoppingReviewTests
                     reopened++;
             }
 
-        _ = await Assert.That(stopping).IsGreaterThan(0)
-            .Because("the profile has to reach a stopped process, or the zero below describes states nobody visited");
-        _ = await Assert.That(reopened).IsEqualTo(0)
-            .Because("a stopped process stays a follower in every reachable state, not only in the scheduled walk");
+        _ = await Assert.That(stopping).IsGreaterThan(0).Because("the profile has to reach a stopped process, or the zero below describes states nobody visited");
+        _ = await Assert.That(reopened).IsEqualTo(0).Because("a stopped process stays a follower in every reachable state, not only in the scheduled walk");
     }
 
     /// <summary>A crash/restart with intact disk clears the volatile stop and permits another campaign.</summary>
@@ -79,10 +75,8 @@ public sealed class StoppingReviewTests
     public async Task RestartReopensRetiredSource()
     {
         var retired = RetiredSource();
-        _ = await Assert.That(retired.Nodes[0].Stopping).IsTrue()
-            .Because("the walk has to have retired the source before a restart can reopen it");
-        _ = await Assert.That(Campaigns(retired, 0)).IsEqualTo(0)
-            .Because("a retired source must not campaign while its process is still the stopped one");
+        _ = await Assert.That(retired.Nodes[0].Stopping).IsTrue().Because("the walk has to have retired the source before a restart can reopen it");
+        _ = await Assert.That(Campaigns(retired, 0)).IsEqualTo(0).Because("a retired source must not campaign while its process is still the stopped one");
 
         var crashes = ExploreProfile.ForReplicaCount(3, 3, 2, 4, 0, true, false);
         var successors = ExploreRunner.NextStates(retired, crashes, BrokenMode.None);
@@ -93,15 +87,13 @@ public sealed class StoppingReviewTests
                 restarted = successors[i];
         }
 
-        _ = await Assert.That(restarted).IsNotNull()
-            .Because("a crash on an intact disk has to produce a running process again");
+        _ = await Assert.That(restarted).IsNotNull().Because("a crash on an intact disk has to produce a running process again");
         var recovered = restarted!;
         _ = await Assert.That(recovered.Nodes[0].CurrentTerm).IsEqualTo(retired.Nodes[0].CurrentTerm)
-            .Because("the restart keeps the term, so the reopen is the flag clearing and not a state reset");
+                        .Because("the restart keeps the term, so the reopen is the flag clearing and not a state reset");
         _ = await Assert.That(recovered.Nodes[0].LastLogIndex).IsEqualTo(retired.Nodes[0].LastLogIndex)
-            .Because("the restart keeps the log, so the reopen is the flag clearing and not a state reset");
-        _ = await Assert.That(Campaigns(recovered, 0)).IsGreaterThan(0)
-            .Because("a fresh process may acquire authority again, which is the boundary the stop is scoped to");
+                        .Because("the restart keeps the log, so the reopen is the flag clearing and not a state reset");
+        _ = await Assert.That(Campaigns(recovered, 0)).IsGreaterThan(0).Because("a fresh process may acquire authority again, which is the boundary the stop is scoped to");
     }
 
     private static int Campaigns(ClusterState state, int node)
@@ -110,8 +102,7 @@ public sealed class StoppingReviewTests
         var campaigns = 0;
         for (var i = 0; i < successors.Count; i++)
         {
-            if (successors[i].Nodes[node].Role == NodeRole.Candidate
-                && successors[i].Nodes[node].CurrentTerm > state.Nodes[node].CurrentTerm)
+            if (successors[i].Nodes[node].Role == NodeRole.Candidate && successors[i].Nodes[node].CurrentTerm > state.Nodes[node].CurrentTerm)
                 campaigns++;
         }
 

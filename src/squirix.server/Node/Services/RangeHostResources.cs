@@ -23,8 +23,11 @@ internal sealed record RangeHostResources(
 {
     internal static RangeHostResources Missing { get; } = new(-1, -1, -1, -1, -1, -1, -1, [], false);
 
-    internal long TransferBytes { get; init; } = -1;
-    internal long CatalogNetworkBytes { get; init; } = -1;
     internal long CatalogDiskBytes { get; init; } = -1;
+
     internal long CatalogFlushTicks { get; init; } = -1;
+
+    internal long CatalogNetworkBytes { get; init; } = -1;
+
+    internal long TransferBytes { get; init; } = -1;
 }

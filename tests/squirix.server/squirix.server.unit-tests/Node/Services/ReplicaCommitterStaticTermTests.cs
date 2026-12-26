@@ -29,6 +29,40 @@ public sealed class ReplicaCommitterStaticTermTests : ServerUnitTestBase
 
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// A static pipeline running in term one when an election raises the log refuses its next write as stale-term, and the restart that
+    /// follows refuses with no leader authority; nothing is appended.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RunningStaticPipelineRefuses(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-static-term-running");
+        var gateway = new ScriptedGateway();
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, gateway);
+        await committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken);
+        await RaiseTermAsync(registry, 2, cancellationToken);
+        var sent = gateway.Appends.Count;
+
+        var stale = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry("k2"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var restarted = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), "cache", "k3", Entry("k3"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That((stale.StatusCode, stale.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
+        _ = await Assert.That((restarted.StatusCode, restarted.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
+        var status = await StatusAsync(registry, cancellationToken);
+        _ = await Assert.That((status.CurrentTerm, status.LastLogIndex, status.CommitIndex)).IsEqualTo((2UL, 1UL, 1UL));
+        _ = await Assert.That(gateway.Appends.Count).IsEqualTo(sent);
+    }
+
     /// <summary>A static leader of a fresh log commits in term one, and its followers see term one.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -63,7 +97,11 @@ public sealed class ReplicaCommitterStaticTermTests : ServerUnitTestBase
 
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry("k2"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+                committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry("k2"), cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
         }
 
@@ -128,32 +166,6 @@ public sealed class ReplicaCommitterStaticTermTests : ServerUnitTestBase
         _ = await Assert.That(committer.IsStarted).IsFalse();
         var status = await StatusAsync(registry, cancellationToken);
         _ = await Assert.That((status.CurrentTerm, status.LastLogIndex)).IsEqualTo((2UL, 1UL));
-    }
-
-    /// <summary>
-    /// A static pipeline running in term one when an election raises the log refuses its next write as stale-term, and the restart that
-    /// follows refuses with no leader authority; nothing is appended.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RunningStaticPipelineRefuses(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-static-term-running");
-        var gateway = new ScriptedGateway();
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, gateway);
-        await committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken);
-        await RaiseTermAsync(registry, 2, cancellationToken);
-        var sent = gateway.Appends.Count;
-
-        var stale = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), "cache", "k2", Entry("k2"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var restarted = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), "cache", "k3", Entry("k3"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That((stale.StatusCode, stale.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
-        _ = await Assert.That((restarted.StatusCode, restarted.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
-        var status = await StatusAsync(registry, cancellationToken);
-        _ = await Assert.That((status.CurrentTerm, status.LastLogIndex, status.CommitIndex)).IsEqualTo((2UL, 1UL, 1UL));
-        _ = await Assert.That(gateway.Appends.Count).IsEqualTo(sent);
     }
 
     /// <summary>

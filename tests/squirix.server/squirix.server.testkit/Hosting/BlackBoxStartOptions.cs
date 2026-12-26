@@ -10,7 +10,6 @@ internal sealed class BlackBoxStartOptions : ClusterStartOptions
     internal TestNodeBackpressureOptions? BackpressureOptions { get; init; }
 
     /// <summary>Gets an optional gRPC server configuration hook (for example extra interceptors).</summary>
-
     /// <summary>Gets optional memory pressure overrides; <see langword="null" /> keeps the server defaults.</summary>
     internal TestNodeMemoryPressureOptions? MemoryPressureOptions { get; init; }
 }

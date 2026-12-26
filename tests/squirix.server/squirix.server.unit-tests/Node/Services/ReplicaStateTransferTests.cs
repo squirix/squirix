@@ -58,7 +58,8 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(3UL);
         _ = await Assert.That(harness.Events.Count(4027)).IsEqualTo(0).Because("The reseed must not be reported as a gap.");
         _ = await Assert.That(harness.BarrierStates.Count).IsEqualTo(1);
-        _ = await Assert.That(harness.BarrierStates[0]).IsEqualTo((GroupMemberState.Incomplete, GroupMemberState.Incomplete)).Because("The barrier comes before the complete record.");
+        _ = await Assert.That(harness.BarrierStates[0]).IsEqualTo((GroupMemberState.Incomplete, GroupMemberState.Incomplete))
+                        .Because("The barrier comes before the complete record.");
         _ = await Assert.That(applier.DriverLease.TryEnterPass()).IsTrue().Because("The apply driver is released.");
         applier.DriverLease.ExitPass();
         var next = await log.AppendAsync(TransferFixtures.AppendAt(4UL, "d"), cancellationToken);
@@ -80,7 +81,8 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
 
         _ = await Assert.That(lease.TryEnterPass()).IsTrue();
         lease.ExitPass();
-        _ = await Assert.That(await harness.Registry.ApplySignalFor(GroupId).WaitAsync(TimeSpan.FromHours(1), harness.Clock, cancellationToken)).IsEqualTo(TimedWaitResult.Signaled);
+        _ = await Assert.That(await harness.Registry.ApplySignalFor(GroupId).WaitAsync(TimeSpan.FromHours(1), harness.Clock, cancellationToken))
+                        .IsEqualTo(TimedWaitResult.Signaled);
     }
 
     /// <summary>A batch with an entry that the locator assigns to another group is refused before any entry of the batch is written, and the receiver ends the transfer on it.</summary>
@@ -94,7 +96,11 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
         var sequence = await harness.BeginAndUploadAsync(Transfer, 1UL, cancellationToken);
         sequence = await harness.WipeAllAsync(Transfer, sequence, cancellationToken);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(harness.Sink.WriteAsync(GroupId, batch, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            harness.Sink.WriteAsync(GroupId, batch, cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var reply = await harness.Receiver.EntriesAsync(harness.HeaderFor(Transfer), sequence, batch, cancellationToken);
 
         _ = await Assert.That((reply.Success, reply.RefusalCode)).IsEqualTo((false, RefusalCodes.ChecksumMismatch));
@@ -253,11 +259,10 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
         _ = await Assert.That(physical.GetEntry(new CacheKey(CacheName, "k-sliding"), cancellationToken)?.ExpiresUtc).IsEqualTo(now.AddMinutes(10));
     }
 
-    private static Task ApplyAsync(IRequestCache<StoredValue> cache, PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
-        ReplicaCacheApplier.ApplyAsync(
-            cache,
-            ReplicaLogCodec.DecodeBorrowed(mutation.CanonicalPayload).GetValueOrDefault(),
-            cancellationToken);
+    private static Task ApplyAsync(IRequestCache<StoredValue> cache, PreparedReplicaMutation mutation, CancellationToken cancellationToken) => ReplicaCacheApplier.ApplyAsync(
+        cache,
+        ReplicaLogCodec.DecodeBorrowed(mutation.CanonicalPayload).GetValueOrDefault(),
+        cancellationToken);
 
     private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
@@ -275,8 +280,11 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
         return text.ToString();
     }
 
-    private static ReplicaStateEntry JsonStateEntry(string key, NodeCacheEntry<StoredValue> entry, long expiresUtcTicks) =>
-        new(CacheName, Encoding.UTF8.GetBytes(key), ReplicaCacheApplier.EncodeEntry(entry), expiresUtcTicks);
+    private static ReplicaStateEntry JsonStateEntry(string key, NodeCacheEntry<StoredValue> entry, long expiresUtcTicks) => new(
+        CacheName,
+        Encoding.UTF8.GetBytes(key),
+        ReplicaCacheApplier.EncodeEntry(entry),
+        expiresUtcTicks);
 
     private static NodeCacheEntry<StoredValue>? Read(ReplicaStateHarness harness, string key, CancellationToken cancellationToken) =>
         harness.Cache.GetEntry(new CacheKey(CacheName, key), cancellationToken);

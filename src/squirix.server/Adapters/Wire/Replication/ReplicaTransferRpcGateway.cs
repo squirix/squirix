@@ -26,8 +26,11 @@ internal sealed class ReplicaTransferRpcGateway : IReplicaTransferGateway
         ExchangeAsync(nodeId, ReplicaTransferWire.AbortRequest(in header, transferId), cancellationToken);
 
     /// <inheritdoc />
-    public Task<ReplicaTransferReply> BeginAsync(string nodeId, ReplicaRpcHeader header, string transferId, ReplicaTransferBaseline baseline, CancellationToken cancellationToken) =>
-        ExchangeAsync(nodeId, ReplicaTransferWire.BeginRequest(in header, transferId, in baseline), cancellationToken);
+    public Task<ReplicaTransferReply>
+        BeginAsync(string nodeId, ReplicaRpcHeader header, string transferId, ReplicaTransferBaseline baseline, CancellationToken cancellationToken) => ExchangeAsync(
+        nodeId,
+        ReplicaTransferWire.BeginRequest(in header, transferId, in baseline),
+        cancellationToken);
 
     /// <inheritdoc />
     public Task<ReplicaTransferReply> SendAsync(string nodeId, ReplicaRpcHeader header, ReplicaTransferMessage message, CancellationToken cancellationToken) =>

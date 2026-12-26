@@ -100,7 +100,10 @@ public sealed class ClusterIdentity : IDisposable
     /// <param name="cluster">Cluster topology for the node.</param>
     /// <param name="fabric">Fabric the node dials its remote peers through, or <see langword="null" /> for direct dialing.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>Options, material, the per-peer outbound socket options factory (<see langword="null" /> without a fabric), and the scope that releases the factory's material hold when the node's host is disposed.</returns>
+    /// <returns>
+    /// Options, material, the per-peer outbound socket options factory (<see langword="null" /> without a fabric), and the scope that releases the factory's material hold when
+    /// the node's host is disposed.
+    /// </returns>
     /// <exception cref="InvalidOperationException">Thrown when <paramref name="fabric" /> is set but the topology has no internode mTLS.</exception>
     internal static async
         Task<(ClusterIdentity? Identity, MtlsOptions? Options, MtlsCertificate? Certificate, Func<string, PeerSocketOptions>? PeerOptionsFactory, IDisposable? OptionsScope)>
@@ -134,6 +137,12 @@ public sealed class ClusterIdentity : IDisposable
     internal static ClusterIdentity? ResolveForTopology(ReadOnlySpan<ClusterNode> topology, ClusterIdentity? identity) =>
         identity ?? (HasRemotePeers(topology) ? new ClusterIdentity() : null);
 
+    internal void ReleaseHeldInternalPort(string nodeId)
+    {
+        if (_internalPorts.TryGetValue(nodeId, out var held))
+            held.Dispose();
+    }
+
     /// <summary>Resolves startup overrides for a test node profile and releases its held internal port for immediate bind.</summary>
     /// <param name="cluster">Cluster topology for the node.</param>
     /// <param name="profile">Requested internode mTLS test profile.</param>
@@ -166,12 +175,6 @@ public sealed class ClusterIdentity : IDisposable
         {
             _ = _bindGate.Release();
         }
-    }
-
-    internal void ReleaseHeldInternalPort(string nodeId)
-    {
-        if (_internalPorts.TryGetValue(nodeId, out var held))
-            held.Dispose();
     }
 
     private static HashSet<int> CollectExcludedPrimaryPorts(ReadOnlySpan<ClusterNode> topology)
@@ -440,11 +443,6 @@ public sealed class ClusterIdentity : IDisposable
             return new ConnectRedirect(fabric, cluster.NodeId);
         }
 
-        internal Func<CancellationToken, ValueTask<EndPoint>>? ResolveFor(string peerNodeId) =>
-            string.Equals(peerNodeId, _selfNodeId, StringComparison.Ordinal)
-                ? null
-                : token => _fabric.ResolveEndpointAsync(_selfNodeId, peerNodeId, token);
-
         /// <summary>Creates the startup for a profile without its own outbound factory: the node certificate is presented, as the production pool would, but dialed through the fabric.</summary>
         /// <param name="owner">Owner of the socket options.</param>
         /// <param name="options">Internode mTLS options for host startup overrides.</param>
@@ -454,6 +452,10 @@ public sealed class ClusterIdentity : IDisposable
             options,
             material,
             new SocketOptionsFactory(owner, material.NodeCertificate, material.TrustAnchor!, this).Create);
+
+        internal Func<CancellationToken, ValueTask<EndPoint>>? ResolveFor(string peerNodeId) => string.Equals(peerNodeId, _selfNodeId, StringComparison.Ordinal)
+            ? null
+            : token => _fabric.ResolveEndpointAsync(_selfNodeId, peerNodeId, token);
     }
 
     [Immutable]

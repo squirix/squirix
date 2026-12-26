@@ -12,16 +12,25 @@ internal sealed class NodeServices
 
     internal void AddRegistration(Registration registration) => _registrations.Add(registration);
 
+    internal NodeServices Own<T>(Func<IServiceProvider, T> factory)
+    {
+        _registrations.Add(new Registration(typeof(T), null, provider => factory(provider)));
+        return this;
+    }
+
+    internal NodeServices ReplaceFactory<T>(Func<IServiceProvider, T> factory)
+    {
+        _ = _registrations.RemoveAll(static entry => entry.Type == typeof(T));
+        return Own(factory);
+    }
+
+    internal NodeServices RunService<T>(Func<IServiceProvider, T> factory)
+        where T : INodeService => Own<INodeService>(provider => factory(provider));
+
     internal NodeServices Use<T>(T instance)
         where T : notnull
     {
         _registrations.Add(new Registration(typeof(T), instance, null));
-        return this;
-    }
-
-    internal NodeServices Own<T>(Func<IServiceProvider, T> factory)
-    {
-        _registrations.Add(new Registration(typeof(T), null, provider => factory(provider)));
         return this;
     }
 
@@ -36,15 +45,6 @@ internal sealed class NodeServices
 
         _ = Use(instance);
     }
-
-    internal NodeServices ReplaceFactory<T>(Func<IServiceProvider, T> factory)
-    {
-        _ = _registrations.RemoveAll(static entry => entry.Type == typeof(T));
-        return Own(factory);
-    }
-
-    internal NodeServices RunService<T>(Func<IServiceProvider, T> factory)
-        where T : INodeService => Own<INodeService>(provider => factory(provider));
 
     internal sealed record Registration(Type Type, object? Instance, Func<IServiceProvider, object?>? Factory);
 }

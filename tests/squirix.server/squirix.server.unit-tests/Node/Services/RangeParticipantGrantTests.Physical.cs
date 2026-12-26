@@ -35,7 +35,7 @@ public sealed partial class RangeParticipantGrantTests
         var cache = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
         var payload = new RangeTransferPayload(cache.RangeKeys(), harness.Physical.RawReader, harness.Cache);
         var key = new CacheKey("cache", "old");
-        var prior = new NodeCacheEntry<StoredValue>(StoredValue.FromText("deleted"), 1)
+        var prior = new NodeCacheEntry<StoredValue>(StoredValue.FromText("deleted"))
         {
             ReplicaOrigin = new ReplicaEntryOrigin(Source.GroupId, 1),
         };
@@ -53,11 +53,12 @@ public sealed partial class RangeParticipantGrantTests
         var install = new RangeInstall(image, () => Catalog(decision) with { Revision = 11 }, payload);
         _ = await Assert.That(await install.PrepareAsync(static (_, _) => throw new ReplicaUnseededException(), token)).IsFalse();
         _ = await Assert.That(payload.CurrentOrigin(key)).IsEqualTo(prior.ReplicaOrigin);
-        _ = await Assert.That(await install.PrepareAsync(
-            (record, _) => record.Identity != activate.Identity || record.Position != activate.Position || record.Freeze != Cut
-                ? throw new InvalidDataException("Incorrect activation.")
-                : Task.CompletedTask,
-            token)).IsTrue();
+        _ = await Assert.That(
+            await install.PrepareAsync(
+                (record, _) => record.Identity != activate.Identity || record.Position != activate.Position || record.Freeze != Cut
+                    ? throw new InvalidDataException("Incorrect activation.")
+                    : Task.CompletedTask,
+                token)).IsTrue();
         var locator = INodeLocator.Mock(MockBehavior.Strict);
         var entries = new ReplicaGroupEntries(harness.Physical, locator.Object, cache.RangeKeys(), harness.Physical.RawReader);
         await foreach (var row in install.WalkAsync(entries).WithCancellation(token))
@@ -86,7 +87,7 @@ public sealed partial class RangeParticipantGrantTests
         install.RequireWritable(key, in origin);
         _ = await Assert.That(install.Covers(key, new ReplicaEntryOrigin(Source.GroupId, 2))).IsFalse();
         _ = await Assert.That(install.Covers(key, new ReplicaEntryOrigin(Target.GroupId, 1))).IsFalse();
-        var newer = new NodeCacheEntry<StoredValue>(StoredValue.FromText("new"), 1)
+        var newer = new NodeCacheEntry<StoredValue>(StoredValue.FromText("new"))
         {
             ReplicaOrigin = new ReplicaEntryOrigin(Target.GroupId, 2),
         };
@@ -114,20 +115,7 @@ public sealed partial class RangeParticipantGrantTests
             Seal: new HandoffLogPosition(3, 2));
         var activate = seal with { Position = new HandoffLogPosition(4, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(8, 3) };
         var publish = activate with { Position = new HandoffLogPosition(5, 2), Step = RangeTransferStep.Publish, Publication = new HandoffLogPosition(10, 3) };
-        var decision = new RangeDecision(
-            Change,
-            6,
-            Cut,
-            seal.Position,
-            seal.Digest,
-            8,
-            false,
-            activate.Position,
-            10,
-            new HandoffLogPosition(3, 2),
-            11,
-            3,
-            3);
+        var decision = new RangeDecision(Change, 6, Cut, seal.Position, seal.Digest, 8, false, activate.Position, 10, new HandoffLogPosition(3, 2), 11, 3, 3);
         return (seal, activate, publish, decision);
     }
 }

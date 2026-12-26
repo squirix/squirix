@@ -21,6 +21,8 @@ internal sealed class RespForwardReply : WireMessage
         writer.Bytes(Payload);
     }
 
+    private static InvalidDataException Invalid() => new("Invalid RESP forwarding reply.");
+
     private static RespForwardReply Read(ref WireReader reader)
     {
         if (!reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) || reader.Byte() != 1 || reader.Byte() != "f"u8[0])
@@ -50,6 +52,4 @@ internal sealed class RespForwardReply : WireMessage
         if (!valid)
             throw Invalid();
     }
-
-    private static InvalidDataException Invalid() => new("Invalid RESP forwarding reply.");
 }

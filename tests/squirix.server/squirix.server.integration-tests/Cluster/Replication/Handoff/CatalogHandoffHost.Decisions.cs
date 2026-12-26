@@ -14,6 +14,7 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Server.Utils;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
@@ -25,40 +26,13 @@ internal static partial class CatalogHandoffHost
 {
     private static partial class CompetingDecision
     {
-        private const string Tag = "{catalog-decision-race}";
         private const string Key = "data" + Tag;
+        private const string Tag = "{catalog-decision-race}";
 
-        internal static async Task VerifyAsync(bool abortFirst, DecisionFault fault, CancellationToken token)
+        internal static RangeHandoffDriver.Peers Peers(Authority metadata)
         {
-            ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
-            ClusterIdentity? identity = null;
-            var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
-            using var owned = identity!;
-            using var directory = new TempDirectory("catalog-competing-decisions");
-            var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
-            var path = Path.Join(directory, "genesis.json");
-            var (diskA, diskB, diskC) = (Path.Join(directory, "a"), Path.Join(directory, "b"), Path.Join(directory, "c"));
-            var network = new ReplicaNetworkFaults();
-            try
-            {
-                await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-                DecisionState expected;
-                await using (var a = await VoterHost.StartManualHandoffAsync(owned, (nodes[0], peers), path, diskA, token, network.Bind("n1")))
-                await using (var b = await VoterHost.StartManualHandoffAsync(owned, (nodes[1], peers), path, diskB, token, network.Bind("n2")))
-                await using (var c = await VoterHost.StartManualHandoffAsync(owned, (nodes[2], peers), path, diskC, token, network.Bind("n3")))
-                    expected = await RaceAsync([(a, nodes[0].Uri), (b, nodes[1].Uri), (c, nodes[2].Uri)], network, abortFirst, fault, token);
-
-                network.Heal();
-                File.Delete(path);
-                await using var first = await VoterHost.StartManualHandoffAsync(owned, (nodes[0], peers), null, diskA, token, network.Bind("n1"));
-                await using var second = await VoterHost.StartManualHandoffAsync(owned, (nodes[1], peers), null, diskB, token, network.Bind("n2"));
-                await using var third = await VoterHost.StartManualHandoffAsync(owned, (nodes[2], peers), null, diskC, token, network.Bind("n3"));
-                await VerifyAfterRestartAsync([(first, nodes[0].Uri), (second, nodes[1].Uri), (third, nodes[2].Uri)], expected, network, token);
-            }
-            finally
-            {
-                CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters);
-            }
+            var services = metadata.App.Services;
+            return ConnectParticipants(services).RangePeers(services.Require<CatalogHostState>(), services.Require<ReplicaGroupCommitters>(), null);
         }
 
         internal static async Task SameDecisionAsync(RangeDecision expected, CatalogCheckpoint actual, RangeTransferIdentity id)
@@ -103,17 +77,38 @@ internal static partial class CatalogHandoffHost
             return seal;
         }
 
-        internal static RangeHandoffDriver.Peers Peers(Authority metadata)
+        internal static async Task VerifyAsync(bool abortFirst, DecisionFault fault, CancellationToken token)
         {
-            var services = metadata.App.Services;
-            return ConnectParticipants(services).RangePeers(services.Require<CatalogHostState>(), services.Require<ReplicaGroupCommitters>(), null);
+            ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
+            ClusterIdentity? identity = null;
+            var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
+            using var owned = identity!;
+            using var directory = new TempDirectory("catalog-competing-decisions");
+            var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
+            var path = Path.Join(directory, "genesis.json");
+            var (diskA, diskB, diskC) = (Path.Join(directory, "a"), Path.Join(directory, "b"), Path.Join(directory, "c"));
+            var network = new ReplicaNetworkFaults();
+            try
+            {
+                await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+                DecisionState expected;
+                await using (var a = await VoterHost.StartManualHandoffAsync(owned, (nodes[0], peers), path, diskA, token, network.Bind("n1")))
+                await using (var b = await VoterHost.StartManualHandoffAsync(owned, (nodes[1], peers), path, diskB, token, network.Bind("n2")))
+                await using (var c = await VoterHost.StartManualHandoffAsync(owned, (nodes[2], peers), path, diskC, token, network.Bind("n3")))
+                    expected = await RaceAsync([(a, nodes[0].Uri), (b, nodes[1].Uri), (c, nodes[2].Uri)], network, abortFirst, fault, token);
+
+                network.Heal();
+                File.Delete(path);
+                await using var first = await VoterHost.StartManualHandoffAsync(owned, (nodes[0], peers), null, diskA, token, network.Bind("n1"));
+                await using var second = await VoterHost.StartManualHandoffAsync(owned, (nodes[1], peers), null, diskB, token, network.Bind("n2"));
+                await using var third = await VoterHost.StartManualHandoffAsync(owned, (nodes[2], peers), null, diskC, token, network.Bind("n3"));
+                await VerifyAfterRestartAsync([(first, nodes[0].Uri), (second, nodes[1].Uri), (third, nodes[2].Uri)], expected, network, token);
+            }
+            finally
+            {
+                CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters);
+            }
         }
-
-        private static CatalogCheckpoint View(Authority metadata) => metadata.App.Services.Require<CatalogHostState>().Current!;
-
-        private static RangeDecision Proof(CatalogCheckpoint view, RangeTransferIdentity id) => RangeHandoffProof.Find(view, id) ??
-                                                                                                Utils.ThrowHelper.Throw<RangeDecision>(
-                                                                                                    new InvalidDataException("Missing exact range reservation."));
 
         private static CatalogLogCommand Command(CatalogCheckpoint view, RangeCatalogCommand command) => new(
             CatalogLogCommand.RangeVersion,
@@ -126,50 +121,15 @@ internal static partial class CatalogHandoffHost
             null,
             Range: command);
 
-        private static async Task<(Authority Metadata, RangeDecision First, RangeTransferIdentity Id, RangeCatalogCommand Rival)> ReserveContestedAsync(
-            (ServerApplication App, Uri Address)[] hosts,
-            ReplicaNetworkFaults network,
-            CancellationToken token)
+        private static async Task<CatalogCheckpoint> DeliverAsync(Task<ReplicaGroupCommitter> route, CatalogLogCommand command, CancellationToken token)
         {
-            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            await metadata.App.Services.Require<CatalogHostState>().WaitUntilAsync(static current => current.Current?.Ranges is { Revision: > 0 }, token);
-            var initial = View(metadata);
-            _ = await Assert.That(NativeRangeAuthority.TryResolve(initial, "default", Key, out var route)).IsTrue();
-            var parent = route.Parent;
-            var target = Other(initial.Groups!, parent.Owner);
-            var alternative = Array.Find(initial.Groups!.Placements.ToArray(), group => group.Plan.GroupId != parent.Owner && group.Plan.GroupId != target && group.Proof != null)!
-                                   .Plan.GroupId;
-            var competing = new RangeChange(
-                Guid.NewGuid(),
-                Guid.NewGuid(),
-                RangeDecisionLedger.Configuration(initial, parent.Owner),
-                RangeDecisionLedger.Configuration(initial, alternative),
-                [parent],
-                [parent with { Id = Guid.NewGuid(), Owner = alternative, Epoch = parent.Epoch + 1 }]);
-            var rival = new RangeCatalogCommand(RangeCatalogAction.Reserve, initial.Revision, competing);
-            var pair = await CreateRace.FindAsync(hosts, (parent.Owner.ToString("N"), target.ToString("N")), null, token);
-            await CreateRace.WaitForViewsAsync(pair, initial.Revision, token);
-            using (var channel = CreateBinaryChannel(pair.Source.Address))
-                await VerifyWriteAsync(new CacheWireClient(channel), Key, token);
-            await CreateRace.VerifyAsync(pair, ("before", parent.Epoch, parent.Epoch), (true, null), KeyInRange(in parent, "before"), null, token);
-
-            var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
-            var reserved = View(metadata);
-            var first = Proof(reserved, id);
-            _ = await Assert.That(first.Change.Successors[0].Owner).IsEqualTo(target);
-            try
-            {
-                metadata = await ReplaceMetadataAsync(hosts, network, metadata, reserved.Revision, token);
-                var challenged = await metadata.Committer.CommitCatalogAsync(Command(initial, rival), token);
-                await SameDecisionAsync(first, challenged, id);
-            }
-            finally
-            {
-                network.Heal();
-            }
-
-            return (metadata, first, id, rival);
+            var next = await route.WaitAsync(token);
+            return await next.CommitCatalogAsync(command, token);
         }
+
+        private static RangeDecision Proof(CatalogCheckpoint view, RangeTransferIdentity id) => RangeHandoffProof.Find(view, id) ??
+                                                                                                ThrowHelper.Throw<RangeDecision>(
+                                                                                                    new InvalidDataException("Missing exact range reservation."));
 
         private static async Task<DecisionState> RaceAsync(
             (ServerApplication App, Uri Address)[] hosts,
@@ -244,10 +204,49 @@ internal static partial class CatalogHandoffHost
             return next;
         }
 
-        private static async Task<CatalogCheckpoint> DeliverAsync(Task<ReplicaGroupCommitter> route, CatalogLogCommand command, CancellationToken token)
+        private static async Task<(Authority Metadata, RangeDecision First, RangeTransferIdentity Id, RangeCatalogCommand Rival)> ReserveContestedAsync(
+            (ServerApplication App, Uri Address)[] hosts,
+            ReplicaNetworkFaults network,
+            CancellationToken token)
         {
-            var next = await route.WaitAsync(token);
-            return await next.CommitCatalogAsync(command, token);
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            await metadata.App.Services.Require<CatalogHostState>().WaitUntilAsync(static current => current.Current?.Ranges is { Revision: > 0 }, token);
+            var initial = View(metadata);
+            _ = await Assert.That(NativeRangeAuthority.TryResolve(initial, "default", Key, out var route)).IsTrue();
+            var parent = route.Parent;
+            var target = Other(initial.Groups!, parent.Owner);
+            var alternative = Array.Find([.. initial.Groups!.Placements], group => group.Plan.GroupId != parent.Owner && group.Plan.GroupId != target && group.Proof != null)!
+                                   .Plan.GroupId;
+            var competing = new RangeChange(
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                RangeDecisionLedger.Configuration(initial, parent.Owner),
+                RangeDecisionLedger.Configuration(initial, alternative),
+                [parent],
+                [parent with { Id = Guid.NewGuid(), Owner = alternative, Epoch = parent.Epoch + 1 }]);
+            var rival = new RangeCatalogCommand(RangeCatalogAction.Reserve, initial.Revision, competing);
+            var pair = await CreateRace.FindAsync(hosts, (parent.Owner.ToString("N"), target.ToString("N")), null, token);
+            await CreateRace.WaitForViewsAsync(pair, initial.Revision, token);
+            using (var channel = CreateBinaryChannel(pair.Source.Address))
+                await VerifyWriteAsync(new CacheWireClient(channel), Key, token);
+            await CreateRace.VerifyAsync(pair, ("before", parent.Epoch, parent.Epoch), (true, null), KeyInRange(in parent, "before"), null, token);
+
+            var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
+            var reserved = View(metadata);
+            var first = Proof(reserved, id);
+            _ = await Assert.That(first.Change.Successors[0].Owner).IsEqualTo(target);
+            try
+            {
+                metadata = await ReplaceMetadataAsync(hosts, network, metadata, reserved.Revision, token);
+                var challenged = await metadata.Committer.CommitCatalogAsync(Command(initial, rival), token);
+                await SameDecisionAsync(first, challenged, id);
+            }
+            finally
+            {
+                network.Heal();
+            }
+
+            return (metadata, first, id, rival);
         }
 
         private static async Task VerifyAfterRestartAsync(
@@ -302,6 +301,8 @@ internal static partial class CatalogHandoffHost
             await VerifyValueAsync(pair.Target.Address, KeyInRange(id.Parent, "before"), "source", token);
             await VerifyValueAsync(pair.Target.Address, active, "target", token);
         }
+
+        private static CatalogCheckpoint View(Authority metadata) => metadata.App.Services.Require<CatalogHostState>().Current!;
 
         private sealed record DecisionState(CatalogCheckpoint Checkpoint, ulong Term, CatalogLogCommand Losing, RangeCatalogCommand Rival, RangeTransferRecord Seal);
     }

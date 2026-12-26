@@ -39,6 +39,49 @@ public sealed class EvictionSettingsTests : IsolatedStorageTestBase
         _ = await Assert.That(options.Eviction).IsNull();
     }
 
+    /// <summary>Rejects invalid modes and limits before the host starts.</summary>
+    /// <param name="section">Invalid eviction JSON.</param>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    [Arguments("""{"mode":"typo"}""")]
+    [Arguments("""{"mode":"keyCount"}""")]
+    [Arguments("""{"mode":"keyCount","maxKeys":0}""")]
+    [Arguments("""{"mode":"memory","maxKeys":2}""")]
+    [Arguments("""{"mode":"disabled","maxKeys":2}""")]
+    public async Task InvalidModeFailsValidation(string section, CancellationToken cancellationToken)
+    {
+        var path = PathKit.Combine(Dir, "invalid.json");
+        await File.WriteAllTextAsync(path, """{"Squirix":{"Cluster":{},"Eviction":""" + section + "}}", cancellationToken);
+        var (success, error) = await Configurator.ValidateSettingsFileAsync(path, true, cancellationToken);
+        _ = await Assert.That(success).IsFalse();
+        _ = await Assert.That(error).Contains("Eviction.", StringComparison.Ordinal);
+    }
+
+    /// <summary>Rejects memory eviction when the host explicitly disables accounting, even if the environment enables it.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    [NotInParallel]
+    public async Task MemoryEvictionRequiresAccounting(CancellationToken cancellationToken)
+    {
+        using var accounting = new TempEnvironmentVariable("SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED", "true");
+        using var held = ListenPortPool.ServerUnitTests.HoldPort();
+        var services = TestNodeBuilder.CreateServices();
+
+        var configure = services.ConfigureNodeAsync(
+            options =>
+            {
+                options.Uri = new Uri(NodeInvariantIndexStrings.FormatHttpsOrigin("localhost", held.Port));
+                options.MemoryAccountingEnabled = false;
+                Configurator.ApplyCacheEvictionOverrides(options, "memory", null);
+            },
+            loadDiscoveredSettings: false,
+            configureComposition: static args => args.ManagementUri = new Uri("https://127.0.0.1:0"),
+            cancellationToken: cancellationToken);
+
+        var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(configure, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(error.Message).Contains("Memory-pressure eviction requires memory accounting", StringComparison.Ordinal);
+    }
+
     /// <summary>Loads the selected file and starts the host with its configured eviction mode.</summary>
     /// <param name="mode">Configured mode, or empty to omit the section.</param>
     /// <param name="capacity">Expected key limit, or zero when unlimited.</param>
@@ -82,48 +125,5 @@ public sealed class EvictionSettingsTests : IsolatedStorageTestBase
         {
             await host.StopAsync(cancellationToken);
         }
-    }
-
-    /// <summary>Rejects memory eviction when the host explicitly disables accounting, even if the environment enables it.</summary>
-    /// <param name="cancellationToken">Test cancellation.</param>
-    [Test]
-    [NotInParallel]
-    public async Task MemoryEvictionRequiresAccounting(CancellationToken cancellationToken)
-    {
-        using var accounting = new TempEnvironmentVariable("SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED", "true");
-        using var held = ListenPortPool.ServerUnitTests.HoldPort();
-        var services = TestNodeBuilder.CreateServices();
-
-        var configure = services.ConfigureNodeAsync(
-            options =>
-            {
-                options.Uri = new Uri(NodeInvariantIndexStrings.FormatHttpsOrigin("localhost", held.Port));
-                options.MemoryAccountingEnabled = false;
-                Configurator.ApplyCacheEvictionOverrides(options, "memory", null);
-            },
-            loadDiscoveredSettings: false,
-            configureComposition: static args => args.ManagementUri = new Uri("https://127.0.0.1:0"),
-            cancellationToken: cancellationToken);
-
-        var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(configure, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(error.Message).Contains("Memory-pressure eviction requires memory accounting", StringComparison.Ordinal);
-    }
-
-    /// <summary>Rejects invalid modes and limits before the host starts.</summary>
-    /// <param name="section">Invalid eviction JSON.</param>
-    /// <param name="cancellationToken">Test cancellation.</param>
-    [Test]
-    [Arguments("""{"mode":"typo"}""")]
-    [Arguments("""{"mode":"keyCount"}""")]
-    [Arguments("""{"mode":"keyCount","maxKeys":0}""")]
-    [Arguments("""{"mode":"memory","maxKeys":2}""")]
-    [Arguments("""{"mode":"disabled","maxKeys":2}""")]
-    public async Task InvalidModeFailsValidation(string section, CancellationToken cancellationToken)
-    {
-        var path = PathKit.Combine(Dir, "invalid.json");
-        await File.WriteAllTextAsync(path, """{"Squirix":{"Cluster":{},"Eviction":""" + section + "}}", cancellationToken);
-        var (success, error) = await Configurator.ValidateSettingsFileAsync(path, true, cancellationToken);
-        _ = await Assert.That(success).IsFalse();
-        _ = await Assert.That(error).Contains("Eviction.", StringComparison.Ordinal);
     }
 }

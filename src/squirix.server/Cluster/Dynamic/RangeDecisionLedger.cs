@@ -10,33 +10,6 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <summary>Pure committed catalog reducer. A failed compare-and-set consumes no placement or ownership rights.</summary>
 internal static class RangeDecisionLedger
 {
-    internal static bool Uses(CatalogCheckpoint state, Guid group, Guid? exceptPlan = null)
-    {
-        if (state.Ranges == null)
-            return false;
-
-        if (RangeGrantLedger.Uses(state.Ranges.Metadata, group))
-            return true;
-
-        if (state.Ranges.Metadata.Expansion is { } expansion && expansion.Plan != exceptPlan && expansion.Pins(state, group))
-            return true;
-
-        foreach (var overlay in state.Ranges.Metadata.Overlays)
-        {
-            if (overlay.Plan != exceptPlan && (overlay.Source == group || overlay.Target == group))
-                return true;
-        }
-
-        foreach (var record in state.Ranges.Metadata.Decisions)
-        {
-            if (record.Released == 0 && record.Change.Plan != exceptPlan &&
-                (record.Change.Parents[0].Owner == group || record.Change.Successors[0].Owner == group))
-                return true;
-        }
-
-        return false;
-    }
-
     internal static CatalogCheckpoint Apply(CatalogCheckpoint state, RangeCatalogCommand command, ulong index, ulong term)
     {
         if (term == 0 || state.Ranges is not { } ranges || !command.HasShape())
@@ -92,6 +65,38 @@ internal static class RangeDecisionLedger
         return next;
     }
 
+    internal static ulong Configuration(CatalogCheckpoint state, Guid group)
+    {
+        var placement = state.Groups?.FindPlacement(group);
+        return placement?.Learner is { Promotion: null } ? 0 : placement?.EffectivePromotion?.ConfigurationIndex ?? placement?.Proof?.ConfigurationIndex ?? 0;
+    }
+
+    internal static bool Uses(CatalogCheckpoint state, Guid group, Guid? exceptPlan = null)
+    {
+        if (state.Ranges == null)
+            return false;
+
+        if (RangeGrantLedger.Uses(state.Ranges.Metadata, group))
+            return true;
+
+        if (state.Ranges.Metadata.Expansion is { } expansion && expansion.Plan != exceptPlan && expansion.Pins(state, group))
+            return true;
+
+        foreach (var overlay in state.Ranges.Metadata.Overlays)
+        {
+            if (overlay.Plan != exceptPlan && (overlay.Source == group || overlay.Target == group))
+                return true;
+        }
+
+        foreach (var record in state.Ranges.Metadata.Decisions)
+        {
+            if (record.Released == 0 && record.Change.Plan != exceptPlan && (record.Change.Parents[0].Owner == group || record.Change.Successors[0].Owner == group))
+                return true;
+        }
+
+        return false;
+    }
+
     internal static void Validate(CatalogCheckpoint checkpoint)
     {
         if (checkpoint.Ranges is not { } ranges)
@@ -107,8 +112,7 @@ internal static class RangeDecisionLedger
         var proofs = new HashSet<(Guid Group, ulong Index)>();
         foreach (var record in decisions)
         {
-            if (record?.Change is not { } change || !ValidShape(change) || !attempts.Add(change.Attempt) ||
-                record.Reservation == 0 || record.Reservation > checkpoint.Revision ||
+            if (record?.Change is not { } change || !ValidShape(change) || !attempts.Add(change.Attempt) || record.Reservation == 0 || record.Reservation > checkpoint.Revision ||
                 !ValidOrder(record, checkpoint.Revision) || !BindProofs(checkpoint, record, proofs))
                 throw new InvalidDataException("Inconsistent range decision history.");
 
@@ -149,23 +153,46 @@ internal static class RangeDecisionLedger
         }
     }
 
-    internal static ulong Configuration(CatalogCheckpoint state, Guid group)
-    {
-        var placement = state.Groups?.FindPlacement(group);
-        return placement?.Learner is { Promotion: null }
-            ? 0
-            : placement?.EffectivePromotion?.ConfigurationIndex ?? placement?.Proof?.ConfigurationIndex ?? 0;
-    }
-
     private static CatalogCheckpoint AssignReplica(CatalogCheckpoint state, RangeCatalogState ranges, RangeCatalogCommand command, ulong index)
     {
         var metadata = ranges.Metadata;
-        if (ranges.Revision == 0 || state.Groups == null || state.Membership == null ||
-            metadata.Policy is not { ObserveOnly: false, Paused: false, Execution.Replica: true } ||
+        if (ranges.Revision == 0 || state.Groups == null || state.Membership == null || metadata.Policy is not { ObserveOnly: false, Paused: false, Execution.Replica: true } ||
             metadata.Placement.Pending != null || metadata.Budget?.AllowsLearner(state, command.Learner!) != true)
             return state;
         var groups = state.Groups.AssignLearner(command.Learner!, state.Membership, index);
         return ReferenceEquals(groups, state.Groups) ? state : state with { Groups = groups, Revision = index };
+    }
+
+    private static bool BindProofs(CatalogCheckpoint state, RangeDecision decision, HashSet<(Guid Group, ulong Index)> proofs)
+    {
+        if (!decision.Change.IsTransfer && decision.Barrier is { } barrier)
+        {
+            var fence = new RangeGeometryRecord(state.ClusterId, decision.Change, decision.Reservation, RangeGeometryStep.Fence, barrier, barrier);
+            try
+            {
+                if (!string.Equals(fence.FenceDigest(), decision.Digest, StringComparison.Ordinal))
+                    return false;
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
+        }
+
+        var source = decision.Change.Parents[0].Owner;
+        var target = decision.Change.Successors[0].Owner;
+        return Accept(source, decision.Change.SourceConfiguration, decision.Barrier) && Accept(source, decision.Change.SourceConfiguration, decision.Cleanup) &&
+               Accept(target, decision.Change.TargetConfiguration, decision.Ready) && Accept(target, decision.Change.TargetConfiguration, decision.Applied);
+
+        bool Accept(Guid group, ulong configuration, HandoffLogPosition? position)
+        {
+            if (position == null)
+                return true;
+
+            var placement = state.Groups?.FindPlacement(group);
+            return placement?.Proof is { } proof && position.Value.Index > Math.Max(configuration, proof.CommitIndex) && position.Value.Term >= proof.Term &&
+                   proofs.Add((group, position.Value.Index));
+        }
     }
 
     private static CatalogCheckpoint Drain(CatalogCheckpoint state, RangeCatalogCommand command, ulong index)
@@ -175,6 +202,91 @@ internal static class RangeDecisionLedger
             ? state
             : RangeGroupLifecycle.Drain(state, command.Group, command.ExpectedRevision, index);
     }
+
+    private static RangeRoute? Find(RangeCatalogState ranges, Guid id)
+    {
+        foreach (var route in ranges.Routes)
+        {
+            if (route.Id == id)
+                return route;
+        }
+
+        return null;
+    }
+
+    private static bool FreshProofs(CatalogCheckpoint state, ImmutableArray<RangeDecision> records, RangeDecision updated)
+    {
+        var proofs = new HashSet<(Guid Group, ulong Index)>();
+        foreach (var record in records)
+        {
+            if (record.Change.Attempt != updated.Change.Attempt && !BindProofs(state, record, proofs))
+                return false;
+        }
+
+        return BindProofs(state, updated, proofs);
+    }
+
+    private static bool Ready(CatalogCheckpoint state, RangeChange change)
+    {
+        var source = change.Parents[0].Owner;
+        var target = change.Successors[0].Owner;
+        return !RangeGroupLifecycle.IsRetired(state, source) && !RangeGroupLifecycle.IsDraining(state, target) && Configuration(state, source) == change.SourceConfiguration &&
+               Configuration(state, target) == change.TargetConfiguration;
+    }
+
+    private static CatalogCheckpoint Transition(CatalogCheckpoint state, RangeCatalogState ranges, RangeCatalogCommand command, ulong index, ulong term)
+    {
+        var change = command.Change!;
+        if (!ValidShape(change) || !Ready(state, change))
+            return state;
+
+        var metadata = ranges.Metadata;
+        var records = metadata.Decisions;
+        if (!Transitions.TryFind(records, command.Action, change, out var found))
+            return state;
+
+        if (command.Action == RangeCatalogAction.Reserve)
+        {
+            if (!Transitions.CanReserve(state, change, found, index))
+                return state;
+
+            records = records.Add(new RangeDecision(change, index));
+        }
+        else
+        {
+            if (found < 0)
+                return state;
+
+            var updated = Transitions.Advance(state, command, records[found], index, term, ref metadata, ref ranges);
+            if (updated == null || !ValidOrder(updated, index) || !FreshProofs(state, records, updated))
+                return state;
+            records = records.SetItem(found, updated);
+        }
+
+        metadata = metadata with { Decisions = records };
+        if (command.Action == RangeCatalogAction.Release && metadata.Expansion is { Completed: 0 } expansion && change.Plan == expansion.Plan &&
+            change is { IsTransfer: true, Through: null } && !records[found].Aborted &&
+            RangeExpansionProgress.Resolve(state, expansion.Target, out _, out _) == RangeExpansionProgress.Step.Done)
+            metadata = metadata with { Expansion = expansion with { Completed = index } };
+
+        var next = state with { Revision = index, Ranges = ranges with { Metadata = metadata } };
+        next.Validate();
+        return next;
+    }
+
+    private static bool ValidOrder(RangeDecision item, ulong revision)
+    {
+        if (item.Decision == 0)
+            return item == new RangeDecision(item.Change, item.Reservation);
+
+        var invalid = item.DecisionTerm == 0 || (item.Published == 0 ? item.PublicationTerm != 0 : item.PublicationTerm < item.DecisionTerm) || item.Decision <= item.Reservation ||
+                      item.Decision > revision || !Transitions.ValidRelease(item, revision);
+        return !invalid && Transitions.ValidOutcome(item, revision);
+    }
+
+    private static bool ValidShape(RangeChange change) => change.Plan != Guid.Empty && change.Attempt != Guid.Empty && !change.Parents.IsDefaultOrEmpty &&
+                                                          !change.Successors.IsDefaultOrEmpty && change.Parents.Length + change.Successors.Length <= 3 &&
+                                                          change.SourceConfiguration != 0 && change.TargetConfiguration != 0 && RangeBatchLedger.ValidBounds(change);
 
     private static void ValidateClaims(CatalogCheckpoint checkpoint, RangeCatalogState ranges, RangeChange change, bool replaced, HashSet<Guid> active)
     {
@@ -186,6 +298,16 @@ internal static class RangeDecisionLedger
             if (!active.Add(route.Id) || Find(ranges, route.Id) != route)
                 throw new InvalidDataException("Lost or conflicting catalog claim.");
         }
+    }
+
+    private static void ValidateEvidence(RangeDecision prior, RangeDecision item, ulong before)
+    {
+        if (!prior.Change.SameAs(item.Change) || prior.Reservation != item.Reservation || Transitions.DecisionChanged(prior, item, before) ||
+            (prior.Published != 0
+                ? prior.Published != item.Published || prior.PublicationTerm != item.PublicationTerm || prior.Applied != item.Applied
+                : item.Published != 0 && item.Published <= before) ||
+            (prior.Released != 0 ? prior.Released != item.Released || prior.Cleanup != item.Cleanup : item.Released != 0 && item.Released <= before))
+            throw new InvalidDataException("Catalog transition rewrote committed evidence.");
     }
 
     private static void ValidateIdentities(RangeDecision record, RangeCatalogState ranges, HashSet<Guid> reservations, bool replaced)
@@ -203,15 +325,6 @@ internal static class RangeDecisionLedger
             if (!replaced && (ranges.Metadata.Retired.Contains(successor.Id) || Find(ranges, successor.Id) != null))
                 throw new InvalidDataException("A pending or aborted successor acquired authority.");
         }
-    }
-
-    private static void ValidateEvidence(RangeDecision prior, RangeDecision item, ulong before)
-    {
-        if (!prior.Change.SameAs(item.Change) || prior.Reservation != item.Reservation ||
-            Transitions.DecisionChanged(prior, item, before) ||
-            (prior.Published != 0 ? prior.Published != item.Published || prior.PublicationTerm != item.PublicationTerm || prior.Applied != item.Applied : item.Published != 0 && item.Published <= before) ||
-            (prior.Released != 0 ? prior.Released != item.Released || prior.Cleanup != item.Cleanup : item.Released != 0 && item.Released <= before))
-            throw new InvalidDataException("Catalog transition rewrote committed evidence.");
     }
 
     private static void ValidatePublications(RangeCatalogState previous, RangeCatalogState next, ulong before, Guid cluster)
@@ -248,160 +361,8 @@ internal static class RangeDecisionLedger
         }
     }
 
-    private static CatalogCheckpoint Transition(CatalogCheckpoint state, RangeCatalogState ranges, RangeCatalogCommand command, ulong index, ulong term)
-    {
-        var change = command.Change!;
-        if (!ValidShape(change) || !Ready(state, change))
-            return state;
-
-        var metadata = ranges.Metadata;
-        var records = metadata.Decisions;
-        if (!Transitions.TryFind(records, command.Action, change, out var found))
-            return state;
-
-        if (command.Action == RangeCatalogAction.Reserve)
-        {
-            if (!Transitions.CanReserve(state, change, found, index))
-                return state;
-
-            records = records.Add(new RangeDecision(change, index));
-        }
-        else
-        {
-            if (found < 0)
-                return state;
-
-            var updated = Transitions.Advance(state, command, records[found], index, term, ref metadata, ref ranges);
-            if (updated == null || !ValidOrder(updated, index) || !FreshProofs(state, records, updated))
-                return state;
-            records = records.SetItem(found, updated);
-        }
-
-        metadata = metadata with { Decisions = records };
-        if (command.Action == RangeCatalogAction.Release && metadata.Expansion is { Completed: 0 } expansion &&
-            change.Plan == expansion.Plan && change is { IsTransfer: true, Through: null } && !records[found].Aborted &&
-            RangeExpansionProgress.Resolve(state, expansion.Target, out _, out _) == RangeExpansionProgress.Step.Done)
-            metadata = metadata with { Expansion = expansion with { Completed = index } };
-
-        var next = state with { Revision = index, Ranges = ranges with { Metadata = metadata } };
-        next.Validate();
-        return next;
-    }
-
-    private static bool FreshProofs(CatalogCheckpoint state, ImmutableArray<RangeDecision> records, RangeDecision updated)
-    {
-        var proofs = new HashSet<(Guid Group, ulong Index)>();
-        foreach (var record in records)
-        {
-            if (record.Change.Attempt != updated.Change.Attempt && !BindProofs(state, record, proofs))
-                return false;
-        }
-
-        return BindProofs(state, updated, proofs);
-    }
-
-    private static bool BindProofs(CatalogCheckpoint state, RangeDecision decision, HashSet<(Guid Group, ulong Index)> proofs)
-    {
-        if (!decision.Change.IsTransfer && decision.Barrier is { } barrier)
-        {
-            var fence = new RangeGeometryRecord(state.ClusterId, decision.Change, decision.Reservation, RangeGeometryStep.Fence, barrier, barrier);
-            try
-            {
-                if (!string.Equals(fence.FenceDigest(), decision.Digest, StringComparison.Ordinal))
-                    return false;
-            }
-            catch (InvalidDataException)
-            {
-                return false;
-            }
-        }
-
-        var source = decision.Change.Parents[0].Owner;
-        var target = decision.Change.Successors[0].Owner;
-        return Accept(source, decision.Change.SourceConfiguration, decision.Barrier) &&
-               Accept(source, decision.Change.SourceConfiguration, decision.Cleanup) &&
-               Accept(target, decision.Change.TargetConfiguration, decision.Ready) &&
-               Accept(target, decision.Change.TargetConfiguration, decision.Applied);
-
-        bool Accept(Guid group, ulong configuration, HandoffLogPosition? position)
-        {
-            if (position == null)
-                return true;
-
-            var placement = state.Groups?.FindPlacement(group);
-            return placement?.Proof is { } proof && position.Value.Index > Math.Max(configuration, proof.CommitIndex) &&
-                   position.Value.Term >= proof.Term && proofs.Add((group, position.Value.Index));
-        }
-    }
-
-    private static bool ValidOrder(RangeDecision item, ulong revision)
-    {
-        if (item.Decision == 0)
-            return item == new RangeDecision(item.Change, item.Reservation);
-
-        var invalid = item.DecisionTerm == 0 || (item.Published == 0 ? item.PublicationTerm != 0 : item.PublicationTerm < item.DecisionTerm) ||
-            item.Decision <= item.Reservation || item.Decision > revision || !Transitions.ValidRelease(item, revision);
-        return !invalid && Transitions.ValidOutcome(item, revision);
-    }
-
-    private static bool ValidShape(RangeChange change) =>
-        change.Plan != Guid.Empty && change.Attempt != Guid.Empty && !change.Parents.IsDefaultOrEmpty &&
-        !change.Successors.IsDefaultOrEmpty && change.Parents.Length + change.Successors.Length <= 3 &&
-        change.SourceConfiguration != 0 && change.TargetConfiguration != 0 && RangeBatchLedger.ValidBounds(change);
-
-    private static bool Ready(CatalogCheckpoint state, RangeChange change)
-    {
-        var source = change.Parents[0].Owner;
-        var target = change.Successors[0].Owner;
-        return !RangeGroupLifecycle.IsRetired(state, source) && !RangeGroupLifecycle.IsDraining(state, target) &&
-               Configuration(state, source) == change.SourceConfiguration && Configuration(state, target) == change.TargetConfiguration;
-    }
-
-    private static RangeRoute? Find(RangeCatalogState ranges, Guid id)
-    {
-        foreach (var route in ranges.Routes)
-        {
-            if (route.Id == id)
-                return route;
-        }
-
-        return null;
-    }
-
     private static class Transitions
     {
-        internal static bool TryFind(ImmutableArray<RangeDecision> records, RangeCatalogAction action, RangeChange change, out int found)
-        {
-            found = -1;
-            for (var i = 0; i < records.Length; i++)
-            {
-                var other = records[i];
-                if (other.Change.Attempt == change.Attempt)
-                {
-                    if (!change.SameAs(other.Change))
-                        return false;
-                    found = i;
-                }
-                else if (action == RangeCatalogAction.Reserve && Conflicts(other, change))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        internal static bool CanReserve(CatalogCheckpoint state, RangeChange change, int found, ulong index)
-        {
-            var metadata = state.Ranges!.Metadata;
-            return metadata.Expansion?.CanReserve(state, change) != false && RangePlacementProgress.CanReserve(state, change) &&
-                !RangeGrantLedger.Uses(metadata, change.Parents[0].Owner) && !RangeGrantLedger.Uses(metadata, change.Successors[0].Owner) &&
-                RangeGrantLedger.Find(metadata, change.Attempt) == null &&
-                found < 0 && TryReplace(state, change, index, out _) && RangeBatchLedger.CanContinue(metadata, change) &&
-                (!change.IsTransfer || metadata.Budget is not { } budget ||
-                    budget.AllowsTransfer(state, change.Parents[0].Owner, change.Successors[0].Owner));
-        }
-
         internal static RangeDecision? Advance(
             CatalogCheckpoint state,
             RangeCatalogCommand command,
@@ -462,25 +423,55 @@ internal static class RangeDecisionLedger
             return updated;
         }
 
-        internal static bool ValidRelease(RangeDecision item, ulong revision) =>
-            item.Released == 0
-                ? item.Cleanup == null
-                : item.Released <= revision && item.Released > item.Decision && item.Cleanup?.IsValid() == true;
-
-        internal static bool ValidOutcome(RangeDecision item, ulong revision) =>
-            item.Aborted
-                ? item.Barrier == null && item.Ready == null && item.Digest == null && item is { Published: 0, Applied: null }
-                : item.Barrier is { } barrier && barrier.IsValid() && (item.Ready != null) == item.Change.IsTransfer &&
-                    item.Ready?.IsValid() != false && item.Digest is { Length: 64 } &&
-                    !item.Digest.AsSpan().ContainsAnyExcept("0123456789abcdef".AsSpan()) &&
-                    ValidPublication(item, revision, barrier);
-
-        internal static bool ValidPublication(RangeDecision item, ulong revision, HandoffLogPosition barrier)
+        internal static bool CanReserve(CatalogCheckpoint state, RangeChange change, int found, ulong index)
         {
-            return item.Published == 0
-                ? item.Applied == null && item.Released == 0
-                : ValidApplied(item, revision, barrier);
+            var metadata = state.Ranges!.Metadata;
+            return metadata.Expansion?.CanReserve(state, change) != false && RangePlacementProgress.CanReserve(state, change) &&
+                   !RangeGrantLedger.Uses(metadata, change.Parents[0].Owner) && !RangeGrantLedger.Uses(metadata, change.Successors[0].Owner) &&
+                   RangeGrantLedger.Find(metadata, change.Attempt) == null && found < 0 && TryReplace(state, change, index, out _) &&
+                   RangeBatchLedger.CanContinue(metadata, change) && (!change.IsTransfer || metadata.Budget is not { } budget ||
+                                                                      budget.AllowsTransfer(state, change.Parents[0].Owner, change.Successors[0].Owner));
         }
+
+        internal static bool DecisionChanged(RangeDecision prior, RangeDecision item, ulong before)
+        {
+            return prior.Decision == 0
+                ? item.Decision != 0 && item.Decision <= before
+                : prior.Decision != item.Decision || prior.DecisionTerm != item.DecisionTerm || prior.Aborted != item.Aborted || prior.Barrier != item.Barrier ||
+                  prior.Ready != item.Ready || !string.Equals(prior.Digest, item.Digest, StringComparison.Ordinal);
+        }
+
+        internal static bool TryFind(ImmutableArray<RangeDecision> records, RangeCatalogAction action, RangeChange change, out int found)
+        {
+            found = -1;
+            for (var i = 0; i < records.Length; i++)
+            {
+                var other = records[i];
+                if (other.Change.Attempt == change.Attempt)
+                {
+                    if (!change.SameAs(other.Change))
+                        return false;
+                    found = i;
+                }
+                else if (action == RangeCatalogAction.Reserve && Conflicts(other, change))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        internal static bool ValidOutcome(RangeDecision item, ulong revision) => item.Aborted
+            ? item.Barrier == null && item.Ready == null && item.Digest == null && item is { Published: 0, Applied: null }
+            : item.Barrier is { } barrier && barrier.IsValid() && item.Ready != null == item.Change.IsTransfer && item.Ready?.IsValid() != false && item.Digest is { Length: 64 } &&
+              !item.Digest.AsSpan().ContainsAnyExcept("0123456789abcdef".AsSpan()) && ValidPublication(item, revision, barrier);
+
+        internal static bool ValidPublication(RangeDecision item, ulong revision, HandoffLogPosition barrier) =>
+            item.Published == 0 ? item.Applied == null && item.Released == 0 : ValidApplied(item, revision, barrier);
+
+        internal static bool ValidRelease(RangeDecision item, ulong revision) =>
+            item.Released == 0 ? item.Cleanup == null : item.Released <= revision && item.Released > item.Decision && item.Cleanup?.IsValid() == true;
 
         internal static void ValidateRetirement(RangeDecision record, RangeCatalogState ranges)
         {
@@ -492,53 +483,6 @@ internal static class RangeDecisionLedger
                 if (!ranges.Metadata.Retired.Contains(parent.Id))
                     throw new InvalidDataException("Published change retained an old parent.");
             }
-        }
-
-        internal static bool DecisionChanged(RangeDecision prior, RangeDecision item, ulong before)
-        {
-            return prior.Decision == 0
-                ? item.Decision != 0 && item.Decision <= before
-                : prior.Decision != item.Decision || prior.DecisionTerm != item.DecisionTerm || prior.Aborted != item.Aborted ||
-                    prior.Barrier != item.Barrier || prior.Ready != item.Ready || !string.Equals(prior.Digest, item.Digest, StringComparison.Ordinal);
-        }
-
-        private static bool ValidApplied(RangeDecision item, ulong revision, HandoffLogPosition barrier)
-        {
-            return item.Published > item.Decision && item.Published <= revision && item.Applied is { } applied &&
-                applied.Follows(item.Ready ?? barrier) &&
-                (item.Released == 0 || (item.Released > item.Published && item.Cleanup!.Value.Follows(item.Change.IsTransfer ? barrier : applied)));
-        }
-
-        private static bool TryReplace(CatalogCheckpoint state, RangeChange change, ulong index, out ImmutableArray<RangeRoute> result)
-        {
-            result = default;
-            var ranges = state.Ranges!;
-            foreach (var candidate in change.Successors)
-            {
-                if (ranges.Metadata.Retired.Contains(candidate.Id))
-                    return false;
-            }
-
-            if (!RangeRouteMap.TryCreate(state.ClusterId, ranges.Revision, ranges.Routes.AsSpan(), out var map) ||
-                !RangeRouteMap.TryInstall(ref map, state.ClusterId, ranges.Revision, index, change.Parents.AsSpan(), change.Successors.AsSpan()))
-                return false;
-
-            var builder = ImmutableArray.CreateBuilder<RangeRoute>(map.Count);
-            for (var i = 0; i < map.Count; i++)
-                builder.Add(map[i]);
-            result = builder.MoveToImmutable();
-            return true;
-        }
-
-        private static bool Contains(ImmutableArray<RangeRoute> routes, Guid id)
-        {
-            foreach (var route in routes)
-            {
-                if (route.Id == id)
-                    return true;
-            }
-
-            return false;
         }
 
         private static bool Conflicts(RangeDecision other, RangeChange change)
@@ -559,6 +503,49 @@ internal static class RangeDecisionLedger
             }
 
             return false;
+        }
+
+        private static bool Contains(ImmutableArray<RangeRoute> routes, Guid id)
+        {
+            foreach (var route in routes)
+            {
+                if (route.Id == id)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static bool TryReplace(CatalogCheckpoint state, RangeChange change, ulong index, out ImmutableArray<RangeRoute> result)
+        {
+            result = default;
+            var ranges = state.Ranges!;
+            foreach (var candidate in change.Successors)
+            {
+                if (ranges.Metadata.Retired.Contains(candidate.Id))
+                    return false;
+            }
+
+            if (!RangeRouteMap.TryCreate(state.ClusterId, ranges.Revision, ranges.Routes.AsSpan(), out var map) || !RangeRouteMap.TryInstall(
+                    ref map,
+                    state.ClusterId,
+                    ranges.Revision,
+                    index,
+                    change.Parents.AsSpan(),
+                    change.Successors.AsSpan()))
+                return false;
+
+            var builder = ImmutableArray.CreateBuilder<RangeRoute>(map.Count);
+            for (var i = 0; i < map.Count; i++)
+                builder.Add(map[i]);
+            result = builder.MoveToImmutable();
+            return true;
+        }
+
+        private static bool ValidApplied(RangeDecision item, ulong revision, HandoffLogPosition barrier)
+        {
+            return item.Published > item.Decision && item.Published <= revision && item.Applied is { } applied && applied.Follows(item.Ready ?? barrier) &&
+                   (item.Released == 0 || (item.Released > item.Published && item.Cleanup!.Value.Follows(item.Change.IsTransfer ? barrier : applied)));
         }
     }
 }

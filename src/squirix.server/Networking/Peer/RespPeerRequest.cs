@@ -11,8 +11,7 @@ namespace Squirix.Server.Networking.Peer;
 /// <summary>Links delegated admission to the lifetime of the ingress connection.</summary>
 internal static class RespPeerRequest
 {
-    internal static async Task<RespForwardReply?> ExecuteAsync(
-        SslStream stream, string peer, RespForwardFrame frame, RespPeerDispatch dispatch, CancellationToken token)
+    internal static async Task<RespForwardReply?> ExecuteAsync(SslStream stream, string peer, RespForwardFrame frame, RespPeerDispatch dispatch, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var request = CancellationTokenSource.CreateLinkedTokenSource(token);

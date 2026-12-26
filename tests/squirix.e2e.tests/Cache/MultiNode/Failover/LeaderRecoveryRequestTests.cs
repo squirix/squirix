@@ -27,7 +27,11 @@ public sealed class LeaderRecoveryRequestTests
     public async Task RequestsSurviveLeaderLoss(bool productTiming, CancellationToken cancellationToken)
     {
         var timing = productTiming ? FailoverTiming.ProductDefaults(nameof(RequestsSurviveLeaderLoss)) : FailoverTiming.For(nameof(RequestsSurviveLeaderLoss));
-        await using var cluster = await HostedCluster.StartThreeNodeAsync(nameof(RequestsSurviveLeaderLoss), FailoverSteps.Options(nameof(RequestsSurviveLeaderLoss), timing: timing), true, cancellationToken);
+        await using var cluster = await HostedCluster.StartThreeNodeAsync(
+            nameof(RequestsSurviveLeaderLoss),
+            FailoverSteps.Options(nameof(RequestsSurviveLeaderLoss), timing: timing),
+            true,
+            cancellationToken);
         var probe = new ClusterLeaderProbe<ClusterStartOptions>(cluster.Cluster);
         var (former, formerTerm) = await probe.WaitForStableLeaderAsync(Group, FailoverSteps.ThreeNodes, FailoverSteps.Bound, cancellationToken);
         var survivors = FailoverSteps.Except(FailoverSteps.ThreeNodes, former);

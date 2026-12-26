@@ -143,45 +143,6 @@ public sealed class RangeLearnerHistoryTests
             static item => _ = new CatalogGroupDirectory([item.placement with { PriorLearners = [] }], item.membership, 11));
     }
 
-    private static async Task VerifyRecoveredAssignmentAsync(CatalogCheckpoint recovered, Guid groupId, CatalogLearnerPlan learner, RangeRoute route)
-    {
-        _ = await Assert.That(recovered.Revision).IsEqualTo(11UL);
-        var placement = recovered.Groups!.FindPlacement(groupId)!;
-        _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 11));
-        _ = await Assert.That(placement.EffectiveVoters.AsSpan().SequenceEqual(["a", "b", "d"])).IsTrue();
-        _ = await Assert.That(placement.EffectivePromotion!.ConfigurationIndex).IsEqualTo(4UL);
-        _ = await Assert.That(recovered.Ranges!.Routes.AsSpan().SequenceEqual([route])).IsTrue();
-    }
-
-    private static CatalogCheckpoint ReplayAssignment(CatalogCheckpoint state, RangeCatalogCommand command)
-    {
-        var log = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 11, 3, CatalogOperation.Range, null, null, null, Range: command);
-        var entry = new FollowerLogEntry(log.Index, log.Term, CatalogLogCodec.Encode(log));
-        var decoded = CatalogLogCodec.Decode(in entry);
-        var assigned = RangeDecisionLedger.Apply(state, decoded.Range!, decoded.Index, decoded.Term);
-        var recovered = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(assigned));
-        state.ValidateSuccessor(recovered);
-        return recovered;
-    }
-
-    private static async Task<ReplicaVotingRecord> VerifyQuorumAsync(CatalogLearnerAssignment assignment, string storageId)
-    {
-        var stable = new ReplicaVotingConfiguration(4, 0b1011, 0b1011);
-        var status = new FollowerLogStatus(storageId, default, 1, 3, "a", 4, 3, 4, 4, FollowerLogReadiness.Ready, GroupMemberState.Complete)
-        {
-            VotingConfiguration = new ReplicaVotingRecord(4, 3, ["a", "b", "c", "d"], in stable),
-        };
-        var joint = ReplicaVotingChange.Next(assignment, in status, "a")!;
-        _ = await Assert.That(joint.Members.AsSpan().SequenceEqual(["a", "b", "e", "d"])).IsTrue();
-        _ = await Assert.That(joint.Voting.HasQuorum(0b1001)).IsFalse();
-        _ = await Assert.That(joint.Voting.HasQuorum(0b0101)).IsFalse();
-        _ = await Assert.That(joint.Voting.HasQuorum(0b1101)).IsTrue();
-        var committed = status with { VotingConfiguration = joint, LastLogIndex = joint.Index, CommitIndex = joint.Index };
-        var record = ReplicaVotingChange.Next(assignment, in committed, "a")!;
-        _ = await Assert.That(record.IsJoint).IsFalse();
-        return record;
-    }
-
     private static (CatalogCheckpoint State, RangePlacementBudget Budget, CatalogLearnerPlan First) Create()
     {
         var cluster = Guid.NewGuid();
@@ -230,5 +191,44 @@ public sealed class RangeLearnerHistoryTests
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []) { Budget = budget };
         var state = new CatalogCheckpoint(cluster, 9, membership) { Groups = groups, Ranges = new RangeCatalogState(0, [], metadata) };
         return (state, budget, first);
+    }
+
+    private static CatalogCheckpoint ReplayAssignment(CatalogCheckpoint state, RangeCatalogCommand command)
+    {
+        var log = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 11, 3, CatalogOperation.Range, null, null, null, Range: command);
+        var entry = new FollowerLogEntry(log.Index, log.Term, CatalogLogCodec.Encode(log));
+        var decoded = CatalogLogCodec.Decode(in entry);
+        var assigned = RangeDecisionLedger.Apply(state, decoded.Range!, decoded.Index, decoded.Term);
+        var recovered = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(assigned));
+        state.ValidateSuccessor(recovered);
+        return recovered;
+    }
+
+    private static async Task<ReplicaVotingRecord> VerifyQuorumAsync(CatalogLearnerAssignment assignment, string storageId)
+    {
+        var stable = new ReplicaVotingConfiguration(4, 0b1011, 0b1011);
+        var status = new FollowerLogStatus(storageId, default, 1, 3, "a", 4, 3, 4, 4, FollowerLogReadiness.Ready, GroupMemberState.Complete)
+        {
+            VotingConfiguration = new ReplicaVotingRecord(4, 3, ["a", "b", "c", "d"], in stable),
+        };
+        var joint = ReplicaVotingChange.Next(assignment, in status, "a")!;
+        _ = await Assert.That(joint.Members.AsSpan().SequenceEqual(["a", "b", "e", "d"])).IsTrue();
+        _ = await Assert.That(joint.Voting.HasQuorum(0b1001)).IsFalse();
+        _ = await Assert.That(joint.Voting.HasQuorum(0b0101)).IsFalse();
+        _ = await Assert.That(joint.Voting.HasQuorum(0b1101)).IsTrue();
+        var committed = status with { VotingConfiguration = joint, LastLogIndex = joint.Index, CommitIndex = joint.Index };
+        var record = ReplicaVotingChange.Next(assignment, in committed, "a")!;
+        _ = await Assert.That(record.IsJoint).IsFalse();
+        return record;
+    }
+
+    private static async Task VerifyRecoveredAssignmentAsync(CatalogCheckpoint recovered, Guid groupId, CatalogLearnerPlan learner, RangeRoute route)
+    {
+        _ = await Assert.That(recovered.Revision).IsEqualTo(11UL);
+        var placement = recovered.Groups!.FindPlacement(groupId)!;
+        _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 11));
+        _ = await Assert.That(placement.EffectiveVoters.AsSpan().SequenceEqual(["a", "b", "d"])).IsTrue();
+        _ = await Assert.That(placement.EffectivePromotion!.ConfigurationIndex).IsEqualTo(4UL);
+        _ = await Assert.That(recovered.Ranges!.Routes.AsSpan().SequenceEqual([route])).IsTrue();
     }
 }

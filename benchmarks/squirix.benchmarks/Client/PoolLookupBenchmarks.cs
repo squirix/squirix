@@ -19,16 +19,12 @@ public class PoolLookupBenchmarks
     private readonly Consumer _consumer = new();
     private ClientPool? _pool;
 
-    /// <summary>Creates a pool without connecting its transport channels.</summary>
-    [GlobalSetup]
-    public void Setup()
+    /// <summary>Releases the pool and its policies.</summary>
+    [GlobalCleanup]
+    public async Task CleanupAsync()
     {
-        ClientPeer[] peers =
-        [
-            new() { NodeId = "node-a", Uri = new UriBuilder("https", "127.0.0.1", 6510).Uri },
-            new() { NodeId = "node-b", Uri = new UriBuilder("https", "127.0.0.1", 6511).Uri },
-        ];
-        _pool = new ClientPool(peers, static _ => new CallPolicy(TimeProvider.System), TimeProvider.System);
+        if (_pool != null)
+            await _pool.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>Resolves both objects needed for a request.</summary>
@@ -44,11 +40,15 @@ public class PoolLookupBenchmarks
         }
     }
 
-    /// <summary>Releases the pool and its policies.</summary>
-    [GlobalCleanup]
-    public async Task CleanupAsync()
+    /// <summary>Creates a pool without connecting its transport channels.</summary>
+    [GlobalSetup]
+    public void Setup()
     {
-        if (_pool != null)
-            await _pool.DisposeAsync().ConfigureAwait(false);
+        ClientPeer[] peers =
+        [
+            new() { NodeId = "node-a", Uri = new UriBuilder("https", "127.0.0.1", 6510).Uri },
+            new() { NodeId = "node-b", Uri = new UriBuilder("https", "127.0.0.1", 6511).Uri },
+        ];
+        _pool = new ClientPool(peers, static _ => new CallPolicy(TimeProvider.System), TimeProvider.System);
     }
 }

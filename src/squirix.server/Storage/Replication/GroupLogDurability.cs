@@ -142,19 +142,18 @@ internal sealed class GroupLogDurability : IDisposable
         Resize(handle, length, true);
     }
 
-    /// <summary>Like <see cref="OpenStandby(string)" />, but flushes the directory entry only the first time this instance opens <paramref name="path" />.</summary>
-    /// <param name="path">The generation file path.</param>
-    /// <returns>The handle of the emptied file.</returns>
-    /// <remarks>The generation files are rewritten on every compaction; their entries do not change after the first flush in this process.</remarks>
-    internal SafeFileHandle OpenStandbyOnce(string path) => OpenStandbyOnce(path, FileShare.Read, CancellationToken.None);
-
     /// <summary>Opens and empties the standby file for background preparation.</summary>
     /// <param name="path">The standby file path.</param>
     /// <param name="cancellationToken">The token checked before truncating the file.</param>
     /// <returns>The handle of the emptied file.</returns>
     /// <remarks>An exclusive handle keeps a reopened log away from an I/O worker that exceeded its shutdown budget.</remarks>
-    internal SafeFileHandle OpenStandbyForPreparation(string path, CancellationToken cancellationToken) =>
-        OpenStandbyOnce(path, FileShare.None, cancellationToken);
+    internal SafeFileHandle OpenStandbyForPreparation(string path, CancellationToken cancellationToken) => OpenStandbyOnce(path, FileShare.None, cancellationToken);
+
+    /// <summary>Like <see cref="OpenStandby(string)" />, but flushes the directory entry only the first time this instance opens <paramref name="path" />.</summary>
+    /// <param name="path">The generation file path.</param>
+    /// <returns>The handle of the emptied file.</returns>
+    /// <remarks>The generation files are rewritten on every compaction; their entries do not change after the first flush in this process.</remarks>
+    internal SafeFileHandle OpenStandbyOnce(string path) => OpenStandbyOnce(path, FileShare.Read, CancellationToken.None);
 
     /// <summary>Truncates the log to <paramref name="length" /> bytes.</summary>
     /// <param name="length">The new log length in bytes.</param>
@@ -194,11 +193,7 @@ internal sealed class GroupLogDurability : IDisposable
 
     private static SafeFileHandle OpenHandle(string path) => FileEx.OpenPrivate(path, FileMode.OpenOrCreate, FileAccess.ReadWrite);
 
-    private static SafeFileHandle OpenStandby(
-        string path,
-        bool flushEntry,
-        FileShare share,
-        CancellationToken cancellationToken)
+    private static SafeFileHandle OpenStandby(string path, bool flushEntry, FileShare share, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         var handle = FileEx.OpenPrivate(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, share);
@@ -217,6 +212,8 @@ internal sealed class GroupLogDurability : IDisposable
             throw;
         }
     }
+
+    private void ForgetKnownLength() => _knownLength = UnknownLength;
 
     private SafeFileHandle OpenStandbyOnce(string path, FileShare share, CancellationToken cancellationToken)
     {
@@ -238,6 +235,8 @@ internal sealed class GroupLogDurability : IDisposable
         }
     }
 
+    private void Reset() => Swap(null)?.Dispose();
+
     private void Resize(SafeFileHandle handle, long length, bool flush)
     {
         ForgetKnownLength();
@@ -247,10 +246,6 @@ internal sealed class GroupLogDurability : IDisposable
 
         _knownLength = length;
     }
-
-    private void ForgetKnownLength() => _knownLength = UnknownLength;
-
-    private void Reset() => Swap(null)?.Dispose();
 
     /// <summary>Replaces the live handle; the only place that assigns it.</summary>
     /// <param name="next">The new live handle, or <see langword="null" /> when the log is closed.</param>

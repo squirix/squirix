@@ -25,11 +25,11 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
 {
     private const string GroupId = "group-clock";
 
-    private static readonly TimeSpan Retention = TimeSpan.FromHours(1);
-
     private static readonly TimeSpan AgeAtCapture = TimeSpan.FromMinutes(10);
 
     private static readonly DateTimeOffset Epoch = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private static readonly TimeSpan Retention = TimeSpan.FromHours(1);
 
     /// <summary>Collection leaves an inclusive exact hash fence even across compaction, installation and a clock rollback.</summary>
     /// <param name="token">Test cancellation token.</param>
@@ -75,6 +75,71 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
         _ = await Assert.That(reopened.Idempotency.RetryHistory.Read(hash ^ 1)).IsEqualTo(-1L);
     }
 
+    /// <summary>Export preserves the age of resolved outcomes through the inclusive snapshot boundary.</summary>
+    [Test]
+    public async Task ExportRespectsSnapshotBoundary()
+    {
+        var clock = new FakeTimeProvider(Epoch);
+        var state = new GroupIdempotencyState(4, Retention, clock);
+        _ = state.Reserve("cache", "pending", [1], GroupRecordKind.UserMutation, 98, 1, GroupReserveKit.Unlogged);
+        foreach (var (id, index) in new[] { ("later", 101UL), ("before", 99UL), ("boundary", 100UL) })
+        {
+            _ = state.Reserve("cache", id, [1], GroupRecordKind.UserMutation, index, 1, GroupReserveKit.Unlogged);
+            _ = await Assert.That(state.TryResolve("cache", id, new byte[] { 9 }, index, 1)).IsTrue();
+        }
+
+        clock.Advance(AgeAtCapture);
+        var outcomes = state.ExportResolved(out var capturedUtc, 100);
+        _ = await Assert.That(outcomes.Count).IsEqualTo(2);
+        _ = await Assert.That(outcomes).Contains(static record => record.LogIndex == 99);
+        _ = await Assert.That(outcomes).Contains(static record => record.LogIndex == 100);
+        foreach (var outcome in outcomes)
+            _ = await Assert.That(capturedUtc - outcome.ResolvedUtc!.Value).IsEqualTo(AgeAtCapture);
+    }
+
+    /// <summary>A snapshot whose outcome is resolved after the capture time is never published: its age would be negative.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OutcomeAfterCaptureIsRefused(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-idempotency-clock-refused");
+        await using (var seed = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System))
+            await seed.OpenSeededAsync(cancellationToken);
+
+        var resolvedUtc = Epoch.UtcDateTime;
+        var outcome = new GroupIdempotencyRecord("cache", "op", new byte[] { 201 }, new byte[] { 209 }, GroupRecordKind.UserMutation, resolvedUtc, resolvedUtc, 1UL, 1UL);
+        var snapshot = new GroupSnapshot(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, 1UL, 1UL, [outcome], resolvedUtc - TimeSpan.FromMilliseconds(1));
+
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            new GroupSnapshotStore(dir, GroupId).PublishAsync(snapshot, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+    }
+
+    /// <summary>Publication validates and copies each caller-owned outcome exactly once.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PublishReadsEachOutcomeOnce(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-snapshot-single-read");
+        await using (var seed = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System))
+            await seed.OpenSeededAsync(cancellationToken);
+
+        var resolvedUtc = Epoch.UtcDateTime;
+        var record = new GroupIdempotencyRecord("cache", "op", new byte[] { 201 }, new byte[] { 209 }, GroupRecordKind.UserMutation, resolvedUtc, resolvedUtc, 1UL, 1UL);
+        var records = new SingleReadOutcomes(in record);
+        var snapshot = new GroupSnapshot(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, 1UL, 1UL, records, resolvedUtc);
+        var store = new GroupSnapshotStore(dir, GroupId);
+
+        await store.PublishAsync(snapshot, cancellationToken);
+        var published = await store.ReadPublishedAsync(cancellationToken);
+
+        _ = await Assert.That(records.Reads).IsEqualTo(1);
+        _ = await Assert.That(published?.CommittedOutcomes.Count).IsEqualTo(1);
+        _ = await Assert.That(published?.CommittedOutcomes[0].ResolvedUtc).IsEqualTo(resolvedUtc);
+    }
+
     /// <summary>A node whose clock is hours ahead of or behind the capturing node keeps an outcome for exactly the rest of its window.</summary>
     /// <param name="skewHours">How far the restoring node's clock is from the capturing node's, in hours.</param>
     [Test]
@@ -100,6 +165,27 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
         _ = await Assert.That(restored).IsTrue();
         _ = await Assert.That(lastSecond).IsTrue();
         _ = await Assert.That(expired).IsTrue();
+    }
+
+    /// <summary>A restored outcome keeps aging on the monotonic clock, so it expires once the rest of its window has passed.</summary>
+    [Test]
+    public async Task RestoredOutcomeExpiresOnMonotonicClock()
+    {
+        var leader = new FakeTimeProvider(Epoch);
+        var source = new GroupIdempotencyState(4, Retention, leader);
+        Resolve(source);
+        leader.Advance(AgeAtCapture);
+        var outcomes = source.ExportResolved(out var capturedUtc);
+
+        var follower = new WallSteppedClock(Epoch);
+        var target = new GroupIdempotencyState(4, Retention, follower);
+        target.RestoreFromSnapshot(outcomes, capturedUtc, []);
+
+        // A backward wall step must not stretch the window.
+        follower.StepWallClock(-TimeSpan.FromHours(5));
+        follower.Advance(Retention - AgeAtCapture);
+
+        _ = await Assert.That(IsRetained(target)).IsFalse();
     }
 
     /// <summary>
@@ -146,22 +232,6 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
         _ = await Assert.That(expired).IsTrue();
     }
 
-    /// <summary>A snapshot whose outcome is resolved after the capture time is never published: its age would be negative.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OutcomeAfterCaptureIsRefused(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-idempotency-clock-refused");
-        await using (var seed = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System))
-            await seed.OpenSeededAsync(cancellationToken);
-
-        var resolvedUtc = Epoch.UtcDateTime;
-        var outcome = new GroupIdempotencyRecord("cache", "op", new byte[] { 201 }, new byte[] { 209 }, GroupRecordKind.UserMutation, resolvedUtc, resolvedUtc, 1UL, 1UL);
-        var snapshot = new GroupSnapshot(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, 1UL, 1UL, [outcome], resolvedUtc - TimeSpan.FromMilliseconds(1));
-
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(new GroupSnapshotStore(dir, GroupId).PublishAsync(snapshot, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
     /// <summary>A forward step of the wall clock neither expires an outcome nor makes the snapshot report it older than it is.</summary>
     [Test]
     public async Task WallStepDoesNotAgeOutcome()
@@ -179,81 +249,15 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
         _ = await Assert.That(capturedUtc - outcomes[0].ResolvedUtc!.Value).IsEqualTo(AgeAtCapture);
     }
 
-    /// <summary>A restored outcome keeps aging on the monotonic clock, so it expires once the rest of its window has passed.</summary>
-    [Test]
-    public async Task RestoredOutcomeExpiresOnMonotonicClock()
-    {
-        var leader = new FakeTimeProvider(Epoch);
-        var source = new GroupIdempotencyState(4, Retention, leader);
-        Resolve(source);
-        leader.Advance(AgeAtCapture);
-        var outcomes = source.ExportResolved(out var capturedUtc);
+    private static bool IsRetained(GroupIdempotencyState state) => state.Lookup("cache", "op", [1], out _) == GroupIdempotencyLookup.Found;
 
-        var follower = new WallSteppedClock(Epoch);
-        var target = new GroupIdempotencyState(4, Retention, follower);
-        target.RestoreFromSnapshot(outcomes, capturedUtc, []);
-
-        // A backward wall step must not stretch the window.
-        follower.StepWallClock(-TimeSpan.FromHours(5));
-        follower.Advance(Retention - AgeAtCapture);
-
-        _ = await Assert.That(IsRetained(target)).IsFalse();
-    }
-
-    /// <summary>Export preserves the age of resolved outcomes through the inclusive snapshot boundary.</summary>
-    [Test]
-    public async Task ExportRespectsSnapshotBoundary()
-    {
-        var clock = new FakeTimeProvider(Epoch);
-        var state = new GroupIdempotencyState(4, Retention, clock);
-        _ = state.Reserve("cache", "pending", [1], GroupRecordKind.UserMutation, 98, 1, GroupReserveKit.Unlogged);
-        foreach (var (id, index) in new[] { ("later", 101UL), ("before", 99UL), ("boundary", 100UL) })
-        {
-            _ = state.Reserve("cache", id, [1], GroupRecordKind.UserMutation, index, 1, GroupReserveKit.Unlogged);
-            _ = await Assert.That(state.TryResolve("cache", id, new byte[] { 9 }, index, 1)).IsTrue();
-        }
-
-        clock.Advance(AgeAtCapture);
-        var outcomes = state.ExportResolved(out var capturedUtc, 100);
-        _ = await Assert.That(outcomes.Count).IsEqualTo(2);
-        _ = await Assert.That(outcomes).Contains(static record => record.LogIndex == 99);
-        _ = await Assert.That(outcomes).Contains(static record => record.LogIndex == 100);
-        foreach (var outcome in outcomes)
-            _ = await Assert.That(capturedUtc - outcome.ResolvedUtc!.Value).IsEqualTo(AgeAtCapture);
-    }
-
-    /// <summary>Publication validates and copies each caller-owned outcome exactly once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PublishReadsEachOutcomeOnce(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-snapshot-single-read");
-        await using (var seed = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System))
-            await seed.OpenSeededAsync(cancellationToken);
-
-        var resolvedUtc = Epoch.UtcDateTime;
-        var record = new GroupIdempotencyRecord("cache", "op", new byte[] { 201 }, new byte[] { 209 }, GroupRecordKind.UserMutation, resolvedUtc, resolvedUtc, 1UL, 1UL);
-        var records = new SingleReadOutcomes(in record);
-        var snapshot = new GroupSnapshot(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, 1UL, 1UL, records, resolvedUtc);
-        var store = new GroupSnapshotStore(dir, GroupId);
-
-        await store.PublishAsync(snapshot, cancellationToken);
-        var published = await store.ReadPublishedAsync(cancellationToken);
-
-        _ = await Assert.That(records.Reads).IsEqualTo(1);
-        _ = await Assert.That(published?.CommittedOutcomes.Count).IsEqualTo(1);
-        _ = await Assert.That(published?.CommittedOutcomes[0].ResolvedUtc).IsEqualTo(resolvedUtc);
-    }
+    private static FollowerLogOptions Options(TimeProvider clock) => new() { ShutdownTimeProvider = TimeProvider.System, TimeProvider = clock, IdempotencyRetention = Retention };
 
     private static void Resolve(GroupIdempotencyState state)
     {
         _ = state.Reserve("cache", "op", [1], GroupRecordKind.UserMutation, 1UL, 1UL, GroupReserveKit.Unlogged);
         _ = state.TryResolve("cache", "op", new byte[] { 9 }, 1UL, 1UL);
     }
-
-    private static FollowerLogOptions Options(TimeProvider clock) => new() { ShutdownTimeProvider = TimeProvider.System, TimeProvider = clock, IdempotencyRetention = Retention };
-
-    private static bool IsRetained(GroupIdempotencyState state) => state.Lookup("cache", "op", [1], out _) == GroupIdempotencyLookup.Found;
 
     [Mutable]
     private sealed class SingleReadOutcomes : IReadOnlyList<GroupIdempotencyRecord>

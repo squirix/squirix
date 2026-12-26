@@ -91,6 +91,26 @@ public sealed class RespClientTests
         _ = await Assert.That(await recovered.StringGetAsync("gamma")).IsEqualTo((RedisValue)"third");
     }
 
+    private static Task<ConnectionMultiplexer> ConnectAsync(
+        ServerProcess server,
+        ProcessPortReservation port,
+        RedisProtocol protocol,
+        CancellationToken cancellationToken,
+        bool tls = true)
+    {
+        var options = new ConfigurationOptions
+        {
+            EndPoints = { { IPAddress.Loopback, port.Uri.Port } },
+            AbortOnConnectFail = true,
+            Protocol = protocol,
+            Ssl = tls,
+            SslHost = tls ? server.Uri.Host : null,
+            User = "default",
+            Password = server.BearerToken,
+        };
+        return ConnectionMultiplexer.ConnectAsync(options).WaitAsync(cancellationToken);
+    }
+
     private static Task<ServerProcess> StartRespAsync(ProcessPortReservation port, CancellationToken cancellationToken, string? dataDir = null, bool tls = true) =>
         ServerProcess.StartAsync(
             true,
@@ -123,21 +143,6 @@ public sealed class RespClientTests
 
                 port.ReleaseForStart();
             });
-
-    private static Task<ConnectionMultiplexer> ConnectAsync(ServerProcess server, ProcessPortReservation port, RedisProtocol protocol, CancellationToken cancellationToken, bool tls = true)
-    {
-        var options = new ConfigurationOptions
-        {
-            EndPoints = { { IPAddress.Loopback, port.Uri.Port } },
-            AbortOnConnectFail = true,
-            Protocol = protocol,
-            Ssl = tls,
-            SslHost = tls ? server.Uri.Host : null,
-            User = "default",
-            Password = server.BearerToken,
-        };
-        return ConnectionMultiplexer.ConnectAsync(options).WaitAsync(cancellationToken);
-    }
 
     private static async Task VerifySdkReadAsync(ServerProcess server, bool tls, string key, byte[] expected, CancellationToken cancellationToken)
     {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,15 +22,15 @@ internal sealed class ElectionRoundCounter
 {
     private readonly ConcurrentDictionary<(string GroupId, string Sender, string Target), int> _preVotes = new();
 
-    internal Action<string, string, string, string, ulong>? Observe { get; init; }
-
-    internal Action<string>? ObserveBallot { get; init; }
-
     internal Func<string, string, CancellationToken, Action<string>>? BeginBallot { get; init; }
+
+    internal string[]? BroadcastMembers { get; init; }
 
     internal bool DropHints { get; init; }
 
-    internal string[]? BroadcastMembers { get; init; }
+    internal Action<string, string, string, string, ulong>? Observe { get; init; }
+
+    internal Action<string>? ObserveBallot { get; init; }
 
     /// <summary>Gets the number of pre-vote rounds a node ran in a group so far.</summary>
     /// <param name="groupId">The replica group.</param>
@@ -45,6 +46,15 @@ internal sealed class ElectionRoundCounter
         }
 
         return rounds;
+    }
+
+    /// <summary>Replaces the vote gateway of a node with one that counts the pre-vote calls it makes and delegates to the product gateway.</summary>
+    /// <param name="services">The node service collection.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="services" /> is <see langword="null" />.</exception>
+    internal void Register(TestServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        _ = services.RemoveAll<IReplicaVoteGateway>().AddSingleton<IReplicaVoteGateway>(sp => new CountingVoteGateway(sp.GetRequiredService<ReplicaRpcGateway>(), this));
     }
 
     /// <summary>Starts counting the pre-vote rounds of the given nodes from now on.</summary>
@@ -70,17 +80,7 @@ internal sealed class ElectionRoundCounter
         };
     }
 
-    /// <summary>Replaces the vote gateway of a node with one that counts the pre-vote calls it makes and delegates to the product gateway.</summary>
-    /// <param name="services">The node service collection.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="services" /> is <see langword="null" />.</exception>
-    internal void Register(TestServiceCollection services)
-    {
-        ArgumentNullException.ThrowIfNull(services);
-        _ = services.RemoveAll<IReplicaVoteGateway>().AddSingleton<IReplicaVoteGateway>(sp => new CountingVoteGateway(sp.GetRequiredService<ReplicaRpcGateway>(), this));
-    }
-
-    private void CountPreVote(string groupId, string sender, string target) =>
-        _ = _preVotes.AddOrUpdate((groupId, sender, target), 1, static (_, count) => count + 1);
+    private void CountPreVote(string groupId, string sender, string target) => _ = _preVotes.AddOrUpdate((groupId, sender, target), 1, static (_, count) => count + 1);
 
     [Immutable]
     private sealed class CountingVoteGateway : IReplicaVoteGateway
@@ -92,30 +92,6 @@ internal sealed class ElectionRoundCounter
         {
             _inner = inner;
             _counter = counter;
-        }
-
-        public Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
-        {
-            if (_counter.BroadcastMembers is not { } members)
-                return SendHintAsync(target, in header, cancellationToken);
-
-            var calls = new System.Collections.Generic.List<Task>();
-            foreach (var member in members)
-            {
-                if (!string.Equals(member, header.SenderNodeId, StringComparison.Ordinal))
-                    calls.Add(SendHintAsync(member, in header, cancellationToken));
-            }
-
-            return Task.WhenAll(calls);
-        }
-
-        public Task<FollowerLogVoteResult> PreVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken) =>
-            PreVoteCoreAsync(nodeId, header, (lastLogIndex, lastLogTerm), null, cancellationToken);
-
-        public Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken)
-        {
-            ObserveVote(nodeId, in header);
-            return _inner.RequestVoteAsync(nodeId, header, lastLogIndex, lastLogTerm, cancellationToken);
         }
 
         public Task<FollowerLogVoteResult> AskVoteAsync(
@@ -135,32 +111,31 @@ internal sealed class ElectionRoundCounter
                 : _inner.AskVoteAsync(false, nodeId, header, last, replyBudget, cancellationToken);
         }
 
-        private async Task<FollowerLogVoteResult> TraceBallotAsync(
-            bool preVote,
-            string nodeId,
-            ReplicaRpcHeader header,
-            (ulong Index, ulong Term) last,
-            (TimeSpan Timeout, TimeProvider Clock) replyBudget,
-            CancellationToken cancellationToken)
+        public Task<FollowerLogVoteResult> PreVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken) =>
+            PreVoteCoreAsync(nodeId, header, (lastLogIndex, lastLogTerm), null, cancellationToken);
+
+        public Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken)
         {
-            var start = Stopwatch.GetTimestamp();
-            var path = $"{(preVote ? "PreVote" : "Vote")} {header.SenderNodeId}->{nodeId}";
-            var complete = _counter.BeginBallot?.Invoke(header.GroupId, path, cancellationToken);
-            try
-            {
-                var result = await _inner.AskVoteAsync(preVote, nodeId, header, last, replyBudget, cancellationToken);
-                var outcome = $"granted={result.Granted} replyTerm={result.CurrentTerm} refusal={result.RefusalCode}";
-                complete?.Invoke($"term={header.Term} last={last} {outcome}");
-                _counter.ObserveBallot?.Invoke($"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} {outcome}");
-                return result;
-            }
-            catch (Exception error)
-            {
-                complete?.Invoke($"term={header.Term} last={last} {error.GetType().Name}: {error.GetBaseException().Message}");
-                _counter.ObserveBallot?.Invoke($"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} roundCancelled={cancellationToken.IsCancellationRequested} {error}");
-                throw;
-            }
+            ObserveVote(nodeId, in header);
+            return _inner.RequestVoteAsync(nodeId, header, lastLogIndex, lastLogTerm, cancellationToken);
         }
+
+        public Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
+        {
+            if (_counter.BroadcastMembers is not { } members)
+                return SendHintAsync(target, in header, cancellationToken);
+
+            var calls = new List<Task>();
+            foreach (var member in members)
+            {
+                if (!string.Equals(member, header.SenderNodeId, StringComparison.Ordinal))
+                    calls.Add(SendHintAsync(member, in header, cancellationToken));
+            }
+
+            return Task.WhenAll(calls);
+        }
+
+        private void ObserveVote(string nodeId, in ReplicaRpcHeader header) => _counter.Observe?.Invoke(header.GroupId, header.SenderNodeId, nodeId, "vote", header.Term);
 
         private async Task<FollowerLogVoteResult> PreVoteCoreAsync(
             string nodeId,
@@ -186,9 +161,6 @@ internal sealed class ElectionRoundCounter
             }
         }
 
-        private void ObserveVote(string nodeId, in ReplicaRpcHeader header) =>
-            _counter.Observe?.Invoke(header.GroupId, header.SenderNodeId, nodeId, "vote", header.Term);
-
         private Task SendHintAsync(string target, in ReplicaRpcHeader header, CancellationToken cancellationToken)
         {
             _counter.Observe?.Invoke(header.GroupId, header.SenderNodeId, target, "hint", header.Term);
@@ -198,6 +170,35 @@ internal sealed class ElectionRoundCounter
                 { ObserveBallot: { } report } => TraceHintAsync(target, header, report, cancellationToken),
                 _ => _inner.SendTransferAsync(target, header, cancellationToken),
             };
+        }
+
+        private async Task<FollowerLogVoteResult> TraceBallotAsync(
+            bool preVote,
+            string nodeId,
+            ReplicaRpcHeader header,
+            (ulong Index, ulong Term) last,
+            (TimeSpan Timeout, TimeProvider Clock) replyBudget,
+            CancellationToken cancellationToken)
+        {
+            var start = Stopwatch.GetTimestamp();
+            var path = $"{(preVote ? "PreVote" : "Vote")} {header.SenderNodeId}->{nodeId}";
+            var complete = _counter.BeginBallot?.Invoke(header.GroupId, path, cancellationToken);
+            try
+            {
+                var result = await _inner.AskVoteAsync(preVote, nodeId, header, last, replyBudget, cancellationToken);
+                var outcome = $"granted={result.Granted} replyTerm={result.CurrentTerm} refusal={result.RefusalCode}";
+                complete?.Invoke($"term={header.Term} last={last} {outcome}");
+                _counter.ObserveBallot?.Invoke(
+                    $"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} {outcome}");
+                return result;
+            }
+            catch (Exception error)
+            {
+                complete?.Invoke($"term={header.Term} last={last} {error.GetType().Name}: {error.GetBaseException().Message}");
+                _counter.ObserveBallot?.Invoke(
+                    $"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} roundCancelled={cancellationToken.IsCancellationRequested} {error}");
+                throw;
+            }
         }
 
         private async Task TraceHintAsync(string target, ReplicaRpcHeader header, Action<string> report, CancellationToken token)
@@ -210,7 +211,8 @@ internal sealed class ElectionRoundCounter
             }
             catch (Exception error)
             {
-                report($"Hint {header.GroupId} {header.SenderNodeId}->{target} term={header.Term} elapsed={Stopwatch.GetElapsedTime(start)} cancelled={token.IsCancellationRequested} {error}");
+                report(
+                    $"Hint {header.GroupId} {header.SenderNodeId}->{target} term={header.Term} elapsed={Stopwatch.GetElapsedTime(start)} cancelled={token.IsCancellationRequested} {error}");
                 throw;
             }
         }

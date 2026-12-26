@@ -204,7 +204,11 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
         using var scenario = RecoveryScenarioBuilder.Create("squirix-recovery-snapshot-version");
         await WriteUnsupportedSnapshotAsync(scenario, hasJournal, cancellationToken);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<UnsupportedSnapshotVersionException>(RunRecoveryAsync(scenario, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<UnsupportedSnapshotVersionException>(
+            RunRecoveryAsync(scenario, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(failure.Message).Contains($"version: {SnapshotCodec.Version - 1}", StringComparison.Ordinal);
         _ = await Assert.That(scenario.Cache.GetValue(CacheKey.Default("base"), cancellationToken).Found).IsFalse();
@@ -222,6 +226,12 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
         var options = new RecoveryOptions { BlockOnStart = blockOnStart };
         return new RecoveryService<object?>(options, logger, dependencies);
     }
+
+    /// <summary>Runs recovery for the given scenario.</summary>
+    /// <param name="scenario">The recovery scenario.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    private static Task RunRecoveryAsync(RecoveryScenarioBuilder scenario, CancellationToken cancellationToken) =>
+        CreateRecovery(scenario, true, NullLogger<RecoveryService<object?>>.Instance).StartAsync(cancellationToken);
 
     private static async Task WriteUnsupportedSnapshotAsync(RecoveryScenarioBuilder scenario, bool hasJournal, CancellationToken cancellationToken)
     {
@@ -243,10 +253,4 @@ public sealed class ServiceSnapshotRecoveryTests : DisposableServerUnitTestBase
             },
             cancellationToken);
     }
-
-    /// <summary>Runs recovery for the given scenario.</summary>
-    /// <param name="scenario">The recovery scenario.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    private static Task RunRecoveryAsync(RecoveryScenarioBuilder scenario, CancellationToken cancellationToken) =>
-        CreateRecovery(scenario, true, NullLogger<RecoveryService<object?>>.Instance).StartAsync(cancellationToken);
 }

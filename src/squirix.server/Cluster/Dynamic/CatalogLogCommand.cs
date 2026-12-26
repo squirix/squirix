@@ -35,28 +35,30 @@ internal sealed record CatalogLogCommand(
     CatalogLearnerPlan? Learner = null,
     CatalogLearnerProof? LearnerProof = null,
     CatalogLearnerPromotion? LearnerPromotion = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RangeCatalogCommand? Range = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RangePlacementIntentCommand? Intent = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    RangeCatalogCommand? Range = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    RangePlacementIntentCommand? Intent = null)
 {
     internal const int CurrentVersion = 1;
-    internal const int RangeVersion = 2;
     internal const string GroupId = "cluster-catalog";
+    internal const int RangeVersion = 2;
 
-    internal bool HasShape() => (Operation == CatalogOperation.Range || Range == null) &&
-        (Operation == CatalogOperation.PlacementIntent || Intent == null) &&
-        Operation switch
-        {
-            CatalogOperation.Range => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Range?.HasShape() == true,
-            CatalogOperation.PlacementIntent => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Intent?.HasShape() == true,
-            CatalogOperation.Genesis => this is { GenesisDigest.Length: 64, Join: null, AuthenticatedNode: null } && HasNoPlacement(),
-            CatalogOperation.Admit => this is { GenesisDigest: null, Join: not null, AuthenticatedNode.Length: > 0 } && HasNoPlacement(),
-            CatalogOperation.DeclareGroup => HasNoAdmission() && this is { Plan: not null, Proof: null, Learner: null, LearnerProof: null, LearnerPromotion: null },
-            CatalogOperation.GroupReady => HasNoAdmission() && this is { Plan: null, Proof: not null, Learner: null, LearnerProof: null, LearnerPromotion: null },
-            CatalogOperation.AssignLearner or CatalogOperation.AssignMetadataLearner => HasNoAdmission() && this is { Plan: null, Proof: null, Learner: not null, LearnerProof: null, LearnerPromotion: null },
-            CatalogOperation.LearnerReady or CatalogOperation.MetadataLearnerReady => HasNoAdmission() && this is { Plan: null, Proof: null, Learner: null, LearnerProof: not null, LearnerPromotion: null },
-            CatalogOperation.LearnerPromoted => HasNoAdmission() && this is { Plan: null, Proof: null, Learner: null, LearnerProof: null, LearnerPromotion: not null },
-            _ => false,
-        };
+    internal bool HasShape() => (Operation == CatalogOperation.Range || Range == null) && (Operation == CatalogOperation.PlacementIntent || Intent == null) && Operation switch
+    {
+        CatalogOperation.Range => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Range?.HasShape() == true,
+        CatalogOperation.PlacementIntent => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Intent?.HasShape() == true,
+        CatalogOperation.Genesis => this is { GenesisDigest.Length: 64, Join: null, AuthenticatedNode: null } && HasNoPlacement(),
+        CatalogOperation.Admit => this is { GenesisDigest: null, Join: not null, AuthenticatedNode.Length: > 0 } && HasNoPlacement(),
+        CatalogOperation.DeclareGroup => HasNoAdmission() && this is { Plan: not null, Proof: null, Learner: null, LearnerProof: null, LearnerPromotion: null },
+        CatalogOperation.GroupReady => HasNoAdmission() && this is { Plan: null, Proof: not null, Learner: null, LearnerProof: null, LearnerPromotion: null },
+        CatalogOperation.AssignLearner or CatalogOperation.AssignMetadataLearner => HasNoAdmission() && this is
+        { Plan: null, Proof: null, Learner: not null, LearnerProof: null, LearnerPromotion: null },
+        CatalogOperation.LearnerReady or CatalogOperation.MetadataLearnerReady => HasNoAdmission() && this is
+        { Plan: null, Proof: null, Learner: null, LearnerProof: not null, LearnerPromotion: null },
+        CatalogOperation.LearnerPromoted => HasNoAdmission() && this is { Plan: null, Proof: null, Learner: null, LearnerProof: null, LearnerPromotion: not null },
+        _ => false,
+    };
 
     private bool HasNoAdmission() => GenesisDigest == null && Join == null && AuthenticatedNode == null;
 

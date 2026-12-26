@@ -38,7 +38,10 @@ public sealed class FaultScheduleTests
     /// <summary>The writes, and the reads, each register runs after the recovery probe of a step succeeded.</summary>
     private const int TailOperations = 10;
 
-    /// <summary>The time between two operations of one writer or reader, which keeps every register history small: the history check compares calls pairwise, so its cost grows with the history.</summary>
+    /// <summary>
+    /// The time between two operations of one writer or reader, which keeps every register history small: the history check compares calls pairwise, so its cost grows with the
+    /// history.
+    /// </summary>
     private static readonly TimeSpan Pace = TimeSpan.FromMilliseconds(25);
 
     /// <summary>
@@ -77,7 +80,13 @@ public sealed class FaultScheduleTests
         var ring = replicas == 3 ? KeyOwnerHelper.ThreeNode : KeyOwnerHelper.FiveNode;
         var writer = await (await cluster.ConnectClientAsync(anchor, cancellationToken)).GetCacheAsync<long>(CacheName, cancellationToken);
         var reader = await (await cluster.ConnectClientAsync(anchor, cancellationToken)).GetCacheAsync<long>(CacheName, cancellationToken);
-        var rig = new Rig(cluster, fabric, probe, new FaultSchedule(nodes, anchor, replicas, seed), (writer, reader), (ring, FailoverSteps.KeysOf(ring, CacheName, Group, "probe", 1)[0]));
+        var rig = new Rig(
+            cluster,
+            fabric,
+            probe,
+            new FaultSchedule(nodes, anchor, replicas, seed),
+            (writer, reader),
+            (ring, FailoverSteps.KeysOf(ring, CacheName, Group, "probe", 1)[0]));
         var history = new List<(RegisterHistory History, string[] Keys)>();
         var leaderFaults = 0;
 
@@ -93,7 +102,8 @@ public sealed class FaultScheduleTests
             await FinishAsync(rig, nodes, history, Context, cancellationToken);
             _ = await Assert.That(leaderFaults).IsGreaterThan(0).Because($"a schedule must fault a leader at least once; {Context()}");
             var (acked, ambiguous, reads) = Totals(history);
-            TestContext.Current?.Output.WriteLine($"{testName}: {trace.Count} steps, {leaderFaults} leader faults, {acked} acknowledged and {ambiguous} ambiguous writes, {reads} reads; {Context()}");
+            TestContext.Current?.Output.WriteLine(
+                $"{testName}: {trace.Count} steps, {leaderFaults} leader faults, {acked} acknowledged and {ambiguous} ambiguous writes, {reads} reads; {Context()}");
         }
         catch (Exception exception) when (exception is not AssertionException)
         {
@@ -104,7 +114,60 @@ public sealed class FaultScheduleTests
 
         string Context()
         {
-            return $"seed {seed.ToString(CultureInfo.InvariantCulture)} (fixes the kinds of the steps; the victims depend on which node led), anchor {anchor}, initial leader {initialLeader}, steps: {string.Join(" -> ", trace)}";
+            return
+                $"seed {seed.ToString(CultureInfo.InvariantCulture)} (fixes the kinds of the steps; the victims depend on which node led), anchor {anchor}, initial leader {initialLeader}, steps: {string.Join(" -> ", trace)}";
+        }
+    }
+
+    private static async Task ApplyAsync(Rig rig, FaultStep step, CancellationToken cancellationToken)
+    {
+        switch (step.Kind)
+        {
+            case FaultKind.Stop:
+                await rig.Cluster.StopNodeAsync(step.NodeId);
+                break;
+            case FaultKind.AbruptStop:
+                await rig.Cluster.AbruptShutdownNodeAsync(step.NodeId);
+                await rig.Cluster.StopNodeAsync(step.NodeId);
+                break;
+            case FaultKind.Restart:
+                await rig.Cluster.RestartNodeAsync(step.NodeId, cancellationToken);
+                break;
+            case FaultKind.Isolate:
+                await rig.Fabric.IsolateAsync(step.NodeId);
+                break;
+            case FaultKind.Heal:
+                rig.Fabric.HealAll();
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(step), step.Kind, "Unsupported enum value.");
+        }
+    }
+
+    /// <summary>Brings every node back and heals every link, waits until the group agrees, and reads every register of every step once more.</summary>
+    /// <param name="rig">The cluster, the schedule and the clients.</param>
+    /// <param name="nodes">The nodes of the cluster.</param>
+    /// <param name="history">The history and the keys of every step's workload.</param>
+    /// <param name="context">Describes the seed and the steps run, for a failure message.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>A task that completes once every history passed.</returns>
+    private static async Task FinishAsync(
+        Rig rig,
+        string[] nodes,
+        List<(RegisterHistory History, string[] Keys)> history,
+        Func<string> context,
+        CancellationToken cancellationToken)
+    {
+        foreach (var step in rig.Schedule.Drain())
+            await ApplyAsync(rig, step, cancellationToken);
+
+        _ = await rig.Probe.WaitForStableLeaderAsync(Group, nodes, FailoverSteps.Bound, cancellationToken);
+        _ = await GroupLogAudit.RunAsync(rig.Cluster.Cluster, Group, nodes, FailoverSteps.Bound, cancellationToken);
+        for (var i = 0; i < history.Count; i++)
+        {
+            var (registers, keys) = history[i];
+            await FailoverSteps.ReadFinalAsync(registers, rig.Clients.Reader, keys, cancellationToken);
+            _ = await Assert.That(registers.Check(cancellationToken)).IsEmpty().Because($"step {i + 1}: {registers.Summary()}{Environment.NewLine}{context()}");
         }
     }
 
@@ -115,7 +178,12 @@ public sealed class FaultScheduleTests
     /// <param name="context">Describes the seed and the steps run so far, for a failure message.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The history and the keys of the workload of the step, and whether the step faulted the leader.</returns>
-    private static async Task<(RegisterHistory History, string[] Keys, bool HitLeader)> RunStepAsync(Rig rig, int index, List<string> trace, Func<string> context, CancellationToken cancellationToken)
+    private static async Task<(RegisterHistory History, string[] Keys, bool HitLeader)> RunStepAsync(
+        Rig rig,
+        int index,
+        List<string> trace,
+        Func<string> context,
+        CancellationToken cancellationToken)
     {
         var ledger = rig.Probe.Ledger(Group);
         var step = rig.Schedule.Next(ledger.Observe(rig.Schedule.Healthy()).NodeId);
@@ -152,7 +220,10 @@ public sealed class FaultScheduleTests
             _ = await Assert.That(elapsed).IsLessThanOrEqualTo(FailoverSteps.RecoveryBound).Because(dump);
             _ = await Assert.That(registers.History.Check(cancellationToken)).IsEmpty().Because(summary);
             if (timeline != null)
-                _ = await Assert.That(FailoverFault.CoversAfter(registers.History, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue().Because(summary + Environment.NewLine + timeline.Dump());
+            {
+                _ = await Assert.That(FailoverFault.CoversAfter(registers.History, timeline.TimestampOf(FailoverPhase.NewLeader) ?? long.MaxValue)).IsTrue()
+                                .Because(summary + Environment.NewLine + timeline.Dump());
+            }
 
             return (registers.History, keys, step.HitsLeader);
         }
@@ -162,53 +233,6 @@ public sealed class FaultScheduleTests
             _ = done.TrySetResult();
             await Task.WhenAll(running, safety).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             throw;
-        }
-    }
-
-    /// <summary>Brings every node back and heals every link, waits until the group agrees, and reads every register of every step once more.</summary>
-    /// <param name="rig">The cluster, the schedule and the clients.</param>
-    /// <param name="nodes">The nodes of the cluster.</param>
-    /// <param name="history">The history and the keys of every step's workload.</param>
-    /// <param name="context">Describes the seed and the steps run, for a failure message.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>A task that completes once every history passed.</returns>
-    private static async Task FinishAsync(Rig rig, string[] nodes, List<(RegisterHistory History, string[] Keys)> history, Func<string> context, CancellationToken cancellationToken)
-    {
-        foreach (var step in rig.Schedule.Drain())
-            await ApplyAsync(rig, step, cancellationToken);
-
-        _ = await rig.Probe.WaitForStableLeaderAsync(Group, nodes, FailoverSteps.Bound, cancellationToken);
-        _ = await GroupLogAudit.RunAsync(rig.Cluster.Cluster, Group, nodes, FailoverSteps.Bound, cancellationToken);
-        for (var i = 0; i < history.Count; i++)
-        {
-            var (registers, keys) = history[i];
-            await FailoverSteps.ReadFinalAsync(registers, rig.Clients.Reader, keys, cancellationToken);
-            _ = await Assert.That(registers.Check(cancellationToken)).IsEmpty().Because($"step {i + 1}: {registers.Summary()}{Environment.NewLine}{context()}");
-        }
-    }
-
-    private static async Task ApplyAsync(Rig rig, FaultStep step, CancellationToken cancellationToken)
-    {
-        switch (step.Kind)
-        {
-            case FaultKind.Stop:
-                await rig.Cluster.StopNodeAsync(step.NodeId);
-                break;
-            case FaultKind.AbruptStop:
-                await rig.Cluster.AbruptShutdownNodeAsync(step.NodeId);
-                await rig.Cluster.StopNodeAsync(step.NodeId);
-                break;
-            case FaultKind.Restart:
-                await rig.Cluster.RestartNodeAsync(step.NodeId, cancellationToken);
-                break;
-            case FaultKind.Isolate:
-                await rig.Fabric.IsolateAsync(step.NodeId);
-                break;
-            case FaultKind.Heal:
-                rig.Fabric.HealAll();
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(step), step.Kind, "Unsupported enum value.");
         }
     }
 

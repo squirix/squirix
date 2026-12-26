@@ -16,12 +16,12 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
 {
     private static readonly TimeSpan Idle = TimeSpan.FromMilliseconds(200);
     private readonly CatalogHostState _catalog;
-    private readonly ReplicaGroupCommitters _committers;
-    private readonly RangeHandoffDriver.Peers _rangePeers;
     private readonly TimeProvider _clock;
+    private readonly ReplicaGroupCommitters _committers;
+    private readonly int _concurrency;
     private readonly RangeHandoffEvents _events;
     private readonly CatalogHandoffLoad _load;
-    private readonly int _concurrency;
+    private readonly RangeHandoffDriver.Peers _rangePeers;
 
     internal CatalogHandoffWorker(
         CatalogHostState catalog,
@@ -41,9 +41,8 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         _concurrency = options.RebalanceConcurrency;
     }
 
-    internal static bool Retryable(Exception error) =>
-        error is IOException or ServerCallException { StatusCode: FrameStatus.Unavailable or FrameStatus.FailedPrecondition } or
-            SquirixException { Code: SquirixErrorCode.CommitOutcomeUnknown or SquirixErrorCode.TooManyRequests };
+    internal static bool Retryable(Exception error) => error is IOException or ServerCallException { StatusCode: FrameStatus.Unavailable or FrameStatus.FailedPrecondition }
+        or SquirixException { Code: SquirixErrorCode.CommitOutcomeUnknown or SquirixErrorCode.TooManyRequests };
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -72,8 +71,8 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
             var peers = _rangePeers with
             {
                 CanReserve = (state, plan) => ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized &&
-                    !CatalogHandoffThrottle.Admission.Blocked(_load.ObserveCatalog(metadata).Pressure) &&
-                    _rangePeers.CanReserve?.Invoke(state, plan) == true,
+                                              !CatalogHandoffThrottle.Admission.Blocked(_load.ObserveCatalog(metadata).Pressure) &&
+                                              _rangePeers.CanReserve?.Invoke(state, plan) == true,
             };
             var worker = new RangeHandoffWorker(_clock, _catalog.LocalNodeId, _concurrency, peers, _events);
             await worker.RunAsync(

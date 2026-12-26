@@ -60,9 +60,7 @@ public sealed class CatalogHandoffPeerClientTests
         var outcome = client.ContactRangeAsync(NativePeerFixture.Node, activate, token);
         await using var stream = await remote.AcceptTlsAsync(token);
         _ = await Assert.That((await NativePeerFixture.ReadAsync(stream, token)).Operation).IsEqualTo(PeerOperation.RangeHandoff);
-        var response = BinaryResponse.FromError(pendingApply
-            ? ServerOpContract.TooManyRequests("replica_apply_pending")
-            : ServerOpContract.JournalDiskQuota());
+        var response = BinaryResponse.FromError(pendingApply ? ServerOpContract.TooManyRequests("replica_apply_pending") : ServerOpContract.JournalDiskQuota());
         var payload = response.Payload!.ToByteArray();
         var header = GC.AllocateUninitializedArray<byte>(PeerFrames.ReplyBytes);
         PeerFrames.WriteReply(header, Unsafe.BitCast<FrameStatus, int>(response.Status), payload.Length);

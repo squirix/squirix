@@ -69,7 +69,9 @@ internal static partial class CatalogHandoffHost
                 KeyInRange(id.Parent, "stopped-while-sealed"),
                 null,
                 token);
-            await Console.Out.WriteLineAsync($"sealed {fault} group={group} victim={victim.Address} oldTerm={victim.Term} successor={next.Term} attempt={id.Attempt}".AsMemory(), token);
+            await Console.Out.WriteLineAsync(
+                $"sealed {fault} group={group} victim={victim.Address} oldTerm={victim.Term} successor={next.Term} attempt={id.Attempt}".AsMemory(),
+                token);
             return metadata;
         }
     }

@@ -60,6 +60,8 @@ internal sealed class ReplicaGroupState
     /// <summary>Gets whether the apply loop of the group cannot apply the committed entries it holds; a node in that case does not campaign.</summary>
     internal ReplicaApplyBlock ApplyBlock { get; } = new();
 
+    internal int Capacity => _followerContact.Length;
+
     /// <summary>Gets the time source of every contact and timeout.</summary>
     internal TimeProvider Clock { get; }
 
@@ -99,12 +101,10 @@ internal sealed class ReplicaGroupState
     /// <summary>Gets the election timing of the group.</summary>
     internal ElectionTimerOptions Options { get; }
 
+    internal string? PreferredInitialLeader { get; init; }
+
     /// <summary>Gets the number of replicas of the group, this node included.</summary>
     internal int ReplicaCount { get; }
-
-    internal int Capacity => _followerContact.Length;
-
-    internal string? PreferredInitialLeader { get; init; }
 
     internal bool RestoreStartupPreference { get; init; }
 
@@ -131,204 +131,16 @@ internal sealed class ReplicaGroupState
         }
     }
 
+    /// <summary>Gets when a state transfer of this leader last made progress, which holds the authority deadline.</summary>
+    internal ReplicaTransferProgress TransferProgress { get; }
+
     internal TransferState Transfers { get; }
 
     internal VotingState Voting { get; }
 
-    /// <summary>Gets when a state transfer of this leader last made progress, which holds the authority deadline.</summary>
-    internal ReplicaTransferProgress TransferProgress { get; }
-
     /// <summary>Gets a value indicating whether the last leader contact is recent enough that this node still refuses a pre-vote on its behalf.</summary>
     /// <remarks>Read under <see cref="_sync" />.</remarks>
     private bool HasLiveLeaderContactLocked => _lastLeaderContact != NoContact && Clock.GetElapsedTime(_lastLeaderContact) < Options.ElectionTimeout;
-
-    /// <summary>Gets the monotonic timestamp from which the follower election timeout runs: the last leader contact or granted vote.</summary>
-    /// <returns>The timestamp, or <see langword="null" /> when neither happened yet.</returns>
-    internal long? ElectionResetTimestamp()
-    {
-        lock (_sync)
-            return _lastElectionReset == NoContact ? null : _lastElectionReset;
-    }
-
-    /// <summary>Tells whether the group has a live leader as far as this node knows: itself with authority, or a recent contact.</summary>
-    /// <param name="window">How recent the leader contact must be.</param>
-    /// <returns><see langword="true" /> when a pre-vote must be refused, so a node cut off for a while cannot disrupt a working leader.</returns>
-    internal bool HasRecentLeaderContact(TimeSpan window)
-    {
-        lock (_sync)
-        {
-            return (_role == ReplicaGroupRole.Leader && _hasAuthority) ||
-                   (_lastLeaderContact != NoContact && Clock.GetElapsedTime(_lastLeaderContact) < window);
-        }
-    }
-
-    /// <summary>Records a granted vote, which postpones this node's own election like a leader contact does.</summary>
-    internal void ObserveGrantedVote()
-    {
-        lock (_sync)
-            _lastElectionReset = Clock.GetTimestamp();
-    }
-
-    /// <summary>Records a term seen anywhere for the group; a term above the driver's wakes the driver, which steps down to it.</summary>
-    /// <param name="term">The term seen.</param>
-    internal void ObserveHigherTerm(ulong term)
-    {
-        bool wake;
-        lock (_sync)
-            wake = RaiseLocked(term);
-
-        if (wake)
-            _wake.Notify();
-    }
-
-    /// <summary>Records leader contact and samples campaign readiness under the same lock.</summary>
-    /// <param name="leaderId">The leader that sent the request.</param>
-    /// <param name="term">The durable term after the request.</param>
-    /// <returns>Whether the follower can currently campaign.</returns>
-    internal bool RecordContactAndCheckCandidacy(string? leaderId, ulong term)
-    {
-        bool wake;
-        bool canCampaign;
-        lock (_sync)
-        {
-            wake = RaiseLocked(term);
-            if (_role != ReplicaGroupRole.Leader || term > _term)
-            {
-                // A contact from a leader that went silent makes its route visible again, so the waiters for a leader are woken.
-                var revived = _knownLeader.Length != 0 && !HasLiveLeaderContactLocked;
-                var now = Clock.GetTimestamp();
-                _lastLeaderContact = now;
-                _lastElectionReset = now;
-                if (FollowLeaderLocked(leaderId, term) || revived)
-                    RouteChanged.Publish();
-            }
-
-            canCampaign = _driven && _role == ReplicaGroupRole.Follower && _highestObservedTerm == term &&
-                          ApplyBlock.Denial() == FailoverDenial.None;
-        }
-
-        if (wake)
-            _wake.Notify();
-
-        return canCampaign;
-    }
-
-    /// <summary>Records the reply of a follower to an append or heartbeat of this leader.</summary>
-    /// <param name="replicaIndex">The slot of the follower.</param>
-    /// <param name="replyTerm">The durable term of the follower; above the leader term it is a higher term, never a contact.</param>
-    /// <param name="expectedLeaderTerm">The term that started an asynchronous probe, when its reply must count only for that term.</param>
-    /// <param name="configuration">The voting entry from the pipeline that sent the request, if any.</param>
-    /// <param name="canStand">Whether a replying voter can stand for election, or null when the reply proves only contact.</param>
-    /// <param name="transferProgress">Whether this contact also advances a state transfer.</param>
-    /// <returns><see langword="true" /> when the reply was recorded as a contact: this node leads and the reply is not of a higher term.</returns>
-    internal bool RecordFollowerContact(
-        int replicaIndex, ulong replyTerm, ulong? expectedLeaderTerm = null, ReplicaVotingRecord? configuration = null, bool? canStand = null, bool transferProgress = false)
-    {
-        bool wake;
-        var recorded = false;
-        lock (_sync)
-        {
-            wake = RaiseLocked(replyTerm);
-            if (!wake && _role == ReplicaGroupRole.Leader && replyTerm <= _term && (expectedLeaderTerm == null || expectedLeaderTerm == _term) &&
-                replicaIndex >= 0 && replicaIndex < _followerContact.Length &&
-                (_voting.Record == null || (configuration?.Voting.Contains(replicaIndex) == true &&
-                 (ReferenceEquals(configuration, _voting.Record) || _voting.Record.SameConfiguration(configuration)))))
-            {
-                _followerContact[replicaIndex] = Clock.GetTimestamp();
-                if (canStand is { } ready)
-                    ElectableContacts.Record(replicaIndex, ready);
-                if (transferProgress)
-                    TransferProgress.Record();
-
-                recorded = true;
-            }
-        }
-
-        if (wake)
-            _wake.Notify();
-
-        return recorded;
-    }
-
-    /// <summary>Tells whether this leader heard from enough followers lately to form a majority with itself.</summary>
-    /// <param name="leaderReplicaIndex">The slot of this node, which counts for itself.</param>
-    /// <param name="window">How recent a follower reply must be.</param>
-    /// <returns>
-    /// <see langword="true" /> while a majority answered within the window, and for one window after this node became leader, so a new
-    /// leader is not deposed before its first heartbeats could be answered.
-    /// </returns>
-    internal bool HasQuorumContact(int leaderReplicaIndex, TimeSpan window)
-    {
-        lock (_sync)
-        {
-            if (Clock.GetElapsedTime(_leaderSince) < window)
-                return true;
-
-            if (_voting.Record is { } configured)
-                return configured.Voting.HasQuorum(Voting.RecentContacts(configured.Voting.SlotCount, _voting.SelfSlot, window));
-
-            var recent = 1;
-            for (var i = 0; i < ReplicaCount; i++)
-            {
-                if (i != leaderReplicaIndex && _followerContact[i] != NoContact && Clock.GetElapsedTime(_followerContact[i]) < window)
-                    recent++;
-            }
-
-            return recent * 2 > ReplicaCount;
-        }
-    }
-
-    /// <summary>Reads, in one consistent view, what the replica status reports of this node in the group.</summary>
-    /// <returns>
-    /// The role; whether this node leads with authority; whether it is in contact with a majority as far as its role can tell (a leader:
-    /// a majority answered within the election timeout, the quorum check of the driver; any other role: a leader contacted it within the
-    /// election timeout); and the highest term it saw.
-    /// </returns>
-    internal (ReplicaGroupRole Role, bool HasAuthority, bool HasMajorityContact, ulong ObservedTerm) ObserveStatus()
-    {
-        lock (_sync)
-        {
-            // The leader's own slot never records a contact: only its followers answer it. The lock is reentrant.
-            var contact = _role == ReplicaGroupRole.Leader
-                ? HasQuorumContact(-1, Options.ElectionTimeout)
-                : HasLiveLeaderContactLocked;
-            return (_role, _hasAuthority, contact, _highestObservedTerm);
-        }
-    }
-
-    /// <summary>Reads, in one consistent view, the authority of this node and the leader it last accepted contact from.</summary>
-    /// <returns>
-    /// A served view; its known leader is the last accepted contact while this node is a follower and heard that leader within the election
-    /// timeout, and <see langword="default" /> in any other role or once the leader went silent, so a candidate, a leader, or a follower
-    /// that would grant a pre-vote names no other node. The state does not know this node's identifier, so authority does not
-    /// name it either.
-    /// </returns>
-    internal GroupLeaderView ReadRoute()
-    {
-        lock (_sync)
-        {
-            var known = _role == ReplicaGroupRole.Follower && _knownLeader.Length != 0 && HasLiveLeaderContactLocked
-                ? new LeaderRoute(_knownLeader, _knownLeaderTerm)
-                : default;
-            return new GroupLeaderView(true, _hasAuthority, _role == ReplicaGroupRole.Leader && !_hasAuthority, _term, _highestObservedTerm, known);
-        }
-    }
-
-    /// <summary>Waits until a higher term wakes the driver or <paramref name="delay" /> elapses.</summary>
-    /// <param name="delay">The longest wait.</param>
-    /// <param name="cancellationToken">Cancellation token; its cancellation ends the wait with <see cref="TimedWaitResult.Canceled" />.</param>
-    /// <returns><see cref="TimedWaitResult.Signaled" /> when a wake-up was pending, <see cref="TimedWaitResult.TimedOut" /> when the delay elapsed, <see cref="TimedWaitResult.Canceled" /> on cancellation.</returns>
-    internal Task<TimedWaitResult> WaitAsync(TimeSpan delay, CancellationToken cancellationToken) => _wake.WaitAsync(delay, Clock, cancellationToken);
-
-    /// <summary>Starts a pre-vote round.</summary>
-    internal void BecomePreCandidate()
-    {
-        lock (_sync)
-        {
-            SetRoleLocked(ReplicaGroupRole.PreCandidate);
-            RouteChanged.Publish();
-        }
-    }
 
     /// <summary>Starts a vote round in a term the log already holds durably with this node's own vote.</summary>
     /// <param name="term">The candidate term.</param>
@@ -392,6 +204,24 @@ internal sealed class ReplicaGroupState
         }
     }
 
+    /// <summary>Starts a pre-vote round.</summary>
+    internal void BecomePreCandidate()
+    {
+        lock (_sync)
+        {
+            SetRoleLocked(ReplicaGroupRole.PreCandidate);
+            RouteChanged.Publish();
+        }
+    }
+
+    /// <summary>Gets the monotonic timestamp from which the follower election timeout runs: the last leader contact or granted vote.</summary>
+    /// <returns>The timestamp, or <see langword="null" /> when neither happened yet.</returns>
+    internal long? ElectionResetTimestamp()
+    {
+        lock (_sync)
+            return _lastElectionReset == NoContact ? null : _lastElectionReset;
+    }
+
     /// <summary>Grants the leader authority once its leader-term entry is committed, unless a higher term was seen meanwhile.</summary>
     /// <param name="term">The term whose leader-term entry is committed.</param>
     /// <returns><see langword="true" /> when this node now has authority in <paramref name="term" />; never once the driver stopped.</returns>
@@ -399,14 +229,174 @@ internal sealed class ReplicaGroupState
     {
         lock (_sync)
         {
-            if (!_driven || _role != ReplicaGroupRole.Leader || _term != term || _highestObservedTerm > term ||
-                _voting.Record?.Voting.Contains(_voting.SelfSlot) == false)
+            if (!_driven || _role != ReplicaGroupRole.Leader || _term != term || _highestObservedTerm > term || _voting.Record?.Voting.Contains(_voting.SelfSlot) == false)
                 return false;
 
             _hasAuthority = true;
             RouteChanged.Publish();
             return true;
         }
+    }
+
+    /// <summary>Tells whether this leader heard from enough followers lately to form a majority with itself.</summary>
+    /// <param name="leaderReplicaIndex">The slot of this node, which counts for itself.</param>
+    /// <param name="window">How recent a follower reply must be.</param>
+    /// <returns>
+    /// <see langword="true" /> while a majority answered within the window, and for one window after this node became leader, so a new
+    /// leader is not deposed before its first heartbeats could be answered.
+    /// </returns>
+    internal bool HasQuorumContact(int leaderReplicaIndex, TimeSpan window)
+    {
+        lock (_sync)
+        {
+            if (Clock.GetElapsedTime(_leaderSince) < window)
+                return true;
+
+            if (_voting.Record is { } configured)
+                return configured.Voting.HasQuorum(Voting.RecentContacts(configured.Voting.SlotCount, _voting.SelfSlot, window));
+
+            var recent = 1;
+            for (var i = 0; i < ReplicaCount; i++)
+            {
+                if (i != leaderReplicaIndex && _followerContact[i] != NoContact && Clock.GetElapsedTime(_followerContact[i]) < window)
+                    recent++;
+            }
+
+            return recent * 2 > ReplicaCount;
+        }
+    }
+
+    /// <summary>Tells whether the group has a live leader as far as this node knows: itself with authority, or a recent contact.</summary>
+    /// <param name="window">How recent the leader contact must be.</param>
+    /// <returns><see langword="true" /> when a pre-vote must be refused, so a node cut off for a while cannot disrupt a working leader.</returns>
+    internal bool HasRecentLeaderContact(TimeSpan window)
+    {
+        lock (_sync)
+            return (_role == ReplicaGroupRole.Leader && _hasAuthority) || (_lastLeaderContact != NoContact && Clock.GetElapsedTime(_lastLeaderContact) < window);
+    }
+
+    /// <summary>Records a granted vote, which postpones this node's own election like a leader contact does.</summary>
+    internal void ObserveGrantedVote()
+    {
+        lock (_sync)
+            _lastElectionReset = Clock.GetTimestamp();
+    }
+
+    /// <summary>Records a term seen anywhere for the group; a term above the driver's wakes the driver, which steps down to it.</summary>
+    /// <param name="term">The term seen.</param>
+    internal void ObserveHigherTerm(ulong term)
+    {
+        bool wake;
+        lock (_sync)
+            wake = RaiseLocked(term);
+
+        if (wake)
+            _wake.Notify();
+    }
+
+    /// <summary>Reads, in one consistent view, what the replica status reports of this node in the group.</summary>
+    /// <returns>
+    /// The role; whether this node leads with authority; whether it is in contact with a majority as far as its role can tell (a leader:
+    /// a majority answered within the election timeout, the quorum check of the driver; any other role: a leader contacted it within the
+    /// election timeout); and the highest term it saw.
+    /// </returns>
+    internal (ReplicaGroupRole Role, bool HasAuthority, bool HasMajorityContact, ulong ObservedTerm) ObserveStatus()
+    {
+        lock (_sync)
+        {
+            // The leader's own slot never records a contact: only its followers answer it. The lock is reentrant.
+            var contact = _role == ReplicaGroupRole.Leader ? HasQuorumContact(-1, Options.ElectionTimeout) : HasLiveLeaderContactLocked;
+            return (_role, _hasAuthority, contact, _highestObservedTerm);
+        }
+    }
+
+    /// <summary>Reads, in one consistent view, the authority of this node and the leader it last accepted contact from.</summary>
+    /// <returns>
+    /// A served view; its known leader is the last accepted contact while this node is a follower and heard that leader within the election
+    /// timeout, and <see langword="default" /> in any other role or once the leader went silent, so a candidate, a leader, or a follower
+    /// that would grant a pre-vote names no other node. The state does not know this node's identifier, so authority does not
+    /// name it either.
+    /// </returns>
+    internal GroupLeaderView ReadRoute()
+    {
+        lock (_sync)
+        {
+            var known = _role == ReplicaGroupRole.Follower && _knownLeader.Length != 0 && HasLiveLeaderContactLocked ? new LeaderRoute(_knownLeader, _knownLeaderTerm) : default;
+            return new GroupLeaderView(true, _hasAuthority, _role == ReplicaGroupRole.Leader && !_hasAuthority, _term, _highestObservedTerm, known);
+        }
+    }
+
+    /// <summary>Records leader contact and samples campaign readiness under the same lock.</summary>
+    /// <param name="leaderId">The leader that sent the request.</param>
+    /// <param name="term">The durable term after the request.</param>
+    /// <returns>Whether the follower can currently campaign.</returns>
+    internal bool RecordContactAndCheckCandidacy(string? leaderId, ulong term)
+    {
+        bool wake;
+        bool canCampaign;
+        lock (_sync)
+        {
+            wake = RaiseLocked(term);
+            if (_role != ReplicaGroupRole.Leader || term > _term)
+            {
+                // A contact from a leader that went silent makes its route visible again, so the waiters for a leader are woken.
+                var revived = _knownLeader.Length != 0 && !HasLiveLeaderContactLocked;
+                var now = Clock.GetTimestamp();
+                _lastLeaderContact = now;
+                _lastElectionReset = now;
+                if (FollowLeaderLocked(leaderId, term) || revived)
+                    RouteChanged.Publish();
+            }
+
+            canCampaign = _driven && _role == ReplicaGroupRole.Follower && _highestObservedTerm == term && ApplyBlock.Denial() == FailoverDenial.None;
+        }
+
+        if (wake)
+            _wake.Notify();
+
+        return canCampaign;
+    }
+
+    /// <summary>Records the reply of a follower to an append or heartbeat of this leader.</summary>
+    /// <param name="replicaIndex">The slot of the follower.</param>
+    /// <param name="replyTerm">The durable term of the follower; above the leader term it is a higher term, never a contact.</param>
+    /// <param name="expectedLeaderTerm">The term that started an asynchronous probe, when its reply must count only for that term.</param>
+    /// <param name="configuration">The voting entry from the pipeline that sent the request, if any.</param>
+    /// <param name="canStand">Whether a replying voter can stand for election, or null when the reply proves only contact.</param>
+    /// <param name="transferProgress">Whether this contact also advances a state transfer.</param>
+    /// <returns><see langword="true" /> when the reply was recorded as a contact: this node leads and the reply is not of a higher term.</returns>
+    internal bool RecordFollowerContact(
+        int replicaIndex,
+        ulong replyTerm,
+        ulong? expectedLeaderTerm = null,
+        ReplicaVotingRecord? configuration = null,
+        bool? canStand = null,
+        bool transferProgress = false)
+    {
+        bool wake;
+        var recorded = false;
+        lock (_sync)
+        {
+            wake = RaiseLocked(replyTerm);
+            if (!wake && _role == ReplicaGroupRole.Leader && replyTerm <= _term && (expectedLeaderTerm == null || expectedLeaderTerm == _term) && replicaIndex >= 0 &&
+                replicaIndex < _followerContact.Length && (_voting.Record == null || (configuration?.Voting.Contains(replicaIndex) == true &&
+                                                                                      (ReferenceEquals(configuration, _voting.Record) ||
+                                                                                       _voting.Record.SameConfiguration(configuration)))))
+            {
+                _followerContact[replicaIndex] = Clock.GetTimestamp();
+                if (canStand is { } ready)
+                    ElectableContacts.Record(replicaIndex, ready);
+                if (transferProgress)
+                    TransferProgress.Record();
+
+                recorded = true;
+            }
+        }
+
+        if (wake)
+            _wake.Notify();
+
+        return recorded;
     }
 
     /// <summary>Restarts the quorum grace of a leader still without authority, after a promotion attempt that held its driver.</summary>
@@ -442,6 +432,15 @@ internal sealed class ReplicaGroupState
         }
     }
 
+    /// <summary>Waits until a higher term wakes the driver or <paramref name="delay" /> elapses.</summary>
+    /// <param name="delay">The longest wait.</param>
+    /// <param name="cancellationToken">Cancellation token; its cancellation ends the wait with <see cref="TimedWaitResult.Canceled" />.</param>
+    /// <returns>
+    /// <see cref="TimedWaitResult.Signaled" /> when a wake-up was pending, <see cref="TimedWaitResult.TimedOut" /> when the delay elapsed,
+    /// <see cref="TimedWaitResult.Canceled" /> on cancellation.
+    /// </returns>
+    internal Task<TimedWaitResult> WaitAsync(TimeSpan delay, CancellationToken cancellationToken) => _wake.WaitAsync(delay, Clock, cancellationToken);
+
     /// <summary>Follows the leader a contact names, or forgets the known one when the contact carries a newer term without a name.</summary>
     /// <param name="leaderId">The leader the contact names, or <see langword="null" /> when it names none.</param>
     /// <param name="term">The term of the contact.</param>
@@ -468,15 +467,6 @@ internal sealed class ReplicaGroupState
         return true;
     }
 
-    /// <summary>Moves this node to a role without authority; authority comes only with <see cref="GrantAuthority" />.</summary>
-    /// <param name="role">The new role.</param>
-    /// <remarks>Called under <see cref="_sync" />.</remarks>
-    private void SetRoleLocked(ReplicaGroupRole role)
-    {
-        _hasAuthority = false;
-        _role = role;
-    }
-
     /// <summary>Raises the highest observed term; a leader loses its authority at once to a term above its own.</summary>
     /// <param name="term">The term seen.</param>
     /// <returns><see langword="true" /> when the term is above the driver's term while a driver runs, so the driver must be woken.</returns>
@@ -496,6 +486,122 @@ internal sealed class ReplicaGroupState
         _hasAuthority = false;
         RouteChanged.Publish();
         return _driven && term > _term;
+    }
+
+    /// <summary>Moves this node to a role without authority; authority comes only with <see cref="GrantAuthority" />.</summary>
+    /// <param name="role">The new role.</param>
+    /// <remarks>Called under <see cref="_sync" />.</remarks>
+    private void SetRoleLocked(ReplicaGroupRole role)
+    {
+        _hasAuthority = false;
+        _role = role;
+    }
+
+    internal sealed class TransferState
+    {
+        private readonly ReplicaGroupState _state;
+        private ulong _acceptedTransferTerm;
+        private ulong _fencedOfferTerm;
+        private RangeVoluntaryTransfer? _offer;
+        private (string Source, ReplicaVotingRecord? Voting, RangeVoluntaryTransfer? Request)? _pendingTransfer;
+
+        internal TransferState(ReplicaGroupState state)
+        {
+            _state = state;
+        }
+
+        internal bool AcceptTransfer(string source, ulong term, ReplicaVotingRecord? voting = null, RangeVoluntaryTransfer? request = null)
+        {
+            lock (_state._sync)
+            {
+                // The follower checked the durable term. The election driver may still be processing the preceding term.
+                if (!KnowsSourceLocked(source, term) || _acceptedTransferTerm >= term || _state.ApplyBlock.Denial() != FailoverDenial.None)
+                    return false;
+
+                _acceptedTransferTerm = term;
+                _pendingTransfer = (source, voting, request);
+            }
+
+            _state._wake.Notify();
+            return true;
+        }
+
+        internal void CloseOffers(ulong term)
+        {
+            lock (_state._sync)
+            {
+                // Discard a retry that raced the drain. A slow target that never passed the fence can still retry.
+                _fencedOfferTerm = Math.Max(_fencedOfferTerm, term);
+                Volatile.Write(ref _offer, null);
+            }
+        }
+
+        internal bool RefusesPreVote(string? source, ulong durableTerm, ulong proposedTerm)
+        {
+            lock (_state._sync)
+            {
+                var live = _state._hasAuthority || _state.HasLiveLeaderContactLocked;
+                var scoped = source != null && durableTerm < ulong.MaxValue && proposedTerm == durableTerm + 1 && FollowsSourceLocked(source, durableTerm);
+                return _state._driven && live && !scoped;
+            }
+        }
+
+        internal ulong StopForTransfer()
+        {
+            lock (_state._sync)
+            {
+                var term = _state._hasAuthority && _state._highestObservedTerm == _state._term ? _state._term : 0UL;
+                _state.SetElectionDriven(false);
+                return term;
+            }
+        }
+
+        internal RangeVoluntaryTransfer? TakeOffer() => Volatile.Read(ref _offer) == null ? null : Interlocked.Exchange(ref _offer, null);
+
+        internal string? TakeTransfer(ulong durableTerm, ReplicaVotingRecord? voting = null) => TakeTransfer(durableTerm, voting, out _);
+
+        internal string? TakeTransfer(ulong durableTerm, ReplicaVotingRecord? voting, out RangeVoluntaryTransfer? request)
+        {
+            request = null;
+            lock (_state._sync)
+            {
+                // A step that read the log before the append must leave the newer hint for the next step.
+                if (durableTerm < _acceptedTransferTerm || _state._term < _acceptedTransferTerm)
+                    return null;
+
+                var (source, acceptedVoting, acceptedRequest) = _pendingTransfer.GetValueOrDefault();
+                _pendingTransfer = null;
+                request = acceptedRequest;
+                var valid = source != null && _acceptedTransferTerm == durableTerm && FollowsSourceLocked(source, durableTerm) &&
+                            ReplicaVotingRecord.Matches(voting, acceptedVoting);
+                return valid ? source : null;
+            }
+        }
+
+        internal bool TryOffer(RangeVoluntaryTransfer request)
+        {
+            lock (_state._sync)
+            {
+                if (!_state._driven || !_state._hasAuthority || _state._role != ReplicaGroupRole.Leader || _state._term != request.Term ||
+                    _state._highestObservedTerm != request.Term || _state.ApplyBlock.IsBlocked || _state.ReplicaCount < 3 || _fencedOfferTerm >= request.Term)
+                    return false;
+
+                if (Volatile.Read(ref _offer) is { } queued && queued.Term == request.Term)
+                    return queued.IntentId == request.IntentId;
+
+                Volatile.Write(ref _offer, request);
+            }
+
+            _state._wake.Notify();
+            return true;
+        }
+
+        private bool FollowsSourceLocked(string source, ulong term) => _state._term == term && KnowsSourceLocked(source, term);
+
+        private bool KnowsSourceLocked(string source, ulong term) => _state.ReplicaCount is >= 3 and <= TopologyConstraints.MaxReplicaCount &&
+                                                                     _state is { _driven: true, _role: ReplicaGroupRole.Follower } && term is > 0 and < ulong.MaxValue &&
+                                                                     _state._term <= term && _state._highestObservedTerm == term && _state._knownLeaderTerm == term &&
+                                                                     source.Length > 0 && string.Equals(_state._knownLeader, source, StringComparison.Ordinal);
     }
 
     internal sealed class VotingState
@@ -518,6 +624,24 @@ internal sealed class ReplicaGroupState
             }
         }
 
+        internal bool MustYield(ulong term)
+        {
+            lock (_owner._sync)
+                return _yieldTerm == term;
+        }
+
+        internal ulong RecentContacts(int slotCount, int selfSlot, TimeSpan window)
+        {
+            var recent = selfSlot >= 0 ? 1UL << selfSlot : 0;
+            for (var i = 0; i < slotCount; i++)
+            {
+                if (i != selfSlot && _owner._followerContact[i] != NoContact && _owner.Clock.GetElapsedTime(_owner._followerContact[i]) < window)
+                    recent |= 1UL << i;
+            }
+
+            return recent;
+        }
+
         internal void SuspendAuthority()
         {
             lock (_owner._sync)
@@ -526,27 +650,6 @@ internal sealed class ReplicaGroupState
                 _owner._leaderSince = _owner.Clock.GetTimestamp();
                 _owner.RouteChanged.Publish();
             }
-        }
-
-        internal void YieldLeadership(ulong term)
-        {
-            lock (_owner._sync)
-            {
-                if (_owner._term != term || _owner._role != ReplicaGroupRole.Leader)
-                    return;
-
-                _yieldTerm = term;
-                _owner._hasAuthority = false;
-                _owner.RouteChanged.Publish();
-            }
-
-            _owner._wake.Notify();
-        }
-
-        internal bool MustYield(ulong term)
-        {
-            lock (_owner._sync)
-                return _yieldTerm == term;
         }
 
         internal void UpdateVoting(ReplicaVotingRecord configuration, int selfSlot)
@@ -568,127 +671,19 @@ internal sealed class ReplicaGroupState
             }
         }
 
-        internal ulong RecentContacts(int slotCount, int selfSlot, TimeSpan window)
+        internal void YieldLeadership(ulong term)
         {
-            var recent = selfSlot >= 0 ? 1UL << selfSlot : 0;
-            for (var i = 0; i < slotCount; i++)
+            lock (_owner._sync)
             {
-                if (i != selfSlot && _owner._followerContact[i] != NoContact && _owner.Clock.GetElapsedTime(_owner._followerContact[i]) < window)
-                    recent |= 1UL << i;
+                if (_owner._term != term || _owner._role != ReplicaGroupRole.Leader)
+                    return;
+
+                _yieldTerm = term;
+                _owner._hasAuthority = false;
+                _owner.RouteChanged.Publish();
             }
 
-            return recent;
+            _owner._wake.Notify();
         }
-    }
-
-    internal sealed class TransferState
-    {
-        private readonly ReplicaGroupState _state;
-        private ulong _acceptedTransferTerm;
-        private ulong _fencedOfferTerm;
-        private (string Source, ReplicaVotingRecord? Voting, RangeVoluntaryTransfer? Request)? _pendingTransfer;
-        private RangeVoluntaryTransfer? _offer;
-
-        internal TransferState(ReplicaGroupState state)
-        {
-            _state = state;
-        }
-
-        internal bool TryOffer(RangeVoluntaryTransfer request)
-        {
-            lock (_state._sync)
-            {
-                if (!_state._driven || !_state._hasAuthority || _state._role != ReplicaGroupRole.Leader ||
-                    _state._term != request.Term || _state._highestObservedTerm != request.Term ||
-                    _state.ApplyBlock.IsBlocked || _state.ReplicaCount < 3 || _fencedOfferTerm >= request.Term)
-                    return false;
-
-                if (Volatile.Read(ref _offer) is { } queued && queued.Term == request.Term)
-                    return queued.IntentId == request.IntentId;
-
-                Volatile.Write(ref _offer, request);
-            }
-
-            _state._wake.Notify();
-            return true;
-        }
-
-        internal RangeVoluntaryTransfer? TakeOffer() =>
-            Volatile.Read(ref _offer) == null ? null : Interlocked.Exchange(ref _offer, null);
-
-        internal void CloseOffers(ulong term)
-        {
-            lock (_state._sync)
-            {
-                // Discard a retry that raced the drain. A slow target that never passed the fence can still retry.
-                _fencedOfferTerm = Math.Max(_fencedOfferTerm, term);
-                Volatile.Write(ref _offer, null);
-            }
-        }
-
-        internal ulong StopForTransfer()
-        {
-            lock (_state._sync)
-            {
-                var term = _state._hasAuthority && _state._highestObservedTerm == _state._term ? _state._term : 0UL;
-                _state.SetElectionDriven(false);
-                return term;
-            }
-        }
-
-        internal bool AcceptTransfer(string source, ulong term, ReplicaVotingRecord? voting = null, RangeVoluntaryTransfer? request = null)
-        {
-            lock (_state._sync)
-            {
-                // The follower checked the durable term. The election driver may still be processing the preceding term.
-                if (!KnowsSourceLocked(source, term) || _acceptedTransferTerm >= term || _state.ApplyBlock.Denial() != FailoverDenial.None)
-                    return false;
-
-                _acceptedTransferTerm = term;
-                _pendingTransfer = (source, voting, request);
-            }
-
-            _state._wake.Notify();
-            return true;
-        }
-
-        internal string? TakeTransfer(ulong durableTerm, ReplicaVotingRecord? voting = null) =>
-            TakeTransfer(durableTerm, voting, out _);
-
-        internal string? TakeTransfer(ulong durableTerm, ReplicaVotingRecord? voting, out RangeVoluntaryTransfer? request)
-        {
-            request = null;
-            lock (_state._sync)
-            {
-                // A step that read the log before the append must leave the newer hint for the next step.
-                if (durableTerm < _acceptedTransferTerm || _state._term < _acceptedTransferTerm)
-                    return null;
-
-                var (source, acceptedVoting, acceptedRequest) = _pendingTransfer.GetValueOrDefault();
-                _pendingTransfer = null;
-                request = acceptedRequest;
-                var valid = source != null && _acceptedTransferTerm == durableTerm && FollowsSourceLocked(source, durableTerm) &&
-                            ReplicaVotingRecord.Matches(voting, acceptedVoting);
-                return valid ? source : null;
-            }
-        }
-
-        internal bool RefusesPreVote(string? source, ulong durableTerm, ulong proposedTerm)
-        {
-            lock (_state._sync)
-            {
-                var live = _state._hasAuthority || _state.HasLiveLeaderContactLocked;
-                var scoped = source != null && durableTerm < ulong.MaxValue && proposedTerm == durableTerm + 1 && FollowsSourceLocked(source, durableTerm);
-                return _state._driven && live && !scoped;
-            }
-        }
-
-        private bool FollowsSourceLocked(string source, ulong term) =>
-            _state._term == term && KnowsSourceLocked(source, term);
-
-        private bool KnowsSourceLocked(string source, ulong term) =>
-            _state.ReplicaCount is >= 3 and <= TopologyConstraints.MaxReplicaCount && _state is { _driven: true, _role: ReplicaGroupRole.Follower } && term is > 0 and < ulong.MaxValue &&
-            _state._term <= term && _state._highestObservedTerm == term && _state._knownLeaderTerm == term &&
-            source.Length > 0 && string.Equals(_state._knownLeader, source, StringComparison.Ordinal);
     }
 }

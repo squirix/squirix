@@ -10,14 +10,14 @@ namespace Squirix.ProtocolModel;
 internal sealed class RangeGrantTrace
 {
     private readonly string _cache;
-    private readonly ulong _configuration;
     private readonly int _capacity;
-    private readonly Dictionary<Guid, int> _grants = [];
-    private readonly Dictionary<Guid, ulong> _revisions = [];
-    private readonly Dictionary<string, Guid> _owners;
-    private readonly Dictionary<Guid, RangeGrantMove> _moves = [];
+    private readonly ulong _configuration;
     private readonly HashSet<(Guid Attempt, RangeGrantStep Step)> _facts = [];
+    private readonly Dictionary<Guid, int> _grants = [];
+    private readonly Dictionary<Guid, RangeGrantMove> _moves = [];
+    private readonly Dictionary<string, Guid> _owners;
     private readonly HashSet<Guid> _retired = [];
+    private readonly Dictionary<Guid, ulong> _revisions = [];
 
     internal RangeGrantTrace(string cache, int capacity, ulong configuration, Guid initialGroup)
     {
@@ -47,24 +47,6 @@ internal sealed class RangeGrantTrace
     }
 
     internal int Transit { get; private set; }
-
-    internal int Balance(Guid group) => _grants.GetValueOrDefault(group);
-
-    internal bool Owns(Guid group, string key) => _owners.TryGetValue(key, out var owner) && owner == group;
-
-    internal bool Retire(Guid group)
-    {
-        if (group == Guid.Empty || Balance(group) != 0 || !_revisions.ContainsKey(group))
-            return false;
-
-        foreach (var move in _moves.Values)
-        {
-            if ((move.Donor == group || move.Recipient == group) && !Settled(move.Attempt))
-                return false;
-        }
-
-        return _retired.Add(group);
-    }
 
     /// <summary>Only an exact replay of a previously applied fact is a no-op. An observed extra credit still fails Matches.</summary>
     /// <param name="move">Transfer intent.</param>
@@ -122,6 +104,8 @@ internal sealed class RangeGrantTrace
         return _facts.Add((id, step));
     }
 
+    internal int Balance(Guid group) => _grants.GetValueOrDefault(group);
+
     internal bool Matches(int transit, int unassigned, IReadOnlyDictionary<Guid, int> groups)
     {
         if (transit != Transit || unassigned != Balance(Guid.Empty))
@@ -138,6 +122,22 @@ internal sealed class RangeGrantTrace
         return total == _capacity;
     }
 
+    internal bool Owns(Guid group, string key) => _owners.TryGetValue(key, out var owner) && owner == group;
+
+    internal bool Retire(Guid group)
+    {
+        if (group == Guid.Empty || Balance(group) != 0 || !_revisions.ContainsKey(group))
+            return false;
+
+        foreach (var move in _moves.Values)
+        {
+            if ((move.Donor == group || move.Recipient == group) && !Settled(move.Attempt))
+                return false;
+        }
+
+        return _retired.Add(group);
+    }
+
     private static void ValidateKey(string key) => ArgumentException.ThrowIfNullOrEmpty(key);
 
     private void AddInitialKeys(Guid initialGroup, ReadOnlySpan<string> keys)
@@ -152,11 +152,12 @@ internal sealed class RangeGrantTrace
         }
     }
 
+    private bool Has(Guid attempt, RangeGrantStep step) => _facts.Contains((attempt, step));
+
     private bool Reserve(RangeGrantMove move)
     {
-        if (!string.Equals(move.Cache, _cache, StringComparison.Ordinal) || move.Attempt == Guid.Empty || move.Configuration != _configuration ||
-            move.Donor == move.Recipient || _retired.Contains(move.Donor) || _retired.Contains(move.Recipient) ||
-            move.Units <= 0 || move.Units > Balance(move.Donor) ||
+        if (!string.Equals(move.Cache, _cache, StringComparison.Ordinal) || move.Attempt == Guid.Empty || move.Configuration != _configuration || move.Donor == move.Recipient ||
+            _retired.Contains(move.Donor) || _retired.Contains(move.Recipient) || move.Units <= 0 || move.Units > Balance(move.Donor) ||
             move.DonorRevision != _revisions.GetValueOrDefault(move.Donor) || move.DonorRevision == ulong.MaxValue ||
             move.RecipientRevision != _revisions.GetValueOrDefault(move.Recipient) || move.RecipientRevision == ulong.MaxValue)
             return false;
@@ -175,8 +176,7 @@ internal sealed class RangeGrantTrace
         {
             if (Settled(pending.Attempt))
                 continue;
-            if (pending.Donor == move.Donor || pending.Recipient == move.Donor ||
-                pending.Donor == move.Recipient || pending.Recipient == move.Recipient)
+            if (pending.Donor == move.Donor || pending.Recipient == move.Donor || pending.Donor == move.Recipient || pending.Recipient == move.Recipient)
                 return false;
         }
 
@@ -186,12 +186,6 @@ internal sealed class RangeGrantTrace
         return _facts.Add((move.Attempt, RangeGrantStep.Reserve));
     }
 
-    private bool Has(Guid attempt, RangeGrantStep step) => _facts.Contains((attempt, step));
-
-    private bool Settled(Guid attempt) =>
-        Has(attempt, RangeGrantStep.Credit) || Has(attempt, RangeGrantStep.Refund) ||
-        (Has(attempt, RangeGrantStep.Abort) && !Has(attempt, RangeGrantStep.Debit));
-
     private void Settle(RangeGrantMove move, Guid group)
     {
         Transit -= move.Units;
@@ -199,4 +193,7 @@ internal sealed class RangeGrantTrace
         if (move.Key != null)
             _owners.Add(move.Key, group);
     }
+
+    private bool Settled(Guid attempt) => Has(attempt, RangeGrantStep.Credit) || Has(attempt, RangeGrantStep.Refund) ||
+                                          (Has(attempt, RangeGrantStep.Abort) && !Has(attempt, RangeGrantStep.Debit));
 }

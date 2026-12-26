@@ -88,8 +88,16 @@ public sealed class SquirixReplicationVoteAdapterTests : ServerUnitTestBase
     {
         using var fixture = await CreateAdapterAsync(cancellationToken);
 
-        var preVote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(fixture.Adapter.PreVoteAsync(new ReplicaVoteRequest(), fixture.CreateHttpContext()), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var vote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(fixture.Adapter.RequestVoteAsync(new ReplicaVoteRequest(), fixture.CreateHttpContext()), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var preVote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            fixture.Adapter.PreVoteAsync(new ReplicaVoteRequest(), fixture.CreateHttpContext()),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var vote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            fixture.Adapter.RequestVoteAsync(new ReplicaVoteRequest(), fixture.CreateHttpContext()),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(preVote.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
         _ = await Assert.That(vote.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
@@ -103,8 +111,16 @@ public sealed class SquirixReplicationVoteAdapterTests : ServerUnitTestBase
         using var fixture = await CreateAdapterAsync(cancellationToken);
         var request = new ReplicaVoteRequest { Header = CreateValidHeader("node-b") };
 
-        var preVote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(fixture.Adapter.PreVoteAsync(request, fixture.CreateHttpContext()), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var vote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(fixture.Adapter.RequestVoteAsync(request, fixture.CreateHttpContext()), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var preVote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            fixture.Adapter.PreVoteAsync(request, fixture.CreateHttpContext()),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var vote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            fixture.Adapter.RequestVoteAsync(request, fixture.CreateHttpContext()),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(preVote.StatusCode).IsEqualTo(FrameStatus.Unauthenticated);
         _ = await Assert.That(vote.StatusCode).IsEqualTo(FrameStatus.Unauthenticated);

@@ -25,43 +25,63 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     private const string OutsiderId = "n9";
     private static readonly ReadOnlyMemory<byte> Fingerprint = ReadOnlyMemory<byte>.Of(9);
 
-    /// <summary>An accepted heartbeat names its leader; a pre-vote within the election timeout is refused, and answered once it expired.</summary>
+    /// <summary>A cancellation that lands after the term step became durable does not undo the vote: it is granted and the election state learns the term.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task PreVoteRefusedWhileLeaderIsLive(CancellationToken cancellationToken)
+    public async Task CancelAfterTermStepFinishesVote(CancellationToken cancellationToken)
     {
-        var time = new FakeTimeProvider();
-        using var dir = new TempDirectory("squirix-follower-election-contact");
-        await using var registry = await OpenRegistryAsync(dir, time, cancellationToken);
-        registry.StateFor(GroupId).SetElectionDriven(true);
+        using var dir = new TempDirectory("squirix-follower-election-cancel-step");
+        var hooks = new CancelOnMetaPublishing();
+        await using var registry = await OpenRegistryAsync(
+            dir,
+            new FakeTimeProvider(),
+            Fingerprint,
+            new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks },
+            cancellationToken);
         var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
-        var ballot = new ElectionVoteRequest("n3", 8UL, 0UL, 0UL);
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        hooks.Arm(caller);
 
-        _ = await follower.AppendAsync(GroupId, Fingerprint, 1UL, new FollowerBatch([], "n2", 7UL, 0UL, 0UL, 0UL), cancellationToken);
-        var refused = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
-        var named = registry.StateFor(GroupId).ReadRoute().Known;
-        time.Advance(registry.Election.ElectionTimeout);
-        var answered = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
+        var vote = await follower.RequestVoteAsync(GroupId, Fingerprint, 1UL, new ElectionVoteRequest("n3", 5UL, 0UL, 0UL), caller.Token);
+        var status = await follower.GetStatusAsync(GroupId, cancellationToken);
 
-        _ = await Assert.That((refused.Granted, refused.RefusalCode, refused.CurrentTerm)).IsEqualTo((false, RefusalCodes.LeaderContact, 7UL));
-        _ = await Assert.That(answered.Granted).IsTrue();
-        _ = await Assert.That(named).IsEqualTo(new LeaderRoute("n2", 7UL));
-        _ = await Assert.That(registry.StateFor(GroupId).ReadRoute().Known).IsEqualTo(default);
+        _ = await Assert.That(caller.IsCancellationRequested).IsTrue();
+        _ = await Assert.That((vote.Granted, vote.CurrentTerm)).IsEqualTo((true, 5UL));
+        _ = await Assert.That((status?.CurrentTerm, status?.VotedFor)).IsEqualTo((5UL, "n3"));
+        _ = await Assert.That(registry.StateFor(GroupId).HighestObservedTerm).IsEqualTo(5UL);
     }
 
-    /// <summary>A group no election driver runs for answers a pre-vote from its log right after a leader contact, exactly as before.</summary>
+    /// <summary>A cancellation before the term step throws and leaves nothing durable.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task UndrivenGroupAnswersPreVote(CancellationToken cancellationToken)
+    public async Task CancelBeforeTermStepLeavesNothing(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-follower-election-undriven");
+        using var dir = new TempDirectory("squirix-follower-election-cancel-before");
         await using var registry = await OpenRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
         var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
-        _ = await follower.AppendAsync(GroupId, Fingerprint, 1UL, new FollowerBatch([], "n2", 7UL, 0UL, 0UL, 0UL), cancellationToken);
+        using var caller = new CancellationTokenSource();
+        await caller.CancelAsync();
 
-        var answered = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, new ElectionVoteRequest("n3", 8UL, 0UL, 0UL), cancellationToken);
+        var vote = follower.RequestVoteAsync(GroupId, Fingerprint, 1UL, new ElectionVoteRequest("n3", 5UL, 0UL, 0UL), caller.Token);
 
-        _ = await Assert.That(answered.Granted).IsTrue();
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(vote, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var status = await follower.GetStatusAsync(GroupId, cancellationToken);
+        _ = await Assert.That((status?.CurrentTerm, status?.VotedFor)).IsEqualTo((0UL, string.Empty));
+    }
+
+    /// <summary>A log mismatch still comes from the live leader: it names the leader, which then repairs the follower.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LogMismatchIsLeaderContact(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-election-mismatch");
+        await using var registry = await OpenRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
+
+        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
+        var result = await follower.AppendAsync(GroupId, Fingerprint, 1UL, new FollowerBatch([], "n2", 3UL, 5UL, 1UL, 0UL), cancellationToken);
+
+        _ = await Assert.That(result.RefusalCode).IsEqualTo(FollowerLogRefusal.LogMismatch);
+        _ = await Assert.That(registry.StateFor(GroupId).ReadRoute().Known).IsEqualTo(new LeaderRoute("n2", 3UL));
     }
 
     /// <summary>A pre-vote from a node outside the replica set is refused before the log, while a member's pre-vote is answered.</summary>
@@ -104,6 +124,75 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
         _ = await Assert.That(state.GrantAuthority(2UL)).IsTrue();
     }
 
+    /// <summary>A follower whose log adopted the fingerprint of one failover mode refuses every replication call of the other mode, unchanged.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OtherFailoverModeIsTopologyMismatch(CancellationToken cancellationToken)
+    {
+        var elected = ModeFingerprint(true);
+        var unelected = ModeFingerprint(false);
+        using var dir = new TempDirectory("squirix-follower-election-mode");
+        await using var registry = await OpenRegistryAsync(dir, new FakeTimeProvider(), elected, cancellationToken);
+        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
+        var ballot = new ElectionVoteRequest("n3", 5UL, 0UL, 0UL);
+        var before = await follower.GetStatusAsync(GroupId, cancellationToken);
+
+        var append = await follower.AppendAsync(GroupId, unelected, 1UL, new FollowerBatch([], "n2", 3UL, 0UL, 0UL, 0UL), cancellationToken);
+        var preVote = await follower.PreVoteAsync(GroupId, unelected, 1UL, ballot, cancellationToken);
+        var vote = await follower.RequestVoteAsync(GroupId, unelected, 1UL, ballot, cancellationToken);
+        var status = await follower.GetStatusAsync(GroupId, cancellationToken);
+
+        _ = await Assert.That(unelected.AsSpan().SequenceEqual(elected)).IsFalse();
+        _ = await Assert.That((append.Success, append.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.TopologyMismatch));
+        _ = await Assert.That((preVote.Granted, preVote.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.TopologyMismatch));
+        _ = await Assert.That((vote.Granted, vote.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.TopologyMismatch));
+        _ = await Assert.That((status?.CurrentTerm, status?.VotedFor, status?.LastLogIndex)).IsEqualTo((before?.CurrentTerm, before?.VotedFor, before?.LastLogIndex));
+        _ = await Assert.That(status?.CurrentTerm).IsEqualTo(0UL);
+        _ = await Assert.That(registry.StateFor(GroupId).ReadRoute().HasLeader).IsFalse();
+    }
+
+    /// <summary>An accepted heartbeat names its leader; a pre-vote within the election timeout is refused, and answered once it expired.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PreVoteRefusedWhileLeaderIsLive(CancellationToken cancellationToken)
+    {
+        var time = new FakeTimeProvider();
+        using var dir = new TempDirectory("squirix-follower-election-contact");
+        await using var registry = await OpenRegistryAsync(dir, time, cancellationToken);
+        registry.StateFor(GroupId).SetElectionDriven(true);
+        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
+        var ballot = new ElectionVoteRequest("n3", 8UL, 0UL, 0UL);
+
+        _ = await follower.AppendAsync(GroupId, Fingerprint, 1UL, new FollowerBatch([], "n2", 7UL, 0UL, 0UL, 0UL), cancellationToken);
+        var refused = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
+        var named = registry.StateFor(GroupId).ReadRoute().Known;
+        time.Advance(registry.Election.ElectionTimeout);
+        var answered = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
+
+        _ = await Assert.That((refused.Granted, refused.RefusalCode, refused.CurrentTerm)).IsEqualTo((false, RefusalCodes.LeaderContact, 7UL));
+        _ = await Assert.That(answered.Granted).IsTrue();
+        _ = await Assert.That(named).IsEqualTo(new LeaderRoute("n2", 7UL));
+        _ = await Assert.That(registry.StateFor(GroupId).ReadRoute().Known).IsEqualTo(default);
+    }
+
+    /// <summary>A leader with authority refuses the pre-votes of its group: it is the live leader.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PreVoteRefusedWhileLeading(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-election-leading");
+        await using var registry = await OpenRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
+        var state = registry.StateFor(GroupId);
+        state.SetElectionDriven(true);
+        _ = state.BecomeLeader(2UL);
+        _ = state.GrantAuthority(2UL);
+
+        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
+        var refused = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, new ElectionVoteRequest("n3", 3UL, 0UL, 0UL), cancellationToken);
+
+        _ = await Assert.That((refused.Granted, refused.RefusalCode)).IsEqualTo((false, RefusalCodes.LeaderContact));
+    }
+
     /// <summary>In a four-node cluster with three replicas, a configured node outside the replica set of the group gets no vote.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -132,39 +221,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
         _ = await Assert.That(status?.CurrentTerm).IsEqualTo(0UL);
     }
 
-    /// <summary>A leader with authority refuses the pre-votes of its group: it is the live leader.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PreVoteRefusedWhileLeading(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-election-leading");
-        await using var registry = await OpenRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
-        var state = registry.StateFor(GroupId);
-        state.SetElectionDriven(true);
-        _ = state.BecomeLeader(2UL);
-        _ = state.GrantAuthority(2UL);
-
-        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
-        var refused = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, new ElectionVoteRequest("n3", 3UL, 0UL, 0UL), cancellationToken);
-
-        _ = await Assert.That((refused.Granted, refused.RefusalCode)).IsEqualTo((false, RefusalCodes.LeaderContact));
-    }
-
-    /// <summary>A log mismatch still comes from the live leader: it names the leader, which then repairs the follower.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LogMismatchIsLeaderContact(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-election-mismatch");
-        await using var registry = await OpenRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
-
-        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
-        var result = await follower.AppendAsync(GroupId, Fingerprint, 1UL, new FollowerBatch([], "n2", 3UL, 5UL, 1UL, 0UL), cancellationToken);
-
-        _ = await Assert.That(result.RefusalCode).IsEqualTo(FollowerLogRefusal.LogMismatch);
-        _ = await Assert.That(registry.StateFor(GroupId).ReadRoute().Known).IsEqualTo(new LeaderRoute("n2", 3UL));
-    }
-
     /// <summary>A stale-term append is no leader contact: it neither names a leader nor delays the election.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -182,6 +238,21 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
         _ = await Assert.That(stale.RefusalCode).IsEqualTo(FollowerLogRefusal.StaleTerm);
         _ = await Assert.That(state.ReadRoute().HasLeader).IsFalse();
         _ = await Assert.That(state.ElectionResetTimestamp()).IsEqualTo(reset);
+    }
+
+    /// <summary>A group no election driver runs for answers a pre-vote from its log right after a leader contact, exactly as before.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UndrivenGroupAnswersPreVote(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-election-undriven");
+        await using var registry = await OpenRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
+        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
+        _ = await follower.AppendAsync(GroupId, Fingerprint, 1UL, new FollowerBatch([], "n2", 7UL, 0UL, 0UL, 0UL), cancellationToken);
+
+        var answered = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, new ElectionVoteRequest("n3", 8UL, 0UL, 0UL), cancellationToken);
+
+        _ = await Assert.That(answered.Granted).IsTrue();
     }
 
     /// <summary>A vote the log made durable at a higher term reaches the election state, so a leader of an older term cannot gain authority.</summary>
@@ -204,72 +275,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
         _ = await Assert.That(state.ElectionResetTimestamp()).IsNotNull();
     }
 
-    /// <summary>A follower whose log adopted the fingerprint of one failover mode refuses every replication call of the other mode, unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OtherFailoverModeIsTopologyMismatch(CancellationToken cancellationToken)
-    {
-        var elected = ModeFingerprint(true);
-        var unelected = ModeFingerprint(false);
-        using var dir = new TempDirectory("squirix-follower-election-mode");
-        await using var registry = await OpenRegistryAsync(dir, new FakeTimeProvider(), elected, cancellationToken);
-        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
-        var ballot = new ElectionVoteRequest("n3", 5UL, 0UL, 0UL);
-        var before = await follower.GetStatusAsync(GroupId, cancellationToken);
-
-        var append = await follower.AppendAsync(GroupId, unelected, 1UL, new FollowerBatch([], "n2", 3UL, 0UL, 0UL, 0UL), cancellationToken);
-        var preVote = await follower.PreVoteAsync(GroupId, unelected, 1UL, ballot, cancellationToken);
-        var vote = await follower.RequestVoteAsync(GroupId, unelected, 1UL, ballot, cancellationToken);
-        var status = await follower.GetStatusAsync(GroupId, cancellationToken);
-
-        _ = await Assert.That(unelected.AsSpan().SequenceEqual(elected)).IsFalse();
-        _ = await Assert.That((append.Success, append.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.TopologyMismatch));
-        _ = await Assert.That((preVote.Granted, preVote.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.TopologyMismatch));
-        _ = await Assert.That((vote.Granted, vote.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.TopologyMismatch));
-        _ = await Assert.That((status?.CurrentTerm, status?.VotedFor, status?.LastLogIndex)).IsEqualTo((before?.CurrentTerm, before?.VotedFor, before?.LastLogIndex));
-        _ = await Assert.That(status?.CurrentTerm).IsEqualTo(0UL);
-        _ = await Assert.That(registry.StateFor(GroupId).ReadRoute().HasLeader).IsFalse();
-    }
-
-    /// <summary>A cancellation that lands after the term step became durable does not undo the vote: it is granted and the election state learns the term.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CancelAfterTermStepFinishesVote(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-election-cancel-step");
-        var hooks = new CancelOnMetaPublishing();
-        await using var registry = await OpenRegistryAsync(dir, new FakeTimeProvider(), Fingerprint, new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks }, cancellationToken);
-        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
-        using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        hooks.Arm(caller);
-
-        var vote = await follower.RequestVoteAsync(GroupId, Fingerprint, 1UL, new ElectionVoteRequest("n3", 5UL, 0UL, 0UL), caller.Token);
-        var status = await follower.GetStatusAsync(GroupId, cancellationToken);
-
-        _ = await Assert.That(caller.IsCancellationRequested).IsTrue();
-        _ = await Assert.That((vote.Granted, vote.CurrentTerm)).IsEqualTo((true, 5UL));
-        _ = await Assert.That((status?.CurrentTerm, status?.VotedFor)).IsEqualTo((5UL, "n3"));
-        _ = await Assert.That(registry.StateFor(GroupId).HighestObservedTerm).IsEqualTo(5UL);
-    }
-
-    /// <summary>A cancellation before the term step throws and leaves nothing durable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CancelBeforeTermStepLeavesNothing(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-election-cancel-before");
-        await using var registry = await OpenRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
-        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
-        using var caller = new CancellationTokenSource();
-        await caller.CancelAsync();
-
-        var vote = follower.RequestVoteAsync(GroupId, Fingerprint, 1UL, new ElectionVoteRequest("n3", 5UL, 0UL, 0UL), caller.Token);
-
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(vote, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var status = await follower.GetStatusAsync(GroupId, cancellationToken);
-        _ = await Assert.That((status?.CurrentTerm, status?.VotedFor)).IsEqualTo((0UL, string.Empty));
-    }
-
     private static byte[] ModeFingerprint(bool elected)
     {
         ServerPeer[] peers =
@@ -290,9 +295,6 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
         return [.. TopologyFingerprint.CreateFromTopology(topology, new MtlsOptions()).Bytes];
     }
 
-    private static ReplicaMembership RingMembers(ReplicaGroupRegistry registry) =>
-        new(new ReplicaGroupLocator(new ReplicaAssignments(["n1", "n2", "n3"]), 3), registry.GroupIds);
-
     private static Task<ReplicaGroupRegistry> OpenRegistryAsync(TempDirectory dir, TimeProvider time, CancellationToken cancellationToken) =>
         OpenRegistryAsync(dir, time, Fingerprint, cancellationToken);
 
@@ -307,7 +309,14 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
         CancellationToken cancellationToken)
     {
         await SeededLogs.SeedGroupsAsync(dir, [GroupId], cancellationToken);
-        var registry = new ReplicaGroupRegistry(dir, [GroupId], 3, fingerprint, 1UL, NullLoggerFactory.Instance, options ?? new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
+        var registry = new ReplicaGroupRegistry(
+            dir,
+            [GroupId],
+            3,
+            fingerprint,
+            1UL,
+            NullLoggerFactory.Instance,
+            options ?? new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
         {
             Election = new ElectionTimerOptions { JitterSeed = 1UL },
             ElectionClock = time,
@@ -315,6 +324,8 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
         await registry.OpenAsync(cancellationToken);
         return registry;
     }
+
+    private static ReplicaMembership RingMembers(ReplicaGroupRegistry registry) => new(new ReplicaGroupLocator(new ReplicaAssignments(["n1", "n2", "n3"]), 3), registry.GroupIds);
 
     /// <summary>Cancels a caller token when the next metadata write reaches the file, which is after the write of the term step began.</summary>
     [ThreadSafe]

@@ -22,18 +22,18 @@ namespace Squirix.Server.Cluster.Replication;
 internal sealed class ReplicaGroupRegistry : IAsyncDisposable
 {
     private readonly GroupComposition _composition;
-    private readonly AsyncLock _groupChanges = new();
     private readonly ulong _generation;
+    private readonly AsyncLock _groupChanges = new();
     private readonly string[] _groupIds;
     private readonly IServerLogger<ReplicaGroupRegistry> _log;
     private readonly IServerLoggerFactory _loggerFactory;
     private readonly FollowerLogOptions _options;
-    private readonly string _root;
     private readonly int _replicaCount;
+    private readonly string _root;
+    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _disposed;
     private FrozenDictionary<string, GroupState>? _groups;
     private int _opened;
-    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupRegistry" /> class.</summary>
     /// <param name="root">Exclusive node data directory owning the group storage.</param>
@@ -81,27 +81,27 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     /// <summary>Gets or initializes the node clock used by elections and voter time observations.</summary>
     internal required TimeProvider ElectionClock { get; init; }
 
-    /// <summary>Gets or initializes a value indicating whether a leader elected in a served group fences its reads with a read index; off unless set.</summary>
-    internal bool QuorumReads { get; init; }
+    internal ReplicaEntryPolicy EntryPolicy { get; init; }
+
+    internal bool ExplicitMetadataGenesis { get; init; }
+
+    internal Task GroupAdded => Volatile.Read(ref _changed).Task;
+
+    /// <summary>Gets the replica group identifiers served by this node.</summary>
+    /// <returns>The group identifiers fixed at construction.</returns>
+    internal IReadOnlyList<string> GroupIds => ExplicitMetadataGenesis && Volatile.Read(ref _groups) is { } groups ? groups.Keys : _groupIds;
+
+    internal string? LocalNodeId => _options.LocalNodeId;
+
+    internal ImmutableArray<string> MetadataGenesisVoters { get; init; }
 
     /// <summary>Gets the record of the peers that asked this node for a replica status or offered it a place in a first start, which wakes the first start of the group this node owns.</summary>
     internal ReplicaPeerContact PeerContact { get; } = new();
 
-    /// <summary>Gets the replica group identifiers served by this node.</summary>
-    /// <returns>The group identifiers fixed at construction.</returns>
-    internal IReadOnlyList<string> GroupIds =>
-        ExplicitMetadataGenesis && Volatile.Read(ref _groups) is { } groups ? groups.Keys : _groupIds;
-
-    internal ReplicaEntryPolicy EntryPolicy { get; init; }
-
-    internal bool ExplicitMetadataGenesis { get; init; }
-    internal ImmutableArray<string> MetadataGenesisVoters { get; init; }
-
-    internal string? LocalNodeId => _options.LocalNodeId;
+    /// <summary>Gets or initializes a value indicating whether a leader elected in a served group fences its reads with a read index; off unless set.</summary>
+    internal bool QuorumReads { get; init; }
 
     internal ReadOnlyMemory<byte> TopologyFingerprint { get; }
-
-    internal Task GroupAdded => Volatile.Read(ref _changed).Task;
 
     private FrozenDictionary<string, GroupState> OpenedGroups => Volatile.Read(ref _groups) ?? ThrowNotOpened();
 
@@ -129,76 +129,6 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
             disposals[i] = logs[i].DisposeAsync().AsTask();
 
         await Task.WhenAll(disposals).ConfigureAwait(false);
-    }
-
-    /// <summary>Gets the participation gate for a served group.</summary>
-    /// <param name="id">Replica group identifier.</param>
-    /// <returns>The participation gate.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the registry is not opened.</exception>
-    /// <exception cref="KeyNotFoundException">Thrown when this node does not serve the group.</exception>
-    internal ReplicaEligibility EligibilityFor(string id) => OpenedGroups[id].Eligibility;
-
-    internal ReplicaEligibility ConfigureEligibility(string groupId, ReplicaVotingRecord configuration) =>
-        OpenedGroups[groupId].ConfigureEligibility(configuration);
-
-    /// <summary>Gets the signal that wakes the apply loop of a served group.</summary>
-    /// <param name="id">Replica group identifier.</param>
-    /// <returns>The apply signal.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the registry is not opened.</exception>
-    /// <exception cref="KeyNotFoundException">Thrown when this node does not serve the group.</exception>
-    internal ReplicaApplySignal ApplySignalFor(string id) => OpenedGroups[id].Signal;
-
-    /// <summary>Gets the election state of a served group.</summary>
-    /// <param name="id">Replica group identifier.</param>
-    /// <returns>The election state.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the registry is not opened.</exception>
-    /// <exception cref="KeyNotFoundException">Thrown when this node does not serve the group.</exception>
-    internal ReplicaGroupState StateFor(string id) => OpenedGroups[id].Election;
-
-    /// <summary>Gets the hold a state transfer sets on a served group.</summary>
-    /// <param name="id">Replica group identifier.</param>
-    /// <returns>The transfer hold.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the registry is not opened.</exception>
-    /// <exception cref="KeyNotFoundException">Thrown when this node does not serve the group.</exception>
-    internal ReplicaTransferHold TransferHoldFor(string id) => OpenedGroups[id].Transfer;
-
-    /// <summary>Gets the election state of a served group, if the registry is opened and serves it.</summary>
-    /// <param name="id">Replica group identifier.</param>
-    /// <param name="state">The election state when this node serves the group; otherwise <see langword="null" />.</param>
-    /// <returns><see langword="true" /> when this node serves the group.</returns>
-    internal bool TryGetState(string id, [NotNullWhen(true)] out ReplicaGroupState? state)
-    {
-        if (Volatile.Read(ref _groups)?.TryGetValue(id, out var group) == true)
-        {
-            state = group.Election;
-            return true;
-        }
-
-        state = null;
-        return false;
-    }
-
-    internal bool IsLearner(string groupId) =>
-        Volatile.Read(ref _groups)?.TryGetValue(groupId, out var group) == true && group.Learner;
-
-    internal Task RunLocalWorkerAsync<T>(string groupId, T context, Func<T, CancellationToken, Task> work) =>
-        OpenedGroups[groupId].RunWorkerAsync(context, work);
-
-    internal async ValueTask<bool> RetireCatalogGroupAsync(
-        string groupId, Func<string, CancellationToken, Task<bool>> retireLeadership, CancellationToken cancellationToken)
-    {
-        if (!ExplicitMetadataGenesis || !OpenedGroups.TryGetValue(groupId, out var group))
-            return false;
-
-        if (group.StorageClosed)
-            return true;
-
-        await group.RetireAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (!await retireLeadership(groupId, cancellationToken).ConfigureAwait(false))
-            return false;
-
-        await group.CloseStorageAsync().ConfigureAwait(false);
-        return true;
     }
 
     internal async Task AddCatalogGroupAsync(
@@ -250,6 +180,37 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         }
     }
 
+    /// <summary>Gets the signal that wakes the apply loop of a served group.</summary>
+    /// <param name="id">Replica group identifier.</param>
+    /// <returns>The apply signal.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the registry is not opened.</exception>
+    /// <exception cref="KeyNotFoundException">Thrown when this node does not serve the group.</exception>
+    internal ReplicaApplySignal ApplySignalFor(string id) => OpenedGroups[id].Signal;
+
+    internal ReplicaEligibility ConfigureEligibility(string groupId, ReplicaVotingRecord configuration) => OpenedGroups[groupId].ConfigureEligibility(configuration);
+
+    /// <summary>Gets the participation gate for a served group.</summary>
+    /// <param name="id">Replica group identifier.</param>
+    /// <returns>The participation gate.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the registry is not opened.</exception>
+    /// <exception cref="KeyNotFoundException">Thrown when this node does not serve the group.</exception>
+    internal ReplicaEligibility EligibilityFor(string id) => OpenedGroups[id].Eligibility;
+
+    /// <summary>Determines whether a served group retains an outcome, resolved or still in flight, for a client operation.</summary>
+    /// <param name="groupId">Replica group identifier.</param>
+    /// <param name="cacheName">The cache name, the scope of client operations.</param>
+    /// <param name="operationId">The operation identifier.</param>
+    /// <returns>
+    /// <see langword="true" /> when a commit of the operation would replay or wait for a recorded outcome instead of deciding, and also
+    /// while the outcomes of the log are not rebuilt since it was opened: the commit, which rebuilds them first, then decides.
+    /// </returns>
+    internal bool HasRecordedOutcome(string groupId, string cacheName, string operationId) => TryGetLog(groupId, out var log) &&
+                                                                                              (!log.Idempotency.OutcomesRebuilt ||
+                                                                                               log.Idempotency.Lookup(cacheName, operationId, [], out _) !=
+                                                                                               GroupIdempotencyLookup.Miss);
+
+    internal bool IsLearner(string groupId) => Volatile.Read(ref _groups)?.TryGetValue(groupId, out var group) == true && group.Learner;
+
     /// <summary>Creates and opens every group log for durable replication.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="omitMetadata">Whether an applied metadata replacement removed this original voter.</param>
@@ -281,6 +242,38 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         Volatile.Write(ref _groups, groups.ToFrozenDictionary(StringComparer.Ordinal));
     }
 
+    internal async ValueTask<bool> RetireCatalogGroupAsync(string groupId, Func<string, CancellationToken, Task<bool>> retireLeadership, CancellationToken cancellationToken)
+    {
+        if (!ExplicitMetadataGenesis || !OpenedGroups.TryGetValue(groupId, out var group))
+            return false;
+
+        if (group.StorageClosed)
+            return true;
+
+        await group.RetireAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (!await retireLeadership(groupId, cancellationToken).ConfigureAwait(false))
+            return false;
+
+        await group.CloseStorageAsync().ConfigureAwait(false);
+        return true;
+    }
+
+    internal Task RunLocalWorkerAsync<T>(string groupId, T context, Func<T, CancellationToken, Task> work) => OpenedGroups[groupId].RunWorkerAsync(context, work);
+
+    /// <summary>Gets the election state of a served group.</summary>
+    /// <param name="id">Replica group identifier.</param>
+    /// <returns>The election state.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the registry is not opened.</exception>
+    /// <exception cref="KeyNotFoundException">Thrown when this node does not serve the group.</exception>
+    internal ReplicaGroupState StateFor(string id) => OpenedGroups[id].Election;
+
+    /// <summary>Gets the hold a state transfer sets on a served group.</summary>
+    /// <param name="id">Replica group identifier.</param>
+    /// <returns>The transfer hold.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the registry is not opened.</exception>
+    /// <exception cref="KeyNotFoundException">Thrown when this node does not serve the group.</exception>
+    internal ReplicaTransferHold TransferHoldFor(string id) => OpenedGroups[id].Transfer;
+
     /// <summary>Gets the follower log for a served group.</summary>
     /// <param name="groupId">Replica group identifier.</param>
     /// <param name="log">The follower log when this node serves the group; otherwise <see langword="null" />.</param>
@@ -306,16 +299,21 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         return false;
     }
 
-    /// <summary>Determines whether a served group retains an outcome, resolved or still in flight, for a client operation.</summary>
-    /// <param name="groupId">Replica group identifier.</param>
-    /// <param name="cacheName">The cache name, the scope of client operations.</param>
-    /// <param name="operationId">The operation identifier.</param>
-    /// <returns>
-    /// <see langword="true" /> when a commit of the operation would replay or wait for a recorded outcome instead of deciding, and also
-    /// while the outcomes of the log are not rebuilt since it was opened: the commit, which rebuilds them first, then decides.
-    /// </returns>
-    internal bool HasRecordedOutcome(string groupId, string cacheName, string operationId) =>
-        TryGetLog(groupId, out var log) && (!log.Idempotency.OutcomesRebuilt || log.Idempotency.Lookup(cacheName, operationId, [], out _) != GroupIdempotencyLookup.Miss);
+    /// <summary>Gets the election state of a served group, if the registry is opened and serves it.</summary>
+    /// <param name="id">Replica group identifier.</param>
+    /// <param name="state">The election state when this node serves the group; otherwise <see langword="null" />.</param>
+    /// <returns><see langword="true" /> when this node serves the group.</returns>
+    internal bool TryGetState(string id, [NotNullWhen(true)] out ReplicaGroupState? state)
+    {
+        if (Volatile.Read(ref _groups)?.TryGetValue(id, out var group) == true)
+        {
+            state = group.Election;
+            return true;
+        }
+
+        state = null;
+        return false;
+    }
 
     [DoesNotReturn]
     private static FrozenDictionary<string, GroupState> ThrowNotOpened() => throw new InvalidOperationException("Replica group registry is not opened.");
@@ -338,19 +336,18 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     /// <param name="learner">Whether this copy must wait for a verified state transfer before it has data.</param>
     /// <param name="restoreStartupPreference">Whether the first tenure can transfer to the admitted preferred voter.</param>
     /// <returns>The opened group state; the log is disposed when opening fails.</returns>
-    private async Task<GroupState> OpenGroupAsync(string groupId, CancellationToken cancellationToken, CatalogGroupPlan? plan = null, bool learner = false, bool restoreStartupPreference = false)
+    private async Task<GroupState> OpenGroupAsync(
+        string groupId,
+        CancellationToken cancellationToken,
+        CatalogGroupPlan? plan = null,
+        bool learner = false,
+        bool restoreStartupPreference = false)
     {
         FollowerLog? log = null;
         try
         {
             var composition = plan == null && !learner ? _composition : GroupComposition.Create(groupId);
-            log = new FollowerLog(
-                _root,
-                groupId,
-                composition,
-                _loggerFactory.CreateLogger<FollowerLog>(),
-                _options,
-                plan == null ? null : EntryPolicy.RangeCluster);
+            log = new FollowerLog(_root, groupId, composition, _loggerFactory.CreateLogger<FollowerLog>(), _options, plan == null ? null : EntryPolicy.RangeCluster);
             await log.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             // Refused before the committer applies anything from the log.
@@ -431,7 +428,13 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
                 entry.Term,
                 new GroupReserveOptions(true, record.OutcomePayload.Length, EntryPolicy.IsDynamic ? record.KeyPayload : default));
             if (reserved != GroupIdempotencyReserveResult.Success)
-                ReplicaGroupRegistryLog.TailPinSkipped(_log, groupId, entry.LogIndex, reserved == GroupIdempotencyReserveResult.FingerprintMismatch ? "its identity is held with another fingerprint" : "the idempotency state refused it");
+            {
+                ReplicaGroupRegistryLog.TailPinSkipped(
+                    _log,
+                    groupId,
+                    entry.LogIndex,
+                    reserved == GroupIdempotencyReserveResult.FingerprintMismatch ? "its identity is held with another fingerprint" : "the idempotency state refused it");
+            }
         }
     }
 
@@ -442,10 +445,10 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         private readonly CancellationTokenSource _retirement = new();
         private readonly Lock _workerGate = new();
         private readonly List<Task> _workers = [];
-        private ReplicaEligibility _eligibility;
+        private Task? _close;
         private ReplicaVotingRecord? _configuration;
         private Task? _drain;
-        private Task? _close;
+        private ReplicaEligibility _eligibility;
 
         internal GroupState(FollowerLog log, ReplicaEligibility eligibility, ReplicaApplySignal signal, ReplicaGroupState election, ReplicaTransferHold transfer, bool learner)
         {
@@ -457,19 +460,21 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
             Learner = learner;
         }
 
+        internal ReplicaGroupState Election { get; }
+
+        internal ReplicaEligibility Eligibility => Volatile.Read(ref _eligibility);
+
+        internal bool IsRetired => _retirement.IsCancellationRequested;
+
+        internal bool Learner { get; }
+
         internal FollowerLog Log { get; }
 
         internal ReplicaApplySignal Signal { get; }
 
-        internal ReplicaGroupState Election { get; }
-
-        internal ReplicaTransferHold Transfer { get; }
-        internal bool IsRetired => _retirement.IsCancellationRequested;
         internal bool StorageClosed => Volatile.Read(ref _close)?.IsCompletedSuccessfully == true;
 
-        internal bool Learner { get; }
-
-        internal ReplicaEligibility Eligibility => Volatile.Read(ref _eligibility);
+        internal ReplicaTransferHold Transfer { get; }
 
         public async ValueTask DisposeAsync()
         {
@@ -481,25 +486,6 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
             {
                 _retirement.Dispose();
             }
-        }
-
-        internal Task RunWorkerAsync<T>(T context, Func<T, CancellationToken, Task> work)
-        {
-            lock (_workerGate)
-            {
-                if (IsRetired)
-                    return Task.CompletedTask;
-
-                var worker = work(context, _retirement.Token);
-                _workers.Add(worker);
-                return worker;
-            }
-        }
-
-        internal Task RetireAsync()
-        {
-            lock (_workerGate)
-                return _drain ??= DrainWorkersAsync();
         }
 
         internal Task CloseStorageAsync()
@@ -519,6 +505,25 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
                 _configuration = configuration;
                 Volatile.Write(ref _eligibility, newEligibility);
                 return newEligibility;
+            }
+        }
+
+        internal Task RetireAsync()
+        {
+            lock (_workerGate)
+                return _drain ??= DrainWorkersAsync();
+        }
+
+        internal Task RunWorkerAsync<T>(T context, Func<T, CancellationToken, Task> work)
+        {
+            lock (_workerGate)
+            {
+                if (IsRetired)
+                    return Task.CompletedTask;
+
+                var worker = work(context, _retirement.Token);
+                _workers.Add(worker);
+                return worker;
             }
         }
 

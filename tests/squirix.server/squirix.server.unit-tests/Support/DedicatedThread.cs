@@ -12,9 +12,9 @@ namespace Squirix.Server.UnitTests.Support;
 internal sealed class DedicatedThread<TState> : IAsyncDisposable
 {
     private const int JoinTimeoutSeconds = 10;
-    private readonly TState _state;
     private readonly Action<TState> _body;
     private readonly Action<TState> _release;
+    private readonly TState _state;
 
     /// <summary>Initializes a new instance of the <see cref="DedicatedThread{TState}" /> class and starts the body.</summary>
     /// <param name="state">The state passed to the body and to the release.</param>

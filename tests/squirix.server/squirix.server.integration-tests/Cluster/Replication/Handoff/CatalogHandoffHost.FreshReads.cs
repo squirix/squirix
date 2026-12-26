@@ -20,11 +20,11 @@ internal static partial class CatalogHandoffHost
     {
         private const string Original = "before-handoff";
         private const string Updated = "after-handoff";
-        private readonly string _hit;
         private readonly string _deleted;
+        private readonly ClusterDirectHint _deletedHint;
+        private readonly string _hit;
 
         private readonly ClusterDirectHint _hitHint;
-        private readonly ClusterDirectHint _deletedHint;
         private readonly PublicBinaryChannel _native;
         private readonly RespSocketProbe _resp;
 
@@ -44,13 +44,18 @@ internal static partial class CatalogHandoffHost
             await _resp.DisposeAsync();
         }
 
-        internal static async Task<FreshReads> OpenAsync(Authority leader, ulong epoch, RangeRoute range, CancellationToken token) =>
-            new(leader, epoch, in range, await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(leader.App), token));
-
-        internal static Task SeedAsync(Authority source, ulong epoch, in RangeRoute range, CancellationToken token) =>
-            Task.WhenAll(
-                CursorWire.WriteNativeAsync(source, epoch, KeyInRange(in range, "fresh-hit"), Original, token),
-                CursorWire.WriteNativeAsync(source, epoch, KeyInRange(in range, "fresh-deleted"), Original, token));
+        internal static async Task AfterAckAsync(FreshReads stale, FreshReads current, long acknowledged, CancellationToken token)
+        {
+            var staleStart = Stopwatch.GetTimestamp();
+            var oldRoute = stale.VerifyFormerAsync(token);
+            var currentStart = Stopwatch.GetTimestamp();
+            var newRoute = current.VerifyValuesAsync(true, token);
+            await Task.WhenAll(oldRoute, newRoute);
+            _ = await Assert.That(staleStart >= acknowledged && currentStart >= acknowledged).IsTrue();
+            var trace =
+                $"fresh-reads ack={acknowledged} staleStart={staleStart} currentStart={currentStart} formerNative=refused formerResp=forwarded current={Updated} deleted=miss";
+            await Console.Out.WriteLineAsync(trace.AsMemory(), token);
+        }
 
         internal static async Task ChangeAsync(Authority target, ulong epoch, RangeRoute range, CancellationToken token)
         {
@@ -61,6 +66,16 @@ internal static partial class CatalogHandoffHost
             _ = await Assert.That(result.Removed).IsTrue();
         }
 
+        internal static async Task<FreshReads> OpenAsync(Authority leader, ulong epoch, RangeRoute range, CancellationToken token) => new(
+            leader,
+            epoch,
+            in range,
+            await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(leader.App), token));
+
+        internal static Task SeedAsync(Authority source, ulong epoch, in RangeRoute range, CancellationToken token) => Task.WhenAll(
+            CursorWire.WriteNativeAsync(source, epoch, KeyInRange(in range, "fresh-hit"), Original, token),
+            CursorWire.WriteNativeAsync(source, epoch, KeyInRange(in range, "fresh-deleted"), Original, token));
+
         internal static async Task VerifyRetiredAsync((Task Source, Task Target) held, Task afterElection, CancellationToken token)
         {
             foreach (var confirmation in new[] { held.Source, held.Target, afterElection })
@@ -68,18 +83,6 @@ internal static partial class CatalogHandoffHost
                 var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(confirmation, TimeSpan.FromSeconds(8), TimeProvider.System, token);
                 _ = await Assert.That(refusal.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition).IsTrue();
             }
-        }
-
-        internal static async Task AfterAckAsync(FreshReads stale, FreshReads current, long acknowledged, CancellationToken token)
-        {
-            var staleStart = Stopwatch.GetTimestamp();
-            var oldRoute = stale.VerifyFormerAsync(token);
-            var currentStart = Stopwatch.GetTimestamp();
-            var newRoute = current.VerifyValuesAsync(true, token);
-            await Task.WhenAll(oldRoute, newRoute);
-            _ = await Assert.That(staleStart >= acknowledged && currentStart >= acknowledged).IsTrue();
-            var trace = $"fresh-reads ack={acknowledged} staleStart={staleStart} currentStart={currentStart} formerNative=refused formerResp=forwarded current={Updated} deleted=miss";
-            await Console.Out.WriteLineAsync(trace.AsMemory(), token);
         }
 
         internal async Task VerifyRefusalAsync(CancellationToken token)
@@ -107,7 +110,25 @@ internal static partial class CatalogHandoffHost
             }
 
             var replies = await pipe;
-            _ = await Assert.That((replies[0], replies[1], replies[2], replies[3], replies[4])).IsEqualTo((expected, changed ? "$-1" : Original, ":1", changed ? ":0" : ":1", expected));
+            _ = await Assert.That((replies[0], replies[1], replies[2], replies[3], replies[4]))
+                            .IsEqualTo((expected, changed ? "$-1" : Original, ":1", changed ? ":0" : ":1", expected));
+        }
+
+        private Task<GetValueAsyncResponse> ReadAsync(string key, CancellationToken token)
+        {
+            var read = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = key };
+            var call = new ClusterDirectCall { Operation = BinaryOperation.GetValue, Hint = string.Equals(key, _hit, StringComparison.Ordinal) ? _hitHint : _deletedHint, PayloadMessage = read };
+            return _native.ExchangeAsync(BinaryOperation.ClusterCall, call, GetValueAsyncResponse.Parser, null, token);
+        }
+
+        private Task<string?[]> ReadPipelineAsync(CancellationToken token) => _resp.SendPipelineAsync(
+            [["GET", _hit], ["GET", _deleted], ["EXISTS", _hit], ["EXISTS", _deleted], ["GET", _hit]],
+            token);
+
+        private async Task RejectAsync(string key, CancellationToken token)
+        {
+            var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(ReadAsync(key, token), TimeSpan.FromSeconds(8), TimeProvider.System, token);
+            _ = await Assert.That(refusal.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition).IsTrue();
         }
 
         private async Task VerifyFormerAsync(CancellationToken token)
@@ -117,24 +138,7 @@ internal static partial class CatalogHandoffHost
             var pipe = ReadPipelineAsync(token);
             await Task.WhenAll(RejectAsync(_hit, token), RejectAsync(_deleted, token));
             var replies = await pipe;
-            _ = await Assert.That((replies[0], replies[1], replies[2], replies[3], replies[4]))
-                .IsEqualTo((Updated, "$-1", ":1", ":0", Updated));
-        }
-
-        private Task<string?[]> ReadPipelineAsync(CancellationToken token) =>
-            _resp.SendPipelineAsync([["GET", _hit], ["GET", _deleted], ["EXISTS", _hit], ["EXISTS", _deleted], ["GET", _hit]], token);
-
-        private Task<GetValueAsyncResponse> ReadAsync(string key, CancellationToken token)
-        {
-            var read = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = key };
-            var call = new ClusterDirectCall { Operation = BinaryOperation.GetValue, Hint = string.Equals(key, _hit, StringComparison.Ordinal) ? _hitHint : _deletedHint, PayloadMessage = read };
-            return _native.ExchangeAsync(BinaryOperation.ClusterCall, call, GetValueAsyncResponse.Parser, null, token);
-        }
-
-        private async Task RejectAsync(string key, CancellationToken token)
-        {
-            var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(ReadAsync(key, token), TimeSpan.FromSeconds(8), TimeProvider.System, token);
-            _ = await Assert.That(refusal.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition).IsTrue();
+            _ = await Assert.That((replies[0], replies[1], replies[2], replies[3], replies[4])).IsEqualTo((Updated, "$-1", ":1", ":0", Updated));
         }
     }
 }

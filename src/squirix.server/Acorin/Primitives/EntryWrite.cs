@@ -12,7 +12,14 @@ namespace Squirix.Server.Acorin.Primitives;
 /// <param name="Tags">Optional user-defined tags.</param>
 /// <param name="ReplicaOrigin">The durable replica origin of the copy.</param>
 /// <param name="InheritedVersion">The version inherited at handoff, when the copy moved groups.</param>
-internal readonly record struct EntryWrite<T>(T? Value, long Version, DateTime? ExpiresUtc, TimeSpan? Expiration, FrozenDictionary<string, string>? Tags, EntryOrigin ReplicaOrigin = default, EntryInheritedVersion? InheritedVersion = null)
+internal readonly record struct EntryWrite<T>(
+    T? Value,
+    long Version,
+    DateTime? ExpiresUtc,
+    TimeSpan? Expiration,
+    FrozenDictionary<string, string>? Tags,
+    EntryOrigin ReplicaOrigin = default,
+    EntryInheritedVersion? InheritedVersion = null)
 {
     /// <summary>Builds the entry object for paths that still take a <see cref="SlotEntry{T}" />.</summary>
     /// <returns>A new entry with these fields.</returns>

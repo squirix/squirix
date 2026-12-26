@@ -35,10 +35,6 @@ internal interface IFollowerLog : IAsyncDisposable
     /// </returns>
     FollowerLogReadiness Readiness { get; }
 
-    ValueTask<RangeGroupImage?> ReadRangeImageAsync(CancellationToken token) => ValueTask.FromResult<RangeGroupImage?>(null);
-
-    void BindRangeCapture(Guid cluster, Func<ulong, ReadOnlyMemory<byte>> capture) => throw new NotSupportedException();
-
     /// <summary>Records that the owner of the group offered this unseeded copy a place in the first start of the group.</summary>
     /// <param name="topologyFingerprint">Owner topology fingerprint.</param>
     /// <param name="configurationGeneration">Owner configuration generation.</param>
@@ -133,6 +129,8 @@ internal interface IFollowerLog : IAsyncDisposable
         ulong generation,
         GroupSnapshot snapshot,
         CancellationToken cancellationToken);
+
+    void BindRangeCapture(Guid cluster, Func<ulong, ReadOnlyMemory<byte>> capture) => throw new NotSupportedException();
 
     /// <summary>Captures the durable applied boundary and its resolved outcomes for a local compaction.</summary>
     /// <param name="index">The durable applied index.</param>
@@ -237,7 +235,10 @@ internal interface IFollowerLog : IAsyncDisposable
     /// <param name="afterIndex">The exclusive index to read after.</param>
     /// <param name="maxCount">The largest number of entries to return.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The retained entries from <c language="csharp">afterIndex + 1</c> up to the commit index, <paramref name="maxCount" />, or the first index that is not retained; empty when none is.</returns>
+    /// <returns>
+    /// The retained entries from <c language="csharp">afterIndex + 1</c> up to the commit index, <paramref name="maxCount" />, or the first index that is not retained; empty
+    /// when none is.
+    /// </returns>
     ValueTask<IReadOnlyList<FollowerLogEntry>> GetCommittedEntriesAsync(ulong afterIndex, int maxCount, CancellationToken cancellationToken);
 
     /// <summary>Reads the durable log status, its uncommitted tail, and the term at its commit index as one consistent view.</summary>
@@ -311,6 +312,8 @@ internal interface IFollowerLog : IAsyncDisposable
     /// </remarks>
     Task<FollowerLogEntriesRead> ReadEntriesAsync(ulong fromIndex, int maxCount, CancellationToken cancellationToken, long maxPayloadBytes = long.MaxValue);
 
+    ValueTask<RangeGroupImage?> ReadRangeImageAsync(CancellationToken token) => ValueTask.FromResult<RangeGroupImage?>(null);
+
     /// <summary>Evaluates a vote request, persisting a higher term and a granted vote before reporting them.</summary>
     /// <param name="request">The vote request; its term is the candidate durable term.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -323,7 +326,10 @@ internal interface IFollowerLog : IAsyncDisposable
 
     /// <summary>Reads back from disk the newest committed entries the log retains, applied or not, one at a time.</summary>
     /// <param name="maxCount">The largest number of entries to read.</param>
-    /// <param name="visit">Called synchronously, newest first; payload bytes are valid only until the callback returns and must be copied if retained; returning <see langword="false" /> stops the read.</param>
+    /// <param name="visit">
+    /// Called synchronously, newest first; payload bytes are valid only until the callback returns and must be copied if retained; returning <see langword="false" />
+    /// stops the read.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The number of entries read.</returns>
     /// <exception cref="InvalidOperationException">The log is disposed or not ready.</exception>

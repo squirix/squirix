@@ -77,7 +77,8 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
         await VerifyRecoveredAsync(ledger, cluster[next], index, operation, key, prefixKey, token);
         await StaleCommitDiskImage.AssertCheckpointAsync(cluster[next], Group, nextTerm, index + 1, token);
         await VerifyRetryAsync(ledger, cluster[next], operation, key, token);
-        _ = await Assert.That(await cluster[next].GetRequiredService<ReplicaGroupCommitters>().For(Group).CommitTryAddAsync(Guid.NewGuid().ToString("N"), Cache, key, Entry(), token)).IsFalse();
+        _ = await Assert.That(
+            await cluster[next].GetRequiredService<ReplicaGroupCommitters>().For(Group).CommitTryAddAsync(Guid.NewGuid().ToString("N"), Cache, key, Entry(), token)).IsFalse();
         await RejoinAsync(cluster, ledger, former, index, operation, key, token);
         await VerifyDeferredCompactionAsync(cluster, ledger, next, nextTerm, token);
     }
@@ -151,50 +152,53 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
         ledger.UntilValueAsync(
             (Node: node, Index: index, Operation: operation),
             static async (s, ct) =>
-        {
-            var log = Log(s.Node);
-            var status = await log.GetStatusAsync(ct);
-            if (status.CommitIndex < s.Index || status.LastAppliedIndex < s.Index)
-                return false;
-            var entries = await log.ReadEntriesAsync(s.Index, 1, ct);
-            var retention = await log.GetRetentionAsync(ct);
-            _ = await Assert.That(retention.SnapshotIndex).IsLessThan(s.Index);
-            _ = await Assert.That(entries.Entries[0].LogIndex).IsEqualTo(s.Index);
-            _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(entries.Entries[0].Payload)?.OperationId).IsEqualTo(s.Operation);
-            return true;
-        },
+            {
+                var log = Log(s.Node);
+                var status = await log.GetStatusAsync(ct);
+                if (status.CommitIndex < s.Index || status.LastAppliedIndex < s.Index)
+                    return false;
+                var entries = await log.ReadEntriesAsync(s.Index, 1, ct);
+                var retention = await log.GetRetentionAsync(ct);
+                _ = await Assert.That(retention.SnapshotIndex).IsLessThan(s.Index);
+                _ = await Assert.That(entries.Entries[0].LogIndex).IsEqualTo(s.Index);
+                _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(entries.Entries[0].Payload)?.OperationId).IsEqualTo(s.Operation);
+                return true;
+            },
             "the target is committed and durably applied",
             token);
 
-    private static Task AwaitLiveSendersAsync(GroupAuthorityLedger<IntegrationStartOptions> ledger, ReplicaGroupCommitter committer, List<ReplicaFollowerSender> senders, CancellationToken token) =>
-        ledger.UntilAsync(
-            () =>
-            {
-                if (!committer.Registry.EligibilityFor(Group).AllCanCountInWriteQuorum())
-                    return false;
+    private static Task AwaitLiveSendersAsync(
+        GroupAuthorityLedger<IntegrationStartOptions> ledger,
+        ReplicaGroupCommitter committer,
+        List<ReplicaFollowerSender> senders,
+        CancellationToken token) => ledger.UntilAsync(
+        () =>
+        {
+            if (!committer.Registry.EligibilityFor(Group).AllCanCountInWriteQuorum())
+                return false;
 
-                var ready = true;
-                for (var index = 0; index < senders.Count; index++)
-                    ready &= senders[index].TryEnqueueHeartbeat(committer.Coordinator!.CommitIndex);
-                return ready;
-            },
-            "both follower senders can send live appends",
-            token);
+            var ready = true;
+            for (var index = 0; index < senders.Count; index++)
+                ready &= senders[index].TryEnqueueHeartbeat(committer.Coordinator!.CommitIndex);
+            return ready;
+        },
+        "both follower senders can send live appends",
+        token);
 
     private static Task AwaitUncommittedAsync(GroupAuthorityLedger<IntegrationStartOptions> ledger, ITestNodeHost node, ulong index, string operation, CancellationToken token) =>
         ledger.UntilValueAsync(
             (Node: node, Index: index, Operation: operation),
             static async (s, ct) =>
-        {
-            var log = Log(s.Node);
-            var status = await log.GetStatusAsync(ct);
-            if (status.LastLogIndex < s.Index)
-                return false;
-            var entries = await log.ReadEntriesAsync(s.Index, 1, ct);
-            _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(entries.Entries[0].Payload)?.OperationId).IsEqualTo(s.Operation);
-            _ = await Assert.That(status.CommitIndex).IsLessThan(s.Index);
-            return true;
-        },
+            {
+                var log = Log(s.Node);
+                var status = await log.GetStatusAsync(ct);
+                if (status.LastLogIndex < s.Index)
+                    return false;
+                var entries = await log.ReadEntriesAsync(s.Index, 1, ct);
+                _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(entries.Entries[0].Payload)?.OperationId).IsEqualTo(s.Operation);
+                _ = await Assert.That(status.CommitIndex).IsLessThan(s.Index);
+                return true;
+            },
             "a follower durably holds the uncommitted target",
             token);
 
@@ -244,7 +248,11 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
         };
     }
 
-    private static async Task<(string Leader, ulong Term)> ElectLeaderAsync(TestCluster<IntegrationStartOptions> cluster, GroupAuthorityLedger<IntegrationStartOptions> ledger, IReadOnlyDictionary<string, HeldFlush> faults, CancellationToken token)
+    private static async Task<(string Leader, ulong Term)> ElectLeaderAsync(
+        TestCluster<IntegrationStartOptions> cluster,
+        GroupAuthorityLedger<IntegrationStartOptions> ledger,
+        IReadOnlyDictionary<string, HeldFlush> faults,
+        CancellationToken token)
     {
         var (bootstrap, term) = await ledger.LeaderAsync(Nodes, 0, "bootstrap authority is ready", token);
         var node = cluster[bootstrap];
@@ -293,7 +301,12 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
             },
     };
 
-    private static async Task PrepareLiveSendersAsync(GroupAuthorityLedger<IntegrationStartOptions> ledger, ITestNodeHost leader, (string Id, ITestNodeHost Host)[] followers, bool holdCatchUp, CancellationToken token)
+    private static async Task PrepareLiveSendersAsync(
+        GroupAuthorityLedger<IntegrationStartOptions> ledger,
+        ITestNodeHost leader,
+        (string Id, ITestNodeHost Host)[] followers,
+        bool holdCatchUp,
+        CancellationToken token)
     {
         await ReplicaGroupFollowers.AwaitCaughtUpAsync(leader, Group, followers, token);
         var committer = leader.GetRequiredService<ReplicaGroupCommitters>().For(Group);
@@ -326,7 +339,14 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
         await preparing;
     }
 
-    private static async Task RejoinAsync(TestCluster<IntegrationStartOptions> cluster, GroupAuthorityLedger<IntegrationStartOptions> ledger, string former, ulong index, string operation, string key, CancellationToken token)
+    private static async Task RejoinAsync(
+        TestCluster<IntegrationStartOptions> cluster,
+        GroupAuthorityLedger<IntegrationStartOptions> ledger,
+        string former,
+        ulong index,
+        string operation,
+        string key,
+        CancellationToken token)
     {
         var returned = await cluster.StartNodeAsync(former, Options(false, null), token);
         await AwaitCommittedAsync(ledger, returned, index, operation, token);
@@ -348,7 +368,12 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
         throw new InvalidOperationException("Replica log compaction is not registered.");
     }
 
-    private static async Task VerifyDeferredCompactionAsync(TestCluster<IntegrationStartOptions> cluster, GroupAuthorityLedger<IntegrationStartOptions> ledger, string leaderId, ulong term, CancellationToken token)
+    private static async Task VerifyDeferredCompactionAsync(
+        TestCluster<IntegrationStartOptions> cluster,
+        GroupAuthorityLedger<IntegrationStartOptions> ledger,
+        string leaderId,
+        ulong term,
+        CancellationToken token)
     {
         const string cache = "deferred-compaction";
         var leader = cluster[leaderId];
@@ -364,7 +389,14 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
         _ = await Assert.That(await FencedReads.ReadAsync(ledger, leader, cache, key, token)).IsEqualTo("compacted");
     }
 
-    private static async Task VerifyRecoveredAsync(GroupAuthorityLedger<IntegrationStartOptions> ledger, ITestNodeHost node, ulong index, string operation, string key, string prefixKey, CancellationToken token)
+    private static async Task VerifyRecoveredAsync(
+        GroupAuthorityLedger<IntegrationStartOptions> ledger,
+        ITestNodeHost node,
+        ulong index,
+        string operation,
+        string key,
+        string prefixKey,
+        CancellationToken token)
     {
         await AwaitCommittedAsync(ledger, node, index, operation, token);
         _ = await Assert.That(await FencedReads.ReadAsync(ledger, node, Cache, key, token)).IsEqualTo("unflushed");
@@ -489,8 +521,10 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
             var current = files[_selected.Slot];
             if (current.Length <= before.Length || !current.AsSpan(0, before.Length).SequenceEqual(before) ||
                 !GroupLogCodec.TryReadFrame(current.AsSpan(before.Length), out var entry) || entry.LogIndex != index || entry.Term != term ||
-                GroupLogCodec.ComputeFrameEncodedLength(entry.Payload.Length) != current.Length - before.Length ||
-                !string.Equals(ReplicaLogCodec.DecodeBorrowed(entry.Payload)?.OperationId, operation, StringComparison.Ordinal))
+                GroupLogCodec.ComputeFrameEncodedLength(entry.Payload.Length) != current.Length - before.Length || !string.Equals(
+                    ReplicaLogCodec.DecodeBorrowed(entry.Payload)?.OperationId,
+                    operation,
+                    StringComparison.Ordinal))
                 throw new InvalidDataException("The held flush does not contain exactly the target after the durable prefix.");
         }
 

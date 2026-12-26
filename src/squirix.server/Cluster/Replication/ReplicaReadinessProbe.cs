@@ -20,46 +20,6 @@ namespace Squirix.Server.Cluster.Replication;
 /// </remarks>
 internal static class ReplicaReadinessProbe
 {
-    /// <summary>Records a completed probe reply as contact or observes the term it returned, independently of the rest of the round.</summary>
-    /// <param name="election">The election state of the group.</param>
-    /// <param name="replicaIndex">The slot of the replying follower.</param>
-    /// <param name="requestTerm">The leader term in the probe request.</param>
-    /// <param name="reply">The reply from the follower.</param>
-    /// <param name="configuration">The configuration of the leader that sent the probe.</param>
-    internal static void RecordReply(ReplicaGroupState election, int replicaIndex, ulong requestTerm, in FollowerLogAppendResult reply, ReplicaVotingRecord? configuration = null)
-    {
-        if (reply.ShowsLeader(requestTerm))
-            _ = election.RecordFollowerContact(replicaIndex, reply.CurrentTerm, requestTerm, configuration);
-        else
-            election.ObserveHigherTerm(reply.CurrentTerm);
-    }
-
-    /// <summary>Applies the probe verdict of every follower slot.</summary>
-    /// <param name="eligibility">Participation gates of the owned group.</param>
-    /// <param name="leaderReplicaIndex">Zero-based slot of the leader, which no probe verdict touches.</param>
-    /// <param name="results">Per-slot probe outcomes; slots that were not probed carry the default unreachable verdict.</param>
-    /// <param name="leader">Leader log status the probes were built from.</param>
-    /// <param name="fingerprint">Replica identity fingerprint.</param>
-    /// <param name="generation">Static configuration generation.</param>
-    /// <param name="coordinator">Running coordinator to re-base, or <see langword="null" /> before it exists.</param>
-    internal static void ApplyAll(
-        ReplicaEligibility eligibility,
-        int leaderReplicaIndex,
-        ReplicaProbeResult[] results,
-        in FollowerLogStatus leader,
-        ReadOnlyMemory<byte> fingerprint,
-        ulong generation,
-        ReplicaCommitCoordinator? coordinator)
-    {
-        ArgumentNullException.ThrowIfNull(results);
-        var slots = new ReplicaSlots(leaderReplicaIndex);
-        for (var i = 0; i < results.Length; i++)
-        {
-            if (slots.IsFollower(i))
-                Apply(eligibility, i, in results[i], in leader, fingerprint, generation, coordinator);
-        }
-    }
-
     /// <summary>Admits a catching-up follower slot that a catch-up session verified to hold the leader log exactly through an index.</summary>
     /// <param name="eligibility">Participation gates of the owned group.</param>
     /// <param name="replicaIndex">Zero-based follower slot.</param>
@@ -91,6 +51,32 @@ internal static class ReplicaReadinessProbe
         _ = eligibility.TryMarkReady(replicaIndex, in progress);
     }
 
+    /// <summary>Applies the probe verdict of every follower slot.</summary>
+    /// <param name="eligibility">Participation gates of the owned group.</param>
+    /// <param name="leaderReplicaIndex">Zero-based slot of the leader, which no probe verdict touches.</param>
+    /// <param name="results">Per-slot probe outcomes; slots that were not probed carry the default unreachable verdict.</param>
+    /// <param name="leader">Leader log status the probes were built from.</param>
+    /// <param name="fingerprint">Replica identity fingerprint.</param>
+    /// <param name="generation">Static configuration generation.</param>
+    /// <param name="coordinator">Running coordinator to re-base, or <see langword="null" /> before it exists.</param>
+    internal static void ApplyAll(
+        ReplicaEligibility eligibility,
+        int leaderReplicaIndex,
+        ReplicaProbeResult[] results,
+        in FollowerLogStatus leader,
+        ReadOnlyMemory<byte> fingerprint,
+        ulong generation,
+        ReplicaCommitCoordinator? coordinator)
+    {
+        ArgumentNullException.ThrowIfNull(results);
+        var slots = new ReplicaSlots(leaderReplicaIndex);
+        for (var i = 0; i < results.Length; i++)
+        {
+            if (slots.IsFollower(i))
+                Apply(eligibility, i, in results[i], in leader, fingerprint, generation, coordinator);
+        }
+    }
+
     /// <summary>Marks the leader's own slot ready from its durable log tail.</summary>
     /// <param name="eligibility">Participation gates of the owned group.</param>
     /// <param name="leaderReplicaIndex">Zero-based slot of the leader.</param>
@@ -108,25 +94,6 @@ internal static class ReplicaReadinessProbe
 
         var progress = TailProgress(in leader, fingerprint, generation);
         _ = eligibility.TryMarkReady(leaderReplicaIndex, in progress);
-    }
-
-    /// <summary>Takes every ready follower slot out of the write quorum and clears the progress of every follower slot, so it counts again only after a probe or a catch-up session verifies it.</summary>
-    /// <param name="eligibility">Participation gates of the owned group.</param>
-    /// <param name="leaderReplicaIndex">Zero-based slot of the leader, which stays as it is.</param>
-    /// <remarks>
-    /// A new coordinator starts every slot at the commit index. A follower can stay ready behind it: a slower follower is not demoted,
-    /// and a failure of its append that the retired coordinator never observed (a call that hangs past its cancellation) is lost.
-    /// </remarks>
-    internal static void UnverifyFollowers(ReplicaEligibility eligibility, int leaderReplicaIndex)
-    {
-        ArgumentNullException.ThrowIfNull(eligibility);
-
-        var slots = new ReplicaSlots(leaderReplicaIndex);
-        for (var i = 0; i < eligibility.ReplicaCount; i++)
-        {
-            if (slots.IsFollower(i))
-                eligibility.Forget(i);
-        }
     }
 
     /// <summary>Selects the follower slots that still need verification.</summary>
@@ -212,6 +179,42 @@ internal static class ReplicaReadinessProbe
         return results;
     }
 
+    /// <summary>Records a completed probe reply as contact or observes the term it returned, independently of the rest of the round.</summary>
+    /// <param name="election">The election state of the group.</param>
+    /// <param name="replicaIndex">The slot of the replying follower.</param>
+    /// <param name="requestTerm">The leader term in the probe request.</param>
+    /// <param name="reply">The reply from the follower.</param>
+    /// <param name="configuration">The configuration of the leader that sent the probe.</param>
+    internal static void RecordReply(ReplicaGroupState election, int replicaIndex, ulong requestTerm, in FollowerLogAppendResult reply, ReplicaVotingRecord? configuration = null)
+    {
+        if (reply.ShowsLeader(requestTerm))
+            _ = election.RecordFollowerContact(replicaIndex, reply.CurrentTerm, requestTerm, configuration);
+        else
+            election.ObserveHigherTerm(reply.CurrentTerm);
+    }
+
+    /// <summary>
+    /// Takes every ready follower slot out of the write quorum and clears the progress of every follower slot, so it counts again only after a probe or a catch-up session
+    /// verifies it.
+    /// </summary>
+    /// <param name="eligibility">Participation gates of the owned group.</param>
+    /// <param name="leaderReplicaIndex">Zero-based slot of the leader, which stays as it is.</param>
+    /// <remarks>
+    /// A new coordinator starts every slot at the commit index. A follower can stay ready behind it: a slower follower is not demoted,
+    /// and a failure of its append that the retired coordinator never observed (a call that hangs past its cancellation) is lost.
+    /// </remarks>
+    internal static void UnverifyFollowers(ReplicaEligibility eligibility, int leaderReplicaIndex)
+    {
+        ArgumentNullException.ThrowIfNull(eligibility);
+
+        var slots = new ReplicaSlots(leaderReplicaIndex);
+        for (var i = 0; i < eligibility.ReplicaCount; i++)
+        {
+            if (slots.IsFollower(i))
+                eligibility.Forget(i);
+        }
+    }
+
     /// <summary>Applies a probe verdict to one follower slot.</summary>
     /// <param name="eligibility">Participation gates of the owned group.</param>
     /// <param name="replicaIndex">Zero-based follower slot.</param>
@@ -256,30 +259,32 @@ internal static class ReplicaReadinessProbe
         }
     }
 
+    private static ReplicaProbeResult Classify(ulong requestTerm, in FollowerLogAppendResult response) => response.HasForeignLogTerm(requestTerm)
+        ? new ReplicaProbeResult(ReplicaProbeKind.Refused, 0)
+        : (response.Success, response.RefusalCode) switch
+        {
+            (true, _) => new ReplicaProbeResult(ReplicaProbeKind.Accepted, response.LastLogIndex),
+            (false, RefusalCodes.LogMismatch) => new ReplicaProbeResult(ReplicaProbeKind.LogMismatch, response.LastLogIndex),
+            (false, RefusalCodes.Incomplete) => new ReplicaProbeResult(ReplicaProbeKind.Incomplete, 0),
+            (false, RefusalCodes.Unseeded) => new ReplicaProbeResult(ReplicaProbeKind.Unseeded, 0),
+            _ => new ReplicaProbeResult(ReplicaProbeKind.Refused, 0),
+        };
+
     /// <summary>Marks a follower slot catching up, never ready.</summary>
     /// <param name="eligibility">Participation gates of the owned group.</param>
     /// <param name="replicaIndex">Zero-based follower slot.</param>
     /// <param name="verified">The prefix the probe verified; zero when it verified none.</param>
     /// <param name="fingerprint">Replica identity fingerprint.</param>
     /// <param name="generation">Static configuration generation.</param>
-    /// <remarks>Behind, ahead, diverged or incomplete: never ready. Only a prefix an accepted probe verified is recorded as progress; a reported last index that may hold divergent entries must not become a monotonic floor.</remarks>
+    /// <remarks>
+    /// Behind, ahead, diverged or incomplete: never ready. Only a prefix an accepted probe verified is recorded as progress; a reported last index that may hold divergent
+    /// entries must not become a monotonic floor.
+    /// </remarks>
     private static void MarkCatchingUp(ReplicaEligibility eligibility, int replicaIndex, ulong verified, ReadOnlyMemory<byte> fingerprint, ulong generation)
     {
         var hint = new ReplicaProgress(verified + 1, verified, 0, 0, fingerprint, generation);
         _ = eligibility.TryMarkCatchingUp(replicaIndex, in hint);
     }
-
-    private static ReplicaProbeResult Classify(ulong requestTerm, in FollowerLogAppendResult response) =>
-        response.HasForeignLogTerm(requestTerm)
-            ? new ReplicaProbeResult(ReplicaProbeKind.Refused, 0)
-            : (response.Success, response.RefusalCode) switch
-            {
-                (true, _) => new ReplicaProbeResult(ReplicaProbeKind.Accepted, response.LastLogIndex),
-                (false, RefusalCodes.LogMismatch) => new ReplicaProbeResult(ReplicaProbeKind.LogMismatch, response.LastLogIndex),
-                (false, RefusalCodes.Incomplete) => new ReplicaProbeResult(ReplicaProbeKind.Incomplete, 0),
-                (false, RefusalCodes.Unseeded) => new ReplicaProbeResult(ReplicaProbeKind.Unseeded, 0),
-                _ => new ReplicaProbeResult(ReplicaProbeKind.Refused, 0),
-            };
 
     private static async Task<(int Slot, ReplicaProbeResult Result)> SendAsync(
         IReplicaRpcGateway gateway,
@@ -313,6 +318,11 @@ internal static class ReplicaReadinessProbe
         return (target.Slot, Classify(header.Term, in response));
     }
 
-    private static ReplicaProgress TailProgress(in FollowerLogStatus leader, ReadOnlyMemory<byte> fingerprint, ulong generation) =>
-        new(leader.LastLogIndex + 1, leader.LastLogIndex, leader.CommitIndex, leader.LastLogTerm, fingerprint, generation);
+    private static ReplicaProgress TailProgress(in FollowerLogStatus leader, ReadOnlyMemory<byte> fingerprint, ulong generation) => new(
+        leader.LastLogIndex + 1,
+        leader.LastLogIndex,
+        leader.CommitIndex,
+        leader.LastLogTerm,
+        fingerprint,
+        generation);
 }

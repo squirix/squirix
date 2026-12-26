@@ -47,21 +47,24 @@ public sealed class NodeCacheEvictionFootprintTests : ServerUnitTestBase
         _ = await Assert.That(CountOf(cache)).IsEqualTo(1);
     }
 
-    /// <summary>An estimator that throws on remove-expiration leaves the deadline and the total as they were.</summary>
+    /// <summary>Under LFU the entry just inserted can be the victim; the total then stays the sum of the entries that remain.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task RemoveExpirationFailureKeepsDeadline(CancellationToken cancellationToken)
+    public async Task LfuEvictionOfNewcomerKeepsTotal(CancellationToken cancellationToken)
     {
-        var armed = false;
-        var deadline = Start.UtcDateTime.AddMinutes(5);
-        var cache = new NodeCache<string>(new FakeTimeProvider(Start), CreateFailingEstimator(() => armed));
-        cache.Set(KeyA, Entry("stored", deadline), cancellationToken);
-        armed = true;
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), Estimator, new AdmissionBounds { Capacity = 2, Policy = ReplacementPolicy.Lfu });
+        var first = Entry("first");
+        var second = Entry("second one");
+        cache.Set(KeyA, first, cancellationToken);
+        cache.Set(KeyB, second, cancellationToken);
+        _ = cache.GetValue(KeyA, cancellationToken);
+        _ = cache.GetValue(KeyB, cancellationToken);
 
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(cache, static c => _ = c.RemoveExpiration(KeyA, CancellationToken.None));
+        cache.Set(KeyC, Entry("a newcomer that is the least used"), cancellationToken);
 
-        _ = await Assert.That(BytesOf(cache)).IsEqualTo(100L);
-        _ = await Assert.That(cache.GetEntryRaw(KeyA, cancellationToken)?.ExpiresUtc).IsEqualTo(deadline);
+        _ = await Assert.That(cache.GetValue(KeyC, cancellationToken).Found).IsFalse();
+        _ = await Assert.That(CountOf(cache)).IsEqualTo(2);
+        _ = await Assert.That(BytesOf(cache)).IsEqualTo(Cost(KeyA, first) + Cost(KeyB, second));
     }
 
     /// <summary>Under LFU the entry with the lowest frequency is evicted and its bytes leave the total.</summary>
@@ -84,24 +87,21 @@ public sealed class NodeCacheEvictionFootprintTests : ServerUnitTestBase
         _ = await Assert.That(BytesOf(cache)).IsEqualTo(Cost(KeyA, popular) + Cost(KeyC, third));
     }
 
-    /// <summary>Under LFU the entry just inserted can be the victim; the total then stays the sum of the entries that remain.</summary>
+    /// <summary>An estimator that throws on remove-expiration leaves the deadline and the total as they were.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task LfuEvictionOfNewcomerKeepsTotal(CancellationToken cancellationToken)
+    public async Task RemoveExpirationFailureKeepsDeadline(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(new FakeTimeProvider(Start), Estimator, new AdmissionBounds { Capacity = 2, Policy = ReplacementPolicy.Lfu });
-        var first = Entry("first");
-        var second = Entry("second one");
-        cache.Set(KeyA, first, cancellationToken);
-        cache.Set(KeyB, second, cancellationToken);
-        _ = cache.GetValue(KeyA, cancellationToken);
-        _ = cache.GetValue(KeyB, cancellationToken);
+        var armed = false;
+        var deadline = Start.UtcDateTime.AddMinutes(5);
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), CreateFailingEstimator(() => armed));
+        cache.Set(KeyA, Entry("stored", deadline), cancellationToken);
+        armed = true;
 
-        cache.Set(KeyC, Entry("a newcomer that is the least used"), cancellationToken);
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(cache, static c => _ = c.RemoveExpiration(KeyA, CancellationToken.None));
 
-        _ = await Assert.That(cache.GetValue(KeyC, cancellationToken).Found).IsFalse();
-        _ = await Assert.That(CountOf(cache)).IsEqualTo(2);
-        _ = await Assert.That(BytesOf(cache)).IsEqualTo(Cost(KeyA, first) + Cost(KeyB, second));
+        _ = await Assert.That(BytesOf(cache)).IsEqualTo(100L);
+        _ = await Assert.That(cache.GetEntryRaw(KeyA, cancellationToken)?.ExpiresUtc).IsEqualTo(deadline);
     }
 
     private static long BytesOf(NodeCache<string> stats) => stats.EstimatedBytes;
@@ -115,8 +115,14 @@ public sealed class NodeCacheEvictionFootprintTests : ServerUnitTestBase
         var estimator = IEntrySizeEstimator<string>.Mock(MockBehavior.Strict);
         _ = estimator.EstimateBytes(Arg.Any<SlotKey>(), Arg.Any<SlotEntry<string>>(), Arg.Any<bool>())
                      .Returns((_, _, _) => armed() ? throw new InvalidOperationException("estimator failure") : 100L);
-        _ = estimator.EstimateBytes(Arg.Any<SlotKey>(), Arg.Any<string?>(), Arg.Any<long>(), Arg.Any<DateTime?>(), Arg.Any<TimeSpan?>(), Arg.Any<FrozenDictionary<string, string>?>(), Arg.Any<bool>())
-                     .Returns((_, _, _, _, _, _, _) => armed() ? throw new InvalidOperationException("estimator failure") : 100L);
+        _ = estimator.EstimateBytes(
+            Arg.Any<SlotKey>(),
+            Arg.Any<string?>(),
+            Arg.Any<long>(),
+            Arg.Any<DateTime?>(),
+            Arg.Any<TimeSpan?>(),
+            Arg.Any<FrozenDictionary<string, string>?>(),
+            Arg.Any<bool>()).Returns((_, _, _, _, _, _, _) => armed() ? throw new InvalidOperationException("estimator failure") : 100L);
         return estimator.Object;
     }
 

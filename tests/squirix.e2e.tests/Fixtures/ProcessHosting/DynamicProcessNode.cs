@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text.Json.Nodes;
@@ -12,14 +13,14 @@ namespace Squirix.E2ETests.Fixtures.ProcessHosting;
 internal sealed class DynamicProcessNode : IDisposable
 {
     internal const string ClockLibraryPath = "/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1";
+    private readonly string? _clockAdjustmentPath;
+    private readonly Guid _incarnation = Guid.NewGuid();
+    private readonly bool _isolatedUser;
 
     private readonly ProcessPortReservation _native = ProcessPortReservation.Reserve();
+    private readonly bool _observeHandoff;
     private readonly ProcessPortReservation _peer = ProcessPortReservation.Reserve();
     private readonly ProcessPortReservation _resp = ProcessPortReservation.Reserve();
-    private readonly Guid _incarnation = Guid.NewGuid();
-    private readonly string? _clockAdjustmentPath;
-    private readonly bool _isolatedUser;
-    private readonly bool _observeHandoff;
 
     internal DynamicProcessNode(string nodeId, string? clockAdjustmentPath = null, bool isolatedUser = false, bool observeHandoff = false)
     {
@@ -31,17 +32,21 @@ internal sealed class DynamicProcessNode : IDisposable
         _observeHandoff = observeHandoff;
     }
 
-    internal Uri Uri => _native.Uri;
-    internal int PeerPort => _peer.Uri.Port;
-    internal Uri PeerUri { get; set; }
-    internal Uri RespUri => new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri;
+    internal bool AcceptExpansion { get; init; }
+
     internal string NodeId { get; }
+
+    internal bool ObserveRegister { get; init; }
+
+    internal int PeerPort => _peer.Uri.Port;
+
+    internal Uri PeerUri { get; set; }
+
+    internal Uri RespUri => new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri;
 
     internal (string Mode, string Ready)? Sweep { get; init; }
 
-    internal bool AcceptExpansion { get; init; }
-
-    internal bool ObserveRegister { get; init; }
+    internal Uri Uri => _native.Uri;
 
     public void Dispose()
     {
@@ -101,8 +106,13 @@ internal sealed class DynamicProcessNode : IDisposable
     internal Task<ServerProcess> JoinAsync(string directory, Guid clusterId, DynamicProcessNode seed, int replicaCount, CancellationToken token) =>
         JoinAsync(directory, clusterId, (seed.NodeId, seed.PeerUri), replicaCount, token);
 
-    internal Task<ServerProcess> JoinAsync(string directory, Guid clusterId, (string NodeId, Uri Address) seed, int replicaCount, CancellationToken token) =>
-        StartAsync(directory, clusterId, null, replicaCount, token, new JsonObject
+    internal Task<ServerProcess> JoinAsync(string directory, Guid clusterId, (string NodeId, Uri Address) seed, int replicaCount, CancellationToken token) => StartAsync(
+        directory,
+        clusterId,
+        null,
+        replicaCount,
+        token,
+        new JsonObject
         {
             ["Seeds"] = new JsonArray(new JsonObject { [nameof(NodeId)] = seed.NodeId, [nameof(Uri)] = seed.Address.AbsoluteUri }),
             ["PeerAddress"] = PeerUri.AbsoluteUri,
@@ -111,12 +121,27 @@ internal sealed class DynamicProcessNode : IDisposable
         });
 
     internal Task<ServerProcess> StartAsync(
-        string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token, JsonObject? join = null, JsonObject? metadataReplacement = null) =>
-        LaunchAsync(directory, clusterId, manifest, replicaCount, (true, join, metadataReplacement), token);
+        string directory,
+        Guid clusterId,
+        string? manifest,
+        int replicaCount,
+        CancellationToken token,
+        JsonObject? join = null,
+        JsonObject? metadataReplacement = null) => LaunchAsync(directory, clusterId, manifest, replicaCount, (true, join, metadataReplacement), token);
 
-    internal Task<ServerProcess> StartBeforeReadyAsync(
-        string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token) =>
+    internal Task<ServerProcess> StartBeforeReadyAsync(string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token) =>
         LaunchAsync(directory, clusterId, manifest, replicaCount, (false, null, null), token);
+
+    private void ConfigureHandoffLogging(ProcessStartInfo start)
+    {
+        start.Environment["Logging__Console__FormatterName"] = "simple";
+        start.Environment["Logging__Console__LogLevel__Squirix.Server.Cluster.Handoff"] = "Debug";
+        if (ObserveRegister)
+        {
+            start.Environment["Logging__Console__LogLevel__Squirix.Server.Node.Services.ReplicaGroupCommitter"] = "Debug";
+            start.Environment["Logging__Console__LogLevel__Squirix.Server.Node.Services.ReplicaElectionService"] = "Information";
+        }
+    }
 
     private Task<ServerProcess> LaunchAsync(
         string directory,
@@ -178,17 +203,6 @@ internal sealed class DynamicProcessNode : IDisposable
             _native,
             DynamicProcessTls.CreateClientOptions(),
             startup.WaitForReady);
-    }
-
-    private void ConfigureHandoffLogging(System.Diagnostics.ProcessStartInfo start)
-    {
-        start.Environment["Logging__Console__FormatterName"] = "simple";
-        start.Environment["Logging__Console__LogLevel__Squirix.Server.Cluster.Handoff"] = "Debug";
-        if (ObserveRegister)
-        {
-            start.Environment["Logging__Console__LogLevel__Squirix.Server.Node.Services.ReplicaGroupCommitter"] = "Debug";
-            start.Environment["Logging__Console__LogLevel__Squirix.Server.Node.Services.ReplicaElectionService"] = "Information";
-        }
     }
 
     private JsonObject Settings(string directory, Guid clusterId, string? manifest, int replicaCount, JsonObject? join, JsonObject? metadataReplacement)

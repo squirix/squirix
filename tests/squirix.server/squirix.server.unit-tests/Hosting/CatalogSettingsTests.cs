@@ -75,6 +75,49 @@ public sealed class CatalogSettingsTests
         _ = await Assert.That((stored.OperationId, stored.CandidateNodeId, stored.ReplacedNodeId)).IsEqualTo((operation, "d", "c"));
     }
 
+    /// <summary>A fresh voter without explicit authorization cannot initialize a catalog.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FreshVoterRequiresManifest(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("catalog-no-explicit-genesis");
+        var options = Bootstrap();
+        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            CatalogHosting.ReadStartupIdentityAsync(options, new PersistenceOptions { DataDir = directory }, cancellationToken),
+            TimeSpan.FromSeconds(10),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await Assert.That(failure.Message).Contains("requires an explicit GenesisManifestPath", StringComparison.Ordinal);
+    }
+
+    /// <summary>Explicit startup refuses persisted legacy data before acquiring a directory lock.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task GenesisRefusesLegacyVolumeBeforeLock(CancellationToken token)
+    {
+        using var volume = new TempDirectory("catalog-legacy-volume");
+        using var configuration = new TempDirectory("catalog-legacy-settings");
+        var legacy = Path.Join(volume, Ledger.CurrentFileName);
+        byte[] original = [10, 11, 12];
+        await File.WriteAllBytesAsync(legacy, original, token);
+        var options = Bootstrap();
+        options.GenesisManifestPath = Path.Join(configuration, "genesis.json");
+        const string manifest = "{" + "\"Version\": 1," + "\"ClusterId\": \"00000000-0000-0000-0000-000000000011\"," + "\"Voters\": [" + "{" +
+                                "\"NodeId\": \"n1\", \"Incarnation\": \"00000000-0000-0000-0000-000000000001\", \"NativeAddress\": \"https://localhost:6100/\"," +
+                                "\"PeerAddress\": \"https://localhost:6200/\", \"RespAddress\": \"rediss://localhost:6300/\"" + "}," + "{" +
+                                "\"NodeId\": \"n2\", \"Incarnation\": \"00000000-0000-0000-0000-000000000002\", \"NativeAddress\": \"https://localhost:6101/\"," +
+                                "\"PeerAddress\": \"https://localhost:6201/\", \"RespAddress\": \"rediss://localhost:6301/\"" + "}," + "{" +
+                                "\"NodeId\": \"n3\", \"Incarnation\": \"00000000-0000-0000-0000-000000000003\", \"NativeAddress\": \"https://localhost:6102/\"," +
+                                "\"PeerAddress\": \"https://localhost:6202/\", \"RespAddress\": \"rediss://localhost:6302/\"" + "}" + "]" + "}";
+        await File.WriteAllTextAsync(options.GenesisManifestPath, manifest, token);
+        var attempt = CatalogHosting.ReadStartupIdentityAsync(options, new PersistenceOptions { DataDir = volume }, token);
+        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(attempt, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = await Assert.That(failure.Message).Contains("Configure a new data directory", StringComparison.Ordinal);
+        _ = await Assert.That(File.Exists(Path.Join(volume, DataDirectoryLock.LockFileName))).IsFalse();
+        var after = await File.ReadAllBytesAsync(legacy, token);
+        _ = await Assert.That(after.AsSpan().SequenceEqual(original)).IsTrue();
+    }
+
     /// <summary>Rejects static ring settings and durability or election options that are incompatible with bootstrap.</summary>
     /// <param name="fault">The incompatible configuration field.</param>
     /// <exception cref="InvalidOperationException">The requested fixture is unknown.</exception>
@@ -128,8 +171,7 @@ public sealed class CatalogSettingsTests
         _ = await Assert.That(success).IsFalse();
         _ = await Assert.That(error!).Contains("Static cluster topology is not supported", StringComparison.Ordinal);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
-            Configurator.LoadAsync(path, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(Configurator.LoadAsync(path, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(failure.Message).Contains("configure GenesisManifestPath or Join", StringComparison.Ordinal);
     }
 
@@ -145,64 +187,9 @@ public sealed class CatalogSettingsTests
         var path = Path.Join(directory, "appsettings.json");
         var json = $$$$"""{"Squirix":{"Cluster":{"DataDirectory":"{{{{directory.ToString().Replace('\\', '/')}}}}","Peers":[]}}}""";
         await File.WriteAllTextAsync(path, json, token);
-        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
-            Configurator.LoadAsync(path, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(Configurator.LoadAsync(path, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(failure.Message).Contains("Static cluster topology is not supported", StringComparison.Ordinal);
         _ = await Assert.That(File.Exists(Path.Join(directory, DataDirectoryLock.LockFileName))).IsFalse();
-        var after = await File.ReadAllBytesAsync(legacy, token);
-        _ = await Assert.That(after.AsSpan().SequenceEqual(original)).IsTrue();
-    }
-
-    /// <summary>A fresh voter without explicit authorization cannot initialize a catalog.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FreshVoterRequiresManifest(CancellationToken cancellationToken)
-    {
-        using var directory = new TempDirectory("catalog-no-explicit-genesis");
-        var options = Bootstrap();
-        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
-            CatalogHosting.ReadStartupIdentityAsync(options, new PersistenceOptions { DataDir = directory }, cancellationToken),
-            TimeSpan.FromSeconds(10),
-            TimeProvider.System,
-            cancellationToken);
-        _ = await Assert.That(failure.Message).Contains("requires an explicit GenesisManifestPath", StringComparison.Ordinal);
-    }
-
-    /// <summary>Explicit startup refuses persisted legacy data before acquiring a directory lock.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    public async Task GenesisRefusesLegacyVolumeBeforeLock(CancellationToken token)
-    {
-        using var volume = new TempDirectory("catalog-legacy-volume");
-        using var configuration = new TempDirectory("catalog-legacy-settings");
-        var legacy = Path.Join(volume, Ledger.CurrentFileName);
-        byte[] original = [10, 11, 12];
-        await File.WriteAllBytesAsync(legacy, original, token);
-        var options = Bootstrap();
-        options.GenesisManifestPath = Path.Join(configuration, "genesis.json");
-        const string manifest = "{" +
-            "\"Version\": 1," +
-            "\"ClusterId\": \"00000000-0000-0000-0000-000000000011\"," +
-            "\"Voters\": [" +
-            "{" +
-            "\"NodeId\": \"n1\", \"Incarnation\": \"00000000-0000-0000-0000-000000000001\", \"NativeAddress\": \"https://localhost:6100/\"," +
-            "\"PeerAddress\": \"https://localhost:6200/\", \"RespAddress\": \"rediss://localhost:6300/\"" +
-            "}," +
-            "{" +
-            "\"NodeId\": \"n2\", \"Incarnation\": \"00000000-0000-0000-0000-000000000002\", \"NativeAddress\": \"https://localhost:6101/\"," +
-            "\"PeerAddress\": \"https://localhost:6201/\", \"RespAddress\": \"rediss://localhost:6301/\"" +
-            "}," +
-            "{" +
-            "\"NodeId\": \"n3\", \"Incarnation\": \"00000000-0000-0000-0000-000000000003\", \"NativeAddress\": \"https://localhost:6102/\"," +
-            "\"PeerAddress\": \"https://localhost:6202/\", \"RespAddress\": \"rediss://localhost:6302/\"" +
-            "}" +
-            "]" +
-            "}";
-        await File.WriteAllTextAsync(options.GenesisManifestPath, manifest, token);
-        var attempt = CatalogHosting.ReadStartupIdentityAsync(options, new PersistenceOptions { DataDir = volume }, token);
-        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(attempt, TimeSpan.FromSeconds(10), TimeProvider.System, token);
-        _ = await Assert.That(failure.Message).Contains("Configure a new data directory", StringComparison.Ordinal);
-        _ = await Assert.That(File.Exists(Path.Join(volume, DataDirectoryLock.LockFileName))).IsFalse();
         var after = await File.ReadAllBytesAsync(legacy, token);
         _ = await Assert.That(after.AsSpan().SequenceEqual(original)).IsTrue();
     }

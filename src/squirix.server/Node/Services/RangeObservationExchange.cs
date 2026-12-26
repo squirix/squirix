@@ -17,19 +17,14 @@ namespace Squirix.Server.Node.Services;
 internal sealed class RangeObservationExchange : IRangeObservationPeer
 {
     private readonly CatalogHostState _catalog;
+    private readonly TimeProvider _clock;
+    private readonly IServerClientPool _peers;
     private readonly ReplicaGroupRegistry _registry;
     private readonly RangeTelemetry _telemetry;
-    private readonly IServerClientPool _peers;
-    private readonly TimeProvider _clock;
     private int _collecting;
     private int _encoding;
 
-    internal RangeObservationExchange(
-        CatalogHostState catalog,
-        ReplicaGroupRegistry registry,
-        RangeTelemetry telemetry,
-        IServerClientPool peers,
-        TimeProvider clock)
+    internal RangeObservationExchange(CatalogHostState catalog, ReplicaGroupRegistry registry, RangeTelemetry telemetry, IServerClientPool peers, TimeProvider clock)
     {
         _catalog = catalog;
         _registry = registry;
@@ -51,17 +46,14 @@ internal sealed class RangeObservationExchange : IRangeObservationPeer
         {
             var scope = request.Scope;
             var self = _catalog.LocalNodeId;
-            if (_catalog.Current is not { } state || !Matches(state, self, peer, in scope) ||
-                !_catalog.IsMetadataVoter(peer) || !Coordinator(peer, scope.Term) ||
+            if (_catalog.Current is not { } state || !Matches(state, self, peer, in scope) || !_catalog.IsMetadataVoter(peer) || !Coordinator(peer, scope.Term) ||
                 _telemetry.Latest is not { } sample || !string.Equals(sample.Node, self, StringComparison.Ordinal) || sample.Cluster != scope.Cluster ||
                 sample.Revision != scope.Revision || sample.MapRevision != scope.MapRevision || !Live(sample))
                 return null;
 
             var payload = RangeObservationCodec.Pack(sample, _clock);
             token.ThrowIfCancellationRequested();
-            return Current(state) && Coordinator(peer, scope.Term) && Live(sample)
-                ? new RangeObservationFrame { Scope = scope, Payload = payload }
-                : null;
+            return Current(state) && Coordinator(peer, scope.Term) && Live(sample) ? new RangeObservationFrame { Scope = scope, Payload = payload } : null;
         }
         catch (Exception error) when (error is InvalidDataException or OverflowException or KeyNotFoundException or ArgumentException)
         {
@@ -75,9 +67,8 @@ internal sealed class RangeObservationExchange : IRangeObservationPeer
 
     internal static bool Matches(CatalogCheckpoint state, string node, string peer, in RangeObservationScope scope)
     {
-        if (scope.Term == 0 || scope.Request == Guid.Empty || state.ClusterId != scope.Cluster ||
-            state.Revision != scope.Revision || state.Ranges is not { Metadata.Budget: { } budget } ranges ||
-            ranges.Revision != scope.MapRevision || state.Membership is not { } membership ||
+        if (scope.Term == 0 || scope.Request == Guid.Empty || state.ClusterId != scope.Cluster || state.Revision != scope.Revision ||
+            state.Ranges is not { Metadata.Budget: { } budget } ranges || ranges.Revision != scope.MapRevision || state.Membership is not { } membership ||
             membership.FindNode(node)?.Incarnation != scope.Host || membership.FindNode(peer)?.Incarnation != scope.Coordinator ||
             (state.MetadataVoting is { } voters && !voters.CanVote(peer)))
             return false;
@@ -102,10 +93,9 @@ internal sealed class RangeObservationExchange : IRangeObservationPeer
     {
         token.ThrowIfCancellationRequested();
         var self = _catalog.LocalNodeId;
-        if (state.Ranges is not { Metadata.Budget: { } budget, Revision: > 0 } ranges ||
-            state.Membership?.FindNode(self) is not { } coordinator || !_catalog.IsMetadataVoter(self) ||
-            !Current(state) || !Coordinator(self, coordinatorTerm) || budget.Hosts.IsDefaultOrEmpty ||
-            budget.Hosts.Length > 1024 || Interlocked.Exchange(ref _collecting, 1) != 0)
+        if (state.Ranges is not { Metadata.Budget: { } budget, Revision: > 0 } ranges || state.Membership?.FindNode(self) is not { } coordinator ||
+            !_catalog.IsMetadataVoter(self) || !Current(state) || !Coordinator(self, coordinatorTerm) || budget.Hosts.IsDefaultOrEmpty || budget.Hosts.Length > 1024 ||
+            Interlocked.Exchange(ref _collecting, 1) != 0)
             return null;
 
         try
@@ -118,14 +108,7 @@ internal sealed class RangeObservationExchange : IRangeObservationPeer
             {
                 call.Token.ThrowIfCancellationRequested();
                 var host = budget.Hosts[i];
-                var scope = new RangeObservationScope(
-                    state.ClusterId,
-                    state.Revision,
-                    ranges.Revision,
-                    coordinator.Incarnation,
-                    coordinatorTerm,
-                    host.Incarnation,
-                    Guid.NewGuid());
+                var scope = new RangeObservationScope(state.ClusterId, state.Revision, ranges.Revision, coordinator.Incarnation, coordinatorTerm, host.Incarnation, Guid.NewGuid());
                 if (!Current(state) || !Coordinator(self, coordinatorTerm) || !Matches(state, host.NodeId, self, in scope))
                     return null;
 
@@ -149,8 +132,8 @@ internal sealed class RangeObservationExchange : IRangeObservationPeer
         {
             return null;
         }
-        catch (Exception error) when (error is IOException or SocketException or ServerCallException or InvalidDataException or
-            OverflowException or KeyNotFoundException or ArgumentException or ObjectDisposedException)
+        catch (Exception error) when (error is IOException or SocketException or ServerCallException or InvalidDataException or OverflowException or KeyNotFoundException
+                                          or ArgumentException or ObjectDisposedException)
         {
             token.ThrowIfCancellationRequested();
             return null;
@@ -161,20 +144,6 @@ internal sealed class RangeObservationExchange : IRangeObservationPeer
         }
     }
 
-    private async ValueTask<RangeObservationFrame?> RequestAsync(
-        string node, string self, RangeObservationFrame request, CancellationToken token)
-    {
-        if (string.Equals(node, self, StringComparison.Ordinal))
-            return Observe(self, request, token);
-
-        using var channel = _peers.LeaseChannel(node, token);
-        return await channel.Client.SendAsync(PeerOperation.RangeObservation, request, RangeObservationFrame.Parser, channel.Token).ConfigureAwait(false);
-    }
-
-    private bool Current(CatalogCheckpoint snapshot) =>
-        _catalog.Current is { } current && current.ClusterId == snapshot.ClusterId &&
-        current.Revision == snapshot.Revision && current.Ranges?.Revision == snapshot.Ranges?.Revision;
-
     private bool Coordinator(string peer, ulong term)
     {
         return !_registry.TryGetState(CatalogLogCommand.GroupId, out var election)
@@ -182,25 +151,35 @@ internal sealed class RangeObservationExchange : IRangeObservationPeer
             : CurrentLeader(CatalogLogCommand.GroupId, election, peer, term, false);
     }
 
+    private bool Current(CatalogCheckpoint snapshot) => _catalog.Current is { } current && current.ClusterId == snapshot.ClusterId && current.Revision == snapshot.Revision &&
+                                                        current.Ranges?.Revision == snapshot.Ranges?.Revision;
+
+    private bool CurrentLeader(string id, ReplicaGroupState election, string leader, ulong term, bool data)
+    {
+        var view = election.ReadRoute();
+        var (_, hasAuthority, hasMajorityContact, observedTerm) = election.ObserveStatus();
+        return hasAuthority == view.HasAuthority && observedTerm <= term && MatchesLeader(in view, _catalog.LocalNodeId, leader, term, hasMajorityContact) &&
+               (!data || !view.HasAuthority || _registry.EligibilityFor(id).AllCanCountInWriteQuorum());
+    }
+
     private bool Live(RangeObservation sample)
     {
         foreach (var group in sample.Resources.Groups)
         {
             var id = group.GroupId.ToString("N");
-            if (!_registry.TryGetState(id, out var election) || group.LeaderId == null ||
-                !CurrentLeader(id, election, group.LeaderId, group.Term, true))
+            if (!_registry.TryGetState(id, out var election) || group.LeaderId == null || !CurrentLeader(id, election, group.LeaderId, group.Term, true))
                 return false;
         }
 
         return true;
     }
 
-    private bool CurrentLeader(string id, ReplicaGroupState election, string leader, ulong term, bool data)
+    private async ValueTask<RangeObservationFrame?> RequestAsync(string node, string self, RangeObservationFrame request, CancellationToken token)
     {
-        var view = election.ReadRoute();
-        var (_, hasAuthority, hasMajorityContact, observedTerm) = election.ObserveStatus();
-        return hasAuthority == view.HasAuthority && observedTerm <= term &&
-            MatchesLeader(in view, _catalog.LocalNodeId, leader, term, hasMajorityContact) &&
-            (!data || !view.HasAuthority || _registry.EligibilityFor(id).AllCanCountInWriteQuorum());
+        if (string.Equals(node, self, StringComparison.Ordinal))
+            return Observe(self, request, token);
+
+        using var channel = _peers.LeaseChannel(node, token);
+        return await channel.Client.SendAsync(PeerOperation.RangeObservation, request, RangeObservationFrame.Parser, channel.Token).ConfigureAwait(false);
     }
 }

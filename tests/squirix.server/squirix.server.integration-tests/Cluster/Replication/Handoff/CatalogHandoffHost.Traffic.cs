@@ -33,153 +33,6 @@ internal static partial class CatalogHandoffHost
     {
         private const string IsolatedCache = "isolated";
 
-        internal static async Task PlanAsync((ServerApplication App, Uri Address)[] nodes, int payloadKiB, int expected, CancellationToken token)
-        {
-            const string cache = "byte-plan";
-            var catalog = nodes[0].App.Services.Require<CatalogHostState>();
-            await catalog.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
-            var view = catalog.Current!;
-            var route = view.Ranges!.Routes[0];
-            var target = Other(view.Groups!, route.Owner);
-            var owner = await FindLeaderAsync(nodes, route.Owner.ToString("N"), null, token);
-            await WaitForCatalogAsync(owner, view.Revision, token);
-            var services = owner.App.Services;
-            var planner = CreatePlanner(services);
-            var range = new RangeTransferIdentity(
-                view.ClusterId,
-                Guid.NewGuid(),
-                Guid.NewGuid(),
-                route,
-                route.Start,
-                route.End,
-                target,
-                RangeDecisionLedger.Configuration(view, route.Owner),
-                RangeDecisionLedger.Configuration(view, target),
-                null,
-                null);
-            var keys = OrderedKeys(in route);
-            using var channel = CreateBinaryChannel(owner.Address);
-            var client = new CacheWireClient(channel);
-            var value = new CacheValue { BinaryValue = new byte[payloadKiB * 1024] };
-            foreach (var key in keys)
-            {
-                var write = new SetEntryAsyncRequest
-                {
-                    CacheName = cache,
-                    Key = key,
-                    OperationId = RpcOperationIdentity.New(),
-                    Entry = new CacheEntryWire { Value = value },
-                };
-                _ = await client.SetEntryAsync(write, cancellationToken: token);
-            }
-
-            var image = owner.Committer.Applier.RangePrefix!.Image;
-            var single = await planner.PlanBatchAsync(range, image, 1, ReplicaTransferOptions.EntryBatchTargetBytes, token);
-            _ = await Assert.That(single.Through).IsEqualTo(HandoffBoundary.FromKey(cache, Encoding.UTF8.GetBytes(keys[0])));
-            var first = await planner.PlanBatchAsync(range, image, HandoffFields.MaximumPlannedKeys, ReplicaTransferOptions.EntryBatchTargetBytes, token);
-
-            // Seven full MiB leave no room for the wire framing and per-key retry records.
-            const int budget = 7 * 1024 * 1024;
-            _ = await Assert.That((first.Count, first.More, ReplicaTransferOptions.EntryBatchTargetBytes)).IsEqualTo((expected, true, budget)).Because($"first batch charged {first.Bytes} bytes");
-            _ = await Assert.That(first.Through).IsEqualTo(HandoffBoundary.FromKey(cache, Encoding.UTF8.GetBytes(keys[expected - 1])));
-            _ = await Assert.That(first.Bytes <= budget && first.Bytes > expected * payloadKiB * 1024L).IsTrue();
-            _ = await Assert.That(first.Bytes + (payloadKiB * 1024L)).IsGreaterThan(long.CreateChecked(budget));
-            var tail = await planner.PlanBatchAsync(
-                range with { After = first.Through },
-                image,
-                HandoffFields.MaximumPlannedKeys,
-                ReplicaTransferOptions.EntryBatchTargetBytes,
-                token);
-            _ = await Assert.That((tail.Count, tail.More, tail.Through == null)).IsEqualTo((keys.Length - expected, false, true));
-        }
-
-        internal static async Task VerifyAsync((ServerApplication App, Uri Address)[] nodes, CursorHosts control, CancellationToken token, ReplicaNetworkFaults? lag = null)
-        {
-            var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
-            var catalog = metadata.App.Services.Require<CatalogHostState>();
-            await catalog.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
-            var view = catalog.Current!;
-            var parent = view.Ranges!.Routes[0];
-            var target = Other(view.Groups!, parent.Owner);
-            var source = await FindLeaderAsync(nodes, parent.Owner.ToString("N"), null, token);
-            await WaitForCatalogAsync(source, view.Revision, token);
-            var key = KeyInRange(in parent, "shared");
-            var second = KeyInRange(in parent, "second");
-            var absent = KeyInRange(in parent, "blocked");
-            var foreign = KeyInRange(view.Ranges.Routes.First(route => route.Owner != parent.Owner), "foreign");
-            var compare = KeyInRange(in parent, "compare");
-            var expiry = await StoreIsolatedAsync((source.Address, source.App), key, token);
-            var remove = new AtomicRemoveRequest { CacheName = CursorWire.Cache, OperationId = RpcOperationIdentity.New(), Keys = { key, second } };
-            var dropped = await PrepareLostCreateAsync(source, compare, parent, token);
-
-            await using var ingress = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(source.App), token);
-            await VerifyIngressAsync(ingress, source, parent.Epoch, (key, second, foreign), remove, token);
-            await CursorWire.WriteNativeAsync(source, parent.Epoch, key, "new-one", token);
-            await CursorWire.WriteNativeAsync(source, parent.Epoch, second, "new-two", token);
-            var receiver = await MoveTrafficAsync(nodes, metadata, catalog, (parent, target, view.ClusterId), (key, second, absent), token);
-            var moved = catalog.Current!;
-            var expected = (key, second, absent, compare, expiry, view.ClusterId);
-            await VerifyMovedAsync(receiver, parent.Epoch + 1, moved.Revision, expected, remove, token);
-            using (var writer = CreateBinaryChannel(receiver.Address))
-                await VerifyCreateReplayAsync(new CacheWireClient(writer), dropped, token);
-            _ = await Assert.That(NativeRangeAuthority.TryResolve(moved, CursorWire.Cache, key, out var route)).IsTrue();
-            var reverse = await CursorHandoff.ReserveRangeAsync(metadata, route.Parent, parent.Owner, Guid.NewGuid(), null, null, token);
-            var returned = await TransferRunner.ResumeRangeAsync(nodes, null, reverse, catalog.Current!.Revision, key, token);
-            var revision = catalog.Current.Revision;
-            await VerifyMovedAsync(returned, parent.Epoch + 2, revision, expected, remove, token);
-            await VerifyRestartAsync(nodes, control, (parent, revision), expected, remove, lag, token);
-        }
-
-        internal static async Task VerifyRestartAsync(
-            (ServerApplication App, Uri Address)[] nodes,
-            CursorHosts control,
-            (RangeRoute Parent, ulong Revision) before,
-            (string Key, string Second, string Absent, string Compare, DateTime Expiry, Guid Cluster) expected,
-            AtomicRemoveRequest remove,
-            ReplicaNetworkFaults? lag,
-            CancellationToken token)
-        {
-            var (parent, revision) = before;
-            var group = parent.Owner.ToString("N");
-            if (lag != null)
-            {
-                // A quorum can finish the return move before n3 applies it. Isolate only
-                // after the common restart point, so n3 misses the new catalog term.
-                await (nodes, revision).WaitUntilAsync(static state => HasAppliedCatalog(state.nodes, state.revision), token);
-                _ = lag.Connect("n1", "n2");
-                lag.AdmitOnlyCandidate(group, "n3");
-            }
-
-            await control.RestartWithoutGenesisAsync(token);
-            var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
-            await WaitForCatalogAsync(metadata, revision, token);
-            var scan = await ReadScanAtAsync(metadata.Address, expected.Cluster, token);
-            _ = await Assert.That(scan.Revision).IsGreaterThanOrEqualTo(revision);
-            var restored = await FindLeaderAsync(nodes, group, null, token);
-            if (lag != null)
-            {
-                try
-                {
-                    await WaitForCatalogAsync(restored, revision, token);
-                    var local = restored.App.Services.Require<CatalogHostState>();
-                    _ = await Assert.That(local.LocalNodeId).IsEqualTo("n3");
-                    _ = await Assert.That(local.Current!.Revision).IsLessThan(scan.Revision);
-                    var pending = ReadScanAtAsync(restored.Address, expected.Cluster, token, scan.Revision, group);
-                    var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(10), TimeProvider.System, token);
-                    _ = await Assert.That((refusal.StatusCode, refusal.Message)).IsEqualTo(
-                        (FrameStatus.Unavailable, ClusterScanContract.CatalogRevisionBehindDetail));
-                }
-                finally
-                {
-                    lag.RestoreCandidates();
-                    lag.Heal();
-                }
-            }
-
-            await WaitForCatalogAsync(restored, scan.Revision, token);
-            await VerifyMovedAsync(restored, parent.Epoch + 2, scan.Revision, expected, remove, token);
-        }
-
         internal static async Task CreateAndUpdateAsync(CacheWireClient client, string key, CancellationToken token)
         {
             var create = new TryAddEntryAsyncRequest
@@ -232,6 +85,104 @@ internal static partial class CatalogHandoffHost
             return request;
         }
 
+        internal static async Task PlanAsync((ServerApplication App, Uri Address)[] nodes, int payloadKiB, int expected, CancellationToken token)
+        {
+            const string cache = "byte-plan";
+            var catalog = nodes[0].App.Services.Require<CatalogHostState>();
+            await catalog.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
+            var view = catalog.Current!;
+            var route = view.Ranges!.Routes[0];
+            var target = Other(view.Groups!, route.Owner);
+            var owner = await FindLeaderAsync(nodes, route.Owner.ToString("N"), null, token);
+            await WaitForCatalogAsync(owner, view.Revision, token);
+            var services = owner.App.Services;
+            var planner = CreatePlanner(services);
+            var range = new RangeTransferIdentity(
+                view.ClusterId,
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                route,
+                route.Start,
+                route.End,
+                target,
+                RangeDecisionLedger.Configuration(view, route.Owner),
+                RangeDecisionLedger.Configuration(view, target),
+                null,
+                null);
+            var keys = OrderedKeys(in route);
+            using var channel = CreateBinaryChannel(owner.Address);
+            var client = new CacheWireClient(channel);
+            var value = new CacheValue { BinaryValue = new byte[payloadKiB * 1024] };
+            foreach (var key in keys)
+            {
+                var write = new SetEntryAsyncRequest
+                {
+                    CacheName = cache,
+                    Key = key,
+                    OperationId = RpcOperationIdentity.New(),
+                    Entry = new CacheEntryWire { Value = value },
+                };
+                _ = await client.SetEntryAsync(write, cancellationToken: token);
+            }
+
+            var image = owner.Committer.Applier.RangePrefix!.Image;
+            var single = await planner.PlanBatchAsync(range, image, 1, ReplicaTransferOptions.EntryBatchTargetBytes, token);
+            _ = await Assert.That(single.Through).IsEqualTo(HandoffBoundary.FromKey(cache, Encoding.UTF8.GetBytes(keys[0])));
+            var first = await planner.PlanBatchAsync(range, image, HandoffFields.MaximumPlannedKeys, ReplicaTransferOptions.EntryBatchTargetBytes, token);
+
+            // Seven full MiB leave no room for the wire framing and per-key retry records.
+            const int budget = 7 * 1024 * 1024;
+            _ = await Assert.That((first.Count, first.More, ReplicaTransferOptions.EntryBatchTargetBytes)).IsEqualTo((expected, true, budget))
+                            .Because($"first batch charged {first.Bytes} bytes");
+            _ = await Assert.That(first.Through).IsEqualTo(HandoffBoundary.FromKey(cache, Encoding.UTF8.GetBytes(keys[expected - 1])));
+            _ = await Assert.That(first.Bytes <= budget && first.Bytes > expected * payloadKiB * 1024L).IsTrue();
+            _ = await Assert.That(first.Bytes + (payloadKiB * 1024L)).IsGreaterThan(long.CreateChecked(budget));
+            var tail = await planner.PlanBatchAsync(
+                range with { After = first.Through },
+                image,
+                HandoffFields.MaximumPlannedKeys,
+                ReplicaTransferOptions.EntryBatchTargetBytes,
+                token);
+            _ = await Assert.That((tail.Count, tail.More, tail.Through == null)).IsEqualTo((keys.Length - expected, false, true));
+        }
+
+        internal static async Task VerifyAsync((ServerApplication App, Uri Address)[] nodes, CursorHosts control, CancellationToken token, ReplicaNetworkFaults? lag = null)
+        {
+            var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
+            var catalog = metadata.App.Services.Require<CatalogHostState>();
+            await catalog.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
+            var view = catalog.Current!;
+            var parent = view.Ranges!.Routes[0];
+            var target = Other(view.Groups!, parent.Owner);
+            var source = await FindLeaderAsync(nodes, parent.Owner.ToString("N"), null, token);
+            await WaitForCatalogAsync(source, view.Revision, token);
+            var key = KeyInRange(in parent, "shared");
+            var second = KeyInRange(in parent, "second");
+            var absent = KeyInRange(in parent, "blocked");
+            var foreign = KeyInRange(view.Ranges.Routes.First(route => route.Owner != parent.Owner), "foreign");
+            var compare = KeyInRange(in parent, "compare");
+            var expiry = await StoreIsolatedAsync((source.Address, source.App), key, token);
+            var remove = new AtomicRemoveRequest { CacheName = CursorWire.Cache, OperationId = RpcOperationIdentity.New(), Keys = { key, second } };
+            var dropped = await PrepareLostCreateAsync(source, compare, parent, token);
+
+            await using var ingress = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(source.App), token);
+            await VerifyIngressAsync(ingress, source, parent.Epoch, (key, second, foreign), remove, token);
+            await CursorWire.WriteNativeAsync(source, parent.Epoch, key, "new-one", token);
+            await CursorWire.WriteNativeAsync(source, parent.Epoch, second, "new-two", token);
+            var receiver = await MoveTrafficAsync(nodes, metadata, catalog, (parent, target, view.ClusterId), (key, second, absent), token);
+            var moved = catalog.Current!;
+            var expected = (key, second, absent, compare, expiry, view.ClusterId);
+            await VerifyMovedAsync(receiver, parent.Epoch + 1, moved.Revision, expected, remove, token);
+            using (var writer = CreateBinaryChannel(receiver.Address))
+                await VerifyCreateReplayAsync(new CacheWireClient(writer), dropped, token);
+            _ = await Assert.That(NativeRangeAuthority.TryResolve(moved, CursorWire.Cache, key, out var route)).IsTrue();
+            var reverse = await CursorHandoff.ReserveRangeAsync(metadata, route.Parent, parent.Owner, Guid.NewGuid(), null, null, token);
+            var returned = await TransferRunner.ResumeRangeAsync(nodes, null, reverse, catalog.Current!.Revision, key, token);
+            var revision = catalog.Current.Revision;
+            await VerifyMovedAsync(returned, parent.Epoch + 2, revision, expected, remove, token);
+            await VerifyRestartAsync(nodes, control, (parent, revision), expected, remove, lag, token);
+        }
+
         internal static async Task VerifyCreateReplayAsync(CacheWireClient target, TryAddEntryAsyncRequest request, CancellationToken token)
         {
             var read = new GetValueAsyncRequest { CacheName = request.CacheName, Key = request.Key };
@@ -239,18 +190,69 @@ internal static partial class CatalogHandoffHost
             var remove = new RemoveAsyncRequest { CacheName = request.CacheName, Key = request.Key, OperationId = RpcOperationIdentity.New() };
             _ = await Assert.That((await target.RemoveAsync(remove, cancellationToken: token)).Removed).IsTrue();
             _ = await Assert.That((await target.AddEntryIfAbsentAsync(request, cancellationToken: token)).Added).IsTrue();
-            _ = await Assert.That((await target.GetValueAsync(read, cancellationToken: token)).Found).IsFalse().Because("replaying the retained operation must not resurrect the deleted key");
+            _ = await Assert.That((await target.GetValueAsync(read, cancellationToken: token)).Found).IsFalse()
+                            .Because("replaying the retained operation must not resurrect the deleted key");
             request.OperationId = RpcOperationIdentity.New();
             _ = await Assert.That((await target.AddEntryIfAbsentAsync(request, cancellationToken: token)).Added).IsTrue();
             _ = await Assert.That((await target.GetValueAsync(read, cancellationToken: token)).Value?.StringValue).IsEqualTo("created-on-source");
         }
 
-        private static async Task<TryAddEntryAsyncRequest> PrepareLostCreateAsync(Authority source, string compare, RangeRoute parent, CancellationToken token)
+        internal static async Task VerifyRestartAsync(
+            (ServerApplication App, Uri Address)[] nodes,
+            CursorHosts control,
+            (RangeRoute Parent, ulong Revision) before,
+            (string Key, string Second, string Absent, string Compare, DateTime Expiry, Guid Cluster) expected,
+            AtomicRemoveRequest remove,
+            ReplicaNetworkFaults? lag,
+            CancellationToken token)
         {
-            using var writer = CreateBinaryChannel(source.Address);
-            var client = new CacheWireClient(writer);
-            await CreateAndUpdateAsync(client, compare, token);
-            return await DropCreateReplyAsync(client, source.Address, KeyInRange(in parent, "lost"), token);
+            var (parent, revision) = before;
+            var group = parent.Owner.ToString("N");
+            if (lag != null)
+            {
+                // A quorum can finish the return move before n3 applies it. Isolate only
+                // after the common restart point, so n3 misses the new catalog term.
+                await (nodes, revision).WaitUntilAsync(static state => HasAppliedCatalog(state.nodes, state.revision), token);
+                _ = lag.Connect("n1", "n2");
+                lag.AdmitOnlyCandidate(group, "n3");
+            }
+
+            await control.RestartWithoutGenesisAsync(token);
+            var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
+            await WaitForCatalogAsync(metadata, revision, token);
+            var scan = await ReadScanAtAsync(metadata.Address, expected.Cluster, token);
+            _ = await Assert.That(scan.Revision).IsGreaterThanOrEqualTo(revision);
+            var restored = await FindLeaderAsync(nodes, group, null, token);
+            if (lag != null)
+            {
+                try
+                {
+                    await WaitForCatalogAsync(restored, revision, token);
+                    var local = restored.App.Services.Require<CatalogHostState>();
+                    _ = await Assert.That(local.LocalNodeId).IsEqualTo("n3");
+                    _ = await Assert.That(local.Current!.Revision).IsLessThan(scan.Revision);
+                    var pending = ReadScanAtAsync(restored.Address, expected.Cluster, token, scan.Revision, group);
+                    var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+                    _ = await Assert.That((refusal.StatusCode, refusal.Message)).IsEqualTo((FrameStatus.Unavailable, ClusterScanContract.CatalogRevisionBehindDetail));
+                }
+                finally
+                {
+                    lag.RestoreCandidates();
+                    lag.Heal();
+                }
+            }
+
+            await WaitForCatalogAsync(restored, scan.Revision, token);
+            await VerifyMovedAsync(restored, parent.Epoch + 2, scan.Revision, expected, remove, token);
+        }
+
+        private static RangeTransferPayload CreatePlanner(IServiceProvider services)
+        {
+            var inventory = services.Require<NodeCache<SlotValue>>().RangeKeys();
+            var reader = services.Require<ICacheRawReader<StoredValue>>();
+            return services.Require<OwnerCache>().Value is IReplicaCacheMutations<StoredValue> mutations
+                ? new RangeTransferPayload(inventory, reader, mutations)
+                : throw new InvalidOperationException("The range planner requires replica mutations from the owner cache.");
         }
 
         private static async Task<Authority> MoveTrafficAsync(
@@ -274,8 +276,103 @@ internal static partial class CatalogHandoffHost
             return await TransferRunner.ResumeRangeAsync(nodes, null, forward, catalog.Current.Revision, key, token);
         }
 
+        private static string[] OrderedKeys(in RangeRoute route)
+        {
+            var keys = new string[10];
+            var order = new (ulong Hash, int Index)[keys.Length];
+            for (var i = 0; i < keys.Length; i++)
+            {
+                keys[i] = KeyInRange(in route, $"bytes-{i}");
+                order[i] = (RangePartitioner.Hash(keys[i]), i);
+            }
+
+            Array.Sort(order, keys);
+            return keys;
+        }
+
+        private static async Task<TryAddEntryAsyncRequest> PrepareLostCreateAsync(Authority source, string compare, RangeRoute parent, CancellationToken token)
+        {
+            using var writer = CreateBinaryChannel(source.Address);
+            var client = new CacheWireClient(writer);
+            await CreateAndUpdateAsync(client, compare, token);
+            return await DropCreateReplyAsync(client, source.Address, KeyInRange(in parent, "lost"), token);
+        }
+
+        private static async Task<DateTime> ReadIsolatedExpiryAsync((Uri Endpoint, ServerApplication Host) node, string key, CancellationToken token)
+        {
+            using var channel = CreateBinaryChannel(node.Endpoint);
+            var request = new GetEntryAsyncRequest { CacheName = IsolatedCache, Key = key };
+            var response = await new CacheWireClient(channel).GetEntryAsync(request, cancellationToken: token);
+            _ = await Assert.That((response.Found, response.Entry?.Value?.StringValue)).IsEqualTo((true, "isolated-value"));
+            _ = await Assert.That(response.Remaining > TimeSpan.Zero).IsTrue();
+            var stored = await node.Host.Services.Require<OwnerCache>().Value.GetEntryAsync(new CacheKey(IsolatedCache, key), token);
+            _ = await Assert.That(stored?.ExpiresUtc).IsNotNull();
+            return ThrowHelper.Required(stored, "Missing stored entry.").ExpiresUtc.GetValueOrDefault();
+        }
+
+        private static Task<ClusterScanResponse> ReadScanAsync(PublicBinaryChannel channel, Guid cluster, CancellationToken token, ulong revision = 0, string group = "")
+        {
+            var request = new ClusterScanRequest
+            {
+                CacheName = "resp",
+                ClusterId = cluster.ToString("N"),
+                GroupId = group,
+                Revision = revision,
+                Limit = 16,
+            };
+            return channel.ExchangeAsync(BinaryOperation.ClusterScan, request, ClusterScanResponse.Parser, null, token);
+        }
+
+        private static async Task<ClusterScanResponse> ReadScanAtAsync(Uri endpoint, Guid cluster, CancellationToken token, ulong revision = 0, string group = "")
+        {
+            using var channel = CreateBinaryChannel(endpoint);
+            return await ReadScanAsync(channel, cluster, token, revision, group);
+        }
+
+        private static async Task RemoveAsync(Authority leader, ulong epoch, string key, AtomicRemoveRequest remove, CancellationToken token)
+        {
+            using var channel = CreateBinaryChannel(leader.Address);
+            var hint = CursorWire.DirectHint(leader, CursorWire.Cache, key, epoch);
+            var answer = await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.AtomicRemove, remove, AtomicRemoveResponse.Parser, token);
+            _ = await Assert.That(answer.Removed).IsEqualTo(2U);
+        }
+
+        private static async Task<DateTime> StoreIsolatedAsync((Uri Endpoint, ServerApplication Host) node, string key, CancellationToken token)
+        {
+            using var channel = CreateBinaryChannel(node.Endpoint);
+            var client = new CacheWireClient(channel);
+            var expiry = TimeProvider.System.GetUtcNow().UtcDateTime.AddMinutes(10);
+            var write = new SetEntryAsyncRequest
+            {
+                CacheName = IsolatedCache,
+                Key = key,
+                OperationId = RpcOperationIdentity.New(),
+                Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "isolated-value" }, ExpiresUtc = expiry },
+            };
+            _ = await client.SetEntryAsync(write, cancellationToken: token);
+            var stored = await ReadIsolatedExpiryAsync(node, key, token);
+            _ = await Assert.That(Math.Abs(stored.Ticks - expiry.Ticks)).IsLessThan(TimeSpan.TicksPerMillisecond);
+            return stored;
+        }
+
+        private static async Task VerifyFrozenScanAsync(Uri metadata, Guid cluster, ulong priorRevision, CancellationToken token)
+        {
+            var expired = ReadScanAtAsync(metadata, cluster, token, priorRevision);
+            var stale = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(expired, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That((stale.StatusCode, stale.Message)).IsEqualTo((FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail));
+
+            var current = ReadScanAtAsync(metadata, cluster, token);
+            var frozen = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(current, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That((frozen.StatusCode, frozen.Message)).IsEqualTo((FrameStatus.Aborted, ClusterScanContract.TransferActiveDetail));
+        }
+
         private static async Task VerifyIngressAsync(
-            RespSocketProbe ingress, Authority source, ulong epoch, (string Key, string Second, string Foreign) keys, AtomicRemoveRequest remove, CancellationToken token)
+            RespSocketProbe ingress,
+            Authority source,
+            ulong epoch,
+            (string Key, string Second, string Foreign) keys,
+            AtomicRemoveRequest remove,
+            CancellationToken token)
         {
             var (key, second, foreign) = keys;
             _ = await Assert.That(await ingress.SendAsync(token, "SET", key, "one")).IsEqualTo("+OK");
@@ -287,14 +384,6 @@ internal static partial class CatalogHandoffHost
             await CursorWire.WriteNativeAsync(source, epoch, key, "one", token);
             await CursorWire.WriteNativeAsync(source, epoch, second, "two", token);
             await RemoveAsync(source, epoch, key, remove, token);
-        }
-
-        private static async Task RemoveAsync(Authority leader, ulong epoch, string key, AtomicRemoveRequest remove, CancellationToken token)
-        {
-            using var channel = CreateBinaryChannel(leader.Address);
-            var hint = CursorWire.DirectHint(leader, CursorWire.Cache, key, epoch);
-            var answer = await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.AtomicRemove, remove, AtomicRemoveResponse.Parser, token);
-            _ = await Assert.That(answer.Removed).IsEqualTo(2U);
         }
 
         private static async Task VerifyMovedAsync(
@@ -328,93 +417,6 @@ internal static partial class CatalogHandoffHost
             _ = await Assert.That(page.Revision).IsEqualTo(expectedRevision);
             _ = await Assert.That(page.Keys.Contains(key) && page.Keys.Contains(second)).IsTrue();
             _ = await Assert.That(page.Keys.Contains(absent)).IsFalse();
-        }
-
-        private static RangeTransferPayload CreatePlanner(IServiceProvider services)
-        {
-            var inventory = services.Require<NodeCache<SlotValue>>().RangeKeys();
-            var reader = services.Require<ICacheRawReader<StoredValue>>();
-            return services.Require<OwnerCache>().Value is IReplicaCacheMutations<StoredValue> mutations
-                ? new RangeTransferPayload(inventory, reader, mutations)
-                : throw new InvalidOperationException("The range planner requires replica mutations from the owner cache.");
-        }
-
-        private static string[] OrderedKeys(in RangeRoute route)
-        {
-            var keys = new string[10];
-            var order = new (ulong Hash, int Index)[keys.Length];
-            for (var i = 0; i < keys.Length; i++)
-            {
-                keys[i] = KeyInRange(in route, $"bytes-{i}");
-                order[i] = (RangePartitioner.Hash(keys[i]), i);
-            }
-
-            Array.Sort(order, keys);
-            return keys;
-        }
-
-        private static async Task VerifyFrozenScanAsync(Uri metadata, Guid cluster, ulong priorRevision, CancellationToken token)
-        {
-            var expired = ReadScanAtAsync(metadata, cluster, token, priorRevision);
-            var stale = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(expired, TimeSpan.FromSeconds(10), TimeProvider.System, token);
-            _ = await Assert.That((stale.StatusCode, stale.Message)).IsEqualTo(
-                (FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail));
-
-            var current = ReadScanAtAsync(metadata, cluster, token);
-            var frozen = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(current, TimeSpan.FromSeconds(10), TimeProvider.System, token);
-            _ = await Assert.That((frozen.StatusCode, frozen.Message)).IsEqualTo(
-                (FrameStatus.Aborted, ClusterScanContract.TransferActiveDetail));
-        }
-
-        private static async Task<ClusterScanResponse> ReadScanAtAsync(
-            Uri endpoint, Guid cluster, CancellationToken token, ulong revision = 0, string group = "")
-        {
-            using var channel = CreateBinaryChannel(endpoint);
-            return await ReadScanAsync(channel, cluster, token, revision, group);
-        }
-
-        private static Task<ClusterScanResponse> ReadScanAsync(
-            PublicBinaryChannel channel, Guid cluster, CancellationToken token, ulong revision = 0, string group = "")
-        {
-            var request = new ClusterScanRequest
-            {
-                CacheName = "resp",
-                ClusterId = cluster.ToString("N"),
-                GroupId = group,
-                Revision = revision,
-                Limit = 16,
-            };
-            return channel.ExchangeAsync(BinaryOperation.ClusterScan, request, ClusterScanResponse.Parser, null, token);
-        }
-
-        private static async Task<DateTime> StoreIsolatedAsync((Uri Endpoint, ServerApplication Host) node, string key, CancellationToken token)
-        {
-            using var channel = CreateBinaryChannel(node.Endpoint);
-            var client = new CacheWireClient(channel);
-            var expiry = TimeProvider.System.GetUtcNow().UtcDateTime.AddMinutes(10);
-            var write = new SetEntryAsyncRequest
-            {
-                CacheName = IsolatedCache,
-                Key = key,
-                OperationId = RpcOperationIdentity.New(),
-                Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "isolated-value" }, ExpiresUtc = expiry },
-            };
-            _ = await client.SetEntryAsync(write, cancellationToken: token);
-            var stored = await ReadIsolatedExpiryAsync(node, key, token);
-            _ = await Assert.That(Math.Abs(stored.Ticks - expiry.Ticks)).IsLessThan(TimeSpan.TicksPerMillisecond);
-            return stored;
-        }
-
-        private static async Task<DateTime> ReadIsolatedExpiryAsync((Uri Endpoint, ServerApplication Host) node, string key, CancellationToken token)
-        {
-            using var channel = CreateBinaryChannel(node.Endpoint);
-            var request = new GetEntryAsyncRequest { CacheName = IsolatedCache, Key = key };
-            var response = await new CacheWireClient(channel).GetEntryAsync(request, cancellationToken: token);
-            _ = await Assert.That((response.Found, response.Entry?.Value?.StringValue)).IsEqualTo((true, "isolated-value"));
-            _ = await Assert.That(response.Remaining > TimeSpan.Zero).IsTrue();
-            var stored = await node.Host.Services.Require<OwnerCache>().Value.GetEntryAsync(new CacheKey(IsolatedCache, key), token);
-            _ = await Assert.That(stored?.ExpiresUtc).IsNotNull();
-            return ThrowHelper.Required(stored, "Missing stored entry.").ExpiresUtc.GetValueOrDefault();
         }
     }
 }

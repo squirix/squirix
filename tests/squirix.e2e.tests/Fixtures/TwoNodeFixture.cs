@@ -61,10 +61,9 @@ public sealed class TwoNodeFixture : IAsyncInitializer, IAsyncDisposable
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The cache facade.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the fixture is not initialized.</exception>
-    internal ValueTask<ICache<T>> GetCacheAAsync<T>(CancellationToken cancellationToken) =>
-        _clientA is { } client
-            ? client.GetCacheAsync<T>("orders", cancellationToken)
-            : throw new InvalidOperationException("Fixture is not initialized.");
+    internal ValueTask<ICache<T>> GetCacheAAsync<T>(CancellationToken cancellationToken) => _clientA is { } client
+        ? client.GetCacheAsync<T>("orders", cancellationToken)
+        : throw new InvalidOperationException("Fixture is not initialized.");
 
     private static TwoNodeNamedCaches<object?> ThrowFixtureNotInitialized() => throw new InvalidOperationException("Fixture is not initialized.");
 }

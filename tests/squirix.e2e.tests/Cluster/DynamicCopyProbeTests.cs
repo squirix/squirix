@@ -15,13 +15,9 @@ public sealed class DynamicCopyProbeTests
     public async Task RequiresExactCaughtUpCopy()
     {
         using var details = JsonDocument.Parse(
-            """{"replicaGroups":[""" +
-            """{"groupId":"other","copies":[{"nodeId":"old","state":"ready","lagEntries":0}]},""" +
-            """{"groupId":"target","copies":[""" +
-            """{"nodeId":"fresh","state":"ready","lagEntries":0},""" +
-            """{"nodeId":"old","state":"ready","lagEntries":1},""" +
-            """{"nodeId":"joining","state":"catching-up","lagEntries":0}]},""" +
-            """{"groupId":"follower","copies":[]}]}""");
+            """{"replicaGroups":[""" + """{"groupId":"other","copies":[{"nodeId":"old","state":"ready","lagEntries":0}]},""" + """{"groupId":"target","copies":[""" +
+            """{"nodeId":"fresh","state":"ready","lagEntries":0},""" + """{"nodeId":"old","state":"ready","lagEntries":1},""" +
+            """{"nodeId":"joining","state":"catching-up","lagEntries":0}]},""" + """{"groupId":"follower","copies":[]}]}""");
         var view = details.RootElement;
         _ = await Assert.That(DynamicCopyProbe.Inspect(view, "target", "fresh").Current).IsTrue();
         _ = await Assert.That(DynamicCopyProbe.Inspect(view, "target", "old").Current).IsFalse();

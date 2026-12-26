@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Core;
 using Squirix.Internal.Cluster.Observability;
 using Squirix.Internal.Cluster.Reliability;
 using Squirix.Internal.Cluster.Transport;
@@ -23,6 +24,17 @@ internal sealed partial class NativeClusterClient
         internal KeyScan(NativeClusterClient client)
         {
             _client = client;
+        }
+
+        internal async Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(string cacheName, CancellationToken token)
+        {
+            var view = await PrepareAsync(cacheName, null, BeginBudget(), token).ConfigureAwait(false);
+            var groups = view.ServingGroups();
+            var results = new Task<CacheClearGroupResult>[groups.Length];
+            for (var i = 0; i < groups.Length; i++)
+                results[i] = ClearGroupAsync(view, groups[i], cacheName, token);
+
+            return [.. await Task.WhenAll(results).ConfigureAwait(false)];
         }
 
         internal async Task<CacheScanPage> ReadAsync(string cacheName, int limit, string? cursor, CancellationToken token)
@@ -64,16 +76,32 @@ internal sealed partial class NativeClusterClient
             return new CacheScanPage(keys.ToImmutable(), next);
         }
 
-        internal async Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(string cacheName, CancellationToken token)
-        {
-            var view = await PrepareAsync(cacheName, null, BeginBudget(), token).ConfigureAwait(false);
-            var groups = view.ServingGroups();
-            var results = new Task<CacheClearGroupResult>[groups.Length];
-            for (var i = 0; i < groups.Length; i++)
-                results[i] = ClearGroupAsync(view, groups[i], cacheName, token);
+        private static SquirixTransportException ChangedScanRevision() =>
+            new(new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterScanContract.RevisionChangedDetail));
 
-            return [.. await Task.WhenAll(results).ConfigureAwait(false)];
+        private static bool IsValidPage(ClusterScanResponse page, NativeClusterTopology view, string group, string after, int limit)
+        {
+            if (page.Revision != view.Revision)
+                throw ChangedScanRevision();
+
+            if (page.Keys.Count > limit || (page.More && string.CompareOrdinal(page.AfterKey, after) <= 0) ||
+                (page.AfterKey.Length != 0 && !KeyInputValidator.TryValidate(page.AfterKey, out _)))
+                return false;
+
+            var previous = after;
+            foreach (var key in CollectionsMarshal.AsSpan(page.Keys))
+            {
+                if (!KeyInputValidator.TryValidate(key, out _) || string.CompareOrdinal(key, previous) <= 0 || string.CompareOrdinal(key, page.AfterKey) > 0 ||
+                    !view.MayServe(key, group))
+                    return false;
+
+                previous = key;
+            }
+
+            return true;
         }
+
+        private static Uri NoScanLeader() => throw NoRoute();
 
         private static NativeScanCursor? ValidateCursor(string cacheName, string? cursor)
         {
@@ -86,37 +114,36 @@ internal sealed partial class NativeClusterClient
                 : throw new ArgumentException("The cluster scan cursor belongs to another cache.", nameof(cursor));
         }
 
-        private static bool IsValidPage(ClusterScanResponse page, NativeClusterTopology view, string group, string after, int limit)
-        {
-            if (page.Revision != view.Revision)
-                throw ChangedScanRevision();
-
-            if (page.Keys.Count > limit || (page.More && string.CompareOrdinal(page.AfterKey, after) <= 0) ||
-                (page.AfterKey.Length != 0 && !Core.KeyInputValidator.TryValidate(page.AfterKey, out _)))
-                return false;
-
-            var previous = after;
-            foreach (var key in CollectionsMarshal.AsSpan(page.Keys))
-            {
-                if (!Core.KeyInputValidator.TryValidate(key, out _) || string.CompareOrdinal(key, previous) <= 0 || string.CompareOrdinal(key, page.AfterKey) > 0 ||
-                    !view.MayServe(key, group))
-                    return false;
-
-                previous = key;
-            }
-
-            return true;
-        }
-
-        private static SquirixTransportException ChangedScanRevision() =>
-            new(new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterScanContract.RevisionChangedDetail));
-
-        private static Uri NoScanLeader() => throw NoRoute();
-
         private DeadlineBudget BeginBudget()
         {
             var clock = _client._fallback.Clock;
             return DeadlineBudget.Start((clock.GetUtcNow() + CallPolicyDefaults.OperationDeadline).UtcDateTime, clock);
+        }
+
+        private Task<CacheClearGroupResult> ClearGroupAsync(NativeClusterTopology view, string group, string cacheName, CancellationToken token) => RemoteClearGroup.RunAsync(
+            group,
+            (Scan: this, View: view, Group: group, Name: cacheName),
+            static (state, after, stopping) => state.Scan.ReadClearPageAsync(state.View, state.Group, state.Name, after, stopping),
+            static (state, key, stopping) => state.Scan.RemoveFromGroupAsync(state.View, state.Group, state.Name, key, stopping),
+            token);
+
+        private async ValueTask<ulong> FenceScanAsync(NativeClusterTopology view, string cacheName, ulong revision, DeadlineBudget budget, CancellationToken token)
+        {
+            var request = new ClusterScanRequest { CacheName = cacheName, ClusterId = view.Cluster.ToString("N"), Revision = revision };
+            foreach (var endpoint in view.Endpoints)
+            {
+                try
+                {
+                    var fence = await SendScanAsync(endpoint, request, in budget, token).ConfigureAwait(false);
+                    return fence.Revision != 0 && (revision == 0 || fence.Revision == revision) ? fence.Revision : throw ChangedScanRevision();
+                }
+                catch (SquirixTransportException error) when (error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded)
+                {
+                    // Only the catalog leader can confirm a revision with a majority.
+                }
+            }
+
+            throw NoRoute();
         }
 
         private async ValueTask<NativeClusterTopology> PrepareAsync(string cacheName, NativeScanCursor? previous, DeadlineBudget budget, CancellationToken token)
@@ -132,16 +159,7 @@ internal sealed partial class NativeClusterClient
             return revision == view.Revision ? view : throw NoRoute();
         }
 
-        private Task<CacheClearGroupResult> ClearGroupAsync(NativeClusterTopology view, string group, string cacheName, CancellationToken token) =>
-            RemoteClearGroup.RunAsync(
-                group,
-                (Scan: this, View: view, Group: group, Name: cacheName),
-                static (state, after, stopping) => state.Scan.ReadClearPageAsync(state.View, state.Group, state.Name, after, stopping),
-                static (state, key, stopping) => state.Scan.RemoveFromGroupAsync(state.View, state.Group, state.Name, key, stopping),
-                token);
-
-        private async ValueTask<ClusterScanResponse> ReadClearPageAsync(
-            NativeClusterTopology view, string group, string cacheName, string after, CancellationToken token)
+        private async ValueTask<ClusterScanResponse> ReadClearPageAsync(NativeClusterTopology view, string group, string cacheName, string after, CancellationToken token)
         {
             const int limit = ClusterScanContract.MaximumPageSize;
             var page = await ScanGroupAsync(view, group, cacheName, after, limit, BeginBudget(), token).ConfigureAwait(false);
@@ -150,8 +168,7 @@ internal sealed partial class NativeClusterClient
                 : throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.DataLoss, "Invalid cluster scan response."));
         }
 
-        private async ValueTask<bool> RemoveFromGroupAsync(
-            NativeClusterTopology view, string group, string cacheName, string key, CancellationToken token)
+        private async ValueTask<bool> RemoveFromGroupAsync(NativeClusterTopology view, string group, string cacheName, string key, CancellationToken token)
         {
             var current = Volatile.Read(ref _client._view);
             if (current?.Revision != view.Revision)
@@ -183,27 +200,6 @@ internal sealed partial class NativeClusterClient
                 RemoteRpcErrorMapper.Map(failure);
                 throw;
             }
-        }
-
-        private async ValueTask<ulong> FenceScanAsync(NativeClusterTopology view, string cacheName, ulong revision, DeadlineBudget budget, CancellationToken token)
-        {
-            var request = new ClusterScanRequest { CacheName = cacheName, ClusterId = view.Cluster.ToString("N"), Revision = revision };
-            foreach (var endpoint in view.Endpoints)
-            {
-                try
-                {
-                    var fence = await SendScanAsync(endpoint, request, in budget, token).ConfigureAwait(false);
-                    return fence.Revision != 0 && (revision == 0 || fence.Revision == revision)
-                        ? fence.Revision
-                        : throw ChangedScanRevision();
-                }
-                catch (SquirixTransportException error) when (error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded)
-                {
-                    // Only the catalog leader can confirm a revision with a majority.
-                }
-            }
-
-            throw NoRoute();
         }
 
         private async ValueTask<ClusterScanResponse> ScanGroupAsync(

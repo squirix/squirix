@@ -43,21 +43,7 @@ internal sealed class TriggerOptionsJsonConverter : JsonConverter<TriggerOptions
 
     private static double ReadDouble(JsonElement root, string name, double defaultValue) => TryFindProperty(root, name, out var element) ? ToDouble(element) : defaultValue;
 
-    private static double ToDouble(JsonElement element) => element.ValueKind switch
-    {
-        JsonValueKind.Number when element.TryGetDouble(out var number) => number,
-        JsonValueKind.String when double.TryParse(element.GetString(), NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var parsed) => parsed,
-        _ => throw new JsonException($"Cannot convert {element.ValueKind} to Double for TriggerOptions."),
-    };
-
     private static long ReadInt64(JsonElement root, string name, long defaultValue) => TryFindProperty(root, name, out var element) ? ToInt64(element) : defaultValue;
-
-    private static long ToInt64(JsonElement element) => element.ValueKind switch
-    {
-        JsonValueKind.Number when element.TryGetInt64(out var number) => number,
-        JsonValueKind.String when long.TryParse(element.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) => parsed,
-        _ => throw new JsonException($"Cannot convert {element.ValueKind} to Int64 for TriggerOptions."),
-    };
 
     private static TimeSpan ReadTimeSpan(JsonElement root, string name, TimeSpan defaultValue)
     {
@@ -82,6 +68,20 @@ internal sealed class TriggerOptionsJsonConverter : JsonConverter<TriggerOptions
 
         throw new JsonException($"Cannot convert {element.ValueKind} to TimeSpan for TriggerOptions.");
     }
+
+    private static double ToDouble(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.Number when element.TryGetDouble(out var number) => number,
+        JsonValueKind.String when double.TryParse(element.GetString(), NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var parsed) => parsed,
+        _ => throw new JsonException($"Cannot convert {element.ValueKind} to Double for TriggerOptions."),
+    };
+
+    private static long ToInt64(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.Number when element.TryGetInt64(out var number) => number,
+        JsonValueKind.String when long.TryParse(element.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) => parsed,
+        _ => throw new JsonException($"Cannot convert {element.ValueKind} to Int64 for TriggerOptions."),
+    };
 
     private static bool TryFindProperty(JsonElement root, string name, out JsonElement value)
     {

@@ -59,9 +59,7 @@ internal static class FollowerLogSnapshot
 
         var afterSnapshot = index == owner.LastLogIndex ? owner.LogLength : journal.EntryOffsets[index + 1UL].Offset;
         var removedBytes = start - GroupLogSlots.HeaderSize;
-        var image = journal.RangeCluster is { } cluster
-            ? CaptureRange(journal, owner, index, cluster)
-            : BuildSnapshot(journal, owner, index);
+        var image = journal.RangeCluster is { } cluster ? CaptureRange(journal, owner, index, cluster) : BuildSnapshot(journal, owner, index);
         if (image == null)
             return (GroupCompactionOutcome.NotReady, null);
 
@@ -88,8 +86,7 @@ internal static class FollowerLogSnapshot
         var image = RangeGroupImage.Unpack(stable);
         var term = journal.EntryOffsets.TryGetValue(index, out var location) ? location.Term : journal.SnapshotBaseline.LastIncludedTerm;
         if (image.Cluster != cluster || !string.Equals(image.Group.ToString("N"), owner.GroupId, StringComparison.Ordinal) || image.Applied.Index != index ||
-            image.Applied.Term != term || image.Configuration != voting.Index ||
-            (forTransfer ? image.Restore().BlocksTransfer(index) : image.Restore().Pins(index)))
+            image.Applied.Term != term || image.Configuration != voting.Index || (forTransfer ? image.Restore().BlocksTransfer(index) : image.Restore().Pins(index)))
             return null;
 
         var receipts = new Dictionary<(string Scope, string Id), GroupIdempotencyRecord>();
@@ -99,11 +96,9 @@ internal static class FollowerLogSnapshot
         DateTime captured;
         foreach (var outcome in owner.Idempotency.ExportResolved(out captured, index))
         {
-            if (!receipts.TryGetValue((outcome.OperationScope, outcome.OperationId), out var retained) ||
-                retained.LogIndex != outcome.LogIndex || retained.Term != outcome.Term || retained.Kind != outcome.Kind ||
-                !retained.OperationFingerprint.Span.SequenceEqual(outcome.OperationFingerprint.Span) ||
-                !retained.OutcomePayload.Span.SequenceEqual(outcome.OutcomePayload.Span) ||
-                !retained.RoutingKey.Span.SequenceEqual(outcome.RoutingKey.Span))
+            if (!receipts.TryGetValue((outcome.OperationScope, outcome.OperationId), out var retained) || retained.LogIndex != outcome.LogIndex || retained.Term != outcome.Term ||
+                retained.Kind != outcome.Kind || !retained.OperationFingerprint.Span.SequenceEqual(outcome.OperationFingerprint.Span) ||
+                !retained.OutcomePayload.Span.SequenceEqual(outcome.OutcomePayload.Span) || !retained.RoutingKey.Span.SequenceEqual(outcome.RoutingKey.Span))
                 return null;
         }
 

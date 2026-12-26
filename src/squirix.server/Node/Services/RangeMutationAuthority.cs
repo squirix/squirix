@@ -1,9 +1,11 @@
+using System;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Errors;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.Utils;
 using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Node.Services;
@@ -11,6 +13,36 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Bind the complete effect set to the serving prefix both before append and during ordered replay.</summary>
 internal static class RangeMutationAuthority
 {
+    internal static byte[] Prepare(RangeServingPrefix prefix, CatalogCheckpoint? catalog, in ReplicaLogRecord record)
+    {
+        // Historical effects still have to resolve against their original prefix during WAL replay.
+        if (catalog != null && RangeGroupLifecycle.IsRetired(catalog, prefix.Image.Group))
+            throw ServerOpContract.SlotTransferInProgress();
+
+        var codec = Resolve(prefix, catalog, record) ?? ThrowHelper.Throw<RangeMutationCodec>(ServerOpContract.SlotTransferInProgress());
+        if (string.Equals(record.RecordKind, GroupRecordKinds.UserMutation, StringComparison.Ordinal) && !RangeRejectionFloor.Allows(
+                prefix.Image.Floors,
+                RangePartitioner.HashUtf8(record.KeyPayload.Span),
+                record.OperationId))
+            throw ServerOpContract.CommitOutcomeUnknown();
+
+        foreach (var receipt in prefix.Image.Receipts)
+        {
+            if (string.Equals(receipt.OperationScope, record.OperationScope, StringComparison.Ordinal) &&
+                string.Equals(receipt.OperationId, record.OperationId, StringComparison.Ordinal))
+                throw ServerOpContract.CommitOutcomeUnknown();
+        }
+
+        // Validate the same charge transition that ordered replay will apply before it can enter Raft.
+        if (prefix.Image.Quota is { Limit: > 0 })
+        {
+            var effect = ReplicaCacheApplier.Resolve(in record, out _, out _);
+            _ = RangeCharges.Apply(prefix.Image, in record, effect);
+        }
+
+        return codec.Encode(in record);
+    }
+
     internal static RangeMutationCodec? Resolve(RangeServingPrefix prefix, CatalogCheckpoint? catalog, ReplicaLogRecord record)
     {
         var image = prefix.Image;
@@ -21,7 +53,7 @@ internal static class RangeMutationAuthority
         if (record.EvictedKey != null && !Owns(record.EvictedKey))
             return null;
         var authority = RouteFor(prefix, catalog, record.CacheName, key);
-        if (string.Equals(record.MutationKind, ReplicaAtomicRemove.Kind, System.StringComparison.Ordinal))
+        if (string.Equals(record.MutationKind, ReplicaAtomicRemove.Kind, StringComparison.Ordinal))
         {
             if (!record.RangeFramed || authority == null)
                 return null;
@@ -56,44 +88,12 @@ internal static class RangeMutationAuthority
         foreach (var item in replay.Participants)
         {
             var id = item.Identity;
-            if (item.Step == RangeTransferStep.Publish && id.Through != null && id.Target == image.Group &&
-                hash >= id.Start && hash < id.End && RangeServingPrefix.Inside(id, hash, cache, key) &&
-                !replay.IsClosed(id) && RangeHandoffProof.Find(catalog, id) is { } decision && RangeHandoffProof.Matches(decision, item, false))
-            {
-                return new RangeMutationCodec(
-                    image.Cluster,
-                    decision.Change.Successors[0],
-                    image.Configuration);
-            }
+            if (item.Step == RangeTransferStep.Publish && id.Through != null && id.Target == image.Group && hash >= id.Start && hash < id.End &&
+                RangeServingPrefix.Inside(id, hash, cache, key) && !replay.IsClosed(id) && RangeHandoffProof.Find(catalog, id) is { } decision &&
+                RangeHandoffProof.Matches(decision, item, false))
+                return new RangeMutationCodec(image.Cluster, decision.Change.Successors[0], image.Configuration);
         }
 
         return null;
-    }
-
-    internal static byte[] Prepare(RangeServingPrefix prefix, CatalogCheckpoint? catalog, in ReplicaLogRecord record)
-    {
-        // Historical effects still have to resolve against their original prefix during WAL replay.
-        if (catalog != null && RangeGroupLifecycle.IsRetired(catalog, prefix.Image.Group))
-            throw ServerOpContract.SlotTransferInProgress();
-
-        var codec = Resolve(prefix, catalog, record) ?? Utils.ThrowHelper.Throw<RangeMutationCodec>(ServerOpContract.SlotTransferInProgress());
-        if (string.Equals(record.RecordKind, GroupRecordKinds.UserMutation, System.StringComparison.Ordinal) &&
-            !RangeRejectionFloor.Allows(prefix.Image.Floors, RangePartitioner.HashUtf8(record.KeyPayload.Span), record.OperationId))
-            throw ServerOpContract.CommitOutcomeUnknown();
-
-        foreach (var receipt in prefix.Image.Receipts)
-        {
-            if (string.Equals(receipt.OperationScope, record.OperationScope, System.StringComparison.Ordinal) && string.Equals(receipt.OperationId, record.OperationId, System.StringComparison.Ordinal))
-                throw ServerOpContract.CommitOutcomeUnknown();
-        }
-
-        // Validate the same charge transition that ordered replay will apply before it can enter Raft.
-        if (prefix.Image.Quota is { Limit: > 0 })
-        {
-            var effect = ReplicaCacheApplier.Resolve(in record, out _, out _);
-            _ = RangeCharges.Apply(prefix.Image, in record, effect);
-        }
-
-        return codec.Encode(in record);
     }
 }

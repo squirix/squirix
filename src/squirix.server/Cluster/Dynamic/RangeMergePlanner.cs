@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 
@@ -7,10 +8,10 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <summary>Evaluates one adjacent pair. A colocation proposal has no authority to reserve the later merge.</summary>
 internal static class RangeMergePlanner
 {
-    private const int MinimumColdWindows = 12;
+    private const int ConsolidationAllowance = 100;
     private const long CooldownMilliseconds = 120_000;
     private const long MaximumAgeMilliseconds = 20_000;
-    private const int ConsolidationAllowance = 100;
+    private const int MinimumColdWindows = 12;
 
     internal enum Result
     {
@@ -90,44 +91,6 @@ internal static class RangeMergePlanner
         return result;
     }
 
-    private static Result UnavailableUnlessReserved(RangeCatalogCommand? reservation, Result result) =>
-        reservation == null ? Result.Unavailable : result;
-
-    private static bool FitsPressure(in Projection projection, int low, int high, int before) =>
-        projection is { CompatibleHistory: true, Headroom: true, ReclaimedBytes: > 0, Settled: >= 0 } && projection.Settled < low && projection.Peak < high &&
-        projection.Peak >= Math.Max(before, projection.Settled) && projection.Settled - before <= ConsolidationAllowance;
-
-    private static Result Validate(
-        CatalogCheckpoint state,
-        in Request request,
-        in Observation left,
-        in Observation right,
-        ReadOnlySpan<Projection> projections)
-    {
-        if (state.ClusterId != request.Cluster || state.Revision != request.Revision ||
-            state.Ranges is not { Revision: > 0 } ranges || !Current(in left, in request, ranges) || !Current(in right, in request, ranges))
-            return Result.Stale;
-
-        var policy = ranges.Metadata.Policy;
-        if (policy.Version != 1 || policy.Paused || policy.ObserveOnly)
-            return Result.Paused;
-        if (request.PlanId == Guid.Empty || request.Attempt == Guid.Empty || request.Successor == Guid.Empty ||
-            left.Route.End != right.Route.Start || left.Route.Id == right.Route.Id || request.Before < 0 ||
-            request.TransferBudgetBytes < 0 || request.TransferBudgetMilliseconds < 0 || projections.Length > 2)
-            return Result.Invalid;
-        if (state.Revision == ulong.MaxValue || left.Route.Epoch == ulong.MaxValue || right.Route.Epoch == ulong.MaxValue)
-            return Result.Overflow;
-        if (!Cold(in left, policy.Low) || !Cold(in right, policy.Low))
-            return Result.NotCold;
-
-        var conflict = Conflicts(ranges.Metadata, in left, in right);
-        return conflict ? Result.Conflict : ValidateProjections(in request, in left, in right, projections);
-    }
-
-    private static bool Current(in Observation sample, in Request request, RangeCatalogState ranges) =>
-        sample.Revision == request.Revision && sample.Configuration != 0 &&
-        sample.AgeMilliseconds is >= 0 and <= MaximumAgeMilliseconds && ranges.Routes.AsSpan().Contains(sample.Route);
-
     private static bool Cold(in Observation sample, int low) =>
         sample is { Complete: true, ColdWindows: >= MinimumColdWindows, SinceChangeMilliseconds: >= CooldownMilliseconds, Pressure: >= 0 } && sample.Pressure < low;
 
@@ -142,39 +105,38 @@ internal static class RangeMergePlanner
 
         foreach (var decision in metadata.Decisions)
         {
-            if (decision.Released == 0 &&
-                (decision.Change.Parents.AsSpan().Contains(left.Route) || decision.Change.Parents.AsSpan().Contains(right.Route) ||
-                 decision.Change.Successors.AsSpan().Contains(left.Route) || decision.Change.Successors.AsSpan().Contains(right.Route)))
+            if (decision.Released == 0 && (decision.Change.Parents.AsSpan().Contains(left.Route) || decision.Change.Parents.AsSpan().Contains(right.Route) ||
+                                           decision.Change.Successors.AsSpan().Contains(left.Route) || decision.Change.Successors.AsSpan().Contains(right.Route)))
                 return true;
         }
 
         return false;
     }
 
-    private static Result ValidateProjections(in Request request, in Observation left, in Observation right, ReadOnlySpan<Projection> projections)
+    private static bool Current(in Observation sample, in Request request, RangeCatalogState ranges) => sample.Revision == request.Revision && sample.Configuration != 0 &&
+                                                                                                        sample.AgeMilliseconds is >= 0 and <= MaximumAgeMilliseconds &&
+                                                                                                        ranges.Routes.AsSpan().Contains(sample.Route);
+
+    private static bool Fits(in Request request, in TransferCost cost, out long milliseconds)
     {
-        if (projections.Length == 2 && projections[0].Owner == projections[1].Owner)
-            return Result.Invalid;
+        milliseconds = 0;
+        if (cost.ReplicatedBytes < 0 || cost.ReplicatedBytes > request.TransferBudgetBytes || request.TransferBudgetMilliseconds <= 0 || cost.MutationBytesPerSecond < 0 ||
+            cost.SpareBytesPerSecond <= cost.MutationBytesPerSecond || cost.CatchUpMilliseconds < 0)
+            return false;
 
-        foreach (var projection in projections)
-        {
-            if (projection.Revision != request.Revision || projection.Left != left.Route.Id || projection.Right != right.Route.Id ||
-                projection.AgeMilliseconds is < 0 or > MaximumAgeMilliseconds)
-                return Result.Stale;
-            if (projection.Owner != left.Route.Owner && projection.Owner != right.Route.Owner)
-                return Result.Invalid;
-        }
-
-        return Result.Merge;
+        var rate = (UInt128)(cost.SpareBytesPerSecond - cost.MutationBytesPerSecond);
+        var duration = ((((UInt128)cost.ReplicatedBytes * 1000) + rate - 1) / rate) + (UInt128)cost.CatchUpMilliseconds;
+        if (duration > (UInt128)request.TransferBudgetMilliseconds)
+            return false;
+        milliseconds = (long)duration;
+        return true;
     }
 
-    private static RangeChange? Propose(
-        in Request request,
-        in Observation left,
-        in Observation right,
-        in Projection projection,
-        bool colocated,
-        out long milliseconds)
+    private static bool FitsPressure(in Projection projection, int low, int high, int before) =>
+        projection is { CompatibleHistory: true, Headroom: true, ReclaimedBytes: > 0, Settled: >= 0 } && projection.Settled < low && projection.Peak < high &&
+        projection.Peak >= Math.Max(before, projection.Settled) && projection.Settled - before <= ConsolidationAllowance;
+
+    private static RangeChange? Propose(in Request request, in Observation left, in Observation right, in Projection projection, bool colocated, out long milliseconds)
     {
         milliseconds = 0;
         if (colocated)
@@ -198,31 +160,45 @@ internal static class RangeMergePlanner
         return new RangeChange(request.PlanId, request.Attempt, moving.Configuration, stationary.Configuration, [moving.Route], [successor]);
     }
 
-    private static bool Fits(in Request request, in TransferCost cost, out long milliseconds)
-    {
-        milliseconds = 0;
-        if (cost.ReplicatedBytes < 0 || cost.ReplicatedBytes > request.TransferBudgetBytes || request.TransferBudgetMilliseconds <= 0 ||
-            cost.MutationBytesPerSecond < 0 || cost.SpareBytesPerSecond <= cost.MutationBytesPerSecond || cost.CatchUpMilliseconds < 0)
-            return false;
+    private static Result UnavailableUnlessReserved(RangeCatalogCommand? reservation, Result result) => reservation == null ? Result.Unavailable : result;
 
-        var rate = (UInt128)(cost.SpareBytesPerSecond - cost.MutationBytesPerSecond);
-        var duration = ((((UInt128)cost.ReplicatedBytes * 1000) + rate - 1) / rate) + (UInt128)cost.CatchUpMilliseconds;
-        if (duration > (UInt128)request.TransferBudgetMilliseconds)
-            return false;
-        milliseconds = (long)duration;
-        return true;
+    private static Result Validate(CatalogCheckpoint state, in Request request, in Observation left, in Observation right, ReadOnlySpan<Projection> projections)
+    {
+        if (state.ClusterId != request.Cluster || state.Revision != request.Revision || state.Ranges is not { Revision: > 0 } ranges || !Current(in left, in request, ranges) ||
+            !Current(in right, in request, ranges))
+            return Result.Stale;
+
+        var policy = ranges.Metadata.Policy;
+        if (policy.Version != 1 || policy.Paused || policy.ObserveOnly)
+            return Result.Paused;
+        if (request.PlanId == Guid.Empty || request.Attempt == Guid.Empty || request.Successor == Guid.Empty || left.Route.End != right.Route.Start ||
+            left.Route.Id == right.Route.Id || request.Before < 0 || request.TransferBudgetBytes < 0 || request.TransferBudgetMilliseconds < 0 || projections.Length > 2)
+            return Result.Invalid;
+        if (state.Revision == ulong.MaxValue || left.Route.Epoch == ulong.MaxValue || right.Route.Epoch == ulong.MaxValue)
+            return Result.Overflow;
+        if (!Cold(in left, policy.Low) || !Cold(in right, policy.Low))
+            return Result.NotCold;
+
+        var conflict = Conflicts(ranges.Metadata, in left, in right);
+        return conflict ? Result.Conflict : ValidateProjections(in request, in left, in right, projections);
     }
 
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
-    internal readonly record struct Request(
-        Guid Cluster,
-        ulong Revision,
-        Guid PlanId,
-        Guid Attempt,
-        Guid Successor,
-        int Before,
-        long TransferBudgetBytes,
-        long TransferBudgetMilliseconds);
+    private static Result ValidateProjections(in Request request, in Observation left, in Observation right, ReadOnlySpan<Projection> projections)
+    {
+        if (projections.Length == 2 && projections[0].Owner == projections[1].Owner)
+            return Result.Invalid;
+
+        foreach (var projection in projections)
+        {
+            if (projection.Revision != request.Revision || projection.Left != left.Route.Id || projection.Right != right.Route.Id ||
+                projection.AgeMilliseconds is < 0 or > MaximumAgeMilliseconds)
+                return Result.Stale;
+            if (projection.Owner != left.Route.Owner && projection.Owner != right.Route.Owner)
+                return Result.Invalid;
+        }
+
+        return Result.Merge;
+    }
 
     /// <summary>Consecutive complete ten-second windows at this exact placement. Missing data resets the run.</summary>
     /// <param name="Route">The range and its current owner.</param>
@@ -242,10 +218,6 @@ internal static class RangeMergePlanner
         int ColdWindows,
         long SinceChangeMilliseconds,
         int Pressure);
-
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
-    internal readonly record struct TransferCost(
-        long ReplicatedBytes, long SpareBytesPerSecond, long MutationBytesPerSecond, long CatchUpMilliseconds);
 
     /// <summary>Projected pressure is in basis points. Headroom covers every host at peak, including concurrent reservations.</summary>
     /// <param name="Revision">The catalog revision used by the caller.</param>
@@ -271,4 +243,18 @@ internal static class RangeMergePlanner
         int Settled,
         long ReclaimedBytes,
         TransferCost Cost);
+
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct Request(
+        Guid Cluster,
+        ulong Revision,
+        Guid PlanId,
+        Guid Attempt,
+        Guid Successor,
+        int Before,
+        long TransferBudgetBytes,
+        long TransferBudgetMilliseconds);
+
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct TransferCost(long ReplicatedBytes, long SpareBytesPerSecond, long MutationBytesPerSecond, long CatchUpMilliseconds);
 }

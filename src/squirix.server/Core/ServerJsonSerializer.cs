@@ -25,19 +25,16 @@ internal static class ServerJsonSerializer
     /// <param name="payload">Serialized payload (UTF-8).</param>
     /// <param name="typeInfo">AOT-safe metadata for <typeparamref name="T" />; resolved from registered contexts when <see langword="null" />.</param>
     /// <returns>Deserialized value.</returns>
-    internal static T? Deserialize<T>(ReadOnlySpan<byte> payload, JsonTypeInfo<T>? typeInfo = null) => JsonSerializer.Deserialize(payload, typeInfo ?? ServerSerializerMetadata.Resolve<T>());
+    internal static T? Deserialize<T>(ReadOnlySpan<byte> payload, JsonTypeInfo<T>? typeInfo = null) =>
+        JsonSerializer.Deserialize(payload, typeInfo ?? ServerSerializerMetadata.Resolve<T>());
 
     /// <summary>Serializes a value into a JsonElement without allocating intermediate strings.</summary>
     /// <typeparam name="T">Value type.</typeparam>
     /// <param name="value">Value to serialize.</param>
     /// <param name="typeInfo">AOT-safe metadata for <typeparamref name="T" />; resolved from registered contexts when <see langword="null" />.</param>
     /// <returns>JsonElement representing the value.</returns>
-    internal static JsonElement SerializeToElement<T>(T? value, JsonTypeInfo<T>? typeInfo = null)
-    {
-        return typeInfo != null
-            ? JsonSerializer.SerializeToElement(value!, typeInfo)
-            : ServerSerializerMetadata.SerializeToElement(value, typeof(T));
-    }
+    internal static JsonElement SerializeToElement<T>(T? value, JsonTypeInfo<T>? typeInfo = null) =>
+        typeInfo != null ? JsonSerializer.SerializeToElement(value!, typeInfo) : ServerSerializerMetadata.SerializeToElement(value, typeof(T));
 
     /// <summary>Serializes a value into UTF-8 JSON bytes.</summary>
     /// <typeparam name="T">Value type.</typeparam>

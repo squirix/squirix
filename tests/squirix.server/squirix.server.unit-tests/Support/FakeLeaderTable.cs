@@ -33,26 +33,26 @@ internal sealed class FakeLeaderTable : IGroupLeaderTable
     /// <summary>Gets the waits for this node's authority, as their timeouts in order.</summary>
     internal List<TimeSpan> AuthorityWaits { get; } = [];
 
+    /// <summary>Gets a value indicating whether a wait blocks until its cancellation; a wait returns at once unless set.</summary>
+    internal bool BlockWaits { get; init; }
+
     /// <summary>Gets a value indicating whether a wait for this node's authority grants it; it times out unless set.</summary>
     internal bool GrantOnWait { get; init; }
 
     /// <summary>Gets the highest term this node saw; the term of the known leader unless set.</summary>
     internal ulong HighestObservedTerm { get; init; }
 
-    /// <summary>Gets a value indicating whether this node leads the group without authority yet, in <see cref="LedTerm" />.</summary>
-    internal bool LedWithoutAuthority { get; init; }
+    /// <summary>Gets the learned routes, in order.</summary>
+    internal List<LeaderRoute> Learned { get; } = [];
 
     /// <summary>Gets the term this node leads without authority.</summary>
     internal ulong LedTerm { get; init; }
 
-    /// <summary>Gets a value indicating whether a wait blocks until its cancellation; a wait returns at once unless set.</summary>
-    internal bool BlockWaits { get; init; }
+    /// <summary>Gets a value indicating whether this node leads the group without authority yet, in <see cref="LedTerm" />.</summary>
+    internal bool LedWithoutAuthority { get; init; }
 
     /// <summary>Gets the action a wait runs with its timeout before it returns, for a test that spends the time a wait takes on a fake clock.</summary>
     internal Action<TimeSpan>? OnWait { get; init; }
-
-    /// <summary>Gets the learned routes, in order.</summary>
-    internal List<LeaderRoute> Learned { get; } = [];
 
     /// <summary>Gets the refuted routes, in order.</summary>
     internal List<LeaderRoute> Refuted { get; } = [];
@@ -118,13 +118,6 @@ internal sealed class FakeLeaderTable : IGroupLeaderTable
     }
 
     /// <inheritdoc />
-    public async ValueTask<LeaderRoute> WaitForLeaderChangeAsync(string groupId, LeaderRoute previous, TimeSpan timeout, CancellationToken cancellationToken)
-    {
-        _ = await WaitForLeaderAsync(groupId, timeout, cancellationToken);
-        return _leader.Term > previous.Term ? _leader : default;
-    }
-
-    /// <inheritdoc />
     public ValueTask<bool> WaitForLeaderAsync(string groupId, TimeSpan timeout, CancellationToken cancellationToken)
     {
         Waits.Add(timeout);
@@ -140,5 +133,12 @@ internal sealed class FakeLeaderTable : IGroupLeaderTable
             _leader = AfterWait;
 
         return ValueTask.FromResult(!string.IsNullOrEmpty(_leader.NodeId));
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<LeaderRoute> WaitForLeaderChangeAsync(string groupId, LeaderRoute previous, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        _ = await WaitForLeaderAsync(groupId, timeout, cancellationToken);
+        return _leader.Term > previous.Term ? _leader : default;
     }
 }

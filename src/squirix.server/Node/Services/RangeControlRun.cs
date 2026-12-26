@@ -8,9 +8,9 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Combines independent empty seals and activations without sharing their Raft receipts.</summary>
 internal sealed class RangeControlRun
 {
-    private readonly RangeTransferRecord?[] _proposals;
-    private readonly RangeTransferReplay _pending;
     private readonly HandoffLogPosition _first;
+    private readonly RangeTransferReplay _pending;
+    private readonly RangeTransferRecord?[] _proposals;
     private int _count;
 
     internal RangeControlRun(int requested, RangeTransferReplay pending, HandoffLogPosition first)
@@ -23,8 +23,7 @@ internal sealed class RangeControlRun
     internal FollowerLogEntry? Prepare(int offset, in Request request, Func<RangeTransferRecord, bool> authorized)
     {
         var command = request.Record;
-        if (command.Step is not (RangeTransferStep.Seal or RangeTransferStep.Activate) ||
-            command.Sequence != 0 || !command.Chunk.IsEmpty || command.Position != default ||
+        if (command.Step is not (RangeTransferStep.Seal or RangeTransferStep.Activate) || command.Sequence != 0 || !command.Chunk.IsEmpty || command.Position != default ||
             !StringComparer.Ordinal.Equals(command.Digest, ReplicaTargetStageDigest.Empty) || command is { Step: RangeTransferStep.Seal, Seal: not null } ||
             (request.ExpectedTerm != null && request.ExpectedTerm != _first.Term))
             return null;
@@ -74,8 +73,7 @@ internal sealed class RangeControlRun
         var results = new RangeTransferRecord?[_proposals.Length];
         for (var i = 0; i < results.Length; i++)
         {
-            if (_proposals[i] is { } expected && expected.Position.Index <= applied &&
-                recovered.Latest(expected.Identity.Attempt) is { Chunk.IsEmpty: true } actual &&
+            if (_proposals[i] is { } expected && expected.Position.Index <= applied && recovered.Latest(expected.Identity.Attempt) is { Chunk.IsEmpty: true } actual &&
                 expected with { Chunk = actual.Chunk } == actual)
                 results[i] = actual;
         }
@@ -83,8 +81,7 @@ internal sealed class RangeControlRun
         return results;
     }
 
-    private static HandoffLogPosition? SealPosition(RangeTransferRecord command, HandoffLogPosition position) =>
-        command.Step == RangeTransferStep.Seal ? position : command.Seal;
+    private static HandoffLogPosition? SealPosition(RangeTransferRecord command, HandoffLogPosition position) => command.Step == RangeTransferStep.Seal ? position : command.Seal;
 
     internal readonly record struct Request(RangeTransferRecord Record, ulong? ExpectedTerm);
 }

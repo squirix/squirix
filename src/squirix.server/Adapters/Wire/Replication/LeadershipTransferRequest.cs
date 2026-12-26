@@ -7,11 +7,11 @@ internal sealed class LeadershipTransferRequest : WireMessage
 {
     internal static WireParser<LeadershipTransferRequest> Parser { get; } = new(Read);
 
+    internal ReadOnlyMemory<byte> EffectiveVoting { get; init; }
+
     internal required EnvelopeHeader Header { get; init; }
 
     internal required string Target { get; init; }
-
-    internal ReadOnlyMemory<byte> EffectiveVoting { get; init; }
 
     internal ReadOnlyMemory<byte>? TransferIntent { get; init; }
 

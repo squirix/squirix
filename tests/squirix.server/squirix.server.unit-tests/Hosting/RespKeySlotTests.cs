@@ -24,30 +24,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>Exercises standalone slot diagnostics and validates data keys before range routing.</summary>
 public sealed class RespKeySlotTests
 {
-    /// <summary>Matches independent Redis fixtures through both transports.</summary>
-    /// <param name="key">The original key.</param>
-    /// <param name="slot">The expected slot.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments("123456789", 12739)]
-    [Arguments("foo", 12182)]
-    [Arguments("foo{bar}zap", 5061)]
-    [Arguments("foo{🦊界}zap", 9462)]
-    [Arguments("foo{}{bar}", 8363)]
-    [Arguments("foo{bar", 15278)]
-    [Arguments("foo{first}{second}", 11149)]
-    [Arguments("foo{{bar}}zap", 4015)]
-    [Timeout(30_000)]
-    public async Task KeySlotMatchesNativeAndResp(string key, int slot, CancellationToken cancellationToken)
-    {
-        _ = await Assert.That(RedisHashSlot.GetSlot(key.AsSpan())).IsEqualTo(slot);
-
-        await using var host = await RespTestHost.StartAsync(cancellationToken);
-        await using var stream = await host.ConnectAsync(cancellationToken);
-        var response = string.Create(CultureInfo.InvariantCulture, $":{slot}\r\n");
-        await RespExchange.ExchangeAsync(stream, RespTestHost.Command("CLUSTER", "KEYSLOT", key), response, cancellationToken);
-    }
-
     /// <summary>Accepts arbitrary bytes in slot queries while refusing invalid data keys.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -77,14 +53,12 @@ public sealed class RespKeySlotTests
     public async Task InvalidKeysNeverReachRangeAuthority(CancellationToken cancellationToken)
     {
         var authority = IRespRangeAuthority.Mock(MockBehavior.Strict);
-        _ = authority.ResolveRangeAsync(Arg.Is<string[]>(static keys => keys.Length == 1 && string.Equals(keys[0], "valid", StringComparison.Ordinal)), Arg.Any<CancellationToken>())
-            .ReturnsAsync(ValueTask.FromResult<RespRangeRoute?>(null));
+        _ = authority.ResolveRangeAsync(
+            Arg.Is<string[]>(static keys => keys.Length == 1 && string.Equals(keys[0], "valid", StringComparison.Ordinal)),
+            Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<RespRangeRoute?>(null));
         await using var host = await RespTestHost.StartAsync(
             cancellationToken,
-            register: services =>
-            {
-                _ = services.AddSingleton<IGroupLeaderTable>(new StaticLeaderTable("n1")).AddSingleton(authority.Object);
-            });
+            register: services => { _ = services.AddSingleton<IGroupLeaderTable>(new StaticLeaderTable("n1")).AddSingleton(authority.Object); });
         await using var stream = await host.ConnectAsync(cancellationToken);
         const string invalid = "-ERR invalid cache key\r\n";
         const string retry = "-TRYAGAIN Range transfer or election in progress\r\n";
@@ -99,27 +73,28 @@ public sealed class RespKeySlotTests
         await RespExchange.ExchangeAsync(stream, controls, retry + retry, cancellationToken);
     }
 
-    /// <summary>A routing refusal keeps the public error generic and records only the operation and failure classification.</summary>
+    /// <summary>Matches independent Redis fixtures through both transports.</summary>
+    /// <param name="key">The original key.</param>
+    /// <param name="slot">The expected slot.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task UnavailableReportsRoutingCause(CancellationToken cancellationToken)
+    [Arguments("123456789", 12739)]
+    [Arguments("foo", 12182)]
+    [Arguments("foo{bar}zap", 5061)]
+    [Arguments("foo{🦊界}zap", 9462)]
+    [Arguments("foo{}{bar}", 8363)]
+    [Arguments("foo{bar", 15278)]
+    [Arguments("foo{first}{second}", 11149)]
+    [Arguments("foo{{bar}}zap", 4015)]
+    [Timeout(30_000)]
+    public async Task KeySlotMatchesNativeAndResp(string key, int slot, CancellationToken cancellationToken)
     {
-        const string key = "private{bar}";
-        var log = new EventRecordingLogger();
-        var authority = IRespRangeAuthority.Mock(MockBehavior.Strict);
-        _ = authority.ResolveRangeAsync(Arg.Is<string[]>(static keys => keys.Length == 1 && string.Equals(keys[0], key, StringComparison.Ordinal)), Arg.Any<CancellationToken>())
-            .ReturnsAsync(ValueTask.FromException<RespRangeRoute?>(StaleOwnerFailure.Create("next", "previous", 3)));
-        await using var host = await RespTestHost.StartAsync(
-            cancellationToken,
-            register: services =>
-            {
-                _ = services.AddSingleton<IGroupLeaderTable>(new StaticLeaderTable("n1")).AddSingleton(authority.Object);
-                _ = services.AddSingleton<IServerLoggerFactory>(new FixedLoggerFactory(log));
-            });
+        _ = await Assert.That(RedisHashSlot.GetSlot(key.AsSpan())).IsEqualTo(slot);
+
+        await using var host = await RespTestHost.StartAsync(cancellationToken);
         await using var stream = await host.ConnectAsync(cancellationToken);
-        await RespExchange.ExchangeAsync(stream, RespTestHost.Command("GET", key), "-ERR cache operation unavailable\r\n", cancellationToken);
-        _ = await Assert.That(log.FindMessage(5013)).IsEqualTo(
-            "RESP cache operation unavailable operation=GetValue path=exception status=FailedPrecondition reason=stale-owner");
+        var response = string.Create(CultureInfo.InvariantCulture, $":{slot}\r\n");
+        await RespExchange.ExchangeAsync(stream, RespTestHost.Command("CLUSTER", "KEYSLOT", key), response, cancellationToken);
     }
 
     /// <summary>Rejects an unpaired surrogate code unit in a native key.</summary>
@@ -131,6 +106,28 @@ public sealed class RespKeySlotTests
     {
         _ = await Assert.That(CacheKeyValidator.TryValidate("key" + Convert.ToChar(codeUnit), out var error)).IsFalse();
         _ = await Assert.That(error).IsEqualTo(ServerKeyValidationError.InvalidEncoding);
+    }
+
+    /// <summary>A routing refusal keeps the public error generic and records only the operation and failure classification.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UnavailableReportsRoutingCause(CancellationToken cancellationToken)
+    {
+        const string key = "private{bar}";
+        var log = new EventRecordingLogger();
+        var authority = IRespRangeAuthority.Mock(MockBehavior.Strict);
+        _ = authority.ResolveRangeAsync(Arg.Is<string[]>(static keys => keys.Length == 1 && string.Equals(keys[0], key, StringComparison.Ordinal)), Arg.Any<CancellationToken>())
+                     .ReturnsAsync(ValueTask.FromException<RespRangeRoute?>(StaleOwnerFailure.Create("next", "previous", 3)));
+        await using var host = await RespTestHost.StartAsync(
+            cancellationToken,
+            register: services =>
+            {
+                _ = services.AddSingleton<IGroupLeaderTable>(new StaticLeaderTable("n1")).AddSingleton(authority.Object);
+                _ = services.AddSingleton<IServerLoggerFactory>(new FixedLoggerFactory(log));
+            });
+        await using var stream = await host.ConnectAsync(cancellationToken);
+        await RespExchange.ExchangeAsync(stream, RespTestHost.Command("GET", key), "-ERR cache operation unavailable\r\n", cancellationToken);
+        _ = await Assert.That(log.FindMessage(5013)).IsEqualTo("RESP cache operation unavailable operation=GetValue path=exception status=FailedPrecondition reason=stale-owner");
     }
 
     private static async Task CheckReplyAsync(SslStream stream, byte[] expected, CancellationToken cancellationToken)

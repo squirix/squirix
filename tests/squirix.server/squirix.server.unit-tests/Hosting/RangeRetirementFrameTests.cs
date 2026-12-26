@@ -39,18 +39,18 @@ public sealed class RangeRetirementFrameTests
         _ = await Assert.That(reply.IsRequest).IsFalse();
         _ = await Assert.That(request.Matches(request)).IsFalse();
         foreach (var stale in new[]
-        {
-            Proof with { Cluster = Id(4) }, Proof with { Group = Owner },
-            Proof with { Revision = 8 }, Proof with { Configuration = 2 },
-        })
+                 {
+                     Proof with { Cluster = Id(4) }, Proof with { Group = Owner },
+                     Proof with { Revision = 8 }, Proof with { Configuration = 2 },
+                 })
             _ = await Assert.That(request.Matches(RoundTrip(in stale))).IsFalse();
 
         foreach (var invalid in new[]
-        {
-            Proof with { Pending = 1 }, Proof with { RetainedProofs = 1 },
-            Proof with { BarrierTerm = 0 }, Proof with { BarrierIndex = 1 },
-            Request with { Group = Guid.AllBitsSet }, Request with { Revision = 0 },
-        })
+                 {
+                     Proof with { Pending = 1 }, Proof with { RetainedProofs = 1 },
+                     Proof with { BarrierTerm = 0 }, Proof with { BarrierIndex = 1 },
+                     Request with { Group = Guid.AllBitsSet }, Request with { Revision = 0 },
+                 })
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static input => _ = Frame(in input).ToByteArray());
 
         var bytes = reply.ToByteArray();
@@ -95,7 +95,10 @@ public sealed class RangeRetirementFrameTests
         await using var leaders = new ReplicaGroupCommitters([], "a", new FixtureRangeLocator(["a", "b", "c"]), TimeProvider.System);
         using var participant = new CatalogHandoffParticipant(catalog, leaders);
         var exception = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            participant.ExecuteRetirementAsync("other", Frame(in Request), token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            participant.ExecuteRetirementAsync("other", Frame(in Request), token),
+            TimeSpan.FromSeconds(5),
+            TimeProvider.System,
+            token);
         _ = await Assert.That(exception.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
         _ = await Assert.That(await participant.ExecuteRetirementAsync("a", Frame(in Request), token)).IsNull();
     }
@@ -120,39 +123,40 @@ public sealed class RangeRetirementFrameTests
         _ = await Assert.That(request.Matches(await call.WaitAsync(token))).IsTrue();
     }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
-
     private static RangeRetirementFrame Frame(in RangeGroupLifecycleProof value) => new() { Value = value };
 
-    private static RangeRetirementFrame RoundTrip(in RangeGroupLifecycleProof value) =>
-        RangeRetirementFrame.Parser.ParseFrom(Frame(in value).ToByteArray());
+    private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) => new(
+        node.NodeId,
+        node.Incarnation,
+        node.NodeId,
+        node.NodeId,
+        true,
+        64,
+        32,
+        new RangePlacementResources(100, 100, 100, 100, 100),
+        default,
+        new RangePlacementResources(1, 1, 1, 1, 1));
 
-    private static GenesisManifest Manifest() =>
-        new(GenesisManifest.RangeVersion, Cluster, [Node("a"), Node("b"), Node("c")])
-        {
-            InitialGroups = 2,
-            PlacementBudget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host(Node("a")), Host(Node("b")), Host(Node("c"))]),
-        };
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 
-    private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
-        new(
-            node.NodeId,
-            node.Incarnation,
-            node.NodeId,
-            node.NodeId,
-            true,
-            64,
-            32,
-            new RangePlacementResources(100, 100, 100, 100, 100),
-            default,
-            new RangePlacementResources(1, 1, 1, 1, 1));
+    private static GenesisManifest Manifest() => new(GenesisManifest.RangeVersion, Cluster, [Node("a"), Node("b"), Node("c")])
+    {
+        InitialGroups = 2,
+        PlacementBudget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host(Node("a")), Host(Node("b")), Host(Node("c"))]),
+    };
 
-    private static CatalogNodeIdentity Node(string name) =>
-        new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+    private static CatalogNodeIdentity Node(string name) => new(
+        name,
+        Id(name[0]),
+        new Uri($"https://{name}.example:5100"),
+        new Uri($"https://{name}.example:6100"),
+        new Uri($"rediss://{name}.example:7100"));
 
     private static CatalogGroupPlacement Placement(Guid group, ulong revision)
     {
         var plan = new CatalogGroupPlan(Id(10 + int.CreateChecked(revision)), group, "a", ["a", "b", "c"]);
         return new CatalogGroupPlacement(plan, revision, new CatalogGroupProof(group, plan.OperationId, 2, 2, 1), revision + 1);
     }
+
+    private static RangeRetirementFrame RoundTrip(in RangeGroupLifecycleProof value) => RangeRetirementFrame.Parser.ParseFrom(Frame(in value).ToByteArray());
 }

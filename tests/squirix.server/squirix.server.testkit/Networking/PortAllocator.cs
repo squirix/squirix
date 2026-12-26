@@ -23,6 +23,7 @@ public sealed class PortAllocator : IDisposable
 
     /// <summary>Ports this allocator currently reserves in <see cref="Reserved" />; entries are removed wherever the reservation is dropped, so no stale data survives failed attempts.</summary>
     private readonly ConcurrentDictionary<int, byte> _allocatedPorts = new();
+
     private readonly ConcurrentDictionary<int, IDisposable> _heldPorts = new();
     private readonly Func<int, bool> _isBindable;
     private readonly int _rangeSize;
@@ -178,6 +179,40 @@ public sealed class PortAllocator : IDisposable
     /// <returns><see langword="true" /> when the port belongs to this allocator's range.</returns>
     internal bool Contains(int port) => port >= _start && port - _start < _rangeSize;
 
+    /// <summary>Reserves a single free port and holds it bound until released via <see cref="ReleasePort" />.</summary>
+    /// <param name="maxAttempts">The maximum number of candidate ports to try before giving up. The default is 3,000.</param>
+    /// <param name="localhost">Reserve both localhost addresses without listening while a child process prepares to start.</param>
+    /// <returns>The reserved port number, bound and held open until released.</returns>
+    /// <exception cref="InvalidOperationException">Thrown if no free port can be reserved within the attempt budget.</exception>
+    /// <remarks>
+    /// Scalar counterpart of <see cref="ReserveRange" /> for the common single-port case; avoids the
+    /// temporary arrays that <see cref="ReserveRange" /> allocates.
+    /// </remarks>
+    internal int ReserveOne(int maxAttempts = 3_000, bool localhost = false)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            var port = ResolveWithinRange(NextCandidate());
+            if (!Reserved.TryAdd(port, 0))
+                continue;
+
+            try
+            {
+                _heldPorts[port] = localhost ? new LocalhostHold(port) : BindPort(port);
+                _ = _allocatedPorts.TryAdd(port, 0);
+                return port;
+            }
+            catch (SocketException)
+            {
+                _ = Reserved.TryRemove(port, out _);
+            }
+        }
+
+        throw new InvalidOperationException("Failed to reserve a free listen port.");
+    }
+
     /// <summary>
     /// Reserves a contiguous range of <paramref name="count" /> free ports and holds them all bound
     /// simultaneously so the pool does not hand the same port to overlapping callers.
@@ -211,40 +246,6 @@ public sealed class PortAllocator : IDisposable
         }
 
         throw new InvalidOperationException($"Failed to reserve a contiguous range of {count} free listen ports.");
-    }
-
-    /// <summary>Reserves a single free port and holds it bound until released via <see cref="ReleasePort" />.</summary>
-    /// <param name="maxAttempts">The maximum number of candidate ports to try before giving up. The default is 3,000.</param>
-    /// <param name="localhost">Reserve both localhost addresses without listening while a child process prepares to start.</param>
-    /// <returns>The reserved port number, bound and held open until released.</returns>
-    /// <exception cref="InvalidOperationException">Thrown if no free port can be reserved within the attempt budget.</exception>
-    /// <remarks>
-    /// Scalar counterpart of <see cref="ReserveRange" /> for the common single-port case; avoids the
-    /// temporary arrays that <see cref="ReserveRange" /> allocates.
-    /// </remarks>
-    internal int ReserveOne(int maxAttempts = 3_000, bool localhost = false)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-
-        for (var attempt = 0; attempt < maxAttempts; attempt++)
-        {
-            var port = ResolveWithinRange(NextCandidate());
-            if (!Reserved.TryAdd(port, 0))
-                continue;
-
-            try
-            {
-                _heldPorts[port] = localhost ? new LocalhostHold(port) : BindPort(port);
-                _ = _allocatedPorts.TryAdd(port, 0);
-                return port;
-            }
-            catch (SocketException)
-            {
-                _ = Reserved.TryRemove(port, out _);
-            }
-        }
-
-        throw new InvalidOperationException("Failed to reserve a free listen port.");
     }
 
     /// <summary>Attempts to bind and hold a specific port that was previously allocated from this allocator's range.</summary>
@@ -296,6 +297,18 @@ public sealed class PortAllocator : IDisposable
         }
     }
 
+    private static int CreateProcessOffset()
+    {
+        unchecked
+        {
+            var hash = Environment.ProcessId;
+            foreach (var ch in AppContext.BaseDirectory)
+                hash = (hash * 31) + ch;
+
+            return hash & int.MaxValue;
+        }
+    }
+
     /// <summary>Tells whether the port can be bound right now, without listening on it.</summary>
     /// <param name="port">The loopback port to check.</param>
     /// <returns><see langword="true" /> when a bind succeeded.</returns>
@@ -319,18 +332,6 @@ public sealed class PortAllocator : IDisposable
         }
     }
 
-    private static int CreateProcessOffset()
-    {
-        unchecked
-        {
-            var hash = Environment.ProcessId;
-            foreach (var ch in AppContext.BaseDirectory)
-                hash = (hash * 31) + ch;
-
-            return hash & int.MaxValue;
-        }
-    }
-
     private static bool ProbeBind(int port)
     {
         try
@@ -348,13 +349,6 @@ public sealed class PortAllocator : IDisposable
         {
             return false;
         }
-    }
-
-    private void WaitUntilBindable(int port)
-    {
-        var started = Stopwatch.GetTimestamp();
-        while (!_isBindable(port) && Stopwatch.GetElapsedTime(started) < _releaseSettleTimeout)
-            _ = SpinWait.SpinUntil(static () => false, ReleaseSettlePollMilliseconds);
     }
 
     private bool FitsInRange(int candidate, int count)
@@ -425,6 +419,13 @@ public sealed class PortAllocator : IDisposable
                 }
             }
         }
+    }
+
+    private void WaitUntilBindable(int port)
+    {
+        var started = Stopwatch.GetTimestamp();
+        while (!_isBindable(port) && Stopwatch.GetElapsedTime(started) < _releaseSettleTimeout)
+            _ = SpinWait.SpinUntil(static () => false, ReleaseSettlePollMilliseconds);
     }
 
     /// <summary>Reserves loopback endpoints without accepting peers before the child starts.</summary>

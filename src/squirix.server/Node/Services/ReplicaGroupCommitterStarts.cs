@@ -56,7 +56,9 @@ internal static class ReplicaGroupCommitterStarts
         /// majority with the slots that count, so a silent follower does not hold the gate for its whole probe timeout; the readiness loop
         /// admits the answering followers. Every other start awaits every probe. Term-one bootstrap tenure keeps replication durable-first.
         /// </remarks>
-        internal async Task<(ReplicaGroupCommitPipeline Pipeline, ReplicaMutationFactory Factory, FollowerLogTail Read, ulong Term, ReplicaEligibility Eligibility, ReplicaProbeResult[] Results)>
+        internal async
+            Task<(ReplicaGroupCommitPipeline Pipeline, ReplicaMutationFactory Factory, FollowerLogTail Read, ulong Term, ReplicaEligibility Eligibility, ReplicaProbeResult[]
+                Results)>
             LaunchAsync(IFollowerLog log, ReplicaLeaderTenure? tenure, bool replacing, CancellationToken cancellationToken)
         {
             await ReplicaGroupCommitter.AdvanceAnnouncedCommitAsync(log, cancellationToken).ConfigureAwait(false);
@@ -72,18 +74,16 @@ internal static class ReplicaGroupCommitterStarts
             // Memory must hold every committed entry before anything new is prepared.
             await committer.Applier.CatchUpAsync(log, status.LastAppliedIndex, status.CommitIndex, cancellationToken).ConfigureAwait(false);
 
-            // A static leader leads term one only: a log past it was raised by an election, so it refuses before anything is appended. An
-            // elected one leads its won term and appends its leader-term entry before any follower is probed, so verification can admit the
-            // followers that hold it; the entry commits like a recovered tail.
-            var term = tenure?.TermFor(in status, committer.GroupId)
-                       ?? (StaticLeaderTerm.TryResolve(in status, out var staticTerm) ? staticTerm : throw StaticTermExceeded(committer.GroupId, status.CurrentTerm));
+            // Static leaders refuse terms beyond one before appending. Elected leaders append in their won term before probing
+            // so followers holding the entry can be verified. The entry commits like a recovered tail.
+            var term = tenure?.TermFor(in status, committer.GroupId) ?? (StaticLeaderTerm.TryResolve(in status, out var staticTerm) ? staticTerm : throw StaticTermExceeded(committer.GroupId, status.CurrentTerm));
             if (tenure != null)
             {
                 read = await tenure.AppendNoopAsync(log, read, committer.CreateMutationFactory(term, null), committer.Probe.SelfId, cancellationToken).ConfigureAwait(false);
                 status = read.Status;
             }
 
-            var (eligibility, voting) = ConfigureMembership(committer, status.VotingConfiguration);
+            var (eligibility, voting) = ReplicaGroupCommitter.ConfigureMembership(committer, status.VotingConfiguration);
             var (members, header) = committer.Probe.BuildMembership(term);
             var leaderIndex = committer.Probe.LeaderReplicaIndex;
 
@@ -96,7 +96,7 @@ internal static class ReplicaGroupCommitterStarts
                 ReplicaReadinessProbe.UnverifyFollowers(eligibility, leaderIndex);
 
             ReplicaReadinessProbe.MarkLeaderReady(eligibility, leaderIndex, in status, committer.Topology.Fingerprint, committer.Topology.Generation);
-            var probeBudget = LaunchProbeBudget(tenure, eligibility, status.VotingConfiguration != null, in voting, leaderIndex);
+            var probeBudget = ReplicaGroupCommitter.LaunchProbeBudget(tenure, eligibility, status.VotingConfiguration != null, in voting, leaderIndex);
             var results = eligibility.CanCountInWriteQuorum(leaderIndex)
                 ? await ReplicaReadinessProbe.ProbeAllAsync(committer.Gateway, (ReplicaReadinessProbe.NonReadyFollowers(eligibility, leaderIndex), members), header, status, probeBudget, committer.Election, cancellationToken).ConfigureAwait(false)
                 : [];
@@ -153,12 +153,16 @@ internal static class ReplicaGroupCommitterStarts
             }
         }
 
-        private static ReplicaProbeBudget LaunchProbeBudget(ReplicaLeaderTenure? tenure, ReplicaEligibility eligibility, bool dynamic, in ReplicaVotingConfiguration configuration, int self)
+        /// <summary>Makes the commit index this node learned as a follower durable, so the tail of a start is only what no majority is known to hold.</summary>
+        /// <param name="log">The owned group log.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>An asynchronous operation.</returns>
+        /// <remarks>An entry the previous leader committed is then not recounted, and its outcome is not left unknown.</remarks>
+        private static async Task AdvanceAnnouncedCommitAsync(IFollowerLog log, CancellationToken cancellationToken)
         {
-            var answersNeeded = tenure is { Authorized: false } ? eligibility.AnswersForMajority(self) : int.MaxValue;
-            return dynamic
-                ? new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, int.MaxValue, configuration, 1UL << self)
-                : new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, answersNeeded);
+            var announced = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+            if (announced.CommitHint > announced.CommitIndex)
+                _ = await log.AdvanceCommitAsync(announced.CommitHint, cancellationToken).ConfigureAwait(false);
         }
 
         private static (ReplicaEligibility Eligibility, ReplicaVotingConfiguration Voting) ConfigureMembership(ReplicaGroupCommitter owner, ReplicaVotingRecord? configuration)
@@ -174,16 +178,75 @@ internal static class ReplicaGroupCommitterStarts
             return (owner.Registry.ConfigureEligibility(owner.GroupId, configuration), configuration.Voting);
         }
 
-        /// <summary>Makes the commit index this node learned as a follower durable, so the tail of a start is only what no majority is known to hold.</summary>
-        /// <param name="log">The owned group log.</param>
-        /// <param name="cancellationToken">Cancellation token.</param>
-        /// <returns>An asynchronous operation.</returns>
-        /// <remarks>An entry the previous leader committed is then not recounted, and its outcome is not left unknown.</remarks>
-        private static async Task AdvanceAnnouncedCommitAsync(IFollowerLog log, CancellationToken cancellationToken)
+        private static ReplicaProbeBudget LaunchProbeBudget(
+            ReplicaLeaderTenure? tenure,
+            ReplicaEligibility eligibility,
+            bool dynamic,
+            in ReplicaVotingConfiguration configuration,
+            int self)
         {
-            var announced = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-            if (announced.CommitHint > announced.CommitIndex)
-                _ = await log.AdvanceCommitAsync(announced.CommitHint, cancellationToken).ConfigureAwait(false);
+            var answersNeeded = tenure is { Authorized: false } ? eligibility.AnswersForMajority(self) : int.MaxValue;
+            return dynamic
+                ? new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, int.MaxValue, configuration, 1UL << self)
+                : new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, answersNeeded);
+        }
+
+        private ReplicaExpiryQuorum? CreateExpiryQuorum(ulong term, in ReplicaVotingConfiguration voting, int leaderIndex) =>
+            committer.Registry.EntryPolicy.IsDynamic && committer.Election is { } election && !string.Equals(committer.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
+                ? new ReplicaExpiryQuorum(term, in voting, leaderIndex, TimeProvider.System, election.Options.ElectionTimeout)
+                : null;
+
+        private ReplicaMutationFactory CreateMutationFactory(ulong term, ReplicaExpiryQuorum? expiry) => new(
+            committer.Local,
+            committer.GroupId,
+            term,
+            committer.Clock,
+            committer.Log,
+            committer.SelectCapacityVictim)
+        {
+            ExpiryQuorum = expiry,
+            ReplacementAdmission = committer.ReplacementAdmission,
+            EntryPolicy = committer.Registry.EntryPolicy,
+            InspectGrant = committer.InspectGrant,
+            RangeWriter = committer.Applier.RangeParticipant as RangeParticipant,
+            HasMemberPressure = committer.ReplacementAdmission == null ? null : committer.HasMemberPressure,
+        };
+
+        private ReplicaReadIndexRound? CreateReadRounds(ulong term, in ReplicaVotingConfiguration voting, int leaderIndex, ReplicaExpiryQuorum? expiry) =>
+            committer is { Election: not null, Registry.QuorumReads: true } || expiry != null
+                ? new ReplicaReadIndexRound(term, in voting, leaderIndex) { ExpiryQuorum = expiry }
+                : null;
+
+        private Action<int, FollowerLogAppendResult>? CreateReplyObserver(ReplicaMemberPressure? pressure, (ulong Term, ReplicaVotingRecord? Voting) sent)
+        {
+            if (committer.Election is not { } election)
+                return pressure == null ? null : ObservePressure(pressure);
+
+            var answering = new ReplicaAnsweringFollowers(
+                committer.Registry.EligibilityFor(committer.GroupId),
+                committer.Probe.Repairs,
+                election.Clock,
+                election.Options.ElectionTimeout);
+            return ObserveElection(election, answering, pressure, sent);
+
+            static Action<int, FollowerLogAppendResult> ObservePressure(ReplicaMemberPressure tracker)
+            {
+                return (slot, reply) => tracker.Observe(slot, reply.MemoryPressure);
+            }
+
+            static Action<int, FollowerLogAppendResult> ObserveElection(
+                ReplicaGroupState state,
+                ReplicaAnsweringFollowers answeringFollowers,
+                ReplicaMemberPressure? tracker,
+                (ulong Term, ReplicaVotingRecord? Voting) sent)
+            {
+                return (slot, reply) =>
+                {
+                    tracker?.Observe(slot, reply.MemoryPressure);
+                    state.RecordFollowerReply(slot, in reply, sent.Voting, sent.Term);
+                    answeringFollowers.Observe(slot, in reply);
+                };
+            }
         }
 
         /// <summary>Creates the sender of every follower slot, seeded with the last entry of the leader log.</summary>
@@ -211,53 +274,8 @@ internal static class ReplicaGroupCommitterStarts
                 new ReplicaFollowerSenders.SenderTiming(committer.CommitBudget, committer.ShutdownBudget, committer.BudgetTimeProvider) { Replies = replies },
                 budget => ReplicaFollowerLog.ReplicaFollowerSenderLeakedOnShutdown(log, budget));
         }
-
-        private ReplicaReadIndexRound? CreateReadRounds(ulong term, in ReplicaVotingConfiguration voting, int leaderIndex, ReplicaExpiryQuorum? expiry) =>
-            committer is { Election: not null, Registry.QuorumReads: true } || expiry != null
-                ? new ReplicaReadIndexRound(term, in voting, leaderIndex) { ExpiryQuorum = expiry }
-                : null;
-
-        private ReplicaExpiryQuorum? CreateExpiryQuorum(ulong term, in ReplicaVotingConfiguration voting, int leaderIndex) =>
-            committer.Registry.EntryPolicy.IsDynamic && committer.Election is { } election && !string.Equals(committer.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
-                ? new ReplicaExpiryQuorum(term, in voting, leaderIndex, TimeProvider.System, election.Options.ElectionTimeout)
-                : null;
-
-        private ReplicaMutationFactory CreateMutationFactory(ulong term, ReplicaExpiryQuorum? expiry) =>
-            new(committer.Local, committer.GroupId, term, committer.Clock, committer.Log, committer.SelectCapacityVictim)
-            {
-                ExpiryQuorum = expiry,
-                ReplacementAdmission = committer.ReplacementAdmission,
-                EntryPolicy = committer.Registry.EntryPolicy,
-                InspectGrant = committer.InspectGrant,
-                RangeWriter = committer.Applier.RangeParticipant as RangeParticipant,
-                HasMemberPressure = committer.ReplacementAdmission == null ? null : committer.HasMemberPressure,
-            };
-
-        private Action<int, FollowerLogAppendResult>? CreateReplyObserver(ReplicaMemberPressure? pressure, (ulong Term, ReplicaVotingRecord? Voting) sent)
-        {
-            if (committer.Election is not { } election)
-                return pressure == null ? null : ObservePressure(pressure);
-
-            var answering = new ReplicaAnsweringFollowers(committer.Registry.EligibilityFor(committer.GroupId), committer.Probe.Repairs, election.Clock, election.Options.ElectionTimeout);
-            return ObserveElection(election, answering, pressure, sent);
-
-            static Action<int, FollowerLogAppendResult> ObservePressure(ReplicaMemberPressure tracker)
-            {
-                return (slot, reply) => tracker.Observe(slot, reply.MemoryPressure);
-            }
-
-            static Action<int, FollowerLogAppendResult> ObserveElection(ReplicaGroupState state, ReplicaAnsweringFollowers answeringFollowers, ReplicaMemberPressure? tracker, (ulong Term, ReplicaVotingRecord? Voting) sent)
-            {
-                return (slot, reply) =>
-                {
-                    tracker?.Observe(slot, reply.MemoryPressure);
-                    state.RecordFollowerReply(slot, in reply, sent.Voting, sent.Term);
-                    answeringFollowers.Observe(slot, in reply);
-                };
-            }
-        }
     }
 
-    private static StaticLeaderTermExceededException StaticTermExceeded(string groupId, ulong term) =>
-        new($"Replica group '{groupId}' log is at term {term}, which only an election sets; this node leads it statically in term one only.");
+    private static StaticLeaderTermExceededException StaticTermExceeded(string groupId, ulong term) => new(
+        $"Replica group '{groupId}' log is at term {term}, which only an election sets; this node leads it statically in term one only.");
 }

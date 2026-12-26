@@ -48,13 +48,38 @@ public class ReadPathBreakdownBenchmarks : IAsyncDisposable
         _cluster = await BenchmarkNodeCluster.StartAsync(cancellationToken: CancellationToken.None).ConfigureAwait(false);
         _serverPipeline = BenchmarkNodeReadSurface.ForCache(_cluster.Host(), CacheName);
         _rawBinary = BenchmarkRawBinaryCache.Connect(_cluster.Uri(), CacheName);
-        _clientPool = new ClientPool([new ClientPeer { NodeId = BenchmarkNodeId, Uri = _cluster.Uri() }], static nodeId => new CallPolicy(TimeProvider.System, peer: nodeId), TimeProvider.System);
+        _clientPool = new ClientPool(
+            [new ClientPeer { NodeId = BenchmarkNodeId, Uri = _cluster.Uri() }],
+            static nodeId => new CallPolicy(TimeProvider.System, peer: nodeId),
+            TimeProvider.System);
         _ = await _clientPool.WarmUpAsync(CancellationToken.None).ConfigureAwait(false);
         _publicClient = await _cluster.OpenClientAsync(CancellationToken.None).ConfigureAwait(false);
         _publicSdk = await _publicClient.Client.GetCacheAsync<string>(CacheName, CancellationToken.None).ConfigureAwait(false);
         _reusedRequest = new GetValueAsyncRequest { CacheName = CacheName };
 
         await SeedNodeAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Reads through the binary transport client while reusing the request instance, isolating per-call request allocation cost.</summary>
+    [Benchmark(OperationsPerInvoke = ReadBatch, Description = "Raw binary GetValue found flag, reused request instance")]
+    public async Task SquirixBinaryFoundOnlyReusedBatchedAsync()
+    {
+        var cache = _rawBinary!;
+        var request = _reusedRequest!;
+        for (var i = 0; i < ReadBatch; i++)
+        {
+            request.Key = _keys[i];
+            _consumer.Consume(await cache.GetValueFoundAsync(request, CancellationToken.None).ConfigureAwait(false));
+        }
+    }
+
+    /// <summary>Reads through the binary transport client only, without the public Squirix client SDK stack.</summary>
+    [Benchmark(OperationsPerInvoke = ReadBatch, Description = "Raw binary transport + server pipeline, no SDK")]
+    public async Task SquirixBinaryTransportReadBatchedAsync()
+    {
+        var cache = _rawBinary!;
+        for (var i = 0; i < ReadBatch; i++)
+            _consumer.Consume(await cache.GetValueOrDefaultAsync(_keys[i], CancellationToken.None).ConfigureAwait(false) ?? string.Empty);
     }
 
     /// <summary>Reads through the client pool and call policy, but without the public cache facade.</summary>
@@ -74,45 +99,12 @@ public class ReadPathBreakdownBenchmarks : IAsyncDisposable
 
         return;
 
-        static ValueTask<GetValueAsyncResponse> GetValueViaClientAsync(
-            BinaryCacheClient client,
-            string cacheName,
-            string key,
-            CancellationToken cancellationToken)
+        static ValueTask<GetValueAsyncResponse> GetValueViaClientAsync(BinaryCacheClient client, string cacheName, string key, CancellationToken cancellationToken)
         {
-            return client.GetValueAsync(new GetValueAsyncRequest { CacheName = cacheName, Key = key }, new BinaryCallOptions(DateTime.MaxValue, cancellationToken, cancellationToken));
+            return client.GetValueAsync(
+                new GetValueAsyncRequest { CacheName = cacheName, Key = key },
+                new BinaryCallOptions(DateTime.MaxValue, cancellationToken, cancellationToken));
         }
-    }
-
-    /// <summary>Reads through the binary transport client while reusing the request instance, isolating per-call request allocation cost.</summary>
-    [Benchmark(OperationsPerInvoke = ReadBatch, Description = "Raw binary GetValue found flag, reused request instance")]
-    public async Task SquirixBinaryFoundOnlyReusedBatchedAsync()
-    {
-        var cache = _rawBinary!;
-        var request = _reusedRequest!;
-        for (var i = 0; i < ReadBatch; i++)
-        {
-            request.Key = _keys[i];
-            _consumer.Consume(await cache.GetValueFoundAsync(request, CancellationToken.None).ConfigureAwait(false));
-        }
-    }
-
-    /// <summary>Reads through the binary transport client and consumes only the found flag, avoiding client-side value decoding.</summary>
-    [Benchmark(OperationsPerInvoke = ReadBatch, Description = "Raw binary GetValue found flag only, no SDK decode")]
-    public async Task TransportFoundOnlyBatchedAsync()
-    {
-        var cache = _rawBinary!;
-        for (var i = 0; i < ReadBatch; i++)
-            _consumer.Consume(await cache.GetValueFoundAsync(_keys[i], CancellationToken.None).ConfigureAwait(false));
-    }
-
-    /// <summary>Reads through the binary transport client only, without the public Squirix client SDK stack.</summary>
-    [Benchmark(OperationsPerInvoke = ReadBatch, Description = "Raw binary transport + server pipeline, no SDK")]
-    public async Task SquirixBinaryTransportReadBatchedAsync()
-    {
-        var cache = _rawBinary!;
-        for (var i = 0; i < ReadBatch; i++)
-            _consumer.Consume(await cache.GetValueOrDefaultAsync(_keys[i], CancellationToken.None).ConfigureAwait(false) ?? string.Empty);
     }
 
     /// <summary>Reads through the public Squirix client SDK against the same node used by raw binary rows.</summary>
@@ -131,6 +123,15 @@ public class ReadPathBreakdownBenchmarks : IAsyncDisposable
         var cache = _serverPipeline!;
         for (var i = 0; i < ReadBatch; i++)
             _consumer.Consume(await cache.GetValueOrDefaultAsync(_keys[i], CancellationToken.None).ConfigureAwait(false) ?? string.Empty);
+    }
+
+    /// <summary>Reads through the binary transport client and consumes only the found flag, avoiding client-side value decoding.</summary>
+    [Benchmark(OperationsPerInvoke = ReadBatch, Description = "Raw binary GetValue found flag only, no SDK decode")]
+    public async Task TransportFoundOnlyBatchedAsync()
+    {
+        var cache = _rawBinary!;
+        for (var i = 0; i < ReadBatch; i++)
+            _consumer.Consume(await cache.GetValueFoundAsync(_keys[i], CancellationToken.None).ConfigureAwait(false));
     }
 
     /// <inheritdoc />

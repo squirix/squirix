@@ -18,6 +18,14 @@ namespace Squirix.UnitTests.Cluster;
 
 internal static class BinaryCompletionPeer
 {
+    internal static readonly LifetimeOperation<RemoveAsyncRequest, RemoveAsyncResponse> MutationLifetime = new(
+        BinaryOperation.Remove,
+        new RemoveAsyncRequest { CacheName = "default", Key = "mutation" },
+        new RemoveAsyncResponse(),
+        new RemoveAsyncResponse { Removed = true },
+        static (peer, request, options) => peer.RemoveAsync(request, in options).AsTask(),
+        true);
+
     internal static readonly LifetimeOperation<GetDistributedAsyncRequest, GetDistributedAsyncResponse> ReadLifetime = new(
         BinaryOperation.GetDistributed,
         new GetDistributedAsyncRequest { CacheName = "default", Key = "read" },
@@ -26,13 +34,26 @@ internal static class BinaryCompletionPeer
         static (peer, request, options) => peer.GetDistributedAsync(request, in options).AsTask(),
         false);
 
-    internal static readonly LifetimeOperation<RemoveAsyncRequest, RemoveAsyncResponse> MutationLifetime = new(
-        BinaryOperation.Remove,
-        new RemoveAsyncRequest { CacheName = "default", Key = "mutation" },
-        new RemoveAsyncResponse(),
-        new RemoveAsyncResponse { Removed = true },
-        static (peer, request, options) => peer.RemoveAsync(request, in options).AsTask(),
-        true);
+    internal static async Task<int> ReadRequestAsync(SslStream stream, BinaryOperation operation, WireMessage expected, CancellationToken token)
+    {
+        var header = GC.AllocateUninitializedArray<byte>(Frames.RequestBytes);
+        await stream.ReadExactlyAsync(header, token);
+        var (id, size, control) = Frames.ReadRequest(header);
+        _ = await Assert.That(Frames.ReadOperationId(control)).IsEqualTo(Unsafe.BitCast<BinaryOperation, int>(operation));
+        var body = GC.AllocateUninitializedArray<byte>(size);
+        await stream.ReadExactlyAsync(body, token);
+        var payload = (control & Frames.TracedRequest) == 0 ? body : BinaryTracedRequest.Parser.ParseFrom(body).Payload;
+        _ = await Assert.That(payload.Span.SequenceEqual(expected.ToByteArray())).IsTrue();
+        return id;
+    }
+
+    internal static ValueTask ReplyAsync(SslStream stream, int id, WireMessage reply, CancellationToken token)
+    {
+        var size = reply.CalculateSize();
+        var frame = GC.AllocateUninitializedArray<byte>(Frames.ReplyBytes + size);
+        Frames.WriteReplyMessage(frame, id, size, 0, reply);
+        return stream.WriteAsync(frame, token);
+    }
 
     internal static async Task WithPeerAsync(
         Func<BinaryCacheClient, SslStream, CancellationToken, Task> scenario,
@@ -72,27 +93,6 @@ internal static class BinaryCompletionPeer
         await NegotiateAsync(stream, certificate, replay ? Frames.AcceptedWithMutationReplay : Frames.Accepted, token);
         await connecting;
         await scenario(client, stream, token);
-    }
-
-    internal static async Task<int> ReadRequestAsync(SslStream stream, BinaryOperation operation, WireMessage expected, CancellationToken token)
-    {
-        var header = GC.AllocateUninitializedArray<byte>(Frames.RequestBytes);
-        await stream.ReadExactlyAsync(header, token);
-        var (id, size, control) = Frames.ReadRequest(header);
-        _ = await Assert.That(Frames.ReadOperationId(control)).IsEqualTo(Unsafe.BitCast<BinaryOperation, int>(operation));
-        var body = GC.AllocateUninitializedArray<byte>(size);
-        await stream.ReadExactlyAsync(body, token);
-        var payload = (control & Frames.TracedRequest) == 0 ? body : BinaryTracedRequest.Parser.ParseFrom(body).Payload;
-        _ = await Assert.That(payload.Span.SequenceEqual(expected.ToByteArray())).IsTrue();
-        return id;
-    }
-
-    internal static ValueTask ReplyAsync(SslStream stream, int id, WireMessage reply, CancellationToken token)
-    {
-        var size = reply.CalculateSize();
-        var frame = GC.AllocateUninitializedArray<byte>(Frames.ReplyBytes + size);
-        Frames.WriteReplyMessage(frame, id, size, 0, reply);
-        return stream.WriteAsync(frame, token);
     }
 
     private static async Task NegotiateAsync(SslStream stream, X509Certificate2 certificate, byte response, CancellationToken token)

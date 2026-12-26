@@ -9,8 +9,8 @@ namespace Squirix.Server.Cluster.Replication;
 [Immutable]
 internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMembership
 {
-    private readonly string[] _members;
     private readonly Func<CatalogCheckpoint?> _current;
+    private readonly string[] _members;
 
     internal CatalogReplicaLocator(GenesisManifest manifest, Func<CatalogCheckpoint?> current)
     {
@@ -33,29 +33,13 @@ internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMemb
 
     public string[] GetReplicaMembers(string groupId) => [.. Find(groupId)];
 
-    public bool IsMember(string groupId, string nodeId) =>
-        string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
-            ? IsMetadataMember(nodeId)
-            : FindPlacement(groupId)?.IsAssigned(nodeId) == true;
+    public bool IsMember(string groupId, string nodeId) => string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
+        ? IsMetadataMember(nodeId)
+        : FindPlacement(groupId)?.IsAssigned(nodeId) == true;
 
     internal ImmutableArray<string> GetInitialMetadataVoters() => [.. _members];
 
     internal string? PreferredCandidate(string groupId) => FindPlacement(groupId)?.PreferredVoter;
-
-    private bool IsMetadataMember(string nodeId)
-    {
-        var current = _current();
-        return (current?.MetadataVoting?.CanVote(nodeId) ?? _members.AsSpan().Contains(nodeId)) ||
-            (current != null && string.Equals(CatalogMetadataLearners.Pending(current.MetadataLearners)?.Plan.CandidateNodeId, nodeId, StringComparison.Ordinal));
-    }
-
-    private CatalogGroupPlacement? FindPlacement(string groupId)
-    {
-        var state = _current();
-        return state != null && Guid.TryParseExact(groupId, "N", out var id) && !RangeGroupLifecycle.IsRetired(state, id)
-            ? state.Groups?.FindPlacement(id)
-            : null;
-    }
 
     private ReadOnlySpan<string> Find(string groupId)
     {
@@ -64,5 +48,20 @@ internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMemb
 
         var voters = FindPlacement(groupId)?.EffectiveVoters ?? [];
         return voters.AsSpan();
+    }
+
+    private CatalogGroupPlacement? FindPlacement(string groupId)
+    {
+        var state = _current();
+        return state != null && Guid.TryParseExact(groupId, "N", out var id) && !RangeGroupLifecycle.IsRetired(state, id) ? state.Groups?.FindPlacement(id) : null;
+    }
+
+    private bool IsMetadataMember(string nodeId)
+    {
+        var current = _current();
+        return (current?.MetadataVoting?.CanVote(nodeId) ?? _members.AsSpan().Contains(nodeId)) || (current != null && string.Equals(
+            CatalogMetadataLearners.Pending(current.MetadataLearners)?.Plan.CandidateNodeId,
+            nodeId,
+            StringComparison.Ordinal));
     }
 }

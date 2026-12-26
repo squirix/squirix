@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
@@ -49,13 +50,7 @@ public sealed partial class RangeParticipantReplayTests
         foreach (var name in new[] { first, absent })
         {
             view.Track("cache", name, token);
-            await harness.Cache.SetEntryAsync(
-                NewOperationId(),
-                new CacheKey("cache", name),
-                Entry("fresh").WithReplicaOrigin(in returned),
-                null,
-                (true, null),
-                token);
+            await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", name), Entry("fresh").WithReplicaOrigin(in returned), null, (true, null), token);
         }
 
         await AppendAsync(log, publish, token);
@@ -82,72 +77,10 @@ public sealed partial class RangeParticipantReplayTests
 
     private static string MissingKey(string first)
     {
-        var key = new System.Text.StringBuilder("missing");
+        var key = new StringBuilder("missing");
         while (RangePartitioner.Hash(key.ToString()) >= RangePartitioner.Hash(first))
             _ = key.Append('x');
         return key.ToString();
-    }
-
-    private static (RangeTransferRecord Fence, RangeTransferRecord Retire, CatalogCheckpoint Catalog) ReverseDecision(
-        CatalogCheckpoint state,
-        RangeTransferRecord activation,
-        string first,
-        bool published)
-    {
-        var reverse = new RangeChange(
-            Guid.NewGuid(),
-            Guid.NewGuid(),
-            1,
-            1,
-            [Child],
-            [Parent with { Id = Guid.NewGuid(), Epoch = 3 }])
-        {
-            Through = HandoffBoundary.FromKey("cache", System.Text.Encoding.UTF8.GetBytes(first)),
-        };
-        var fence = new RangeTransferRecord(
-            RangeHandoffProof.Identity(ClusterId, reverse),
-            new HandoffLogPosition(6, 2),
-            RangeTransferStep.Freeze,
-            new HandoffLogPosition(6, 2),
-            0,
-            ReplicaTargetStageDigest.Empty);
-        var retire = fence with
-        {
-            Step = RangeTransferStep.Retire,
-            Position = new HandoffLogPosition(7, 2),
-            Seal = new HandoffLogPosition(30, 4),
-            Decision = new HandoffLogPosition(13, 3),
-            Publication = new HandoffLogPosition(14, 3),
-        };
-        var forward = state.Ranges!.Metadata.Decisions[0] with
-        {
-            Applied = activation.Position,
-            Published = 10,
-            PublicationTerm = 3,
-            Released = 11,
-            Cleanup = new HandoffLogPosition(3, 2),
-        };
-        var back = new RangeDecision(
-            reverse,
-            12,
-            fence.Position,
-            retire.Seal,
-            activation.Digest,
-            13,
-            false,
-            new HandoffLogPosition(31, 4),
-            14,
-            published ? null : retire.Position,
-            published ? 0UL : 15UL,
-            3,
-            3);
-        var ranges = Catalog(forward).Ranges!;
-        var catalog = state with
-        {
-            Revision = 15,
-            Ranges = ranges with { Metadata = ranges.Metadata with { Decisions = [forward, back] } },
-        };
-        return (fence, retire, catalog);
     }
 
     private static async Task ReplayReturnAsync(
@@ -206,6 +139,62 @@ public sealed partial class RangeParticipantReplayTests
         }
     }
 
+    private static (RangeTransferRecord Fence, RangeTransferRecord Retire, CatalogCheckpoint Catalog) ReverseDecision(
+        CatalogCheckpoint state,
+        RangeTransferRecord activation,
+        string first,
+        bool published)
+    {
+        var reverse = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), 1, 1, [Child], [Parent with { Id = Guid.NewGuid(), Epoch = 3 }])
+        {
+            Through = HandoffBoundary.FromKey("cache", Encoding.UTF8.GetBytes(first)),
+        };
+        var fence = new RangeTransferRecord(
+            RangeHandoffProof.Identity(ClusterId, reverse),
+            new HandoffLogPosition(6, 2),
+            RangeTransferStep.Freeze,
+            new HandoffLogPosition(6, 2),
+            0,
+            ReplicaTargetStageDigest.Empty);
+        var retire = fence with
+        {
+            Step = RangeTransferStep.Retire,
+            Position = new HandoffLogPosition(7, 2),
+            Seal = new HandoffLogPosition(30, 4),
+            Decision = new HandoffLogPosition(13, 3),
+            Publication = new HandoffLogPosition(14, 3),
+        };
+        var forward = state.Ranges!.Metadata.Decisions[0] with
+        {
+            Applied = activation.Position,
+            Published = 10,
+            PublicationTerm = 3,
+            Released = 11,
+            Cleanup = new HandoffLogPosition(3, 2),
+        };
+        var back = new RangeDecision(
+            reverse,
+            12,
+            fence.Position,
+            retire.Seal,
+            activation.Digest,
+            13,
+            false,
+            new HandoffLogPosition(31, 4),
+            14,
+            published ? null : retire.Position,
+            published ? 0UL : 15UL,
+            3,
+            3);
+        var ranges = Catalog(forward).Ranges!;
+        var catalog = state with
+        {
+            Revision = 15,
+            Ranges = ranges with { Metadata = ranges.Metadata with { Decisions = [forward, back] } },
+        };
+        return (fence, retire, catalog);
+    }
+
     private static class Returned
     {
         internal static async Task VerifyAsync(
@@ -227,7 +216,7 @@ public sealed partial class RangeParticipantReplayTests
 
                 var expected = string.Equals(name, last, StringComparison.Ordinal) ? new ReplicaEntryOrigin(Target.GroupId, 4) : returned;
                 _ = await Assert.That(entry?.ReplicaOrigin).IsEqualTo(expected);
-                _ = await Assert.That(System.Text.Encoding.UTF8.GetString(entry!.Value.Memory.Span)).IsEqualTo(string.Equals(name, last, StringComparison.Ordinal) ? last : "fresh");
+                _ = await Assert.That(Encoding.UTF8.GetString(entry!.Value.Memory.Span)).IsEqualTo(string.Equals(name, last, StringComparison.Ordinal) ? last : "fresh");
             }
         }
     }

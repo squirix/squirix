@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 
@@ -11,7 +12,7 @@ internal sealed class DistributedCacheWrite
 {
     private readonly DistributedCachePolicy _policy;
 
-    /// <summary>Initializes a new instance of the <see cref="DistributedCacheWrite"/> class with an owned envelope.</summary>
+    /// <summary>Initializes a new instance of the <see cref="DistributedCacheWrite" /> class with an owned envelope.</summary>
     /// <param name="policy">The validated request policy.</param>
     /// <param name="payload">The value to store.</param>
     /// <param name="ttlTicks">The optional relative cap, resolved at owner preparation.</param>
@@ -28,11 +29,11 @@ internal sealed class DistributedCacheWrite
     /// <summary>Gets the owned, immutable envelope.</summary>
     internal byte[] Envelope { get; }
 
-    /// <summary>Gets the length of the value carried by the envelope, excluding expiration metadata.</summary>
-    internal int PayloadLength => Envelope.Length - DistributedCachePolicy.HeaderLength;
-
     /// <summary>Gets a value indicating whether a future access can renew the stored entry.</summary>
     internal bool HasSlidingExpiration => _policy.SlidingTicks != null;
+
+    /// <summary>Gets the length of the value carried by the envelope, excluding expiration metadata.</summary>
+    internal int PayloadLength => Envelope.Length - DistributedCachePolicy.HeaderLength;
 
     /// <summary>Gets the relative expiration cap requested by the client, in ticks.</summary>
     internal long? TtlTicks { get; }
@@ -42,7 +43,7 @@ internal sealed class DistributedCacheWrite
         if (typeof(T) == typeof(StoredValue))
         {
             var binary = StoredValue.FromBinary(bytes);
-            value = System.Runtime.CompilerServices.Unsafe.As<StoredValue, T>(ref binary);
+            value = Unsafe.As<StoredValue, T>(ref binary);
             return true;
         }
 
@@ -78,9 +79,7 @@ internal sealed class DistributedCacheWrite
             throw InvalidPolicy();
 
         // Only sliding renewal needs the resolved cap in the stored envelope.
-        var envelope = HasSlidingExpiration && policy != _policy
-            ? policy.Encode(Envelope.AsSpan(DistributedCachePolicy.HeaderLength))
-            : Envelope;
+        var envelope = HasSlidingExpiration && policy != _policy ? policy.Encode(Envelope.AsSpan(DistributedCachePolicy.HeaderLength)) : Envelope;
         if (!TryGetEnvelope(envelope, out T? value))
             throw InvalidPolicy();
 

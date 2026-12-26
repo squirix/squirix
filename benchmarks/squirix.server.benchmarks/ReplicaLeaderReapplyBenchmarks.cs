@@ -130,15 +130,14 @@ public class ReplicaLeaderReapplyBenchmarks
     {
         private readonly ConcurrentDictionary<CacheKey, NodeCacheEntry<StoredValue>> _store = new();
 
-        public NodeCacheEntry<StoredValue>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken) =>
-            _store.GetValueOrDefault(key);
-
         public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
             var cacheName = cacheKey.Namespace;
             var key = cacheKey.Key;
             return ValueTask.FromResult(_store.GetValueOrDefault(new CacheKey(cacheName, key)));
         }
+
+        public NodeCacheEntry<StoredValue>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken) => _store.GetValueOrDefault(key);
 
         public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
@@ -154,13 +153,18 @@ public class ReplicaLeaderReapplyBenchmarks
         {
             var cacheName = cacheKey.Namespace;
             var key = cacheKey.Key;
-            return ValueTask.FromResult(
-                _store.TryRemove(new CacheKey(cacheName, key), out _));
+            return ValueTask.FromResult(_store.TryRemove(new CacheKey(cacheName, key), out _));
         }
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            ValueTask.FromResult(false);
 
-        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        public ValueTask SetEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null)
         {
             var cacheName = cacheKey.Namespace;
             var key = cacheKey.Key;
@@ -171,13 +175,19 @@ public class ReplicaLeaderReapplyBenchmarks
         public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(false);
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        public ValueTask<bool> TryAddEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null)
         {
             var cacheName = cacheKey.Namespace;
             var key = cacheKey.Key;
             return ValueTask.FromResult(_store.TryAdd(new CacheKey(cacheName, key), entry));
         }
 
-        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            ValueTask.FromResult(false);
     }
 }

@@ -34,7 +34,11 @@ public sealed class CatalogCheckpointStoreTests
         var replacement = routes[1] with { Id = Id(60), Owner = routes[2].Owner, Epoch = 2 };
         var change = new RangeChange(Id(61), Id(62), 1, 1, [routes[1]], [replacement]);
         var reserved = RangeDecisionLedger.Apply(first, new RangeCatalogCommand(RangeCatalogAction.Reserve, 18, change), 19, 1);
-        var decided = RangeDecisionLedger.Apply(reserved, new RangeCatalogCommand(RangeCatalogAction.Commit, 19, change, new HandoffLogPosition(4, 2), new HandoffLogPosition(8, 2), new string('a', 64)), 20, 1);
+        var decided = RangeDecisionLedger.Apply(
+            reserved,
+            new RangeCatalogCommand(RangeCatalogAction.Commit, 19, change, new HandoffLogPosition(4, 2), new HandoffLogPosition(8, 2), new string('a', 64)),
+            20,
+            1);
         var next = RangeDecisionLedger.Apply(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 20, change, Decision: 20, Applied: new HandoffLogPosition(9, 2)), 21, 1);
         await store.WriteAsync(next, cancellationToken);
 
@@ -45,6 +49,23 @@ public sealed class CatalogCheckpointStoreTests
         _ = await Assert.That(recovered.Ranges.Routes[0]).IsEqualTo(routes[0]);
         _ = await Assert.That(recovered.Ranges.Routes[1]).IsEqualTo(replacement);
         _ = await Assert.That(recovered.Ranges.Routes[2]).IsEqualTo(routes[2]);
+    }
+
+    /// <summary>Recovery refuses a checkpoint whose payload was changed without a matching checksum.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RefusesCorruptCheckpoint(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("catalog-checksum");
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
+        await store.WriteAsync(Initial(Cluster), cancellationToken);
+        var path = Path.Join(directory, CatalogCheckpointStore.FirstName);
+        var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
+
+        bytes[^5] ^= 1;
+        await File.WriteAllBytesAsync(path, bytes, cancellationToken);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(store.ReadAsync(cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
     }
 
     /// <summary>Stale revisions and foreign cluster checkpoints leave committed bytes untouched.</summary>
@@ -69,22 +90,7 @@ public sealed class CatalogCheckpointStoreTests
         _ = await Assert.That(persisted.AsSpan().SequenceEqual(original)).IsTrue();
     }
 
-    /// <summary>Recovery refuses a checkpoint whose payload was changed without a matching checksum.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RefusesCorruptCheckpoint(CancellationToken cancellationToken)
-    {
-        using var directory = new TempDirectory("catalog-checksum");
-        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
-        await store.WriteAsync(Initial(Cluster), cancellationToken);
-        var path = Path.Join(directory, CatalogCheckpointStore.FirstName);
-        var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
-
-        bytes[^5] ^= 1;
-        await File.WriteAllBytesAsync(path, bytes, cancellationToken);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(store.ReadAsync(cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-    }
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 
     private static CatalogCheckpoint Initial(Guid cluster) =>
         RangeHostingManifest.CreateReady(RangeHostingManifest.Create(cluster, [Node(1), Node(2), Node(3)])) with { Revision = 18 };
@@ -95,6 +101,4 @@ public sealed class CatalogCheckpointStoreTests
         new Uri($"https://node-{index}:5100"),
         new Uri($"https://node-{index}:6100"),
         new Uri($"rediss://node-{index}:7100"));
-
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 }

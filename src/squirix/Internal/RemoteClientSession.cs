@@ -11,9 +11,9 @@ namespace Squirix.Internal;
 internal sealed class RemoteClientSession : IAsyncDisposable
 {
     private readonly EndpointFailover _bootstrapFailover;
+    private readonly NativeClusterClient? _cluster;
     private readonly IClientPool _remoteClients;
     private readonly ISquirixSerializer _serializer;
-    private readonly NativeClusterClient? _cluster;
 
     internal RemoteClientSession(
         IClientPool remoteClients,
@@ -46,6 +46,8 @@ internal sealed class RemoteClientSession : IAsyncDisposable
 
     internal IIdentifiedCache<T> GetCache<T>(string cacheName) => new RemoteCache<T>(cacheName, _bootstrapFailover, _remoteClients, _serializer, _cluster);
 
-    internal RemoteDistributedCache OpenDistributedCache(string canonicalName) =>
-        new(this, canonicalName, new RemoteCache<byte[]>.RemoteCacheRpc(canonicalName, _bootstrapFailover, _remoteClients, _serializer, _cluster));
+    internal RemoteDistributedCache OpenDistributedCache(string canonicalName) => new(
+        this,
+        canonicalName,
+        new RemoteCache<byte[]>.RemoteCacheRpc(canonicalName, _bootstrapFailover, _remoteClients, _serializer, _cluster));
 }

@@ -23,20 +23,24 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// </summary>
 public sealed class ReplicaPublishBudgetTests : IsolatedStorageTestBase
 {
-    private const string GroupId = "n1";
-    private const int Writes = 20;
+    /// <summary>Every node flushes the appended frame once per write.</summary>
+    private const long FlushesPerWrite = 1;
 
-    /// <summary>Leader: the local append publishes nothing, as recovery derives the last log index from the log; one publish after the majority (commit index), per write.</summary>
-    private const long LeaderMetaPerWrite = 1;
-
-    /// <summary>Follower: an accepted append publishes nothing, also when it announces the leader commit index; the apply loop of a node makes that index durable, and these logs run none.</summary>
+    /// <summary>
+    /// Follower: an accepted append publishes nothing, also when it announces the leader commit index; the apply loop of a node makes that index durable, and these logs run
+    /// none.
+    /// </summary>
     private const long FollowerMetaPerWrite = 0;
 
     /// <summary>Every node appends one frame per write.</summary>
     private const long FramesPerWrite = 1;
 
-    /// <summary>Every node flushes the appended frame once per write.</summary>
-    private const long FlushesPerWrite = 1;
+    private const string GroupId = "n1";
+
+    /// <summary>Leader: the local append publishes nothing, as recovery derives the last log index from the log; one publish after the majority (commit index), per write.</summary>
+    private const long LeaderMetaPerWrite = 1;
+
+    private const int Writes = 20;
 
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
@@ -113,23 +117,6 @@ public sealed class ReplicaPublishBudgetTests : IsolatedStorageTestBase
         }
     }
 
-    private static async Task<ReplicaGroupRegistry> OpenRegistryAsync(string dir, int replicaCount, FollowerLogOptions options, CancellationToken cancellationToken)
-    {
-        await SeededLogs.SeedGroupsAsync(dir, ["n1"], cancellationToken);
-        var registry = new ReplicaGroupRegistry(dir, ["n1"], replicaCount, Fingerprint, 1, NullLoggerFactory.Instance, options) { ElectionClock = TimeProvider.System };
-        try
-        {
-            await registry.OpenAsync(cancellationToken);
-        }
-        catch
-        {
-            await registry.DisposeAsync();
-            throw;
-        }
-
-        return registry;
-    }
-
     private static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, FollowerLogRoutingGateway gateway, string[] followers)
     {
         var cache = new StubCache();
@@ -148,6 +135,23 @@ public sealed class ReplicaPublishBudgetTests : IsolatedStorageTestBase
             Recovery = ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
             Applier = new ReplicaGroupApplier(cache, NullLogger<ReplicaGroupCommitter>.Instance, "n1", "n1"),
         };
+    }
+
+    private static async Task<ReplicaGroupRegistry> OpenRegistryAsync(string dir, int replicaCount, FollowerLogOptions options, CancellationToken cancellationToken)
+    {
+        await SeededLogs.SeedGroupsAsync(dir, ["n1"], cancellationToken);
+        var registry = new ReplicaGroupRegistry(dir, ["n1"], replicaCount, Fingerprint, 1, NullLoggerFactory.Instance, options) { ElectionClock = TimeProvider.System };
+        try
+        {
+            await registry.OpenAsync(cancellationToken);
+        }
+        catch
+        {
+            await registry.DisposeAsync();
+            throw;
+        }
+
+        return registry;
     }
 
     private static async Task WaitForFollowersAsync(FollowerLogRoutingGateway gateway, string[] followers, ulong index, CancellationToken cancellationToken)

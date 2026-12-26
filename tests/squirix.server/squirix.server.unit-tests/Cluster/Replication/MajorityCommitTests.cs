@@ -13,6 +13,55 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class MajorityCommitTests
 {
+    /// <summary>Admission never lowers a match index and folds buffered acknowledgements it now covers.</summary>
+    [Test]
+    public async Task AdmitNeverRewindsMatchIndex()
+    {
+        var quorum = new ReplicaCommitQuorum(3);
+        var ahead = CreateMutation(5, [5]);
+        _ = await Assert.That(quorum.TryRecord(1, CreateAcknowledgement(ahead), ahead)).IsTrue();
+        _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(0UL);
+
+        quorum.Admit(1, 4);
+        _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(5UL);
+
+        quorum.Admit(1, 2);
+        _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(5UL);
+    }
+
+    /// <summary>A slot admitted at a verified index counts its next contiguous acknowledgement.</summary>
+    [Test]
+    public async Task AdmittedReplicaCountsFromVerifiedIndex()
+    {
+        var eligibility = new ReplicaEligibility(3);
+        var quorum = new ReplicaCommitQuorum(3, 2, eligibility);
+        var ready = new ReplicaProgress(4, 3, 3, 1, ReadOnlyMemory<byte>.Of(9), 1);
+        var mutation = CreateMutation(4, [4]);
+        quorum.Admit(0, 3);
+        quorum.Admit(1, 3);
+        _ = await Assert.That(eligibility.TryMarkReady(0, in ready)).IsTrue();
+        _ = await Assert.That(eligibility.TryMarkReady(1, in ready)).IsTrue();
+
+        _ = await Assert.That(quorum.TryRecord(0, CreateAcknowledgement(mutation), mutation)).IsTrue();
+        _ = await Assert.That(quorum.TryRecord(1, CreateAcknowledgement(mutation), mutation)).IsTrue();
+
+        _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(4UL);
+        _ = await Assert.That(quorum.FindCommitIndex(3, 4)).IsEqualTo(4UL);
+    }
+
+    /// <summary>Large empty gaps do not require visiting every missing journal index.</summary>
+    [Test]
+    public async Task CommitHandlesMaximumIndexGap()
+    {
+        var quorum = new ReplicaCommitQuorum(3);
+        quorum.Admit(0, ulong.MaxValue);
+        quorum.Admit(1, 42UL);
+
+        _ = await Assert.That(quorum.FindCommitIndex(0UL, ulong.MaxValue)).IsEqualTo(42UL);
+        quorum.Admit(2, ulong.MaxValue);
+        _ = await Assert.That(quorum.FindCommitIndex(0UL, ulong.MaxValue)).IsEqualTo(ulong.MaxValue);
+    }
+
     /// <summary>Ahead-of-prefix indexes are buffered and count once the missing prefix lands.</summary>
     [Test]
     public async Task CommitIndexNeverSkipsMissingPrefix()
@@ -30,6 +79,40 @@ public sealed class MajorityCommitTests
         _ = await Assert.That(quorum.TryRecord(1, CreateAcknowledgement(first), first)).IsTrue();
         _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(2UL);
         _ = await Assert.That(quorum.FindCommitIndex(0, 2)).IsEqualTo(1UL);
+    }
+
+    /// <summary>The required replica rank determines the index, bounded by local durability and prior commit.</summary>
+    /// <param name="replicaCount">The replica group size.</param>
+    /// <param name="expected">The majority-backed position.</param>
+    [Test]
+    [Arguments(1, 10UL)]
+    [Arguments(2, 10UL)]
+    [Arguments(3, 20UL)]
+    [Arguments(4, 20UL)]
+    [Arguments(5, 30UL)]
+    public async Task CommitUsesRequiredReplicaRank(int replicaCount, ulong expected)
+    {
+        var quorum = new ReplicaCommitQuorum(replicaCount);
+        for (var i = 0; i < replicaCount; i++)
+            quorum.Admit(i, ulong.CreateChecked((i + 1) * 10));
+
+        _ = await Assert.That(quorum.FindCommitIndex(0UL, 100UL)).IsEqualTo(expected);
+        _ = await Assert.That(quorum.FindCommitIndex(0UL, 5UL)).IsEqualTo(5UL);
+        _ = await Assert.That(quorum.FindCommitIndex(60UL, 100UL)).IsEqualTo(60UL);
+        _ = await Assert.That(quorum.FindCommitIndex(60UL, 50UL)).IsEqualTo(60UL);
+    }
+
+    /// <summary>Two durable copies cannot advance an RF4 commit. A third distinct voter can.</summary>
+    [Test]
+    public async Task FourVotersRequireThreeDurableCopies()
+    {
+        var quorum = new ReplicaCommitQuorum(4);
+        quorum.Admit(0, 7UL);
+        quorum.Admit(1, 7UL);
+        quorum.Admit(1, 7UL);
+        _ = await Assert.That(quorum.FindCommitIndex(0UL, 7UL)).IsEqualTo(0UL);
+        quorum.Admit(2, 7UL);
+        _ = await Assert.That(quorum.FindCommitIndex(0UL, 7UL)).IsEqualTo(7UL);
     }
 
     /// <summary>Every acknowledgement identity field must match the prepared mutation.</summary>
@@ -57,42 +140,6 @@ public sealed class MajorityCommitTests
         _ = await Assert.That(quorum.MatchIndexFor(0)).IsEqualTo(0UL);
     }
 
-    /// <summary>A slot admitted at a verified index counts its next contiguous acknowledgement.</summary>
-    [Test]
-    public async Task AdmittedReplicaCountsFromVerifiedIndex()
-    {
-        var eligibility = new ReplicaEligibility(3);
-        var quorum = new ReplicaCommitQuorum(3, 2, eligibility);
-        var ready = new ReplicaProgress(4, 3, 3, 1, ReadOnlyMemory<byte>.Of(9), 1);
-        var mutation = CreateMutation(4, [4]);
-        quorum.Admit(0, 3);
-        quorum.Admit(1, 3);
-        _ = await Assert.That(eligibility.TryMarkReady(0, in ready)).IsTrue();
-        _ = await Assert.That(eligibility.TryMarkReady(1, in ready)).IsTrue();
-
-        _ = await Assert.That(quorum.TryRecord(0, CreateAcknowledgement(mutation), mutation)).IsTrue();
-        _ = await Assert.That(quorum.TryRecord(1, CreateAcknowledgement(mutation), mutation)).IsTrue();
-
-        _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(4UL);
-        _ = await Assert.That(quorum.FindCommitIndex(3, 4)).IsEqualTo(4UL);
-    }
-
-    /// <summary>Admission never lowers a match index and folds buffered acknowledgements it now covers.</summary>
-    [Test]
-    public async Task AdmitNeverRewindsMatchIndex()
-    {
-        var quorum = new ReplicaCommitQuorum(3);
-        var ahead = CreateMutation(5, [5]);
-        _ = await Assert.That(quorum.TryRecord(1, CreateAcknowledgement(ahead), ahead)).IsTrue();
-        _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(0UL);
-
-        quorum.Admit(1, 4);
-        _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(5UL);
-
-        quorum.Admit(1, 2);
-        _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(5UL);
-    }
-
     /// <summary>Every supported replica factor uses the expected majority.</summary>
     [Test]
     public async Task RequiredCopiesCoverAllConfiguredRfValues()
@@ -104,59 +151,12 @@ public sealed class MajorityCommitTests
         _ = await Assert.That(new ReplicaCommitQuorum(5).RequiredCopies).IsEqualTo(3);
     }
 
-    /// <summary>Two durable copies cannot advance an RF4 commit. A third distinct voter can.</summary>
-    [Test]
-    public async Task FourVotersRequireThreeDurableCopies()
-    {
-        var quorum = new ReplicaCommitQuorum(4);
-        quorum.Admit(0, 7UL);
-        quorum.Admit(1, 7UL);
-        quorum.Admit(1, 7UL);
-        _ = await Assert.That(quorum.FindCommitIndex(0UL, 7UL)).IsEqualTo(0UL);
-        quorum.Admit(2, 7UL);
-        _ = await Assert.That(quorum.FindCommitIndex(0UL, 7UL)).IsEqualTo(7UL);
-    }
-
     /// <summary>Required copies use floor-half plus one.</summary>
     [Test]
     public async Task RequiredCopiesUsesFloorHalfPlusOne()
     {
         _ = await Assert.That(new ReplicaCommitQuorum(3).RequiredCopies).IsEqualTo(2);
         _ = await Assert.That(new ReplicaCommitQuorum(5).RequiredCopies).IsEqualTo(3);
-    }
-
-    /// <summary>The required replica rank determines the index, bounded by local durability and prior commit.</summary>
-    /// <param name="replicaCount">The replica group size.</param>
-    /// <param name="expected">The majority-backed position.</param>
-    [Test]
-    [Arguments(1, 10UL)]
-    [Arguments(2, 10UL)]
-    [Arguments(3, 20UL)]
-    [Arguments(4, 20UL)]
-    [Arguments(5, 30UL)]
-    public async Task CommitUsesRequiredReplicaRank(int replicaCount, ulong expected)
-    {
-        var quorum = new ReplicaCommitQuorum(replicaCount);
-        for (var i = 0; i < replicaCount; i++)
-            quorum.Admit(i, ulong.CreateChecked((i + 1) * 10));
-
-        _ = await Assert.That(quorum.FindCommitIndex(0UL, 100UL)).IsEqualTo(expected);
-        _ = await Assert.That(quorum.FindCommitIndex(0UL, 5UL)).IsEqualTo(5UL);
-        _ = await Assert.That(quorum.FindCommitIndex(60UL, 100UL)).IsEqualTo(60UL);
-        _ = await Assert.That(quorum.FindCommitIndex(60UL, 50UL)).IsEqualTo(60UL);
-    }
-
-    /// <summary>Large empty gaps do not require visiting every missing journal index.</summary>
-    [Test]
-    public async Task CommitHandlesMaximumIndexGap()
-    {
-        var quorum = new ReplicaCommitQuorum(3);
-        quorum.Admit(0, ulong.MaxValue);
-        quorum.Admit(1, 42UL);
-
-        _ = await Assert.That(quorum.FindCommitIndex(0UL, ulong.MaxValue)).IsEqualTo(42UL);
-        quorum.Admit(2, ulong.MaxValue);
-        _ = await Assert.That(quorum.FindCommitIndex(0UL, ulong.MaxValue)).IsEqualTo(ulong.MaxValue);
     }
 
     /// <summary>A delayed proof at a reused index cannot provide the final vote for a different proposal.</summary>

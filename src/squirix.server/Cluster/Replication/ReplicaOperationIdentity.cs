@@ -9,8 +9,4 @@ namespace Squirix.Server.Cluster.Replication;
 /// <param name="OperationId">Client operation identity.</param>
 /// <param name="OperationFingerprint">Canonical operation fingerprint.</param>
 [Immutable]
-internal sealed record ReplicaOperationIdentity(
-    string GroupId,
-    string OperationScope,
-    string OperationId,
-    ReadOnlyMemory<byte> OperationFingerprint);
+internal sealed record ReplicaOperationIdentity(string GroupId, string OperationScope, string OperationId, ReadOnlyMemory<byte> OperationFingerprint);

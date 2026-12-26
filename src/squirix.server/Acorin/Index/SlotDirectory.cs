@@ -11,55 +11,15 @@ namespace Squirix.Server.Acorin.Index;
 /// <typeparam name="T">The stored value type.</typeparam>
 internal sealed class SlotDirectory<T>
 {
-    private const int InitialPageSize = 16;
     private const int DeadlineBlockSize = 64;
+    private const int InitialPageSize = 16;
+    private int _available = -1;
+    private long _lastIdentity;
     private SlotPage<T>?[] _pages = new SlotPage<T>[1];
     private PageSpace[] _space = new PageSpace[1];
-    private int _pageCount;
-    private int _available = -1;
     private int _spare = -1;
-    private long _lastIdentity;
 
-    internal int PageCount => _pageCount;
-
-    internal SlotEnumerator<T> GetEnumerator() => new(_pages, _pageCount);
-
-    internal int StorageLimit(int page) => _space[page].Used == 0 ? 0 : _space[page].Created;
-
-    internal long? DeferredDeadline(int slot)
-    {
-        var offset = SlotPageBase.OffsetOf(slot);
-        var encoded = _space[(slot - 1) >> SlotPageBase.IndexBits].Deadlines?[offset / DeadlineBlockSize]?[offset % DeadlineBlockSize] ?? 0;
-        return encoded == 0 ? null : encoded - 1;
-    }
-
-    internal void SetDeferredDeadline(int slot, long? ticks)
-    {
-        var index = (slot - 1) >> SlotPageBase.IndexBits;
-        var offset = SlotPageBase.OffsetOf(slot);
-        ref var space = ref _space[index];
-        if (ticks is not { } deadline)
-        {
-            space.ClearDeferredDeadline(offset);
-            return;
-        }
-
-        var blocks = space.Deadlines;
-        if (blocks == null)
-        {
-            blocks = new long[index == 0 ? 1 : SlotPageBase.Capacity / DeadlineBlockSize][];
-            space = space with { Deadlines = blocks };
-        }
-
-        var block = blocks[offset / DeadlineBlockSize] ??= new long[index == 0 ? InitialPageSize : DeadlineBlockSize];
-
-        // Zero means no saved deadline, including in a newly allocated block. UTC tick zero is valid.
-        block[offset % DeadlineBlockSize] = deadline + 1;
-    }
-
-    internal SlotPage<T>? ReadPage(int slot) => Volatile.Read(ref Volatile.Read(ref _pages)[(slot - 1) >> SlotPageBase.IndexBits]);
-
-    internal SlotPage<T> PageFor(int slot) => ReadPage(slot)!;
+    internal int PageCount { get; private set; }
 
     internal CacheSlot<T> Add(SlotKey key, int hash, in CacheEntryRead<T> entry, EvictionNode<T>? policy, long? bytes, out int slot)
     {
@@ -88,9 +48,7 @@ internal sealed class SlotDirectory<T>
         page.PrepareMetadata(entry.ExpiresUtc, entry.Tags, policy);
         page.PrepareOrigin(entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null);
         page.StorePayload(offset, new SlotPayload<T>(key, entry.Value), space.Used + 1 == page.Length);
-        space = space.Free == 0
-            ? space with { Created = space.Created + 1, Used = space.Used + 1 }
-            : space with { Free = storedHash, Used = space.Used + 1 };
+        space = space.Free == 0 ? space with { Created = space.Created + 1, Used = space.Used + 1 } : space with { Free = storedHash, Used = space.Used + 1 };
         if (index == _spare)
             _spare = -1;
         if (space.Used == page.Length)
@@ -107,6 +65,19 @@ internal sealed class SlotDirectory<T>
         page.PublishIdentity(offset, identity);
         return new CacheSlot<T>(page, slot, identity);
     }
+
+    internal long? DeferredDeadline(int slot)
+    {
+        var offset = SlotPageBase.OffsetOf(slot);
+        var encoded = _space[(slot - 1) >> SlotPageBase.IndexBits].Deadlines?[offset / DeadlineBlockSize]?[offset % DeadlineBlockSize] ?? 0;
+        return encoded == 0 ? null : encoded - 1;
+    }
+
+    internal SlotEnumerator<T> GetEnumerator() => new(_pages, PageCount);
+
+    internal SlotPage<T> PageFor(int slot) => ReadPage(slot)!;
+
+    internal SlotPage<T>? ReadPage(int slot) => Volatile.Read(ref Volatile.Read(ref _pages)[(slot - 1) >> SlotPageBase.IndexBits]);
 
     internal void Release(SlotPage<T> page, int offset, int slot)
     {
@@ -135,9 +106,35 @@ internal sealed class SlotDirectory<T>
         space = new PageSpace(space.Next, 0, 0, 0, null);
     }
 
+    internal void SetDeferredDeadline(int slot, long? ticks)
+    {
+        var index = (slot - 1) >> SlotPageBase.IndexBits;
+        var offset = SlotPageBase.OffsetOf(slot);
+        ref var space = ref _space[index];
+        if (ticks is not { } deadline)
+        {
+            space.ClearDeferredDeadline(offset);
+            return;
+        }
+
+        var blocks = space.Deadlines;
+        if (blocks == null)
+        {
+            blocks = new long[index == 0 ? 1 : SlotPageBase.Capacity / DeadlineBlockSize][];
+            space = space with { Deadlines = blocks };
+        }
+
+        var block = blocks[offset / DeadlineBlockSize] ??= new long[index == 0 ? InitialPageSize : DeadlineBlockSize];
+
+        // Zero means no saved deadline, including in a newly allocated block. UTC tick zero is valid.
+        block[offset % DeadlineBlockSize] = deadline + 1;
+    }
+
+    internal int StorageLimit(int page) => _space[page].Used == 0 ? 0 : _space[page].Created;
+
     private void AppendPage()
     {
-        if (_pageCount == _pages.Length)
+        if (PageCount == _pages.Length)
         {
             var grown = new SlotPage<T>[_pages.Length * 2];
             _pages.CopyTo(grown, 0);
@@ -145,7 +142,7 @@ internal sealed class SlotDirectory<T>
             Volatile.Write(ref _pages, grown);
         }
 
-        _available = _pageCount++;
+        _available = PageCount++;
         _space[_available] = new PageSpace(-1, 0, 0, 0, null);
     }
 

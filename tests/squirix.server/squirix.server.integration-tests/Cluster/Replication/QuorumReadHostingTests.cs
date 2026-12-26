@@ -21,12 +21,7 @@ public sealed class QuorumReadHostingTests : NodeIntegrationTestBase
     [Test]
     public async Task RfThreeReadsRemainDisabled(CancellationToken cancellationToken)
     {
-        await using var cluster = await StartClusterAsync(
-            "nodeA",
-            "nodeB",
-            "nodeC",
-            new IntegrationStartOptions { ReplicaCount = 3, UsePersistence = true },
-            cancellationToken);
+        await using var cluster = await StartClusterAsync("nodeA", "nodeB", "nodeC", new IntegrationStartOptions { ReplicaCount = 3, UsePersistence = true }, cancellationToken);
         var nodeA = cluster["nodeA"];
 
         var cache = nodeA.GetCache<StoredValue>("quorum-read");

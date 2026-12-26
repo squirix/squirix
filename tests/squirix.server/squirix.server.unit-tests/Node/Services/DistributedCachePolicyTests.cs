@@ -15,22 +15,32 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Verifies the stored distributed expiration policy and the owner's initial upsert decision.</summary>
 public sealed class DistributedCachePolicyTests : ServerUnitTestBase
 {
-    /// <summary>Checks that compact receipt proves refresh but cannot prove get bytes.</summary>
-    /// <returns>The asynchronous test operation.</returns>
+    /// <summary>An access at the inclusive deadline records expiry even if its sliding interval could extend it.</summary>
     [Test]
-    public async Task ReceiptProvesRefreshOnly()
+    public async Task AccessAtDeadlineDecidesExpiry()
     {
-        var id = Guid.NewGuid().ToString("N");
-        var get = new ReplicaDistributedAccessRequest(id, "cache", "key", false);
-        var refresh = new ReplicaDistributedAccessRequest(id, "cache", "key", true);
-        get.Replay(ReplicaOutcomeCodec.Applied);
-        refresh.Replay(ReplicaOutcomeCodec.Applied);
-        _ = await Assert.That(get.ReplayBeforePrepare).IsTrue();
-        _ = await Assert.That(get.IsCompleted).IsTrue();
-        var failure = await Assert.That(get.Failure).IsTypeOf<SquirixException>();
-        _ = await Assert.That(failure?.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
-        _ = await Assert.That(get.Payload).IsNull();
-        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(refresh.OutcomeOrThrow())).IsTrue();
+        var deadline = DateTime.UnixEpoch.AddSeconds(1);
+        var policy = new DistributedCachePolicy(null, TimeSpan.FromSeconds(10).Ticks);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(policy.Encode([1])), expiresUtc: deadline);
+        var decision = ReplicaMutationDecisions.DecideDistributedAccess(entry, deadline, out var payload);
+        _ = await Assert.That(decision.Entry).IsNull();
+        _ = await Assert.That(payload).IsNull();
+        _ = await Assert.That(decision.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
+    }
+
+    /// <summary>A result-only access distinguishes a present empty value from a missing key.</summary>
+    [Test]
+    public async Task EmptyAccessRemainsPresent()
+    {
+        var policy = new DistributedCachePolicy(null, null);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(policy.Encode([])));
+        var present = ReplicaMutationDecisions.DecideDistributedAccess(entry, DateTime.UnixEpoch, out var payload);
+        var missing = ReplicaMutationDecisions.DecideDistributedAccess(null, DateTime.UnixEpoch, out var missingPayload);
+        _ = await Assert.That(present.Entry).IsNull();
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(missing.Outcome)).IsFalse();
+        var decodedPayload = await Assert.That(payload).IsNotNull();
+        _ = await Assert.That(decodedPayload.Length).IsEqualTo(0);
+        _ = await Assert.That(missingPayload).IsNull();
     }
 
     /// <summary>An explicit Unix epoch cap and empty payload have an unambiguous representation.</summary>
@@ -62,6 +72,39 @@ public sealed class DistributedCachePolicyTests : ServerUnitTestBase
         _ = await Assert.That(DistributedCachePolicy.TryRead(encoded, out _)).IsFalse();
     }
 
+    /// <summary>Checks that compact receipt proves refresh but cannot prove get bytes.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task ReceiptProvesRefreshOnly()
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var get = new ReplicaDistributedAccessRequest(id, "cache", "key", false);
+        var refresh = new ReplicaDistributedAccessRequest(id, "cache", "key", true);
+        get.Replay(ReplicaOutcomeCodec.Applied);
+        refresh.Replay(ReplicaOutcomeCodec.Applied);
+        _ = await Assert.That(get.ReplayBeforePrepare).IsTrue();
+        _ = await Assert.That(get.IsCompleted).IsTrue();
+        var failure = await Assert.That(get.Failure).IsTypeOf<SquirixException>();
+        _ = await Assert.That(failure?.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+        _ = await Assert.That(get.Payload).IsNull();
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(refresh.OutcomeOrThrow())).IsTrue();
+    }
+
+    /// <summary>A renewal cannot shorten the current deadline or cross its cap.</summary>
+    [Test]
+    public async Task RenewalFloorsAndClampsDeadline()
+    {
+        var policy = new DistributedCachePolicy(4, 16_000);
+        var epoch = DateTime.UnixEpoch;
+        _ = await Assert.That(policy.TryChooseDeadline(epoch.AddTicks(1000), null, out var initial)).IsTrue();
+        _ = await Assert.That(initial).IsEqualTo(epoch.AddMilliseconds(1));
+        _ = await Assert.That(policy.TryChooseDeadline(epoch, epoch.AddMilliseconds(3), out var kept)).IsTrue();
+        _ = await Assert.That(kept).IsEqualTo(epoch.AddMilliseconds(3));
+        _ = await Assert.That(policy.TryChooseDeadline(epoch.AddMilliseconds(3), kept, out var clamped)).IsTrue();
+        _ = await Assert.That(clamped).IsEqualTo(epoch.AddMilliseconds(4));
+        _ = await Assert.That(policy.TryChooseDeadline(DateTime.MaxValue, null, out _)).IsFalse();
+    }
+
     /// <summary>The prepare step carries owned bytes and the exact chosen deadline together.</summary>
     [Test]
     public async Task SetPinsDeadlineAndOwnsPayload()
@@ -83,48 +126,5 @@ public sealed class DistributedCachePolicyTests : ServerUnitTestBase
         _ = await Assert.That(decision.ExpiresUtcTicks).IsEqualTo(expectedDeadline.Ticks);
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
         _ = await Assert.That(entry.Expiration).IsNull();
-    }
-
-    /// <summary>A renewal cannot shorten the current deadline or cross its cap.</summary>
-    [Test]
-    public async Task RenewalFloorsAndClampsDeadline()
-    {
-        var policy = new DistributedCachePolicy(4, 16_000);
-        var epoch = DateTime.UnixEpoch;
-        _ = await Assert.That(policy.TryChooseDeadline(epoch.AddTicks(1000), null, out var initial)).IsTrue();
-        _ = await Assert.That(initial).IsEqualTo(epoch.AddMilliseconds(1));
-        _ = await Assert.That(policy.TryChooseDeadline(epoch, epoch.AddMilliseconds(3), out var kept)).IsTrue();
-        _ = await Assert.That(kept).IsEqualTo(epoch.AddMilliseconds(3));
-        _ = await Assert.That(policy.TryChooseDeadline(epoch.AddMilliseconds(3), kept, out var clamped)).IsTrue();
-        _ = await Assert.That(clamped).IsEqualTo(epoch.AddMilliseconds(4));
-        _ = await Assert.That(policy.TryChooseDeadline(DateTime.MaxValue, null, out _)).IsFalse();
-    }
-
-    /// <summary>A result-only access distinguishes a present empty value from a missing key.</summary>
-    [Test]
-    public async Task EmptyAccessRemainsPresent()
-    {
-        var policy = new DistributedCachePolicy(null, null);
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(policy.Encode([])));
-        var present = ReplicaMutationDecisions.DecideDistributedAccess(entry, DateTime.UnixEpoch, out var payload);
-        var missing = ReplicaMutationDecisions.DecideDistributedAccess(null, DateTime.UnixEpoch, out var missingPayload);
-        _ = await Assert.That(present.Entry).IsNull();
-        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(missing.Outcome)).IsFalse();
-        var decodedPayload = await Assert.That(payload).IsNotNull();
-        _ = await Assert.That(decodedPayload.Length).IsEqualTo(0);
-        _ = await Assert.That(missingPayload).IsNull();
-    }
-
-    /// <summary>An access at the inclusive deadline records expiry even if its sliding interval could extend it.</summary>
-    [Test]
-    public async Task AccessAtDeadlineDecidesExpiry()
-    {
-        var deadline = DateTime.UnixEpoch.AddSeconds(1);
-        var policy = new DistributedCachePolicy(null, TimeSpan.FromSeconds(10).Ticks);
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(policy.Encode([1])), expiresUtc: deadline);
-        var decision = ReplicaMutationDecisions.DecideDistributedAccess(entry, deadline, out var payload);
-        _ = await Assert.That(decision.Entry).IsNull();
-        _ = await Assert.That(payload).IsNull();
-        _ = await Assert.That(decision.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
     }
 }

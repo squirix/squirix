@@ -61,9 +61,10 @@ public sealed class ServerWireArchitectureTests : ServerUnitTestBase
     [Test]
     public async Task WireMessagesAreInternal() => _ = await Assert.That(typeof(CacheEntryWire).IsPublic).IsFalse();
 
-    private static bool IsDependencyDisallowed(string from, string to) =>
-        !string.Equals(from, to, StringComparison.Ordinal) &&
-        !(string.Equals(to, Scurry, StringComparison.Ordinal) &&
-          (string.Equals(from, Networking + ".Binary", StringComparison.Ordinal) ||
-           string.Equals(from, Networking + ".Peer", StringComparison.Ordinal)));
+    private static bool IsDependencyDisallowed(string from, string to) => !string.Equals(from, to, StringComparison.Ordinal) &&
+                                                                          !(string.Equals(to, Scurry, StringComparison.Ordinal) &&
+                                                                            (string.Equals(from, Networking + ".Binary", StringComparison.Ordinal) || string.Equals(
+                                                                                from,
+                                                                                Networking + ".Peer",
+                                                                                StringComparison.Ordinal)));
 }

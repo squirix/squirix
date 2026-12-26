@@ -16,8 +16,12 @@ internal sealed class DiagnosticSinkAdapter : IDiagnosticSink
 
     public bool IsEnabled(DiagnosticSeverity logLevel) => _logger.IsEnabled(MapLevel(logLevel));
 
-    public void Log(DiagnosticSeverity logLevel, DiagnosticCode eventId, string message, Exception? exception) =>
-        _logger.Log(MapLevel(logLevel), new ServerLogEventId(eventId.Id, eventId.Name), message, exception, static (state, _) => state);
+    public void Log(DiagnosticSeverity logLevel, DiagnosticCode eventId, string message, Exception? exception) => _logger.Log(
+        MapLevel(logLevel),
+        new ServerLogEventId(eventId.Id, eventId.Name),
+        message,
+        exception,
+        static (state, _) => state);
 
     private static ServerLogLevel MapLevel(DiagnosticSeverity level) => level switch
     {

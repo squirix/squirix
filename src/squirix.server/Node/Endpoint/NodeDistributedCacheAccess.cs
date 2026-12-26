@@ -15,11 +15,11 @@ namespace Squirix.Server.Node.Endpoint;
 [Immutable]
 internal sealed class NodeDistributedCacheAccess : IDistributedCacheAccess
 {
-    private readonly IRequestCache<StoredValue> _local;
-    private readonly ICacheOwner<StoredValue> _physical;
+    private readonly IBackpressureClientIdResolver _clients;
     private readonly JournalLoggingCacheDecorator<StoredValue>? _durable;
     private readonly IBackpressureGate _gate;
-    private readonly IBackpressureClientIdResolver _clients;
+    private readonly IRequestCache<StoredValue> _local;
+    private readonly ICacheOwner<StoredValue> _physical;
 
     internal NodeDistributedCacheAccess(
         IRequestCache<StoredValue> local,
@@ -36,10 +36,17 @@ internal sealed class NodeDistributedCacheAccess : IDistributedCacheAccess
     }
 
     /// <inheritdoc />
-    public async ValueTask<ReadOnlyMemory<byte>?> AccessAsync(string operationId, string cacheName, string key, bool refresh, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public async ValueTask<ReadOnlyMemory<byte>?> AccessAsync(
+        string operationId,
+        string cacheName,
+        string key,
+        bool refresh,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         var operation = refresh ? CacheOperationNames.Touch : CacheOperationNames.Get;
-        var (admission, lease) = await InboundAdmission.AcquireIfNeededAsync(_gate, CacheOperationNames.CacheTransport, operation, _clients, request, cancellationToken).ConfigureAwait(false);
+        var (admission, lease) = await InboundAdmission.AcquireIfNeededAsync(_gate, CacheOperationNames.CacheTransport, operation, _clients, request, cancellationToken)
+                                                       .ConfigureAwait(false);
         if (!admission.IsAccepted)
             throw ServerOpContract.TooManyRequests(admission.RejectReason ?? "unknown").ToServerCallException();
 

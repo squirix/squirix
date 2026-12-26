@@ -23,6 +23,37 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 [Immutable]
 public sealed class JournalNextSequenceInitializationTests : IsolatedStorageTestBase
 {
+    /// <summary>A segment above the manifest journal that holds frames fails startup instead of feeding the sequence scan.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FramesAboveManifestJournalFailScan(CancellationToken cancellationToken)
+    {
+        var persistence = NewPersistence(Dir);
+        using var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        var envelope = BinaryJournalTestSegmentWriter.BuildPutRecord(20UL, "k", "v");
+        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 5, envelope);
+        var manifest = new State
+        {
+            CurrentJournal = 3,
+            NextSequence = 2,
+            LastSnapshot = null,
+        };
+        await manifestStore.WriteAsync(manifest, cancellationToken);
+        var current = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
+
+        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (persistence, current, manifestStore),
+            static state => _ = JournalCoordinatorFactory.Create(
+                state.persistence,
+                state.current,
+                state.manifestStore,
+                new AsyncManualResetEvent(true),
+                NullLoggerFactory.Instance,
+                TimeProvider.System,
+                out _));
+        _ = await Assert.That(failure.Message).Contains("holds frames above", StringComparison.Ordinal);
+    }
+
     /// <summary>Disjoint topology (manifest current journal newer than any segment) fails the same way as journal-only recovery.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -42,7 +73,14 @@ public sealed class JournalNextSequenceInitializationTests : IsolatedStorageTest
         var manifest = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
         var ex = NodeExceptionAssert.For<InvalidDataException>().Throws(
             (persistence, manifest, manifestStore),
-            static p => JournalCoordinatorFactory.Create(p.persistence, p.manifest, p.manifestStore, new AsyncManualResetEvent(true), NullLoggerFactory.Instance, TimeProvider.System, out _));
+            static p => JournalCoordinatorFactory.Create(
+                p.persistence,
+                p.manifest,
+                p.manifestStore,
+                new AsyncManualResetEvent(true),
+                NullLoggerFactory.Instance,
+                TimeProvider.System,
+                out _));
 
         _ = await Assert.That(ex.Message).Contains("cannot determine a valid replay start", StringComparison.Ordinal);
     }
@@ -79,37 +117,6 @@ public sealed class JournalNextSequenceInitializationTests : IsolatedStorageTest
             TimeProvider.System,
             out _);
         _ = await Assert.That(journal.NextSequence).IsEqualTo(11UL);
-    }
-
-    /// <summary>A segment above the manifest journal that holds frames fails startup instead of feeding the sequence scan.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FramesAboveManifestJournalFailScan(CancellationToken cancellationToken)
-    {
-        var persistence = NewPersistence(Dir);
-        using var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var envelope = BinaryJournalTestSegmentWriter.BuildPutRecord(20UL, "k", "v");
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 5, envelope);
-        var manifest = new State
-        {
-            CurrentJournal = 3,
-            NextSequence = 2,
-            LastSnapshot = null,
-        };
-        await manifestStore.WriteAsync(manifest, cancellationToken);
-        var current = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            (persistence, current, manifestStore),
-            static state => _ = JournalCoordinatorFactory.Create(
-                state.persistence,
-                state.current,
-                state.manifestStore,
-                new AsyncManualResetEvent(true),
-                NullLoggerFactory.Instance,
-                TimeProvider.System,
-                out _));
-        _ = await Assert.That(failure.Message).Contains("holds frames above", StringComparison.Ordinal);
     }
 
     /// <summary>The next sequence follows records at/after manifest CurrentJournal; obsolete lower segments are not consulted.</summary>

@@ -86,6 +86,41 @@ internal sealed class ReplicaGroupReadinessService : NodeWorkerBase
     private static Task<ReplicaPromotion> NextAsync(ChannelReader<ReplicaPromotion> promotions, CancellationToken cancellationToken) =>
         promotions.ReadAsync(cancellationToken).AsTask();
 
+    private async Task<bool> CatchUpOnceAsync(ReplicaGroupCommitter committer, ReplicaCatchUpReporter catchUp, CancellationToken stoppingToken)
+    {
+        try
+        {
+            return await committer.CatchUpFollowersAsync(catchUp, _transfers, stoppingToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (ReplicaRetryableFault.Is(exception) && !stoppingToken.IsCancellationRequested)
+        {
+            // The same predicate as the verification: retryable faults are retried on the next pass, anything else faults the service.
+            ReplicaBootstrapLog.ReplicaVerificationRetry(_log, committer.GroupId, exception);
+            return false;
+        }
+    }
+
+    private void Report(string groupId, ReplicaVerification outcome)
+    {
+        switch (outcome)
+        {
+            case ReplicaVerification.AllReady:
+                ReplicaBootstrapLog.ReplicaVerificationComplete(_log, groupId);
+                break;
+            case ReplicaVerification.Pending:
+                ReplicaBootstrapLog.ReplicaVerificationPending(_log, groupId);
+                break;
+            case ReplicaVerification.Blocked:
+                ReplicaBootstrapLog.ReplicaVerificationBlocked(_log, groupId);
+                break;
+            case ReplicaVerification.Unseeded:
+                ReplicaBootstrapLog.ReplicaVerificationUnseeded(_log, groupId);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "Unsupported verification state.");
+        }
+    }
+
     /// <summary>Verifies and repairs the slots of one led group until the host stops.</summary>
     /// <param name="committer">The committer of the group.</param>
     /// <param name="stoppingToken">The host stopping token, also canceled when the loop of another group failed.</param>
@@ -136,6 +171,38 @@ internal sealed class ReplicaGroupReadinessService : NodeWorkerBase
         }
     }
 
+    private async Task<ReplicaVerification> VerifyOnceAsync(ReplicaGroupCommitter committer, bool quick, StrongBox<Type?> fault, CancellationToken stoppingToken)
+    {
+        try
+        {
+            var outcome = await committer.VerifyReplicasAsync(quick, stoppingToken).ConfigureAwait(false);
+            fault.Value = null;
+            return outcome;
+        }
+        catch (Exception exception) when (ReplicaRetryableFault.Is(exception) && !stoppingToken.IsCancellationRequested)
+        {
+            // Storage, full-journal or commit-gate faults are retried like unreachable peers; unexpected exceptions still fault
+            // the service so the host fails fast instead of silently running without a verified quorum. A full journal or refused memory
+            // would otherwise leave the group unverified without a trace at the default level, so it is warned about when the fault changes.
+            ReplicaBootstrapLog.ReplicaVerificationRetry(_log, committer.GroupId, exception);
+            if (exception is JournalCapacityExceededException or ResourceExhaustedException && fault.Value != exception.GetType())
+                ReplicaBootstrapLog.ReplicaVerificationRefused(_log, committer.GroupId, exception);
+
+            fault.Value = exception.GetType();
+            return ReplicaVerification.Pending;
+        }
+    }
+
+    /// <summary>Verifies and repairs the slots of a group led by election until its leadership or the host ends.</summary>
+    /// <param name="promotion">The leadership.</param>
+    /// <param name="stoppingToken">The host stopping token, also canceled when another loop failed.</param>
+    /// <returns>A task that completes when the leadership or the host ended.</returns>
+    private async Task VerifyTenureAsync(ReplicaPromotion promotion, CancellationToken stoppingToken)
+    {
+        using var tenure = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, promotion.Tenure);
+        await VerifyLoopAsync(promotion.Committer, tenure.Token).ConfigureAwait(false);
+    }
+
     /// <summary>Runs one verification loop per leadership the election starts, each until its leadership or the host ends.</summary>
     /// <param name="promotions">The leaderships in the order they started.</param>
     /// <param name="stoppingToken">The host stopping token, also canceled when another loop failed.</param>
@@ -172,73 +239,6 @@ internal sealed class ReplicaGroupReadinessService : NodeWorkerBase
         {
             await stopping.CancelAsync().ConfigureAwait(false);
             _ = await Task.WhenAll(loops).CaptureFailureAsync().ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>Verifies and repairs the slots of a group led by election until its leadership or the host ends.</summary>
-    /// <param name="promotion">The leadership.</param>
-    /// <param name="stoppingToken">The host stopping token, also canceled when another loop failed.</param>
-    /// <returns>A task that completes when the leadership or the host ended.</returns>
-    private async Task VerifyTenureAsync(ReplicaPromotion promotion, CancellationToken stoppingToken)
-    {
-        using var tenure = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, promotion.Tenure);
-        await VerifyLoopAsync(promotion.Committer, tenure.Token).ConfigureAwait(false);
-    }
-
-    private async Task<bool> CatchUpOnceAsync(ReplicaGroupCommitter committer, ReplicaCatchUpReporter catchUp, CancellationToken stoppingToken)
-    {
-        try
-        {
-            return await committer.CatchUpFollowersAsync(catchUp, _transfers, stoppingToken).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (ReplicaRetryableFault.Is(exception) && !stoppingToken.IsCancellationRequested)
-        {
-            // The same predicate as the verification: retryable faults are retried on the next pass, anything else faults the service.
-            ReplicaBootstrapLog.ReplicaVerificationRetry(_log, committer.GroupId, exception);
-            return false;
-        }
-    }
-
-    private void Report(string groupId, ReplicaVerification outcome)
-    {
-        switch (outcome)
-        {
-            case ReplicaVerification.AllReady:
-                ReplicaBootstrapLog.ReplicaVerificationComplete(_log, groupId);
-                break;
-            case ReplicaVerification.Pending:
-                ReplicaBootstrapLog.ReplicaVerificationPending(_log, groupId);
-                break;
-            case ReplicaVerification.Blocked:
-                ReplicaBootstrapLog.ReplicaVerificationBlocked(_log, groupId);
-                break;
-            case ReplicaVerification.Unseeded:
-                ReplicaBootstrapLog.ReplicaVerificationUnseeded(_log, groupId);
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "Unsupported verification state.");
-        }
-    }
-
-    private async Task<ReplicaVerification> VerifyOnceAsync(ReplicaGroupCommitter committer, bool quick, StrongBox<Type?> fault, CancellationToken stoppingToken)
-    {
-        try
-        {
-            var outcome = await committer.VerifyReplicasAsync(quick, stoppingToken).ConfigureAwait(false);
-            fault.Value = null;
-            return outcome;
-        }
-        catch (Exception exception) when (ReplicaRetryableFault.Is(exception) && !stoppingToken.IsCancellationRequested)
-        {
-            // Storage, full-journal or commit-gate faults are retried like unreachable peers; unexpected exceptions still fault
-            // the service so the host fails fast instead of silently running without a verified quorum. A full journal or refused memory
-            // would otherwise leave the group unverified without a trace at the default level, so it is warned about when the fault changes.
-            ReplicaBootstrapLog.ReplicaVerificationRetry(_log, committer.GroupId, exception);
-            if (exception is JournalCapacityExceededException or ResourceExhaustedException && fault.Value != exception.GetType())
-                ReplicaBootstrapLog.ReplicaVerificationRefused(_log, committer.GroupId, exception);
-
-            fault.Value = exception.GetType();
-            return ReplicaVerification.Pending;
         }
     }
 }

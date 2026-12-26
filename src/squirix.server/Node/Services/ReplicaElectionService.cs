@@ -25,17 +25,18 @@ namespace Squirix.Server.Node.Services;
 internal sealed class ReplicaElectionService : NodeWorkerBase
 {
     /// <summary>The log of each election event that names only its group and term.</summary>
-    private static readonly FrozenDictionary<ElectionEvent, Action<IServerLogger, string, ulong>> TermEventLogs = new Dictionary<ElectionEvent, Action<IServerLogger, string, ulong>>
-    {
-        [ElectionEvent.PreVoteLost] = ReplicaElectionLog.ReplicaElectionPreVoteLost,
-        [ElectionEvent.VoteLost] = ReplicaElectionLog.ReplicaElectionVoteLost,
-        [ElectionEvent.Elected] = ReplicaElectionLog.ReplicaElectionElected,
-        [ElectionEvent.Authorized] = ReplicaElectionLog.ReplicaElectionAuthorized,
-        [ElectionEvent.PromotionPending] = ReplicaElectionLog.ReplicaElectionPromotionPending,
-        [ElectionEvent.RetirePending] = ReplicaElectionLog.ReplicaElectionRetirePending,
-        [ElectionEvent.TermObserved] = ReplicaElectionLog.ReplicaElectionTermObserved,
-        [ElectionEvent.TermNotDurable] = ReplicaElectionLog.ReplicaElectionTermNotDurable,
-    }.ToFrozenDictionary();
+    private static readonly FrozenDictionary<ElectionEvent, Action<IServerLogger, string, ulong>> TermEventLogs =
+        new Dictionary<ElectionEvent, Action<IServerLogger, string, ulong>>
+        {
+            [ElectionEvent.PreVoteLost] = ReplicaElectionLog.ReplicaElectionPreVoteLost,
+            [ElectionEvent.VoteLost] = ReplicaElectionLog.ReplicaElectionVoteLost,
+            [ElectionEvent.Elected] = ReplicaElectionLog.ReplicaElectionElected,
+            [ElectionEvent.Authorized] = ReplicaElectionLog.ReplicaElectionAuthorized,
+            [ElectionEvent.PromotionPending] = ReplicaElectionLog.ReplicaElectionPromotionPending,
+            [ElectionEvent.RetirePending] = ReplicaElectionLog.ReplicaElectionRetirePending,
+            [ElectionEvent.TermObserved] = ReplicaElectionLog.ReplicaElectionTermObserved,
+            [ElectionEvent.TermNotDurable] = ReplicaElectionLog.ReplicaElectionTermNotDurable,
+        }.ToFrozenDictionary();
 
     private readonly ReplicaRpcHeader _header;
     private readonly IReplicaLeadership _leadership;
@@ -110,48 +111,6 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
         FailoverDenial.ApplyUnassessed => "apply_unassessed",
         _ => throw new ArgumentOutOfRangeException(nameof(denial), denial, "Unsupported failover denial."),
     };
-
-    private Task RunStaticGroupsAsync(CancellationTokenSource stopping)
-    {
-        var groupIds = _registry.GroupIds;
-        var loops = new List<Task>(groupIds.Count);
-        for (var i = 0; i < groupIds.Count; i++)
-        {
-            if (_registry.TryGetLog(groupIds[i], out var log))
-                loops.Add(DriveAsync(CreateElection(groupIds[i], log), stopping.Token));
-            else
-                ReplicaElectionLog.ReplicaElectionNoLog(_log, groupIds[i]);
-        }
-
-        return ReplicaGroupLoops.AwaitAllAsync(loops, stopping);
-    }
-
-    private Task StartDynamicElectionAsync(string groupId, CancellationToken token)
-    {
-        if (_registry.TryGetLog(groupId, out var log))
-            return _registry.IsLearner(groupId) ? WaitForVotingAsync(groupId, log, token) : DriveAsync(CreateElection(groupId, log), token);
-
-        ReplicaElectionLog.ReplicaElectionNoLog(_log, groupId);
-        return Task.CompletedTask;
-    }
-
-    private async Task WaitForVotingAsync(string groupId, IFollowerLog log, CancellationToken token)
-    {
-        var state = _registry.StateFor(groupId);
-        while (!token.IsCancellationRequested)
-        {
-            var status = await log.GetStatusAsync(token).ConfigureAwait(false);
-            if (status.VotingConfiguration is { } configuration && configuration.CanVote(_header.SenderNodeId))
-            {
-                string[] members = [.. configuration.Members];
-                var election = new ReplicaGroupElection(state, log, _votes, _leadership, members, _header with { GroupId = groupId });
-                await DriveAsync(election, token).ConfigureAwait(false);
-                return;
-            }
-
-            await Task.Delay(state.Options.HeartbeatInterval, state.Clock, token).ConfigureAwait(false);
-        }
-    }
 
     private ReplicaGroupElection CreateElection(string groupId, IFollowerLog log)
     {
@@ -250,5 +209,47 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
             ReplicaElectionLog.ReplicaElectionAuthorityTimedOut(_log, election.GroupId, outcome.Term, outcome.Waited);
         else
             ReplicaElectionLog.ReplicaElectionSteppedDown(_log, election.GroupId, outcome.Term, Enum.GetName(election.LastExit) ?? "Unknown");
+    }
+
+    private Task RunStaticGroupsAsync(CancellationTokenSource stopping)
+    {
+        var groupIds = _registry.GroupIds;
+        var loops = new List<Task>(groupIds.Count);
+        for (var i = 0; i < groupIds.Count; i++)
+        {
+            if (_registry.TryGetLog(groupIds[i], out var log))
+                loops.Add(DriveAsync(CreateElection(groupIds[i], log), stopping.Token));
+            else
+                ReplicaElectionLog.ReplicaElectionNoLog(_log, groupIds[i]);
+        }
+
+        return ReplicaGroupLoops.AwaitAllAsync(loops, stopping);
+    }
+
+    private Task StartDynamicElectionAsync(string groupId, CancellationToken token)
+    {
+        if (_registry.TryGetLog(groupId, out var log))
+            return _registry.IsLearner(groupId) ? WaitForVotingAsync(groupId, log, token) : DriveAsync(CreateElection(groupId, log), token);
+
+        ReplicaElectionLog.ReplicaElectionNoLog(_log, groupId);
+        return Task.CompletedTask;
+    }
+
+    private async Task WaitForVotingAsync(string groupId, IFollowerLog log, CancellationToken token)
+    {
+        var state = _registry.StateFor(groupId);
+        while (!token.IsCancellationRequested)
+        {
+            var status = await log.GetStatusAsync(token).ConfigureAwait(false);
+            if (status.VotingConfiguration is { } configuration && configuration.CanVote(_header.SenderNodeId))
+            {
+                string[] members = [.. configuration.Members];
+                var election = new ReplicaGroupElection(state, log, _votes, _leadership, members, _header with { GroupId = groupId });
+                await DriveAsync(election, token).ConfigureAwait(false);
+                return;
+            }
+
+            await Task.Delay(state.Options.HeartbeatInterval, state.Clock, token).ConfigureAwait(false);
+        }
     }
 }

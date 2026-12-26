@@ -38,8 +38,12 @@ public sealed class DoctorMemberStateTests : ServerUnitTestBase
         _ = await Assert.That(hasMismatch).IsFalse();
         _ = await Assert.That(text).Contains("group 'n1': term 9 commit 10 applied 7 apply-lag 3 fingerprint match generation match member complete\n", StringComparison.Ordinal);
         _ = await Assert.That(text).Contains("group 'n2': term 9 commit 10 applied 7 apply-lag 3 fingerprint match generation match member incomplete\n", StringComparison.Ordinal);
-        _ = await Assert.That(text).Contains("group 'n3': term 9 commit 10 applied 7 apply-lag 3 fingerprint match generation match member unseeded not-offered\n", StringComparison.Ordinal);
-        _ = await Assert.That(text).EndsWith("group 'n4': term 9 commit 10 applied 7 apply-lag 3 fingerprint match generation match member unseeded offered", StringComparison.Ordinal);
+        _ = await Assert.That(text).Contains(
+            "group 'n3': term 9 commit 10 applied 7 apply-lag 3 fingerprint match generation match member unseeded not-offered\n",
+            StringComparison.Ordinal);
+        _ = await Assert.That(text).EndsWith(
+            "group 'n4': term 9 commit 10 applied 7 apply-lag 3 fingerprint match generation match member unseeded offered",
+            StringComparison.Ordinal);
     }
 
     private static Task WriteAsync(string dir, string groupId, GroupMemberState state, bool offered, CancellationToken cancellationToken)

@@ -21,21 +21,6 @@ internal static class Utf16Validator
         };
     }
 
-    private static bool Validate256(ReadOnlySpan<char> key)
-    {
-        var units = MemoryMarshal.Cast<char, ushort>(key);
-        var mask = Vector256.Create(SurrogateMask);
-        var surrogate = Vector256.Create(SurrogatePrefix);
-        var last = units.Length - Vector256<ushort>.Count;
-        for (var offset = 0; offset < last; offset += Vector256<ushort>.Count)
-        {
-            if (Vector256.EqualsAny(Vector256.Create(units[offset..]) & mask, surrogate))
-                return ValidatePairs(key[offset..]);
-        }
-
-        return !Vector256.EqualsAny(Vector256.Create(units[last..]) & mask, surrogate) || ValidatePairs(key[last..]);
-    }
-
     private static bool Validate128(ReadOnlySpan<char> key)
     {
         var units = MemoryMarshal.Cast<char, ushort>(key);
@@ -49,6 +34,21 @@ internal static class Utf16Validator
         }
 
         return !Vector128.EqualsAny(Vector128.Create(units[last..]) & mask, surrogate) || ValidatePairs(key[last..]);
+    }
+
+    private static bool Validate256(ReadOnlySpan<char> key)
+    {
+        var units = MemoryMarshal.Cast<char, ushort>(key);
+        var mask = Vector256.Create(SurrogateMask);
+        var surrogate = Vector256.Create(SurrogatePrefix);
+        var last = units.Length - Vector256<ushort>.Count;
+        for (var offset = 0; offset < last; offset += Vector256<ushort>.Count)
+        {
+            if (Vector256.EqualsAny(Vector256.Create(units[offset..]) & mask, surrogate))
+                return ValidatePairs(key[offset..]);
+        }
+
+        return !Vector256.EqualsAny(Vector256.Create(units[last..]) & mask, surrogate) || ValidatePairs(key[last..]);
     }
 
     private static bool ValidatePairs(ReadOnlySpan<char> key)

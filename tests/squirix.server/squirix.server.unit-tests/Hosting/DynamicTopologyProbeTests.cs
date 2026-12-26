@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -17,40 +18,8 @@ namespace Squirix.Server.UnitTests.Hosting;
 [Immutable]
 public sealed class DynamicTopologyProbeTests
 {
-    private static readonly Uri Endpoint = new("https://localhost:7100");
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(50);
-
-    /// <summary>A stalled call leaves time for a fresh read of the same process.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    /// <exception cref="InvalidOperationException">A retry changed the endpoint or reused a deadline.</exception>
-    [Test]
-    public async Task RetriesAfterBoundedRead(CancellationToken token)
-    {
-        var clock = new FakeTimeProvider();
-        var attempts = 0;
-        var waiting = DynamicTopologyProbe.Balance.WaitAsync((Endpoint, 3, 0), Bound, clock, ReadAsync, token);
-        clock.Advance(TimeSpan.FromSeconds(1));
-        var view = await waiting.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
-        _ = await Assert.That(attempts).IsEqualTo(2);
-        _ = await Assert.That(view.Revision).IsEqualTo(17UL);
-        return;
-
-        Task<ClusterTopologyResponse?> ReadAsync(Uri endpoint, DateTime end, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (endpoint != Endpoint || end != clock.GetUtcNow().UtcDateTime.AddSeconds(8))
-                throw new InvalidOperationException("The read must have a fresh deadline and stay on the same process.");
-
-            attempts++;
-            if (attempts == 1)
-            {
-                clock.Advance(TimeSpan.FromSeconds(8));
-                return Task.FromException<ClusterTopologyResponse?>(new ServerCallException(FrameStatus.DeadlineExceeded, "status deadline"));
-            }
-
-            return Task.FromResult<ClusterTopologyResponse?>(Balanced());
-        }
-    }
+    private static readonly Uri Endpoint = new("https://localhost:7100");
 
     /// <summary>A single misplaced hash in the remainder allocation still requires movement.</summary>
     /// <param name="token">The test cancellation token.</param>
@@ -60,11 +29,10 @@ public sealed class DynamicTopologyProbeTests
         var clock = new FakeTimeProvider();
         var view = Balanced(6);
         var cut = view.Ranges[3].End;
-        var wrong = Boundary(((RangeBoundaryCodec.EndOfSpace / 6U) * 4U) + 3U);
+        var wrong = Boundary((RangeBoundaryCodec.EndOfSpace / 6U * 4U) + 3U);
         view.Ranges[3].End = wrong;
         view.Ranges[4].Start = wrong;
-        var waiting = DynamicTopologyProbe.Balance.WaitAsync(
-            (Endpoint, 5, 17), Bound, clock, (_, _, _) => Task.FromResult<ClusterTopologyResponse?>(view), token);
+        var waiting = DynamicTopologyProbe.Balance.WaitAsync((Endpoint, 5, 17), Bound, clock, (_, _, _) => Task.FromResult<ClusterTopologyResponse?>(view), token);
         _ = await Assert.That(waiting.IsCompleted).IsFalse();
         view.Ranges[3].End = cut;
         view.Ranges[4].Start = cut;
@@ -100,19 +68,23 @@ public sealed class DynamicTopologyProbeTests
         }
     }
 
-    /// <summary>Transport failure must not be reported as a successful map containing zero groups.</summary>
-    /// <param name="token">The test cancellation token.</param>
+    /// <summary>A split raises both epochs but only ownership changes count as movement.</summary>
     [Test]
-    public async Task ReportsUnavailableTopology(CancellationToken token)
+    public async Task CountsChangesAcrossUnequalBoundaries()
     {
-        var clock = new FakeTimeProvider();
-        var waiting = DynamicTopologyProbe.Balance.WaitAsync(
-            (Endpoint, 3, 0), Bound, clock, static (_, _, _) => Task.FromException<ClusterTopologyResponse?>(new ServerCallException(FrameStatus.Unavailable, "offline")), token);
-        clock.Advance(Bound);
-        var error = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(waiting, TimeSpan.FromSeconds(5), TimeProvider.System, token);
-        _ = await Assert.That(error.Message).Contains("Unavailable", StringComparison.Ordinal);
-        _ = await Assert.That(error.Message).Contains("offline", StringComparison.Ordinal);
-        _ = await Assert.That(error.Message).Contains("no topology received", StringComparison.Ordinal);
+        var view = Balanced();
+        var end = RangeBoundaryCodec.EndOfSpace;
+        var initial = new DynamicTopologyProbe.InitialMap(
+            view.ClusterId,
+            10,
+            [
+                new DynamicTopologyProbe.Interval(0, end / 3U, Id(1), Id(51), 1),
+                new DynamicTopologyProbe.Interval(end / 3U, end, Id(3), Id(52), 1),
+            ]);
+
+        // Unchanged intersections are [0, 1/4) and [1/2, 3/4).
+        var moved = DynamicTopologyProbe.MovedHashes(initial, view, false);
+        _ = await Assert.That(moved).IsEqualTo(end / 2U);
     }
 
     /// <summary>A complete map without a serving leader still fails at the original deadline.</summary>
@@ -137,39 +109,64 @@ public sealed class DynamicTopologyProbeTests
     {
         using var parent = CancellationTokenSource.CreateLinkedTokenSource(token);
         var waiting = DynamicTopologyProbe.Balance.WaitAsync(
-            (Endpoint, 3, 0), Bound, new FakeTimeProvider(), static (_, _, _) => Task.FromResult<ClusterTopologyResponse?>(null), parent.Token);
+            (Endpoint, 3, 0),
+            Bound,
+            new FakeTimeProvider(),
+            static (_, _, _) => Task.FromResult<ClusterTopologyResponse?>(null),
+            parent.Token);
         await parent.CancelAsync();
         _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(waiting, TimeSpan.FromSeconds(5), TimeProvider.System, token);
     }
 
-    /// <summary>A split raises both epochs but only ownership changes count as movement.</summary>
+    /// <summary>Transport failure must not be reported as a successful map containing zero groups.</summary>
+    /// <param name="token">The test cancellation token.</param>
     [Test]
-    public async Task CountsChangesAcrossUnequalBoundaries()
+    public async Task ReportsUnavailableTopology(CancellationToken token)
     {
-        var view = Balanced();
-        var end = RangeBoundaryCodec.EndOfSpace;
-        var initial = new DynamicTopologyProbe.InitialMap(
-            view.ClusterId,
-            10,
-            [
-                new DynamicTopologyProbe.Interval(0, end / 3U, Id(1), Id(51), 1),
-                new DynamicTopologyProbe.Interval(end / 3U, end, Id(3), Id(52), 1),
-            ]);
-
-        // Unchanged intersections are [0, 1/4) and [1/2, 3/4).
-        var moved = DynamicTopologyProbe.MovedHashes(initial, view, false);
-        _ = await Assert.That(moved).IsEqualTo(end / 2U);
+        var clock = new FakeTimeProvider();
+        var waiting = DynamicTopologyProbe.Balance.WaitAsync(
+            (Endpoint, 3, 0),
+            Bound,
+            clock,
+            static (_, _, _) => Task.FromException<ClusterTopologyResponse?>(new ServerCallException(FrameStatus.Unavailable, "offline")),
+            token);
+        clock.Advance(Bound);
+        var error = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(waiting, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(error.Message).Contains("Unavailable", StringComparison.Ordinal);
+        _ = await Assert.That(error.Message).Contains("offline", StringComparison.Ordinal);
+        _ = await Assert.That(error.Message).Contains("no topology received", StringComparison.Ordinal);
     }
 
-    private static string Id(int value) => new Guid(value, 0, 0, new byte[8]).ToString("N");
-
-    private static byte[] Boundary(UInt128 value)
+    /// <summary>A stalled call leaves time for a fresh read of the same process.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    /// <exception cref="InvalidOperationException">A retry changed the endpoint or reused a deadline.</exception>
+    [Test]
+    public async Task RetriesAfterBoundedRead(CancellationToken token)
     {
-        var final = value == RangeBoundaryCodec.EndOfSpace;
-        var result = new byte[final ? RangeBoundaryCodec.EndSize : RangeBoundaryCodec.FiniteSize];
-        return RangeBoundaryCodec.TryWrite(result, value, final, out var length) && length == result.Length
-            ? result
-            : throw new InvalidOperationException("Invalid test boundary.");
+        var clock = new FakeTimeProvider();
+        var attempts = 0;
+        var waiting = DynamicTopologyProbe.Balance.WaitAsync((Endpoint, 3, 0), Bound, clock, ReadAsync, token);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var view = await waiting.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(attempts).IsEqualTo(2);
+        _ = await Assert.That(view.Revision).IsEqualTo(17UL);
+        return;
+
+        Task<ClusterTopologyResponse?> ReadAsync(Uri endpoint, DateTime end, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (endpoint != Endpoint || end != clock.GetUtcNow().UtcDateTime.AddSeconds(8))
+                throw new InvalidOperationException("The read must have a fresh deadline and stay on the same process.");
+
+            attempts++;
+            if (attempts == 1)
+            {
+                clock.Advance(TimeSpan.FromSeconds(8));
+                return Task.FromException<ClusterTopologyResponse?>(new ServerCallException(FrameStatus.DeadlineExceeded, "status deadline"));
+            }
+
+            return Task.FromResult<ClusterTopologyResponse?>(Balanced());
+        }
     }
 
     private static ClusterTopologyResponse Balanced(int groupCount = 4)
@@ -181,26 +178,38 @@ public sealed class DynamicTopologyProbeTests
         UInt128 first = 0;
         for (var i = 0; i < groupCount; i++)
         {
-            var node = "n" + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var node = "n" + (i + 1).ToString(CultureInfo.InvariantCulture);
             view.Nodes.Add(new ClusterTopologyNode { NodeId = node, NativeAddress = Endpoint.AbsoluteUri });
             var group = new ClusterTopologyGroup { GroupId = Id(i + 1), Configuration = 1, LeaderNodeId = node, LeaderTerm = 3 };
             for (var j = 0; j < groupCount - 1; j++)
-                group.Voters.Add(new ClusterTopologyVoter { NodeId = "n" + (((i + j) % groupCount) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture) });
+                group.Voters.Add(new ClusterTopologyVoter { NodeId = "n" + (((i + j) % groupCount) + 1).ToString(CultureInfo.InvariantCulture) });
 
             var end = first + share + (i < extra ? 1U : 0U);
 
             view.Groups.Add(group);
-            view.Ranges.Add(new ClusterTopologyRange
-            {
-                GroupId = group.GroupId,
-                RangeId = Id(i + 11),
-                Start = Boundary(first),
-                End = Boundary(end),
-                Epoch = i == groupCount - 1 ? 2UL : 1UL,
-            });
+            view.Ranges.Add(
+                new ClusterTopologyRange
+                {
+                    GroupId = group.GroupId,
+                    RangeId = Id(i + 11),
+                    Start = Boundary(first),
+                    End = Boundary(end),
+                    Epoch = i == groupCount - 1 ? 2UL : 1UL,
+                });
             first = end;
         }
 
         return view;
     }
+
+    private static byte[] Boundary(UInt128 value)
+    {
+        var final = value == RangeBoundaryCodec.EndOfSpace;
+        var result = new byte[final ? RangeBoundaryCodec.EndSize : RangeBoundaryCodec.FiniteSize];
+        return RangeBoundaryCodec.TryWrite(result, value, final, out var length) && length == result.Length
+            ? result
+            : throw new InvalidOperationException("Invalid test boundary.");
+    }
+
+    private static string Id(int value) => new Guid(value, 0, 0, new byte[8]).ToString("N");
 }

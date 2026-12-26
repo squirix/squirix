@@ -12,8 +12,31 @@ namespace Squirix.E2ETests.Cluster;
 [Property("Suite", "Smoke")]
 public sealed class DynamicHandoffProgressTests
 {
-    private const string Marker = "Debug: Squirix.Server.Cluster.Handoff[4102] RangeHandoffSample ";
     private const string Identity = "11111111111111111111111111111111 22222222222222222222222222222222 33333333333333333333333333333333";
+    private const string Marker = "Debug: Squirix.Server.Cluster.Handoff[4102] RangeHandoffSample ";
+
+    /// <summary>Rejects unsupported phases and invalid planning limits.</summary>
+    /// <param name="phase">The phase label.</param>
+    /// <param name="limits">The key and byte fields.</param>
+    [Test]
+    [Arguments("unknown", "1 4096")]
+    [Arguments("limited-plan-budget", "0 4096")]
+    [Arguments("limited-plan-budget", "16 0")]
+    public async Task InvalidSamplesStillFail(string phase, string limits)
+    {
+        var line = $"{Marker}{phase} {Identity} 1 {limits}";
+        InvalidDataException? failure = null;
+        try
+        {
+            DynamicHandoffProgress.Read(line, []);
+        }
+        catch (InvalidDataException error)
+        {
+            failure = error;
+        }
+
+        _ = await Assert.That(failure).IsNotNull();
+    }
 
     /// <summary>Planning cannot supply a missing image or change the measured stall.</summary>
     [Test]
@@ -41,28 +64,5 @@ public sealed class DynamicHandoffProgressTests
         _ = await Assert.That(plans.Count).IsEqualTo(2);
         _ = await Assert.That(plans[0]!["maxKeys"]!.GetValue<int>()).IsEqualTo(16);
         _ = await Assert.That(plans[1]!["maxBytes"]!.GetValue<long>()).IsEqualTo(4096L);
-    }
-
-    /// <summary>Rejects unsupported phases and invalid planning limits.</summary>
-    /// <param name="phase">The phase label.</param>
-    /// <param name="limits">The key and byte fields.</param>
-    [Test]
-    [Arguments("unknown", "1 4096")]
-    [Arguments("limited-plan-budget", "0 4096")]
-    [Arguments("limited-plan-budget", "16 0")]
-    public async Task InvalidSamplesStillFail(string phase, string limits)
-    {
-        var line = $"{Marker}{phase} {Identity} 1 {limits}";
-        InvalidDataException? failure = null;
-        try
-        {
-            DynamicHandoffProgress.Read(line, []);
-        }
-        catch (InvalidDataException error)
-        {
-            failure = error;
-        }
-
-        _ = await Assert.That(failure).IsNotNull();
     }
 }

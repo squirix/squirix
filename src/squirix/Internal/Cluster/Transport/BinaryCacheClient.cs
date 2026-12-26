@@ -16,11 +16,11 @@ namespace Squirix.Internal.Cluster.Transport;
 
 internal sealed class BinaryCacheClient : IAsyncDisposable
 {
-    private readonly Uri _endpoint;
-    private readonly Func<CancellationToken, ValueTask<string>>? _tokenProvider;
-    private readonly SslClientAuthenticationOptions? _tlsOptions;
-    private readonly Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>>? _invoke;
     private readonly Channel<bool> _connect = Channel.CreateBounded<bool>(1);
+    private readonly Uri _endpoint;
+    private readonly Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>>? _invoke;
+    private readonly SslClientAuthenticationOptions? _tlsOptions;
+    private readonly Func<CancellationToken, ValueTask<string>>? _tokenProvider;
     private Connection? _connection;
     private int _disposed;
 
@@ -63,6 +63,17 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             throw new ArgumentException("Squirix transport requires absolute TCP or HTTPS endpoints with a port.", nameof(uri));
     }
 
+    internal ValueTask<TryAddAsyncResponse> AddEntryIfMissingAsync(TryAddEntryAsyncRequest request, in BinaryCallOptions options) =>
+        CallAsync(BinaryOperation.TryAddEntry, request, TryAddAsyncResponse.Parser, in options);
+
+    internal ValueTask<T> CallAsync<T>(BinaryOperation operation, WireMessage request, WireParser<T> parser, in BinaryCallOptions options)
+        where T : WireMessage
+    {
+        return Volatile.Read(ref _disposed) == 0 && _invoke == null && Volatile.Read(ref _connection) is { IsAvailable: true } ready
+            ? ready.SubmitOperationAsync(operation, request, parser, in options)
+            : ConnectAndCallAsync(operation, request, parser, options);
+    }
+
     internal async Task ConnectAsync(CancellationToken cancellationToken)
     {
         try
@@ -79,32 +90,14 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
         }
     }
 
-    internal ValueTask<SetAsyncResponse> SetEntryAsync(SetEntryAsyncRequest request, in BinaryCallOptions options) =>
-        CallAsync(BinaryOperation.SetEntry, request, SetAsyncResponse.Parser, in options);
+    internal ValueTask<GetDistributedAsyncResponse> GetDistributedAsync(GetDistributedAsyncRequest request, in BinaryCallOptions options) => CallAsync(
+        BinaryOperation.GetDistributed,
+        request,
+        GetDistributedAsyncResponse.Parser,
+        in options);
 
     internal ValueTask<GetEntryAsyncResponse> GetEntryAsync(GetEntryAsyncRequest request, in BinaryCallOptions options) =>
         CallAsync(BinaryOperation.GetEntry, request, GetEntryAsyncResponse.Parser, in options);
-
-    internal ValueTask<GetValueAsyncResponse> GetValueAsync(GetValueAsyncRequest request, in BinaryCallOptions options) =>
-        CallAsync(BinaryOperation.GetValue, request, GetValueAsyncResponse.Parser, in options);
-
-    internal ValueTask<RemoveAsyncResponse> RemoveAsync(RemoveAsyncRequest request, in BinaryCallOptions options) =>
-        CallAsync(BinaryOperation.Remove, request, RemoveAsyncResponse.Parser, in options);
-
-    internal ValueTask<TryAddAsyncResponse> AddEntryIfMissingAsync(TryAddEntryAsyncRequest request, in BinaryCallOptions options) =>
-        CallAsync(BinaryOperation.TryAddEntry, request, TryAddAsyncResponse.Parser, in options);
-
-    internal ValueTask<TouchAsyncResponse> TouchAsync(TouchAsyncRequest request, in BinaryCallOptions options) =>
-        CallAsync(BinaryOperation.Touch, request, TouchAsyncResponse.Parser, in options);
-
-    internal ValueTask<RemoveExpirationAsyncResponse> RemoveExpirationAsync(RemoveExpirationAsyncRequest request, in BinaryCallOptions options) => CallAsync(
-        BinaryOperation.RemoveExpiration,
-        request,
-        RemoveExpirationAsyncResponse.Parser,
-        in options);
-
-    internal ValueTask<UpdateAsyncResponse> UpdateAsync(UpdateAsyncRequest request, in BinaryCallOptions options) =>
-        CallAsync(BinaryOperation.Update, request, UpdateAsyncResponse.Parser, in options);
 
     internal ValueTask<GetExpirationAsyncResponse> GetExpirationAsync(GetExpirationAsyncRequest request, in BinaryCallOptions options) => CallAsync(
         BinaryOperation.GetExpiration,
@@ -115,14 +108,8 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
     internal ValueTask<GetOrAddAsyncResponse> GetOrAddAsync(GetOrAddAsyncRequest request, in BinaryCallOptions options) =>
         CallAsync(BinaryOperation.GetOrAdd, request, GetOrAddAsyncResponse.Parser, in options);
 
-    internal ValueTask<SetAsyncResponse> SetDistributedAsync(SetDistributedAsyncRequest request, in BinaryCallOptions options) =>
-        CallAsync(BinaryOperation.SetDistributed, request, SetAsyncResponse.Parser, in options);
-
-    internal ValueTask<GetDistributedAsyncResponse> GetDistributedAsync(GetDistributedAsyncRequest request, in BinaryCallOptions options) => CallAsync(
-        BinaryOperation.GetDistributed,
-        request,
-        GetDistributedAsyncResponse.Parser,
-        in options);
+    internal ValueTask<GetValueAsyncResponse> GetValueAsync(GetValueAsyncRequest request, in BinaryCallOptions options) =>
+        CallAsync(BinaryOperation.GetValue, request, GetValueAsyncResponse.Parser, in options);
 
     internal ValueTask<RefreshDistributedAsyncResponse> RefreshDistributedAsync(RefreshDistributedAsyncRequest request, in BinaryCallOptions options) => CallAsync(
         BinaryOperation.RefreshDistributed,
@@ -130,11 +117,26 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
         RefreshDistributedAsyncResponse.Parser,
         in options);
 
-    internal ValueTask<T> CallAsync<T>(BinaryOperation operation, WireMessage request, WireParser<T> parser, in BinaryCallOptions options)
-        where T : WireMessage =>
-        Volatile.Read(ref _disposed) == 0 && _invoke == null && Volatile.Read(ref _connection) is { IsAvailable: true } ready
-            ? ready.SubmitOperationAsync(operation, request, parser, in options)
-            : ConnectAndCallAsync(operation, request, parser, options);
+    internal ValueTask<RemoveAsyncResponse> RemoveAsync(RemoveAsyncRequest request, in BinaryCallOptions options) =>
+        CallAsync(BinaryOperation.Remove, request, RemoveAsyncResponse.Parser, in options);
+
+    internal ValueTask<RemoveExpirationAsyncResponse> RemoveExpirationAsync(RemoveExpirationAsyncRequest request, in BinaryCallOptions options) => CallAsync(
+        BinaryOperation.RemoveExpiration,
+        request,
+        RemoveExpirationAsyncResponse.Parser,
+        in options);
+
+    internal ValueTask<SetAsyncResponse> SetDistributedAsync(SetDistributedAsyncRequest request, in BinaryCallOptions options) =>
+        CallAsync(BinaryOperation.SetDistributed, request, SetAsyncResponse.Parser, in options);
+
+    internal ValueTask<SetAsyncResponse> SetEntryAsync(SetEntryAsyncRequest request, in BinaryCallOptions options) =>
+        CallAsync(BinaryOperation.SetEntry, request, SetAsyncResponse.Parser, in options);
+
+    internal ValueTask<TouchAsyncResponse> TouchAsync(TouchAsyncRequest request, in BinaryCallOptions options) =>
+        CallAsync(BinaryOperation.Touch, request, TouchAsyncResponse.Parser, in options);
+
+    internal ValueTask<UpdateAsyncResponse> UpdateAsync(UpdateAsyncRequest request, in BinaryCallOptions options) =>
+        CallAsync(BinaryOperation.Update, request, UpdateAsyncResponse.Parser, in options);
 
     private static T ThrowUnexpectedResponse<T>() => throw new InvalidDataException("Unexpected cache response type.");
 
@@ -163,8 +165,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
         }
         catch (OperationCanceledException error) when (connection == null && !options.CallerToken.IsCancellationRequested)
         {
-            throw new SquirixTransportException(
-                new CallStatus(CacheTransportStatusCode.Unavailable, "Unable to establish the binary connection within the attempt budget.", error))
+            throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "Unable to establish the binary connection within the attempt budget.", error))
             {
                 FailedBeforeSubmission = true,
                 ConnectAttemptTimedOut = deadline?.IsCancellationRequested == true,
@@ -211,26 +212,28 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
     private sealed class Connection : IAsyncDisposable
     {
         private const int PendingCapacity = BinaryRequestSlots.Capacity;
-
-        private readonly TcpClient _socket;
-        private readonly Stream _stream;
-        private readonly CancellationTokenSource _stop = new();
-        private readonly CancellationToken _stopToken;
-        private readonly BinaryRequestSlots _slots = new();
+        private readonly BinaryCallAlarm _alarm;
 
         /// <summary>Every published request owns a correlation slot until its reply arrives.</summary>
         private readonly Channel<Outgoing> _outgoing = Channel.CreateUnbounded<Outgoing>(new UnboundedChannelOptions { SingleReader = true, AllowSynchronousContinuations = true });
-        private readonly byte[]?[] _prefixes = new byte[PendingCapacity][];
-        private readonly IPendingCall?[] _reusable = new IPendingCall?[PendingCapacity];
-        private readonly object?[] _replySources = new object[PendingCapacity];
+
         private readonly IPendingCall?[] _pending = new IPendingCall?[PendingCapacity];
-        private readonly BinaryCallAlarm _alarm;
+        private readonly byte[]?[] _prefixes = new byte[PendingCapacity][];
         private readonly Task _reader;
+        private readonly object?[] _replySources = new object[PendingCapacity];
+        private readonly IPendingCall?[] _reusable = new IPendingCall?[PendingCapacity];
         private readonly Task _sender;
-        private volatile bool _sending;
+        private readonly BinaryRequestSlots _slots = new();
+
+        private readonly TcpClient _socket;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly CancellationToken _stopToken;
+        private readonly Stream _stream;
 
         /// <summary>The sign bit closes admission permanently. The remaining bits count active calls.</summary>
         private int _lifetimeState;
+
+        private volatile bool _sending;
 
         private Connection(TcpClient socket, Stream stream, bool supportsMutationReplay, bool supportsExtendedFrames)
         {
@@ -249,25 +252,28 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
         private interface IPendingCall : IBinaryDeadline
         {
-            int Id { get; }
-            IWireParser Parser { get; }
-            DateTime Deadline { get; }
+            bool BodyReady { get; }
+
             CancellationToken CancellationToken { get; }
 
-            bool BodyReady { get; }
+            DateTime Deadline { get; }
+
+            int Id { get; }
+
+            IWireParser Parser { get; }
+
+            void Complete(in BinaryClientReply reply);
 
             void MarkBodyReady();
 
             void Reject(Exception error);
-
-            void Complete(in BinaryClientReply reply);
         }
 
-        internal bool SupportsMutationReplay { get; }
+        internal bool IsAvailable => CheckAdmission(false);
 
         internal bool SupportsExtendedFrames { get; }
 
-        internal bool IsAvailable => CheckAdmission(false);
+        internal bool SupportsMutationReplay { get; }
 
         public async ValueTask DisposeAsync()
         {
@@ -294,6 +300,12 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
         {
             var (socket, tls, replay, extended) = await BinaryClientProtocol.ConnectAsync(endpoint, provider, tlsOptions, token).ConfigureAwait(false);
             return new Connection(socket, tls, replay, extended);
+        }
+
+        internal void Abort()
+        {
+            if (BinaryConnectionLifetime.TryClose(ref _lifetimeState))
+                CloseConnection();
         }
 
         internal ValueTask<T> SubmitOperationAsync<T>(BinaryOperation operation, WireMessage message, WireParser<T> parser, in BinaryCallOptions options)
@@ -325,19 +337,8 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             }
 
             var preventReplay = BinaryClientProtocol.RequiresConfirmedOutcome(operation, SupportsMutationReplay, options.Direct != null);
-            return available
-                ? SubmitAsync(id, in request, parser, in options, preventReplay)
-                : WaitForSlotAndSendAsync(request, parser, options, preventReplay);
+            return available ? SubmitAsync(id, in request, parser, in options, preventReplay) : WaitForSlotAndSendAsync(request, parser, options, preventReplay);
         }
-
-        internal void Abort()
-        {
-            if (BinaryConnectionLifetime.TryClose(ref _lifetimeState))
-                CloseConnection();
-        }
-
-        private static SquirixTransportException Unavailable(Exception? error = null) =>
-            new(new CallStatus(CacheTransportStatusCode.Unavailable, "Binary connection closed.", error));
 
         private static int RemainingMilliseconds(IPendingCall item, DateTime now)
         {
@@ -345,30 +346,10 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             return item.CancellationToken.IsCancellationRequested || BinaryCallAlarm.HasExpired(item.Expires) ? 0 : Convert.ToInt32(Math.Max(0, Math.Ceiling(remaining)));
         }
 
-        private BinaryClientRequest PrepareOperation(BinaryOperation operation, WireMessage message, bool slotAvailable, int id, ClusterDirectHint? direct)
-        {
-            var senderBusy = _sending;
-            var capture = senderBusy && slotAvailable ? _prefixes[id] ??= new byte[128] : null;
-            return slotAvailable && !senderBusy
-                ? BinaryClientProtocol.Capture(operation, message, SupportsMutationReplay, direct)
-                : BinaryClientProtocol.PrepareRequest(operation, message, SupportsMutationReplay, SupportsExtendedFrames, capture, direct);
-        }
+        private static SquirixTransportException Unavailable(Exception? error = null) =>
+            new(new CallStatus(CacheTransportStatusCode.Unavailable, "Binary connection closed.", error));
 
-        private CancellationToken ValidateCanceledRequest(in BinaryClientRequest request, CancellationToken token)
-        {
-            if (request.Size < 0)
-                _ = request.Measure(SupportsExtendedFrames, default);
-            return token.IsCancellationRequested ? token : new CancellationToken(true);
-        }
-
-        private bool CheckAdmission(bool reserve) =>
-            reserve ? BinaryConnectionLifetime.TryEnter(ref _lifetimeState) : BinaryConnectionLifetime.IsOpen(in _lifetimeState);
-
-        private bool ReleaseAdmission(bool closeIfIdle = false)
-        {
-            BinaryConnectionLifetime.Leave(ref _lifetimeState);
-            return closeIfIdle && BinaryConnectionLifetime.TryCloseIfIdle(ref _lifetimeState);
-        }
+        private bool CheckAdmission(bool reserve) => reserve ? BinaryConnectionLifetime.TryEnter(ref _lifetimeState) : BinaryConnectionLifetime.IsOpen(in _lifetimeState);
 
         private void CloseConnection()
         {
@@ -380,55 +361,127 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
                 Interlocked.Exchange(ref _pending[i], null)?.Complete(default);
         }
 
-        private async ValueTask<T> WaitForSlotAndSendAsync<T>(BinaryClientRequest request, WireParser<T> parser, BinaryCallOptions options, bool preventReplay)
-            where T : WireMessage
+        private async ValueTask<int> ConsumeRepliesAsync(byte[] buffer, int available)
         {
-            using var deadline = BinaryCallAlarm.Materialize(in options);
-            if (deadline != null)
-                options = options with { Expires = 0, CancellationToken = deadline.Token };
-            int id;
-            try
+            var offset = 0;
+            while (available - offset >= Frames.ReplyBytes)
             {
-                id = await _slots.WaitAsync(options.CancellationToken).ConfigureAwait(false);
-            }
-            catch (ChannelClosedException error)
-            {
-                throw Unavailable(error);
+                var (id, size, status) = Frames.ReadReply(buffer.AsSpan(offset));
+                var header = Frames.ReplyBytes;
+                if (size == Frames.ExtendedSize)
+                {
+                    header += Frames.ExtendedReplyBytes;
+                    if (available - offset < header)
+                        break;
+                    size = Frames.ReadExtendedSize(buffer.AsSpan(offset + Frames.ReplyBytes));
+                }
+
+                if (id >= _pending.Length || Volatile.Read(ref _pending[id]) is not { BodyReady: true } pending)
+                    throw new InvalidDataException("Unexpected binary cache reply.");
+
+                var bodyOffset = offset + header;
+                if (available - bodyOffset >= size)
+                {
+                    var reply = BinaryClientProtocol.ParseReply(pending.Parser, status, buffer.AsSpan(bodyOffset, size));
+                    PublishReply(id, pending, in reply);
+                    offset = bodyOffset + size;
+                    continue;
+                }
+
+                if (size <= buffer.Length - header)
+                    break;
+
+                var prefix = buffer.AsMemory(bodyOffset, available - bodyOffset);
+                var large = await BinaryClientProtocol.ReadPartialReplyAsync(_stream, pending.Parser, status, size, buffer, prefix, _stopToken).ConfigureAwait(false);
+                PublishReply(id, pending, in large);
+                return available;
             }
 
-            return await SubmitAsync(id, in request, parser, in options, preventReplay).ConfigureAwait(false);
+            return offset;
         }
 
-        private ValueTask<T> SubmitAsync<T>(int id, in BinaryClientRequest request, WireParser<T> parser, in BinaryCallOptions options, bool preventReplay)
-            where T : WireMessage
+        private bool PrepareFrame(in Outgoing outgoing, Span<byte> target, out BinaryClientRequest request, out bool filled)
         {
-            if (!CheckAdmission(true))
+            var item = outgoing.Call;
+            request = outgoing.Request;
+            filled = false;
+            if (request.Size >= 0)
+                return true;
+            var body = target.Length > Frames.RequestBytes ? target[Frames.RequestBytes..] : default;
+            try
             {
-                _slots.Release(id);
-                return ValueTask.FromException<T>(Unavailable());
+                request = request.Measure(SupportsExtendedFrames, body);
+                filled = !body.IsEmpty && request.Size <= body.Length;
+                return true;
             }
+            catch (Exception error) when (error is SquirixTransportException or ArgumentException or OverflowException)
+            {
+                if (Interlocked.Exchange(ref _pending[item.Id], null) == null)
+                    return false;
+                _slots.Release(item.Id);
+                item.Reject(error);
+                return false;
+            }
+        }
 
-            var pending = options.CancellationToken.CanBeCanceled
-                ? new CancellableCall<T>(this, id, parser, in options, preventReplay)
-                : PendingCall<T>.Rent(this, id, parser, in options, preventReplay);
-            if (preventReplay && request.Size < 0)
-                pending.UnmeasuredMutation = request.Message;
-            var operation = pending.Operation;
+        private BinaryClientRequest PrepareOperation(BinaryOperation operation, WireMessage message, bool slotAvailable, int id, ClusterDirectHint? direct)
+        {
+            var senderBusy = _sending;
+            var capture = senderBusy && slotAvailable ? _prefixes[id] ??= new byte[128] : null;
+            return slotAvailable && !senderBusy
+                ? BinaryClientProtocol.Capture(operation, message, SupportsMutationReplay, direct)
+                : BinaryClientProtocol.PrepareRequest(operation, message, SupportsMutationReplay, SupportsExtendedFrames, capture, direct);
+        }
+
+        private void PublishReply(int id, IPendingCall pending, in BinaryClientReply reply)
+        {
 #if SQUIRIX_RPC_TRACE
-            RpcTraceSink.Record(_socket, "enqueue", id, options.Expires);
+            RpcTraceSink.Record(_socket, "reply", id, reply.Failure?.StatusCode.GetHashCode() ?? 0);
 #endif
-            Volatile.Write(ref _pending[id], pending);
-            if (!_outgoing.Writer.TryWrite(new Outgoing(pending, request)))
-            {
-                if (Interlocked.Exchange(ref _pending[id], null) != null)
-                    pending.Reject(Unavailable());
-                return operation;
-            }
+            if (Interlocked.Exchange(ref _pending[id], null) == null)
+                return;
 
-            pending.WatchCancellation();
-            if (options.Expires != 0)
-                _alarm.Watch(options.Expires);
-            return operation;
+            _slots.Release(id);
+            pending.Complete(in reply);
+        }
+
+        private async Task ReadAsync()
+        {
+            byte[]? buffer = null;
+            try
+            {
+                // SslStream can wait for input before the session rents its first reply buffer.
+                _ = await _stream.ReadAsync(Memory<byte>.Empty, _stopToken).ConfigureAwait(false);
+                buffer = ArrayPool<byte>.Shared.Rent(Frames.MaxBatchBytes);
+                var buffered = 0;
+                while (IsAvailable)
+                {
+                    var read = await _stream.ReadAsync(buffer.AsMemory(buffered), _stopToken).ConfigureAwait(false);
+                    if (read == 0)
+                        return;
+                    var available = buffered + read;
+                    var consumed = await ConsumeRepliesAsync(buffer, available).ConfigureAwait(false);
+                    buffered = available - consumed;
+                    if (consumed != 0 && buffered != 0)
+                        buffer.AsSpan(consumed, buffered).CopyTo(buffer);
+                }
+            }
+            catch (Exception error) when (error is IOException or SocketException or OperationCanceledException or InvalidDataException or ObjectDisposedException)
+            {
+                // Stop the connection and release pending calls in the finally block.
+            }
+            finally
+            {
+                if (buffer != null)
+                    ArrayPool<byte>.Shared.Return(buffer);
+                Abort();
+            }
+        }
+
+        private bool ReleaseAdmission(bool closeIfIdle = false)
+        {
+            BinaryConnectionLifetime.Leave(ref _lifetimeState);
+            return closeIfIdle && BinaryConnectionLifetime.TryCloseIfIdle(ref _lifetimeState);
         }
 
         private async Task SendAsync()
@@ -512,30 +565,6 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             }
         }
 
-        private bool PrepareFrame(in Outgoing outgoing, Span<byte> target, out BinaryClientRequest request, out bool filled)
-        {
-            var item = outgoing.Call;
-            request = outgoing.Request;
-            filled = false;
-            if (request.Size >= 0)
-                return true;
-            var body = target.Length > Frames.RequestBytes ? target[Frames.RequestBytes..] : default;
-            try
-            {
-                request = request.Measure(SupportsExtendedFrames, body);
-                filled = !body.IsEmpty && request.Size <= body.Length;
-                return true;
-            }
-            catch (Exception error) when (error is SquirixTransportException or ArgumentException or OverflowException)
-            {
-                if (Interlocked.Exchange(ref _pending[item.Id], null) == null)
-                    return false;
-                _slots.Release(item.Id);
-                item.Reject(error);
-                return false;
-            }
-        }
-
         private async Task SendLargeAsync(IPendingCall item, BinaryClientRequest request, DateTime now, byte[] buffer)
         {
             using var message = new WireSegments(buffer);
@@ -544,283 +573,65 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             await message.SendAsync(_stream, _stopToken).ConfigureAwait(false);
         }
 
-        private async Task ReadAsync()
+        private ValueTask<T> SubmitAsync<T>(int id, in BinaryClientRequest request, WireParser<T> parser, in BinaryCallOptions options, bool preventReplay)
+            where T : WireMessage
         {
-            byte[]? buffer = null;
+            if (!CheckAdmission(true))
+            {
+                _slots.Release(id);
+                return ValueTask.FromException<T>(Unavailable());
+            }
+
+            var pending = options.CancellationToken.CanBeCanceled
+                ? new CancellableCall<T>(this, id, parser, in options, preventReplay)
+                : PendingCall<T>.Rent(this, id, parser, in options, preventReplay);
+            if (preventReplay && request.Size < 0)
+                pending.UnmeasuredMutation = request.Message;
+            var operation = pending.Operation;
+#if SQUIRIX_RPC_TRACE
+            RpcTraceSink.Record(_socket, "enqueue", id, options.Expires);
+#endif
+            Volatile.Write(ref _pending[id], pending);
+            if (!_outgoing.Writer.TryWrite(new Outgoing(pending, request)))
+            {
+                if (Interlocked.Exchange(ref _pending[id], null) != null)
+                    pending.Reject(Unavailable());
+                return operation;
+            }
+
+            pending.WatchCancellation();
+            if (options.Expires != 0)
+                _alarm.Watch(options.Expires);
+            return operation;
+        }
+
+        private CancellationToken ValidateCanceledRequest(in BinaryClientRequest request, CancellationToken token)
+        {
+            if (request.Size < 0)
+                _ = request.Measure(SupportsExtendedFrames, default);
+            return token.IsCancellationRequested ? token : new CancellationToken(true);
+        }
+
+        private async ValueTask<T> WaitForSlotAndSendAsync<T>(BinaryClientRequest request, WireParser<T> parser, BinaryCallOptions options, bool preventReplay)
+            where T : WireMessage
+        {
+            using var deadline = BinaryCallAlarm.Materialize(in options);
+            if (deadline != null)
+                options = options with { Expires = 0, CancellationToken = deadline.Token };
+            int id;
             try
             {
-                // SslStream can wait for input before the session rents its first reply buffer.
-                _ = await _stream.ReadAsync(Memory<byte>.Empty, _stopToken).ConfigureAwait(false);
-                buffer = ArrayPool<byte>.Shared.Rent(Frames.MaxBatchBytes);
-                var buffered = 0;
-                while (IsAvailable)
-                {
-                    var read = await _stream.ReadAsync(buffer.AsMemory(buffered), _stopToken).ConfigureAwait(false);
-                    if (read == 0)
-                        return;
-                    var available = buffered + read;
-                    var consumed = await ConsumeRepliesAsync(buffer, available).ConfigureAwait(false);
-                    buffered = available - consumed;
-                    if (consumed != 0 && buffered != 0)
-                        buffer.AsSpan(consumed, buffered).CopyTo(buffer);
-                }
+                id = await _slots.WaitAsync(options.CancellationToken).ConfigureAwait(false);
             }
-            catch (Exception error) when (error is IOException or SocketException or OperationCanceledException or InvalidDataException or ObjectDisposedException)
+            catch (ChannelClosedException error)
             {
-                // Stop the connection and release pending calls in the finally block.
-            }
-            finally
-            {
-                if (buffer != null)
-                    ArrayPool<byte>.Shared.Return(buffer);
-                Abort();
-            }
-        }
-
-        private async ValueTask<int> ConsumeRepliesAsync(byte[] buffer, int available)
-        {
-            var offset = 0;
-            while (available - offset >= Frames.ReplyBytes)
-            {
-                var (id, size, status) = Frames.ReadReply(buffer.AsSpan(offset));
-                var header = Frames.ReplyBytes;
-                if (size == Frames.ExtendedSize)
-                {
-                    header += Frames.ExtendedReplyBytes;
-                    if (available - offset < header)
-                        break;
-                    size = Frames.ReadExtendedSize(buffer.AsSpan(offset + Frames.ReplyBytes));
-                }
-
-                if (id >= _pending.Length || Volatile.Read(ref _pending[id]) is not { BodyReady: true } pending)
-                    throw new InvalidDataException("Unexpected binary cache reply.");
-
-                var bodyOffset = offset + header;
-                if (available - bodyOffset >= size)
-                {
-                    var reply = BinaryClientProtocol.ParseReply(pending.Parser, status, buffer.AsSpan(bodyOffset, size));
-                    PublishReply(id, pending, in reply);
-                    offset = bodyOffset + size;
-                    continue;
-                }
-
-                if (size <= buffer.Length - header)
-                    break;
-
-                var prefix = buffer.AsMemory(bodyOffset, available - bodyOffset);
-                var large = await BinaryClientProtocol.ReadPartialReplyAsync(_stream, pending.Parser, status, size, buffer, prefix, _stopToken).ConfigureAwait(false);
-                PublishReply(id, pending, in large);
-                return available;
+                throw Unavailable(error);
             }
 
-            return offset;
-        }
-
-        private void PublishReply(int id, IPendingCall pending, in BinaryClientReply reply)
-        {
-#if SQUIRIX_RPC_TRACE
-            RpcTraceSink.Record(_socket, "reply", id, reply.Failure?.StatusCode.GetHashCode() ?? 0);
-#endif
-            if (Interlocked.Exchange(ref _pending[id], null) == null)
-                return;
-
-            _slots.Release(id);
-            pending.Complete(in reply);
+            return await SubmitAsync(id, in request, parser, in options, preventReplay).ConfigureAwait(false);
         }
 
         private readonly record struct Outgoing(IPendingCall Call, BinaryClientRequest Request);
-
-        private sealed class ReplySource<T> : IValueTaskSource<T>
-            where T : WireMessage
-        {
-            private readonly object?[] _replySources;
-            private readonly int _id;
-            private ManualResetValueTaskSourceCore<T> _result;
-
-            internal ReplySource(object?[] replySources, int id)
-            {
-                _replySources = replySources;
-                _result.RunContinuationsAsynchronously = true;
-                _id = id;
-            }
-
-            internal ValueTask<T> Operation => new(this, _result.Version);
-
-            public ValueTaskSourceStatus GetStatus(short token) => _result.GetStatus(token);
-
-            public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
-                _result.OnCompleted(continuation, state, token, flags);
-
-            public T GetResult(short token)
-            {
-                if (_result.GetStatus(token) == ValueTaskSourceStatus.Pending)
-                    throw new InvalidOperationException("The reply has not arrived.");
-                try
-                {
-                    return _result.GetResult(token);
-                }
-                finally
-                {
-                    _result.Reset();
-                    _ = Interlocked.CompareExchange(ref _replySources[_id], this, null);
-                }
-            }
-
-            internal void SetResult(T value) => _result.SetResult(value);
-
-            internal void SetException(Exception error) => _result.SetException(error);
-        }
-
-        private class PendingCall<T> : IPendingCall
-            where T : WireMessage
-        {
-            private readonly Connection _connection;
-            private BinaryCallOptions _options;
-            private bool _preventReplay;
-            private ReplySource<T>? _result;
-            private volatile bool _bodyReady;
-            private long _expires;
-
-            internal PendingCall(Connection connection, int id, IWireParser parser, in BinaryCallOptions options, bool preventReplay)
-            {
-                _connection = connection;
-                _result = Interlocked.Exchange(ref connection._replySources[id], null) as ReplySource<T> ?? new ReplySource<T>(connection._replySources, id);
-                Id = id;
-                Parser = parser;
-                _options = options;
-                _preventReplay = preventReplay;
-                _expires = options.Expires;
-            }
-
-            public int Id { get; }
-            public IWireParser Parser { get; private set; }
-            public DateTime Deadline => _options.Deadline;
-            public CancellationToken CancellationToken => _options.CancellationToken;
-
-            public bool BodyReady => _bodyReady;
-
-            public long Expires => BinaryCallLifetime.ReadExpiry(in _expires);
-
-            public virtual bool IsLive => !IsCompleted;
-
-            internal ValueTask<T> Operation => Result.Operation;
-
-            internal WireMessage? UnmeasuredMutation { get; set; }
-
-            protected bool IsCompleted => BinaryCallLifetime.IsCompleted(in _expires);
-
-            private ReplySource<T> Result => _result ?? ThrowCompleted();
-
-            public void MarkBodyReady()
-            {
-                UnmeasuredMutation = null;
-                _bodyReady = true;
-            }
-
-            public void Complete(in BinaryClientReply reply)
-            {
-                if (!TryClaimCompletion())
-                    return;
-                _ = _connection.ReleaseAdmission();
-                ReleaseRegistration();
-                if (reply.Response is T response)
-                {
-                    Result.SetResult(response);
-                    if (_options.CancellationToken.CanBeCanceled)
-                        return;
-                    _options = default;
-                    _result = null;
-                    _ = Interlocked.CompareExchange(ref _connection._reusable[Id], this, null);
-                }
-                else if (_preventReplay && BinaryClientProtocol.IsOutcomeUnconfirmed(reply.Failure))
-                {
-                    Result.SetException(BinaryClientProtocol.UnknownOutcome(reply.Failure));
-                }
-                else
-                {
-                    Result.SetException(reply.Failure ?? Unavailable());
-                }
-            }
-
-            public void Reject(Exception error)
-            {
-                if (!TryClaimCompletion())
-                    return;
-                _ = _connection.ReleaseAdmission();
-                ReleaseRegistration();
-                Result.SetException(error);
-            }
-
-            public void Expire(long observed)
-            {
-                if (BinaryCallLifetime.TryExpire(ref _expires, observed))
-                    CancelClaimed();
-            }
-
-            internal static PendingCall<T> Rent(Connection connection, int id, IWireParser parser, in BinaryCallOptions options, bool preventReplay)
-            {
-                if (Interlocked.Exchange(ref connection._reusable[id], null) is not PendingCall<T> item)
-                    return new PendingCall<T>(connection, id, parser, in options, preventReplay);
-                item._options = options;
-                item.Parser = parser;
-                item._preventReplay = preventReplay;
-                item._bodyReady = false;
-                item._result = Interlocked.Exchange(ref connection._replySources[id], null) as ReplySource<T> ?? new ReplySource<T>(connection._replySources, id);
-                BinaryCallLifetime.Start(ref item._expires, options.Expires);
-                return item;
-            }
-
-            internal virtual void WatchCancellation()
-            {
-            }
-
-            protected virtual void ReleaseRegistration()
-            {
-            }
-
-            protected void Cancel()
-            {
-                if (!TryClaimCompletion())
-                    return;
-                CancelClaimed();
-            }
-
-            private static ReplySource<T> ThrowCompleted() => throw new InvalidOperationException("The request has completed.");
-
-            private bool TryClaimCompletion() => BinaryCallLifetime.TryComplete(ref _expires);
-
-            private void CancelClaimed()
-            {
-                var timedOut = !_options.CallerToken.IsCancellationRequested;
-#if SQUIRIX_RPC_TRACE
-                RpcTraceSink.Record(_connection._socket, timedOut ? "deadline" : "cancel", Id, _options.Expires);
-#endif
-                var token = timedOut && _options.Expires != 0 ? new CancellationToken(true) : CancellationToken;
-                ReleaseRegistration();
-                var validationError = timedOut ? ValidateUnsentMutation() : null;
-                var close = _connection.ReleaseAdmission(timedOut && validationError == null);
-                Result.SetException(validationError ?? (timedOut && _preventReplay ? BinaryClientProtocol.UnknownOutcome() : new OperationCanceledException(token)));
-                if (close)
-                    _connection.CloseConnection();
-            }
-
-            private Exception? ValidateUnsentMutation()
-            {
-                if (UnmeasuredMutation is not { } message)
-                    return null;
-                try
-                {
-                    // A single-copy mutation omits its operation ID. Size-only validation never reads the payload bytes.
-                    var request = new BinaryClientRequest(0, message, -1, string.Empty, 0, false);
-                    _ = request.Measure(_connection.SupportsExtendedFrames, default);
-                    return null;
-                }
-                catch (Exception error) when (error is SquirixTransportException or ArgumentException or OverflowException)
-                {
-                    return error;
-                }
-            }
-        }
 
         private sealed class CancellableCall<T> : PendingCall<T>
             where T : WireMessage
@@ -858,6 +669,201 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
                 if (Interlocked.Exchange(ref _registrationState, 2) == 1)
                     _ = _registration.Unregister();
             }
+        }
+
+        private class PendingCall<T> : IPendingCall
+            where T : WireMessage
+        {
+            private readonly Connection _connection;
+            private volatile bool _bodyReady;
+            private long _expires;
+            private BinaryCallOptions _options;
+            private bool _preventReplay;
+            private ReplySource<T>? _result;
+
+            internal PendingCall(Connection connection, int id, IWireParser parser, in BinaryCallOptions options, bool preventReplay)
+            {
+                _connection = connection;
+                _result = Interlocked.Exchange(ref connection._replySources[id], null) as ReplySource<T> ?? new ReplySource<T>(connection._replySources, id);
+                Id = id;
+                Parser = parser;
+                _options = options;
+                _preventReplay = preventReplay;
+                _expires = options.Expires;
+            }
+
+            public bool BodyReady => _bodyReady;
+
+            public CancellationToken CancellationToken => _options.CancellationToken;
+
+            public DateTime Deadline => _options.Deadline;
+
+            public long Expires => BinaryCallLifetime.ReadExpiry(in _expires);
+
+            public int Id { get; }
+
+            public virtual bool IsLive => !IsCompleted;
+
+            public IWireParser Parser { get; private set; }
+
+            internal ValueTask<T> Operation => Result.Operation;
+
+            internal WireMessage? UnmeasuredMutation { get; set; }
+
+            protected bool IsCompleted => BinaryCallLifetime.IsCompleted(in _expires);
+
+            private ReplySource<T> Result => _result ?? ThrowCompleted();
+
+            public void Complete(in BinaryClientReply reply)
+            {
+                if (!TryClaimCompletion())
+                    return;
+                _ = _connection.ReleaseAdmission();
+                ReleaseRegistration();
+                if (reply.Response is T response)
+                {
+                    Result.SetResult(response);
+                    if (_options.CancellationToken.CanBeCanceled)
+                        return;
+                    _options = default;
+                    _result = null;
+                    _ = Interlocked.CompareExchange(ref _connection._reusable[Id], this, null);
+                }
+                else if (_preventReplay && BinaryClientProtocol.IsOutcomeUnconfirmed(reply.Failure))
+                {
+                    Result.SetException(BinaryClientProtocol.UnknownOutcome(reply.Failure));
+                }
+                else
+                {
+                    Result.SetException(reply.Failure ?? Unavailable());
+                }
+            }
+
+            public void Expire(long observed)
+            {
+                if (BinaryCallLifetime.TryExpire(ref _expires, observed))
+                    CancelClaimed();
+            }
+
+            public void MarkBodyReady()
+            {
+                UnmeasuredMutation = null;
+                _bodyReady = true;
+            }
+
+            public void Reject(Exception error)
+            {
+                if (!TryClaimCompletion())
+                    return;
+                _ = _connection.ReleaseAdmission();
+                ReleaseRegistration();
+                Result.SetException(error);
+            }
+
+            internal static PendingCall<T> Rent(Connection connection, int id, IWireParser parser, in BinaryCallOptions options, bool preventReplay)
+            {
+                if (Interlocked.Exchange(ref connection._reusable[id], null) is not PendingCall<T> item)
+                    return new PendingCall<T>(connection, id, parser, in options, preventReplay);
+                item._options = options;
+                item.Parser = parser;
+                item._preventReplay = preventReplay;
+                item._bodyReady = false;
+                item._result = Interlocked.Exchange(ref connection._replySources[id], null) as ReplySource<T> ?? new ReplySource<T>(connection._replySources, id);
+                BinaryCallLifetime.Start(ref item._expires, options.Expires);
+                return item;
+            }
+
+            internal virtual void WatchCancellation()
+            {
+            }
+
+            protected void Cancel()
+            {
+                if (!TryClaimCompletion())
+                    return;
+                CancelClaimed();
+            }
+
+            protected virtual void ReleaseRegistration()
+            {
+            }
+
+            private static ReplySource<T> ThrowCompleted() => throw new InvalidOperationException("The request has completed.");
+
+            private void CancelClaimed()
+            {
+                var timedOut = !_options.CallerToken.IsCancellationRequested;
+#if SQUIRIX_RPC_TRACE
+                RpcTraceSink.Record(_connection._socket, timedOut ? "deadline" : "cancel", Id, _options.Expires);
+#endif
+                var token = timedOut && _options.Expires != 0 ? new CancellationToken(true) : CancellationToken;
+                ReleaseRegistration();
+                var validationError = timedOut ? ValidateUnsentMutation() : null;
+                var close = _connection.ReleaseAdmission(timedOut && validationError == null);
+                Result.SetException(validationError ?? (timedOut && _preventReplay ? BinaryClientProtocol.UnknownOutcome() : new OperationCanceledException(token)));
+                if (close)
+                    _connection.CloseConnection();
+            }
+
+            private bool TryClaimCompletion() => BinaryCallLifetime.TryComplete(ref _expires);
+
+            private Exception? ValidateUnsentMutation()
+            {
+                if (UnmeasuredMutation is not { } message)
+                    return null;
+                try
+                {
+                    // A single-copy mutation omits its operation ID. Size-only validation never reads the payload bytes.
+                    var request = new BinaryClientRequest(0, message, -1, string.Empty, 0, false);
+                    _ = request.Measure(_connection.SupportsExtendedFrames, default);
+                    return null;
+                }
+                catch (Exception error) when (error is SquirixTransportException or ArgumentException or OverflowException)
+                {
+                    return error;
+                }
+            }
+        }
+
+        private sealed class ReplySource<T> : IValueTaskSource<T>
+            where T : WireMessage
+        {
+            private readonly int _id;
+            private readonly object?[] _replySources;
+            private ManualResetValueTaskSourceCore<T> _result;
+
+            internal ReplySource(object?[] replySources, int id)
+            {
+                _replySources = replySources;
+                _result.RunContinuationsAsynchronously = true;
+                _id = id;
+            }
+
+            internal ValueTask<T> Operation => new(this, _result.Version);
+
+            public T GetResult(short token)
+            {
+                if (_result.GetStatus(token) == ValueTaskSourceStatus.Pending)
+                    throw new InvalidOperationException("The reply has not arrived.");
+                try
+                {
+                    return _result.GetResult(token);
+                }
+                finally
+                {
+                    _result.Reset();
+                    _ = Interlocked.CompareExchange(ref _replySources[_id], this, null);
+                }
+            }
+
+            public ValueTaskSourceStatus GetStatus(short token) => _result.GetStatus(token);
+
+            public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+                _result.OnCompleted(continuation, state, token, flags);
+
+            internal void SetException(Exception error) => _result.SetException(error);
+
+            internal void SetResult(T value) => _result.SetResult(value);
         }
     }
 }

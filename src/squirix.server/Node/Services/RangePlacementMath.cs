@@ -5,35 +5,21 @@ namespace Squirix.Server.Node.Services;
 
 internal static class RangePlacementMath
 {
-    internal static long Scale(long amount, long part, long total) => checked((long)(((Int128)amount * part) / total));
-
-    internal static long Rate(long amount, long ticks) => Divide((Int128)amount * TimeSpan.TicksPerSecond, ticks);
+    internal static RangePlacementResources Add(in RangePlacementResources a, in RangePlacementResources b) => new(
+        checked(a.Memory + b.Memory),
+        checked(a.Disk + b.Disk),
+        checked(a.Cpu + b.Cpu),
+        checked(a.Network + b.Network),
+        checked(a.Flush + b.Flush));
 
     internal static long Divide(Int128 value, long divisor) => checked((long)((value + divisor - 1) / divisor));
 
-    internal static RangePlacementResources Max(in RangePlacementResources a, in RangePlacementResources b) =>
-        new(
-            Math.Max(a.Memory, b.Memory),
-            Math.Max(a.Disk, b.Disk),
-            Math.Max(a.Cpu, b.Cpu),
-            Math.Max(a.Network, b.Network),
-            Math.Max(a.Flush, b.Flush));
-
-    internal static RangePlacementResources Add(in RangePlacementResources a, in RangePlacementResources b) =>
-        new(
-            checked(a.Memory + b.Memory),
-            checked(a.Disk + b.Disk),
-            checked(a.Cpu + b.Cpu),
-            checked(a.Network + b.Network),
-            checked(a.Flush + b.Flush));
-
-    internal static RangePlacementResources Subtract(in RangePlacementResources a, in RangePlacementResources b) =>
-        new(
-            checked(a.Memory - b.Memory),
-            checked(a.Disk - b.Disk),
-            checked(a.Cpu - b.Cpu),
-            checked(a.Network - b.Network),
-            checked(a.Flush - b.Flush));
+    internal static RangePlacementResources Max(in RangePlacementResources a, in RangePlacementResources b) => new(
+        Math.Max(a.Memory, b.Memory),
+        Math.Max(a.Disk, b.Disk),
+        Math.Max(a.Cpu, b.Cpu),
+        Math.Max(a.Network, b.Network),
+        Math.Max(a.Flush, b.Flush));
 
     internal static RangePlacementResources ProjectSettled(
         in RangePlacementScoring.Host host,
@@ -63,4 +49,15 @@ internal static class RangePlacementMath
 
         return settled;
     }
+
+    internal static long Rate(long amount, long ticks) => Divide((Int128)amount * TimeSpan.TicksPerSecond, ticks);
+
+    internal static long Scale(long amount, long part, long total) => checked((long)((Int128)amount * part / total));
+
+    internal static RangePlacementResources Subtract(in RangePlacementResources a, in RangePlacementResources b) => new(
+        checked(a.Memory - b.Memory),
+        checked(a.Disk - b.Disk),
+        checked(a.Cpu - b.Cpu),
+        checked(a.Network - b.Network),
+        checked(a.Flush - b.Flush));
 }

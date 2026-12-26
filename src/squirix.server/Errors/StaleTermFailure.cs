@@ -12,6 +12,9 @@ internal static class StaleTermFailure
     /// <see cref="FrameStatus.FailedPrecondition" /> with the stale-term detail and error code, and the leader hint when a leader is known:
     /// nothing was written, so the operation may run once more on the current leader.
     /// </returns>
-    internal static ServerCallException Create(string? leaderNodeId, ulong leaderTerm) =>
-        StaleOwnerFailure.CreateRefusal(StaleOwnerMarkers.StaleTermErrorCodeValue, StaleOwnerMarkers.StaleTermErrorCodeValue, leaderNodeId, leaderTerm);
+    internal static ServerCallException Create(string? leaderNodeId, ulong leaderTerm) => StaleOwnerFailure.CreateRefusal(
+        StaleOwnerMarkers.StaleTermErrorCodeValue,
+        StaleOwnerMarkers.StaleTermErrorCodeValue,
+        leaderNodeId,
+        leaderTerm);
 }

@@ -19,9 +19,7 @@ internal static class FrameworkServiceRegistration
 {
     internal static NodeServices AddSquirixFrameworkServices(this NodeServices services)
     {
-        _ = services.Own(static sp => new CacheRequestAdmission(
-            sp.Require<IBackpressureGate>(),
-            sp.Require<IBackpressureClientIdResolver>()));
+        _ = services.Own(static sp => new CacheRequestAdmission(sp.Require<IBackpressureGate>(), sp.Require<IBackpressureClientIdResolver>()));
         _ = services.Own(static sp => new CacheRequestDispatcher(
             sp.Require<RoutedCacheOperations<StoredValue>>(),
             sp.Require<CacheRequestAdmission>(),
@@ -43,10 +41,7 @@ internal static class FrameworkServiceRegistration
             sp.Find<IRespRangeAuthority>(),
             sp.Find<OwnerRouteMetrics>()));
 
-        _ = services.Own(static sp => new ReadinessMonitor(
-            sp.All<ReadinessCheck>(),
-            sp,
-            sp.Require<IServerLoggerFactory>().CreateLogger<ReadinessMonitor>()));
+        _ = services.Own(static sp => new ReadinessMonitor(sp.All<ReadinessCheck>(), sp, sp.Require<IServerLoggerFactory>().CreateLogger<ReadinessMonitor>()));
 
         // One verifier is shared by every inbound consumer so an expiry on an open connection is logged once; it resolves to null (GetService) when mTLS is disabled.
         _ = services.Own(static sp =>

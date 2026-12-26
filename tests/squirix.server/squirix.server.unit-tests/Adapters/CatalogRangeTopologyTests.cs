@@ -13,6 +13,7 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
+using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
@@ -121,6 +122,14 @@ public sealed class CatalogRangeTopologyTests
         }
     }
 
+    private static void Apply(ref CatalogCheckpoint state, RangeCatalogCommand command)
+    {
+        var next = RangeDecisionLedger.Apply(state, command, state.Revision + 1, 1);
+        if (next.Revision != state.Revision + 1)
+            throw new InvalidDataException($"Catalog declined {command.Action}.");
+        state = next;
+    }
+
     private static async Task AssertOverlaysAsync(ClusterTopologyResponse wire)
     {
         _ = await Assert.That(wire.Overlays.Count).IsEqualTo(2);
@@ -132,40 +141,12 @@ public sealed class CatalogRangeTopologyTests
         }
     }
 
-    private static void Publish(ref CatalogCheckpoint state, RangeChange change, ulong index)
-    {
-        Apply(ref state, new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change));
-        Apply(ref state, new RangeCatalogCommand(RangeCatalogAction.Commit, state.Revision, change, new HandoffLogPosition(index, 4), new HandoffLogPosition(index, 5), new string('a', 64)));
-        var decision = state.Revision;
-        Apply(ref state, new RangeCatalogCommand(RangeCatalogAction.Publish, state.Revision, change, Decision: decision, Applied: new HandoffLogPosition(index + 1, 5)));
-        Apply(ref state, new RangeCatalogCommand(RangeCatalogAction.Release, state.Revision, change, Decision: decision, Cleanup: new HandoffLogPosition(index + 2, 4)));
-    }
-
-    private static void Apply(ref CatalogCheckpoint state, RangeCatalogCommand command)
-    {
-        var next = RangeDecisionLedger.Apply(state, command, state.Revision + 1, 1);
-        if (next.Revision != state.Revision + 1)
-            throw new InvalidDataException($"Catalog declined {command.Action}.");
-        state = next;
-    }
-
     private static void CheckBounds(ClusterTopologyRange item, in RangeRoute expected, bool final)
     {
-        if (item.FirstSlot != 0 || item.EndSlot != 0 || item.Epoch != expected.Epoch ||
-!string.Equals(item.RangeId, expected.Id.ToString("N"), StringComparison.Ordinal) || !string.Equals(item.GroupId, expected.Owner.ToString("N"), StringComparison.Ordinal) ||
-            !RangeBoundaryCodec.TryRead(item.Start.Span, false, out var start) || start != expected.Start ||
-            !RangeBoundaryCodec.TryRead(item.End.Span, final, out var end) || end != expected.End)
+        if (item.FirstSlot != 0 || item.EndSlot != 0 || item.Epoch != expected.Epoch || !string.Equals(item.RangeId, expected.Id.ToString("N"), StringComparison.Ordinal) ||
+            !string.Equals(item.GroupId, expected.Owner.ToString("N"), StringComparison.Ordinal) || !RangeBoundaryCodec.TryRead(item.Start.Span, false, out var start) ||
+            start != expected.Start || !RangeBoundaryCodec.TryRead(item.End.Span, final, out var end) || end != expected.End)
             throw new InvalidDataException("Mismatched wire range.");
-    }
-
-    private static async Task<ClusterTopologyResponse> ProjectAsync(CatalogCheckpoint state, ulong term, CancellationToken token)
-    {
-        var response = await CatalogTopologyDiscovery.ProjectAsync(
-            state,
-            (placement, _) => Task.FromResult<LeaderRoute?>(
-                placement.Plan.GroupId == Source ? new LeaderRoute("a", term) : new LeaderRoute("b", 7)),
-            token);
-        return response ?? Squirix.Server.Utils.ThrowHelper.Throw<ClusterTopologyResponse>(new InvalidDataException("Expected a serving range topology."));
     }
 
     private static CatalogCheckpoint Create()
@@ -200,16 +181,40 @@ public sealed class CatalogRangeTopologyTests
         }
     }
 
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
+    private static CatalogNodeIdentity Node(string name) => new(
+        name,
+        Id(name[0]),
+        new Uri($"https://{name}.example:5100"),
+        new Uri($"https://{name}.example:6100"),
+        new Uri($"rediss://{name}.example:7100"));
+
     private static CatalogGroupPlacement Placement(Guid group, ulong revision)
     {
         var plan = new CatalogGroupPlan(Id(30 + int.CreateChecked(revision)), group, "a", ["a", "b", "c"]);
         return new CatalogGroupPlacement(plan, revision, new CatalogGroupProof(group, plan.OperationId, 2, 2, 1), revision + 1);
     }
 
-    private static CatalogNodeIdentity Node(string name) =>
-        new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+    private static async Task<ClusterTopologyResponse> ProjectAsync(CatalogCheckpoint state, ulong term, CancellationToken token)
+    {
+        var response = await CatalogTopologyDiscovery.ProjectAsync(
+            state,
+            (placement, _) => Task.FromResult<LeaderRoute?>(placement.Plan.GroupId == Source ? new LeaderRoute("a", term) : new LeaderRoute("b", 7)),
+            token);
+        return response ?? ThrowHelper.Throw<ClusterTopologyResponse>(new InvalidDataException("Expected a serving range topology."));
+    }
 
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static void Publish(ref CatalogCheckpoint state, RangeChange change, ulong index)
+    {
+        Apply(ref state, new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change));
+        Apply(
+            ref state,
+            new RangeCatalogCommand(RangeCatalogAction.Commit, state.Revision, change, new HandoffLogPosition(index, 4), new HandoffLogPosition(index, 5), new string('a', 64)));
+        var decision = state.Revision;
+        Apply(ref state, new RangeCatalogCommand(RangeCatalogAction.Publish, state.Revision, change, Decision: decision, Applied: new HandoffLogPosition(index + 1, 5)));
+        Apply(ref state, new RangeCatalogCommand(RangeCatalogAction.Release, state.Revision, change, Decision: decision, Cleanup: new HandoffLogPosition(index + 2, 4)));
+    }
 
     private sealed class Discovery : IClusterTopologyDiscovery
     {

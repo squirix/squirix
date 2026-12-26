@@ -96,22 +96,6 @@ internal static class FailoverFault
         }
     }
 
-    /// <summary>The cluster, the group under test and the means to observe it.</summary>
-    /// <param name="Cluster">The cluster.</param>
-    /// <param name="Probe">The leader probe whose ledger checks election safety throughout.</param>
-    /// <param name="Timeline">The timeline the fault is marked on.</param>
-    /// <param name="CacheName">The cache the registers live in.</param>
-    /// <param name="Group">The group under test, named after its owner.</param>
-    /// <param name="Ring">The key ring of the cluster.</param>
-    [StructLayout(LayoutKind.Auto)]
-    internal readonly record struct Scene(
-        HostedCluster Cluster,
-        ClusterLeaderProbe<ClusterStartOptions> Probe,
-        FailoverTimeline<ClusterStartOptions> Timeline,
-        string CacheName,
-        string Group,
-        TestKeyOwnerHelper Ring);
-
     /// <summary>What one fault under a register workload recorded.</summary>
     /// <param name="Workload">The workload, with its history.</param>
     /// <param name="Keys">The register keys.</param>
@@ -133,4 +117,20 @@ internal static class FailoverFault
         (string NodeId, ulong Term) Acked,
         bool StoppedWhileAcked,
         long Down);
+
+    /// <summary>The cluster, the group under test and the means to observe it.</summary>
+    /// <param name="Cluster">The cluster.</param>
+    /// <param name="Probe">The leader probe whose ledger checks election safety throughout.</param>
+    /// <param name="Timeline">The timeline the fault is marked on.</param>
+    /// <param name="CacheName">The cache the registers live in.</param>
+    /// <param name="Group">The group under test, named after its owner.</param>
+    /// <param name="Ring">The key ring of the cluster.</param>
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct Scene(
+        HostedCluster Cluster,
+        ClusterLeaderProbe<ClusterStartOptions> Probe,
+        FailoverTimeline<ClusterStartOptions> Timeline,
+        string CacheName,
+        string Group,
+        TestKeyOwnerHelper Ring);
 }

@@ -36,7 +36,11 @@ public sealed partial class CatalogGroupBootstrapTests
         await resumed.OpenAsync(token);
         await BootstrapLog.AppendRangeAsync(resumed, 13, publish with { ExpectedRevision = 12 }, token);
         await BootstrapLog.AppendRangeAsync(resumed, 14, publish with { ExpectedRevision = 13, Applied = new HandoffLogPosition(35, 7) }, token);
-        await BootstrapLog.AppendRangeAsync(resumed, 15, new RangeCatalogCommand(RangeCatalogAction.Release, 14, change, Decision: 11, Cleanup: new HandoffLogPosition(30, 4)), token);
+        await BootstrapLog.AppendRangeAsync(
+            resumed,
+            15,
+            new RangeCatalogCommand(RangeCatalogAction.Release, 14, change, Decision: 11, Cleanup: new HandoffLogPosition(30, 4)),
+            token);
         await BootstrapLog.AppendRangeAsync(resumed, 16, new RangeCatalogCommand(RangeCatalogAction.Abort, 15, change), token);
         await BootstrapLog.AppendRangeAsync(resumed, 17, new RangeCatalogCommand(RangeCatalogAction.Reserve, 16, BootstrapLog.Move(72)), token);
         _ = await resumed.AdvanceCommitAsync(17, token);
@@ -45,7 +49,11 @@ public sealed partial class CatalogGroupBootstrapTests
         _ = await Assert.That(blocked.Ranges!.Routes[0]).IsEqualTo(prefix ? Parent : change.Successors[0]);
         _ = await Assert.That(RangeDecisionLedger.Uses(blocked, Group.GroupId)).IsTrue();
 
-        await BootstrapLog.AppendRangeAsync(resumed, 18, new RangeCatalogCommand(RangeCatalogAction.Release, 17, change, Decision: 10, Cleanup: new HandoffLogPosition(30, 4)), token);
+        await BootstrapLog.AppendRangeAsync(
+            resumed,
+            18,
+            new RangeCatalogCommand(RangeCatalogAction.Release, 17, change, Decision: 10, Cleanup: new HandoffLogPosition(30, 4)),
+            token);
         _ = await resumed.AdvanceCommitAsync(18, token);
         var cleaned = (await restarted.ReplayCommittedAsync(resumed, genesis, token))!;
         await CheckDecisionAsync(cleaned, change, 7, 10, 12, 18);
@@ -63,8 +71,35 @@ public sealed partial class CatalogGroupBootstrapTests
         _ = await Assert.That(continued.Ranges.Metadata.Decisions[1].Change.SameAs(next)).IsTrue();
     }
 
+    private static async Task CheckDecisionAsync(CatalogCheckpoint checkpoint, RangeChange change, ulong reserved, ulong committed, ulong published, ulong released = 0)
+    {
+        var records = checkpoint.Ranges!.Metadata.Decisions;
+        _ = await Assert.That(records.Length).IsEqualTo(1);
+        var actual = records[0];
+        _ = await Assert.That(actual.Change.SameAs(change)).IsTrue();
+        _ = await Assert.That(actual).IsEqualTo(
+            new RangeDecision(
+                actual.Change,
+                reserved,
+                Barrier,
+                Ready,
+                Digest,
+                committed,
+                Applied: published == 0 ? null : new HandoffLogPosition(34, 7),
+                Published: published,
+                Cleanup: released == 0 ? null : new HandoffLogPosition(30, 4),
+                Released: released,
+                DecisionTerm: 1,
+                PublicationTerm: published == 0 ? 0UL : 1UL));
+    }
+
     private static async Task PublishAsync(
-        string directory, CatalogGenesisFile genesis, CatalogCheckpointStore store, RangeChange change, RangeCatalogCommand publish, CancellationToken token)
+        string directory,
+        CatalogGenesisFile genesis,
+        CatalogCheckpointStore store,
+        RangeChange change,
+        RangeCatalogCommand publish,
+        CancellationToken token)
     {
         await using var log = Open(directory, CatalogLogCommand.GroupId);
         await BootstrapLog.PrepareServingMapAsync(log, genesis, token);
@@ -81,33 +116,6 @@ public sealed partial class CatalogGroupBootstrapTests
         var published = (await store.ReplayCommittedAsync(log, genesis, token))!;
         await CheckDecisionAsync(published, change, 7, 10, 12);
         RejectPublicationRollback(decided, published, publish);
-    }
-
-    private static async Task CheckDecisionAsync(
-        CatalogCheckpoint checkpoint,
-        RangeChange change,
-        ulong reserved,
-        ulong committed,
-        ulong published,
-        ulong released = 0)
-    {
-        var records = checkpoint.Ranges!.Metadata.Decisions;
-        _ = await Assert.That(records.Length).IsEqualTo(1);
-        var actual = records[0];
-        _ = await Assert.That(actual.Change.SameAs(change)).IsTrue();
-        _ = await Assert.That(actual).IsEqualTo(new RangeDecision(
-            actual.Change,
-            reserved,
-            Barrier,
-            Ready,
-            Digest,
-            committed,
-            Applied: published == 0 ? null : new HandoffLogPosition(34, 7),
-            Published: published,
-            Cleanup: released == 0 ? null : new HandoffLogPosition(30, 4),
-            Released: released,
-            DecisionTerm: 1,
-            PublicationTerm: published == 0 ? 0UL : 1UL));
     }
 
     private static void RejectPublicationRollback(CatalogCheckpoint decided, CatalogCheckpoint published, RangeCatalogCommand publish)

@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using System.Threading.Tasks;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -14,23 +15,14 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Range retries use applied evidence even when the local idempotency table lacks the transferred operation.</summary>
 public sealed class RangeCommitRetryTests
 {
+    private static readonly byte[] Fingerprint = [.. "request"u8];
+    private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
+    private static readonly Guid Target = Guid.NewGuid();
+
+    private static readonly RangeTransferIdentity Identity = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Parent, 0, Parent.End, Target, 1, 1, null, null);
+
     private static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
     private static readonly string Operation = Guid.CreateVersion7(Now).ToString("N");
-    private static readonly byte[] Fingerprint = [.. "request"u8];
-    private static readonly Guid Target = Guid.NewGuid();
-    private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
-    private static readonly RangeTransferIdentity Identity = new(
-        Guid.NewGuid(),
-        Guid.NewGuid(),
-        Guid.NewGuid(),
-        Parent,
-        0,
-        Parent.End,
-        Target,
-        1,
-        1,
-        null,
-        null);
 
     /// <summary>A transferred receipt beats the floor even when the original log index exceeds the destination tail.</summary>
     [Test]
@@ -54,17 +46,14 @@ public sealed class RangeCommitRetryTests
             "cache",
             Operation,
             Fingerprint,
-            System.Text.Encoding.UTF8.GetBytes("outcome"),
+            Encoding.UTF8.GetBytes("outcome"),
             GroupRecordKind.UserMutation,
             Now.UtcDateTime,
             Now.UtcDateTime,
             89,
             8)
-        { RoutingKey = System.Text.Encoding.UTF8.GetBytes("same") };
-        var payload = new RangeTransferPayloadResult(
-            [receipt],
-            [new RangeRejectionFloor(0, Parent.End, Now.ToUnixTimeMilliseconds())],
-            [new RangeFreezeGrant("cache", 1, 20, 0)]);
+        { RoutingKey = Encoding.UTF8.GetBytes("same") };
+        var payload = new RangeTransferPayloadResult([receipt], [new RangeRejectionFloor(0, Parent.End, Now.ToUnixTimeMilliseconds())], [new RangeFreezeGrant("cache", 1, 20, 0)]);
         var imported = RangePayloadEffects.Import(image, activation, payload);
         var recovered = RangeGroupImage.Unpack(imported.Pack());
         var request = Request("same", Fingerprint);
@@ -105,10 +94,9 @@ public sealed class RangeCommitRetryTests
 
     private static RangeGroupImage Image() => new(Identity.Cluster, Target, 1, new HandoffLogPosition(2, 1), [], [new RangeRejectionFloor(0, Parent.End, -1)], [], []);
 
-    private static ReplicaStateCommitRequest<byte[]> Request(string key, byte[] fingerprint) =>
-        new(
-            ("cache", Operation, key),
-            fingerprint,
-            static value => value,
-            static (_, _, _, _) => throw new InvalidOperationException("Receipt replay must not prepare a mutation."));
+    private static ReplicaStateCommitRequest<byte[]> Request(string key, byte[] fingerprint) => new(
+        ("cache", Operation, key),
+        fingerprint,
+        static value => value,
+        static (_, _, _, _) => throw new InvalidOperationException("Receipt replay must not prepare a mutation."));
 }

@@ -16,15 +16,6 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Checks matrix comparability with recorded synthetic slots only.</summary>
 public sealed class PlacementComparisonTests
 {
-    /// <summary>Both thresholds are inclusive and a single out-of-budget dimension fails.</summary>
-    [Test]
-    public async Task RequiresBothLatencyAndGoodput()
-    {
-        _ = await Assert.That(PlacementComparison.WithinBudget(100, 12000, 110, 11400)).IsTrue();
-        _ = await Assert.That(PlacementComparison.WithinBudget(100, 12000, 110.01, 12000)).IsFalse();
-        _ = await Assert.That(PlacementComparison.WithinBudget(100, 12000, 90, 11399)).IsFalse();
-    }
-
     /// <summary>Every cell must share its manifest and machine, and only automatic placement can move.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -77,8 +68,22 @@ public sealed class PlacementComparisonTests
         _ = await Assert.That(PlacementComparison.VerifyAsync(root, manifest, machine, token)).Throws<InvalidDataException>();
     }
 
+    /// <summary>Both thresholds are inclusive and a single out-of-budget dimension fails.</summary>
+    [Test]
+    public async Task RequiresBothLatencyAndGoodput()
+    {
+        _ = await Assert.That(PlacementComparison.WithinBudget(100, 12000, 110, 11400)).IsTrue();
+        _ = await Assert.That(PlacementComparison.WithinBudget(100, 12000, 110.01, 12000)).IsFalse();
+        _ = await Assert.That(PlacementComparison.WithinBudget(100, 12000, 90, 11399)).IsFalse();
+    }
+
     private static async Task CheckReplacementAsync(
-        string root, byte[] manifest, JsonObject machine, PlacementSchedule schedule, PlacementLoad.Sample[] samples, CancellationToken token)
+        string root,
+        byte[] manifest,
+        JsonObject machine,
+        PlacementSchedule schedule,
+        PlacementLoad.Sample[] samples,
+        CancellationToken token)
     {
         var first = Path.Join(root, "1", "automatic");
         samples[0] = new PlacementLoad.Sample(0, 0, 2, PlacementLoad.Outcome.Success);
@@ -121,8 +126,7 @@ public sealed class PlacementComparisonTests
         return Encoding.UTF8.GetBytes(input.ToJsonString());
     }
 
-    private static async Task SnapshotAsync(
-        string directory, string mode, int groups, string phase, int revision, CancellationToken token)
+    private static async Task SnapshotAsync(string directory, string mode, int groups, string phase, int revision, CancellationToken token)
     {
         var processes = new JsonArray();
         for (var i = 0; i < 3; i++)

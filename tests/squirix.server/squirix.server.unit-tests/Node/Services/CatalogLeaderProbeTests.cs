@@ -86,7 +86,11 @@ public sealed class CatalogLeaderProbeTests : ServerUnitTestBase
     }
 
     private static async Task VerifyObservationsAsync(
-        CatalogLearnerProofObserver observer, ScriptedStatusGateway gateway, CatalogGroupPlacement group, FakeTimeProvider clock, CancellationToken token)
+        CatalogLearnerProofObserver observer,
+        ScriptedStatusGateway gateway,
+        CatalogGroupPlacement group,
+        FakeTimeProvider clock,
+        CancellationToken token)
     {
         var status = new ReplicaMemberStatus(GroupMemberState.Complete, true, ReplicaOwnerTestKit.Fingerprint, 1, string.Empty, 4) { Leads = true };
         gateway.Set("n1", in status);

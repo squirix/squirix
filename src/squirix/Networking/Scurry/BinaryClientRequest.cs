@@ -13,7 +13,14 @@ namespace Squirix.Networking.Scurry;
 /// <param name="HasBorrowedBytes">Whether the encoder can send existing value bytes directly.</param>
 /// <param name="Encoded">A captured inline message body when preparation encoded it in full.</param>
 [Immutable]
-internal readonly record struct BinaryClientRequest(int Control, WireMessage Message, int Size, string? MutationOperationId, int ValueBytes, bool HasBorrowedBytes, byte[]? Encoded = null)
+internal readonly record struct BinaryClientRequest(
+    int Control,
+    WireMessage Message,
+    int Size,
+    string? MutationOperationId,
+    int ValueBytes,
+    bool HasBorrowedBytes,
+    byte[]? Encoded = null)
 {
     internal int HeaderBytes => Frames.RequestBytes + (Size > Frames.MaxRequestBytes ? Frames.ExtendedRequestBytes : 0);
 
@@ -29,9 +36,21 @@ internal readonly record struct BinaryClientRequest(int Control, WireMessage Mes
         var original = Message is BinaryTracedRequest { PayloadMessage: { } nested } ? nested : Message;
         var valueSize = bodySize <= Frames.MaxRequestBytes ? 0 : CacheWritePayload.Length(original);
         var encoded = capture != null && bodySize <= capture.Length ? capture : null;
-        return valueSize is { } size
-            ? this with { Size = bodySize, ValueBytes = size, HasBorrowedBytes = hasBorrowedBytes, Encoded = encoded }
-            : throw RequestTooLarge();
+        return valueSize is { } size ? this with { Size = bodySize, ValueBytes = size, HasBorrowedBytes = hasBorrowedBytes, Encoded = encoded } : throw RequestTooLarge();
+    }
+
+    internal void WriteHeader(Span<byte> frame, int id, int timeout)
+    {
+        if (Size > Frames.MaxRequestBytes)
+        {
+            Frames.WriteRequest(frame, id, Frames.ExtendedSize, Control | timeout);
+            Frames.WriteExtendedSize(frame[Frames.RequestBytes..], Size);
+            Frames.WriteExtendedSize(frame[(Frames.RequestBytes + sizeof(int))..], ValueBytes);
+        }
+        else
+        {
+            Frames.WriteRequest(frame, id, Size, Control | timeout);
+        }
     }
 
     internal void WriteTo(Span<byte> frame, int id, int timeout = 0)
@@ -58,20 +77,6 @@ internal readonly record struct BinaryClientRequest(int Control, WireMessage Mes
         segments.Advance(header.Length);
         Message.WriteTo(segments, MutationOperationId);
         return header;
-    }
-
-    internal void WriteHeader(Span<byte> frame, int id, int timeout)
-    {
-        if (Size > Frames.MaxRequestBytes)
-        {
-            Frames.WriteRequest(frame, id, Frames.ExtendedSize, Control | timeout);
-            Frames.WriteExtendedSize(frame[Frames.RequestBytes..], Size);
-            Frames.WriteExtendedSize(frame[(Frames.RequestBytes + sizeof(int))..], ValueBytes);
-        }
-        else
-        {
-            Frames.WriteRequest(frame, id, Size, Control | timeout);
-        }
     }
 
     private static SquirixTransportException RequestTooLarge() =>

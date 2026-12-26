@@ -21,6 +21,49 @@ public sealed class FollowerLogScheduleTests : IsolatedStorageTestBase
 {
     private const string GroupId = "group";
 
+    /// <summary>A canceled admission does not notify or append.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CanceledAppendNeverNotifies(CancellationToken cancellationToken)
+    {
+        await using var log = new FollowerLog(Dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await log.OpenSeededAsync(cancellationToken);
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync();
+        var calls = 0;
+        var append = log.AppendLeaderAsync(Request(), () => { _ = Interlocked.Increment(ref calls); }, canceled.Token);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(append, TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(calls).IsEqualTo(0);
+        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(0UL);
+    }
+
+    /// <summary>A notification failure still drains the scheduled write, latches ambiguity, and recovers its durable tail.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task NotificationFailureRecoversTail(CancellationToken cancellationToken)
+    {
+        await using (var log = new FollowerLog(Dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System))
+        {
+            await log.OpenSeededAsync(cancellationToken);
+            var failure = await NodeAsyncAssert.ThrowsAsync<GroupLogAppendUnconfirmedException>(
+                log.AppendLeaderAsync(Request(), static () => throw new IOException("Injected notification failure."), cancellationToken),
+                TimeSpan.FromSeconds(15),
+                TimeProvider.System,
+                cancellationToken);
+            _ = await Assert.That(failure.InnerException).IsTypeOf<IOException>();
+            _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
+            var calls = 0;
+            var refused = await log.AppendLeaderAsync(Request(), () => { _ = Interlocked.Increment(ref calls); }, cancellationToken);
+            _ = await Assert.That(refused.Success).IsFalse();
+            _ = await Assert.That(calls).IsEqualTo(0);
+        }
+
+        await using var recovered = new FollowerLog(Dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await recovered.OpenAsync(cancellationToken);
+        var status = await recovered.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.LastLogIndex, status.CommitIndex)).IsEqualTo((1UL, 0UL));
+    }
+
     /// <summary>Replication cannot start while a higher term is still being persisted.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -81,51 +124,16 @@ public sealed class FollowerLogScheduleTests : IsolatedStorageTestBase
         var calls = 0;
         var notify = () => { _ = Interlocked.Increment(ref calls); };
         hooks.FailNextFrameScheduling(new IOException("Injected pre-scheduling refusal."));
-        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(log.AppendLeaderAsync(Request(), notify, cancellationToken), TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(
+            log.AppendLeaderAsync(Request(), notify, cancellationToken),
+            TimeSpan.FromSeconds(15),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(calls).IsEqualTo(0);
         _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Ready);
         var accepted = await log.AppendLeaderAsync(Request(), notify, cancellationToken);
         _ = await Assert.That(accepted.Success).IsTrue();
         _ = await Assert.That(calls).IsEqualTo(1);
-    }
-
-    /// <summary>A canceled admission does not notify or append.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CanceledAppendNeverNotifies(CancellationToken cancellationToken)
-    {
-        await using var log = new FollowerLog(Dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-        using var canceled = new CancellationTokenSource();
-        await canceled.CancelAsync();
-        var calls = 0;
-        var append = log.AppendLeaderAsync(Request(), () => { _ = Interlocked.Increment(ref calls); }, canceled.Token);
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(append, TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(calls).IsEqualTo(0);
-        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(0UL);
-    }
-
-    /// <summary>A notification failure still drains the scheduled write, latches ambiguity, and recovers its durable tail.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task NotificationFailureRecoversTail(CancellationToken cancellationToken)
-    {
-        await using (var log = new FollowerLog(Dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System))
-        {
-            await log.OpenSeededAsync(cancellationToken);
-            var failure = await NodeAsyncAssert.ThrowsAsync<GroupLogAppendUnconfirmedException>(log.AppendLeaderAsync(Request(), static () => throw new IOException("Injected notification failure."), cancellationToken), TimeSpan.FromSeconds(15), TimeProvider.System, cancellationToken);
-            _ = await Assert.That(failure.InnerException).IsTypeOf<IOException>();
-            _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
-            var calls = 0;
-            var refused = await log.AppendLeaderAsync(Request(), () => { _ = Interlocked.Increment(ref calls); }, cancellationToken);
-            _ = await Assert.That(refused.Success).IsFalse();
-            _ = await Assert.That(calls).IsEqualTo(0);
-        }
-
-        await using var recovered = new FollowerLog(Dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await recovered.OpenAsync(cancellationToken);
-        var status = await recovered.GetStatusAsync(cancellationToken);
-        _ = await Assert.That((status.LastLogIndex, status.CommitIndex)).IsEqualTo((1UL, 0UL));
     }
 
     private static FollowerLogAppendRequest Request() => new("leader", 1, 0, 0, 0, new FollowerLogEntry[] { new(1, 1, Encoding.UTF8.GetBytes("payload")) });

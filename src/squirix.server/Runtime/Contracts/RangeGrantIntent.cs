@@ -26,11 +26,9 @@ internal sealed record RangeGrantIntent(
 {
     internal bool IsValid()
     {
-        return ValidId(Attempt) && ValidId(Donor) && ValidId(Recipient) &&
-            Donor != Recipient && Units > 0 &&
-            DonorConfiguration is > 0 and < ulong.MaxValue && RecipientConfiguration is > 0 and < ulong.MaxValue &&
-            DonorRevision < int.MaxValue && RecipientRevision < int.MaxValue &&
-            ServerCacheName.TryParsePublic(Cache, out var canonical) && string.Equals(canonical, Cache, StringComparison.Ordinal);
+        return ValidId(Attempt) && ValidId(Donor) && ValidId(Recipient) && Donor != Recipient && Units > 0 && DonorConfiguration is > 0 and < ulong.MaxValue &&
+               RecipientConfiguration is > 0 and < ulong.MaxValue && DonorRevision < int.MaxValue && RecipientRevision < int.MaxValue &&
+               ServerCacheName.TryParsePublic(Cache, out var canonical) && string.Equals(canonical, Cache, StringComparison.Ordinal);
 
         static bool ValidId(Guid id)
         {

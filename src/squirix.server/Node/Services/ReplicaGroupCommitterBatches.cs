@@ -105,19 +105,18 @@ internal static class ReplicaGroupCommitterBatches
                     lookup = request.LookupRange(prefix.Image, committer.Clock.GetUtcNow(), out record, out var outsideWindow);
 
                     // Only a SET denied before preparation on a fully applied log can report a definite refusal.
-                    var refused = outsideWindow && request.ReportWindowRefusal && !afterAppend &&
-                        pipeline.NextLogIndex == prefix.Image.Applied.Index + 1 &&
-                        log.Idempotency.Lookup(request.Scope, request.OperationId, [], out _) == GroupIdempotencyLookup.Miss;
-                    if (!request.HasRangeAuthority(committer) || !ReferenceEquals(prefix, committer.Applier.RangePrefix) ||
-                        !ReferenceEquals(pipeline, committer.RunningPipeline))
+                    var refused = outsideWindow && request.ReportWindowRefusal && !afterAppend && pipeline.NextLogIndex == prefix.Image.Applied.Index + 1 &&
+                                  log.Idempotency.Lookup(request.Scope, request.OperationId, [], out _) == GroupIdempotencyLookup.Miss;
+                    if (!request.HasRangeAuthority(committer) || !ReferenceEquals(prefix, committer.Applier.RangePrefix) || !ReferenceEquals(pipeline, committer.RunningPipeline))
                         throw ServerOpContract.SlotTransferInProgress();
 
                     if (refused)
                     {
-                        request.Fail(new ServerCallException(FrameStatus.FailedPrecondition, ClusterNativeRedirect.WindowRefused)
-                        {
-                            RefusedBeforeAppend = true,
-                        });
+                        request.Fail(
+                            new ServerCallException(FrameStatus.FailedPrecondition, ClusterNativeRedirect.WindowRefused)
+                            {
+                                RefusedBeforeAppend = true,
+                            });
                         return true;
                     }
                 }
@@ -285,7 +284,7 @@ internal static class ReplicaGroupCommitterBatches
                         continue;
                 }
                 else if (log != null && log.Idempotency.Lookup(mutation.OperationScope, mutation.OperationId, mutation.OperationFingerprint.Span, out var record) ==
-                    GroupIdempotencyLookup.Found)
+                         GroupIdempotencyLookup.Found)
                 {
                     request.Replay(record.OutcomePayload);
                     continue;
@@ -367,9 +366,6 @@ internal static class ReplicaGroupCommitterBatches
         }
     }
 
-    private static Exception ReplayFailure(Exception error, bool afterAppend) =>
-        afterAppend ? ServerOpContract.CommitOutcomeUnknown() : error;
-
     private static void FailOutstanding(ReplicaCommitRequestBase self, ReplicaCommitBatchFormer? former, Exception error)
     {
         var failed = false;
@@ -399,6 +395,8 @@ internal static class ReplicaGroupCommitterBatches
         ServerOpIdMismatchException => new ServerOpIdMismatchException(),
         _ => shared,
     };
+
+    private static Exception ReplayFailure(Exception error, bool afterAppend) => afterAppend ? ServerOpContract.CommitOutcomeUnknown() : error;
 
     private static List<object>? ScopesOf(List<(ReplicaCommitRequestBase Request, PreparedReplicaMutation Mutation)> entries)
     {

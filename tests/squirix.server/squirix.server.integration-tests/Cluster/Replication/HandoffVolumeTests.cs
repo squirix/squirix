@@ -56,30 +56,6 @@ public sealed class HandoffVolumeTests
         _ = await Assert.That((await File.ReadAllBytesAsync(second, token)).AsSpan().SequenceEqual(ReadOnlyMemory<byte>.Of(2, 4).Span)).IsTrue();
     }
 
-    /// <summary>A sharing violation identifies the exact nested file and its holder without retrying the move.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    public async Task ParkVolumeReportsLockedFile(CancellationToken token)
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-
-        using var root = TempDirectory.CreateShortPath();
-        ClusterNode[] nodes = [new("n1", new Uri("https://127.0.0.1:12345"))];
-        var source = Path.Join(root, nodes[0].NodeId);
-        _ = Directory.CreateDirectory(Path.Join(source, "range-data"));
-        await File.WriteAllTextAsync(Path.Join(source, DataDirectoryLock.LockFileName), string.Empty, token);
-        var path = Path.Join(source, "range-data", "journal");
-        await File.WriteAllTextAsync(path, "held", token);
-        using var holder = File.OpenHandle(path);
-        var failure = NodeExceptionAssert.For<IOException>().ThrowsAny(
-            (root, nodes), static state => _ = HandoffVolume.ParkVolume(state.root, state.nodes, state.nodes[0].Uri));
-        _ = await Assert.That(failure.Message).Contains(path);
-        _ = await Assert.That(failure.Message).Contains($"pid {Environment.ProcessId}");
-        _ = await Assert.That(failure.InnerException).IsTypeOf<IOException>();
-        _ = await Assert.That(File.Exists(path)).IsTrue();
-    }
-
     /// <summary>Parking refuses a live volume and preserves nested files even with a rename-compatible reader.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
@@ -103,6 +79,29 @@ public sealed class HandoffVolumeTests
         _ = await Assert.That(File.Exists(Path.Join(parked, DataDirectoryLock.LockFileName))).IsTrue();
         var contents = await File.ReadAllTextAsync(Path.Join(parked, "data", "journal"), token);
         _ = await Assert.That(contents).IsEqualTo("journal-content");
+    }
+
+    /// <summary>A sharing violation identifies the exact nested file and its holder without retrying the move.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ParkVolumeReportsLockedFile(CancellationToken token)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var root = TempDirectory.CreateShortPath();
+        ClusterNode[] nodes = [new("n1", new Uri("https://127.0.0.1:12345"))];
+        var source = Path.Join(root, nodes[0].NodeId);
+        _ = Directory.CreateDirectory(Path.Join(source, "range-data"));
+        await File.WriteAllTextAsync(Path.Join(source, DataDirectoryLock.LockFileName), string.Empty, token);
+        var path = Path.Join(source, "range-data", "journal");
+        await File.WriteAllTextAsync(path, "held", token);
+        using var holder = File.OpenHandle(path);
+        var failure = NodeExceptionAssert.For<IOException>().ThrowsAny((root, nodes), static state => _ = HandoffVolume.ParkVolume(state.root, state.nodes, state.nodes[0].Uri));
+        _ = await Assert.That(failure.Message).Contains(path);
+        _ = await Assert.That(failure.Message).Contains($"pid {Environment.ProcessId}");
+        _ = await Assert.That(failure.InnerException).IsTypeOf<IOException>();
+        _ = await Assert.That(File.Exists(path)).IsTrue();
     }
 
     private static async Task<(string First, string Second)> SeedSlotsAsync(string root, Guid cluster, CancellationToken token)

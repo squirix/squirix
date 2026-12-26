@@ -19,79 +19,13 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Range planning and exact absence across the Acorin index and retained state.</summary>
 public sealed class RangeBatchFrontierTests
 {
+    private static readonly HandoffLogPosition FreezeStamp = new(7, 2);
     private static readonly Guid Source = Guid.NewGuid();
     private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Source, 1);
-    private static readonly RangeTransferIdentity Interval = new(
-        Guid.NewGuid(),
-        Guid.NewGuid(),
-        Guid.NewGuid(),
-        Parent,
-        0,
-        Parent.End,
-        Guid.NewGuid(),
-        1,
-        1,
-        null,
-        null);
 
-    private static readonly HandoffLogPosition FreezeStamp = new(7, 2);
-    private static readonly RangeTransferRecord Freeze = new(
-        Interval,
-        FreezeStamp,
-        RangeTransferStep.Freeze,
-        FreezeStamp,
-        0,
-        ReplicaTargetStageDigest.Empty);
+    private static readonly RangeTransferIdentity Interval = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Parent, 0, Parent.End, Guid.NewGuid(), 1, 1, null, null);
 
-    /// <summary>A receipt-only tuple leads the page. A duplicate value and receipt count as one tuple.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    public async Task ResumesAfterExactTuple(CancellationToken token)
-    {
-        var cache = new NodeCache<int>(TimeProvider.System, null, (null, true));
-        cache.Set(new SlotKey("b", "same"), new SlotEntry<int>(1), token);
-        cache.Set(new SlotKey("c", "same"), new SlotEntry<int>(2), token);
-        var receipts = new[] { Receipt("b"), Receipt("a") };
-        var first = await RangeBatchFrontier.PlanAsync(cache.RangeKeys(), Interval, receipts, static _ => 1, token, 1);
-        _ = await Assert.That(first.More).IsTrue();
-        _ = await Assert.That(first.Through).IsEqualTo(HandoffBoundary.FromKey("a", "same"u8));
-        var second = await RangeBatchFrontier.PlanAsync(
-            cache.RangeKeys(),
-            Interval with { After = first.Through },
-            receipts,
-            static _ => HandoffFields.ImageChunkBytes + 1,
-            token,
-            2,
-            HandoffFields.ImageChunkBytes);
-        _ = await Assert.That(second.Count).IsEqualTo(1);
-        _ = await Assert.That(second.Bytes).IsGreaterThan(long.CreateChecked(HandoffFields.ImageChunkBytes));
-        _ = await Assert.That(second.Through).IsEqualTo(HandoffBoundary.FromKey("b", "same"u8));
-        var last = await RangeBatchFrontier.PlanAsync(
-            cache.RangeKeys(),
-            Interval with { After = second.Through },
-            receipts,
-            static _ => 1,
-            token,
-            1);
-        _ = await Assert.That(last.More).IsFalse();
-        _ = await Assert.That(last.Count).IsEqualTo(1);
-        _ = await Assert.That(last.Through).IsNull();
-    }
-
-    /// <summary>Partition hash, then the exact UTF-8 namespace and key, determines the cursor.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    public async Task HashPrecedesNamespace(CancellationToken token)
-    {
-        var cache = new NodeCache<int>(TimeProvider.System, null, (null, true));
-        var (left, right) = RangePartitioner.Hash("left") < RangePartitioner.Hash("right") ? ("left", "right") : ("right", "left");
-        cache.Set(new SlotKey("z", left), new SlotEntry<int>(1), token);
-        cache.Set(new SlotKey("a", right), new SlotEntry<int>(1), token);
-        var first = await RangeBatchFrontier.PlanAsync(cache.RangeKeys(), Interval, [], static _ => 1, token, 1);
-        _ = await Assert.That(first.Through).IsEqualTo(HandoffBoundary.FromKey("z", Encoding.UTF8.GetBytes(left)));
-        var tail = await RangeBatchFrontier.PlanAsync(cache.RangeKeys(), Interval with { After = first.Through }, [], static _ => 1, token);
-        _ = await Assert.That(tail.Count).IsEqualTo(1);
-    }
+    private static readonly RangeTransferRecord Freeze = new(Interval, FreezeStamp, RangeTransferStep.Freeze, FreezeStamp, 0, ReplicaTargetStageDigest.Empty);
 
     /// <summary>A missing source value cannot hide a retained outcome, incomplete rebuild or unsettled operation.</summary>
     /// <param name="token">Test cancellation.</param>
@@ -100,18 +34,7 @@ public sealed class RangeBatchFrontierTests
     {
         var cache = new NodeCache<int>(TimeProvider.System, null, (null, true));
         var image = new RangeGroupImage(Interval.Cluster, Source, 1, FreezeStamp, [Parent], [new RangeRejectionFloor(0, Parent.End, -1)], [], [Freeze.Encode()]);
-        var status = new FollowerLogStatus(
-            Source.ToString("N"),
-            default,
-            1,
-            2,
-            "a",
-            7,
-            2,
-            7,
-            7,
-            FollowerLogReadiness.Ready,
-            GroupMemberState.Complete)
+        var status = new FollowerLogStatus(Source.ToString("N"), default, 1, 2, "a", 7, 2, 7, 7, FollowerLogReadiness.Ready, GroupMemberState.Complete)
         {
             VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
         };
@@ -136,18 +59,61 @@ public sealed class RangeBatchFrontierTests
         }
     }
 
-    private static GroupIdempotencyRecord Receipt(string cache) =>
-        new(
-            cache,
-            "00000000000a70008000000000000000",
-            Encoding.UTF8.GetBytes("identity"),
-            Encoding.UTF8.GetBytes("removed"),
-            GroupRecordKind.UserMutation,
-            DateTime.UnixEpoch,
-            DateTime.UnixEpoch,
-            4,
-            1)
-        {
-            RoutingKey = Encoding.UTF8.GetBytes("same"),
-        };
+    /// <summary>Partition hash, then the exact UTF-8 namespace and key, determines the cursor.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task HashPrecedesNamespace(CancellationToken token)
+    {
+        var cache = new NodeCache<int>(TimeProvider.System, null, (null, true));
+        var (left, right) = RangePartitioner.Hash("left") < RangePartitioner.Hash("right") ? ("left", "right") : ("right", "left");
+        cache.Set(new SlotKey("z", left), new SlotEntry<int>(1), token);
+        cache.Set(new SlotKey("a", right), new SlotEntry<int>(1), token);
+        var first = await RangeBatchFrontier.PlanAsync(cache.RangeKeys(), Interval, [], static _ => 1, token, 1);
+        _ = await Assert.That(first.Through).IsEqualTo(HandoffBoundary.FromKey("z", Encoding.UTF8.GetBytes(left)));
+        var tail = await RangeBatchFrontier.PlanAsync(cache.RangeKeys(), Interval with { After = first.Through }, [], static _ => 1, token);
+        _ = await Assert.That(tail.Count).IsEqualTo(1);
+    }
+
+    /// <summary>A receipt-only tuple leads the page. A duplicate value and receipt count as one tuple.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ResumesAfterExactTuple(CancellationToken token)
+    {
+        var cache = new NodeCache<int>(TimeProvider.System, null, (null, true));
+        cache.Set(new SlotKey("b", "same"), new SlotEntry<int>(1), token);
+        cache.Set(new SlotKey("c", "same"), new SlotEntry<int>(2), token);
+        var receipts = new[] { Receipt("b"), Receipt("a") };
+        var first = await RangeBatchFrontier.PlanAsync(cache.RangeKeys(), Interval, receipts, static _ => 1, token, 1);
+        _ = await Assert.That(first.More).IsTrue();
+        _ = await Assert.That(first.Through).IsEqualTo(HandoffBoundary.FromKey("a", "same"u8));
+        var second = await RangeBatchFrontier.PlanAsync(
+            cache.RangeKeys(),
+            Interval with { After = first.Through },
+            receipts,
+            static _ => HandoffFields.ImageChunkBytes + 1,
+            token,
+            2,
+            HandoffFields.ImageChunkBytes);
+        _ = await Assert.That(second.Count).IsEqualTo(1);
+        _ = await Assert.That(second.Bytes).IsGreaterThan(long.CreateChecked(HandoffFields.ImageChunkBytes));
+        _ = await Assert.That(second.Through).IsEqualTo(HandoffBoundary.FromKey("b", "same"u8));
+        var last = await RangeBatchFrontier.PlanAsync(cache.RangeKeys(), Interval with { After = second.Through }, receipts, static _ => 1, token, 1);
+        _ = await Assert.That(last.More).IsFalse();
+        _ = await Assert.That(last.Count).IsEqualTo(1);
+        _ = await Assert.That(last.Through).IsNull();
+    }
+
+    private static GroupIdempotencyRecord Receipt(string cache) => new(
+        cache,
+        "00000000000a70008000000000000000",
+        Encoding.UTF8.GetBytes("identity"),
+        Encoding.UTF8.GetBytes("removed"),
+        GroupRecordKind.UserMutation,
+        DateTime.UnixEpoch,
+        DateTime.UnixEpoch,
+        4,
+        1)
+    {
+        RoutingKey = Encoding.UTF8.GetBytes("same"),
+    };
 }

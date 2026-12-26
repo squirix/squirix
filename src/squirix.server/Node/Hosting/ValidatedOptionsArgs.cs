@@ -12,8 +12,6 @@ namespace Squirix.Server.Node.Hosting;
 [Immutable]
 internal sealed class ValidatedOptionsArgs
 {
-    internal string? SettingsFilePath { get; init; }
-
     internal AdmissionOptions? BackpressureOptions { get; init; }
 
     internal required MtlsCertificate Certificate { get; init; }
@@ -25,4 +23,6 @@ internal sealed class ValidatedOptionsArgs
     internal PersistenceOptions? PersistenceOptions { get; init; }
 
     internal PrometheusMetricsEndpointOptions? PrometheusMetricsOptions { get; init; }
+
+    internal string? SettingsFilePath { get; init; }
 }

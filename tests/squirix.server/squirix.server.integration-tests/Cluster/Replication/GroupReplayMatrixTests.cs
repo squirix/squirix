@@ -84,17 +84,21 @@ public sealed class GroupReplayMatrixTests : NodeIntegrationTestBase
         var entry = new NodeCacheEntry<object?> { Value = "mutated", Version = 1 }.MapToWire();
         return mutation switch
         {
-            GroupMutation.Remove => (await client.RemoveAsync(new RemoveAsyncRequest { OperationId = operationId, CacheName = CacheName, Key = key }, cancellationToken: cancellationToken)).ToByteArray(),
+            GroupMutation.Remove => (await client.RemoveAsync(
+                new RemoveAsyncRequest { OperationId = operationId, CacheName = CacheName, Key = key },
+                cancellationToken: cancellationToken)).ToByteArray(),
             GroupMutation.RemoveExpiration => (await client.RemoveExpirationAsync(
                 new RemoveExpirationAsyncRequest { OperationId = operationId, CacheName = CacheName, Key = key },
                 cancellationToken: cancellationToken)).ToByteArray(),
-            GroupMutation.SetEntry => (await client.SetEntryAsync(new SetEntryAsyncRequest { OperationId = operationId, CacheName = CacheName, Key = key, Entry = entry }, cancellationToken: cancellationToken))
-               .ToByteArray(),
+            GroupMutation.SetEntry => (await client.SetEntryAsync(
+                new SetEntryAsyncRequest { OperationId = operationId, CacheName = CacheName, Key = key, Entry = entry },
+                cancellationToken: cancellationToken)).ToByteArray(),
             GroupMutation.Touch => (await client.TouchAsync(
                 new TouchAsyncRequest { OperationId = operationId, CacheName = CacheName, Key = key, Expiration = TimeSpan.FromHours(2) },
                 cancellationToken: cancellationToken)).ToByteArray(),
-            GroupMutation.Update => (await client.UpdateAsync(new UpdateAsyncRequest { OperationId = operationId, CacheName = CacheName, Key = key, Entry = entry }, cancellationToken: cancellationToken))
-               .ToByteArray(),
+            GroupMutation.Update => (await client.UpdateAsync(
+                new UpdateAsyncRequest { OperationId = operationId, CacheName = CacheName, Key = key, Entry = entry },
+                cancellationToken: cancellationToken)).ToByteArray(),
             _ => throw new ArgumentOutOfRangeException(nameof(mutation), mutation, "Unsupported mutation."),
         };
     }

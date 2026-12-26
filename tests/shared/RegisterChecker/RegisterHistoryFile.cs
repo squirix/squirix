@@ -14,48 +14,6 @@ internal static class RegisterHistoryFile
 {
     private const int WriteBufferSize = 16 * 1024;
 
-    /// <summary>Writes a snapshot, including invocation/response timestamps and ambiguous outcomes.</summary>
-    /// <param name="path">Destination file.</param>
-    /// <param name="history">The recorded history.</param>
-    /// <param name="cancellationToken">Cancellation token for the file write.</param>
-    /// <param name="complete">Whether this is the full run instead of a prefix saved before recovery.</param>
-    /// <returns>The pending write.</returns>
-    internal static Task SaveAsync(string path, RegisterHistory history, CancellationToken cancellationToken, bool complete = true) =>
-        SaveCoreAsync(path, history, complete ? "complete" : "prefix", cancellationToken);
-
-    internal static async Task SaveAfterAsync(Task running, Exception? controllerFailure, (string Path, RegisterHistory History) artifact, bool complete = true)
-    {
-        var primary = controllerFailure;
-        try
-        {
-            await running.ConfigureAwait(false);
-        }
-        catch (Exception error) when (controllerFailure != null)
-        {
-            if (error is not OperationCanceledException && !ReferenceEquals(error, controllerFailure))
-                controllerFailure.Data["ChaosWorkloadFailure"] = error;
-        }
-        catch (Exception error)
-        {
-            primary = error;
-            throw;
-        }
-        finally
-        {
-            try
-            {
-                var scope = complete ? "complete" : "prefix";
-                if (primary != null)
-                    scope = "aborted";
-                await SaveCoreAsync(artifact.Path, artifact.History, scope, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception error) when (primary != null && error is IOException or UnauthorizedAccessException)
-            {
-                primary.Data["ChaosHistorySaveFailure"] = error;
-            }
-        }
-    }
-
     /// <summary>Rechecks the exact captured history, independently of scheduler timing on a rerun.</summary>
     /// <param name="path">A recorded history or a synthetic version-one fixture.</param>
     /// <param name="cancellationToken">Cancellation token for reading and searching.</param>
@@ -127,6 +85,94 @@ internal static class RegisterHistoryFile
         }
     }
 
+    internal static async Task SaveAfterAsync(Task running, Exception? controllerFailure, (string Path, RegisterHistory History) artifact, bool complete = true)
+    {
+        var primary = controllerFailure;
+        try
+        {
+            await running.ConfigureAwait(false);
+        }
+        catch (Exception error) when (controllerFailure != null)
+        {
+            if (error is not OperationCanceledException && !ReferenceEquals(error, controllerFailure))
+                controllerFailure.Data["ChaosWorkloadFailure"] = error;
+        }
+        catch (Exception error)
+        {
+            primary = error;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                var scope = complete ? "complete" : "prefix";
+                if (primary != null)
+                    scope = "aborted";
+                await SaveCoreAsync(artifact.Path, artifact.History, scope, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception error) when (primary != null && error is IOException or UnauthorizedAccessException)
+            {
+                primary.Data["ChaosHistorySaveFailure"] = error;
+            }
+        }
+    }
+
+    /// <summary>Writes a snapshot, including invocation/response timestamps and ambiguous outcomes.</summary>
+    /// <param name="path">Destination file.</param>
+    /// <param name="history">The recorded history.</param>
+    /// <param name="cancellationToken">Cancellation token for the file write.</param>
+    /// <param name="complete">Whether this is the full run instead of a prefix saved before recovery.</param>
+    /// <returns>The pending write.</returns>
+    internal static Task SaveAsync(string path, RegisterHistory history, CancellationToken cancellationToken, bool complete = true) =>
+        SaveCoreAsync(path, history, complete ? "complete" : "prefix", cancellationToken);
+
+    private static async ValueTask<long> FlushAsync(Utf8JsonWriter json, ArrayBufferWriter<byte> buffer, SafeFileHandle handle, long offset, CancellationToken cancellationToken)
+    {
+        await json.FlushAsync(cancellationToken).ConfigureAwait(false);
+        await RandomAccess.WriteAsync(handle, buffer.WrittenMemory, offset, cancellationToken).ConfigureAwait(false);
+        var end = offset + buffer.WrittenCount;
+        buffer.ResetWrittenCount();
+        return end;
+    }
+
+    private static HashSet<string> ReadKeys(JsonElement root)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in root.GetProperty("keys").EnumerateArray())
+        {
+            if (string.IsNullOrEmpty(field.GetString()) || !keys.Add(field.GetString()!))
+                throw new InvalidDataException("Invalid declared register key.");
+        }
+
+        return keys;
+    }
+
+    private static async Task SaveAttemptsAsync(string path, string cache, RegisterWrite[] writes, CancellationToken cancellationToken)
+    {
+        await using var stream = File.Create(path + ".attempts.json");
+        await using var evidence = new Utf8JsonWriter(stream);
+        evidence.WriteStartArray();
+        foreach (var write in writes)
+        {
+            RegisterAttempt.Validate(cache, in write);
+            evidence.WriteStartObject();
+            evidence.WriteString("Client", write.Stamp.Client);
+            evidence.WriteString("Operation", write.Stamp.Operation);
+            evidence.WriteString("Key", write.Key);
+            evidence.WriteNumber("Value", write.Value);
+            evidence.WriteNumber("Count", write.Attempts.Length);
+            evidence.WriteStartArray("Attempts");
+            foreach (var attempt in write.Attempts)
+                JsonSerializer.Serialize(evidence, attempt, RegisterAttemptJsonContext.Default.RegisterAttempt);
+            evidence.WriteEndArray();
+            evidence.WriteEndObject();
+        }
+
+        evidence.WriteEndArray();
+        await evidence.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private static async Task SaveCoreAsync(string path, RegisterHistory history, string scope, CancellationToken cancellationToken)
     {
         var (writes, reads, failedReads, failedCalls) = history.Snapshot();
@@ -178,68 +224,6 @@ internal static class RegisterHistoryFile
             await SaveAttemptsAsync(path, history.Namespace!, writes, cancellationToken).ConfigureAwait(false);
     }
 
-    private static void WriteFailure(Utf8JsonWriter json, in RegisterRead read, bool captured)
-    {
-        json.WriteStartArray();
-        json.WriteStringValue(read.Key);
-        json.WriteNumberValue(read.Start);
-        json.WriteNumberValue(read.End);
-        if (captured)
-            Stamp(json, read.Stamp, "fail");
-        json.WriteEndArray();
-    }
-
-    private static void WriteHeader(Utf8JsonWriter json, RegisterHistory history, string scope, bool captured)
-    {
-        json.WriteStartObject();
-        json.WriteNumber("version", captured ? 2 : 1);
-        if (captured)
-        {
-            json.WriteString("namespace", history.Namespace);
-            json.WriteString("scope", scope);
-            json.WriteNumber("initial", 0);
-            json.WriteNumber("eventCount", history.EventCount);
-            json.WriteStartArray("keys");
-            foreach (var key in history.Keys)
-                json.WriteStringValue(key);
-            json.WriteEndArray();
-        }
-    }
-
-    private static async Task SaveAttemptsAsync(string path, string cache, RegisterWrite[] writes, CancellationToken cancellationToken)
-    {
-        await using var stream = File.Create(path + ".attempts.json");
-        await using var evidence = new Utf8JsonWriter(stream);
-        evidence.WriteStartArray();
-        foreach (var write in writes)
-        {
-            RegisterAttempt.Validate(cache, in write);
-            evidence.WriteStartObject();
-            evidence.WriteString("Client", write.Stamp.Client);
-            evidence.WriteString("Operation", write.Stamp.Operation);
-            evidence.WriteString("Key", write.Key);
-            evidence.WriteNumber("Value", write.Value);
-            evidence.WriteNumber("Count", write.Attempts.Length);
-            evidence.WriteStartArray("Attempts");
-            foreach (var attempt in write.Attempts)
-                JsonSerializer.Serialize(evidence, attempt, RegisterAttemptJsonContext.Default.RegisterAttempt);
-            evidence.WriteEndArray();
-            evidence.WriteEndObject();
-        }
-
-        evidence.WriteEndArray();
-        await evidence.FlushAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    private static async ValueTask<long> FlushAsync(Utf8JsonWriter json, ArrayBufferWriter<byte> buffer, SafeFileHandle handle, long offset, CancellationToken cancellationToken)
-    {
-        await json.FlushAsync(cancellationToken).ConfigureAwait(false);
-        await RandomAccess.WriteAsync(handle, buffer.WrittenMemory, offset, cancellationToken).ConfigureAwait(false);
-        var end = offset + buffer.WrittenCount;
-        buffer.ResetWrittenCount();
-        return end;
-    }
-
     private static void Stamp(Utf8JsonWriter json, in RegisterStamp stamp, string outcome)
     {
         json.WriteStartArray();
@@ -249,44 +233,6 @@ internal static class RegisterHistoryFile
         json.WriteNumberValue(stamp.Completion);
         json.WriteStringValue(outcome);
         json.WriteEndArray();
-    }
-
-    private static void Write(Utf8JsonWriter json, in RegisterWrite write, bool captured)
-    {
-        json.WriteStartArray();
-        json.WriteStringValue(write.Key);
-        json.WriteNumberValue(write.Value);
-        json.WriteNumberValue(write.Start);
-        json.WriteNumberValue(write.End);
-        json.WriteBooleanValue(write.Acked);
-        if (captured)
-        {
-            var outcome = write.Stamp.Refused ? "fail" : "info";
-            Stamp(json, write.Stamp, write.Acked ? "ok" : outcome);
-        }
-
-        json.WriteEndArray();
-    }
-
-    private static HashSet<string> ReadKeys(JsonElement root)
-    {
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var field in root.GetProperty("keys").EnumerateArray())
-        {
-            if (string.IsNullOrEmpty(field.GetString()) || !keys.Add(field.GetString()!))
-                throw new InvalidDataException("Invalid declared register key.");
-        }
-
-        return keys;
-    }
-
-    private static void ValidateHeader(JsonElement root, HashSet<string> keys, int count, JsonElement failed)
-    {
-        if (keys.Count == 0 || count == 0 || string.IsNullOrEmpty(root.GetProperty("namespace").GetString()) ||
-            root.GetProperty("scope").GetString() is not ("complete" or "prefix") ||
-            root.GetProperty("initial").GetInt64() != 0 || root.GetProperty("eventCount").GetInt64() != count ||
-            root.GetProperty("failedReads").GetInt32() != failed.GetArrayLength())
-            throw new InvalidDataException("Incomplete register capture.");
     }
 
     private static void ValidateClock((long Time, Guid Client, string Key, bool Start)[] events)
@@ -316,16 +262,67 @@ internal static class RegisterHistoryFile
         var complete = stamp[3].GetInt64();
         var outcome = stamp[4].GetString();
         var operation = stamp[1].GetString();
-        if (stamp.GetArrayLength() != 5 || item.GetArrayLength() != position + 1 ||
-            !keys.Contains(item[0].GetString()!) || item[start].GetInt64() > item[start + 1].GetInt64() ||
-            !Guid.TryParseExact(stamp[0].GetString(), "N", out var client) || client == Guid.Empty ||
-            !Guid.TryParseExact(operation, "N", out var id) || id == Guid.Empty || !operations.Add(id) ||
-            invoke < 1 || complete <= invoke || complete > events.Length || events[invoke - 1].Client != Guid.Empty || events[complete - 1].Client != Guid.Empty ||
-            (expected == null ? outcome is not ("fail" or "info") : !string.Equals(outcome, expected, StringComparison.Ordinal)))
+        if (stamp.GetArrayLength() != 5 || item.GetArrayLength() != position + 1 || !keys.Contains(item[0].GetString()!) || item[start].GetInt64() > item[start + 1].GetInt64() ||
+            !Guid.TryParseExact(stamp[0].GetString(), "N", out var client) || client == Guid.Empty || !Guid.TryParseExact(operation, "N", out var id) || id == Guid.Empty ||
+            !operations.Add(id) || invoke < 1 || complete <= invoke || complete > events.Length || events[invoke - 1].Client != Guid.Empty ||
+            events[complete - 1].Client != Guid.Empty || (expected == null ? outcome is not ("fail" or "info") : !string.Equals(outcome, expected, StringComparison.Ordinal)))
             throw new InvalidDataException("Invalid register call evidence.");
         var key = item[0].GetString()!;
         events[invoke - 1] = (item[start].GetInt64(), client, key, true);
         events[complete - 1] = (item[start + 1].GetInt64(), client, key, false);
         return new RegisterStamp(client, operation, invoke, complete, string.Equals(outcome, "fail", StringComparison.Ordinal));
+    }
+
+    private static void ValidateHeader(JsonElement root, HashSet<string> keys, int count, JsonElement failed)
+    {
+        if (keys.Count == 0 || count == 0 || string.IsNullOrEmpty(root.GetProperty("namespace").GetString()) ||
+            root.GetProperty("scope").GetString() is not ("complete" or "prefix") || root.GetProperty("initial").GetInt64() != 0 ||
+            root.GetProperty("eventCount").GetInt64() != count || root.GetProperty("failedReads").GetInt32() != failed.GetArrayLength())
+            throw new InvalidDataException("Incomplete register capture.");
+    }
+
+    private static void Write(Utf8JsonWriter json, in RegisterWrite write, bool captured)
+    {
+        json.WriteStartArray();
+        json.WriteStringValue(write.Key);
+        json.WriteNumberValue(write.Value);
+        json.WriteNumberValue(write.Start);
+        json.WriteNumberValue(write.End);
+        json.WriteBooleanValue(write.Acked);
+        if (captured)
+        {
+            var outcome = write.Stamp.Refused ? "fail" : "info";
+            Stamp(json, write.Stamp, write.Acked ? "ok" : outcome);
+        }
+
+        json.WriteEndArray();
+    }
+
+    private static void WriteFailure(Utf8JsonWriter json, in RegisterRead read, bool captured)
+    {
+        json.WriteStartArray();
+        json.WriteStringValue(read.Key);
+        json.WriteNumberValue(read.Start);
+        json.WriteNumberValue(read.End);
+        if (captured)
+            Stamp(json, read.Stamp, "fail");
+        json.WriteEndArray();
+    }
+
+    private static void WriteHeader(Utf8JsonWriter json, RegisterHistory history, string scope, bool captured)
+    {
+        json.WriteStartObject();
+        json.WriteNumber("version", captured ? 2 : 1);
+        if (captured)
+        {
+            json.WriteString("namespace", history.Namespace);
+            json.WriteString("scope", scope);
+            json.WriteNumber("initial", 0);
+            json.WriteNumber("eventCount", history.EventCount);
+            json.WriteStartArray("keys");
+            foreach (var key in history.Keys)
+                json.WriteStringValue(key);
+            json.WriteEndArray();
+        }
     }
 }

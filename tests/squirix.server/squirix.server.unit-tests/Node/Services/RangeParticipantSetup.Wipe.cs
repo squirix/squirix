@@ -20,6 +20,7 @@ internal static partial class RangeParticipantSetup
     internal sealed class ReceiverView : INodeLocator
     {
         private static readonly HandoffLogPosition Fence = new(3, 2);
+
         private static readonly RangeTransferRecord Seal = new(
             Identity,
             new HandoffLogPosition(2, 2),
@@ -63,23 +64,18 @@ internal static partial class RangeParticipantSetup
 
         internal static GroupSnapshot SourceSnapshot() => Snapshot(Image(Source));
 
-        internal void Track(string cache, string key, CancellationToken token) =>
-            _inventory.Set(new SlotKey(cache, key), new SlotEntry<SlotValue>(SlotValue.FromText("tracked")), token);
+        internal static GroupSnapshot TargetSnapshot() => Snapshot(
+            Image(Target) with
+            {
+                Owned = [Child],
+                Applied = new HandoffLogPosition(5, 2),
+                Floors = [new RangeRejectionFloor(0, Child.End, -1)],
+                History = [Seal.Encode(), Activation.Encode(), Publication.Encode()],
+            });
 
-        internal CatalogCheckpoint Read() => Volatile.Read(ref _catalog) with { Groups = _groups };
-
-        internal void Publish() => Volatile.Write(ref _catalog, Catalog(new RangeDecision(
-            Change,
-            6,
-            Fence,
-            Seal.Position,
-            Seal.Digest,
-            8,
-            false,
-            Activation.Position,
-            10,
-            DecisionTerm: 3,
-            PublicationTerm: 3)));
+        internal void Publish() => Volatile.Write(
+            ref _catalog,
+            Catalog(new RangeDecision(Change, 6, Fence, Seal.Position, Seal.Digest, 8, false, Activation.Position, 10, DecisionTerm: 3, PublicationTerm: 3)));
 
         internal async Task<GroupSnapshot> PublishAsync(ReplicaStateSink sink, CancellationToken token)
         {
@@ -91,19 +87,25 @@ internal static partial class RangeParticipantSetup
             return snapshot;
         }
 
-        internal GroupSnapshot TargetSnapshot() => Snapshot(Image(Target) with
-        {
-            Owned = [Child],
-            Applied = new HandoffLogPosition(5, 2),
-            Floors = [new RangeRejectionFloor(0, Child.End, -1)],
-            History = [Seal.Encode(), Activation.Encode(), Publication.Encode()],
-        });
+        internal CatalogCheckpoint Read() => Volatile.Read(ref _catalog) with { Groups = _groups };
 
-        private static GroupSnapshot Snapshot(RangeGroupImage image) =>
-            new(image.Group.ToString("N"), default, 1, image.Applied.Term, image.Applied.Index, image.Applied.Index, [], DateTime.UnixEpoch)
-            {
-                VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
-                RangeImage = image.Pack(),
-            };
+        internal void Track(string cache, string key, CancellationToken token) => _inventory.Set(
+            new SlotKey(cache, key),
+            new SlotEntry<SlotValue>(SlotValue.FromText("tracked")),
+            token);
+
+        private static GroupSnapshot Snapshot(RangeGroupImage image) => new(
+            image.Group.ToString("N"),
+            default,
+            1,
+            image.Applied.Term,
+            image.Applied.Index,
+            image.Applied.Index,
+            [],
+            DateTime.UnixEpoch)
+        {
+            VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
+            RangeImage = image.Pack(),
+        };
     }
 }

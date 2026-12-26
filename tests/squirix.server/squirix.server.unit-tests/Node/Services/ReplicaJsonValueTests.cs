@@ -108,14 +108,9 @@ public sealed class ReplicaJsonValueTests : IsolatedStorageTestBase
     {
         using var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
         var cache = TestCache.CreateStoredValue(clock);
-        var dependencies = new RecoveryDependencies<StoredValue>(
-            persistence,
-            manifestStore,
-            cache,
-            new AsyncManualResetEvent(true),
-            StoreFactory.CreateReader(),
-            clock);
-        await new RecoveryService<StoredValue>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies).StartAsync(cancellationToken);
+        var dependencies = new RecoveryDependencies<StoredValue>(persistence, manifestStore, cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), clock);
+        await new RecoveryService<StoredValue>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies).StartAsync(
+            cancellationToken);
         return cache;
     }
 
@@ -130,7 +125,8 @@ public sealed class ReplicaJsonValueTests : IsolatedStorageTestBase
         var leaderCache = new RequestCacheAdapter<StoredValue>(leader);
         var factory = new ReplicaMutationFactory(leaderCache, "g1", 1UL, clock, NullLogger.Instance);
         var prepared = factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromJson(value.Bytes)), 1UL);
-        var record = ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record must decode."));
+        var record = ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ??
+                     ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record must decode."));
         await ReplicaCacheApplier.ApplyAsync(leaderCache, in record, cancellationToken);
 
         var follower = TestCache.CreateStoredValue(clock);
@@ -140,9 +136,7 @@ public sealed class ReplicaJsonValueTests : IsolatedStorageTestBase
         await ApplyThroughJournalAsync(persistence, clock, record, cancellationToken);
         var recovered = await RecoverAsync(persistence, clock, cancellationToken);
 
-        return (
-            TextOf(leader.RawReader.GetEntryRaw(key, cancellationToken)),
-            TextOf(follower.RawReader.GetEntryRaw(key, cancellationToken)),
+        return (TextOf(leader.RawReader.GetEntryRaw(key, cancellationToken)), TextOf(follower.RawReader.GetEntryRaw(key, cancellationToken)),
             TextOf(recovered.RawReader.GetEntryRaw(key, cancellationToken)));
     }
 }

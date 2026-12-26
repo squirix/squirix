@@ -17,9 +17,11 @@ namespace Squirix.Server.UnitTests.Support;
 
 /// <summary>Logger double recording the event id, level, exception and formatted message of every entry.</summary>
 [ThreadSafe]
-internal sealed class EventRecordingLogger : IServerLogger<DurableMutationExecutor>, IServerLogger<FollowerLog>, IServerLogger<Ledger>, IServerLogger<ReplicaGroupCommitter>, IServerLogger<ServerClientPool>, IServerLogger<RingAgreement>, IServerLogger<JournalEventLoop>,
-    IServerLogger<ReplicaApplyService>, IServerLogger<ReplicaLogCompactionService>, IServerLogger<ReplicaExpirationSweepService>, IServerLogger<LocalExpirationSweepService>, IServerLogger<ReplicaGroupReadinessService>,
-    IServerLogger<ReplicaElectionService>, IServerLogger<ReplicaGroupBootstrapService>, IServerLogger<ReplicaGroupAppliers>, IServerLogger<RecoveryService<object?>>, IServerLogger<ReplicaTransferReceiver>, IServerLogger<ReplicaStateTransfers>
+internal sealed class EventRecordingLogger : IServerLogger<DurableMutationExecutor>, IServerLogger<FollowerLog>, IServerLogger<Ledger>, IServerLogger<ReplicaGroupCommitter>,
+    IServerLogger<ServerClientPool>, IServerLogger<RingAgreement>, IServerLogger<JournalEventLoop>, IServerLogger<ReplicaApplyService>, IServerLogger<ReplicaLogCompactionService>,
+    IServerLogger<ReplicaExpirationSweepService>, IServerLogger<LocalExpirationSweepService>, IServerLogger<ReplicaGroupReadinessService>, IServerLogger<ReplicaElectionService>,
+    IServerLogger<ReplicaGroupBootstrapService>, IServerLogger<ReplicaGroupAppliers>, IServerLogger<RecoveryService<object?>>, IServerLogger<ReplicaTransferReceiver>,
+    IServerLogger<ReplicaStateTransfers>
 {
     private readonly ConcurrentDictionary<(int EventId, string Fragment), TaskCompletionSource> _awaited = new();
     private readonly ConcurrentQueue<(int EventId, ServerLogLevel Level, Exception? Cause, string Message)> _events = new();
@@ -38,27 +40,6 @@ internal sealed class EventRecordingLogger : IServerLogger<DurableMutationExecut
             if (!awaited.Value.Task.IsCompleted && awaited.Key.EventId == eventId.Id && message.Contains(awaited.Key.Fragment, StringComparison.Ordinal))
                 _ = awaited.Value.TrySetResult();
         }
-    }
-
-    /// <summary>Returns a task that completes once an entry with <paramref name="eventId" /> is logged, or at once when one already was.</summary>
-    /// <param name="eventId">Event id to wait for.</param>
-    /// <returns>The task completing on the first entry with the event id.</returns>
-    internal Task WhenLoggedAsync(int eventId) => WhenLoggedAsync(eventId, string.Empty);
-
-    /// <summary>
-    /// Returns a task that completes once an entry with <paramref name="eventId" /> whose message contains <paramref name="fragment" /> is
-    /// logged, or at once when one already was.
-    /// </summary>
-    /// <param name="eventId">Event id to wait for.</param>
-    /// <param name="fragment">Text the formatted message must contain; empty to match every entry.</param>
-    /// <returns>The task completing on the first matching entry.</returns>
-    internal Task WhenLoggedAsync(int eventId, string fragment)
-    {
-        var awaited = _awaited.GetOrAdd((eventId, fragment), static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
-        if (Logged(eventId, fragment))
-            _ = awaited.TrySetResult();
-
-        return awaited.Task;
     }
 
     /// <summary>Counts the entries with <paramref name="eventId" />.</summary>
@@ -118,6 +99,27 @@ internal sealed class EventRecordingLogger : IServerLogger<DurableMutationExecut
         }
 
         return null;
+    }
+
+    /// <summary>Returns a task that completes once an entry with <paramref name="eventId" /> is logged, or at once when one already was.</summary>
+    /// <param name="eventId">Event id to wait for.</param>
+    /// <returns>The task completing on the first entry with the event id.</returns>
+    internal Task WhenLoggedAsync(int eventId) => WhenLoggedAsync(eventId, string.Empty);
+
+    /// <summary>
+    /// Returns a task that completes once an entry with <paramref name="eventId" /> whose message contains <paramref name="fragment" /> is
+    /// logged, or at once when one already was.
+    /// </summary>
+    /// <param name="eventId">Event id to wait for.</param>
+    /// <param name="fragment">Text the formatted message must contain; empty to match every entry.</param>
+    /// <returns>The task completing on the first matching entry.</returns>
+    internal Task WhenLoggedAsync(int eventId, string fragment)
+    {
+        var awaited = _awaited.GetOrAdd((eventId, fragment), static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        if (Logged(eventId, fragment))
+            _ = awaited.TrySetResult();
+
+        return awaited.Task;
     }
 
     private bool Logged(int eventId, string fragment)

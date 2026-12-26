@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,9 +25,9 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Checks every durable prefix of a single committed append containing a declined conditional write.</summary>
 public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
 {
-    private const string Group = "n2";
-    private const string Candidate = "n1";
     private const string Cache = "cache";
+    private const string Candidate = "n1";
+    private const string Group = "n2";
 
     /// <summary>A snapshot cannot skip pending work and promotion restores only the missing effects.</summary>
     /// <param name="replicas">Number of data voters, including the failed original owner.</param>
@@ -103,7 +104,10 @@ public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
         await leader.CommitSetAsync(NewOperationId(), Cache, "a", Entry("first"), token);
         cache.OnApplied = static () => throw new IOException("paused before applied watermark");
         _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
-            leader.CommitSetAsync(NewOperationId(), Cache, "b", Entry("last"), token), TimeSpan.FromSeconds(3), TimeProvider.System, token);
+            leader.CommitSetAsync(NewOperationId(), Cache, "b", Entry("last"), token),
+            TimeSpan.FromSeconds(3),
+            TimeProvider.System,
+            token);
         _ = await Assert.That(leader.ApplyProgress()).IsEqualTo(new ReplicaApplyProgress(2, 3));
         _ = await Assert.That(registry.TryGetLog(Group, out var log)).IsTrue();
         _ = await Assert.That(StoredValueProbe.Text((await cache.GetEntryAsync(new CacheKey(Cache, "b"), token))?.Value)).IsEqualTo("last");
@@ -136,8 +140,32 @@ public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
         }
     }
 
-    private static async Task ElectAndReadAsync(
-        ReplicaGroupRegistry registry, IFollowerLog log, StubCache cache, FakeTimeProvider clock, CancellationToken token)
+    private static ReplicaGroupCommitter CreateLeader(
+        ReplicaGroupRegistry registry,
+        IReplicaGroupLocator locator,
+        ScriptedGateway gateway,
+        StubCache cache,
+        ReplicaGroupApplier applier)
+    {
+        return new ReplicaGroupCommitter(
+            registry,
+            locator,
+            gateway,
+            cache,
+            (Group, Candidate),
+            new ReplicaTopologyStamp(Fingerprint, 1),
+            NullLogger<ReplicaGroupCommitter>.Instance)
+        {
+            Clock = TimeProvider.System,
+            ShutdownTimeProvider = TimeProvider.System,
+            Recovery = ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
+            Applier = applier,
+            Election = registry.StateFor(Group),
+            BudgetTimeProvider = TimeProvider.System,
+        };
+    }
+
+    private static async Task ElectAndReadAsync(ReplicaGroupRegistry registry, IFollowerLog log, StubCache cache, FakeTimeProvider clock, CancellationToken token)
     {
         var state = registry.StateFor(Group);
         state.ApplyBlock.Assess();
@@ -170,29 +198,6 @@ public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
         _ = await Assert.That(successor.AppliedIndex >= 3).IsTrue();
         var served = await reads.GetEntryAsync(new CacheKey(Cache, "b"), token);
         _ = await Assert.That(StoredValueProbe.Text(served?.Value)).IsEqualTo("last");
-    }
-
-    private static ReplicaGroupCommitter CreateLeader(
-        ReplicaGroupRegistry registry, IReplicaGroupLocator locator, ScriptedGateway gateway, StubCache cache, ReplicaGroupApplier applier) =>
-        new(registry, locator, gateway, cache, (Group, Candidate), new ReplicaTopologyStamp(Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
-        {
-            Clock = TimeProvider.System,
-            ShutdownTimeProvider = TimeProvider.System,
-            Recovery = ReplicaCommitterDoubles.RecoveryLifecycle.Recovered(),
-            Applier = applier,
-            Election = registry.StateFor(Group),
-            BudgetTimeProvider = TimeProvider.System,
-        };
-
-    private static async Task<PreparedReplicaMutation[]> PrepareAsync(CancellationToken token)
-    {
-        var decisions = new StubCache();
-        var factory = new ReplicaMutationFactory(decisions, Group, 1, TimeProvider.System, NullLogger.Instance);
-        var first = factory.PrepareSet(NewOperationId(), Cache, "a", Entry("first"), 1);
-        await decisions.SetEntryAsync(first.OperationId, new CacheKey(Cache, "a"), Entry("first"), token);
-        var refused = await factory.PrepareTryAddAsync(NewOperationId(), Cache, "a", Entry("wrong"), 2, token);
-        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(refused.OutcomePayload)).IsFalse();
-        return [first, refused, factory.PrepareSet(NewOperationId(), Cache, "b", Entry("last"), 3)];
     }
 
     private static async Task PersistPrefixAsync(IFollowerLog log, StubCache cache, PreparedReplicaMutation[] run, ulong prefix, CancellationToken token)
@@ -229,7 +234,7 @@ public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
         _ = await Assert.That(capture.Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.Captured);
         _ = await Assert.That((capture.Snapshot.LastIncludedIndex, capture.Snapshot.CommitIndex)).IsEqualTo((prefix, prefix));
         _ = await Assert.That(capture.Snapshot.CommittedOutcomes.Count).IsEqualTo(int.CreateChecked(prefix));
-        var seen = new System.Collections.Generic.HashSet<ulong>();
+        var seen = new HashSet<ulong>();
         foreach (var receipt in capture.Snapshot.CommittedOutcomes)
         {
             _ = await Assert.That(receipt.LogIndex <= prefix).IsTrue();
@@ -242,6 +247,17 @@ public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
 
         var compacted = await log.CompactThroughAsync(prefix, token);
         _ = await Assert.That(compacted).IsEqualTo(GroupCompactionOutcome.Compacted);
+    }
+
+    private static async Task<PreparedReplicaMutation[]> PrepareAsync(CancellationToken token)
+    {
+        var decisions = new StubCache();
+        var factory = new ReplicaMutationFactory(decisions, Group, 1, TimeProvider.System, NullLogger.Instance);
+        var first = factory.PrepareSet(NewOperationId(), Cache, "a", Entry("first"), 1);
+        await decisions.SetEntryAsync(first.OperationId, new CacheKey(Cache, "a"), Entry("first"), token);
+        var refused = await factory.PrepareTryAddAsync(NewOperationId(), Cache, "a", Entry("wrong"), 2, token);
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(refused.OutcomePayload)).IsFalse();
+        return [first, refused, factory.PrepareSet(NewOperationId(), Cache, "b", Entry("last"), 3)];
     }
 
     private sealed class SurvivingVoters : IReplicaVoteGateway

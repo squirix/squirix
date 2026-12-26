@@ -27,63 +27,6 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
     private static readonly Guid Group = Guid.NewGuid();
     private static readonly CacheKey Key = new("cache", "frozen");
 
-    /// <summary>Another write after capture cannot change the image or strip inherited CAS identity.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    public async Task ImmutableImagePreservesDeadlineAndOrigin(CancellationToken token)
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var (owner, entries) = Create(clock);
-        var prior = new ReplicaEntryOrigin(Guid.NewGuid(), 50);
-        var origin = new ReplicaEntryOrigin(Group, 7);
-        var deadline = clock.GetUtcNow().UtcDateTime.AddMinutes(1);
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("first"), 11, deadline)
-            .WithReplicaOrigin(in prior).MoveToReplica(in origin);
-        owner.Set(Key, entry, token);
-        var neighbor = new CacheKey("cache", "neighbor");
-        owner.Set(neighbor, entry.WithReplicaOrigin(in prior), token);
-        clock.Advance(TimeSpan.FromMinutes(2));
-        var prefix = Prefix();
-        var metadata = prefix.Image.Pack();
-        await using var frozen = new ReplicaGroupEntries.Frozen(entries);
-        _ = await Assert.That(await frozen.CaptureAsync(prefix, metadata, token)).IsTrue();
-        _ = await Assert.That(frozen.Matches(metadata)).IsTrue();
-        _ = await Assert.That(frozen.Matches(prefix.Image.Pack())).IsFalse();
-        owner.Set(Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("later")).WithReplicaOrigin(new ReplicaEntryOrigin(Group, 8)), token);
-        var count = 0;
-        await foreach (var item in frozen.ReadAsync(token))
-        {
-            count++;
-            _ = await Assert.That(item.Key.Span.SequenceEqual("frozen"u8)).IsTrue();
-            _ = await Assert.That(item.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
-            _ = await Assert.That(JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(item.Payload.Span, item.ExpiresUtcTicks, out var restored, out _)).IsTrue();
-            _ = await Assert.That(restored!.Value.Memory.Span.SequenceEqual("first"u8)).IsTrue();
-            _ = await Assert.That(restored.ReplicaOrigin).IsEqualTo(origin);
-            _ = await Assert.That(restored.CurrentVersion).IsEqualTo(prior);
-            _ = await Assert.That(restored.Version).IsEqualTo(11L);
-        }
-
-        _ = await Assert.That(count).IsEqualTo(1);
-    }
-
-    /// <summary>An entry from a different owner or outside the applied prefix cannot be relabeled.</summary>
-    /// <param name="foreign">Use the wrong group instead of an unapplied index.</param>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task RejectsIncompatibleOrigin(bool foreign, CancellationToken token)
-    {
-        var (owner, entries) = Create(new FakeTimeProvider(DateTimeOffset.UnixEpoch));
-        var origin = foreign ? new ReplicaEntryOrigin(Guid.NewGuid(), 1) : new ReplicaEntryOrigin(Group, 8);
-        owner.Set(Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("x")).WithReplicaOrigin(in origin), token);
-        var prefix = Prefix();
-        var metadata = prefix.Image.Pack();
-        await using var frozen = new ReplicaGroupEntries.Frozen(entries);
-        _ = await Assert.That(await frozen.CaptureAsync(prefix, metadata, token)).IsFalse();
-        _ = await Assert.That(frozen.Matches(metadata)).IsFalse();
-    }
-
     /// <summary>A cancelled capture never grants a stream ticket.</summary>
     [Test]
     public async Task CancellationLeavesNoReadableExport()
@@ -138,8 +81,7 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
                 seen |= 1;
             else if (item.Key.Span.SequenceEqual("abc"u8))
                 seen |= 2;
-            _ = await Assert.That(JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(
-                item.Payload.Span, item.ExpiresUtcTicks, out var restored, out _)).IsTrue();
+            _ = await Assert.That(JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(item.Payload.Span, item.ExpiresUtcTicks, out var restored, out _)).IsTrue();
             _ = await Assert.That(restored!.Value.Memory.Span.SequenceEqual(item.Key.Span)).IsTrue();
             _ = await Assert.That(restored.ReplicaOrigin).IsEqualTo(origin);
         }
@@ -147,6 +89,62 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         _ = await Assert.That(count).IsEqualTo(2);
         _ = await Assert.That(seen).IsEqualTo(3);
         _ = await Assert.That(prefix.Covers(image.Cluster, 7, 1, 2, "cache", "abc")).IsFalse();
+    }
+
+    /// <summary>Another write after capture cannot change the image or strip inherited CAS identity.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ImmutableImagePreservesDeadlineAndOrigin(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var (owner, entries) = Create(clock);
+        var prior = new ReplicaEntryOrigin(Guid.NewGuid(), 50);
+        var origin = new ReplicaEntryOrigin(Group, 7);
+        var deadline = clock.GetUtcNow().UtcDateTime.AddMinutes(1);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("first"), 11, deadline).WithReplicaOrigin(in prior).MoveToReplica(in origin);
+        owner.Set(Key, entry, token);
+        var neighbor = new CacheKey("cache", "neighbor");
+        owner.Set(neighbor, entry.WithReplicaOrigin(in prior), token);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        var prefix = Prefix();
+        var metadata = prefix.Image.Pack();
+        await using var frozen = new ReplicaGroupEntries.Frozen(entries);
+        _ = await Assert.That(await frozen.CaptureAsync(prefix, metadata, token)).IsTrue();
+        _ = await Assert.That(frozen.Matches(metadata)).IsTrue();
+        _ = await Assert.That(frozen.Matches(prefix.Image.Pack())).IsFalse();
+        owner.Set(Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("later")).WithReplicaOrigin(new ReplicaEntryOrigin(Group, 8)), token);
+        var count = 0;
+        await foreach (var item in frozen.ReadAsync(token))
+        {
+            count++;
+            _ = await Assert.That(item.Key.Span.SequenceEqual("frozen"u8)).IsTrue();
+            _ = await Assert.That(item.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
+            _ = await Assert.That(JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(item.Payload.Span, item.ExpiresUtcTicks, out var restored, out _)).IsTrue();
+            _ = await Assert.That(restored!.Value.Memory.Span.SequenceEqual("first"u8)).IsTrue();
+            _ = await Assert.That(restored.ReplicaOrigin).IsEqualTo(origin);
+            _ = await Assert.That(restored.CurrentVersion).IsEqualTo(prior);
+            _ = await Assert.That(restored.Version).IsEqualTo(11L);
+        }
+
+        _ = await Assert.That(count).IsEqualTo(1);
+    }
+
+    /// <summary>An entry from a different owner or outside the applied prefix cannot be relabeled.</summary>
+    /// <param name="foreign">Use the wrong group instead of an unapplied index.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RejectsIncompatibleOrigin(bool foreign, CancellationToken token)
+    {
+        var (owner, entries) = Create(new FakeTimeProvider(DateTimeOffset.UnixEpoch));
+        var origin = foreign ? new ReplicaEntryOrigin(Guid.NewGuid(), 1) : new ReplicaEntryOrigin(Group, 8);
+        owner.Set(Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("x")).WithReplicaOrigin(in origin), token);
+        var prefix = Prefix();
+        var metadata = prefix.Image.Pack();
+        await using var frozen = new ReplicaGroupEntries.Frozen(entries);
+        _ = await Assert.That(await frozen.CaptureAsync(prefix, metadata, token)).IsFalse();
+        _ = await Assert.That(frozen.Matches(metadata)).IsFalse();
     }
 
     /// <summary>The geometry exemption must not clear a live transfer pin in a disjoint range.</summary>
@@ -157,18 +155,7 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         var (_, entries) = Create(new FakeTimeProvider(DateTimeOffset.UnixEpoch));
         var image = GeometryImage(true);
         var neighbor = image.Owned[^1];
-        var id = new RangeTransferIdentity(
-            image.Cluster,
-            Guid.NewGuid(),
-            Guid.NewGuid(),
-            neighbor,
-            neighbor.Start,
-            neighbor.End,
-            Guid.NewGuid(),
-            1,
-            1,
-            null,
-            null);
+        var id = new RangeTransferIdentity(image.Cluster, Guid.NewGuid(), Guid.NewGuid(), neighbor, neighbor.Start, neighbor.End, Guid.NewGuid(), 1, 1, null, null);
         var freeze = new RangeTransferRecord(id, image.Applied, RangeTransferStep.Freeze, image.Applied, 0, ReplicaTargetStageDigest.Empty);
         image = image with { History = [.. image.History, freeze.Encode()] };
         var prefix = new RangeServingPrefix(image);
@@ -176,6 +163,14 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         _ = await Assert.That(prefix.ForkReplay().BlocksTransfer(7)).IsTrue();
         await using var frozen = new ReplicaGroupEntries.Frozen(entries);
         _ = await Assert.That(await frozen.CaptureAsync(prefix, image.Pack(), token)).IsFalse();
+    }
+
+    private static (ICacheOwner<StoredValue> Owner, ReplicaGroupEntries Entries) Create(TimeProvider clock)
+    {
+        var cache = new NodeCache<SlotValue>(clock, null, (null, true), expiry: DeadlineAuthority.CommittedRecords);
+        ICacheOwner<StoredValue> owner = new AcorinCacheAdapter<StoredValue>(cache, clock);
+        var locator = INodeLocator.Mock(MockBehavior.Strict);
+        return (owner, new ReplicaGroupEntries(owner, locator.Object, cache.RangeKeys(), owner.RawReader));
     }
 
     private static RangeGroupImage GeometryImage(bool applied)
@@ -191,26 +186,21 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         return image with
         {
             Owned = applied ? [lower, upper, neighbor] : [parent, neighbor],
-            Floors = applied ? [new RangeRejectionFloor(0, lower.End, -1), new RangeRejectionFloor(upper.Start, upper.End, -1), new RangeRejectionFloor(neighbor.Start, neighbor.End, -1)] : [new RangeRejectionFloor(0, parent.End, -1), new RangeRejectionFloor(neighbor.Start, neighbor.End, -1)],
+            Floors = applied
+                ? [new RangeRejectionFloor(0, lower.End, -1), new RangeRejectionFloor(upper.Start, upper.End, -1), new RangeRejectionFloor(neighbor.Start, neighbor.End, -1)]
+                : [new RangeRejectionFloor(0, parent.End, -1), new RangeRejectionFloor(neighbor.Start, neighbor.End, -1)],
             History = applied ? [fence.Encode(), apply.Encode()] : [fence.Encode()],
         };
-    }
-
-    private static (ICacheOwner<StoredValue> Owner, ReplicaGroupEntries Entries) Create(TimeProvider clock)
-    {
-        var cache = new NodeCache<SlotValue>(clock, null, (null, true), expiry: DeadlineAuthority.CommittedRecords);
-        ICacheOwner<StoredValue> owner = new AcorinCacheAdapter<StoredValue>(cache, clock);
-        var locator = INodeLocator.Mock(MockBehavior.Strict);
-        return (owner, new ReplicaGroupEntries(owner, locator.Object, cache.RangeKeys(), owner.RawReader));
     }
 
     private static RangeServingPrefix Prefix()
     {
         var hash = RangePartitioner.Hash(Key.Key);
         var route = new RangeRoute(Guid.NewGuid(), hash, (UInt128)hash + 1, Group, 1);
-        return new RangeServingPrefix(new RangeGroupImage(Guid.NewGuid(), Group, 1, new HandoffLogPosition(7, 2), [route], [new RangeRejectionFloor(hash, route.End, -1)], [], [])
-        {
-            Grants = [new RangeGrantState("cache", 1, 10, 5, 5, 1, [])],
-        });
+        return new RangeServingPrefix(
+            new RangeGroupImage(Guid.NewGuid(), Group, 1, new HandoffLogPosition(7, 2), [route], [new RangeRejectionFloor(hash, route.End, -1)], [], [])
+            {
+                Grants = [new RangeGrantState("cache", 1, 10, 5, 5, 1, [])],
+            });
     }
 }

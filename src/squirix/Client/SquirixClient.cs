@@ -14,8 +14,8 @@ namespace Squirix.Client;
 public sealed class SquirixClient : ISquirixClient
 {
     private readonly RemoteClientSession _remoteSession;
-    private int _disposed;
     private Task? _disposeTask;
+    private int _disposed;
 
     private SquirixClient(RemoteClientSession remoteSession)
     {
@@ -27,19 +27,6 @@ public sealed class SquirixClient : ISquirixClient
     /// <param name="cancellationToken">Cancellation token for loading settings and client warm-up.</param>
     /// <returns>A remote <see cref="ISquirixClient" /> session.</returns>
     public static ValueTask<ISquirixClient> ConnectAsync(CancellationToken cancellationToken = default) => ConnectFromSettingsAsync(cancellationToken: cancellationToken);
-
-    /// <summary>Connects using appsettings.json with optional programmatic configuration.</summary>
-    /// <remarks>Set the Squirix:Client:ClusterRoutingEnabled setting to true only for HTTPS seeds in one trusted dynamic cluster.
-    /// The setting defaults to false. Discovered members may receive the configured credentials.</remarks>
-    /// <param name="configure">Applies overrides and sets runtime options such as the bearer token provider.</param>
-    /// <param name="cancellationToken">Cancellation token for loading settings and client warm-up.</param>
-    /// <returns>A remote <see cref="ISquirixClient" /> session.</returns>
-    public static async ValueTask<ISquirixClient> ConnectFromSettingsAsync(Action<SquirixClientOptions>? configure = null, CancellationToken cancellationToken = default)
-    {
-        var options = await AppSettings.LoadAsync(cancellationToken).ConfigureAwait(false);
-        configure?.Invoke(options);
-        return await ConnectAsync(options, null, cancellationToken).ConfigureAwait(false);
-    }
 
     /// <summary>Connects to a Squirix server endpoint.</summary>
     /// <param name="endpoint">The Squirix server endpoint URI.</param>
@@ -73,6 +60,21 @@ public sealed class SquirixClient : ISquirixClient
         return ConnectAsync(options, null, cancellationToken);
     }
 
+    /// <summary>Connects using appsettings.json with optional programmatic configuration.</summary>
+    /// <remarks>
+    /// Set the Squirix:Client:ClusterRoutingEnabled setting to true only for HTTPS seeds in one trusted dynamic cluster.
+    /// The setting defaults to false. Discovered members may receive the configured credentials.
+    /// </remarks>
+    /// <param name="configure">Applies overrides and sets runtime options such as the bearer token provider.</param>
+    /// <param name="cancellationToken">Cancellation token for loading settings and client warm-up.</param>
+    /// <returns>A remote <see cref="ISquirixClient" /> session.</returns>
+    public static async ValueTask<ISquirixClient> ConnectFromSettingsAsync(Action<SquirixClientOptions>? configure = null, CancellationToken cancellationToken = default)
+    {
+        var options = await AppSettings.LoadAsync(cancellationToken).ConfigureAwait(false);
+        configure?.Invoke(options);
+        return await ConnectAsync(options, null, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Ends the logical client session. Idempotent. InternalCache facades obtained via <see cref="GetCacheAsync{T}" /> throw
     /// <see cref="ObjectDisposedException" /> on subsequent operations. Remote transport resources owned by this session are released.
@@ -99,8 +101,13 @@ public sealed class SquirixClient : ISquirixClient
         ArgumentNullException.ThrowIfNull(options);
 
         RegisterSerializerContexts(options);
-        var session = await RemoteClientSessionFactory.ConnectAsync(options.Endpoints, options.BearerTokenProvider, options.Serializer, tlsOptions, cancellationToken, options.ClusterRoutingEnabled)
-                                                       .ConfigureAwait(false);
+        var session = await RemoteClientSessionFactory.ConnectAsync(
+            options.Endpoints,
+            options.BearerTokenProvider,
+            options.Serializer,
+            tlsOptions,
+            cancellationToken,
+            options.ClusterRoutingEnabled).ConfigureAwait(false);
         return new SquirixClient(session);
     }
 
@@ -135,16 +142,17 @@ public sealed class SquirixClient : ISquirixClient
 
         public string Namespace => _inner.Namespace;
 
-        public Task SetWithIdentityAsync(string key, T? value, CacheEntryOptions? options, string operationId, Action<SetAttempt> observe, CancellationToken cancellationToken)
-        {
-            _throwIfDisposed();
-            return _inner.SetWithIdentityAsync(key, value, options, operationId, observe, cancellationToken);
-        }
-
         public Task AddAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default)
         {
             _throwIfDisposed();
             return _inner.AddAsync(key, value, options, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.ClearAsync(cancellationToken);
         }
 
         public Task<CacheEntryResult<T>> GetEntryAsync(string key, CancellationToken cancellationToken = default)
@@ -157,6 +165,13 @@ public sealed class SquirixClient : ISquirixClient
         {
             _throwIfDisposed();
             return _inner.GetExpirationAsync(key, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.GetManyAsync(keys, cancellationToken);
         }
 
         public Task<CacheValueResult<T>> GetOrAddAsync(
@@ -187,10 +202,40 @@ public sealed class SquirixClient : ISquirixClient
             return _inner.RemoveExpirationAsync(key, cancellationToken);
         }
 
+        /// <inheritdoc />
+        public Task<int> RemoveManyAtomicAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.RemoveManyAtomicAsync(keys, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<CacheScanPage> ScanAsync(int pageSize, string? cursor = null, CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.ScanAsync(pageSize, cursor, cancellationToken);
+        }
+
         public Task SetAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default)
         {
             _throwIfDisposed();
             return _inner.SetAsync(key, value, options, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<IReadOnlyList<CacheBatchItemResult<bool>>> SetManyAsync(
+            IReadOnlyList<KeyValuePair<string, T?>> entries,
+            CacheEntryOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.SetManyAsync(entries, options, cancellationToken);
+        }
+
+        public Task SetWithIdentityAsync(string key, T? value, CacheEntryOptions? options, string operationId, Action<SetAttempt> observe, CancellationToken cancellationToken)
+        {
+            _throwIfDisposed();
+            return _inner.SetWithIdentityAsync(key, value, options, operationId, observe, cancellationToken);
         }
 
         public Task<bool> TouchAsync(string key, TimeSpan expiration, CancellationToken cancellationToken = default)
@@ -211,12 +256,6 @@ public sealed class SquirixClient : ISquirixClient
             return _inner.TryAddAsync(key, value, options, cancellationToken);
         }
 
-        public Task<bool> UpdateAsync(string key, T? value, CancellationToken cancellationToken = default)
-        {
-            _throwIfDisposed();
-            return _inner.UpdateAsync(key, value, cancellationToken);
-        }
-
         /// <inheritdoc />
         public Task<bool> TryUpdateAsync(string key, T? value, string versionToken, CancellationToken cancellationToken = default)
         {
@@ -224,42 +263,10 @@ public sealed class SquirixClient : ISquirixClient
             return _inner.TryUpdateAsync(key, value, versionToken, cancellationToken);
         }
 
-        /// <inheritdoc />
-        public Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
+        public Task<bool> UpdateAsync(string key, T? value, CancellationToken cancellationToken = default)
         {
             _throwIfDisposed();
-            return _inner.GetManyAsync(keys, cancellationToken);
-        }
-
-        /// <inheritdoc />
-        public Task<int> RemoveManyAtomicAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
-        {
-            _throwIfDisposed();
-            return _inner.RemoveManyAtomicAsync(keys, cancellationToken);
-        }
-
-        /// <inheritdoc />
-        public Task<CacheScanPage> ScanAsync(int pageSize, string? cursor = null, CancellationToken cancellationToken = default)
-        {
-            _throwIfDisposed();
-            return _inner.ScanAsync(pageSize, cursor, cancellationToken);
-        }
-
-        /// <inheritdoc />
-        public Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(CancellationToken cancellationToken = default)
-        {
-            _throwIfDisposed();
-            return _inner.ClearAsync(cancellationToken);
-        }
-
-        /// <inheritdoc />
-        public Task<IReadOnlyList<CacheBatchItemResult<bool>>> SetManyAsync(
-            IReadOnlyList<KeyValuePair<string, T?>> entries,
-            CacheEntryOptions? options = null,
-            CancellationToken cancellationToken = default)
-        {
-            _throwIfDisposed();
-            return _inner.SetManyAsync(entries, options, cancellationToken);
+            return _inner.UpdateAsync(key, value, cancellationToken);
         }
     }
 }

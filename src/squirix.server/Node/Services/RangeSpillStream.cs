@@ -69,30 +69,6 @@ internal sealed class RangeSpillStream : Stream
         return Task.CompletedTask;
     }
 
-    public override long Seek(long offset, SeekOrigin origin)
-    {
-        var start = origin switch
-        {
-            SeekOrigin.Begin => 0L,
-            SeekOrigin.Current => Position,
-            SeekOrigin.End => Length,
-            _ => throw new ArgumentOutOfRangeException(nameof(origin)),
-        };
-        var next = checked(start + offset);
-        if (next < 0)
-            throw new IOException("Cannot seek before the beginning of a range spill.");
-
-        Position = next;
-        return next;
-    }
-
-    public override void SetLength(long value)
-    {
-        RandomAccess.SetLength(_handle, value);
-        if (_position > value)
-            _position = value;
-    }
-
     public override int Read(byte[] buffer, int offset, int count)
     {
         ValidateBufferArguments(buffer, offset, count);
@@ -117,6 +93,30 @@ internal sealed class RangeSpillStream : Stream
         var read = await RandomAccess.ReadAsync(_handle, buffer, _position, cancellationToken).ConfigureAwait(false);
         _position += read;
         return read;
+    }
+
+    public override long Seek(long offset, SeekOrigin origin)
+    {
+        var start = origin switch
+        {
+            SeekOrigin.Begin => 0L,
+            SeekOrigin.Current => Position,
+            SeekOrigin.End => Length,
+            _ => throw new ArgumentOutOfRangeException(nameof(origin)),
+        };
+        var next = checked(start + offset);
+        if (next < 0)
+            throw new IOException("Cannot seek before the beginning of a range spill.");
+
+        Position = next;
+        return next;
+    }
+
+    public override void SetLength(long value)
+    {
+        RandomAccess.SetLength(_handle, value);
+        if (_position > value)
+            _position = value;
     }
 
     public override void Write(byte[] buffer, int offset, int count)

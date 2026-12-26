@@ -78,18 +78,18 @@ internal static partial class CatalogHandoffHost
         }
 
         private static async Task ExpandAsync(
-            (ServerApplication App, Uri Address)[] hosts, ServerApplication joined, CatalogHostState catalog, string applicant, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            ServerApplication joined,
+            CatalogHostState catalog,
+            string applicant,
+            CancellationToken token)
         {
             // Always include the non-data voter in the catalog checks, regardless of who won the election.
             var leader = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             var seeds = (leader.App, leader.App == hosts[2].App ? hosts[0].App : hosts[2].App);
             await EnrollHostAsync(seeds, applicant, token);
             var extra = await VerifyExpansionAsync(seeds, catalog.Current!.Ranges!.Revision, token, (hosts[0].App, hosts[1].App, joined));
-            await (catalog, extra).WaitUntilAsync(
-                static state => state.catalog.Current!.Groups!.HasProof(state.extra),
-                TimeSpan.FromSeconds(35),
-                TimeProvider.System,
-                token);
+            await (catalog, extra).WaitUntilAsync(static state => state.catalog.Current!.Groups!.HasProof(state.extra), TimeSpan.FromSeconds(35), TimeProvider.System, token);
             await VerifyJoinedGroupAsync(catalog.Current, applicant, extra, hosts[2].App);
         }
 

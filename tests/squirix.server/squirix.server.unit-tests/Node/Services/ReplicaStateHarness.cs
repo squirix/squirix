@@ -100,8 +100,11 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
     /// <param name="value">The value.</param>
     /// <param name="expiresUtcTicks">The absolute deadline in ticks; zero for none.</param>
     /// <returns>The entry.</returns>
-    internal static ReplicaStateEntry Entry(string key, string value, long expiresUtcTicks) =>
-        new(CacheName, Encoding.UTF8.GetBytes(key), ReplicaCacheApplier.EncodeEntry(new NodeCacheEntry<StoredValue>(StoredValue.FromText(value))), expiresUtcTicks);
+    internal static ReplicaStateEntry Entry(string key, string value, long expiresUtcTicks) => new(
+        CacheName,
+        Encoding.UTF8.GetBytes(key),
+        ReplicaCacheApplier.EncodeEntry(new NodeCacheEntry<StoredValue>(StoredValue.FromText(value))),
+        expiresUtcTicks);
 
     /// <summary>Builds the header of a transfer.</summary>
     /// <param name="transferId">The transfer identifier.</param>
@@ -140,14 +143,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
         var snapshots = ISnapshotReadinessStatus.Mock(MockBehavior.Strict);
         _ = snapshots.HasFatalFailure.Returns(() => pressure.SnapshotFailed);
         var sink = new ReplicaStateSink(appliers, committers, decorateSinkCache?.Invoke(local) ?? local, new ReplicaGroupEntries(physical, Locator()), journal, snapshots.Object);
-        var receiver = new ReplicaTransferReceiver(
-            registry,
-            TestDoubles.CreateReplicaMembers(),
-            sink,
-            options ?? new ReplicaTransferOptions(),
-            clock,
-            events,
-            "receiver");
+        var receiver = new ReplicaTransferReceiver(registry, TestDoubles.CreateReplicaMembers(), sink, options ?? new ReplicaTransferOptions(), clock, events, "receiver");
         return new ReplicaStateHarness
         {
             Appliers = appliers,

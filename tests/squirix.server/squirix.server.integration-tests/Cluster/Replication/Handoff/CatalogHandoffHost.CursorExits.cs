@@ -58,7 +58,10 @@ internal static partial class CatalogHandoffHost
                 await CreateRace.WaitForViewsAsync(pair, decided.Revision, token);
                 await ReadPrefixAsync(pair.Target, state.Keys.Prefix, state.Prefix.Attempt, token);
                 await VerifyFencedAsync(pair, state, token);
-                await Console.Out.WriteLineAsync($"cursor range={state.Tail.Parent.Id:N} attempt={state.Tail.Attempt:N} targetExit={loseTarget} victim={victim.Address} oldTerm={victim.Term} successor={elected.Address} newTerm={elected.Term}".AsMemory(), token);
+                await Console.Out.WriteLineAsync(
+                    $"cursor range={state.Tail.Parent.Id:N} attempt={state.Tail.Attempt:N} targetExit={loseTarget} victim={victim.Address} oldTerm={victim.Term} successor={elected.Address} newTerm={elected.Term}"
+                       .AsMemory(),
+                    token);
             }
 
             var settled = await ResumeWorkerAsync(metadata, state.Tail, token);
@@ -95,8 +98,7 @@ internal static partial class CatalogHandoffHost
             }
         }
 
-        private static async Task VerifySingleOwnerAsync(
-            (Authority Source, Authority Target) pair, CatalogCheckpoint settled, CursorState state, CancellationToken token)
+        private static async Task VerifySingleOwnerAsync((Authority Source, Authority Target) pair, CatalogCheckpoint settled, CursorState state, CancellationToken token)
         {
             var route = settled.Ranges!.Routes[1];
             var tail = state.Tail;

@@ -28,6 +28,14 @@ internal sealed class ReplicaDistributedAccessRequest : ReplicaCommitRequestBase
     /// <summary>Gets the immutable bytes captured at prepare, read by the caller after completion.</summary>
     internal ReadOnlyMemory<byte>? Payload { get; private set; }
 
+    /// <inheritdoc />
+    internal override async ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaMutationFactory factory, ulong index, CancellationToken cancellationToken)
+    {
+        var prepared = await factory.PrepareDistributedAccessAsync(OperationId, Scope, Key, _refresh, index, cancellationToken).ConfigureAwait(false);
+        Payload = prepared.Payload;
+        return prepared.Mutation;
+    }
+
     /// <summary>Releases the response reference once the caller has copied it or the commit failed.</summary>
     internal void ReleasePayload() => Payload = null;
 
@@ -37,14 +45,6 @@ internal sealed class ReplicaDistributedAccessRequest : ReplicaCommitRequestBase
             Succeed(outcome);
         else
             Fail(ServerOpContract.CommitOutcomeUnknown());
-    }
-
-    /// <inheritdoc />
-    internal override async ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaMutationFactory factory, ulong index, CancellationToken cancellationToken)
-    {
-        var prepared = await factory.PrepareDistributedAccessAsync(OperationId, Scope, Key, _refresh, index, cancellationToken).ConfigureAwait(false);
-        Payload = prepared.Payload;
-        return prepared.Mutation;
     }
 
     /// <inheritdoc />

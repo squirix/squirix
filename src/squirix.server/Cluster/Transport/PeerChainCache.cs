@@ -121,38 +121,9 @@ internal sealed class PeerChainCache
     /// <param name="refusal">The refusal.</param>
     /// <param name="chainTrusted">Whether the chain was built and trusted, so the refusal is a missing NodeId.</param>
     /// <returns><see langword="true" /> for a missing NodeId or a chain failure without a time status.</returns>
-    private static bool IsStableRefusal(PeerChainRefusal refusal, bool chainTrusted) =>
-        chainTrusted || (refusal.ChainStatus != X509ChainStatusFlags.NoError && (refusal.ChainStatus & X509ChainStatusFlags.NotTimeValid) != X509ChainStatusFlags.NotTimeValid);
-
-    /// <summary>Looks up a fresh remembered answer; a remembered refusal is never the default value, so the default refusal marks a trusted hit.</summary>
-    /// <param name="key">The certificate digest.</param>
-    /// <param name="now">The time the certificate is verified at.</param>
-    /// <param name="verdict">The remembered verdict on a trusted hit.</param>
-    /// <param name="refusal">The remembered refusal on a refused hit.</param>
-    /// <returns><see langword="true" /> when a fresh trusted or refused answer is remembered.</returns>
-    private bool TryGetRemembered(in CertificateDigest key, DateTimeOffset now, out PeerChainVerdict verdict, out PeerChainRefusal refusal)
-    {
-        lock (_gate)
-        {
-            if (_entries.TryGetValue(in key, out var entry) && entry.Verdict.IsValidAt(now) && now - entry.VerifiedAt <= _maxAge)
-            {
-                verdict = entry.Verdict;
-                refusal = default;
-                return true;
-            }
-
-            if (_refusals.TryGetValue(in key, out var refused) && now >= refused.RefusedAt && now - refused.RefusedAt <= _maxAge)
-            {
-                verdict = default;
-                refusal = refused.Refusal;
-                return true;
-            }
-        }
-
-        verdict = default;
-        refusal = default;
-        return false;
-    }
+    private static bool IsStableRefusal(PeerChainRefusal refusal, bool chainTrusted) => chainTrusted || (refusal.ChainStatus != X509ChainStatusFlags.NoError &&
+                                                                                                         (refusal.ChainStatus & X509ChainStatusFlags.NotTimeValid) !=
+                                                                                                         X509ChainStatusFlags.NotTimeValid);
 
     private void RememberRefusal(in CertificateDigest key, PeerChainRefusal refusal, bool chainTrusted, DateTimeOffset now)
     {
@@ -222,6 +193,36 @@ internal sealed class PeerChainCache
         }
     }
 
+    /// <summary>Looks up a fresh remembered answer; a remembered refusal is never the default value, so the default refusal marks a trusted hit.</summary>
+    /// <param name="key">The certificate digest.</param>
+    /// <param name="now">The time the certificate is verified at.</param>
+    /// <param name="verdict">The remembered verdict on a trusted hit.</param>
+    /// <param name="refusal">The remembered refusal on a refused hit.</param>
+    /// <returns><see langword="true" /> when a fresh trusted or refused answer is remembered.</returns>
+    private bool TryGetRemembered(in CertificateDigest key, DateTimeOffset now, out PeerChainVerdict verdict, out PeerChainRefusal refusal)
+    {
+        lock (_gate)
+        {
+            if (_entries.TryGetValue(in key, out var entry) && entry.Verdict.IsValidAt(now) && now - entry.VerifiedAt <= _maxAge)
+            {
+                verdict = entry.Verdict;
+                refusal = default;
+                return true;
+            }
+
+            if (_refusals.TryGetValue(in key, out var refused) && now >= refused.RefusedAt && now - refused.RefusedAt <= _maxAge)
+            {
+                verdict = default;
+                refusal = refused.Refusal;
+                return true;
+            }
+        }
+
+        verdict = default;
+        refusal = default;
+        return false;
+    }
+
     /// <summary>A remembered verdict and the time its chain was built.</summary>
     /// <param name="Verdict">The remembered verdict.</param>
     /// <param name="VerifiedAt">The time the chain was built at.</param>
@@ -250,18 +251,6 @@ internal sealed class PeerChainCache
 
         internal int Count => _byKey.Count;
 
-        internal bool TryGetValue(in CertificateDigest key, out TValue value)
-        {
-            if (_byKey.TryGetValue(key, out var node))
-            {
-                value = node.Value.Value;
-                return true;
-            }
-
-            value = default;
-            return false;
-        }
-
         internal void Remove(in CertificateDigest key)
         {
             if (_byKey.Remove(key, out var node))
@@ -287,6 +276,18 @@ internal sealed class PeerChainCache
             }
 
             _byKey.Add(key, _order.AddLast((key, value)));
+        }
+
+        internal bool TryGetValue(in CertificateDigest key, out TValue value)
+        {
+            if (_byKey.TryGetValue(key, out var node))
+            {
+                value = node.Value.Value;
+                return true;
+            }
+
+            value = default;
+            return false;
         }
     }
 }

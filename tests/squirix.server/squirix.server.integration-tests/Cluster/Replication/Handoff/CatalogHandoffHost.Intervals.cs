@@ -41,16 +41,7 @@ internal static partial class CatalogHandoffHost
         var change = RangeHandoffProof.Find(pending, id)!.Change;
         var abort = new RangeCatalogCommand(RangeCatalogAction.Abort, pending.Revision, change);
         var decided = await committer.CommitCatalogAsync(
-            new CatalogLogCommand(
-            CatalogLogCommand.RangeVersion,
-            pending.ClusterId,
-            0,
-            0,
-            CatalogOperation.Range,
-            null,
-            null,
-            null,
-            Range: abort),
+            new CatalogLogCommand(CatalogLogCommand.RangeVersion, pending.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: abort),
             token);
         _ = await Assert.That(RangeHandoffProof.Find(decided, id)!.Aborted).IsTrue();
         await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Released, token, true);
@@ -98,13 +89,7 @@ internal static partial class CatalogHandoffHost
             await CompetingDecision.RejectAsync(
                 current,
                 restored,
-                new RangeTransferRecord(
-                middle,
-                default,
-                RangeTransferStep.Freeze,
-                default,
-                0,
-                ReplicaTargetStageDigest.Empty),
+                new RangeTransferRecord(middle, default, RangeTransferStep.Freeze, default, 0, ReplicaTargetStageDigest.Empty),
                 token);
         }
 
@@ -123,14 +108,28 @@ internal static partial class CatalogHandoffHost
             };
         }
 
-        private static async Task<(UpdateAsyncRequest Compare, Guid Plan, HandoffBoundary Upper, string Large, RangeTransferIdentity First, RangeTransferIdentity Middle)> SealIntervalsAsync(
-            (ServerApplication App, Uri Address)[] nodes,
-            Authority metadata,
-            CatalogHostState catalog,
-            (Authority Source, Authority Target) pair,
-            (RangeRoute Parent, Guid Target) range,
-            CursorKeys keys,
-            CancellationToken token)
+        private static async Task RejectUnobservedTermAsync(PublicBinaryChannel follower, ClusterDirectCall known, CancellationToken token)
+        {
+            var ahead = new ClusterDirectCall
+            {
+                Operation = known.Operation,
+                Hint = known.Hint with { Term = known.Hint.Term + 1 },
+                PayloadMessage = known.PayloadMessage,
+            };
+            var sent = follower.ExchangeAsync(BinaryOperation.ClusterCall, ahead, SetAsyncResponse.Parser, null, token);
+            var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(sent, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable));
+        }
+
+        private static async Task<(UpdateAsyncRequest Compare, Guid Plan, HandoffBoundary Upper, string Large, RangeTransferIdentity First, RangeTransferIdentity Middle)>
+            SealIntervalsAsync(
+                (ServerApplication App, Uri Address)[] nodes,
+                Authority metadata,
+                CatalogHostState catalog,
+                (Authority Source, Authority Target) pair,
+                (RangeRoute Parent, Guid Target) range,
+                CursorKeys keys,
+                CancellationToken token)
         {
             var (parent, target) = range;
             var followerIndex = Array.FindIndex(nodes, node => node.App != pair.Source.App);
@@ -155,19 +154,53 @@ internal static partial class CatalogHandoffHost
             await CompetingDecision.RejectAsync(
                 metadata,
                 pair.Source,
-                new RangeTransferRecord(
-                middle with { Through = null },
-                default,
-                RangeTransferStep.Freeze,
-                default,
-                0,
-                ReplicaTargetStageDigest.Empty),
+                new RangeTransferRecord(middle with { Through = null }, default, RangeTransferStep.Freeze, default, 0, ReplicaTargetStageDigest.Empty),
                 token);
             await AdvanceToAsync(metadata, middle, CursorCut.Sealed, token);
             var seal = await RangeHandoffDriver.ReadLocalAsync(pair.Target.Committer, target, middle, token);
             _ = await Assert.That(seal!.Sequence).IsEqualTo(3);
             _ = await Assert.That(seal.Step).IsEqualTo(RangeTransferStep.Seal);
             return (compare, plan, upper, large, first, middle);
+        }
+
+        private static async Task<UpdateAsyncRequest> VerifyDirectAsync(
+            ((ServerApplication Host, Uri Endpoint) Serving, (ServerApplication Host, Uri Endpoint) Follower) hosts,
+            (string Key, RangeRoute Range, ClusterDirectHint Hint) route,
+            CancellationToken token)
+        {
+            var group = route.Range.Owner.ToString("N");
+            var table = hosts.Serving.Host.Services.Require<IGroupLeaderTable>();
+            _ = await Assert.That(table.HasLocalAuthority(group, out var term)).IsTrue();
+            var followerLeaders = hosts.Follower.Host.Services.Require<IGroupLeaderTable>();
+            await (followerLeaders, group, term).WaitUntilAsync(
+                static state => state.followerLeaders.TryGetLeader(state.group, out var candidate) && candidate.Term == state.term,
+                token);
+            var hint = route.Hint;
+            _ = await Assert.That(term).IsEqualTo(hint.Term);
+            using var follower = CreateBinaryChannel(hosts.Follower.Endpoint);
+            using var leader = CreateBinaryChannel(hosts.Serving.Endpoint);
+            var write = CreateWrite(route.Key);
+            var request = new ClusterDirectCall { Operation = BinaryOperation.SetEntry, Hint = hint, PayloadMessage = write };
+            var forwarded = follower.ExchangeAsync(BinaryOperation.ClusterCall, request, SetAsyncResponse.Parser, null, token);
+            var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarded, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That((error.StatusCode, error.Message)).IsEqualTo((FrameStatus.FailedPrecondition, ClusterNativeRedirect.Detail));
+            _ = await Assert.That(error.Error.Trailers.Count).IsEqualTo(1);
+            var trailer = error.Error.Trailers[0];
+            _ = await Assert.That(trailer.Key).IsEqualTo(ClusterNativeRedirect.Trailer);
+            var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary);
+            _ = await Assert.That((redirect.Hint.Range!.Hash, redirect.Hint, redirect.Address))
+                            .IsEqualTo((RangePartitioner.Hash(route.Key), hint, hosts.Serving.Endpoint.AbsoluteUri));
+
+            await RejectUnobservedTermAsync(follower, request, token);
+
+            var readRequest = new GetValueAsyncRequest { CacheName = write.CacheName, Key = write.Key };
+            var client = new CacheWireClient(leader);
+            var missing = await client.GetValueAsync(readRequest, cancellationToken: token);
+            _ = await Assert.That(missing.Found).IsFalse();
+            _ = await leader.ExchangeAsync(BinaryOperation.ClusterCall, request, SetAsyncResponse.Parser, null, token);
+            var read = await client.GetValueAsync(readRequest, cancellationToken: token);
+            _ = await Assert.That(read.Value!.StringValue).IsEqualTo("catalog-ready");
+            return await ReadCompareRequestAsync(client, route.Key, token);
         }
 
         private static async Task VerifyIntervalValuesAsync(Authority leader, CursorKeys keys, UpdateAsyncRequest compare, string large, CancellationToken token)
@@ -196,58 +229,6 @@ internal static partial class CatalogHandoffHost
 
             _ = await Assert.That(await left.SendAsync(token, "SET", keys.Prefix, "published")).IsEqualTo("+OK");
             _ = await Assert.That(await right.SendAsync(token, "SET", keys.RespTail, "available")).IsEqualTo("+OK");
-        }
-
-        private static async Task<UpdateAsyncRequest> VerifyDirectAsync(
-            ((ServerApplication Host, Uri Endpoint) Serving, (ServerApplication Host, Uri Endpoint) Follower) hosts,
-            (string Key, RangeRoute Range, ClusterDirectHint Hint) route,
-            CancellationToken token)
-        {
-            var group = route.Range.Owner.ToString("N");
-            var table = hosts.Serving.Host.Services.Require<IGroupLeaderTable>();
-            _ = await Assert.That(table.HasLocalAuthority(group, out var term)).IsTrue();
-            var followerLeaders = hosts.Follower.Host.Services.Require<IGroupLeaderTable>();
-            await (followerLeaders, group, term).WaitUntilAsync(
-                static state => state.followerLeaders.TryGetLeader(state.group, out var candidate) && candidate.Term == state.term,
-                token);
-            var hint = route.Hint;
-            _ = await Assert.That(term).IsEqualTo(hint.Term);
-            using var follower = CreateBinaryChannel(hosts.Follower.Endpoint);
-            using var leader = CreateBinaryChannel(hosts.Serving.Endpoint);
-            var write = CreateWrite(route.Key);
-            var request = new ClusterDirectCall { Operation = BinaryOperation.SetEntry, Hint = hint, PayloadMessage = write };
-            var forwarded = follower.ExchangeAsync(BinaryOperation.ClusterCall, request, SetAsyncResponse.Parser, null, token);
-            var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarded, TimeSpan.FromSeconds(10), TimeProvider.System, token);
-            _ = await Assert.That((error.StatusCode, error.Message)).IsEqualTo((FrameStatus.FailedPrecondition, ClusterNativeRedirect.Detail));
-            _ = await Assert.That(error.Error.Trailers.Count).IsEqualTo(1);
-            var trailer = error.Error.Trailers[0];
-            _ = await Assert.That(trailer.Key).IsEqualTo(ClusterNativeRedirect.Trailer);
-            var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary);
-            _ = await Assert.That((redirect.Hint.Range!.Hash, redirect.Hint, redirect.Address)).IsEqualTo((RangePartitioner.Hash(route.Key), hint, hosts.Serving.Endpoint.AbsoluteUri));
-
-            await RejectUnobservedTermAsync(follower, request, token);
-
-            var readRequest = new GetValueAsyncRequest { CacheName = write.CacheName, Key = write.Key };
-            var client = new CacheWireClient(leader);
-            var missing = await client.GetValueAsync(readRequest, cancellationToken: token);
-            _ = await Assert.That(missing.Found).IsFalse();
-            _ = await leader.ExchangeAsync(BinaryOperation.ClusterCall, request, SetAsyncResponse.Parser, null, token);
-            var read = await client.GetValueAsync(readRequest, cancellationToken: token);
-            _ = await Assert.That(read.Value!.StringValue).IsEqualTo("catalog-ready");
-            return await ReadCompareRequestAsync(client, route.Key, token);
-        }
-
-        private static async Task RejectUnobservedTermAsync(PublicBinaryChannel follower, ClusterDirectCall known, CancellationToken token)
-        {
-            var ahead = new ClusterDirectCall
-            {
-                Operation = known.Operation,
-                Hint = known.Hint with { Term = known.Hint.Term + 1 },
-                PayloadMessage = known.PayloadMessage,
-            };
-            var sent = follower.ExchangeAsync(BinaryOperation.ClusterCall, ahead, SetAsyncResponse.Parser, null, token);
-            var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(sent, TimeSpan.FromSeconds(10), TimeProvider.System, token);
-            _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable));
         }
     }
 }

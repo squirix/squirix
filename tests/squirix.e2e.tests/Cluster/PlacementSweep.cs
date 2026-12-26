@@ -26,27 +26,26 @@ internal sealed class PlacementSweep
         PayloadBytes = input["payloadBytes"]!.GetValue<int>();
         var rate = input["requestsPerSecond"]!.GetValue<int>();
         var workers = input["workers"]!.GetValue<int>();
-        if (Replicas is not (3 or 5) || groups is < 1 or > 64 || workers is < 1 or > 1024 ||
-            rate is < 84 or > 100000 || PayloadBytes is < 1 or > 65536 ||
+        if (Replicas is not (3 or 5) || groups is < 1 or > 64 || workers is < 1 or > 1024 || rate is < 84 or > 100000 || PayloadBytes is < 1 or > 65536 ||
             Workload is not ("uniform" or "skewed" or "hot" or "tagged" or "large"))
             throw new InvalidDataException("Invalid sweep geometry, rate, or dataset.");
 
         Schedule = new PlacementSchedule(rate, workers);
     }
 
-    internal string Mode { get; }
-
     internal int Groups { get; }
 
-    internal int Replicas { get; }
-
-    internal string Workload { get; }
+    internal string Mode { get; }
 
     internal int PayloadBytes { get; }
+
+    internal int Replicas { get; }
 
     internal string Results { get; }
 
     internal PlacementSchedule Schedule { get; }
+
+    internal string Workload { get; }
 
     internal static async Task<PlacementSweep> ReadAsync(CancellationToken token)
     {

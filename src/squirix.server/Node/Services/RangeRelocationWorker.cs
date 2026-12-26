@@ -9,18 +9,14 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Reconciles committed placement work independently of telemetry and optional plan admission.</summary>
 internal sealed class RangeRelocationWorker : NodeWorkerBase
 {
-    private readonly ReplicaGroupCommitters _committers;
-    private readonly CatalogHandoffPeerClient _peers;
-    private readonly CatalogLearnerProofObserver _observer;
     private readonly TimeProvider _clock;
+    private readonly ReplicaGroupCommitters _committers;
+    private readonly CatalogLearnerProofObserver _observer;
+    private readonly CatalogHandoffPeerClient _peers;
     private RangeLeadershipDriver? _driver;
     private ulong _term;
 
-    internal RangeRelocationWorker(
-        ReplicaGroupCommitters committers,
-        CatalogHandoffPeerClient peers,
-        CatalogLearnerProofObserver observer,
-        TimeProvider clock)
+    internal RangeRelocationWorker(ReplicaGroupCommitters committers, CatalogHandoffPeerClient peers, CatalogLearnerProofObserver observer, TimeProvider clock)
     {
         _committers = committers;
         _peers = peers;
@@ -56,8 +52,7 @@ internal sealed class RangeRelocationWorker : NodeWorkerBase
             if (proposal != null && Current())
                 _ = await metadata.CommitCatalogAsync(proposal, lifetime.Token).ConfigureAwait(false);
         }
-        catch (Exception error) when (!token.IsCancellationRequested &&
-            (CatalogHandoffWorker.Retryable(error) || error is TimeoutException or OperationCanceledException))
+        catch (Exception error) when (!token.IsCancellationRequested && (CatalogHandoffWorker.Retryable(error) || error is TimeoutException or OperationCanceledException))
         {
             // The next tenure reads replicated state before retrying an ambiguous catalog append.
         }
@@ -66,8 +61,7 @@ internal sealed class RangeRelocationWorker : NodeWorkerBase
 
         bool Current()
         {
-            return ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized &&
-            metadata.Applier.Catalog?.Current?.Revision == current.Revision;
+            return ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized && metadata.Applier.Catalog?.Current?.Revision == current.Revision;
         }
     }
 

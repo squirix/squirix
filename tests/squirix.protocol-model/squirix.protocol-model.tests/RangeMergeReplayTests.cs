@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -17,27 +18,14 @@ public sealed class RangeMergeReplayTests
     private static readonly GeometrySpan Right = new(Id(21), Left.End, 1UL << 62, Owner, 5);
     private static readonly GeometrySpan Neighbor = new(Id(22), Right.End, 1UL << 63, Owner, 2);
     private static readonly GeometrySpan Control = new(Id(23), Neighbor.End, RangeGeometryTrace.End, Target, 1);
+
     private static readonly GeometrySpan Merged = new(Id(24), Left.Start, Right.End, Owner, 6);
+
     private static readonly GeometryPlan Plan = new(Id(25), GeometryAction.Merge, Left, Right, Merged, null, 1, 1);
 
     /// <summary>Enumerates every row with its original negative control at both replication factors.</summary>
     /// <returns>Matrix row and data voter count.</returns>
     public static IEnumerable<(int Row, int Replicas)> Schedules() => ParallelHandoffScenarios.Schedules();
-
-    /// <summary>Exercise the actual merged generation in the first of two independent handoffs.</summary>
-    /// <param name="row">X matrix row.</param>
-    /// <param name="replicas">Data voter count.</param>
-    [Test]
-    [MethodDataSource(nameof(Schedules))]
-    public async Task ReplayOnMergedRange(int row, int replicas)
-    {
-        Replay(Commit(), 0, 0);
-        GeometrySpan[] cover = [Merged, Neighbor, Control];
-        var probe = new ParallelHandoff(replicas, geometry: cover);
-        _ = await Assert.That(probe.Plan(0, 1).Batch.Parent).IsEqualTo(Merged);
-        _ = await Assert.That(probe.Plan(2, 1).Batch.Parent).IsEqualTo(Neighbor);
-        _ = await Assert.That(ParallelHandoffScenarios.Replay(row, replicas, cover)).IsTrue();
-    }
 
     /// <summary>Interrupt each durable commit and abort edge, including simultaneous catalog and owner loss.</summary>
     /// <param name="failures">Bit mask for owner, catalog and stationary target elections.</param>
@@ -72,15 +60,15 @@ public sealed class RangeMergeReplayTests
         var trace = new RangeGeometryTrace([Left, Right, Neighbor, Control]);
         var reserve = new RangeGeometryEvent(1, GeometryStep.Reserve, Catalog, 1, Plan, Term: 1, Applied: 1);
         foreach (var change in new[]
-        {
-            Plan with { Neighbor = Neighbor, Successor = Merged with { End = Neighbor.End } },
-            Plan with { Neighbor = Left },
-            Plan with { Neighbor = Right with { Epoch = Right.Epoch - 1 } },
-            Plan with { Successor = Merged with { Epoch = Right.Epoch } },
-            Plan with { Successor = Merged with { Id = Right.Id } },
-            Plan with { SourceConfiguration = 2 },
-            Plan with { TargetConfiguration = 2 },
-        })
+                 {
+                     Plan with { Neighbor = Neighbor, Successor = Merged with { End = Neighbor.End } },
+                     Plan with { Neighbor = Left },
+                     Plan with { Neighbor = Right with { Epoch = Right.Epoch - 1 } },
+                     Plan with { Successor = Merged with { Epoch = Right.Epoch } },
+                     Plan with { Successor = Merged with { Id = Right.Id } },
+                     Plan with { SourceConfiguration = 2 },
+                     Plan with { TargetConfiguration = 2 },
+                 })
             _ = await Assert.That(trace.Observe(reserve with { Plan = change })).IsFalse();
 
         var foreign = Right with { Owner = Target };
@@ -91,11 +79,69 @@ public sealed class RangeMergeReplayTests
         _ = await Assert.That(trace.Observe(reserve with { Sequence = 2, Applied = 2, Plan = overlap })).IsFalse();
     }
 
+    /// <summary>Exercise the actual merged generation in the first of two independent handoffs.</summary>
+    /// <param name="row">X matrix row.</param>
+    /// <param name="replicas">Data voter count.</param>
+    [Test]
+    [MethodDataSource(nameof(Schedules))]
+    public async Task ReplayOnMergedRange(int row, int replicas)
+    {
+        Replay(Commit(), 0, 0);
+        GeometrySpan[] cover = [Merged, Neighbor, Control];
+        var probe = new ParallelHandoff(replicas, geometry: cover);
+        _ = await Assert.That(probe.Plan(0, 1).Batch.Parent).IsEqualTo(Merged);
+        _ = await Assert.That(probe.Plan(2, 1).Batch.Parent).IsEqualTo(Neighbor);
+        _ = await Assert.That(ParallelHandoffScenarios.Replay(row, replicas, cover)).IsTrue();
+    }
+
+    private static Guid ActingGroup(GeometryStep step) => step is GeometryStep.Fence or GeometryStep.Activate or GeometryStep.Release or GeometryStep.Unfreeze ? Owner : Catalog;
+
+    private static void Check(RangeGeometryTrace trace, GeometryStep step, bool abort, int cut)
+    {
+        var parents = step is GeometryStep.Reserve or GeometryStep.Unfreeze || (abort && step == GeometryStep.Finish);
+        var merged = !abort && step is GeometryStep.Activate or GeometryStep.Release or GeometryStep.Finish;
+        if (trace.CanServe(in Left) != parents || trace.CanServe(in Right) != parents || trace.CanServe(in Merged) != merged || !trace.CanServe(in Neighbor) ||
+            !trace.CanServe(in Control))
+            throw new InvalidOperationException($"Unexpected authority after {step} at cut {cut}.");
+    }
+
     private static GeometryStep[] Commit() =>
     [
         GeometryStep.Reserve, GeometryStep.Fence, GeometryStep.Decide,
         GeometryStep.Activate, GeometryStep.Release, GeometryStep.Finish,
     ];
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
+    private static void Recover(
+        RangeGeometryTrace trace,
+        List<RangeGeometryEvent> events,
+        int failures,
+        Dictionary<Guid, ulong> term,
+        Dictionary<Guid, ulong> applied,
+        Action<RangeGeometryEvent> accept,
+        Action<RangeGeometryEvent> reject)
+    {
+        var offline = new List<Guid>();
+        if ((failures & 1) != 0)
+            offline.Add(Owner);
+        if ((failures & 2) != 0)
+            offline.Add(Catalog);
+        if ((failures & 4) != 0)
+            offline.Add(Target);
+        foreach (var id in CollectionsMarshal.AsSpan(offline))
+            accept(new RangeGeometryEvent(events.Count + 1, GeometryStep.Crash, id, 1));
+        if (offline.Contains(Owner) && (trace.CanServe(in Left) || trace.CanServe(in Right) || trace.CanServe(in Merged)))
+            throw new InvalidOperationException("An offline owner retained authority.");
+        foreach (var id in CollectionsMarshal.AsSpan(offline))
+        {
+            var recovery = new RangeGeometryEvent(events.Count + 1, GeometryStep.Recover, id, 1, Term: ++term[id], Applied: applied[id], Recoverable: true);
+            reject(recovery with { Recoverable = false });
+            if (applied[id] > 0)
+                reject(recovery with { Applied = applied[id] - 1 });
+            accept(recovery);
+        }
+    }
 
     private static void Replay(GeometryStep[] path, int cut, int failures)
     {
@@ -144,49 +190,5 @@ public sealed class RangeMergeReplayTests
         }
     }
 
-    private static Guid ActingGroup(GeometryStep step) =>
-        step is GeometryStep.Fence or GeometryStep.Activate or GeometryStep.Release or GeometryStep.Unfreeze ? Owner : Catalog;
-
     private static GeometrySpan[] ServingRanges(bool abort) => abort ? [Left, Right] : [Merged];
-
-    private static void Check(RangeGeometryTrace trace, GeometryStep step, bool abort, int cut)
-    {
-        var parents = step is GeometryStep.Reserve or GeometryStep.Unfreeze || (abort && step == GeometryStep.Finish);
-        var merged = !abort && step is GeometryStep.Activate or GeometryStep.Release or GeometryStep.Finish;
-        if (trace.CanServe(in Left) != parents || trace.CanServe(in Right) != parents || trace.CanServe(in Merged) != merged ||
-            !trace.CanServe(in Neighbor) || !trace.CanServe(in Control))
-            throw new InvalidOperationException($"Unexpected authority after {step} at cut {cut}.");
-    }
-
-    private static void Recover(
-        RangeGeometryTrace trace,
-        List<RangeGeometryEvent> events,
-        int failures,
-        Dictionary<Guid, ulong> term,
-        Dictionary<Guid, ulong> applied,
-        Action<RangeGeometryEvent> accept,
-        Action<RangeGeometryEvent> reject)
-    {
-        var offline = new List<Guid>();
-        if ((failures & 1) != 0)
-            offline.Add(Owner);
-        if ((failures & 2) != 0)
-            offline.Add(Catalog);
-        if ((failures & 4) != 0)
-            offline.Add(Target);
-        foreach (var id in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(offline))
-            accept(new RangeGeometryEvent(events.Count + 1, GeometryStep.Crash, id, 1));
-        if (offline.Contains(Owner) && (trace.CanServe(in Left) || trace.CanServe(in Right) || trace.CanServe(in Merged)))
-            throw new InvalidOperationException("An offline owner retained authority.");
-        foreach (var id in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(offline))
-        {
-            var recovery = new RangeGeometryEvent(events.Count + 1, GeometryStep.Recover, id, 1, Term: ++term[id], Applied: applied[id], Recoverable: true);
-            reject(recovery with { Recoverable = false });
-            if (applied[id] > 0)
-                reject(recovery with { Applied = applied[id] - 1 });
-            accept(recovery);
-        }
-    }
-
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 }

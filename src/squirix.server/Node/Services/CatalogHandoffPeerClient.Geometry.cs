@@ -15,20 +15,30 @@ namespace Squirix.Server.Node.Services;
 
 internal sealed partial class CatalogHandoffPeerClient
 {
-    internal static bool MatchesGeometry(RangeGeometryFrame request, RangeDecision proof, RangeGeometryFrame reply) =>
-        request.IsRequest && !proof.Change.IsTransfer && proof.Released == 0 &&
-        reply.Cluster == request.Cluster && reply.Group == request.Group && reply.Attempt == request.Attempt &&
-        reply.Reservation == request.Reservation && reply.Decision == request.Decision && reply.Published == request.Published &&
-        reply.Decision == proof.Decision && reply.Published == proof.Published &&
-        reply.Record is { } item && item.Cluster == request.Cluster && item.Group == request.Group &&
-        item.Change.Attempt == request.Attempt && item.Reservation == request.Reservation &&
-        item.Position.IsValid() && item.Position.Term <= reply.Term && item.Step == RangeGeometryDriver.Expected(proof) &&
-        RangeParticipant.Geometry.MatchesGeometry(proof, item) && (proof.Applied == null || item.Position.Follows(proof.Applied.Value));
+    internal static bool MatchesGeometry(RangeGeometryFrame request, RangeDecision proof, RangeGeometryFrame reply) => request.IsRequest && !proof.Change.IsTransfer &&
+                                                                                                                       proof.Released == 0 && reply.Cluster == request.Cluster &&
+                                                                                                                       reply.Group == request.Group &&
+                                                                                                                       reply.Attempt == request.Attempt &&
+                                                                                                                       reply.Reservation == request.Reservation &&
+                                                                                                                       reply.Decision == request.Decision &&
+                                                                                                                       reply.Published == request.Published &&
+                                                                                                                       reply.Decision == proof.Decision &&
+                                                                                                                       reply.Published == proof.Published &&
+                                                                                                                       reply.Record is { } item &&
+                                                                                                                       item.Cluster == request.Cluster &&
+                                                                                                                       item.Group == request.Group &&
+                                                                                                                       item.Change.Attempt == request.Attempt &&
+                                                                                                                       item.Reservation == request.Reservation &&
+                                                                                                                       item.Position.IsValid() &&
+                                                                                                                       item.Position.Term <= reply.Term &&
+                                                                                                                       item.Step == RangeGeometryDriver.Expected(proof) &&
+                                                                                                                       RangeParticipant.Geometry.MatchesGeometry(proof, item) &&
+                                                                                                                       (proof.Applied == null ||
+                                                                                                                           item.Position.Follows(proof.Applied.Value));
 
     internal async Task<RangeGeometryRecord> AdvanceGeometryAsync(CatalogHostState catalog, RangeDecision proof, CancellationToken token)
     {
-        if (catalog.Manifest.Version != GenesisManifest.RangeVersion || proof.Change.IsTransfer || proof.Released != 0 ||
-            proof.Change.Parents.IsDefaultOrEmpty)
+        if (catalog.Manifest.Version != GenesisManifest.RangeVersion || proof.Change.IsTransfer || proof.Released != 0 || proof.Change.Parents.IsDefaultOrEmpty)
             throw ServerOpContract.SlotTransferInProgress();
 
         var request = new RangeGeometryFrame
@@ -61,51 +71,6 @@ internal sealed partial class CatalogHandoffPeerClient
         throw ServerOpContract.SlotTransferInProgress();
     }
 
-    private bool CurrentGeometry(CatalogHostState catalog, RangeGeometryFrame request, RangeDecision proof, CatalogCheckpoint? view)
-    {
-        return catalog.IsMetadataVoter(_self) && request.Find(view) is { } current &&
-        current.Change.SameAs(proof.Change) && current with { Change = proof.Change } == proof;
-    }
-
-    private async Task<RangeGeometryRecord?> ContactGeometryAsync(
-        CatalogHostState catalog,
-        RangeGeometryFrame request,
-        RangeDecision proof,
-        string node,
-        CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        if (!CurrentGeometry(catalog, request, proof, catalog.Current))
-            throw ServerOpContract.SlotTransferInProgress();
-
-        var reply = await ContactControlAsync(
-            node,
-            PeerOperation.RangeGeometry,
-            request,
-            RangeGeometryFrame.Parser,
-            ct => _local is IRangeGeometryHandler handler
-                ? handler.ExecuteGeometryAsync(node, request, ct)
-                : Task.FromResult<RangeGeometryFrame?>(null),
-            token).ConfigureAwait(false);
-        if (reply == null)
-            return null;
-
-        var latest = catalog.Current;
-        if (!CurrentGeometry(catalog, request, proof, latest) || latest?.Groups?.FindPlacement(request.Group) is not { } updated ||
-            !updated.EffectiveVoters.AsSpan().Contains(node) || !MatchesGeometry(request, proof, reply))
-            throw ServerOpContract.SlotTransferInProgress();
-
-        if (RangeGeometryDriver.NeedsSplitCheck(latest, proof))
-        {
-            if (reply.Separable == null)
-                throw ServerOpContract.SlotTransferInProgress();
-            if (reply.Separable == false)
-                throw new RangeGeometryDriver.IndivisibleException();
-        }
-
-        return reply.Record;
-    }
-
     private async Task<T?> ContactControlAsync<T>(
         string node,
         PeerOperation operation,
@@ -132,8 +97,10 @@ internal sealed partial class CatalogHandoffPeerClient
         {
             return null;
         }
-        catch (ServerCallException error) when (error.StatusCode == FrameStatus.ResourceExhausted &&
-            string.Equals(error.FindTrailer(StaleOwnerMarkers.ErrorCodeMetadataKey), SquirixErrorMapper.ToPublicCode(SquirixErrorCode.TooManyRequests), StringComparison.Ordinal))
+        catch (ServerCallException error) when (error.StatusCode == FrameStatus.ResourceExhausted && string.Equals(
+                                                    error.FindTrailer(StaleOwnerMarkers.ErrorCodeMetadataKey),
+                                                    SquirixErrorMapper.ToPublicCode(SquirixErrorCode.TooManyRequests),
+                                                    StringComparison.Ordinal))
         {
             token.ThrowIfCancellationRequested();
             return null;
@@ -148,4 +115,39 @@ internal sealed partial class CatalogHandoffPeerClient
             return null;
         }
     }
+
+    private async Task<RangeGeometryRecord?> ContactGeometryAsync(CatalogHostState catalog, RangeGeometryFrame request, RangeDecision proof, string node, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!CurrentGeometry(catalog, request, proof, catalog.Current))
+            throw ServerOpContract.SlotTransferInProgress();
+
+        var reply = await ContactControlAsync(
+            node,
+            PeerOperation.RangeGeometry,
+            request,
+            RangeGeometryFrame.Parser,
+            ct => _local is IRangeGeometryHandler handler ? handler.ExecuteGeometryAsync(node, request, ct) : Task.FromResult<RangeGeometryFrame?>(null),
+            token).ConfigureAwait(false);
+        if (reply == null)
+            return null;
+
+        var latest = catalog.Current;
+        if (!CurrentGeometry(catalog, request, proof, latest) || latest?.Groups?.FindPlacement(request.Group) is not { } updated ||
+            !updated.EffectiveVoters.AsSpan().Contains(node) || !MatchesGeometry(request, proof, reply))
+            throw ServerOpContract.SlotTransferInProgress();
+
+        if (RangeGeometryDriver.NeedsSplitCheck(latest, proof))
+        {
+            if (reply.Separable == null)
+                throw ServerOpContract.SlotTransferInProgress();
+            if (reply.Separable == false)
+                throw new RangeGeometryDriver.IndivisibleException();
+        }
+
+        return reply.Record;
+    }
+
+    private bool CurrentGeometry(CatalogHostState catalog, RangeGeometryFrame request, RangeDecision proof, CatalogCheckpoint? view) =>
+        catalog.IsMetadataVoter(_self) && request.Find(view) is { } current && current.Change.SameAs(proof.Change) && current with { Change = proof.Change } == proof;
 }

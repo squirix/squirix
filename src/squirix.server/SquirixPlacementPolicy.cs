@@ -31,20 +31,14 @@ public sealed class SquirixPlacementPolicy
         Merge = policy.Execution.Merge;
     }
 
-    /// <summary>Gets the cluster to which this edit belongs.</summary>
-    public Guid ClusterId { get; }
-
     /// <summary>Gets the catalog revision observed at the read barrier.</summary>
     public ulong CatalogRevision { get; }
 
-    /// <summary>Gets the effective policy revision before local edits.</summary>
-    public ulong PolicyRevision { get; }
+    /// <summary>Gets the cluster to which this edit belongs.</summary>
+    public Guid ClusterId { get; }
 
-    /// <summary>Gets the accepted expansion operation, including after its final release.</summary>
-    public Guid? ExpansionOperation { get; }
-
-    /// <summary>Gets the destination of the initial equal-share expansion, if accepted.</summary>
-    public Guid? ExpansionTarget { get; }
+    /// <summary>Gets or sets the transfer ceiling between one and four, subject to tighter host limits.</summary>
+    public int Concurrency { get; set; }
 
     /// <summary>Gets a value indicating whether repeated export failures stopped new batches. Correct the capacity issue before resuming with a policy edit.</summary>
     public bool ExpansionBlocked { get; }
@@ -52,8 +46,23 @@ public sealed class SquirixPlacementPolicy
     /// <summary>Gets a value indicating whether the last transfer has published and released its source.</summary>
     public bool ExpansionCompleted { get; }
 
-    /// <summary>Gets the pending placement identifier, if any.</summary>
-    public Guid? PendingOperation { get; }
+    /// <summary>Gets the accepted expansion operation, including after its final release.</summary>
+    public Guid? ExpansionOperation { get; }
+
+    /// <summary>Gets the destination of the initial equal-share expansion, if accepted.</summary>
+    public Guid? ExpansionTarget { get; }
+
+    /// <summary>Gets or sets the hot threshold in basis points, above Low and below 10000.</summary>
+    public int High { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether to request voluntary elections.</summary>
+    public bool Leader { get; set; }
+
+    /// <summary>Gets or sets the cold threshold in basis points, above zero and below High.</summary>
+    public int Low { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether to consolidate cold neighbors.</summary>
+    public bool Merge { get; set; }
 
     /// <summary>Gets the planner status or admission veto for this revision, or Unknown without a current sample.</summary>
     public string Observation { get; }
@@ -64,29 +73,20 @@ public sealed class SquirixPlacementPolicy
     /// <summary>Gets or sets a value indicating whether new plans are paused while accepted work drains.</summary>
     public bool Paused { get; set; }
 
-    /// <summary>Gets or sets the transfer ceiling between one and four, subject to tighter host limits.</summary>
-    public int Concurrency { get; set; }
+    /// <summary>Gets the pending placement identifier, if any.</summary>
+    public Guid? PendingOperation { get; }
 
-    /// <summary>Gets or sets the cold threshold in basis points, above zero and below High.</summary>
-    public int Low { get; set; }
-
-    /// <summary>Gets or sets the hot threshold in basis points, above Low and below 10000.</summary>
-    public int High { get; set; }
-
-    /// <summary>Gets or sets a value indicating whether to request voluntary elections.</summary>
-    public bool Leader { get; set; }
+    /// <summary>Gets the effective policy revision before local edits.</summary>
+    public ulong PolicyRevision { get; }
 
     /// <summary>Gets or sets a value indicating whether to relocate replicas through joint consensus.</summary>
     public bool Replica { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether to transfer ranges.</summary>
-    public bool Transfer { get; set; }
-
     /// <summary>Gets or sets a value indicating whether to split ranges for subsequent transfer.</summary>
     public bool Split { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether to consolidate cold neighbors.</summary>
-    public bool Merge { get; set; }
+    /// <summary>Gets or sets a value indicating whether to transfer ranges.</summary>
+    public bool Transfer { get; set; }
 
     internal RangeCatalogCommand? Update(CatalogCheckpoint current)
     {

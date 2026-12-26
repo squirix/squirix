@@ -44,8 +44,8 @@ internal sealed class OwnerRouter
     private readonly INodeOwnershipResolver _ownershipResolver;
     private readonly IReplicaGroupLocator _replicaGroups;
     private readonly RingAgreement _ringAgreement;
-    private readonly IGroupLeaderTable _table;
     private readonly string? _soleOwner;
+    private readonly IGroupLeaderTable _table;
 
     /// <summary>Initializes a new instance of the <see cref="OwnerRouter" /> class.</summary>
     /// <param name="ownershipResolver">Resolves the ring owner of a key, which names its replica group.</param>
@@ -86,10 +86,12 @@ internal sealed class OwnerRouter
         _replicaGroups = replicaGroups;
     }
 
+    internal IClusterDirectAuthority? ClusterDirectAuthority { get; init; }
+
     internal bool HasSoleOwner => _soleOwner != null;
 
     internal IRoutedKeyContext? KeyContext { get; init; }
-    internal IClusterDirectAuthority? ClusterDirectAuthority { get; init; }
+
     internal OwnerRouteMetrics? Routes { get; init; }
 
     internal void EnsureNotFenced() => _ringAgreement.EnsureNotFenced();
@@ -109,7 +111,8 @@ internal sealed class OwnerRouter
     /// <exception cref="ServerCallException">
     /// <see cref="FrameStatus.Unavailable" /> with the ring-fenced trailer when this node detected a ring mismatch with a peer; or
     /// <see cref="FrameStatus.FailedPrecondition" /> with the stale-owner trailer when a trusted internal owner RPC reaches a node that does not lead
-    /// the key's group, or the refusal of the group view when a node that leads it gets no authority within the wait; or <see cref="FrameStatus.Unavailable" /> when no leader is known within the wait, the route went stale again after the
+    /// the key's group, or the refusal of the group view when a node that leads it gets no authority within the wait; or <see cref="FrameStatus.Unavailable" /> when no leader is known
+    /// within the wait, the route went stale again after the
     /// single reroute, or a forward could not connect to its target, or its target had no leader, and no reroute was left.
     /// </exception>
     internal ValueTask<TResponse> ExecuteAsync<TState, TResponse>(
@@ -175,11 +178,6 @@ internal sealed class OwnerRouter
         };
     }
 
-    /// <summary>Gets the time left before the refusal of a call has to start so that it still reaches the caller.</summary>
-    /// <param name="call">The attempt budget of the call.</param>
-    /// <returns>The time left less <see cref="ElectionTimerOptions.LeaderRefusalMargin" />; negative once it passed.</returns>
-    private static TimeSpan TimeToRefusal(in ServerDeadlineBudget call) => call.Remaining - ElectionTimerOptions.LeaderRefusalMargin;
-
     /// <summary>Tells whether an attempt was refused because its target knows no leader of the group with authority; nothing was read or written.</summary>
     /// <param name="exception">The failure of one attempt.</param>
     /// <returns><see langword="true" /> for the no-leader refusal, relayed from a forward's target.</returns>
@@ -187,6 +185,11 @@ internal sealed class OwnerRouter
         exception.Message,
         ServerOpContract.NoLeaderAuthorityDetail,
         StringComparison.Ordinal);
+
+    /// <summary>Gets the time left before the refusal of a call has to start so that it still reaches the caller.</summary>
+    /// <param name="call">The attempt budget of the call.</param>
+    /// <returns>The time left less <see cref="ElectionTimerOptions.LeaderRefusalMargin" />; negative once it passed.</returns>
+    private static TimeSpan TimeToRefusal(in ServerDeadlineBudget call) => call.Remaining - ElectionTimerOptions.LeaderRefusalMargin;
 
     private ValueTask<TResponse> AttemptAsync<TState, TResponse>(
         in LeaderRoute route,
@@ -201,15 +204,6 @@ internal sealed class OwnerRouter
 
         Routes?.OwnerForwards?.Add(1);
         return new ValueTask<TResponse>(forward(state, route.NodeId, deadlineBudget, cancellationToken));
-    }
-
-    /// <summary>Tells whether this node leads a group without authority yet and has seen no higher term, so it may still get the authority.</summary>
-    /// <param name="groupId">The group.</param>
-    /// <returns><see langword="true" /> when a trusted internal owner RPC of the group waits for this node's authority instead of being refused.</returns>
-    private bool AwaitsAuthority(string groupId)
-    {
-        var view = _table.Read(groupId);
-        return view.LedWithoutAuthority && view.HighestObservedTerm <= view.Term;
     }
 
     /// <summary>Runs a trusted internal owner RPC once this node, which leads the key's group without authority yet, gets it.</summary>
@@ -241,46 +235,46 @@ internal sealed class OwnerRouter
             : throw RefuseInternal(groupId, in route);
     }
 
-    private bool IsSelf(in LeaderRoute route) => string.Equals(route.NodeId, _ownershipResolver.SelfNodeId, StringComparison.Ordinal);
-
-    /// <summary>Refuses a trusted internal owner RPC that reached a node without authority over the key's group; it is never forwarded again.</summary>
+    /// <summary>Tells whether this node leads a group without authority yet and has seen no higher term, so it may still get the authority.</summary>
     /// <param name="groupId">The group.</param>
-    /// <param name="route">The leader this node knows; with a static table, always the ring owner.</param>
-    /// <returns>
-    /// With a static table the stale-owner refusal naming the owner, as before leader routing; otherwise the leader refusal of the group view, with
-    /// the leader hint trailers.
-    /// </returns>
-    private ServerCallException RefuseInternal(string groupId, in LeaderRoute route)
+    /// <returns><see langword="true" /> when a trusted internal owner RPC of the group waits for this node's authority instead of being refused.</returns>
+    private bool AwaitsAuthority(string groupId)
     {
-        var self = _ownershipResolver.SelfNodeId;
-        if (_table is IDirectLeaderTable)
-            return StaleOwnerFailure.Create(route.NodeId, self);
-
         var view = _table.Read(groupId);
-        return LeaderRefusal.Create(LeaderRefusal.Classify(in view, self), in view, self, true);
+        return view.LedWithoutAuthority && view.HighestObservedTerm <= view.Term;
     }
 
-    /// <summary>Resolves the route of a group without waiting.</summary>
-    /// <param name="groupId">The group, named by the ring owner of the key.</param>
-    /// <returns>
-    /// The known leader; for a group this node does not serve, the leader learned for it, else the ring owner in term zero; otherwise
-    /// <see langword="default" />.
-    /// </returns>
-    /// <remarks>
-    /// A group this node holds no election state for goes to the leader a member named, or to its ring owner, a member that names the leader
-    /// when it does not lead. The table reports <see langword="default" /> when it knows no leader.
-    /// </remarks>
-    private LeaderRoute ResolveNow(string groupId)
-    {
-        var known = _table.TryGetLeader(groupId, out var route) || _table.Read(groupId).Served;
-        if (!known && !_table.TryGetLearnedLeader(groupId, out route))
-        {
-            route = _replicaGroups is CatalogReplicaLocator catalog
-                ? new LeaderRoute(catalog.PreferredCandidate(groupId) ?? string.Empty, 0)
-                : new LeaderRoute(groupId, 0);
-        }
+    private RerouteBudget BudgetFor(in ServerDeadlineBudget call, ref RerouteBudget? budget) => budget ??= RerouteBudget.FromRemaining(TimeToRefusal(in call), _clock);
 
-        return route;
+    private bool IsSelf(in LeaderRoute route) => string.Equals(route.NodeId, _ownershipResolver.SelfNodeId, StringComparison.Ordinal);
+
+    /// <summary>Tells whether the leader a refusing node named may take the reroute.</summary>
+    /// <param name="groupId">The group.</param>
+    /// <param name="refused">The route that answered as stale.</param>
+    /// <param name="hint">The named leader.</param>
+    /// <returns>
+    /// <see langword="true" /> for another node of the group's replica set, neither this node (its own authority comes from its table) nor
+    /// of a term below the refused route.
+    /// </returns>
+    private bool IsUsableHint(string groupId, in LeaderRoute refused, in LeaderRoute hint)
+    {
+        if (string.IsNullOrEmpty(hint.NodeId) || IsSelf(in hint) || string.Equals(hint.NodeId, refused.NodeId, StringComparison.Ordinal) ||
+            (hint.Term != 0 && hint.Term < refused.Term))
+            return false;
+
+        // Only a stale answer reaches here, so the replica set is resolved off the common path.
+        var members = _replicaGroups.GetReplicaMembers(groupId);
+        return Array.IndexOf(members, hint.NodeId) >= 0;
+    }
+
+    /// <summary>Bounds a wait for a leader, or for this node's own authority, by the leader wait and the time left in the attempt budget of the call.</summary>
+    /// <param name="call">The attempt budget of the call.</param>
+    /// <returns>The longest wait; zero once the time to refusal passed.</returns>
+    private TimeSpan LeaderWait(in ServerDeadlineBudget call)
+    {
+        var left = TimeToRefusal(in call);
+        var wait = left < _leaderWait ? left : _leaderWait;
+        return wait < TimeSpan.Zero ? TimeSpan.Zero : wait;
     }
 
     /// <summary>Picks the target of the single reroute after a forward could not reach a node of a group this node does not serve, or it had no leader.</summary>
@@ -310,71 +304,37 @@ internal sealed class OwnerRouter
         return default;
     }
 
-    /// <summary>Forgets a route that could not be reached, or that had no leader, and picks the target of the single reroute.</summary>
-    /// <param name="groupId">The group, which this node does not serve.</param>
-    /// <param name="unreachable">The route no attempt of the forward connected to, or that answered it has no leader.</param>
-    /// <param name="budget">The shared budget of the operation, created when its first attempt failed.</param>
-    /// <param name="next">The target of the reroute and whether the table reported it.</param>
-    /// <returns><see langword="true" /> when the reroute was taken; <see langword="false" /> when it was already spent, the time to refusal passed, or no other member exists.</returns>
-    private bool TryFallBack(
+    private async ValueTask<(LeaderRoute Route, bool FromTable, bool FellBack)> RecoverRouteAsync(
         string groupId,
-        in LeaderRoute unreachable,
-        RerouteBudget budget,
-        out (LeaderRoute Route, bool FromTable) next)
+        LeaderRoute previous,
+        ServerDeadlineBudget call,
+        (RerouteBudget Budget, bool FailedConnect) recovery,
+        CancellationToken cancellationToken)
     {
-        // A learned leader that is down or no longer leads is forgotten, so the next call does not try it first.
-        _table.Refute(groupId, in unreachable);
-        next.Route = PickFallback(groupId, in unreachable, out next.FromTable);
-        return !string.IsNullOrEmpty(next.Route.NodeId) && budget.TryConsumeReroute() && !budget.HasExpired();
+        if (!_table.Read(groupId).Served)
+            return TryFallBack(groupId, in previous, recovery.Budget, out var next) ? (next.Route, next.FromTable, true) : default;
+        if (!recovery.FailedConnect || !recovery.Budget.TryConsumeReroute() || TimeToRefusal(in call) <= TimeSpan.Zero)
+            return default;
+
+        var route = await _table.WaitForLeaderChangeAsync(groupId, previous, LeaderWait(in call), cancellationToken).ConfigureAwait(false);
+        return TimeToRefusal(in call) > TimeSpan.Zero ? (route, true, false) : default;
     }
 
-    /// <summary>Resolves the route of a group, waiting for a leader within the time to refusal and the leader wait when none is known.</summary>
+    /// <summary>Refuses a trusted internal owner RPC that reached a node without authority over the key's group; it is never forwarded again.</summary>
     /// <param name="groupId">The group.</param>
-    /// <param name="call">The attempt budget of the call.</param>
-    /// <param name="cancellationToken">The call cancellation token.</param>
-    /// <returns>The route.</returns>
-    /// <exception cref="ServerCallException"><see cref="FrameStatus.Unavailable" />: no leader became known within the wait.</exception>
-    private async ValueTask<LeaderRoute> ResolveAsync(string groupId, ServerDeadlineBudget call, CancellationToken cancellationToken)
-    {
-        var route = ResolveNow(groupId);
-        var leader = !string.IsNullOrEmpty(route.NodeId) ||
-                     (await _table.WaitForLeaderAsync(groupId, LeaderWait(in call), cancellationToken).ConfigureAwait(false) && _table.TryGetLeader(groupId, out route));
-        return leader ? route : throw ServerOpContract.NoLeaderAuthority();
-    }
-
-    /// <summary>Starts the attempt budget of a call: the inbound budget, which the caller deadline or the forward of the entry node set, capped at one attempt.</summary>
-    /// <param name="deadlineBudget">The original request budget.</param>
-    /// <returns>The budget, counted from the arrival of the call; without a deadline, a new one that starts now.</returns>
-    private ServerDeadlineBudget StartCall(ServerDeadlineBudget? deadlineBudget) => deadlineBudget?.CappedAt(_attemptBudget) ??
-                                               new ServerDeadlineBudget(_clock, _attemptBudget, _clock.GetTimestamp());
-
-    /// <summary>Bounds a wait for a leader, or for this node's own authority, by the leader wait and the time left in the attempt budget of the call.</summary>
-    /// <param name="call">The attempt budget of the call.</param>
-    /// <returns>The longest wait; zero once the time to refusal passed.</returns>
-    private TimeSpan LeaderWait(in ServerDeadlineBudget call)
-    {
-        var left = TimeToRefusal(in call);
-        var wait = left < _leaderWait ? left : _leaderWait;
-        return wait < TimeSpan.Zero ? TimeSpan.Zero : wait;
-    }
-
-    /// <summary>Tells whether the leader a refusing node named may take the reroute.</summary>
-    /// <param name="groupId">The group.</param>
-    /// <param name="refused">The route that answered as stale.</param>
-    /// <param name="hint">The named leader.</param>
+    /// <param name="route">The leader this node knows; with a static table, always the ring owner.</param>
     /// <returns>
-    /// <see langword="true" /> for another node of the group's replica set, neither this node (its own authority comes from its table) nor
-    /// of a term below the refused route.
+    /// With a static table the stale-owner refusal naming the owner, as before leader routing; otherwise the leader refusal of the group view, with
+    /// the leader hint trailers.
     /// </returns>
-    private bool IsUsableHint(string groupId, in LeaderRoute refused, in LeaderRoute hint)
+    private ServerCallException RefuseInternal(string groupId, in LeaderRoute route)
     {
-        if (string.IsNullOrEmpty(hint.NodeId) || IsSelf(in hint) || string.Equals(hint.NodeId, refused.NodeId, StringComparison.Ordinal) ||
-            (hint.Term != 0 && hint.Term < refused.Term))
-            return false;
+        var self = _ownershipResolver.SelfNodeId;
+        if (_table is IDirectLeaderTable)
+            return StaleOwnerFailure.Create(route.NodeId, self);
 
-        // Only a stale answer reaches here, so the replica set is resolved off the common path.
-        var members = _replicaGroups.GetReplicaMembers(groupId);
-        return Array.IndexOf(members, hint.NodeId) >= 0;
+        var view = _table.Read(groupId);
+        return LeaderRefusal.Create(LeaderRefusal.Classify(in view, self), in view, self, true);
     }
 
     /// <summary>Refutes a route that answered as stale and picks the route of the single reroute.</summary>
@@ -418,23 +378,37 @@ internal sealed class OwnerRouter
         return string.Equals(next.NodeId, refused.NodeId, StringComparison.Ordinal) ? throw ServerOpContract.LeaderChanged() : (next, true);
     }
 
-    private RerouteBudget BudgetFor(in ServerDeadlineBudget call, ref RerouteBudget? budget) =>
-        budget ??= RerouteBudget.FromRemaining(TimeToRefusal(in call), _clock);
-
-    private async ValueTask<(LeaderRoute Route, bool FromTable, bool FellBack)> RecoverRouteAsync(
-        string groupId,
-        LeaderRoute previous,
-        ServerDeadlineBudget call,
-        (RerouteBudget Budget, bool FailedConnect) recovery,
-        CancellationToken cancellationToken)
+    /// <summary>Resolves the route of a group, waiting for a leader within the time to refusal and the leader wait when none is known.</summary>
+    /// <param name="groupId">The group.</param>
+    /// <param name="call">The attempt budget of the call.</param>
+    /// <param name="cancellationToken">The call cancellation token.</param>
+    /// <returns>The route.</returns>
+    /// <exception cref="ServerCallException"><see cref="FrameStatus.Unavailable" />: no leader became known within the wait.</exception>
+    private async ValueTask<LeaderRoute> ResolveAsync(string groupId, ServerDeadlineBudget call, CancellationToken cancellationToken)
     {
-        if (!_table.Read(groupId).Served)
-            return TryFallBack(groupId, in previous, recovery.Budget, out var next) ? (next.Route, next.FromTable, true) : default;
-        if (!recovery.FailedConnect || !recovery.Budget.TryConsumeReroute() || TimeToRefusal(in call) <= TimeSpan.Zero)
-            return default;
+        var route = ResolveNow(groupId);
+        var leader = !string.IsNullOrEmpty(route.NodeId) || (await _table.WaitForLeaderAsync(groupId, LeaderWait(in call), cancellationToken).ConfigureAwait(false) &&
+                                                             _table.TryGetLeader(groupId, out route));
+        return leader ? route : throw ServerOpContract.NoLeaderAuthority();
+    }
 
-        var route = await _table.WaitForLeaderChangeAsync(groupId, previous, LeaderWait(in call), cancellationToken).ConfigureAwait(false);
-        return TimeToRefusal(in call) > TimeSpan.Zero ? (route, true, false) : default;
+    /// <summary>Resolves the route of a group without waiting.</summary>
+    /// <param name="groupId">The group, named by the ring owner of the key.</param>
+    /// <returns>
+    /// The known leader; for a group this node does not serve, the leader learned for it, else the ring owner in term zero; otherwise
+    /// <see langword="default" />.
+    /// </returns>
+    /// <remarks>
+    /// A group this node holds no election state for goes to the leader a member named, or to its ring owner, a member that names the leader
+    /// when it does not lead. The table reports <see langword="default" /> when it knows no leader.
+    /// </remarks>
+    private LeaderRoute ResolveNow(string groupId)
+    {
+        var known = _table.TryGetLeader(groupId, out var route) || _table.Read(groupId).Served;
+        if (!known && !_table.TryGetLearnedLeader(groupId, out route))
+            route = _replicaGroups is CatalogReplicaLocator catalog ? new LeaderRoute(catalog.PreferredCandidate(groupId) ?? string.Empty, 0) : new LeaderRoute(groupId, 0);
+
+        return route;
     }
 
     /// <summary>Runs the call on the leader of a group, rerouting once when the route answers as stale.</summary>
@@ -450,7 +424,8 @@ internal sealed class OwnerRouter
     /// <returns>The response of the attempt that answered.</returns>
     /// <remarks>
     /// The budget, created at the first stale or unreachable answer, allows one reroute, so at most two logical attempts run: a third is
-    /// refused. The forward runs under the attempt budget of the call, so it carries that budget as its deadline. A member the fallback reached that serves the call is learned as the leader of the group.
+    /// refused. The forward runs under the attempt budget of the call, so it carries that budget as its deadline. A member the fallback reached that serves the call is learned as the
+    /// leader of the group.
     /// </remarks>
     private async ValueTask<TResponse> RouteAsync<TState, TResponse>(
         string groupId,
@@ -494,6 +469,26 @@ internal sealed class OwnerRouter
         }
     }
 
+    /// <summary>Starts the attempt budget of a call: the inbound budget, which the caller deadline or the forward of the entry node set, capped at one attempt.</summary>
+    /// <param name="deadlineBudget">The original request budget.</param>
+    /// <returns>The budget, counted from the arrival of the call; without a deadline, a new one that starts now.</returns>
+    private ServerDeadlineBudget StartCall(ServerDeadlineBudget? deadlineBudget) => deadlineBudget?.CappedAt(_attemptBudget) ??
+                                                                                    new ServerDeadlineBudget(_clock, _attemptBudget, _clock.GetTimestamp());
+
+    /// <summary>Forgets a route that could not be reached, or that had no leader, and picks the target of the single reroute.</summary>
+    /// <param name="groupId">The group, which this node does not serve.</param>
+    /// <param name="unreachable">The route no attempt of the forward connected to, or that answered it has no leader.</param>
+    /// <param name="budget">The shared budget of the operation, created when its first attempt failed.</param>
+    /// <param name="next">The target of the reroute and whether the table reported it.</param>
+    /// <returns><see langword="true" /> when the reroute was taken; <see langword="false" /> when it was already spent, the time to refusal passed, or no other member exists.</returns>
+    private bool TryFallBack(string groupId, in LeaderRoute unreachable, RerouteBudget budget, out (LeaderRoute Route, bool FromTable) next)
+    {
+        // A learned leader that is down or no longer leads is forgotten, so the next call does not try it first.
+        _table.Refute(groupId, in unreachable);
+        next.Route = PickFallback(groupId, in unreachable, out next.FromTable);
+        return !string.IsNullOrEmpty(next.Route.NodeId) && budget.TryConsumeReroute() && !budget.HasExpired();
+    }
+
     private static class DirectRoute
     {
         internal static async ValueTask<TResponse> ExecuteAsync<TState, TResponse>(
@@ -508,8 +503,10 @@ internal sealed class OwnerRouter
             if (target.Expected != null && !string.Equals(target.Expected, target.Group, StringComparison.Ordinal))
                 throw ServerOpContract.SlotTransferInProgress();
 
-            if (target.Hint.Range != null && (!string.Equals(target.Hint.GroupId, target.Group, StringComparison.Ordinal) ||
-                !string.Equals(router._ownershipResolver.GetOwner(target.Cache, target.Key), target.Group, StringComparison.Ordinal)))
+            if (target.Hint.Range != null && (!string.Equals(target.Hint.GroupId, target.Group, StringComparison.Ordinal) || !string.Equals(
+                    router._ownershipResolver.GetOwner(target.Cache, target.Key),
+                    target.Group,
+                    StringComparison.Ordinal)))
                 throw ServerOpContract.SlotTransferInProgress();
 
             var current = router.ResolveNow(target.Group);

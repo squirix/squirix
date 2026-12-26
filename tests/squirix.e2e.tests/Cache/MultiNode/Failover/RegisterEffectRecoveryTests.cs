@@ -60,6 +60,5 @@ public sealed class RegisterEffectRecoveryTests
         _ = await Assert.That(unknown.Message).Contains("Unexpected or repeated register effect");
     }
 
-    private static RegisterWrite Write(in Effect effect) =>
-        new(effect.Key, effect.Value, 1, 2, true) { Stamp = new RegisterStamp(Guid.Empty, effect.Operation, 1, 2, false) };
+    private static RegisterWrite Write(in Effect effect) => new(effect.Key, effect.Value, 1, 2, true) { Stamp = new RegisterStamp(Guid.Empty, effect.Operation, 1, 2, false) };
 }

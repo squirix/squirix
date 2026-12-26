@@ -23,6 +23,66 @@ public sealed class RangeCatalogCheckpointTests
     private static readonly Guid Source = Id(2);
     private static readonly Guid Target = Id(3);
 
+    /// <summary>Rejects retired reuse, duplicate authority, lost activation and double credit.</summary>
+    [Test]
+    public void RefusesConflictingProofs()
+    {
+        var checkpoint = Create();
+        var state = checkpoint.Ranges!;
+        var metadata = state.Metadata;
+        var overlay = metadata.Overlays[0];
+        RejectState(checkpoint, metadata with { Decisions = [] });
+        RejectState(checkpoint, metadata with { Retired = [overlay.Parent] });
+        RejectState(checkpoint, metadata with { Overlays = [overlay, overlay with { Attempt = Id(99), Target = Source }] });
+        RejectState(checkpoint, metadata with { Capacity = [metadata.Capacity[0] with { Limit = 2 }] });
+        RejectState(checkpoint, metadata with { Policy = metadata.Policy with { Version = 2 } });
+        var lost = checkpoint with { Revision = 14, Ranges = state with { Metadata = metadata with { Overlays = [] } } };
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((checkpoint, lost), static pair => pair.checkpoint.ValidateSuccessor(pair.lost));
+    }
+
+    /// <summary>Rejects truncated records and malformed fields even after checksum recomputation.</summary>
+    [Test]
+    public void RefusesInvalidBoundaries()
+    {
+        var bytes = CatalogCheckpointStore.Pack(Create());
+        Reject(bytes[..^1]);
+        const int routes = 50 + 10;
+        foreach (var offset in new[] { 4, 38, 50, 54, 55, routes + 40, routes + 50, routes + 58 + 49 })
+        {
+            var damaged = bytes[..];
+            damaged[offset] ^= 0x40;
+            BinaryPrimitives.WriteUInt32LittleEndian(damaged.AsSpan(damaged.Length - 4), Crc32C.Compute(damaged.AsSpan(0, damaged.Length - 4)));
+            Reject(damaged);
+        }
+    }
+
+    /// <summary>Conserved totals alone cannot authorize reservation loss or misdirect a terminal credit.</summary>
+    [Test]
+    public void RequiresExactReservationAndRecipient()
+    {
+        var checkpoint = Create();
+        var state = checkpoint.Ranges!;
+        var capacity = state.Metadata.Capacity[0];
+        var operation = capacity.Reservations[0];
+        var terminal = new RangeCatalogTerminal(operation, false, 8, 14);
+        var lost = capacity with { Reservations = [], Grants = [new RangeCatalogGrant(Source, 2, 1), capacity.Grants[1]] };
+        RejectSuccessor(checkpoint, state with { Metadata = state.Metadata with { Capacity = [] } });
+        RejectSuccessor(checkpoint, WithCapacity(lost));
+        RejectSuccessor(checkpoint, WithCapacity(lost with { Terminals = [terminal] }));
+        var credit = lost with { Grants = [capacity.Grants[0], new RangeCatalogGrant(Target, 1, 0)], Terminals = [terminal] };
+        RejectSuccessor(checkpoint, WithCapacity(credit with { Terminals = [terminal with { Reservation = operation with { DebitIndex = 5 } }] }));
+        var next = checkpoint with { Revision = 14, Ranges = WithCapacity(credit) };
+        checkpoint.ValidateSuccessor(CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next)));
+        var refund = lost with { Terminals = [terminal with { Refunded = true }] };
+        checkpoint.ValidateSuccessor(checkpoint with { Revision = 14, Ranges = WithCapacity(refund) });
+        return;
+
+        RangeCatalogState WithCapacity(RangeCatalogCapacity scope)
+        {
+            return state with { Metadata = state.Metadata with { Capacity = [scope] } };
+        }
+    }
+
     /// <summary>Restores both generations with routing, ownership and capacity proofs intact.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -44,39 +104,6 @@ public sealed class RangeCatalogCheckpointTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static item => CatalogCheckpointStore.Decode(item));
         var preview = CatalogCheckpointStore.Pack(checkpoint with { Ranges = null });
         Reject(preview);
-    }
-
-    /// <summary>Rejects truncated records and malformed fields even after checksum recomputation.</summary>
-    [Test]
-    public void RefusesInvalidBoundaries()
-    {
-        var bytes = CatalogCheckpointStore.Pack(Create());
-        Reject(bytes[..^1]);
-        const int routes = 50 + 10;
-        foreach (var offset in new[] { 4, 38, 50, 54, 55, routes + 40, routes + 50, routes + 58 + 49 })
-        {
-            var damaged = bytes[..];
-            damaged[offset] ^= 0x40;
-            BinaryPrimitives.WriteUInt32LittleEndian(damaged.AsSpan(damaged.Length - 4), Crc32C.Compute(damaged.AsSpan(0, damaged.Length - 4)));
-            Reject(damaged);
-        }
-    }
-
-    /// <summary>Rejects retired reuse, duplicate authority, lost activation and double credit.</summary>
-    [Test]
-    public void RefusesConflictingProofs()
-    {
-        var checkpoint = Create();
-        var state = checkpoint.Ranges!;
-        var metadata = state.Metadata;
-        var overlay = metadata.Overlays[0];
-        RejectState(checkpoint, metadata with { Decisions = [] });
-        RejectState(checkpoint, metadata with { Retired = [overlay.Parent] });
-        RejectState(checkpoint, metadata with { Overlays = [overlay, overlay with { Attempt = Id(99), Target = Source }] });
-        RejectState(checkpoint, metadata with { Capacity = [metadata.Capacity[0] with { Limit = 2 }] });
-        RejectState(checkpoint, metadata with { Policy = metadata.Policy with { Version = 2 } });
-        var lost = checkpoint with { Revision = 14, Ranges = state with { Metadata = metadata with { Overlays = [] } } };
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((checkpoint, lost), static pair => pair.checkpoint.ValidateSuccessor(pair.lost));
     }
 
     /// <summary>A new identifier cannot erase a published prefix by returning ownership to its source.</summary>
@@ -124,48 +151,6 @@ public sealed class RangeCatalogCheckpointTests
         }
     }
 
-    /// <summary>Conserved totals alone cannot authorize reservation loss or misdirect a terminal credit.</summary>
-    [Test]
-    public void RequiresExactReservationAndRecipient()
-    {
-        var checkpoint = Create();
-        var state = checkpoint.Ranges!;
-        var capacity = state.Metadata.Capacity[0];
-        var operation = capacity.Reservations[0];
-        var terminal = new RangeCatalogTerminal(operation, false, 8, 14);
-        var lost = capacity with { Reservations = [], Grants = [new RangeCatalogGrant(Source, 2, 1), capacity.Grants[1]] };
-        RejectSuccessor(checkpoint, state with { Metadata = state.Metadata with { Capacity = [] } });
-        RejectSuccessor(checkpoint, WithCapacity(lost));
-        RejectSuccessor(checkpoint, WithCapacity(lost with { Terminals = [terminal] }));
-        var credit = lost with { Grants = [capacity.Grants[0], new RangeCatalogGrant(Target, 1, 0)], Terminals = [terminal] };
-        RejectSuccessor(checkpoint, WithCapacity(credit with { Terminals = [terminal with { Reservation = operation with { DebitIndex = 5 } }] }));
-        var next = checkpoint with { Revision = 14, Ranges = WithCapacity(credit) };
-        checkpoint.ValidateSuccessor(CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next)));
-        var refund = lost with { Terminals = [terminal with { Refunded = true }] };
-        checkpoint.ValidateSuccessor(checkpoint with { Revision = 14, Ranges = WithCapacity(refund) });
-        return;
-
-        RangeCatalogState WithCapacity(RangeCatalogCapacity scope)
-        {
-            return state with { Metadata = state.Metadata with { Capacity = [scope] } };
-        }
-    }
-
-    private static void RejectSuccessor(CatalogCheckpoint before, RangeCatalogState state)
-    {
-        var after = before with { Revision = 14, Ranges = state };
-        after.Validate();
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((before, after), static pair => pair.before.ValidateSuccessor(pair.after));
-    }
-
-    private static void RejectState(CatalogCheckpoint checkpoint, RangeCatalogMetadata metadata) =>
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(checkpoint with { Ranges = checkpoint.Ranges! with { Metadata = metadata } }, static state => state.Validate());
-
-    private static void Reject(byte[] bytes) =>
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static image => CatalogCheckpointStore.DecodeRange(image));
-
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
-
     private static CatalogCheckpoint Create()
     {
         var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Cluster, [Node("alpha"), Node("bravo"), Node("charlie")]);
@@ -210,20 +195,35 @@ public sealed class RangeCatalogCheckpointTests
         return new CatalogCheckpoint(Cluster, 13, membership)
         {
             Groups = groups,
-            Ranges = new RangeCatalogState(
-                8,
-                [new RangeRoute(Id(4), 0, mid, Source, 1), new RangeRoute(Id(5), mid, RangeBoundaryCodec.EndOfSpace, Target, 1)],
-                metadata),
+            Ranges = new RangeCatalogState(8, [new RangeRoute(Id(4), 0, mid, Source, 1), new RangeRoute(Id(5), mid, RangeBoundaryCodec.EndOfSpace, Target, 1)], metadata),
         };
     }
 
-    private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>
-        new(
-            new CatalogGroupPlan(operation, group, "alpha", ["alpha", "bravo", "charlie"]),
-            revision,
-            new CatalogGroupProof(group, operation, 2, 2, 1),
-            revision + 1);
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 
-    private static CatalogNodeIdentity Node(string name) =>
-        new(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+    private static CatalogNodeIdentity Node(string name) => new(
+        name,
+        Guid.NewGuid(),
+        new Uri($"https://{name}.example:5100"),
+        new Uri($"https://{name}.example:6100"),
+        new Uri($"rediss://{name}.example:7100"));
+
+    private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) => new(
+        new CatalogGroupPlan(operation, group, "alpha", ["alpha", "bravo", "charlie"]),
+        revision,
+        new CatalogGroupProof(group, operation, 2, 2, 1),
+        revision + 1);
+
+    private static void Reject(byte[] bytes) => _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static image => CatalogCheckpointStore.DecodeRange(image));
+
+    private static void RejectState(CatalogCheckpoint checkpoint, RangeCatalogMetadata metadata) => _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+        checkpoint with { Ranges = checkpoint.Ranges! with { Metadata = metadata } },
+        static state => state.Validate());
+
+    private static void RejectSuccessor(CatalogCheckpoint before, RangeCatalogState state)
+    {
+        var after = before with { Revision = 14, Ranges = state };
+        after.Validate();
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((before, after), static pair => pair.before.ValidateSuccessor(pair.after));
+    }
 }

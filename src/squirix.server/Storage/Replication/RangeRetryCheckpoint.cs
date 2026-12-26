@@ -12,12 +12,19 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Retry section of the checksummed range snapshot. Keep complete operation receipts across geometry changes.</summary>
 internal static class RangeRetryCheckpoint
 {
-    private const byte Version = 2;
     private const int HeaderSize = 1 + (4 * sizeof(int));
     private const int Limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
+    private const byte Version = 2;
 
-    internal static byte[] Pack(ReadOnlySpan<RangeRejectionFloor> floors, IReadOnlyList<GroupIdempotencyRecord> receipts)
-        => PackWithinBudget(floors, receipts, Limit) is { } packed ? packed : throw new InvalidDataException("Oversized retry section.");
+    internal static int Measure(in GroupIdempotencyRecord record)
+    {
+        var writer = default(WireWriter);
+        WriteRecord(ref writer, in record);
+        return writer.Written;
+    }
+
+    internal static byte[] Pack(ReadOnlySpan<RangeRejectionFloor> floors, IReadOnlyList<GroupIdempotencyRecord> receipts) =>
+        PackWithinBudget(floors, receipts, Limit) is { } packed ? packed : throw new InvalidDataException("Oversized retry section.");
 
     internal static byte[]? PackWithinBudget(ReadOnlySpan<RangeRejectionFloor> floors, IReadOnlyList<GroupIdempotencyRecord> receipts, long maximumBytes)
     {
@@ -59,12 +66,7 @@ internal static class RangeRetryCheckpoint
         return result;
     }
 
-    internal static int Measure(in GroupIdempotencyRecord record)
-    {
-        var writer = default(WireWriter);
-        WriteRecord(ref writer, in record);
-        return writer.Written;
-    }
+    internal static UInt128 ReadBound(ref WireReader reader) => RangeBounds.ReadBound(ref reader);
 
     /// <summary>
     /// The frozen image starts with the fence frame and then a length-prefixed retry frame.
@@ -73,8 +75,7 @@ internal static class RangeRetryCheckpoint
     /// <param name="chunk">The encoded fragment of the transfer.</param>
     /// <param name="reservation">The reservation for this transition.</param>
     /// <returns>Whether the import size was established.</returns>
-    internal static bool TryMeasureImport(ReadOnlySpan<byte> chunk, out RangeReceiptBudget reservation) =>
-        TryMeasureImport(chunk, out reservation, out _, out _);
+    internal static bool TryMeasureImport(ReadOnlySpan<byte> chunk, out RangeReceiptBudget reservation) => TryMeasureImport(chunk, out reservation, out _, out _);
 
     internal static bool TryMeasureImport(ReadOnlySpan<byte> chunk, out RangeReceiptBudget reservation, out int offset, out int size)
     {
@@ -153,7 +154,13 @@ internal static class RangeRetryCheckpoint
 
     internal static void WriteBound(ref WireWriter writer, UInt128 value) => RangeBounds.WriteBound(ref writer, value);
 
-    internal static UInt128 ReadBound(ref WireReader reader) => RangeBounds.ReadBound(ref reader);
+    private static GroupRecordKind ReadKind(byte kind) => kind switch
+    {
+        1 => GroupRecordKind.UserMutation,
+        2 => GroupRecordKind.Expiration,
+        3 => GroupRecordKind.Metadata,
+        _ => throw new InvalidDataException("Invalid operation receipt kind."),
+    };
 
     private static bool TryHeader(ReadOnlySpan<byte> prefix, int size, out int floors, out int floorBytes, out RangeReceiptBudget budget)
     {
@@ -170,14 +177,30 @@ internal static class RangeRetryCheckpoint
 
         // Only the final upper bound can use the one-byte end marker. A signed 48-bit
         // millisecond threshold takes at most seven bytes on the wire.
-        if (floors < 0 || floorBytes < 0 || count < 0 || bytes < 0 ||
-            long.CreateChecked(floorBytes) + bytes != size - HeaderSize ||
-            floorBytes < (19L * floors) - 8 || floorBytes > 25L * floors ||
-            count > bytes / 10 || (count == 0) != (bytes == 0))
+        if (floors < 0 || floorBytes < 0 || count < 0 || bytes < 0 || long.CreateChecked(floorBytes) + bytes != size - HeaderSize || floorBytes < (19L * floors) - 8 ||
+            floorBytes > 25L * floors || count > bytes / 10 || count == 0 != (bytes == 0))
             return false;
 
         budget = new RangeReceiptBudget(count, bytes);
         return true;
+    }
+
+    private static void Validate(in GroupIdempotencyRecord record, HashSet<(string Scope, string Id)> identities)
+    {
+        if (string.IsNullOrWhiteSpace(record.OperationScope) || string.IsNullOrWhiteSpace(record.OperationId) || record.OperationFingerprint.IsEmpty || record.IsUnresolved ||
+            record.LogIndex == 0 || record.Term == 0 || record.Kind is not (GroupRecordKind.UserMutation or GroupRecordKind.Metadata or GroupRecordKind.Expiration) ||
+            !identities.Add((record.OperationScope, record.OperationId)))
+            throw new InvalidDataException("Invalid or duplicate operation receipt.");
+
+        Span<char> text = stackalloc char[1024];
+        if (Utf8.ToUtf16(record.RoutingKey.Span, text, out _, out var written, false) != OperationStatus.Done || text[..written].IsWhiteSpace())
+            throw new InvalidDataException("Invalid receipt routing key.");
+
+        foreach (var unit in text[..written])
+        {
+            if (char.IsControl(unit))
+                throw new InvalidDataException("Invalid receipt routing key.");
+        }
     }
 
     private static void WriteRecord(ref WireWriter writer, in GroupIdempotencyRecord record)
@@ -186,45 +209,18 @@ internal static class RangeRetryCheckpoint
         writer.OperationId(record.OperationId);
         writer.Bytes(record.OperationFingerprint);
         writer.Bytes(record.OutcomePayload);
-        writer.Byte(record.Kind switch
-        {
-            GroupRecordKind.UserMutation => 1,
-            GroupRecordKind.Expiration => 2,
-            GroupRecordKind.Metadata => 3,
-            _ => throw new InvalidDataException("Invalid operation receipt kind."),
-        });
+        writer.Byte(
+            record.Kind switch
+            {
+                GroupRecordKind.UserMutation => 1,
+                GroupRecordKind.Expiration => 2,
+                GroupRecordKind.Metadata => 3,
+                _ => throw new InvalidDataException("Invalid operation receipt kind."),
+            });
         writer.Timestamp(record.CreatedUtc);
         writer.Timestamp(record.ResolvedUtc!.Value);
         writer.Unsigned(record.LogIndex);
         writer.Unsigned(record.Term);
         writer.Bytes(record.RoutingKey);
-    }
-
-    private static GroupRecordKind ReadKind(byte kind) => kind switch
-    {
-        1 => GroupRecordKind.UserMutation,
-        2 => GroupRecordKind.Expiration,
-        3 => GroupRecordKind.Metadata,
-        _ => throw new InvalidDataException("Invalid operation receipt kind."),
-    };
-
-    private static void Validate(in GroupIdempotencyRecord record, HashSet<(string Scope, string Id)> identities)
-    {
-        if (string.IsNullOrWhiteSpace(record.OperationScope) || string.IsNullOrWhiteSpace(record.OperationId) ||
-            record.OperationFingerprint.IsEmpty || record.IsUnresolved || record.LogIndex == 0 || record.Term == 0 ||
-            record.Kind is not (GroupRecordKind.UserMutation or GroupRecordKind.Metadata or GroupRecordKind.Expiration) ||
-            !identities.Add((record.OperationScope, record.OperationId)))
-            throw new InvalidDataException("Invalid or duplicate operation receipt.");
-
-        Span<char> text = stackalloc char[1024];
-        if (Utf8.ToUtf16(record.RoutingKey.Span, text, out _, out var written, false) != OperationStatus.Done ||
-            text[..written].IsWhiteSpace())
-            throw new InvalidDataException("Invalid receipt routing key.");
-
-        foreach (var unit in text[..written])
-        {
-            if (char.IsControl(unit))
-                throw new InvalidDataException("Invalid receipt routing key.");
-        }
     }
 }

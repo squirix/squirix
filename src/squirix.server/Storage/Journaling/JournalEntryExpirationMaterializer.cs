@@ -28,37 +28,6 @@ internal static class JournalEntryExpirationMaterializer
         return new NodeCacheEntry<T>(entry.Value, entry.Version, PinToJournalPrecision(effective), tags: entry.Tags) { ReplicaOrigin = entry.ReplicaOrigin, InheritedVersion = entry.InheritedVersion };
     }
 
-    /// <summary>
-    /// Pins a deadline to whole milliseconds, the precision the journal and the snapshots store, so every copy of the entry agrees.
-    /// It rounds up, so an entry never lives shorter than it was asked to.
-    /// </summary>
-    /// <param name="expiresUtc">The deadline, or <see langword="null" /> for none.</param>
-    /// <returns>
-    /// The deadline rounded up to a whole millisecond and clamped to the largest whole millisecond a date can hold, and at least one
-    /// millisecond of ticks; <see langword="null" /> for none.
-    /// </returns>
-    internal static DateTime? PinToJournalPrecision(DateTime? expiresUtc)
-    {
-        if (expiresUtc is not { } deadline)
-            return null;
-
-        var ticks = deadline.Ticks;
-        var remainder = ticks % TimeSpan.TicksPerMillisecond;
-        var rounded = remainder == 0 ? ticks : ticks + (TimeSpan.TicksPerMillisecond - remainder);
-        var largest = DateTime.MaxValue.Ticks - (DateTime.MaxValue.Ticks % TimeSpan.TicksPerMillisecond);
-        return new DateTime(Math.Min(Math.Max(rounded, TimeSpan.TicksPerMillisecond), largest), DateTimeKind.Utc);
-    }
-
-    /// <summary>Returns the deadline a journal frame stores; a relative expiration must already be resolved against the server clock.</summary>
-    /// <param name="expiresUtc">The absolute deadline, or <see langword="null" /> for none.</param>
-    /// <param name="expiration">The relative expiration, which must be <see langword="null" />.</param>
-    /// <returns>The absolute deadline the frame stores.</returns>
-    /// <exception cref="InvalidOperationException"><paramref name="expiration" /> is set: resolve it with <see cref="ForDurableWrite{T}" /> first.</exception>
-    internal static DateTime? ForJournalWrite(DateTime? expiresUtc, TimeSpan? expiration) =>
-        expiration == null
-            ? expiresUtc
-            : throw new InvalidOperationException("A relative expiration must be resolved to an absolute deadline on the server clock before it is journaled.");
-
     /// <summary>Returns a deadline of the same encoded length as the one the journal frame of this entry will store.</summary>
     /// <param name="expiresUtc">The absolute deadline, or <see langword="null" /> for none.</param>
     /// <param name="expiration">The relative expiration, or <see langword="null" /> for none.</param>
@@ -67,6 +36,15 @@ internal static class JournalEntryExpirationMaterializer
     /// deadline, whose encoded length does not depend on its value.
     /// </returns>
     internal static DateTime? ForJournalSizing(DateTime? expiresUtc, TimeSpan? expiration) => expiresUtc ?? (expiration == null ? null : DateTime.MaxValue);
+
+    /// <summary>Returns the deadline a journal frame stores; a relative expiration must already be resolved against the server clock.</summary>
+    /// <param name="expiresUtc">The absolute deadline, or <see langword="null" /> for none.</param>
+    /// <param name="expiration">The relative expiration, which must be <see langword="null" />.</param>
+    /// <returns>The absolute deadline the frame stores.</returns>
+    /// <exception cref="InvalidOperationException"><paramref name="expiration" /> is set: resolve it with <see cref="ForDurableWrite{T}" /> first.</exception>
+    internal static DateTime? ForJournalWrite(DateTime? expiresUtc, TimeSpan? expiration) => expiration == null
+        ? expiresUtc
+        : throw new InvalidOperationException("A relative expiration must be resolved to an absolute deadline on the server clock before it is journaled.");
 
     internal static NodeCacheEntry<T> ForRecoveryInsert<T>(NodeCacheEntry<T> entry, long writtenUnixMs)
     {
@@ -103,9 +81,32 @@ internal static class JournalEntryExpirationMaterializer
         return writtenAt.SaturatedAdd(relative) <= utcNow;
     }
 
+    /// <summary>
+    /// Pins a deadline to whole milliseconds, the precision the journal and the snapshots store, so every copy of the entry agrees.
+    /// It rounds up, so an entry never lives shorter than it was asked to.
+    /// </summary>
+    /// <param name="expiresUtc">The deadline, or <see langword="null" /> for none.</param>
+    /// <returns>
+    /// The deadline rounded up to a whole millisecond and clamped to the largest whole millisecond a date can hold, and at least one
+    /// millisecond of ticks; <see langword="null" /> for none.
+    /// </returns>
+    internal static DateTime? PinToJournalPrecision(DateTime? expiresUtc)
+    {
+        if (expiresUtc is not { } deadline)
+            return null;
+
+        var ticks = deadline.Ticks;
+        var remainder = ticks % TimeSpan.TicksPerMillisecond;
+        var rounded = remainder == 0 ? ticks : ticks + (TimeSpan.TicksPerMillisecond - remainder);
+        var largest = DateTime.MaxValue.Ticks - (DateTime.MaxValue.Ticks % TimeSpan.TicksPerMillisecond);
+        return new DateTime(Math.Min(Math.Max(rounded, TimeSpan.TicksPerMillisecond), largest), DateTimeKind.Utc);
+    }
+
     private static NodeCacheEntry<T> PinAbsoluteOnly<T>(NodeCacheEntry<T> entry)
     {
         var pinned = PinToJournalPrecision(entry.ExpiresUtc);
-        return pinned == entry.ExpiresUtc ? entry : new NodeCacheEntry<T>(entry.Value, entry.Version, pinned, tags: entry.Tags) { ReplicaOrigin = entry.ReplicaOrigin, InheritedVersion = entry.InheritedVersion };
+        return pinned == entry.ExpiresUtc
+            ? entry
+            : new NodeCacheEntry<T>(entry.Value, entry.Version, pinned, tags: entry.Tags) { ReplicaOrigin = entry.ReplicaOrigin, InheritedVersion = entry.InheritedVersion };
     }
 }

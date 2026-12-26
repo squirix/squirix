@@ -10,9 +10,9 @@ namespace Squirix.Server.Node.Hosting;
 
 internal sealed class ServerLifetime : INodeLifetime, IDisposable
 {
+    private readonly IServerLogger<ServerLifetime> _logger;
     private readonly CancellationTokenSource _started = new();
     private readonly CancellationTokenSource _stopping = new();
-    private readonly IServerLogger<ServerLifetime> _logger;
 
     internal ServerLifetime(IServerLogger<ServerLifetime> logger)
     {
@@ -23,6 +23,12 @@ internal sealed class ServerLifetime : INodeLifetime, IDisposable
 
     public CancellationToken ApplicationStopping => _stopping.Token;
 
+    public void Dispose()
+    {
+        _stopping.Dispose();
+        _started.Dispose();
+    }
+
     public void StopApplication()
     {
 #pragma warning disable MA0045 // StopApplication synchronously notifies callers and captures callback failures.
@@ -30,12 +36,6 @@ internal sealed class ServerLifetime : INodeLifetime, IDisposable
 #pragma warning restore MA0045
         if (failure != null)
             _ = Isolated.Run((Logger: _logger, Error: failure), static state => DiagnosticsLog.LifetimeNotificationFailed(state.Logger, state.Error));
-    }
-
-    public void Dispose()
-    {
-        _stopping.Dispose();
-        _started.Dispose();
     }
 
     internal async Task StartedAsync()

@@ -13,6 +13,39 @@ public sealed class RangeLoadBinsTests
 {
     private static readonly UInt128 End = (UInt128)1 << 64;
 
+    /// <summary>Checks that adjacent top hashes remain distinct even in the last single hash range.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task AdjacentTopHashesRemainDistinct()
+    {
+        var pair = new RangeLoadBins(ulong.MaxValue - 1, End);
+        pair.Observe(ulong.MaxValue, true, 1);
+        pair.Observe(ulong.MaxValue - 1, false, 1);
+        var bins = pair.Snapshot();
+        _ = await Assert.That(bins.Length).IsEqualTo(2);
+        _ = await Assert.That(bins[0].Last).IsEqualTo(ulong.MaxValue - 1);
+        var singleton = new RangeLoadBins(ulong.MaxValue, End);
+        singleton.Observe(ulong.MaxValue, true, 1);
+        _ = await Assert.That(singleton.Snapshot()[0]).IsEqualTo(bins[1]);
+    }
+
+    /// <summary>Checks that invalid input or overflow leaves no partial charge.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task BadChargeLeavesNoPartialState()
+    {
+        _ = await Assert.That(static () => { _ = new RangeLoadBins(1, 1); }).Throws<ArgumentOutOfRangeException>();
+        _ = await Assert.That(static () => { _ = new RangeLoadBins(0, End + 1); }).Throws<ArgumentOutOfRangeException>();
+        var window = new RangeLoadBins(1, 3);
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(window, static input => input.Observe(0, false, 0));
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(window, static input => input.Observe(3, false, 0));
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(window, static input => input.Observe(1, false, -1));
+        _ = await Assert.That(window.Snapshot().Length).IsEqualTo(0);
+        window.Observe(1, false, long.MaxValue);
+        _ = NodeExceptionAssert.For<OverflowException>().Throws(window, static input => input.Observe(1, true, 1));
+        _ = await Assert.That(window.Snapshot()[0]).IsEqualTo(new RangeLoadBin(1, 1, 1, 0, long.MaxValue, long.MaxValue));
+    }
+
     /// <summary>Checks that more than sixty four hashes retain every resource weight across the full space.</summary>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
@@ -66,38 +99,5 @@ public sealed class RangeLoadBinsTests
         window.Observe(100, false, 1000);
         _ = await Assert.That(window.Snapshot()[0]).IsEqualTo(new RangeLoadBin(100, 102, 2, 2, 1055, 1000));
         _ = await Assert.That(bins[0].Hash).IsEqualTo(101UL);
-    }
-
-    /// <summary>Checks that adjacent top hashes remain distinct even in the last single hash range.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task AdjacentTopHashesRemainDistinct()
-    {
-        var pair = new RangeLoadBins(ulong.MaxValue - 1, End);
-        pair.Observe(ulong.MaxValue, true, 1);
-        pair.Observe(ulong.MaxValue - 1, false, 1);
-        var bins = pair.Snapshot();
-        _ = await Assert.That(bins.Length).IsEqualTo(2);
-        _ = await Assert.That(bins[0].Last).IsEqualTo(ulong.MaxValue - 1);
-        var singleton = new RangeLoadBins(ulong.MaxValue, End);
-        singleton.Observe(ulong.MaxValue, true, 1);
-        _ = await Assert.That(singleton.Snapshot()[0]).IsEqualTo(bins[1]);
-    }
-
-    /// <summary>Checks that invalid input or overflow leaves no partial charge.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task BadChargeLeavesNoPartialState()
-    {
-        _ = await Assert.That(static () => { _ = new RangeLoadBins(1, 1); }).Throws<ArgumentOutOfRangeException>();
-        _ = await Assert.That(static () => { _ = new RangeLoadBins(0, End + 1); }).Throws<ArgumentOutOfRangeException>();
-        var window = new RangeLoadBins(1, 3);
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(window, static input => input.Observe(0, false, 0));
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(window, static input => input.Observe(3, false, 0));
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(window, static input => input.Observe(1, false, -1));
-        _ = await Assert.That(window.Snapshot().Length).IsEqualTo(0);
-        window.Observe(1, false, long.MaxValue);
-        _ = NodeExceptionAssert.For<OverflowException>().Throws(window, static input => input.Observe(1, true, 1));
-        _ = await Assert.That(window.Snapshot()[0]).IsEqualTo(new RangeLoadBin(1, 1, 1, 0, long.MaxValue, long.MaxValue));
     }
 }

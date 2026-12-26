@@ -21,28 +21,33 @@ namespace Squirix.Server.UnitTests.Hosting;
 
 public sealed partial class RespRangeIngressTests
 {
-    /// <summary>A local or relayed RESP mutation is charged exactly once at the executing dispatcher.</summary>
-    /// <param name="forward">Whether the request is forwarded.</param>
+    /// <summary>Local grant exhaustion is not proof of global namespace exhaustion.</summary>
+    /// <param name="full">Whether the quota is exhausted.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task RespChargesOnlyTheExecutingOwner(bool forward, CancellationToken token)
+    public async Task NativePreservesTheExactQuotaRefusal(bool full, CancellationToken token)
     {
-        var owner = new MeasuredOwner();
+        var refusal = new ServerCallException(
+            FrameStatus.ResourceExhausted,
+            full ? "range_namespace_capacity_exhausted" : "range_namespace_grant_exhausted")
+        { RefusedBeforeAppend = true };
+        var owner = new MeasuredOwner { Failure = refusal };
         await using var host = await CreateHostAsync(null, token, owner);
-        var local = new Peer { Local = true };
-        var recipient = new CacheCommands(host.Services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, true, NullLogger.Instance, local);
-        var ingress = forward ? new Peer { Recipient = recipient } : local;
-        var reply = await RunAsync(host, ingress, RespTestHost.Command("DEL", Key, Other), token);
-        _ = await Assert.That(reply).IsEqualTo(":2\r\n");
-        _ = await Assert.That(ingress.Frames.Count).IsEqualTo(forward ? 1 : 0);
-        _ = await Assert.That(owner.Executions).IsEqualTo(1);
-        _ = await Assert.That(owner.Forwarded).IsEqualTo(forward);
+        var dispatcher = host.Services.Require<CacheRequestDispatcher>();
+        var context = Direct(BinaryOperation.AtomicRemove, token);
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            dispatcher.ExecuteAsync(BinaryOperation.AtomicRemove, RemoveBody(), in context).AsTask(),
+            TimeSpan.FromSeconds(2),
+            TimeProvider.System,
+            token);
+        _ = await Assert.That(error).IsSameReferenceAs(refusal);
         var row = owner.Finish();
-        _ = await Assert.That(row.Writes).IsEqualTo(1L);
-        _ = await Assert.That(row.ClientBytes).IsEqualTo(owner.Bytes);
-        await AssertSingleSuccessAsync(row);
+        _ = await Assert.That(row.Refusals).IsEqualTo(1L);
+        _ = await Assert.That(row.LocalGrantExhaustions).IsEqualTo(full ? 0L : 1L);
+        _ = await Assert.That(row.CapacityExhaustions).IsEqualTo(full ? 1L : 0L);
+        _ = await Assert.That(row.Completed + row.Failures + row.Ambiguous).IsEqualTo(0L);
     }
 
     /// <summary>The native dispatcher's typed read preserves the response object and measures both wire messages.</summary>
@@ -56,11 +61,7 @@ public sealed partial class RespRangeIngressTests
         var context = Direct(BinaryOperation.GetValue, token);
         var request = new GetValueAsyncRequest { CacheName = "native", Key = Key };
         var response = new GetValueAsyncResponse { Found = true, Value = CacheValue.FromOwnedBinary([7, 8, 9]) };
-        var reply = await dispatcher.DispatchAsync(
-            CacheOperationNames.Get,
-            request,
-            (_, _, _, _) => ValueTask.FromResult(response),
-            context);
+        var reply = await dispatcher.DispatchAsync(CacheOperationNames.Get, request, (_, _, _, _) => ValueTask.FromResult(response), context);
         _ = await Assert.That(reply.Status).IsEqualTo(FrameStatus.Ok);
         _ = await Assert.That(reply.Payload).IsSameReferenceAs(response);
         var row = owner.Finish();
@@ -97,30 +98,28 @@ public sealed partial class RespRangeIngressTests
         _ = await Assert.That(row.P99Ticks).IsNull();
     }
 
-    /// <summary>Local grant exhaustion is not proof of global namespace exhaustion.</summary>
-    /// <param name="full">Whether the quota is exhausted.</param>
+    /// <summary>A local or relayed RESP mutation is charged exactly once at the executing dispatcher.</summary>
+    /// <param name="forward">Whether the request is forwarded.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task NativePreservesTheExactQuotaRefusal(bool full, CancellationToken token)
+    public async Task RespChargesOnlyTheExecutingOwner(bool forward, CancellationToken token)
     {
-        var refusal = new ServerCallException(
-            FrameStatus.ResourceExhausted,
-            full ? "range_namespace_capacity_exhausted" : "range_namespace_grant_exhausted")
-        { RefusedBeforeAppend = true };
-        var owner = new MeasuredOwner { Failure = refusal };
+        var owner = new MeasuredOwner();
         await using var host = await CreateHostAsync(null, token, owner);
-        var dispatcher = host.Services.Require<CacheRequestDispatcher>();
-        var context = Direct(BinaryOperation.AtomicRemove, token);
-        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            dispatcher.ExecuteAsync(BinaryOperation.AtomicRemove, RemoveBody(), in context).AsTask(), TimeSpan.FromSeconds(2), TimeProvider.System, token);
-        _ = await Assert.That(error).IsSameReferenceAs(refusal);
+        var local = new Peer { Local = true };
+        var recipient = new CacheCommands(host.Services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, true, NullLogger.Instance, local);
+        var ingress = forward ? new Peer { Recipient = recipient } : local;
+        var reply = await RunAsync(host, ingress, RespTestHost.Command("DEL", Key, Other), token);
+        _ = await Assert.That(reply).IsEqualTo(":2\r\n");
+        _ = await Assert.That(ingress.Frames.Count).IsEqualTo(forward ? 1 : 0);
+        _ = await Assert.That(owner.Executions).IsEqualTo(1);
+        _ = await Assert.That(owner.Forwarded).IsEqualTo(forward);
         var row = owner.Finish();
-        _ = await Assert.That(row.Refusals).IsEqualTo(1L);
-        _ = await Assert.That(row.LocalGrantExhaustions).IsEqualTo(full ? 0L : 1L);
-        _ = await Assert.That(row.CapacityExhaustions).IsEqualTo(full ? 1L : 0L);
-        _ = await Assert.That(row.Completed + row.Failures + row.Ambiguous).IsEqualTo(0L);
+        _ = await Assert.That(row.Writes).IsEqualTo(1L);
+        _ = await Assert.That(row.ClientBytes).IsEqualTo(owner.Bytes);
+        await AssertSingleSuccessAsync(row);
     }
 
     private static async Task AssertSingleSuccessAsync(RangeDemand row)
@@ -135,16 +134,15 @@ public sealed partial class RespRangeIngressTests
         _ = await Assert.That(row.P99Ticks >= row.QueueTicks).IsTrue();
     }
 
-    private static CacheRequestDispatcher.Request Direct(BinaryOperation operation, CancellationToken token) =>
-        new(
-            new CacheRequestContext
-            {
-                Path = CacheOperationPaths.Get(operation),
-                RequestAborted = token,
-                DirectCall = new ClusterDirectCall { Operation = operation, Hint = Peer.Hint(Key) },
-            },
-            null,
-            Task.CompletedTask);
+    private static CacheRequestDispatcher.Request Direct(BinaryOperation operation, CancellationToken token) => new(
+        new CacheRequestContext
+        {
+            Path = CacheOperationPaths.Get(operation),
+            RequestAborted = token,
+            DirectCall = new ClusterDirectCall { Operation = operation, Hint = Peer.Hint(Key) },
+        },
+        null,
+        Task.CompletedTask);
 
     private static byte[] RemoveBody()
     {
@@ -165,11 +163,15 @@ public sealed partial class RespRangeIngressTests
             _ = Meter.Rotate(_policy);
         }
 
-        internal RangeTelemetry Meter { get; }
-        internal Exception? Failure { get; init; }
-        internal int Executions { get; private set; }
-        internal bool Forwarded { get; private set; }
         internal long Bytes { get; private set; }
+
+        internal int Executions { get; private set; }
+
+        internal Exception? Failure { get; init; }
+
+        internal bool Forwarded { get; private set; }
+
+        internal RangeTelemetry Meter { get; }
 
         public ValueTask<AtomicRemoveResponse> RemoveAsync(AtomicRemoveRequest request, ICacheRequestContext call, CancellationToken token)
         {
@@ -186,9 +188,7 @@ public sealed partial class RespRangeIngressTests
         {
             _clock.Advance(RangeSamplingPolicy.Duration);
             var window = Meter.Rotate(_policy);
-            return window is { Complete: true, Rows: [var row] }
-                ? row
-                : throw new InvalidOperationException("Expected a complete window with one owner.");
+            return window is { Complete: true, Rows: [var row] } ? row : throw new InvalidOperationException("Expected a complete window with one owner.");
         }
     }
 }

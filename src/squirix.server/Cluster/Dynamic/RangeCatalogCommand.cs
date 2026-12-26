@@ -18,8 +18,10 @@ internal sealed record RangeCatalogCommand(
     Guid Group = default,
     RangeGroupLifecycleProof? Retirement = null,
     RangeCatalogPolicy? Policy = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> Owners = default,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> Ids = default,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    ImmutableArray<Guid> Owners = default,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    ImmutableArray<Guid> Ids = default,
     RangePlacementBudgetHost? Host = null,
     RangeGrantIntent? Grant = null,
     RangeGrantResult? Result = null,
@@ -33,14 +35,12 @@ internal sealed record RangeCatalogCommand(
         var empty = new RangeCatalogCommand(Action, ExpectedRevision);
         return Action switch
         {
-            RangeCatalogAction.Grant => Grant?.IsValid() == true &&
-                (Result == null || (Result.Value.Attempt == Grant.Attempt && Result.Value.Position.IsValid())) &&
-                this == empty with { Grant = Grant, Result = Result },
-            RangeCatalogAction.Initial => !Owners.IsDefaultOrEmpty && !Ids.IsDefaultOrEmpty && Ids.Length == Owners.Length &&
-                this == empty with { Owners = Owners, Ids = Ids },
+            RangeCatalogAction.Grant => Grant?.IsValid() == true && (Result == null || (Result.Value.Attempt == Grant.Attempt && Result.Value.Position.IsValid())) &&
+                                        this == empty with { Grant = Grant, Result = Result },
+            RangeCatalogAction.Initial => !Owners.IsDefaultOrEmpty && !Ids.IsDefaultOrEmpty && Ids.Length == Owners.Length && this == empty with { Owners = Owners, Ids = Ids },
             RangeCatalogAction.AssignReplica => Learner is { } plan && plan.OperationId != Guid.Empty && plan.GroupId != Guid.Empty &&
-                !string.IsNullOrWhiteSpace(plan.CandidateNodeId) && !string.IsNullOrWhiteSpace(plan.ReplacedNodeId) &&
-                !string.Equals(plan.CandidateNodeId, plan.ReplacedNodeId, StringComparison.Ordinal) && this == empty with { Learner = plan },
+                                                !string.IsNullOrWhiteSpace(plan.CandidateNodeId) && !string.IsNullOrWhiteSpace(plan.ReplacedNodeId) &&
+                                                !string.Equals(plan.CandidateNodeId, plan.ReplacedNodeId, StringComparison.Ordinal) && this == empty with { Learner = plan },
             RangeCatalogAction.EnrollHost => Host is { EnrolledAt: 0 } && this == empty with { Host = Host },
             RangeCatalogAction.Policy => Policy != null && this == empty with { Policy = Policy },
             RangeCatalogAction.Expand or RangeCatalogAction.Drain => Group != Guid.Empty && this == empty with { Group = Group },
@@ -52,13 +52,10 @@ internal sealed record RangeCatalogCommand(
     private bool IsTransition(RangeCatalogCommand basis) => Action switch
     {
         RangeCatalogAction.Reserve or RangeCatalogAction.Abort => this == basis,
-        RangeCatalogAction.Commit => Barrier is { } barrier && barrier.IsValid() && (Ready != null) == Change!.IsTransfer &&
-            (Ready?.IsValid() != false) && Digest is { Length: 64 } && HandoffBoundary.IsHex(Digest) &&
-            this == basis with { Barrier = Barrier, Ready = Ready, Digest = Digest },
-        RangeCatalogAction.Publish => Decision != 0 && Applied is { } applied && applied.IsValid() &&
-            this == basis with { Decision = Decision, Applied = Applied },
-        RangeCatalogAction.Release => Decision != 0 && Cleanup is { } cleanup && cleanup.IsValid() &&
-            this == basis with { Decision = Decision, Cleanup = Cleanup },
+        RangeCatalogAction.Commit => Barrier is { } barrier && barrier.IsValid() && Ready != null == Change!.IsTransfer && Ready?.IsValid() != false && Digest is { Length: 64 } &&
+                                     HandoffBoundary.IsHex(Digest) && this == basis with { Barrier = Barrier, Ready = Ready, Digest = Digest },
+        RangeCatalogAction.Publish => Decision != 0 && Applied is { } applied && applied.IsValid() && this == basis with { Decision = Decision, Applied = Applied },
+        RangeCatalogAction.Release => Decision != 0 && Cleanup is { } cleanup && cleanup.IsValid() && this == basis with { Decision = Decision, Cleanup = Cleanup },
         _ => false,
     };
 }

@@ -21,9 +21,9 @@ internal sealed record RangeVoluntaryTransfer(
 {
     internal delegate bool Authorize(string groupId, string source, string target, ulong term, Guid intentId);
 
-    internal bool Authorized => IntentId != Guid.Empty && !string.Equals(Source, Target, StringComparison.Ordinal) && Configuration != 0 &&
-        Term is > 0 and < ulong.MaxValue && IsPending(GroupId, Source, Target, Term, IntentId);
+    internal bool Authorized =>
+        IntentId != Guid.Empty && !string.Equals(Source, Target, StringComparison.Ordinal) && Configuration != 0 && Term is > 0 and < ulong.MaxValue &&
+        IsPending(GroupId, Source, Target, Term, IntentId);
 
-    internal static bool TryRequest(ReplicaGroupState state, RangeVoluntaryTransfer request) =>
-        request.Authorized && state.Transfers.TryOffer(request);
+    internal static bool TryRequest(ReplicaGroupState state, RangeVoluntaryTransfer request) => request.Authorized && state.Transfers.TryOffer(request);
 }

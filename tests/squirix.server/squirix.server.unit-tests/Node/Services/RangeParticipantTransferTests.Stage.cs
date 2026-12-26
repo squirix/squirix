@@ -79,6 +79,54 @@ public sealed partial class RangeParticipantTransferTests
         _ = await Assert.That(restored.AsSpan().SequenceEqual(bytes)).IsTrue();
     }
 
+    /// <summary>Checks that snapshot waits for published cursor.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task SnapshotWaitsForPublishedCursor()
+    {
+        var bound = HandoffBoundary.FromKey("cache", "gone"u8);
+        var change = Change with { Through = bound };
+        var partial = RangeHandoffProof.Identity(ClusterId, change);
+        var seal = new RangeTransferRecord(
+            partial,
+            new HandoffLogPosition(2, 2),
+            RangeTransferStep.Seal,
+            Cut,
+            0,
+            ReplicaTargetStageDigest.Empty,
+            Seal: new HandoffLogPosition(2, 2));
+        var activate = seal with { Step = RangeTransferStep.Activate, Position = new HandoffLogPosition(3, 2), Decision = new HandoffLogPosition(8, 3) };
+        var publish = activate with { Step = RangeTransferStep.Publish, Position = new HandoffLogPosition(4, 2), Publication = new HandoffLogPosition(10, 3) };
+        var image = Image(Target) with
+        {
+            Applied = publish.Position,
+            History = [seal.Encode(), activate.Encode(), publish.Encode()],
+            Floors = [new RangeRejectionFloor(0, (UInt128)RangePartitioner.Hash("gone") + 1, -1)],
+        };
+        var decision = new RangeDecision(change, 6, Cut, seal.Position, seal.Digest, 8, false, activate.Position, 10, DecisionTerm: 3, PublicationTerm: 3);
+        var state = Catalog(decision with { Published = 0, PublicationTerm = 0 });
+        var install = new RangeInstall(image, () => state, UnusedPayload());
+        _ = await Assert.That(install.IsCurrent()).IsFalse();
+        var behind = decision with { Change = change with { Through = HandoffBoundary.FromKey("cache", "other"u8) } };
+        state = Partial(behind);
+        _ = await Assert.That(install.IsCurrent()).IsFalse();
+        state = Partial(decision);
+        _ = await Assert.That(install.IsCurrent()).IsTrue();
+        state = Catalog(decision with { Change = Change });
+        _ = await Assert.That(install.IsCurrent()).IsFalse();
+        return;
+
+        static CatalogCheckpoint Partial(RangeDecision item)
+        {
+            var catalog = Catalog(item);
+            var ranges = catalog.Ranges!;
+            return catalog with
+            {
+                Ranges = ranges with { Routes = [Parent], Metadata = ranges.Metadata with { Overlays = [RangeBatchLedger.Overlay(item)] } },
+            };
+        }
+    }
+
     /// <summary>Checks that stage abort survives compaction.</summary>
     /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
@@ -139,77 +187,18 @@ public sealed partial class RangeParticipantTransferTests
         _ = await Assert.That(next.ForkReplay().Pins(4)).IsTrue();
     }
 
-    /// <summary>Checks that snapshot waits for published cursor.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task SnapshotWaitsForPublishedCursor()
-    {
-        var bound = HandoffBoundary.FromKey("cache", "gone"u8);
-        var change = Change with { Through = bound };
-        var partial = RangeHandoffProof.Identity(ClusterId, change);
-        var seal = new RangeTransferRecord(
-            partial,
-            new HandoffLogPosition(2, 2),
-            RangeTransferStep.Seal,
-            Cut,
-            0,
-            ReplicaTargetStageDigest.Empty,
-            Seal: new HandoffLogPosition(2, 2));
-        var activate = seal with { Step = RangeTransferStep.Activate, Position = new HandoffLogPosition(3, 2), Decision = new HandoffLogPosition(8, 3) };
-        var publish = activate with { Step = RangeTransferStep.Publish, Position = new HandoffLogPosition(4, 2), Publication = new HandoffLogPosition(10, 3) };
-        var image = Image(Target) with
-        {
-            Applied = publish.Position,
-            History = [seal.Encode(), activate.Encode(), publish.Encode()],
-            Floors = [new RangeRejectionFloor(0, (UInt128)RangePartitioner.Hash("gone") + 1, -1)],
-        };
-        var decision = new RangeDecision(
-            change,
-            6,
-            Cut,
-            seal.Position,
-            seal.Digest,
-            8,
-            false,
-            activate.Position,
-            10,
-            DecisionTerm: 3,
-            PublicationTerm: 3);
-        var state = Catalog(decision with { Published = 0, PublicationTerm = 0 });
-        var install = new RangeInstall(image, () => state, UnusedPayload());
-        _ = await Assert.That(install.IsCurrent()).IsFalse();
-        var behind = decision with { Change = change with { Through = HandoffBoundary.FromKey("cache", "other"u8) } };
-        state = Partial(behind);
-        _ = await Assert.That(install.IsCurrent()).IsFalse();
-        state = Partial(decision);
-        _ = await Assert.That(install.IsCurrent()).IsTrue();
-        state = Catalog(decision with { Change = Change });
-        _ = await Assert.That(install.IsCurrent()).IsFalse();
-        return;
-
-        static CatalogCheckpoint Partial(RangeDecision item)
-        {
-            var catalog = Catalog(item);
-            var ranges = catalog.Ranges!;
-            return catalog with
-            {
-                Ranges = ranges with { Routes = [Parent], Metadata = ranges.Metadata with { Overlays = [RangeBatchLedger.Overlay(item)] } },
-            };
-        }
-    }
-
-    private static RangeParticipant Staging(Func<CatalogCheckpoint> catalog) =>
-        new(ClusterId, Target.GroupId, catalog, UnusedPayload(), static (_, _) => throw new InvalidOperationException("Unexpected activation."));
-
-    private static async Task<RangeServingPrefix> ApplyStageAsync(
-        IFollowerLog log,
-        RangeParticipant participant,
-        RangeTransferRecord record,
-        CancellationToken token)
+    private static async Task<RangeServingPrefix> ApplyStageAsync(IFollowerLog log, RangeParticipant participant, RangeTransferRecord record, CancellationToken token)
     {
         await AppendAsync(log, record, token);
         var next = await participant.ApplyAsync(record, token);
         _ = await Assert.That((await log.AdvanceAppliedAsync(record.Position.Index, token)).Success).IsTrue();
         return next;
     }
+
+    private static RangeParticipant Staging(Func<CatalogCheckpoint> catalog) => new(
+        ClusterId,
+        Target.GroupId,
+        catalog,
+        UnusedPayload(),
+        static (_, _) => throw new InvalidOperationException("Unexpected activation."));
 }

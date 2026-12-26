@@ -31,7 +31,11 @@ public sealed class LeaderRestartTests
         const string testName = nameof(FormerLeaderCatchesUpBeforeEligible);
         var timing = FailoverTiming.For(testName);
         var rounds = new ElectionRoundCounter();
-        await using var cluster = await HostedCluster.StartThreeNodeAsync(testName, FailoverSteps.Options(testName, services: (_, services) => rounds.Register(services)), true, cancellationToken);
+        await using var cluster = await HostedCluster.StartThreeNodeAsync(
+            testName,
+            FailoverSteps.Options(testName, services: (_, services) => rounds.Register(services)),
+            true,
+            cancellationToken);
         var probe = new ClusterLeaderProbe<ClusterStartOptions>(cluster.Cluster);
         var (former, formerTerm) = await probe.WaitForStableLeaderAsync(Group, FailoverSteps.ThreeNodes, FailoverSteps.Bound, cancellationToken);
         var survivors = FailoverSteps.Except(FailoverSteps.ThreeNodes, former);
@@ -43,7 +47,12 @@ public sealed class LeaderRestartTests
         await cluster.StopNodeAsync(former);
         var (_, electedTerm) = await probe.WaitForNewLeaderAsync(Group, formerTerm, FailoverSteps.Bound, cancellationToken);
         var stable = await probe.WaitForStableLeaderAsync(Group, survivors, FailoverSteps.Bound, cancellationToken);
-        await Eventually.SucceedsAsync((Cache: cache, Key: key), static (s, token) => s.Cache.SetAsync(s.Key, 2L, cancellationToken: token), FailoverSteps.Bound, attempts, cancellationToken);
+        await Eventually.SucceedsAsync(
+            (Cache: cache, Key: key),
+            static (s, token) => s.Cache.SetAsync(s.Key, 2L, cancellationToken: token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
 
         await cluster.RestartNodeAsync(former, cancellationToken);
         var rejoined = await probe.WaitForStableLeaderAsync(Group, FailoverSteps.ThreeNodes, FailoverSteps.Bound, cancellationToken);
@@ -53,7 +62,12 @@ public sealed class LeaderRestartTests
         var (_, formerAuthority) = probe.Ledger(Group).Observe([former]);
         var report = await GroupLogAudit.RunAsync(cluster.Cluster, Group, FailoverSteps.ThreeNodes, FailoverSteps.Bound, cancellationToken);
         var formerCache = await (await cluster.ConnectClientAsync(former, cancellationToken)).GetCacheAsync<long>(CacheName, cancellationToken);
-        var read = await Eventually.SucceedsAsync((Cache: formerCache, Key: key), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
+        var read = await Eventually.SucceedsAsync(
+            (Cache: formerCache, Key: key),
+            static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+            FailoverSteps.Bound,
+            attempts,
+            cancellationToken);
 
         _ = await Assert.That(electedTerm).IsGreaterThan(formerTerm);
         _ = await Assert.That(stable.Term).IsGreaterThanOrEqualTo(electedTerm);

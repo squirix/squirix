@@ -37,8 +37,7 @@ public sealed class RangeObservationExchangeTests
         var decoded = RangeObservationFrame.Parser.ParseFrom(request.ToByteArray());
         _ = await Assert.That(decoded.Payload.IsEmpty).IsTrue();
         _ = await Assert.That(decoded.Scope).IsEqualTo(Scope);
-        _ = await Assert.That(PeerProtocol.Route(PeerOperation.RangeObservation).Path)
-            .IsEqualTo(PeerProtocol.Prefix + "replication/RangeObservation");
+        _ = await Assert.That(PeerProtocol.Route(PeerOperation.RangeObservation).Path).IsEqualTo(PeerProtocol.Prefix + "replication/RangeObservation");
         var sent = receiver.GetTimestamp();
         var response = new RangeObservationFrame { Scope = decoded.Scope, Payload = RangeObservationCodec.Pack(sample, source) };
         var wire = RangeObservationFrame.Parser.ParseFrom(response.ToByteArray());
@@ -55,53 +54,11 @@ public sealed class RangeObservationExchangeTests
         _ = await Assert.That(restored.Demand.Rows[0].ServiceTicks).IsEqualTo(sample.Demand.Rows[0].ServiceTicks);
         _ = await Assert.That(Valid(restored, receiver)).IsTrue();
         receiver.Advance(TimeSpan.FromSeconds(12));
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((wire, receiver, sent), static input => RangeObservationCodec.Unpack(input.wire, "a", input.receiver, input.sent));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (wire, receiver, sent),
+            static input => RangeObservationCodec.Unpack(input.wire, "a", input.receiver, input.sent));
         receiver.Advance(TimeSpan.FromSeconds(4));
         _ = await Assert.That(Valid(restored, receiver)).IsFalse();
-    }
-
-    /// <summary>Checks that rejects wrong incarnations or stale coordinator even when terms agree.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task RejectStaleCoordinatorOrIncarnation()
-    {
-        _ = await Assert.That(RangeObservationExchange.Matches(State, "a", "b", in Scope)).IsTrue();
-        _ = await Assert.That(RangeObservationExchange.Matches(State, "a", "c", in Scope)).IsFalse();
-        _ = await Assert.That(RangeObservationExchange.Matches(State, "a", "b", Scope with { Host = Id(50) })).IsFalse();
-        _ = await Assert.That(RangeObservationExchange.Matches(State, "a", "b", Scope with { MapRevision = 1 })).IsFalse();
-        _ = await Assert.That(RangeObservationExchange.Matches(State, "a", "b", Scope with { Revision = 1 })).IsFalse();
-        var leader = new GroupLeaderView(true, true, false, 7, 7, default);
-        var follower = new GroupLeaderView(true, false, false, 7, 7, new LeaderRoute("b", 7));
-        _ = await Assert.That(RangeObservationExchange.MatchesLeader(in leader, "b", "b", 7, true)).IsTrue();
-        _ = await Assert.That(RangeObservationExchange.MatchesLeader(in leader, "b", "b", 7, false)).IsFalse();
-        _ = await Assert.That(RangeObservationExchange.MatchesLeader(leader with { HighestObservedTerm = 8 }, "b", "b", 7, true)).IsFalse();
-        _ = await Assert.That(RangeObservationExchange.MatchesLeader(in follower, "a", "b", 7, true)).IsTrue();
-        _ = await Assert.That(RangeObservationExchange.MatchesLeader(in follower, "a", "c", 7, true)).IsFalse();
-        _ = await Assert.That(RangeObservationExchange.MatchesLeader(in follower, "a", "b", 6, true)).IsFalse();
-    }
-
-    /// <summary>Checks that rejects incomplete hosts divergent leaders and invented demand.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task RejectIncompleteOrDivergentHostData()
-    {
-        var clock = new FakeTimeProvider();
-        var a = Sample(clock);
-        var b = a with { Node = "b" };
-        var c = a with { Node = "c" };
-        _ = await Assert.That(RangeObservationSet.Valid(State, [c, a, b], clock)).IsTrue();
-        _ = await Assert.That(RangeObservationSet.Valid(State, [a, b], clock)).IsFalse();
-        _ = await Assert.That(RangeObservationSet.Valid(State, [a, b, b], clock)).IsFalse();
-        var otherTerm = c.Resources.Groups[0] with { Term = 8 };
-        var diverged = c with { Resources = c.Resources with { Groups = [otherTerm] } };
-        _ = await Assert.That(RangeObservationSet.Valid(State, [a, b, diverged], clock)).IsFalse();
-        var inconsistent = c with { Resources = c.Resources with { NetworkBytes = 0 } };
-        _ = await Assert.That(RangeObservationSet.Valid(State, [a, b, inconsistent], clock)).IsFalse();
-        _ = await Assert.That(RangeObservationSet.Valid(State, [a, b, c with { Storage = [] }], clock)).IsFalse();
-        var row = a.Demand.Rows[0];
-        _ = await Assert.That(RangeObservationSet.ValidDemand(row with { Histogram = [] }, in Route)).IsFalse();
-        _ = await Assert.That(RangeObservationSet.ValidDemand(row with { Bins = [] }, in Route)).IsFalse();
-        _ = await Assert.That(RangeObservationSet.ValidDemand(row with { Keys = [new RangeDemandKey(4, 1, 1)] }, in Route)).IsFalse();
     }
 
     /// <summary>Checks that partial ownership leaves both groups unknown and retains other follower measurements.</summary>
@@ -161,26 +118,99 @@ public sealed class RangeObservationExchangeTests
         }
     }
 
+    /// <summary>Checks that rejects incomplete hosts divergent leaders and invented demand.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task RejectIncompleteOrDivergentHostData()
+    {
+        var clock = new FakeTimeProvider();
+        var a = Sample(clock);
+        var b = a with { Node = "b" };
+        var c = a with { Node = "c" };
+        _ = await Assert.That(RangeObservationSet.Valid(State, [c, a, b], clock)).IsTrue();
+        _ = await Assert.That(RangeObservationSet.Valid(State, [a, b], clock)).IsFalse();
+        _ = await Assert.That(RangeObservationSet.Valid(State, [a, b, b], clock)).IsFalse();
+        var otherTerm = c.Resources.Groups[0] with { Term = 8 };
+        var diverged = c with { Resources = c.Resources with { Groups = [otherTerm] } };
+        _ = await Assert.That(RangeObservationSet.Valid(State, [a, b, diverged], clock)).IsFalse();
+        var inconsistent = c with { Resources = c.Resources with { NetworkBytes = 0 } };
+        _ = await Assert.That(RangeObservationSet.Valid(State, [a, b, inconsistent], clock)).IsFalse();
+        _ = await Assert.That(RangeObservationSet.Valid(State, [a, b, c with { Storage = [] }], clock)).IsFalse();
+        var row = a.Demand.Rows[0];
+        _ = await Assert.That(RangeObservationSet.ValidDemand(row with { Histogram = [] }, in Route)).IsFalse();
+        _ = await Assert.That(RangeObservationSet.ValidDemand(row with { Bins = [] }, in Route)).IsFalse();
+        _ = await Assert.That(RangeObservationSet.ValidDemand(row with { Keys = [new RangeDemandKey(4, 1, 1)] }, in Route)).IsFalse();
+    }
+
+    /// <summary>Checks that rejects wrong incarnations or stale coordinator even when terms agree.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task RejectStaleCoordinatorOrIncarnation()
+    {
+        _ = await Assert.That(RangeObservationExchange.Matches(State, "a", "b", in Scope)).IsTrue();
+        _ = await Assert.That(RangeObservationExchange.Matches(State, "a", "c", in Scope)).IsFalse();
+        _ = await Assert.That(RangeObservationExchange.Matches(State, "a", "b", Scope with { Host = Id(50) })).IsFalse();
+        _ = await Assert.That(RangeObservationExchange.Matches(State, "a", "b", Scope with { MapRevision = 1 })).IsFalse();
+        _ = await Assert.That(RangeObservationExchange.Matches(State, "a", "b", Scope with { Revision = 1 })).IsFalse();
+        var leader = new GroupLeaderView(true, true, false, 7, 7, default);
+        var follower = new GroupLeaderView(true, false, false, 7, 7, new LeaderRoute("b", 7));
+        _ = await Assert.That(RangeObservationExchange.MatchesLeader(in leader, "b", "b", 7, true)).IsTrue();
+        _ = await Assert.That(RangeObservationExchange.MatchesLeader(in leader, "b", "b", 7, false)).IsFalse();
+        _ = await Assert.That(RangeObservationExchange.MatchesLeader(leader with { HighestObservedTerm = 8 }, "b", "b", 7, true)).IsFalse();
+        _ = await Assert.That(RangeObservationExchange.MatchesLeader(in follower, "a", "b", 7, true)).IsTrue();
+        _ = await Assert.That(RangeObservationExchange.MatchesLeader(in follower, "a", "c", 7, true)).IsFalse();
+        _ = await Assert.That(RangeObservationExchange.MatchesLeader(in follower, "a", "b", 6, true)).IsFalse();
+    }
+
+    private static CatalogCheckpoint Create()
+    {
+        var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Id(6), [Node("a", 1), Node("b", 2), Node("c", 3)]);
+        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
+        var plan = new CatalogGroupPlan(Id(8), Group, "a", ["a", "b", "c"]);
+        var placement = new CatalogGroupPlacement(plan, 2, new CatalogGroupProof(Group, plan.OperationId, 2, 2, 1), 3);
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])
+        {
+            Budget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host("a", 1), Host("b", 2), Host("c", 3)]),
+        };
+        return new CatalogCheckpoint(manifest.ClusterId, 9, membership)
+        {
+            Groups = new CatalogGroupDirectory([placement], membership, 9),
+            Ranges = new RangeCatalogState(8, [Route], metadata),
+        };
+
+        static CatalogNodeIdentity Node(string name, int id)
+        {
+            return new CatalogNodeIdentity(
+                name,
+                Id(id),
+                new Uri($"https://{name}.example:5100"),
+                new Uri($"https://{name}.example:6100"),
+                new Uri($"rediss://{name}.example:7100"));
+        }
+
+        static RangePlacementBudgetHost Host(string name, int id)
+        {
+            return new RangePlacementBudgetHost(
+                name,
+                Id(id),
+                name,
+                name,
+                true,
+                64,
+                32,
+                new RangePlacementResources(100, 100, 100, 100, 100),
+                default,
+                new RangePlacementResources(1, 1, 1, 1, 1));
+        }
+    }
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
     private static (CatalogCheckpoint State, RangeCatalogOverlay Overlay) PartialState(ulong cut, Guid target, Guid independent)
     {
         var targetRoute = new RangeRoute(Id(13), cut + 1, (UInt128)cut + 2, target, 1);
         var stable = new RangeRoute(Id(14), cut + 2, Route.End, independent, 1);
-        var overlay = new RangeCatalogOverlay(
-            Route.Id,
-            Route.Epoch,
-            Group,
-            target,
-            Id(15),
-            Id(16),
-            1,
-            1,
-            8,
-            2,
-            3,
-            4,
-            new string('a', 64),
-            "cache",
-            "cursor");
+        var overlay = new RangeCatalogOverlay(Route.Id, Route.Epoch, Group, target, Id(15), Id(16), 1, 1, 8, 2, 3, 4, new string('a', 64), "cache", "cursor");
         var ranges = State.Ranges! with
         {
             Routes = [Route with { End = (UInt128)cut + 1 }, targetRoute, stable],
@@ -189,10 +219,7 @@ public sealed class RangeObservationExchangeTests
         var state = State with
         {
             Ranges = ranges,
-            Groups = new CatalogGroupDirectory(
-                [.. State.Groups!.Placements, Placement(target, 4), Placement(independent, 6)],
-                State.Membership!,
-                State.Revision),
+            Groups = new CatalogGroupDirectory([.. State.Groups!.Placements, Placement(target, 4), Placement(independent, 6)], State.Membership!, State.Revision),
         };
         return (state, overlay);
 
@@ -202,9 +229,6 @@ public sealed class RangeObservationExchangeTests
             return new CatalogGroupPlacement(plan, revision, new CatalogGroupProof(owner, plan.OperationId, 2, 2, 1), revision + 1);
         }
     }
-
-    private static bool Valid(RangeObservation sample, TimeProvider clock) =>
-        RangeObservationSet.Valid(State, [sample, sample with { Node = "b" }, sample with { Node = "c" }], clock);
 
     private static RangeObservation Sample(FakeTimeProvider clock)
     {
@@ -228,37 +252,6 @@ public sealed class RangeObservationExchangeTests
         };
     }
 
-    private static CatalogCheckpoint Create()
-    {
-        var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Id(6), [Node("a", 1), Node("b", 2), Node("c", 3)]);
-        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
-        var plan = new CatalogGroupPlan(Id(8), Group, "a", ["a", "b", "c"]);
-        var placement = new CatalogGroupPlacement(plan, 2, new CatalogGroupProof(Group, plan.OperationId, 2, 2, 1), 3);
-        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])
-        {
-            Budget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host("a", 1), Host("b", 2), Host("c", 3)]),
-        };
-        return new CatalogCheckpoint(manifest.ClusterId, 9, membership)
-        {
-            Groups = new CatalogGroupDirectory([placement], membership, 9),
-            Ranges = new RangeCatalogState(8, [Route], metadata),
-        };
-
-        static CatalogNodeIdentity Node(string name, int id)
-        {
-            return new CatalogNodeIdentity(
-            name,
-            Id(id),
-            new Uri($"https://{name}.example:5100"),
-            new Uri($"https://{name}.example:6100"),
-            new Uri($"rediss://{name}.example:7100"));
-        }
-
-        static RangePlacementBudgetHost Host(string name, int id)
-        {
-            return new RangePlacementBudgetHost(name, Id(id), name, name, true, 64, 32, new RangePlacementResources(100, 100, 100, 100, 100), default, new RangePlacementResources(1, 1, 1, 1, 1));
-        }
-    }
-
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+    private static bool Valid(RangeObservation sample, TimeProvider clock) =>
+        RangeObservationSet.Valid(State, [sample, sample with { Node = "b" }, sample with { Node = "c" }], clock);
 }

@@ -69,7 +69,10 @@ internal static class ReplicaGroupCommitterRepair
 
         /// <summary>Runs one catch-up session per follower the last verification found answering, repairing by state transfer a follower the log cannot catch up.</summary>
         /// <param name="reporter">Logs and counts the sessions.</param>
-        /// <param name="transfers">Sends the state of the group to a follower the leader no longer retains the entries for, or whose earlier transfer was interrupted; none are sent when <see langword="null" />.</param>
+        /// <param name="transfers">
+        /// Sends the state of the group to a follower the leader no longer retains the entries for, or whose earlier transfer was interrupted; none are sent when
+        /// <see langword="null" />.
+        /// </param>
         /// <param name="cancellationToken">Cancellation token; its cancellation ends the running session by throwing.</param>
         /// <returns><see langword="true" /> when a follower was admitted to the write quorum, so the caller verifies again at once.</returns>
         /// <remarks>

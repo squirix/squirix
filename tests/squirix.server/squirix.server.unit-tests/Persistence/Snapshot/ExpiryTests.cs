@@ -86,8 +86,12 @@ public sealed class ExpiryTests : IsolatedStorageTestBase
         BinaryPrimitives.WriteInt64LittleEndian(body.AsSpan(entryStart + sizeof(byte) + sizeof(long) + sizeof(byte)), 0);
         var path = await WriteBodyAsync(body, cancellationToken);
 
-        var expected = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws((path, cancellationToken), static s => _ = new LegacyReader().LoadStrictAsync<object?>(s.path, LoadSupport.FixedUtc, s.cancellationToken).AsTask());
-        var actual = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws((path, cancellationToken), static s => _ = StoreFactory.CreateReader(16).LoadStrictAsync<object?>(s.path, LoadSupport.FixedUtc, s.cancellationToken).AsTask());
+        var expected = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
+            (path, cancellationToken),
+            static s => _ = new LegacyReader().LoadStrictAsync<object?>(s.path, LoadSupport.FixedUtc, s.cancellationToken).AsTask());
+        var actual = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
+            (path, cancellationToken),
+            static s => _ = StoreFactory.CreateReader(16).LoadStrictAsync<object?>(s.path, LoadSupport.FixedUtc, s.cancellationToken).AsTask());
 
         _ = await Assert.That(actual.Message).IsEqualTo(expected.Message);
     }

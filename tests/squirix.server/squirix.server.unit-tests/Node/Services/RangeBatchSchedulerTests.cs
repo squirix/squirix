@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Utils;
 using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -17,96 +18,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Permits for concurrent steps are independent of Raft authority.</summary>
 public sealed class RangeBatchSchedulerTests
 {
-    /// <summary>A local pause retains one recovery turn without admitting a new reservation.</summary>
-    [Test]
-    public async Task ZeroConcurrencyDrainsFrozenWorkOnly()
-    {
-        var state = Catalog();
-        var first = Candidate(state, 0, 1);
-        var second = Candidate(state, 3, 4);
-        var pending = Reserve(Reserve(state, first), second);
-        var clock = new FakeTimeProvider();
-        var scheduler = new RangeBatchScheduler(clock, 0);
-        clock.Advance(TimeSpan.FromSeconds(5));
-        scheduler.Observe(true, HandoffPressure.None);
-        _ = await Assert.That(scheduler.CanStart).IsFalse();
-        _ = await Assert.That(scheduler.TryAcquire(state, [first], "a", out _)).IsFalse();
-        using var drain = Take(scheduler, pending, first with { Phase = Phase.Frozen });
-        _ = await Assert.That(drain.AllowPrecopy).IsFalse();
-        _ = await Assert.That(scheduler.TryAcquire(pending, [second with { Phase = Phase.Frozen }], "a", out _)).IsFalse();
-    }
-
-    /// <summary>Admission stops immediately while the first bounded frozen turn still has dedicated capacity.</summary>
-    [Test]
-    public async Task PressureLimitsNewAndInflightWork()
-    {
-        var state = Catalog();
-        var first = Candidate(state, 0, 1);
-        var second = Candidate(state, 3, 4);
-        var pending = Reserve(Reserve(state, first), second);
-        var clock = new FakeTimeProvider();
-        Work[] frozenFirst = [first with { Phase = Phase.Frozen }];
-        Work[] frozenSecond = [second with { Phase = Phase.Frozen }];
-        foreach (var signal in Enum.GetValues<HandoffPressure>())
-        {
-            if (signal == HandoffPressure.None)
-                continue;
-
-            var scheduler = new RangeBatchScheduler(clock, 4);
-            for (var i = 0; i < 3; i++)
-            {
-                clock.Advance(TimeSpan.FromSeconds(1));
-                scheduler.Observe(true, HandoffPressure.None);
-            }
-
-            scheduler.Observe(true, signal);
-            _ = await Assert.That(scheduler.TryAcquire(state, [first], "a", out _)).IsFalse();
-            using (var drain = Take(scheduler, pending, frozenFirst))
-            {
-                _ = await Assert.That(drain.ReadAhead).IsEqualTo(1);
-                _ = await Assert.That(drain.AllowPrecopy).IsFalse();
-                _ = await Assert.That(scheduler.TryAcquire(pending, [second with { Phase = Phase.Frozen }], "a", out _)).IsFalse();
-            }
-
-            using var next = Take(scheduler, pending, frozenSecond);
-            _ = await Assert.That(next.Work.Identity).IsEqualTo(second.Identity);
-        }
-    }
-
-    /// <summary>Reaching the foreground budget stops planning and elective snapshots without blocking restore or voter repair.</summary>
-    [Test]
-    public async Task RecoveryKeepsCapacityAtSaturation()
-    {
-        var pressure = HandoffPressure.None;
-        var host = new RangeHostWork(_ => new CatalogHandoffLoad.Sample(pressure), new FakeTimeProvider());
-        using var first = host.AcquireStage();
-        using var second = host.AcquireStage();
-        var firstLease = await Assert.That(first).IsNotNull();
-        var secondLease = await Assert.That(second).IsNotNull();
-        pressure = HandoffPressure.Foreground | HandoffPressure.Memory | HandoffPressure.Cpu | HandoffPressure.Storage;
-        _ = await Assert.That(host.AcquirePlan()).IsNull();
-        _ = await Assert.That(host.AcquireSnapshot(false)).IsNull();
-        _ = await Assert.That(host.AcquireStage()).IsNull();
-        firstLease.Dispose();
-        _ = await Assert.That(host.AcquireStage()).IsNull();
-        secondLease.Dispose();
-        using var stage = host.AcquireStage();
-        using var learner = host.AcquireCatchUp(true);
-        using var voter = host.AcquireCatchUp(false);
-        using var capture = host.AcquireSnapshot(true);
-        using var restore = host.Rebuild.Acquire();
-        _ = await Assert.That(stage).IsNotNull();
-        _ = await Assert.That(learner).IsNotNull();
-        _ = await Assert.That(voter).IsNotNull();
-        _ = await Assert.That(capture).IsNotNull();
-        _ = await Assert.That(restore).IsNotNull();
-        _ = await Assert.That(host.AcquireCatchUp(false)).IsNull();
-        _ = await Assert.That(host.AcquireSnapshot(true)).IsNull();
-        pressure = HandoffPressure.None;
-        using var plan = host.AcquirePlan();
-        _ = await Assert.That(plan).IsNotNull();
-    }
-
     /// <summary>AR34: every shared voter stores both the source spool and target stage until cleanup.</summary>
     [Test]
     public async Task BothCopiesStayReservedUntilCleanup()
@@ -159,128 +70,41 @@ public sealed class RangeBatchSchedulerTests
         _ = await Assert.That(Reserve(cleaned, reverse).Revision).IsEqualTo(cleaned.Revision + 1);
     }
 
-    /// <summary>AR34: peer rebuild remains available under speculative and outbound snapshot pressure.</summary>
-    /// <exception cref="InvalidOperationException">The initial snapshot permit is unavailable.</exception>
+    /// <summary>Admission stops immediately while the first bounded frozen turn still has dedicated capacity.</summary>
     [Test]
-    public async Task SnapshotAndRepairReserveSeparately()
-    {
-        var host = new RangeHostWork();
-        using var snapshot = Squirix.Server.Utils.ThrowHelper.Required(host.Snapshot.Acquire(), "The initial snapshot permit is unavailable.");
-        _ = await Assert.That(host.Snapshot.Acquire()).IsNull();
-        using var first = host.Precopy.Acquire();
-        using var second = host.Precopy.Acquire();
-        using var third = host.Precopy.Acquire();
-        using var fourth = host.Precopy.Acquire();
-        _ = await Assert.That(host.Precopy.Acquire()).IsNull();
-        using var mandatory = host.Export.Acquire();
-        _ = await Assert.That(mandatory).IsNotNull();
-        using var inbound = host.Rebuild.Acquire();
-        _ = await Assert.That(inbound).IsNotNull();
-        _ = await Assert.That(host.Rebuild.Acquire()).IsNull();
-        snapshot.Dispose();
-        using var repair = host.Snapshot.Acquire();
-        _ = await Assert.That(repair).IsNotNull();
-        snapshot.Dispose();
-        _ = await Assert.That(host.Snapshot.Acquire()).IsNull();
-    }
-
-    /// <summary>A blocked sender cannot consume the next group's permit or release somebody else's work.</summary>
-    [Test]
-    public async Task StalledSenderKeepsOtherPermitsFree()
+    public async Task PressureLimitsNewAndInflightWork()
     {
         var state = Catalog();
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var scheduler = new RangeBatchScheduler(clock, 4);
-        for (var i = 0; i < 3; i++)
-        {
-            clock.Advance(TimeSpan.FromSeconds(1));
-            scheduler.Observe(true, HandoffPressure.None);
-        }
-
         var first = Candidate(state, 0, 1);
-        using var stalled = Take(scheduler, state, first);
-        _ = await Assert.That(stalled.MayReuseLocal).IsTrue();
-        var conflict = Candidate(state, 0, 2);
-        _ = await Assert.That(scheduler.TryAcquire(state, [conflict], "a", out _)).IsFalse();
-        using var reverse = Take(scheduler, state, Candidate(state, 1, 0));
-        using var shared = Take(scheduler, state, Candidate(state, 2, 1));
-        using var independent = Take(scheduler, state, Candidate(state, 3, 4));
-        _ = await Assert.That(independent.MayReuseLocal).IsFalse();
-        var last = Candidate(state, 4, 3);
-        _ = await Assert.That(scheduler.TryAcquire(state, [last], "a", out _)).IsFalse();
-        reverse.Dispose();
-        using var replacement = Take(scheduler, state, last);
-        reverse.Dispose();
-        _ = await Assert.That(scheduler.TryAcquire(state, [reverse.Work], "a", out _)).IsFalse();
-        _ = await Assert.That(scheduler.TryAcquire(state, [first], "a", out _)).IsFalse();
-    }
-
-    /// <summary>Default concurrency is one. Pressure pauses new work, while a frozen generation can still drain.</summary>
-    [Test]
-    public async Task SerialDefaultDrainsExactReservations()
-    {
-        var state = Catalog();
-        var scheduler = new RangeBatchScheduler(TimeProvider.System);
-        var first = Candidate(state, 0, 1);
-        var second = Candidate(state, 1, 0);
-        using (Take(scheduler, state, first))
-            _ = await Assert.That(scheduler.TryAcquire(state, [second], "a", out _)).IsFalse();
-
-        scheduler.Observe(false, HandoffPressure.Foreground);
-        _ = await Assert.That(scheduler.TryAcquire(state, [first], "a", out _)).IsFalse();
-        var frozen = first with { Phase = Phase.Frozen };
-        _ = await Assert.That(scheduler.TryAcquire(state, [frozen], "a", out _)).IsFalse();
-        var reserved = Reserve(state, first);
-        using var drain = Take(scheduler, reserved, frozen);
-        _ = await Assert.That(drain.AllowPrecopy).IsFalse();
-        _ = await Assert.That(drain.KeyBudget).IsLessThan(64);
-    }
-
-    /// <summary>Rotating the drain cursor prevents a repeated refusal starving other pending work.</summary>
-    [Test]
-    public async Task RefusalsRotateAcrossPendingReservations()
-    {
-        var state = Catalog();
-        var scheduler = new RangeBatchScheduler(TimeProvider.System);
-        var first = Candidate(state, 0, 1);
-        var second = Candidate(state, 1, 0);
-        state = Reserve(Reserve(state, first), second);
-        Work[] pending = [first with { Phase = Phase.Frozen }, second with { Phase = Phase.Frozen }];
-        for (var i = 0; i < 8; i++)
+        var second = Candidate(state, 3, 4);
+        var pending = Reserve(Reserve(state, first), second);
+        var clock = new FakeTimeProvider();
+        Work[] frozenFirst = [first with { Phase = Phase.Frozen }];
+        Work[] frozenSecond = [second with { Phase = Phase.Frozen }];
+        foreach (var signal in Enum.GetValues<HandoffPressure>())
         {
-            using var next = Take(scheduler, state, pending);
-            _ = await Assert.That(next.Work).IsEqualTo(pending[i % 2]);
-            scheduler.Observe(false, HandoffPressure.Quorum);
-        }
-    }
+            if (signal == HandoffPressure.None)
+                continue;
 
-    /// <summary>A pressure change during planning must veto the reservation itself on both first and later pages.</summary>
-    /// <param name="token">Cancels the scenario.</param>
-    [Test]
-    public async Task RechecksAfterPlanningBeforeReserving(CancellationToken token)
-    {
-        var state = Catalog();
-        var first = Candidate(state, 4, 0);
-        var healthy = true;
-        var plans = 0;
-        var peers = new RangeHandoffDriver.Peers(
-            static (_, _, _) => throw new InvalidOperationException(),
-            static (_, _, _) => throw new InvalidOperationException(),
-            static (_, _) => throw new InvalidOperationException("Reservation must not be submitted."),
-            static (_, _) => throw new InvalidOperationException())
-        {
-            CanReserve = (_, _) => healthy,
-            PlanAsync = (_, _, _, _) =>
+            var scheduler = new RangeBatchScheduler(clock, 4);
+            for (var i = 0; i < 3; i++)
             {
-                plans++;
-                healthy = false;
-                return Task.FromResult(new RangeBatchFrontier(null, 0, 0, false));
-            },
-        };
-        var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), "a", peers);
-        _ = await Assert.That(await driver.AdvanceAsync(state, [first], token)).IsFalse();
-        _ = await Assert.That(await driver.AdvanceAsync(state, [first], token)).IsFalse();
-        _ = await Assert.That(plans).IsEqualTo(1);
+                clock.Advance(TimeSpan.FromSeconds(1));
+                scheduler.Observe(true, HandoffPressure.None);
+            }
+
+            scheduler.Observe(true, signal);
+            _ = await Assert.That(scheduler.TryAcquire(state, [first], "a", out _)).IsFalse();
+            using (var drain = Take(scheduler, pending, frozenFirst))
+            {
+                _ = await Assert.That(drain.ReadAhead).IsEqualTo(1);
+                _ = await Assert.That(drain.AllowPrecopy).IsFalse();
+                _ = await Assert.That(scheduler.TryAcquire(pending, [second with { Phase = Phase.Frozen }], "a", out _)).IsFalse();
+            }
+
+            using var next = Take(scheduler, pending, frozenSecond);
+            _ = await Assert.That(next.Work.Identity).IsEqualTo(second.Identity);
+        }
     }
 
     /// <summary>Checks that published cursor uses current host load without requiring parent storage.</summary>
@@ -339,9 +163,7 @@ public sealed class RangeBatchSchedulerTests
             (command, _) => Task.FromResult(Apply(command.Range!)),
             static (_, _) => throw new InvalidOperationException())
         {
-            PlanAsync = (id, _, _, _) => Task.FromResult(id.After == null
-                ? new RangeBatchFrontier(cursor, 1, 200, true)
-                : new RangeBatchFrontier(null, 0, 0, false)),
+            PlanAsync = (id, _, _, _) => Task.FromResult(id.After == null ? new RangeBatchFrontier(cursor, 1, 200, true) : new RangeBatchFrontier(null, 0, 0, false)),
         };
 
         _ = await Assert.That(await Driver().AdvanceAsync(state, [first], token)).IsTrue();
@@ -375,6 +197,183 @@ public sealed class RangeBatchSchedulerTests
         {
             return state = RangeDecisionLedger.Apply(state, command, state.Revision + 1, 3);
         }
+    }
+
+    /// <summary>A pressure change during planning must veto the reservation itself on both first and later pages.</summary>
+    /// <param name="token">Cancels the scenario.</param>
+    [Test]
+    public async Task RechecksAfterPlanningBeforeReserving(CancellationToken token)
+    {
+        var state = Catalog();
+        var first = Candidate(state, 4, 0);
+        var healthy = true;
+        var plans = 0;
+        var peers = new RangeHandoffDriver.Peers(
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _, _) => throw new InvalidOperationException(),
+            static (_, _) => throw new InvalidOperationException("Reservation must not be submitted."),
+            static (_, _) => throw new InvalidOperationException())
+        {
+            CanReserve = (_, _) => healthy,
+            PlanAsync = (_, _, _, _) =>
+            {
+                plans++;
+                healthy = false;
+                return Task.FromResult(new RangeBatchFrontier(null, 0, 0, false));
+            },
+        };
+        var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), "a", peers);
+        _ = await Assert.That(await driver.AdvanceAsync(state, [first], token)).IsFalse();
+        _ = await Assert.That(await driver.AdvanceAsync(state, [first], token)).IsFalse();
+        _ = await Assert.That(plans).IsEqualTo(1);
+    }
+
+    /// <summary>Reaching the foreground budget stops planning and elective snapshots without blocking restore or voter repair.</summary>
+    [Test]
+    public async Task RecoveryKeepsCapacityAtSaturation()
+    {
+        var pressure = HandoffPressure.None;
+        var host = new RangeHostWork(_ => new CatalogHandoffLoad.Sample(pressure), new FakeTimeProvider());
+        using var first = host.AcquireStage();
+        using var second = host.AcquireStage();
+        var firstLease = await Assert.That(first).IsNotNull();
+        var secondLease = await Assert.That(second).IsNotNull();
+        pressure = HandoffPressure.Foreground | HandoffPressure.Memory | HandoffPressure.Cpu | HandoffPressure.Storage;
+        _ = await Assert.That(host.AcquirePlan()).IsNull();
+        _ = await Assert.That(host.AcquireSnapshot(false)).IsNull();
+        _ = await Assert.That(host.AcquireStage()).IsNull();
+        firstLease.Dispose();
+        _ = await Assert.That(host.AcquireStage()).IsNull();
+        secondLease.Dispose();
+        using var stage = host.AcquireStage();
+        using var learner = host.AcquireCatchUp(true);
+        using var voter = host.AcquireCatchUp(false);
+        using var capture = host.AcquireSnapshot(true);
+        using var restore = host.Rebuild.Acquire();
+        _ = await Assert.That(stage).IsNotNull();
+        _ = await Assert.That(learner).IsNotNull();
+        _ = await Assert.That(voter).IsNotNull();
+        _ = await Assert.That(capture).IsNotNull();
+        _ = await Assert.That(restore).IsNotNull();
+        _ = await Assert.That(host.AcquireCatchUp(false)).IsNull();
+        _ = await Assert.That(host.AcquireSnapshot(true)).IsNull();
+        pressure = HandoffPressure.None;
+        using var plan = host.AcquirePlan();
+        _ = await Assert.That(plan).IsNotNull();
+    }
+
+    /// <summary>Rotating the drain cursor prevents a repeated refusal starving other pending work.</summary>
+    [Test]
+    public async Task RefusalsRotateAcrossPendingReservations()
+    {
+        var state = Catalog();
+        var scheduler = new RangeBatchScheduler(TimeProvider.System);
+        var first = Candidate(state, 0, 1);
+        var second = Candidate(state, 1, 0);
+        state = Reserve(Reserve(state, first), second);
+        Work[] pending = [first with { Phase = Phase.Frozen }, second with { Phase = Phase.Frozen }];
+        for (var i = 0; i < 8; i++)
+        {
+            using var next = Take(scheduler, state, pending);
+            _ = await Assert.That(next.Work).IsEqualTo(pending[i % 2]);
+            scheduler.Observe(false, HandoffPressure.Quorum);
+        }
+    }
+
+    /// <summary>Default concurrency is one. Pressure pauses new work, while a frozen generation can still drain.</summary>
+    [Test]
+    public async Task SerialDefaultDrainsExactReservations()
+    {
+        var state = Catalog();
+        var scheduler = new RangeBatchScheduler(TimeProvider.System);
+        var first = Candidate(state, 0, 1);
+        var second = Candidate(state, 1, 0);
+        using (Take(scheduler, state, first))
+            _ = await Assert.That(scheduler.TryAcquire(state, [second], "a", out _)).IsFalse();
+
+        scheduler.Observe(false, HandoffPressure.Foreground);
+        _ = await Assert.That(scheduler.TryAcquire(state, [first], "a", out _)).IsFalse();
+        var frozen = first with { Phase = Phase.Frozen };
+        _ = await Assert.That(scheduler.TryAcquire(state, [frozen], "a", out _)).IsFalse();
+        var reserved = Reserve(state, first);
+        using var drain = Take(scheduler, reserved, frozen);
+        _ = await Assert.That(drain.AllowPrecopy).IsFalse();
+        _ = await Assert.That(drain.KeyBudget).IsLessThan(64);
+    }
+
+    /// <summary>AR34: peer rebuild remains available under speculative and outbound snapshot pressure.</summary>
+    /// <exception cref="InvalidOperationException">The initial snapshot permit is unavailable.</exception>
+    [Test]
+    public async Task SnapshotAndRepairReserveSeparately()
+    {
+        var host = new RangeHostWork();
+        using var snapshot = ThrowHelper.Required(host.Snapshot.Acquire(), "The initial snapshot permit is unavailable.");
+        _ = await Assert.That(host.Snapshot.Acquire()).IsNull();
+        using var first = host.Precopy.Acquire();
+        using var second = host.Precopy.Acquire();
+        using var third = host.Precopy.Acquire();
+        using var fourth = host.Precopy.Acquire();
+        _ = await Assert.That(host.Precopy.Acquire()).IsNull();
+        using var mandatory = host.Export.Acquire();
+        _ = await Assert.That(mandatory).IsNotNull();
+        using var inbound = host.Rebuild.Acquire();
+        _ = await Assert.That(inbound).IsNotNull();
+        _ = await Assert.That(host.Rebuild.Acquire()).IsNull();
+        snapshot.Dispose();
+        using var repair = host.Snapshot.Acquire();
+        _ = await Assert.That(repair).IsNotNull();
+        snapshot.Dispose();
+        _ = await Assert.That(host.Snapshot.Acquire()).IsNull();
+    }
+
+    /// <summary>A blocked sender cannot consume the next group's permit or release somebody else's work.</summary>
+    [Test]
+    public async Task StalledSenderKeepsOtherPermitsFree()
+    {
+        var state = Catalog();
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var scheduler = new RangeBatchScheduler(clock, 4);
+        for (var i = 0; i < 3; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            scheduler.Observe(true, HandoffPressure.None);
+        }
+
+        var first = Candidate(state, 0, 1);
+        using var stalled = Take(scheduler, state, first);
+        _ = await Assert.That(stalled.MayReuseLocal).IsTrue();
+        var conflict = Candidate(state, 0, 2);
+        _ = await Assert.That(scheduler.TryAcquire(state, [conflict], "a", out _)).IsFalse();
+        using var reverse = Take(scheduler, state, Candidate(state, 1, 0));
+        using var shared = Take(scheduler, state, Candidate(state, 2, 1));
+        using var independent = Take(scheduler, state, Candidate(state, 3, 4));
+        _ = await Assert.That(independent.MayReuseLocal).IsFalse();
+        var last = Candidate(state, 4, 3);
+        _ = await Assert.That(scheduler.TryAcquire(state, [last], "a", out _)).IsFalse();
+        reverse.Dispose();
+        using var replacement = Take(scheduler, state, last);
+        reverse.Dispose();
+        _ = await Assert.That(scheduler.TryAcquire(state, [reverse.Work], "a", out _)).IsFalse();
+        _ = await Assert.That(scheduler.TryAcquire(state, [first], "a", out _)).IsFalse();
+    }
+
+    /// <summary>A local pause retains one recovery turn without admitting a new reservation.</summary>
+    [Test]
+    public async Task ZeroConcurrencyDrainsFrozenWorkOnly()
+    {
+        var state = Catalog();
+        var first = Candidate(state, 0, 1);
+        var second = Candidate(state, 3, 4);
+        var pending = Reserve(Reserve(state, first), second);
+        var clock = new FakeTimeProvider();
+        var scheduler = new RangeBatchScheduler(clock, 0);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        scheduler.Observe(true, HandoffPressure.None);
+        _ = await Assert.That(scheduler.CanStart).IsFalse();
+        _ = await Assert.That(scheduler.TryAcquire(state, [first], "a", out _)).IsFalse();
+        using var drain = Take(scheduler, pending, first with { Phase = Phase.Frozen });
+        _ = await Assert.That(drain.AllowPrecopy).IsFalse();
+        _ = await Assert.That(scheduler.TryAcquire(pending, [second with { Phase = Phase.Frozen }], "a", out _)).IsFalse();
     }
 
     private static CatalogCheckpoint PublishCursor(CatalogCheckpoint state, out RangePlacementIntent intent)

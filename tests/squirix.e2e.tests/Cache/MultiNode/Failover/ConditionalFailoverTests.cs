@@ -20,13 +20,13 @@ public sealed class ConditionalFailoverTests
 {
     private const string CacheName = "conditional-failover";
 
-    /// <summary>The group under test, named after its owner; the test finds its leader at run time.</summary>
-    private const string Group = "nodeA";
-
     /// <summary>The number of chains completed before the leader shuts down, so the fault hits running chains.</summary>
     private const int ChainsBeforeFault = 4;
 
     private const int ChainsPerWorker = 6;
+
+    /// <summary>The group under test, named after its owner; the test finds its leader at run time.</summary>
+    private const string Group = "nodeA";
 
     /// <summary>The most keys a worker may try: a chain that fails leaves its key, and the worker goes on with a new one.</summary>
     private const int KeysPerWorker = 40;
@@ -83,7 +83,12 @@ public sealed class ConditionalFailoverTests
         var attempts = new List<EventualAttempt>();
         foreach (var key in keys)
         {
-            var read = await Eventually.SucceedsAsync((Cache: checker, Key: key), static (s, token) => s.Cache.GetValueAsync(s.Key, token), FailoverSteps.Bound, attempts, cancellationToken);
+            var read = await Eventually.SucceedsAsync(
+                (Cache: checker, Key: key),
+                static (s, token) => s.Cache.GetValueAsync(s.Key, token),
+                FailoverSteps.Bound,
+                attempts,
+                cancellationToken);
             if (read != new CacheValueResult<long>(true, 3L))
                 lost.Add($"key {key}: read {read} after the failover, expected 3");
         }
@@ -162,18 +167,23 @@ public sealed class ConditionalFailoverTests
         internal string Summary()
         {
             lock (_gate)
-                return string.Create(CultureInfo.InvariantCulture, $"{_completed.Count} completed and {Volatile.Read(ref _dropped)} dropped chains, {_violations.Count} violations");
+                return string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{_completed.Count} completed and {Volatile.Read(ref _dropped)} dropped chains, {_violations.Count} violations");
         }
 
-        private static string Describe(Exception exception) =>
-            exception is SquirixTransportException rpc ? $"{nameof(SquirixTransportException)} {rpc.StatusCode} '{rpc.Status.Detail}'" : exception.GetType().Name;
+        private static string Describe(Exception exception) => exception is SquirixTransportException rpc
+            ? $"{nameof(SquirixTransportException)} {rpc.StatusCode} '{rpc.Status.Detail}'"
+            : exception.GetType().Name;
 
         /// <summary>Determines whether a failure has a status the client SDK itself retries, or reports a commit with an unknown outcome.</summary>
         /// <param name="exception">The failure that broke a chain.</param>
         /// <returns><see langword="true" /> when the client may retry the call; otherwise <see langword="false" />.</returns>
-        private static bool IsRetryable(Exception exception) =>
-            exception is CommitOutcomeUnknownException
-                or SquirixTransportException { StatusCode: CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded or CacheTransportStatusCode.Internal or CacheTransportStatusCode.ResourceExhausted };
+        private static bool IsRetryable(Exception exception) => exception is CommitOutcomeUnknownException or SquirixTransportException
+        {
+            StatusCode: CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded or CacheTransportStatusCode.Internal
+            or CacheTransportStatusCode.ResourceExhausted,
+        };
 
         private static async ValueTask<bool> ServesAsync(ICache<long> cache, string key, CancellationToken cancellationToken)
         {
@@ -220,14 +230,17 @@ public sealed class ConditionalFailoverTests
         {
             try
             {
-                _ = Matches(key, "TryAdd 1", true, await _cache.TryAddAsync(key, 1L, cancellationToken: cancellationToken))
-                    && Matches(key, "TryAdd 9", false, await _cache.TryAddAsync(key, 9L, cancellationToken: cancellationToken))
-                    && Matches(key, "Update 2", true, await _cache.UpdateAsync(key, 2L, cancellationToken))
-                    && Matches(key, "GetOrAdd 9", 2L, (await _cache.GetOrAddAsync(key, static (_, _) => Task.FromResult(9L), cancellationToken: cancellationToken)).Value)
-                    && Matches(key, "Remove", true, await _cache.RemoveAsync(key, cancellationToken))
-                    && Matches(key, "Remove again", false, await _cache.RemoveAsync(key, cancellationToken))
-                    && Matches(key, "GetOrAdd 3", 3L, (await _cache.GetOrAddAsync(key, static (_, _) => Task.FromResult(3L), cancellationToken: cancellationToken)).Value)
-                    && Matches(key, "Get", new CacheValueResult<long>(true, 3L), await _cache.GetValueAsync(key, cancellationToken));
+                _ = Matches(key, "TryAdd 1", true, await _cache.TryAddAsync(key, 1L, cancellationToken: cancellationToken)) &&
+                    Matches(key, "TryAdd 9", false, await _cache.TryAddAsync(key, 9L, cancellationToken: cancellationToken)) &&
+                    Matches(key, "Update 2", true, await _cache.UpdateAsync(key, 2L, cancellationToken)) &&
+                    Matches(key, "GetOrAdd 9", 2L, (await _cache.GetOrAddAsync(key, static (_, _) => Task.FromResult(9L), cancellationToken: cancellationToken)).Value) &&
+                    Matches(key, "Remove", true, await _cache.RemoveAsync(key, cancellationToken)) &&
+                    Matches(key, "Remove again", false, await _cache.RemoveAsync(key, cancellationToken)) &&
+                    Matches(key, "GetOrAdd 3", 3L, (await _cache.GetOrAddAsync(key, static (_, _) => Task.FromResult(3L), cancellationToken: cancellationToken)).Value) && Matches(
+                        key,
+                        "Get",
+                        new CacheValueResult<long>(true, 3L),
+                        await _cache.GetValueAsync(key, cancellationToken));
                 return true;
             }
             catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

@@ -35,8 +35,7 @@ internal static class ReplicaGroupLoops
             await failed.ConfigureAwait(false);
     }
 
-    internal static async Task RunDynamicAsync(
-        ReplicaGroupRegistry registry, Func<string, CancellationToken, Task> start, CancellationTokenSource stopping)
+    internal static async Task RunDynamicAsync(ReplicaGroupRegistry registry, Func<string, CancellationToken, Task> start, CancellationTokenSource stopping)
     {
         var started = new HashSet<string>(StringComparer.Ordinal);
         var loops = new List<Task>();
@@ -50,10 +49,11 @@ internal static class ReplicaGroupLoops
                 {
                     if (started.Add(group))
                     {
-                        loops.Add(registry.RunLocalWorkerAsync(
-                            group,
-                            (Group: group, Start: start, Stopping: stopping),
-                            static (context, retirement) => TrackAsync(context.Group, context.Start, context.Stopping, retirement)));
+                        loops.Add(
+                            registry.RunLocalWorkerAsync(
+                                group,
+                                (Group: group, Start: start, Stopping: stopping),
+                                static (context, retirement) => TrackAsync(context.Group, context.Start, context.Stopping, retirement)));
                     }
                 }
 

@@ -20,7 +20,6 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
@@ -32,12 +31,39 @@ namespace Squirix.Server.IntegrationTests.Support;
 /// <summary>Hosts catalog voters and coordinates admission and placement for integration scenarios.</summary>
 internal static class CatalogTestHost
 {
-    internal static async Task VerifyWriteAsync(CacheWireClient client, string key, CancellationToken cancellationToken)
+    internal static async Task AssignLearnerAsync((ServerApplication First, ServerApplication Second) hosts, Guid group, string candidate, string replaced, CancellationToken token)
     {
-        await (Client: client, Request: CreateWrite(key)).WaitUntilValueAsync(
-            static (state, token) => TryWriteAsync(state.Client, state.Request, token),
-            cancellationToken);
-        await VerifyReadAsync(client, key, cancellationToken);
+        var plan = new CatalogLearnerPlan(Guid.NewGuid(), group, candidate, replaced);
+        var result = await CommitPlacementAsync(
+            hosts,
+            state => new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.AssignLearner, null, null, null, Learner: plan),
+            token);
+
+        _ = await Assert.That(result.Groups!.FindPlacement(group)!.Learner!.Plan).IsEqualTo(plan);
+    }
+
+    internal static async Task<CatalogCheckpoint> CommitPlacementAsync(
+        (ServerApplication First, ServerApplication Second) hosts,
+        Func<CatalogCheckpoint, CatalogLogCommand> command,
+        CancellationToken token)
+    {
+        ReplicaGroupCommitter? metadata = null;
+        await hosts.WaitUntilAsync(
+            pair =>
+            {
+                metadata = CatalogLeader(pair).Leader;
+                return metadata != null;
+            },
+            token);
+
+        var leader = metadata!;
+        var published = await leader.CommitCatalogAsync(command(leader.Applier.Catalog!.Current!), token);
+        var first = hosts.First.Services.Require<CatalogHostState>();
+        var second = hosts.Second.Services.Require<CatalogHostState>();
+        await (first, second, published.Revision).WaitUntilAsync(
+            static state => state.first.Current?.Revision >= state.Revision && state.second.Current?.Revision >= state.Revision,
+            token);
+        return published;
     }
 
     internal static SetEntryAsyncRequest CreateWrite(string key) => new()
@@ -48,18 +74,44 @@ internal static class CatalogTestHost
         Entry = new NodeCacheEntry<object?> { Value = "catalog-ready", Version = 1 }.MapToWire(),
     };
 
-    internal static Task<ServerApplication> StartVoterAsync(
-        ClusterIdentity identity,
-        (ClusterNode Node, ServerPeer[] Peers) members,
-        string? path,
-        string directory,
-        CancellationToken cancellationToken,
-        (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-        (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services) configuration = default) =>
-        VoterHost.StartDataVoterAsync(identity, (members.Node, members.Peers, 3), path, directory, cancellationToken, joining, (configuration.Resp, configuration.Replacement, configuration.Clock, configuration.Services, null));
+    internal static async Task EnrollHostAsync((ServerApplication First, ServerApplication Second) hosts, string node, CancellationToken token)
+    {
+        var result = await CommitPlacementAsync(
+            hosts,
+            state =>
+            {
+                var member = state.Membership!.FindNode(node)!;
+                var host = state.Ranges!.Metadata.Budget!.Hosts[0] with
+                {
+                    NodeId = node,
+                    Incarnation = member.Incarnation,
+                    Host = node,
+                    Domain = node,
+                    EnrolledAt = 0,
+                    Foreground = new RangeForegroundBudget(100000000, 0, 100000, 1000),
+                };
+                return new CatalogLogCommand(
+                    CatalogLogCommand.RangeVersion,
+                    state.ClusterId,
+                    0,
+                    0,
+                    CatalogOperation.Range,
+                    null,
+                    null,
+                    null,
+                    Range: new RangeCatalogCommand(RangeCatalogAction.EnrollHost, state.Revision, Host: host));
+            },
+            token);
+        var enrolled = result.Ranges!.Metadata.Budget!.Hosts[^1];
+        _ = await Assert.That((enrolled.NodeId, enrolled.EnrolledAt)).IsEqualTo((node, result.Revision));
+    }
 
-    internal static CatalogNodeIdentity Voter(ServerPeer peer, int disk) =>
-        new(peer.NodeId, Id(disk), peer.InterNodeUri!, peer.Uri, new UriBuilder("rediss", peer.Uri.Host, ListenPortPool.IntegrationTests.AllocatePort()).Uri);
+    internal static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    internal static bool IsNoLeader(ServerCallException exception) => exception.StatusCode == FrameStatus.Unavailable &&
+                                                                      string.Equals(exception.Message, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal);
+
+    internal static SquirixServerPeerOptions JoinSeed(ServerPeer peer) => new() { NodeId = peer.NodeId, Uri = peer.InterNodeUri! };
 
     internal static string KeyInRange(in RangeRoute range, string purpose)
     {
@@ -74,8 +126,36 @@ internal static class CatalogTestHost
         throw new InvalidOperationException("No generated test key was placed in the requested range.");
     }
 
-    internal static async Task VerifyCatchUpBarrierAsync(
-        (ServerApplication Source, ServerApplication Candidate) hosts, Guid groupId, IFollowerLog learner, CancellationToken token)
+    internal static RangePlacementWorker PlacementWorker(ServerApplication coordinator)
+    {
+        var workers = new List<RangePlacementWorker>();
+        foreach (var service in coordinator.Services.All<INodeService>())
+        {
+            if (service is RangePlacementWorker worker)
+                workers.Add(worker);
+        }
+
+        return workers.Count == 1 ? workers[0] : throw new InvalidOperationException("Expected one placement worker.");
+    }
+
+    internal static Task<ServerApplication> StartVoterAsync(
+        ClusterIdentity identity,
+        (ClusterNode Node, ServerPeer[] Peers) members,
+        string? path,
+        string directory,
+        CancellationToken cancellationToken,
+        (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
+        (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services) configuration = default) =>
+        VoterHost.StartDataVoterAsync(
+            identity,
+            (members.Node, members.Peers, 3),
+            path,
+            directory,
+            cancellationToken,
+            joining,
+            (configuration.Resp, configuration.Replacement, configuration.Clock, configuration.Services, null));
+
+    internal static async Task VerifyCatchUpBarrierAsync((ServerApplication Source, ServerApplication Candidate) hosts, Guid groupId, IFollowerLog learner, CancellationToken token)
     {
         var source = hosts.Source.Services.Require<CatalogHostState>();
         var candidate = hosts.Candidate.Services.Require<CatalogHostState>();
@@ -92,61 +172,6 @@ internal static class CatalogTestHost
         _ = await Assert.That(verified.ProofRevision > verified.Revision).IsTrue();
     }
 
-    internal static SquirixServerPeerOptions JoinSeed(ServerPeer peer) => new() { NodeId = peer.NodeId, Uri = peer.InterNodeUri! };
-
-    internal static async Task WriteToLeaderAsync(
-        (ServerApplication First, ServerApplication Second) hosts, (Uri First, Uri Second) native, string key, CancellationToken cancellationToken, SetEntryAsyncRequest? prepared = null)
-    {
-        var group = hosts.First.Services.Require<INodeLocator>().GetOwner("default", key);
-        var first = hosts.First.Services.Require<IGroupLeaderTable>();
-        var second = hosts.Second.Services.Require<IGroupLeaderTable>();
-        await (First: first, Second: second, Group: group, Native: native, Request: prepared ?? CreateWrite(key)).WaitUntilValueAsync(
-            static async (state, token) =>
-            {
-                var firstHasAuthority = state.First.HasLocalAuthority(state.Group, out _);
-                if (!firstHasAuthority && !state.Second.HasLocalAuthority(state.Group, out _))
-                    return false;
-
-                using var channel = CreateBinaryChannel(firstHasAuthority ? state.Native.First : state.Native.Second);
-                return await TryWriteAsync(new CacheWireClient(channel), state.Request, token);
-            },
-            cancellationToken);
-        using var reader = CreateBinaryChannel(first.HasLocalAuthority(group, out _) ? native.First : native.Second);
-        await VerifyReadAsync(new CacheWireClient(reader), key, cancellationToken);
-    }
-
-    internal static async Task EnrollHostAsync((ServerApplication First, ServerApplication Second) hosts, string node, CancellationToken token)
-    {
-        var result = await CommitPlacementAsync(
-            hosts,
-            state =>
-        {
-            var member = state.Membership!.FindNode(node)!;
-            var host = state.Ranges!.Metadata.Budget!.Hosts[0] with
-            {
-                NodeId = node,
-                Incarnation = member.Incarnation,
-                Host = node,
-                Domain = node,
-                EnrolledAt = 0,
-                Foreground = new RangeForegroundBudget(100000000, 0, 100000, 1000),
-            };
-            return new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.Range, null, null, null, Range: new RangeCatalogCommand(RangeCatalogAction.EnrollHost, state.Revision, Host: host));
-        },
-            token);
-        var enrolled = result.Ranges!.Metadata.Budget!.Hosts[^1];
-        _ = await Assert.That((enrolled.NodeId, enrolled.EnrolledAt)).IsEqualTo((node, result.Revision));
-    }
-
-    internal static async Task AssignLearnerAsync(
-        (ServerApplication First, ServerApplication Second) hosts, Guid group, string candidate, string replaced, CancellationToken token)
-    {
-        var plan = new CatalogLearnerPlan(Guid.NewGuid(), group, candidate, replaced);
-        var result = await CommitPlacementAsync(hosts, state => new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.AssignLearner, null, null, null, Learner: plan), token);
-
-        _ = await Assert.That(result.Groups!.FindPlacement(group)!.Learner!.Plan).IsEqualTo(plan);
-    }
-
     internal static async Task<Guid> VerifyExpansionAsync(
         (ServerApplication First, ServerApplication Second) hosts,
         ulong currentRangeRevision,
@@ -158,17 +183,13 @@ internal static class CatalogTestHost
         var plan = RangeGroupAllocation.CreateOnline(first.Genesis!.Manifest.ClusterId, Guid.NewGuid(), "n4", ["n1", "n2", "n4"]);
         var candidate = plan.GroupId;
         var expected = first.Current!.Groups!.Placements.Length + 1;
-        var coordinator = hosts.First.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) != null
-            ? hosts.First
-            : hosts.Second;
-        var worker = PlacementWorker(coordinator);
         Guid? expectedId = candidate;
         var cluster = first.Genesis.Manifest.ClusterId;
         var operation = plan.OperationId;
-        _ = await Assert.That(await worker.DeclareGroupAsync(cluster, operation, "n4", ["n4", "n1", "n2"], cancellationToken)).IsEqualTo(expectedId);
-        _ = await Assert.That(await worker.DeclareGroupAsync(cluster, operation, "n4", ["n1", "n2", "n4"], cancellationToken)).IsEqualTo(expectedId);
-        _ = await Assert.That(await worker.DeclareGroupAsync(cluster, operation, "n1", ["n1", "n2", "n4"], cancellationToken)).IsNull();
-        _ = await Assert.That(await worker.DeclareGroupAsync(Guid.NewGuid(), operation, "n4", ["n1", "n2", "n4"], cancellationToken)).IsNull();
+        _ = await Assert.That(await DeclareAsync(hosts, cluster, operation, "n4", ["n4", "n1", "n2"], cancellationToken)).IsEqualTo(expectedId);
+        _ = await Assert.That(await DeclareAsync(hosts, cluster, operation, "n4", ["n1", "n2", "n4"], cancellationToken)).IsEqualTo(expectedId);
+        _ = await Assert.That(await DeclareAsync(hosts, cluster, operation, "n1", ["n1", "n2", "n4"], cancellationToken)).IsNull();
+        _ = await Assert.That(await DeclareAsync(hosts, Guid.NewGuid(), operation, "n4", ["n1", "n2", "n4"], cancellationToken)).IsNull();
 
         // The catalog leader can be n3, which has no local log for the n1/n2/n4 placement.
         var firstGroups = (dataVoters?.First ?? hosts.First).Services.Require<ReplicaGroupRegistry>();
@@ -176,10 +197,8 @@ internal static class CatalogTestHost
         var joinedGroups = dataVoters?.Joined.Services.Require<ReplicaGroupRegistry>();
         var storageId = candidate.ToString("N");
         await (first, second, candidate, firstGroups, secondGroups, joinedGroups, storageId).WaitUntilAsync(
-            static state => state.first.Current?.Groups?.FindPlan(state.candidate) != null &&
-                            state.second.Current?.Groups?.FindPlan(state.candidate) != null &&
-                            state.firstGroups.TryGetLog(state.storageId, out _) &&
-                            state.secondGroups.TryGetLog(state.storageId, out _) &&
+            static state => state.first.Current?.Groups?.FindPlan(state.candidate) != null && state.second.Current?.Groups?.FindPlan(state.candidate) != null &&
+                            state.firstGroups.TryGetLog(state.storageId, out _) && state.secondGroups.TryGetLog(state.storageId, out _) &&
                             state.joinedGroups?.TryGetLog(state.storageId, out _) != false,
             cancellationToken);
 
@@ -200,37 +219,6 @@ internal static class CatalogTestHost
         return candidate;
     }
 
-    internal static RangePlacementWorker PlacementWorker(ServerApplication coordinator)
-    {
-        var workers = new List<RangePlacementWorker>();
-        foreach (var service in coordinator.Services.All<INodeService>())
-        {
-            if (service is RangePlacementWorker worker)
-                workers.Add(worker);
-        }
-
-        return workers.Count == 1 ? workers[0] : throw new InvalidOperationException("Expected one placement worker.");
-    }
-
-    internal static bool IsNoLeader(ServerCallException exception) =>
-        exception.StatusCode == FrameStatus.Unavailable &&
-        string.Equals(exception.Message, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal);
-
-    internal static async Task<CatalogCheckpoint> CommitPlacementAsync(
-        (ServerApplication First, ServerApplication Second) hosts, Func<CatalogCheckpoint, CatalogLogCommand> command, CancellationToken token)
-    {
-        var metadata = hosts.First.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) ??
-            hosts.Second.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) ??
-            ThrowHelper.Throw<ReplicaGroupCommitter>(new InvalidOperationException("Neither metadata voter currently holds authority."));
-
-        var published = await metadata.CommitCatalogAsync(command(metadata.Applier.Catalog!.Current!), token);
-        var first = hosts.First.Services.Require<CatalogHostState>();
-        var second = hosts.Second.Services.Require<CatalogHostState>();
-        await (first, second, published.Revision).WaitUntilAsync(
-            static state => state.first.Current?.Revision >= state.Revision && state.second.Current?.Revision >= state.Revision, token);
-        return published;
-    }
-
     internal static Task VerifyReadAsync(CacheWireClient client, string key, CancellationToken token, bool waitForCutover = false) =>
         (Client: client, Key: key, WaitForCutover: waitForCutover).WaitUntilValueAsync(
             static async (state, cancellationToken) =>
@@ -243,16 +231,93 @@ internal static class CatalogTestHost
                     _ = await Assert.That(response.Value!.StringValue).IsEqualTo("catalog-ready");
                     return true;
                 }
-                catch (ServerCallException exception) when (IsNoLeader(exception) ||
-                    (state.WaitForCutover && exception.StatusCode == FrameStatus.Unavailable &&
-                     string.Equals(exception.Message, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal)))
+                catch (ServerCallException exception) when (IsNoLeader(exception) || (state.WaitForCutover && exception.StatusCode == FrameStatus.Unavailable &&
+                                                                                      string.Equals(
+                                                                                          exception.Message,
+                                                                                          ServerOpContract.SlotTransferInProgressDetail,
+                                                                                          StringComparison.Ordinal)))
                 {
                     return false;
                 }
             },
             token);
 
-    internal static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    internal static async Task VerifyWriteAsync(CacheWireClient client, string key, CancellationToken cancellationToken)
+    {
+        await (Client: client, Request: CreateWrite(key)).WaitUntilValueAsync(static (state, token) => TryWriteAsync(state.Client, state.Request, token), cancellationToken);
+        await VerifyReadAsync(client, key, cancellationToken);
+    }
+
+    internal static CatalogNodeIdentity Voter(ServerPeer peer, int disk) => new(
+        peer.NodeId,
+        Id(disk),
+        peer.InterNodeUri!,
+        peer.Uri,
+        new UriBuilder("rediss", peer.Uri.Host, ListenPortPool.IntegrationTests.AllocatePort()).Uri);
+
+    internal static async Task WriteToLeaderAsync(
+        (ServerApplication First, ServerApplication Second) hosts,
+        (Uri First, Uri Second) native,
+        string key,
+        CancellationToken cancellationToken,
+        SetEntryAsyncRequest? prepared = null)
+    {
+        var group = hosts.First.Services.Require<INodeLocator>().GetOwner("default", key);
+        var first = hosts.First.Services.Require<IGroupLeaderTable>();
+        var second = hosts.Second.Services.Require<IGroupLeaderTable>();
+        await (First: first, Second: second, Group: group, Native: native, Request: prepared ?? CreateWrite(key)).WaitUntilValueAsync(
+            static async (state, token) =>
+            {
+                var firstHasAuthority = state.First.HasLocalAuthority(state.Group, out _);
+                if (!firstHasAuthority && !state.Second.HasLocalAuthority(state.Group, out _))
+                    return false;
+
+                using var channel = CreateBinaryChannel(firstHasAuthority ? state.Native.First : state.Native.Second);
+                return await TryWriteAsync(new CacheWireClient(channel), state.Request, token);
+            },
+            cancellationToken);
+        using var reader = CreateBinaryChannel(first.HasLocalAuthority(group, out _) ? native.First : native.Second);
+        await VerifyReadAsync(new CacheWireClient(reader), key, cancellationToken);
+    }
+
+    private static (ServerApplication Host, ReplicaGroupCommitter? Leader) CatalogLeader((ServerApplication First, ServerApplication Second) hosts)
+    {
+        var first = hosts.First.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId);
+        return first != null ? (hosts.First, first) : (hosts.Second, hosts.Second.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId));
+    }
+
+    private static async Task<Guid?> DeclareAsync(
+        (ServerApplication First, ServerApplication Second) hosts,
+        Guid cluster,
+        Guid operation,
+        string preferred,
+        string[] voters,
+        CancellationToken token)
+    {
+        Guid? result = null;
+        await hosts.WaitUntilValueAsync(
+            async (pair, cancellation) =>
+            {
+                var (host, leader) = CatalogLeader(pair);
+                if (leader?.Tenure is not { Authorized: true } tenure)
+                    return false;
+
+                try
+                {
+                    result = await PlacementWorker(host).DeclareGroupAsync(cluster, operation, preferred, voters, cancellation);
+                    return true;
+                }
+                catch (InvalidOperationException exception) when (
+                    string.Equals(exception.Message, "Placement controls require the current catalog leader.", StringComparison.Ordinal) &&
+                    (!tenure.Authorized || !ReferenceEquals(leader.Tenure, tenure)))
+                {
+                    // The read fence refused the command before append. Never retry an unknown commit here.
+                    return false;
+                }
+            },
+            token);
+        return result;
+    }
 
     private static async ValueTask<bool> TryWriteAsync(CacheWireClient client, SetEntryAsyncRequest request, CancellationToken token)
     {
@@ -269,54 +334,14 @@ internal static class CatalogTestHost
 
     internal static class VoterHost
     {
-        internal static async Task<ServerApplication[]> StartVotersAsync(params Task<ServerApplication>[] starts)
-        {
-            try
-            {
-                return await Task.WhenAll(starts);
-            }
-            catch
-            {
-                // WhenAll settles every start before we release the successful siblings.
-                var stops = new Task[starts.Length];
-                for (var i = 0; i < starts.Length; i++)
-                    stops[i] = starts[i].IsCompletedSuccessfully ? (await starts[i]).DisposeAsync().AsTask() : Task.CompletedTask;
-                await Task.WhenAll(stops);
-                throw;
-            }
-        }
-
-        internal static Task<ServerApplication> StartManualHandoffAsync(
-            ClusterIdentity identity,
-            (ClusterNode Node, ServerPeer[] Peers) members,
-            string? path,
-            string directory,
-            CancellationToken cancellationToken,
-            Action<TestServiceCollection>? configure = null,
-            (Uri? Resp, TimeProvider? Clock) options = default)
-        {
-            // The scenario drives catalog transitions across elections and restarts.
-            configure += ManualWorker.Suppress<CatalogHandoffWorker>;
-            return StartVoterAsync(identity, members, path, directory, cancellationToken, configuration: (options.Resp, null, options.Clock, configure));
-        }
-
-        internal static Task<ServerApplication> StartDataVoterAsync(
-            ClusterIdentity identity,
-            (ClusterNode Node, ServerPeer[] Peers, int Replicas) members,
-            string? path,
-            string directory,
-            CancellationToken cancellationToken,
-            (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency) configuration = default) =>
-            StartBoundVoterAsync(identity, (members.Node, members.Peers, members.Replicas, null), (path, directory), cancellationToken, joining, configuration);
-
         internal static async Task<ServerApplication> StartBoundVoterAsync(
             ClusterIdentity identity,
             (ClusterNode Node, ServerPeer[] Peers, int Replicas, int? RestoredPort) members,
             (string? Path, string Directory) paths,
             CancellationToken cancellationToken,
             (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency) configuration = default,
+            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
+                configuration = default,
             MtlsOptions? childTls = null)
         {
             var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = members.Replicas };
@@ -372,8 +397,57 @@ internal static class CatalogTestHost
 
             var application = services.BuildNode();
             await SquirixServer.ApplicationHandle.StartWithRollbackAsync(
-                application, static (node, token) => ServerHostingComposition.OpenStorageAsync(node.Services, token), cancellationToken);
+                application,
+                static (node, token) => ServerHostingComposition.OpenStorageAsync(node.Services, token),
+                cancellationToken);
             return application;
+        }
+
+        internal static Task<ServerApplication> StartDataVoterAsync(
+            ClusterIdentity identity,
+            (ClusterNode Node, ServerPeer[] Peers, int Replicas) members,
+            string? path,
+            string directory,
+            CancellationToken cancellationToken,
+            (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
+            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? RebalanceConcurrency)
+                configuration = default) => StartBoundVoterAsync(
+            identity,
+            (members.Node, members.Peers, members.Replicas, null),
+            (path, directory),
+            cancellationToken,
+            joining,
+            configuration);
+
+        internal static Task<ServerApplication> StartManualHandoffAsync(
+            ClusterIdentity identity,
+            (ClusterNode Node, ServerPeer[] Peers) members,
+            string? path,
+            string directory,
+            CancellationToken cancellationToken,
+            Action<TestServiceCollection>? configure = null,
+            (Uri? Resp, TimeProvider? Clock) options = default)
+        {
+            // The scenario drives catalog transitions across elections and restarts.
+            configure += ManualWorker.Suppress<CatalogHandoffWorker>;
+            return StartVoterAsync(identity, members, path, directory, cancellationToken, configuration: (options.Resp, null, options.Clock, configure));
+        }
+
+        internal static async Task<ServerApplication[]> StartVotersAsync(params Task<ServerApplication>[] starts)
+        {
+            try
+            {
+                return await Task.WhenAll(starts);
+            }
+            catch
+            {
+                // WhenAll settles every start before we release the successful siblings.
+                var stops = new Task[starts.Length];
+                for (var i = 0; i < starts.Length; i++)
+                    stops[i] = starts[i].IsCompletedSuccessfully ? (await starts[i]).DisposeAsync().AsTask() : Task.CompletedTask;
+                await Task.WhenAll(stops);
+                throw;
+            }
         }
     }
 
@@ -381,9 +455,10 @@ internal static class CatalogTestHost
     {
         private string? _group;
 
-        internal void Bind(TestServiceCollection services) =>
-            _ = services.RemoveAll<IReplicaBootstrapGateway>().AddSingleton<IReplicaBootstrapGateway>(
-                sp => new Gateway(this, new ReplicaBootstrapRpcGateway(sp.Require<IServerClientPool>())));
+        internal void Bind(TestServiceCollection services) => _ = services.RemoveAll<IReplicaBootstrapGateway>()
+                                                                          .AddSingleton<IReplicaBootstrapGateway>(sp => new Gateway(
+                                                                               this,
+                                                                               new ReplicaBootstrapRpcGateway(sp.Require<IServerClientPool>())));
 
         internal void Hold(string group) => Volatile.Write(ref _group, group);
 

@@ -1,56 +1,58 @@
 using System;
 using System.IO;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
 
 /// <summary>The election driver of one replica group on this node: it campaigns when the leader goes silent, leads a won term, and steps down.</summary>
 /// <remarks>
-/// <para>
-/// One caller runs <see cref="StepAsync" /> at a time, after <see cref="NextDelay" /> or when the group state wakes it; the driver is
-/// the only writer of the role, term, and authority of the group state, and every round it starts ends inside the step, with its
-/// unanswered calls canceled and awaited, so no late reply is ever counted. Terms are made durable in the group log before the driver
-/// acts on them: a pre-vote changes nothing, a candidate persists its term and its own vote through the same vote path a peer's request
-/// takes, and a higher term seen anywhere is persisted before the driver follows it.
-/// </para>
-/// <para>
-/// A follower campaigns once no leader contact or granted vote happened for the election timeout plus a seeded jitter: a pre-vote round
-/// first, then the vote round in the next term. A won term goes to the leadership, which commits a leader-term entry; authority is
-/// granted only once that entry is committed by a majority. A leader heartbeats its followers, retries the promotion until it is
-/// authorized, and steps down on a higher term or once a majority stayed silent for an election timeout, revoking its authority before
-/// it retires. A leader that stays without authority past its deadline steps down the same way and, once its retirement completes,
-/// does not campaign for a little longer than the longest normal timer, so another member can take the group; see
-/// <see cref="AuthorityDeadline" />. A leader with authority that applies no committed entry for the apply timeout, as with a full node
-/// journal, does the same: it reads the apply progress from the leadership on every tick, without the commit gate that a blocked apply
-/// holds, and it reports the timeout and revokes its authority before the retirement, which waits for that gate, starts in a later step.
-/// A leader with authority whose appends to its own group log keep failing or hang does the same after the append timeout, but only while
-/// the followers without it form a majority that answered lately: with no such majority nobody could take the group, so the leader keeps
-/// it and serves its reads. It reads the append progress from the leadership without any gate, as it does the apply progress.
-/// A static leader, which no election hands the group to, has no such deadline, and nobody else can take its group.
-/// A follower whose own apply of the group is blocked (see <see cref="ReplicaApplyBlock" />) does not campaign: it would win only to fail
-/// its start applying the committed backlog. It still votes and accepts appends, and campaigns again once its apply recovers.
-/// </para>
-/// <para>
-/// The provisional term one of the group this node owns needs no election: only the owner may lead it, so a complete log that never
-/// left it and has no committed history is led at term one at once; a recovered committed owner waits for a new election. A copy that
-/// is not complete neither leads nor campaigns nor votes. The leadership reports a
-/// failure to promote or retire as <see langword="false" />; anything it throws faults the step.
-/// </para>
+///     <para>
+///     One caller runs <see cref="StepAsync" /> at a time, after <see cref="NextDelay" /> or when the group state wakes it; the driver is
+///     the only writer of the role, term, and authority of the group state, and every round it starts ends inside the step, with its
+///     unanswered calls canceled and awaited, so no late reply is ever counted. Terms are made durable in the group log before the driver
+///     acts on them: a pre-vote changes nothing, a candidate persists its term and its own vote through the same vote path a peer's request
+///     takes, and a higher term seen anywhere is persisted before the driver follows it.
+///     </para>
+///     <para>
+///     A follower campaigns once no leader contact or granted vote happened for the election timeout plus a seeded jitter: a pre-vote round
+///     first, then the vote round in the next term. A won term goes to the leadership, which commits a leader-term entry; authority is
+///     granted only once that entry is committed by a majority. A leader heartbeats its followers, retries the promotion until it is
+///     authorized, and steps down on a higher term or once a majority stayed silent for an election timeout, revoking its authority before
+///     it retires. A leader that stays without authority past its deadline steps down the same way and, once its retirement completes,
+///     does not campaign for a little longer than the longest normal timer, so another member can take the group; see
+///     <see cref="AuthorityDeadline" />. A leader with authority that applies no committed entry for the apply timeout, as with a full node
+///     journal, does the same: it reads the apply progress from the leadership on every tick, without the commit gate that a blocked apply
+///     holds, and it reports the timeout and revokes its authority before the retirement, which waits for that gate, starts in a later step.
+///     A leader with authority whose appends to its own group log keep failing or hang does the same after the append timeout, but only while
+///     the followers without it form a majority that answered lately: with no such majority nobody could take the group, so the leader keeps
+///     it and serves its reads. It reads the append progress from the leadership without any gate, as it does the apply progress.
+///     A static leader, which no election hands the group to, has no such deadline, and nobody else can take its group.
+///     A follower whose own apply of the group is blocked (see <see cref="ReplicaApplyBlock" />) does not campaign: it would win only to fail
+///     its start applying the committed backlog. It still votes and accepts appends, and campaigns again once its apply recovers.
+///     </para>
+///     <para>
+///     The provisional term one of the group this node owns needs no election: only the owner may lead it, so a complete log that never
+///     left it and has no committed history is led at term one at once; a recovered committed owner waits for a new election. A copy that
+///     is not complete neither leads nor campaigns nor votes. The leadership reports a
+///     failure to promote or retire as <see langword="false" />; anything it throws faults the step.
+///     </para>
 /// </remarks>
 internal sealed class ReplicaGroupElection
 {
     private readonly AuthorityDeadline _deadline;
     private readonly ReplicaRpcHeader _header;
-    private readonly string[] _members;
-    private readonly IReplicaVoteGateway _votes;
     private readonly ElectionJitter _jitter;
     private readonly IReplicaLeadership _leadership;
     private readonly IFollowerLog _log;
+    private readonly string[] _members;
     private readonly ReplicaVoteRound _round;
     private readonly int _selfSlot;
     private readonly ReplicaGroupState _state;
+    private readonly IReplicaVoteGateway _votes;
     private long _armedAt;
     private bool _preferStartupLeader;
     private bool _retirePending;
@@ -65,13 +67,7 @@ internal sealed class ReplicaGroupElection
     /// <param name="members">The members of the group in slot order, this node among them.</param>
     /// <param name="header">The envelope of the vote RPCs: group, topology, and this node as sender; its term is replaced per round.</param>
     /// <exception cref="ArgumentException">This node is not a member of the group, or the state counts another number of replicas.</exception>
-    internal ReplicaGroupElection(
-        ReplicaGroupState state,
-        IFollowerLog log,
-        IReplicaVoteGateway votes,
-        IReplicaLeadership leadership,
-        string[] members,
-        in ReplicaRpcHeader header)
+    internal ReplicaGroupElection(ReplicaGroupState state, IFollowerLog log, IReplicaVoteGateway votes, IReplicaLeadership leadership, string[] members, in ReplicaRpcHeader header)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(log);
@@ -135,8 +131,7 @@ internal sealed class ReplicaGroupElection
 
     /// <summary>Gets how long the caller waits before the next step unless the group state wakes it first.</summary>
     /// <returns>The heartbeat interval while leading, retiring, or not started; otherwise the time left until this node may campaign.</returns>
-    internal TimeSpan NextDelay() =>
-        _retirePending || _state.Role == ReplicaGroupRole.Leader || !_started ? _state.Options.HeartbeatInterval : TimeLeft();
+    internal TimeSpan NextDelay() => _retirePending || _state.Role == ReplicaGroupRole.Leader || !_started ? _state.Options.HeartbeatInterval : TimeLeft();
 
     /// <summary>Runs one step of the driver.</summary>
     /// <param name="cancellationToken">Cancellation token; its cancellation ends the step by throwing.</param>
@@ -160,9 +155,8 @@ internal sealed class ReplicaGroupElection
         return true switch
         {
             _ when _state.HighestObservedTerm > status.CurrentTerm => await FollowAsync(_state.HighestObservedTerm, cancellationToken).ConfigureAwait(false),
-            _ when _state.Transfers.TakeTransfer(status.CurrentTerm, status.VotingConfiguration, out var request) is { } source &&
-                request?.Authorized != false =>
-                (await CampaignAsync(status, cancellationToken, source, request?.IntentId ?? Guid.Empty).ConfigureAwait(false)) with { TransferSourceTerm = status.CurrentTerm },
+            _ when _state.Transfers.TakeTransfer(status.CurrentTerm, status.VotingConfiguration, out var request) is { } source && request?.Authorized != false =>
+                await CampaignAsync(status, cancellationToken, source, request?.IntentId ?? Guid.Empty).ConfigureAwait(false) with { TransferSourceTerm = status.CurrentTerm },
             _ when TimeLeft() > TimeSpan.Zero => new ElectionOutcome(ElectionEvent.None, status.CurrentTerm),
             _ => await CampaignAsync(status, cancellationToken).ConfigureAwait(false),
         };
@@ -184,8 +178,7 @@ internal sealed class ReplicaGroupElection
     /// <param name="source">The retired leader for this campaign, when triggered by a transfer.</param>
     /// <param name="intent">The transfer identifier, or an empty identifier for a regular election.</param>
     /// <returns>The outcome of the campaign.</returns>
-    private async Task<ElectionOutcome> CampaignAsync(
-        FollowerLogStatus status, CancellationToken cancellationToken, string? source = null, Guid intent = default)
+    private async Task<ElectionOutcome> CampaignAsync(FollowerLogStatus status, CancellationToken cancellationToken, string? source = null, Guid intent = default)
     {
         if (!EffectiveMembership.CanCampaignIn(in status, _header.SenderNodeId))
             return Lose(ElectionEvent.PreVoteLost, status.CurrentTerm);
@@ -225,7 +218,11 @@ internal sealed class ReplicaGroupElection
         var term = Math.Max(status.CurrentTerm + 1, 2UL);
         _state.BecomePreCandidate();
         var (highest, hasQuorum) = await EffectiveMembership.RunAsync(
-            this, true, _header with { Term = term, TransferSource = source, TransferIntent = intent }, status, cancellationToken).ConfigureAwait(false);
+            this,
+            true,
+            _header with { Term = term, TransferSource = source, TransferIntent = intent },
+            status,
+            cancellationToken).ConfigureAwait(false);
         return true switch
         {
             _ when highest > status.CurrentTerm => await FollowAsync(highest, cancellationToken).ConfigureAwait(false),
@@ -285,8 +282,8 @@ internal sealed class ReplicaGroupElection
             return await LeaveAsync(term, exit, cancellationToken).ConfigureAwait(false);
 
         var offer = _state.Transfers.TakeOffer();
-        if ((offer != null || _preferStartupLeader) && _state.HasAuthority &&
-            await TargetedTransfer.RunIfReadyAsync(this, term, offer, cancellationToken).ConfigureAwait(false) is { } transfer)
+        var leader = offer != null || _preferStartupLeader;
+        if (leader && _state.HasAuthority && await TargetedTransfer.RunIfReadyAsync(this, term, offer, cancellationToken).ConfigureAwait(false) is { } transfer)
             return transfer;
 
         await _leadership.HeartbeatAsync(GroupId, cancellationToken).ConfigureAwait(false);
@@ -447,8 +444,7 @@ internal sealed class ReplicaGroupElection
             _started = true;
             _state.BecomeFollower(status.CurrentTerm, false);
             Arm();
-            if (status is { CurrentTerm: 1, LastLogIndex: 1, VotingConfiguration: { Index: 1, Term: 1 } } &&
-                _state.PreferredInitialLeader is { } preferred)
+            if (status is { CurrentTerm: 1, LastLogIndex: 1, VotingConfiguration: { Index: 1, Term: 1 } } && _state.PreferredInitialLeader is { } preferred)
             {
                 // A new catalog group gives its preferred voter a head start. Each later election uses the ordinary timers.
                 _timeouts.Startup = string.Equals(preferred, _header.SenderNodeId, StringComparison.Ordinal)
@@ -493,9 +489,7 @@ internal sealed class ReplicaGroupElection
         if (observed > term && await PersistTermAsync(observed, cancellationToken).ConfigureAwait(false) is var durable and > 0UL)
             _state.BecomeFollower(durable, false);
 
-        return retireNow
-            ? await RetireAsync(_state.Term, cancellationToken).ConfigureAwait(false)
-            : new ElectionOutcome(ElectionEvent.RetirePending, _state.Term);
+        return retireNow ? await RetireAsync(_state.Term, cancellationToken).ConfigureAwait(false) : new ElectionOutcome(ElectionEvent.RetirePending, _state.Term);
     }
 
     /// <summary>Gets the time until this node may campaign: the later of the election timeout and the end of the abstain after a given-up leadership.</summary>
@@ -545,8 +539,7 @@ internal sealed class ReplicaGroupElection
         }
 
         _state.BecomeCandidate(term);
-        var (highest, hasQuorum) = await EffectiveMembership.RunAsync(
-            this, false, _header with { Term = term }, current, cancellationToken).ConfigureAwait(false);
+        var (highest, hasQuorum) = await EffectiveMembership.RunAsync(this, false, _header with { Term = term }, current, cancellationToken).ConfigureAwait(false);
         return true switch
         {
             _ when highest > term => await FollowAsync(highest, cancellationToken).ConfigureAwait(false),
@@ -589,15 +582,15 @@ internal sealed class ReplicaGroupElection
                 var hint = election._header with { Term = term, LeaderNodeId = election._header.SenderNodeId, EffectiveVoting = voting };
                 await election._votes.SendTransferAsync(target, hint, rpc.Token).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is OperationCanceledException or Squirix.Networking.Scurry.ServerCallException or IOException or System.Net.Http.HttpRequestException or TimeoutException or InvalidOperationException)
+            catch (Exception exception) when (exception is OperationCanceledException or ServerCallException or IOException or HttpRequestException or TimeoutException
+                                                  or InvalidOperationException)
             {
                 // The retired source never names another successor. Ordinary election timers remain armed.
             }
         }
 
         private static bool CanTransferTo(ReplicaGroupElection election, ReplicaVotingRecord? voting, string member, int slot) =>
-            !string.Equals(member, election._header.SenderNodeId, StringComparison.Ordinal) &&
-            voting?.CanVoteInNewConfiguration(member) != false &&
+            !string.Equals(member, election._header.SenderNodeId, StringComparison.Ordinal) && voting?.CanVoteInNewConfiguration(member) != false &&
             election._state.ElectableContacts.CanStand(slot, election._state.Options.ElectionTimeout);
 
         private static string? SelectSuccessor(ReplicaGroupElection election, ReplicaVotingRecord? voting)
@@ -621,16 +614,54 @@ internal sealed class ReplicaGroupElection
         }
     }
 
+    private static class EffectiveMembership
+    {
+        internal static bool CanCampaignIn(in FollowerLogStatus status, string candidate) => status.VotingConfiguration is not { } config ||
+                                                                                             (config.IsJoint && config.Index > status.CommitIndex
+                                                                                                 ? config.CanVote(candidate)
+                                                                                                 : config.CanVoteInNewConfiguration(candidate));
+
+        internal static async Task<(ulong Highest, bool HasQuorum)> RunAsync(
+            ReplicaGroupElection election,
+            bool preVote,
+            ReplicaRpcHeader header,
+            FollowerLogStatus status,
+            CancellationToken cancellationToken)
+        {
+            var configuration = status.VotingConfiguration;
+            var round = configuration == null ? election._round : CreateRound(election, configuration);
+            var ownTerm = preVote ? status.CurrentTerm : header.Term;
+            var (_, highest, hasQuorum) = await round.RunAsync(
+                preVote,
+                header with { EffectiveVoting = configuration },
+                ownTerm,
+                (status.LastLogIndex, status.LastLogTerm),
+                cancellationToken).ConfigureAwait(false);
+
+            if (!hasQuorum || configuration == null)
+                return (highest, hasQuorum);
+
+            // A configuration can change while replies are in flight. Its successor must start another round.
+            var after = await election._log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+            return (Math.Max(highest, after.CurrentTerm), after.VotingConfiguration?.SameConfiguration(configuration) == true);
+        }
+
+        private static ReplicaVoteRound CreateRound(ReplicaGroupElection election, ReplicaVotingRecord configuration)
+        {
+            string[] members = [.. configuration.Members];
+            var self = Array.IndexOf(members, election._header.SenderNodeId);
+            return new ReplicaVoteRound(election._votes, members, self, election._state, configuration.Voting);
+        }
+    }
+
     private static class TargetedTransfer
     {
         internal static bool CanOffer(ReplicaGroupElection election, in FollowerLogStatus status) =>
             election._state is { RestoreStartupPreference: true, ReplicaCount: >= 3 and <= TopologyConstraints.MaxReplicaCount, PreferredInitialLeader: { } preferred } &&
             !string.Equals(preferred, election._header.SenderNodeId, StringComparison.Ordinal) &&
-            status is { LastLogIndex: 1, LastLogTerm: 1, VotingConfiguration: { Index: 1, Term: 1, IsJoint: false } voting } &&
-            voting.CanVote(preferred);
+            status is { LastLogIndex: 1, LastLogTerm: 1, VotingConfiguration: { Index: 1, Term: 1, IsJoint: false } voting } && voting.CanVote(preferred);
 
-        internal static async Task<ElectionOutcome?> RunIfReadyAsync(
-            ReplicaGroupElection election, ulong term, RangeVoluntaryTransfer? offer, CancellationToken token)
+        internal static async Task<ElectionOutcome?> RunIfReadyAsync(ReplicaGroupElection election, ulong term, RangeVoluntaryTransfer? offer, CancellationToken token)
         {
             if (!IsEligible(election, term, offer, out var preferred, out var startupSlot))
                 return null;
@@ -641,8 +672,7 @@ internal sealed class ReplicaGroupElection
             {
                 var status = await election._log.GetStatusAsync(budget.Token).ConfigureAwait(false);
                 var voting = status.VotingConfiguration;
-                if (status.CurrentTerm != term || voting is not { IsJoint: false } ||
-                    !MatchesVoting(voting, offer, preferred, startupSlot))
+                if (status.CurrentTerm != term || voting is not { IsJoint: false } || !MatchesVoting(voting, offer, preferred, startupSlot))
                 {
                     if (offer == null)
                         election._preferStartupLeader = false;
@@ -661,8 +691,7 @@ internal sealed class ReplicaGroupElection
                 election._preferStartupLeader = false;
                 election.LastExit = LeaderExit.TargetedTransfer;
                 var outcome = await election.StepDownAsync(term, true, budget.Token).ConfigureAwait(false);
-                if (outcome.Event == ElectionEvent.SteppedDown && election._state.HighestObservedTerm == term &&
-                    offer?.Authorized != false)
+                if (outcome.Event == ElectionEvent.SteppedDown && election._state.HighestObservedTerm == term && offer?.Authorized != false)
                 {
                     var hint = election._header with
                     {
@@ -687,13 +716,23 @@ internal sealed class ReplicaGroupElection
             }
         }
 
+        private static bool CanTransfer(
+            ReplicaGroupElection election,
+            in FollowerLogStatus status,
+            ReplicaVotingRecord voting,
+            string preferred,
+            int slot,
+            RangeVoluntaryTransfer? offer) => slot >= 0 && voting.CanVote(preferred) && voting.CanVote(election._header.SenderNodeId) &&
+                                              election._state.ElectableContacts.CanStand(slot, election._state.Options.ElectionTimeout) && (offer == null ||
+                                                  (status.CommitIndex >= voting.Index && election._leadership.MatchIndex(election.GroupId, slot) is { } matched &&
+                                                   matched >= status.LastLogIndex));
+
         private static bool IsEligible(ReplicaGroupElection election, ulong term, RangeVoluntaryTransfer? offer, out string preferred, out int startupSlot)
         {
             startupSlot = -1;
             preferred = string.Empty;
             if (offer != null && (!string.Equals(offer.GroupId, election.GroupId, StringComparison.Ordinal) ||
-                !string.Equals(offer.Source, election._header.SenderNodeId, StringComparison.Ordinal) ||
-                offer.Term != term || !offer.Authorized))
+                                  !string.Equals(offer.Source, election._header.SenderNodeId, StringComparison.Ordinal) || offer.Term != term || !offer.Authorized))
                 return false;
 
             preferred = offer?.Target ?? election._state.PreferredInitialLeader!;
@@ -704,59 +743,11 @@ internal sealed class ReplicaGroupElection
             return startupSlot >= 0 && election._state.ElectableContacts.CanStand(startupSlot, election._state.Options.ElectionTimeout);
         }
 
+        private static bool IsTransferFailure(Exception exception, CancellationToken token) => (exception is OperationCanceledException && !token.IsCancellationRequested) ||
+                                                                                               exception is ServerCallException or IOException or HttpRequestException
+                                                                                                   or TimeoutException;
+
         private static bool MatchesVoting(ReplicaVotingRecord voting, RangeVoluntaryTransfer? offer, string preferred, int startupSlot) =>
-            offer == null
-                ? voting is { Index: 1, Term: 1 } && voting.Members.IndexOf(preferred) == startupSlot
-                : voting.Index == offer.Configuration;
-
-        private static bool CanTransfer(
-            ReplicaGroupElection election,
-            in FollowerLogStatus status,
-            ReplicaVotingRecord voting,
-            string preferred,
-            int slot,
-            RangeVoluntaryTransfer? offer) =>
-            slot >= 0 && voting.CanVote(preferred) && voting.CanVote(election._header.SenderNodeId) &&
-            election._state.ElectableContacts.CanStand(slot, election._state.Options.ElectionTimeout) &&
-            (offer == null || (status.CommitIndex >= voting.Index &&
-                election._leadership.MatchIndex(election.GroupId, slot) is { } matched && matched >= status.LastLogIndex));
-
-        private static bool IsTransferFailure(Exception exception, CancellationToken token) =>
-            (exception is OperationCanceledException && !token.IsCancellationRequested) ||
-            exception is Squirix.Networking.Scurry.ServerCallException or IOException or System.Net.Http.HttpRequestException or TimeoutException;
-    }
-
-    private static class EffectiveMembership
-    {
-        internal static bool CanCampaignIn(in FollowerLogStatus status, string candidate) =>
-            status.VotingConfiguration is not { } config ||
-            (config.IsJoint && config.Index > status.CommitIndex ? config.CanVote(candidate) : config.CanVoteInNewConfiguration(candidate));
-
-        internal static async Task<(ulong Highest, bool HasQuorum)> RunAsync(
-            ReplicaGroupElection election,
-            bool preVote,
-            ReplicaRpcHeader header,
-            FollowerLogStatus status,
-            CancellationToken cancellationToken)
-        {
-            var configuration = status.VotingConfiguration;
-            var round = configuration == null ? election._round : CreateRound(election, configuration);
-            var ownTerm = preVote ? status.CurrentTerm : header.Term;
-            var (_, highest, hasQuorum) = await round.RunAsync(preVote, header with { EffectiveVoting = configuration }, ownTerm, (status.LastLogIndex, status.LastLogTerm), cancellationToken).ConfigureAwait(false);
-
-            if (!hasQuorum || configuration == null)
-                return (highest, hasQuorum);
-
-            // A configuration can change while replies are in flight. Its successor must start another round.
-            var after = await election._log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-            return (Math.Max(highest, after.CurrentTerm), after.VotingConfiguration?.SameConfiguration(configuration) == true);
-        }
-
-        private static ReplicaVoteRound CreateRound(ReplicaGroupElection election, ReplicaVotingRecord configuration)
-        {
-            string[] members = [.. configuration.Members];
-            var self = Array.IndexOf(members, election._header.SenderNodeId);
-            return new ReplicaVoteRound(election._votes, members, self, election._state, configuration.Voting);
-        }
+            offer == null ? voting is { Index: 1, Term: 1 } && voting.Members.IndexOf(preferred) == startupSlot : voting.Index == offer.Configuration;
     }
 }

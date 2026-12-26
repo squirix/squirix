@@ -25,11 +25,16 @@ internal sealed class OwnerRouteMetrics
     }
 
     internal Counter<long>? DirectRequests { get; }
+
     internal Counter<long>? OwnerForwards { get; }
-    internal Counter<long>? RespRequests { get; }
-    internal Counter<long>? RespRedirects { get; }
+
     internal Counter<long>? RespAskReplies { get; }
+
     internal Counter<long>? RespAskingRequests { get; }
+
+    internal Counter<long>? RespRedirects { get; }
+
+    internal Counter<long>? RespRequests { get; }
 
     internal void ObserveRespReply(ReadOnlySpan<byte> reply)
     {

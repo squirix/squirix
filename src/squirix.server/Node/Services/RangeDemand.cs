@@ -22,13 +22,16 @@ internal sealed record RangeDemand(
     long[] Histogram,
     RangeDemandKey[] Keys)
 {
-    /// <summary>Gets or initializes the elapsed service time in ticks. Replication, client execution and transfer can overlap.</summary>
-    internal long ServiceTicks { get; init; }
     internal long ApplyTicks { get; init; }
-    internal long TransferTicks { get; init; }
 
     internal RangeLoadBin[] Bins { get; init; } = [];
 
     internal long Completed => Reads + Writes;
+
     internal long? P99Ticks => RangeDemandSketch.TryP99(Histogram, out var ticks) ? ticks : null;
+
+    /// <summary>Gets or initializes the elapsed service time in ticks. Replication, client execution and transfer can overlap.</summary>
+    internal long ServiceTicks { get; init; }
+
+    internal long TransferTicks { get; init; }
 }

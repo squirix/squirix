@@ -19,28 +19,6 @@ public sealed class DistributedCacheProcessTests
     [ClassDataSource<DistributedCacheProcessFixture>(Shared = SharedType.PerClass)]
     public required DistributedCacheProcessFixture Fixture { get; init; }
 
-    /// <summary>Verifies the blocking adapter operations share state with the asynchronous adapter over TLS.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Timeout(60_000)]
-    public async Task SynchronousOperationsShareServerState(CancellationToken cancellationToken)
-    {
-        await using var provider = DistributedCacheProcessFixture.CreateProvider(Fixture.Uri);
-        var cache = provider.GetRequiredService<IDistributedCache>();
-        const string key = "blocking-operations";
-        var options = new DistributedCacheEntryOptions { SlidingExpiration = TimeSpan.FromMinutes(1) };
-
-        var missing = SeedWithSynchronousCalls(cache, key, options);
-        _ = await Assert.That(missing).IsNull();
-        var seeded = await cache.GetAsync(key, cancellationToken);
-        _ = await Assert.That(seeded.AsSpan().SequenceEqual(new byte[] { 12, 34 })).IsTrue();
-
-        await cache.SetAsync(key, [56, 78], options, cancellationToken);
-        var updated = ReadAndRemoveSynchronously(cache, key);
-        _ = await Assert.That(updated.AsSpan().SequenceEqual(new byte[] { 56, 78 })).IsTrue();
-        _ = await Assert.That(await cache.GetAsync(key, cancellationToken)).IsNull();
-    }
-
     /// <summary>A cancelled write leaves an empty stored value distinguishable from a miss.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -140,23 +118,6 @@ public sealed class DistributedCacheProcessTests
         _ = await Assert.That(replacement).IsEqualTo("replacement");
     }
 
-    /// <summary>A warm write takes ownership of its wire bytes before returning to the caller.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Timeout(60_000)]
-    public async Task WarmSetOwnsItsPayload(CancellationToken cancellationToken)
-    {
-        await using var provider = DistributedCacheProcessFixture.CreateProvider(Fixture.Uri);
-        var cache = provider.GetRequiredService<IDistributedCache>();
-        _ = await cache.GetAsync("warm", cancellationToken);
-        byte[] bytes = [0, 255, 128];
-        var write = cache.SetAsync("owned", bytes, new DistributedCacheEntryOptions(), CancellationToken.None);
-        bytes[0] = 42;
-        await write;
-        var stored = await cache.GetAsync("owned", cancellationToken);
-        _ = await Assert.That(stored.AsSpan().SequenceEqual(new byte[] { 0, 255, 128 })).IsTrue();
-    }
-
     /// <summary>Large values returned by both client transports own their data after the TLS reply completes.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -179,13 +140,43 @@ public sealed class DistributedCacheProcessTests
         _ = await Assert.That(synchronous.AsSpan().SequenceEqual(expected)).IsTrue();
     }
 
-    [SuppressMessage("Usage", "MA0045", Justification = "This phase exercises the synchronous adapter methods.")]
-    private static byte[]? SeedWithSynchronousCalls(IDistributedCache cache, string key, DistributedCacheEntryOptions options)
+    /// <summary>Verifies the blocking adapter operations share state with the asynchronous adapter over TLS.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(60_000)]
+    public async Task SynchronousOperationsShareServerState(CancellationToken cancellationToken)
     {
-        var missing = cache.Get(key);
-        cache.Refresh(key);
-        cache.Set(key, [12, 34], options);
-        return missing;
+        await using var provider = DistributedCacheProcessFixture.CreateProvider(Fixture.Uri);
+        var cache = provider.GetRequiredService<IDistributedCache>();
+        const string key = "blocking-operations";
+        var options = new DistributedCacheEntryOptions { SlidingExpiration = TimeSpan.FromMinutes(1) };
+
+        var missing = SeedWithSynchronousCalls(cache, key, options);
+        _ = await Assert.That(missing).IsNull();
+        var seeded = await cache.GetAsync(key, cancellationToken);
+        _ = await Assert.That(seeded.AsSpan().SequenceEqual(new byte[] { 12, 34 })).IsTrue();
+
+        await cache.SetAsync(key, [56, 78], options, cancellationToken);
+        var updated = ReadAndRemoveSynchronously(cache, key);
+        _ = await Assert.That(updated.AsSpan().SequenceEqual(new byte[] { 56, 78 })).IsTrue();
+        _ = await Assert.That(await cache.GetAsync(key, cancellationToken)).IsNull();
+    }
+
+    /// <summary>A warm write takes ownership of its wire bytes before returning to the caller.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(60_000)]
+    public async Task WarmSetOwnsItsPayload(CancellationToken cancellationToken)
+    {
+        await using var provider = DistributedCacheProcessFixture.CreateProvider(Fixture.Uri);
+        var cache = provider.GetRequiredService<IDistributedCache>();
+        _ = await cache.GetAsync("warm", cancellationToken);
+        byte[] bytes = [0, 255, 128];
+        var write = cache.SetAsync("owned", bytes, new DistributedCacheEntryOptions(), CancellationToken.None);
+        bytes[0] = 42;
+        await write;
+        var stored = await cache.GetAsync("owned", cancellationToken);
+        _ = await Assert.That(stored.AsSpan().SequenceEqual(new byte[] { 0, 255, 128 })).IsTrue();
     }
 
     [SuppressMessage("Usage", "MA0045", Justification = "This phase exercises the synchronous adapter methods.")]
@@ -195,6 +186,15 @@ public sealed class DistributedCacheProcessTests
         var value = cache.Get(key);
         cache.Remove(key);
         return value;
+    }
+
+    [SuppressMessage("Usage", "MA0045", Justification = "This phase exercises the synchronous adapter methods.")]
+    private static byte[]? SeedWithSynchronousCalls(IDistributedCache cache, string key, DistributedCacheEntryOptions options)
+    {
+        var missing = cache.Get(key);
+        cache.Refresh(key);
+        cache.Set(key, [12, 34], options);
+        return missing;
     }
 
     private static async Task WaitForL2Async(IDistributedCache cache, string key, bool expectedPresence, CancellationToken cancellationToken)

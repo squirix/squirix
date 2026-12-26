@@ -18,13 +18,13 @@ namespace Squirix.Server.Node.Services;
 /// </remarks>
 internal sealed class ReplicaExpiryQuorum
 {
-    private readonly ulong _term;
-    private readonly ReplicaVotingConfiguration _voting;
-    private readonly int _leaderSlot;
-    private readonly TimeProvider _timer;
-    private readonly TimeSpan _lifetime;
     private readonly Lock _gate = new();
+    private readonly int _leaderSlot;
+    private readonly TimeSpan _lifetime;
     private readonly Sample[] _samples;
+    private readonly ulong _term;
+    private readonly TimeProvider _timer;
+    private readonly ReplicaVotingConfiguration _voting;
 
     internal ReplicaExpiryQuorum(ulong term, in ReplicaVotingConfiguration voting, int leaderSlot, TimeProvider timer, TimeSpan lifetime)
     {
@@ -38,8 +38,8 @@ internal sealed class ReplicaExpiryQuorum
 
     internal void Observe(int slot, in FollowerLogAppendResult reply)
     {
-        if (!_voting.Contains(slot) || slot == _leaderSlot || !reply.Success || reply.CurrentTerm != _term ||
-            reply.ObservedUtcTicks <= 0 || reply.ObservedUtcTicks > DateTime.MaxValue.Ticks || reply.SentTimestamp <= 0)
+        if (!_voting.Contains(slot) || slot == _leaderSlot || !reply.Success || reply.CurrentTerm != _term || reply.ObservedUtcTicks <= 0 ||
+            reply.ObservedUtcTicks > DateTime.MaxValue.Ticks || reply.SentTimestamp <= 0)
             return;
 
         lock (_gate)
@@ -89,18 +89,19 @@ internal sealed class ReplicaExpiryQuorum
         // CommittableIndex selects the largest value supported by a quorum. Invert the upper endpoints for the opposite order.
         var earliest = _voting.CommittableIndex(lower);
         var latest = ulong.MaxValue - _voting.CommittableIndex(inverted);
-        var bounded = earliest != 0 && latest >= earliest && latest <= ulong.CreateChecked(DateTime.MaxValue.Ticks) &&
-            latest - earliest <= ulong.CreateChecked(_lifetime.Ticks);
+        var bounded = earliest != 0 && latest >= earliest && latest <= ulong.CreateChecked(DateTime.MaxValue.Ticks) && latest - earliest <= ulong.CreateChecked(_lifetime.Ticks);
         if (bounded)
             return new DateTime(long.CreateChecked(latest), DateTimeKind.Utc);
 
         var followers = _voting.Voters & ~(1UL << _leaderSlot);
         var evidence = (group, _term, _leaderSlot, _voting.OldVoters, _voting.NewVoters, missing & followers, stale & followers, now.Ticks, earliest, latest, _lifetime.Ticks);
-        _ = Isolated.Run((logger, evidence), static state =>
-        {
-            if (state.logger.IsEnabled(ServerLogLevel.Warning))
-                Events.ClockRefusal.Write(state.logger, ServerLogLevel.Warning, null, state.evidence);
-        });
+        _ = Isolated.Run(
+            (logger, evidence),
+            static state =>
+            {
+                if (state.logger.IsEnabled(ServerLogLevel.Warning))
+                    Events.ClockRefusal.Write(state.logger, ServerLogLevel.Warning, null, state.evidence);
+            });
         throw new ServerCallException(
             FrameStatus.Unavailable,
             ServerOpContract.ExpirationPendingDetail,

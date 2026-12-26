@@ -17,15 +17,11 @@ internal sealed partial class CatalogHandoffPeerClient
 {
     internal static RangeBatchFrontier Planned(RangePeerFrame request, RangePeerFrame reply)
     {
-        var invalid = request.Action != RangePeerAction.Plan || !request.IsRequest() || !Matches(request, reply) ||
-            reply.Record != null || !reply.Bytes.IsEmpty || reply.Precopy || reply.MaximumKeys != request.MaximumKeys ||
-            reply.ByteBudget != request.ByteBudget || reply.PlannedKeys < 0 || reply.PlannedKeys > request.MaximumKeys ||
-            reply.Length < 0 || (reply.Length == 0) != (reply.PlannedKeys == 0) ||
-            (reply.PlannedKeys > 1 && reply.Length > request.ByteBudget) || reply is { Through: not null, PlannedKeys: 0 } ||
-            !(request.Identity with { Through = reply.Through }).IsValid();
-        return invalid
-            ? throw ServerOpContract.SlotTransferInProgress()
-            : new RangeBatchFrontier(reply.Through, reply.PlannedKeys, reply.Length, reply.Through != null);
+        var invalid = request.Action != RangePeerAction.Plan || !request.IsRequest() || !Matches(request, reply) || reply.Record != null || !reply.Bytes.IsEmpty || reply.Precopy ||
+                      reply.MaximumKeys != request.MaximumKeys || reply.ByteBudget != request.ByteBudget || reply.PlannedKeys < 0 || reply.PlannedKeys > request.MaximumKeys ||
+                      reply.Length < 0 || reply.Length == 0 != (reply.PlannedKeys == 0) || (reply.PlannedKeys > 1 && reply.Length > request.ByteBudget) ||
+                      reply is { Through: not null, PlannedKeys: 0 } || !(request.Identity with { Through = reply.Through }).IsValid();
+        return invalid ? throw ServerOpContract.SlotTransferInProgress() : new RangeBatchFrontier(reply.Through, reply.PlannedKeys, reply.Length, reply.Through != null);
     }
 
     internal static async Task<Stream> ReceiveExportAsync(
@@ -57,10 +53,8 @@ internal sealed partial class CatalogHandoffPeerClient
                     Session = session,
                 };
                 var reply = await send(request, token).ConfigureAwait(false);
-                if (reply == null || !Matches(request, reply) || reply.Record == null ||
-                    !freeze.Encode().AsSpan().SequenceEqual(reply.Record.Encode()) ||
-                    reply.Length < 0 || reply.Length > maximumExportLength ||
-                    (part != 0 && length != reply.Length) ||
+                if (reply == null || !Matches(request, reply) || reply.Record == null || !freeze.Encode().AsSpan().SequenceEqual(reply.Record.Encode()) || reply.Length < 0 ||
+                    reply.Length > maximumExportLength || (part != 0 && length != reply.Length) ||
                     reply.Bytes.Length != Math.Min(HandoffFields.ImageChunkBytes, reply.Length - output.Position))
                     throw ServerOpContract.SlotTransferInProgress();
 
@@ -83,62 +77,6 @@ internal sealed partial class CatalogHandoffPeerClient
             throw;
         }
     }
-
-    internal RangeHandoffDriver.Peers RangePeers(CatalogHostState catalog, ReplicaGroupCommitters committers, RangeReservationLoad? load) =>
-        new(
-            async (group, id, token) => (await DiscoverAsync(catalog, group, id, token).ConfigureAwait(false)).Frame.Record,
-            (command, precopy, token) => AppendRangeAsync(catalog, command, precopy, token),
-            (command, token) =>
-            {
-                if (committers.FindAuthorized(CatalogLogCommand.GroupId) is not { } leader)
-                    throw ServerOpContract.SlotTransferInProgress();
-
-                if (command.Range is not { Action: RangeCatalogAction.Reserve, Change: { IsTransfer: true } change } reservation)
-                    return leader.CommitCatalogAsync(command, token);
-
-                var state = catalog.Current;
-                return state != null && state.Revision == reservation.ExpectedRevision && leader.Tenure is { Authorized: true } tenure && load != null
-                    ? leader.CommitCatalogAsync(command, load.Fence(state, tenure, change.Plan), token)
-                    : throw ServerOpContract.SlotTransferInProgress();
-            },
-            async (freeze, token) =>
-            {
-                var leader = await DiscoverAsync(catalog, freeze.Group, freeze.Identity, token).ConfigureAwait(false);
-                if (leader.Frame.Record == null || !freeze.Encode().AsSpan().SequenceEqual(leader.Frame.Record.Encode()))
-                    throw ServerOpContract.SlotTransferInProgress();
-
-                if (catalog.Current is not { } state)
-                    throw ServerOpContract.SlotTransferInProgress();
-
-                var limit = state.Ranges?.Metadata.Budget?.TransferBytes(state, freeze.Group, freeze.Identity.Target) ?? 0;
-                return await ReceiveExportAsync(
-                    freeze,
-                    leader.Frame.Term,
-                    (request, ct) => ContactRangeAsync(leader.Node, request, ct),
-                    token,
-                    limit).ConfigureAwait(false);
-            })
-        {
-            GrantAsync = (proof, token) => AdvanceGrantAsync(catalog, proof, token),
-            CanReserve = (state, plan) => catalog.Current?.Revision == state.Revision &&
-                committers.FindAuthorized(CatalogLogCommand.GroupId)?.Tenure is { Authorized: true } tenure &&
-                load?.Allows(state, tenure.Term, plan) == true,
-            GeometryAsync = (proof, token) => AdvanceGeometryAsync(catalog, proof, token),
-            RetirementAsync = (group, revision, token) => ProveRetirementAsync(catalog, group, revision, token),
-            PlanAsync = async (id, maximumKeys, byteBudget, token) =>
-            {
-                var request = new RangePeerFrame
-                {
-                    Action = RangePeerAction.Plan,
-                    Group = id.Parent.Owner,
-                    Identity = id,
-                    MaximumKeys = maximumKeys,
-                    ByteBudget = byteBudget,
-                };
-                var leader = await DiscoverAsync(catalog, request.Group, id, token, request).ConfigureAwait(false);
-                return Planned(request, leader.Frame);
-            },
-        };
 
     internal async Task<RangePeerFrame?> ContactRangeAsync(string node, RangePeerFrame request, CancellationToken token)
     {
@@ -163,8 +101,10 @@ internal sealed partial class CatalogHandoffPeerClient
         {
             return null;
         }
-        catch (ServerCallException error) when (error.StatusCode == FrameStatus.ResourceExhausted &&
-            string.Equals(error.FindTrailer(StaleOwnerMarkers.ErrorCodeMetadataKey), SquirixErrorMapper.ToPublicCode(SquirixErrorCode.TooManyRequests), StringComparison.Ordinal))
+        catch (ServerCallException error) when (error.StatusCode == FrameStatus.ResourceExhausted && string.Equals(
+                                                    error.FindTrailer(StaleOwnerMarkers.ErrorCodeMetadataKey),
+                                                    SquirixErrorMapper.ToPublicCode(SquirixErrorCode.TooManyRequests),
+                                                    StringComparison.Ordinal))
         {
             // The participant is waiting for its local apply backlog. The worker retries the same durable attempt.
             token.ThrowIfCancellationRequested();
@@ -181,17 +121,67 @@ internal sealed partial class CatalogHandoffPeerClient
         }
     }
 
-    private static bool Matches(RangePeerFrame request, RangePeerFrame reply) =>
-        reply.Term != 0 && (request.Term == 0 || reply.Term == request.Term) && reply.Group == request.Group &&
-        reply.Identity == request.Identity && (reply.Action == request.Action ||
-            (request.Action == RangePeerAction.Append && reply.Action == RangePeerAction.StageTooLarge &&
-             request.Record is { Step: RangeTransferStep.Chunk, Sequence: 0 } && reply.Record == null &&
-             reply.Bytes.IsEmpty && reply is { Length: 0, Precopy: false }) ||
-            (request.Action == RangePeerAction.Export && reply.Action == RangePeerAction.ExportTooLarge &&
-             request.Part == 0 && reply.Bytes.IsEmpty && reply is { Length: 0, Precopy: false })) &&
-        reply.Part == request.Part && reply.Session == request.Session &&
-        (reply.Record == null || (reply.Record.Identity == request.Identity && reply.Record.Group == request.Group &&
-            reply.Record.Position.Term <= reply.Term && (request.Action != RangePeerAction.Append || reply.Record.Position.Term == reply.Term)));
+    internal RangeHandoffDriver.Peers RangePeers(CatalogHostState catalog, ReplicaGroupCommitters committers, RangeReservationLoad? load) => new(
+        async (group, id, token) => (await DiscoverAsync(catalog, group, id, token).ConfigureAwait(false)).Frame.Record,
+        (command, precopy, token) => AppendRangeAsync(catalog, command, precopy, token),
+        (command, token) =>
+        {
+            if (committers.FindAuthorized(CatalogLogCommand.GroupId) is not { } leader)
+                throw ServerOpContract.SlotTransferInProgress();
+
+            if (command.Range is not { Action: RangeCatalogAction.Reserve, Change: { IsTransfer: true } change } reservation)
+                return leader.CommitCatalogAsync(command, token);
+
+            var state = catalog.Current;
+            return state != null && state.Revision == reservation.ExpectedRevision && leader.Tenure is { Authorized: true } tenure && load != null
+                ? leader.CommitCatalogAsync(command, load.Fence(state, tenure, change.Plan), token)
+                : throw ServerOpContract.SlotTransferInProgress();
+        },
+        async (freeze, token) =>
+        {
+            var leader = await DiscoverAsync(catalog, freeze.Group, freeze.Identity, token).ConfigureAwait(false);
+            if (leader.Frame.Record == null || !freeze.Encode().AsSpan().SequenceEqual(leader.Frame.Record.Encode()))
+                throw ServerOpContract.SlotTransferInProgress();
+
+            if (catalog.Current is not { } state)
+                throw ServerOpContract.SlotTransferInProgress();
+
+            var limit = state.Ranges?.Metadata.Budget?.TransferBytes(state, freeze.Group, freeze.Identity.Target) ?? 0;
+            return await ReceiveExportAsync(freeze, leader.Frame.Term, (request, ct) => ContactRangeAsync(leader.Node, request, ct), token, limit).ConfigureAwait(false);
+        })
+    {
+        GrantAsync = (proof, token) => AdvanceGrantAsync(catalog, proof, token),
+        CanReserve = (state, plan) => catalog.Current?.Revision == state.Revision && committers.FindAuthorized(CatalogLogCommand.GroupId)?.Tenure is { Authorized: true } tenure &&
+                                      load?.Allows(state, tenure.Term, plan) == true,
+        GeometryAsync = (proof, token) => AdvanceGeometryAsync(catalog, proof, token),
+        RetirementAsync = (group, revision, token) => ProveRetirementAsync(catalog, group, revision, token),
+        PlanAsync = async (id, maximumKeys, byteBudget, token) =>
+        {
+            var request = new RangePeerFrame
+            {
+                Action = RangePeerAction.Plan,
+                Group = id.Parent.Owner,
+                Identity = id,
+                MaximumKeys = maximumKeys,
+                ByteBudget = byteBudget,
+            };
+            var leader = await DiscoverAsync(catalog, request.Group, id, token, request).ConfigureAwait(false);
+            return Planned(request, leader.Frame);
+        },
+    };
+
+    private static bool Matches(RangePeerFrame request, RangePeerFrame reply) => reply.Term != 0 && (request.Term == 0 || reply.Term == request.Term) &&
+                                                                                 reply.Group == request.Group && reply.Identity == request.Identity &&
+                                                                                 (reply.Action == request.Action ||
+                                                                                  (request.Action == RangePeerAction.Append && reply.Action == RangePeerAction.StageTooLarge &&
+                                                                                   request.Record is { Step: RangeTransferStep.Chunk, Sequence: 0 } && reply.Record == null &&
+                                                                                   reply.Bytes.IsEmpty && reply is { Length: 0, Precopy: false }) ||
+                                                                                  (request.Action == RangePeerAction.Export && reply.Action == RangePeerAction.ExportTooLarge &&
+                                                                                   request.Part == 0 && reply.Bytes.IsEmpty && reply is { Length: 0, Precopy: false })) &&
+                                                                                 reply.Part == request.Part && reply.Session == request.Session && (reply.Record == null ||
+                                                                                     (reply.Record.Identity == request.Identity && reply.Record.Group == request.Group &&
+                                                                                      reply.Record.Position.Term <= reply.Term && (request.Action != RangePeerAction.Append ||
+                                                                                          reply.Record.Position.Term == reply.Term)));
 
     private async Task<RangeTransferRecord> AppendRangeAsync(CatalogHostState catalog, RangeTransferRecord command, bool precopy, CancellationToken token)
     {
@@ -222,9 +212,7 @@ internal sealed partial class CatalogHandoffPeerClient
         RangePeerFrame? plan = null)
     {
         var state = catalog.Current;
-        if ((plan == null
-                ? RangeHandoffProof.Find(state, identity) is not { Released: 0 }
-                : !plan.IsRequest() || !RangeParticipant.Planning.CanPlan(state, identity)) ||
+        if ((plan == null ? RangeHandoffProof.Find(state, identity) is not { Released: 0 } : !plan.IsRequest() || !RangeParticipant.Planning.CanPlan(state, identity)) ||
             state?.Groups?.FindPlacement(group) is not { } placement)
             throw ServerOpContract.SlotTransferInProgress();
 

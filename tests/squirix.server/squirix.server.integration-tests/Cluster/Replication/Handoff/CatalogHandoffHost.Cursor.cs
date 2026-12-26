@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
@@ -28,9 +31,9 @@ internal static partial class CatalogHandoffHost
         private readonly (ClusterIdentity Identity, ClusterNode[] Nodes, ServerPeer[] Peers) _network;
         private readonly (string Manifest, string Directory) _paths;
         private readonly ((ServerApplication App, Uri Address)[] Hosts, CatalogNodeIdentity[] Voters, ReplicaNetworkFaults? Faults, bool UseResp) _settings;
+        private int? _concurrency;
 
         private Action<TestServiceCollection> _schedule = ManualWorker.Suppress<CatalogHandoffWorker>;
-        private int? _concurrency;
 
         internal CursorHosts(
             (ClusterIdentity Identity, ClusterNode[] Nodes, ServerPeer[] Peers) network,
@@ -42,9 +45,9 @@ internal static partial class CatalogHandoffHost
             _settings = settings;
         }
 
-        internal string StorageDirectory => _paths.Directory;
-
         internal TimeProvider? Clock { get; set; }
+
+        internal string StorageDirectory => _paths.Directory;
 
         internal bool UseFastElections { get; init; }
 
@@ -52,48 +55,6 @@ internal static partial class CatalogHandoffHost
         {
             _concurrency = concurrency;
             _schedule = configure;
-        }
-
-        internal async Task StartAllAsync(CancellationToken token, bool recovering = false)
-        {
-            using var timing = new StageTiming(recovering ? "recovery" : "startup");
-
-            // Await every startup, including on failure, before the fixture disposes any hosts.
-            var starts = new Task[_network.Nodes.Length];
-            for (var index = 0; index < starts.Length; index++)
-                starts[index] = OpenNodeAsync(index, token, recovering);
-
-            await Task.WhenAll(starts);
-        }
-
-        internal Task RestartAsync(Uri endpoint, CancellationToken token) => OpenNodeAsync(Array.FindIndex(_network.Nodes, node => node.Uri == endpoint), token);
-
-        internal async Task<string[]> StopVotersAsync()
-        {
-            using var timing = new StageTiming("stop-all");
-            var volumes = new string[_settings.Hosts.Length];
-            for (var index = 0; index < _settings.Hosts.Length; index++)
-            {
-                if (_settings.Hosts[index].App == null)
-                    throw new InvalidOperationException("A full stop requires all voters to be running.");
-                volumes[index] = Path.Join(_paths.Directory, _network.Nodes[index].NodeId);
-            }
-
-            await TransferRunner.StopHostsAsync(_settings.Hosts);
-            return volumes;
-        }
-
-        internal async Task RestartWithoutGenesisAsync(CancellationToken token, PartitionBallots? trace = null)
-        {
-            _ = await StopVotersAsync();
-            File.Delete(_paths.Manifest);
-            if (trace != null)
-            {
-                trace.MarkHeal();
-                _settings.Faults!.Recovery = trace;
-            }
-
-            await StartAllAsync(token, true);
         }
 
         internal async Task OpenNodeAsync(int slot, CancellationToken token, bool recovering = false)
@@ -133,15 +94,57 @@ internal static partial class CatalogHandoffHost
                 (_settings.Faults?.Bind(node.NodeId, _schedule) ?? _schedule)(services);
             }
         }
+
+        internal Task RestartAsync(Uri endpoint, CancellationToken token) => OpenNodeAsync(Array.FindIndex(_network.Nodes, node => node.Uri == endpoint), token);
+
+        internal async Task RestartWithoutGenesisAsync(CancellationToken token, PartitionBallots? trace = null)
+        {
+            _ = await StopVotersAsync();
+            File.Delete(_paths.Manifest);
+            if (trace != null)
+            {
+                trace.MarkHeal();
+                _settings.Faults!.Recovery = trace;
+            }
+
+            await StartAllAsync(token, true);
+        }
+
+        internal async Task StartAllAsync(CancellationToken token, bool recovering = false)
+        {
+            using var timing = new StageTiming(recovering ? "recovery" : "startup");
+
+            // Await every startup, including on failure, before the fixture disposes any hosts.
+            var starts = new Task[_network.Nodes.Length];
+            for (var index = 0; index < starts.Length; index++)
+                starts[index] = OpenNodeAsync(index, token, recovering);
+
+            await Task.WhenAll(starts);
+        }
+
+        internal async Task<string[]> StopVotersAsync()
+        {
+            using var timing = new StageTiming("stop-all");
+            var volumes = new string[_settings.Hosts.Length];
+            for (var index = 0; index < _settings.Hosts.Length; index++)
+            {
+                if (_settings.Hosts[index].App == null)
+                    throw new InvalidOperationException("A full stop requires all voters to be running.");
+                volumes[index] = Path.Join(_paths.Directory, _network.Nodes[index].NodeId);
+            }
+
+            await TransferRunner.StopHostsAsync(_settings.Hosts);
+            return volumes;
+        }
     }
 
     private static partial class CursorHandoff
     {
-        private const string PrefixValue = "durable-prefix";
-        private const string NativeBefore = "native-before-freeze";
-        private const string RespBefore = "resp-before-freeze";
         private const string NativeAfter = "native-after-move";
+        private const string NativeBefore = "native-before-freeze";
+        private const string PrefixValue = "durable-prefix";
         private const string RespAfter = "resp-after-move";
+        private const string RespBefore = "resp-before-freeze";
 
         internal static async Task RunAsync(
             (ServerApplication App, Uri Address)[] hosts,
@@ -162,7 +165,7 @@ internal static partial class CatalogHandoffHost
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             await WaitForCatalogAsync(metadata, view.Revision, token);
             await PutNativeAsync(pair.Source, keys.Prefix, PrefixValue, token);
-            var boundary = HandoffBoundary.FromKey(CursorWire.Cache, System.Text.Encoding.UTF8.GetBytes(keys.Prefix));
+            var boundary = HandoffBoundary.FromKey(CursorWire.Cache, Encoding.UTF8.GetBytes(keys.Prefix));
             var plan = Guid.NewGuid();
             var prefix = await ReserveRangeAsync(metadata, parent, target, plan, null, boundary, token);
             metadata = await ReleaseSetupAsync(hosts, metadata, prefix, token);
@@ -200,15 +203,6 @@ internal static partial class CatalogHandoffHost
             {
                 return cursor == CursorSchedule.AfterPublication ? CreateRace.FindAsync(hosts, groups, null, token) : SeparateAsync(hosts, groups, control.Faults, token);
             }
-        }
-
-        private static async Task<RangeDecision> VerifyPrefixAsync(CatalogCheckpoint released, RangeTransferIdentity prefix, RangeRoute parent)
-        {
-            var first = Proof(released, prefix);
-            _ = await Assert.That(first.Released).IsGreaterThan(first.Published);
-            _ = await Assert.That(first.Published).IsGreaterThan(first.Decision);
-            _ = await Assert.That(released.Ranges!.Routes[1]).IsEqualTo(parent);
-            return first;
         }
 
         private static async Task ReplaceAfterPublicationAsync(
@@ -265,14 +259,23 @@ internal static partial class CatalogHandoffHost
             return (pair.Source, target);
         }
 
+        private static async Task<RangeDecision> VerifyPrefixAsync(CatalogCheckpoint released, RangeTransferIdentity prefix, RangeRoute parent)
+        {
+            var first = Proof(released, prefix);
+            _ = await Assert.That(first.Released).IsGreaterThan(first.Published);
+            _ = await Assert.That(first.Published).IsGreaterThan(first.Decision);
+            _ = await Assert.That(released.Ranges!.Routes[1]).IsEqualTo(parent);
+            return first;
+        }
+
         private sealed record CursorKeys(string Prefix, string NativeTail, string RespTail, string Missing)
         {
             internal static CursorKeys For(in RangeRoute range)
             {
-                var selected = new System.Collections.Generic.SortedDictionary<ulong, string>();
+                var selected = new SortedDictionary<ulong, string>();
                 for (var i = 0; i < 65536 && selected.Count < 4; i++)
                 {
-                    var key = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"cursor-{i}");
+                    var key = string.Create(CultureInfo.InvariantCulture, $"cursor-{i}");
                     var hash = RangePartitioner.Hash(key);
                     if (hash >= range.Start && hash < range.End)
                         selected[hash] = key;

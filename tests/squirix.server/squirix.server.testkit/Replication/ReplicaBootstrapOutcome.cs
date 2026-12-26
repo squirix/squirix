@@ -17,12 +17,13 @@ internal readonly record struct ReplicaBootstrapOutcome(ReplicaBootstrapResult R
 
     /// <summary>Gets the name of the state the member reported, as the log prints it.</summary>
     /// <exception cref="InvalidOperationException">The state is not a named value.</exception>
-    internal string MemberStateName => MemberState switch
-    {
-        GroupMemberState.Unseeded => "unseeded",
-        GroupMemberState.Complete => "complete",
-        GroupMemberState.Incomplete => "incomplete",
-        null => "not reported",
-        _ => throw new InvalidOperationException("Unsupported group member state."),
-    };
+    internal string MemberStateName =>
+        MemberState switch
+        {
+            GroupMemberState.Unseeded => "unseeded",
+            GroupMemberState.Complete => "complete",
+            GroupMemberState.Incomplete => "incomplete",
+            null => "not reported",
+            _ => throw new InvalidOperationException("Unsupported group member state."),
+        };
 }

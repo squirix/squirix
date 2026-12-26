@@ -6,8 +6,8 @@ namespace Squirix.ProtocolModel;
 /// <summary>Checks the catalog projection for a bounded contiguous reservation and its per-slot progress.</summary>
 public sealed partial class SlotRangeTrace
 {
-    private readonly Dictionary<int, SlotRangeObservation> _slots = [];
     private readonly Dictionary<int, Guid> _destinations = [];
+    private readonly Dictionary<int, SlotRangeObservation> _slots = [];
 
     /// <summary>Initializes a new instance of the <see cref="SlotRangeTrace" /> class from a committed map.</summary>
     /// <param name="initial">The slots under observation before any reservation.</param>
@@ -18,53 +18,21 @@ public sealed partial class SlotRangeTrace
             _slots.Add(slot.Slot, slot);
     }
 
-    /// <summary>Models a compare-and-reserve of the entire range.</summary>
-    /// <param name="start">First included slot.</param>
-    /// <param name="end">First excluded slot.</param>
-    /// <param name="source">Expected current owner.</param>
-    /// <param name="target">Requested destination.</param>
-    /// <param name="epoch">Expected owner epoch for each slot.</param>
-    /// <param name="claim">Catalog position of the reservation.</param>
-    /// <returns>Whether the model accepted the reservation.</returns>
-    public bool Reserve(int start, int end, Guid source, Guid target, ulong epoch, ulong claim)
+    /// <summary>Checks that the serving map and unfinished work match at this boundary.</summary>
+    /// <param name="observed">Server observations for every modeled slot.</param>
+    /// <returns>Whether the observations agree with the model.</returns>
+    public bool Accepts(IReadOnlyList<SlotRangeObservation> observed)
     {
-        if (start >= end || source == target || claim == 0)
+        ArgumentNullException.ThrowIfNull(observed);
+        if (observed.Count != _slots.Count)
             return false;
 
-        // A new range cannot use either participant of an unfinished reservation.
-        foreach (var (slot, destination) in _destinations)
+        var seen = new HashSet<int>();
+        for (var i = 0; i < observed.Count; i++)
         {
-            var owner = _slots[slot].Owner;
-            if (owner == source || owner == target || destination == source || destination == target)
+            var entry = observed[i];
+            if (!seen.Add(entry.Slot) || !_slots.TryGetValue(entry.Slot, out var expected) || entry != expected)
                 return false;
-        }
-
-        return ReserveRange(start, end, source, target, epoch, claim);
-    }
-
-    /// <summary>Reserve disjoint range ordinals even when another range shares the same participant groups.</summary>
-    /// <param name="start">First included slot.</param>
-    /// <param name="end">First excluded slot.</param>
-    /// <param name="source">Expected current owner.</param>
-    /// <param name="target">Requested destination.</param>
-    /// <param name="epoch">Expected owner epoch for each slot.</param>
-    /// <param name="claim">Catalog position of the reservation.</param>
-    /// <returns>Whether the model accepted the reservation.</returns>
-    public bool ReserveRange(int start, int end, Guid source, Guid target, ulong epoch, ulong claim)
-    {
-        if (start >= end || source == target || source == Guid.Empty || target == Guid.Empty || claim == 0)
-            return false;
-
-        for (var slot = start; slot < end; slot++)
-        {
-            if (!_slots.TryGetValue(slot, out var current) || current.Owner != source || current.Epoch != epoch || current.Claim != 0)
-                return false;
-        }
-
-        for (var slot = start; slot < end; slot++)
-        {
-            _slots[slot] = _slots[slot] with { Claim = claim };
-            _destinations.Add(slot, target);
         }
 
         return true;
@@ -124,21 +92,53 @@ public sealed partial class SlotRangeTrace
         return true;
     }
 
-    /// <summary>Checks that the serving map and unfinished work match at this boundary.</summary>
-    /// <param name="observed">Server observations for every modeled slot.</param>
-    /// <returns>Whether the observations agree with the model.</returns>
-    public bool Accepts(IReadOnlyList<SlotRangeObservation> observed)
+    /// <summary>Models a compare-and-reserve of the entire range.</summary>
+    /// <param name="start">First included slot.</param>
+    /// <param name="end">First excluded slot.</param>
+    /// <param name="source">Expected current owner.</param>
+    /// <param name="target">Requested destination.</param>
+    /// <param name="epoch">Expected owner epoch for each slot.</param>
+    /// <param name="claim">Catalog position of the reservation.</param>
+    /// <returns>Whether the model accepted the reservation.</returns>
+    public bool Reserve(int start, int end, Guid source, Guid target, ulong epoch, ulong claim)
     {
-        ArgumentNullException.ThrowIfNull(observed);
-        if (observed.Count != _slots.Count)
+        if (start >= end || source == target || claim == 0)
             return false;
 
-        var seen = new HashSet<int>();
-        for (var i = 0; i < observed.Count; i++)
+        // A new range cannot use either participant of an unfinished reservation.
+        foreach (var (slot, destination) in _destinations)
         {
-            var entry = observed[i];
-            if (!seen.Add(entry.Slot) || !_slots.TryGetValue(entry.Slot, out var expected) || entry != expected)
+            var owner = _slots[slot].Owner;
+            if (owner == source || owner == target || destination == source || destination == target)
                 return false;
+        }
+
+        return ReserveRange(start, end, source, target, epoch, claim);
+    }
+
+    /// <summary>Reserve disjoint range ordinals even when another range shares the same participant groups.</summary>
+    /// <param name="start">First included slot.</param>
+    /// <param name="end">First excluded slot.</param>
+    /// <param name="source">Expected current owner.</param>
+    /// <param name="target">Requested destination.</param>
+    /// <param name="epoch">Expected owner epoch for each slot.</param>
+    /// <param name="claim">Catalog position of the reservation.</param>
+    /// <returns>Whether the model accepted the reservation.</returns>
+    public bool ReserveRange(int start, int end, Guid source, Guid target, ulong epoch, ulong claim)
+    {
+        if (start >= end || source == target || source == Guid.Empty || target == Guid.Empty || claim == 0)
+            return false;
+
+        for (var slot = start; slot < end; slot++)
+        {
+            if (!_slots.TryGetValue(slot, out var current) || current.Owner != source || current.Epoch != epoch || current.Claim != 0)
+                return false;
+        }
+
+        for (var slot = start; slot < end; slot++)
+        {
+            _slots[slot] = _slots[slot] with { Claim = claim };
+            _destinations.Add(slot, target);
         }
 
         return true;

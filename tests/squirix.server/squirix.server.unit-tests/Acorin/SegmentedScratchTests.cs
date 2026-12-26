@@ -22,83 +22,6 @@ public sealed class SegmentedScratchTests
     private const int OffloadedBytes = 64 << 20;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
 
-    /// <summary>One segment can spill, read and sync while another segment's flush is blocked.</summary>
-    [Test]
-    public async Task StalledSegmentDoesNotBlockAnotherSegment()
-    {
-        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
-        var store = payloads.BackingStore!;
-        var routes = FindRoutes(store);
-        var first = routes[0];
-        var second = routes[1];
-        var value = new byte[OffloadedBytes];
-        "offloaded"u8.CopyTo(value);
-        using var release = new ManualResetEventSlim();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        first.Segment.BeforeExtentFlush = () =>
-        {
-            _ = entered.TrySetResult();
-            if (!release.Wait(Timeout, CancellationToken.None))
-                throw new TimeoutException("Timed out waiting to release the stalled segment.");
-        };
-
-        var firstWrite = Task.Factory.StartNew(() => store.Set(first.Key, value), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        var secondWrite = Task.CompletedTask;
-        try
-        {
-            await entered.Task.WaitAsync(Timeout, TimeProvider.System, CancellationToken.None);
-            secondWrite = Task.Factory.StartNew(
-                () =>
-                {
-                    store.Set(second.Key, value);
-                    second.Segment.Sync();
-                },
-                CancellationToken.None,
-                TaskCreationOptions.LongRunning,
-                TaskScheduler.Default);
-
-            await secondWrite.WaitAsync(Timeout, TimeProvider.System, CancellationToken.None);
-            var size = store.Get(second.Key, [], 0, out var resident, second.Hash);
-            _ = await Assert.That(size).IsEqualTo(OffloadedBytes);
-            _ = await Assert.That(resident).IsFalse();
-            _ = await Assert.That(ReadsPrefix(store, in second, "offloaded"u8)).IsTrue();
-        }
-        finally
-        {
-            release.Set();
-            await Task.WhenAll(firstWrite, secondWrite).WaitAsync(Timeout, TimeProvider.System, CancellationToken.None);
-            first.Segment.BeforeExtentFlush = null;
-        }
-
-        _ = await Assert.That(store.Get(first.Key, [], 0, out _)).IsEqualTo(OffloadedBytes);
-    }
-
-    /// <summary>The first segment's backing allocation reduces the write budget available to the second segment.</summary>
-    [Test]
-    public async Task ScratchQuotaIsSharedAcrossSegments()
-    {
-        const long budget = 128L << 20;
-        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), budget);
-        var store = payloads.BackingStore!;
-        var routes = FindRoutes(store);
-        var first = routes[0];
-        var second = routes[1];
-        var value = new byte[OffloadedBytes];
-        store.Set(second.Key, "before"u8);
-        store.Flush();
-        store.Set(first.Key, value);
-        var allocated = store.AllocatedBackingBytes;
-
-        _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws((Store: store, second.Key, Value: value), static state => state.Store.Set(state.Key, state.Value));
-
-        _ = await Assert.That(store.AllocatedBackingBytes).IsEqualTo(allocated);
-        _ = await Assert.That(allocated is > OffloadedBytes and < budget).IsTrue();
-        _ = await Assert.That(store.Get(first.Key, [], 0, out var resident)).IsEqualTo(OffloadedBytes);
-        _ = await Assert.That(resident).IsFalse();
-        var previous = MemoryStore.OwnedRecords.Read(store, second.Key, 0, second.Hash);
-        _ = await Assert.That(previous.AsSpan().SequenceEqual("before"u8)).IsTrue();
-    }
-
     /// <summary>All eight segments spill records and reconcile their live bytes after compaction.</summary>
     [Test]
     public async Task CompactionPreservesSpilledValues()
@@ -137,6 +60,38 @@ public sealed class SegmentedScratchTests
 
         _ = await Assert.That(store.AllocatedBackingBytes).IsEqualTo(backingBytes);
         _ = await Assert.That(backingBytes < before).IsTrue();
+    }
+
+    /// <summary>A full volume during flush isolates one segment and allows committed writes to fall back.</summary>
+    [Test]
+    public async Task FullVolumeFaultIsScopedToOneSegment()
+    {
+        const string failure = "Injected full volume during flush.";
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        var store = payloads.BackingStore!;
+        var routes = FindRoutes(store);
+        var first = routes[0];
+        var second = routes[1];
+        first.Segment.BeforeExtentFlush = static () => throw new IOException(
+            failure,
+            OperatingSystem.IsWindows() ? ScratchCapacityException.WindowsDiskFull : ScratchCapacityException.UnixNoSpace);
+
+        first.Segment.Set(first.Hash, first.Key, new byte[4 << 20], 0);
+        var sync = NodeExceptionAssert.For<IOException>().Throws(first.Segment, static segment => segment.Sync());
+        _ = await Assert.That(sync.Message).IsEqualTo(failure);
+        _ = NodeExceptionAssert.For<IOException>().Throws(first, static route => _ = route.Segment.GetUnderResidentStripe(route.Hash, route.Key, [], 0, out _));
+        var rejected = NodeExceptionAssert.For<ScratchCapacityException>().Throws(first, static route => route.Segment.Set(route.Hash, route.Key, "new"u8, 0));
+        _ = await Assert.That(rejected.SegmentUnavailable).IsTrue();
+
+        _ = await Assert.That(payloads.TryWriteKeyed(first.Key, [], new byte[OffloadedBytes], true, first.Hash)).IsFalse();
+        _ = await Assert.That(payloads.TryWriteKeyed(second.Key, [], "healthy"u8, true, second.Hash)).IsTrue();
+
+        second.Segment.Set(second.Hash, second.Key, new byte[1 << 20], 0);
+        _ = await Assert.That(MemoryStore.ScratchMaintenance.Run(store, 0).Published).IsTrue();
+        _ = await Assert.That(second.Segment.GetUnderResidentStripe(second.Hash, second.Key, [], 0, out _)).IsEqualTo(1 << 20);
+
+        var shutdown = NodeExceptionAssert.For<IOException>().Throws(first.Segment, static segment => segment.Dispose());
+        _ = await Assert.That(shutdown.Message).IsEqualTo(failure);
     }
 
     /// <summary>Private scratch mirrors are charged once and the resident layout retains its capacity.</summary>
@@ -191,42 +146,81 @@ public sealed class SegmentedScratchTests
         _ = await Assert.That(observed.Count).IsEqualTo(expectedSegments);
     }
 
-    /// <summary>A full volume during flush isolates one segment and allows committed writes to fall back.</summary>
+    /// <summary>The first segment's backing allocation reduces the write budget available to the second segment.</summary>
     [Test]
-    public async Task FullVolumeFaultIsScopedToOneSegment()
+    public async Task ScratchQuotaIsSharedAcrossSegments()
     {
-        const string failure = "Injected full volume during flush.";
+        const long budget = 128L << 20;
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), budget);
+        var store = payloads.BackingStore!;
+        var routes = FindRoutes(store);
+        var first = routes[0];
+        var second = routes[1];
+        var value = new byte[OffloadedBytes];
+        store.Set(second.Key, "before"u8);
+        store.Flush();
+        store.Set(first.Key, value);
+        var allocated = store.AllocatedBackingBytes;
+
+        _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws((Store: store, second.Key, Value: value), static state => state.Store.Set(state.Key, state.Value));
+
+        _ = await Assert.That(store.AllocatedBackingBytes).IsEqualTo(allocated);
+        _ = await Assert.That(allocated is > OffloadedBytes and < budget).IsTrue();
+        _ = await Assert.That(store.Get(first.Key, [], 0, out var resident)).IsEqualTo(OffloadedBytes);
+        _ = await Assert.That(resident).IsFalse();
+        var previous = MemoryStore.OwnedRecords.Read(store, second.Key, 0, second.Hash);
+        _ = await Assert.That(previous.AsSpan().SequenceEqual("before"u8)).IsTrue();
+    }
+
+    /// <summary>One segment can spill, read and sync while another segment's flush is blocked.</summary>
+    [Test]
+    public async Task StalledSegmentDoesNotBlockAnotherSegment()
+    {
         using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var store = payloads.BackingStore!;
         var routes = FindRoutes(store);
         var first = routes[0];
         var second = routes[1];
-        first.Segment.BeforeExtentFlush = static () => throw new IOException(
-            failure,
-            OperatingSystem.IsWindows() ? ScratchCapacityException.WindowsDiskFull : ScratchCapacityException.UnixNoSpace);
+        var value = new byte[OffloadedBytes];
+        "offloaded"u8.CopyTo(value);
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.Segment.BeforeExtentFlush = () =>
+        {
+            _ = entered.TrySetResult();
+            if (!release.Wait(Timeout, CancellationToken.None))
+                throw new TimeoutException("Timed out waiting to release the stalled segment.");
+        };
 
-        first.Segment.Set(first.Hash, first.Key, new byte[4 << 20], 0);
-        var sync = NodeExceptionAssert.For<IOException>().Throws(first.Segment, static segment => segment.Sync());
-        _ = await Assert.That(sync.Message).IsEqualTo(failure);
-        _ = NodeExceptionAssert.For<IOException>().Throws(first, static route => _ = route.Segment.GetUnderResidentStripe(route.Hash, route.Key, [], 0, out _));
-        var rejected = NodeExceptionAssert.For<ScratchCapacityException>().Throws(first, static route => route.Segment.Set(route.Hash, route.Key, "new"u8, 0));
-        _ = await Assert.That(rejected.SegmentUnavailable).IsTrue();
+        var firstWrite = Task.Factory.StartNew(() => store.Set(first.Key, value), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var secondWrite = Task.CompletedTask;
+        try
+        {
+            await entered.Task.WaitAsync(Timeout, TimeProvider.System, CancellationToken.None);
+            secondWrite = Task.Factory.StartNew(
+                () =>
+                {
+                    store.Set(second.Key, value);
+                    second.Segment.Sync();
+                },
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
 
-        _ = await Assert.That(payloads.TryWriteKeyed(first.Key, [], new byte[OffloadedBytes], true, first.Hash)).IsFalse();
-        _ = await Assert.That(payloads.TryWriteKeyed(second.Key, [], "healthy"u8, true, second.Hash)).IsTrue();
+            await secondWrite.WaitAsync(Timeout, TimeProvider.System, CancellationToken.None);
+            var size = store.Get(second.Key, [], 0, out var resident, second.Hash);
+            _ = await Assert.That(size).IsEqualTo(OffloadedBytes);
+            _ = await Assert.That(resident).IsFalse();
+            _ = await Assert.That(ReadsPrefix(store, in second, "offloaded"u8)).IsTrue();
+        }
+        finally
+        {
+            release.Set();
+            await Task.WhenAll(firstWrite, secondWrite).WaitAsync(Timeout, TimeProvider.System, CancellationToken.None);
+            first.Segment.BeforeExtentFlush = null;
+        }
 
-        second.Segment.Set(second.Hash, second.Key, new byte[1 << 20], 0);
-        _ = await Assert.That(MemoryStore.ScratchMaintenance.Run(store, 0).Published).IsTrue();
-        _ = await Assert.That(second.Segment.GetUnderResidentStripe(second.Hash, second.Key, [], 0, out _)).IsEqualTo(1 << 20);
-
-        var shutdown = NodeExceptionAssert.For<IOException>().Throws(first.Segment, static segment => segment.Dispose());
-        _ = await Assert.That(shutdown.Message).IsEqualTo(failure);
-    }
-
-    private static bool ReadsPrefix(MemoryStore store, in KeyRoute route, ReadOnlySpan<byte> expected)
-    {
-        Span<byte> prefix = stackalloc byte[expected.Length];
-        return MemoryStore.OwnedRecords.TryReadPrefix(store, route.Key, prefix, route.Hash) && prefix.SequenceEqual(expected);
+        _ = await Assert.That(store.Get(first.Key, [], 0, out _)).IsEqualTo(OffloadedBytes);
     }
 
     private static KeyRoute[] FindRoutes(MemoryStore store)
@@ -260,6 +254,12 @@ public sealed class SegmentedScratchTests
         }
 
         return true;
+    }
+
+    private static bool ReadsPrefix(MemoryStore store, in KeyRoute route, ReadOnlySpan<byte> expected)
+    {
+        Span<byte> prefix = stackalloc byte[expected.Length];
+        return MemoryStore.OwnedRecords.TryReadPrefix(store, route.Key, prefix, route.Hash) && prefix.SequenceEqual(expected);
     }
 
     private readonly record struct KeyRoute(byte[] Key, ulong Hash, DiskStore Segment);

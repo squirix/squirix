@@ -8,17 +8,17 @@ namespace Squirix.Server.Storage.Replication;
 
 /// <summary>Operations of a state transfer: marks a copy incomplete, completes it at a snapshot, and captures the snapshot a leader sends.</summary>
 /// <remarks>
-/// <para>
-/// The caller holds the log gate. Every metadata record of a transfer is published to both slots through the mirrored path, like the member
-/// state changes of the first start, so damage to one slot cannot roll the mark back. Recovery never writes the member state: it keeps whatever
-/// the newest valid record holds.
-/// </para>
-/// <para>
-/// An unseeded copy, which lost its disk, takes a transfer only from a leader that checked the term ceiling. It stays unseeded, and
-/// votes for nobody, for the whole transfer: the begin writes nothing. The completion writes, in its one complete record, the leader's term
-/// and a vote for the leader, so the copy cannot vote a second time in a term it may have voted in before the loss. A transfer cut short
-/// leaves the copy unseeded.
-/// </para>
+///     <para>
+///     The caller holds the log gate. Every metadata record of a transfer is published to both slots through the mirrored path, like the member
+///     state changes of the first start, so damage to one slot cannot roll the mark back. Recovery never writes the member state: it keeps whatever
+///     the newest valid record holds.
+///     </para>
+///     <para>
+///     An unseeded copy, which lost its disk, takes a transfer only from a leader that checked the term ceiling. It stays unseeded, and
+///     votes for nobody, for the whole transfer: the begin writes nothing. The completion writes, in its one complete record, the leader's term
+///     and a vote for the leader, so the copy cannot vote a second time in a term it may have voted in before the loss. A transfer cut short
+///     leaves the copy unseeded.
+///     </para>
 /// </remarks>
 internal static class FollowerLogStateInstall
 {
@@ -36,10 +36,11 @@ internal static class FollowerLogStateInstall
         {
             (false, _) => FollowerLogRefusal.NotReady,
             (true, true) => FollowerLogRefusal.TopologyMismatch,
-            _ when journal.RangeCluster != null && (transfer.Index != transfer.Snapshot.LastIncludedIndex ||
-                transfer.Leader.Term < transfer.Snapshot.LastIncludedTerm) => FollowerLogRefusal.NotReady,
+            _ when journal.RangeCluster != null && (transfer.Index != transfer.Snapshot.LastIncludedIndex || transfer.Leader.Term < transfer.Snapshot.LastIncludedTerm) =>
+                FollowerLogRefusal.NotReady,
             _ when RefusesLeaderVoting(journal, owner, in transfer.Leader) => FollowerLogRefusal.TopologyMismatch,
-            _ => RefuseTransfer(in meta, in transfer.Leader, (transfer.Index, FollowerLogAppend.EffectiveCommitIndex(owner))) ?? RefuseSnapshot(journal, owner, in transfer.Snapshot),
+            _ => RefuseTransfer(in meta, in transfer.Leader, (transfer.Index, FollowerLogAppend.EffectiveCommitIndex(owner))) ??
+                 RefuseSnapshot(journal, owner, in transfer.Snapshot),
         };
         if (refusal != null || meta.MemberState == GroupMemberState.Unseeded)
             return refusal;
@@ -93,19 +94,137 @@ internal static class FollowerLogStateInstall
         return GroupSnapshotInstallResult.Installed;
     }
 
-    private static async Task ReplaceStateAsync(FollowerLogJournal journal, IFollowerLogContext owner, GroupSnapshot snapshot, StateInstallLeader leader)
+    private static GroupLogMetadata AdoptedTerm(in GroupLogMetadata meta, in StateInstallLeader leader) => true switch
     {
+        _ when meta.MemberState == GroupMemberState.Unseeded => meta with { CurrentTerm = leader.Term, VotedFor = leader.NodeId },
+        _ when leader.Term > meta.CurrentTerm => meta with { CurrentTerm = leader.Term, VotedFor = string.Empty },
+        _ => meta,
+    };
+
+    private static bool HasOutcomeBeyond(IReadOnlyList<GroupIdempotencyRecord> outcomes, ulong lastIncludedIndex)
+    {
+        for (var i = 0; i < outcomes.Count; i++)
+        {
+            if (outcomes[i].LogIndex > lastIncludedIndex)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasUnresolvedOutcome(IReadOnlyList<GroupIdempotencyRecord> outcomes)
+    {
+        for (var i = 0; i < outcomes.Count; i++)
+        {
+            if (outcomes[i].ResolvedUtc == null)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsMalformed(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)
+    {
+        // Terms start at 1, and a zero baseline collides with the "unverifiable term" sentinel and would make recovery discard the whole
+        // durable suffix. The transferred state is authoritative for the covered prefix, so one below the durable commit index is refused:
+        // durable watermarks never move back. A commit index below the included index is internally inconsistent.
+        var baselineInvalid = snapshot.LastIncludedIndex == 0UL || snapshot.LastIncludedTerm == 0UL || snapshot.CommitIndex < snapshot.LastIncludedIndex ||
+                              RefusesVotingRestore(journal.Voting.At(FollowerLogAppend.EffectiveCommitIndex(owner)), in snapshot);
+        var belowCommit = snapshot.LastIncludedIndex < FollowerLogAppend.EffectiveCommitIndex(owner);
+
+        // A snapshot with an unresolved outcome would write invalid idempotency state to disk and poison the next recovery, and so would
+        // an outcome beyond the boundary, which a direct snapshot bypassing the on-disk decoder can carry. Both are refused before anything
+        // durable is written.
+        return baselineInvalid || belowCommit || HasUnresolvedOutcome(snapshot.CommittedOutcomes) || HasOutcomeBeyond(snapshot.CommittedOutcomes, snapshot.LastIncludedIndex);
+    }
+
+    private static bool MatchesFormat(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)
+    {
+        if (journal.RangeCluster is not { } cluster)
+            return snapshot.RangeImage.IsEmpty;
+
+        if (snapshot.RangeImage.IsEmpty || snapshot.VotingConfiguration is not { IsJoint: false } voting || snapshot.CommitIndex != snapshot.LastIncludedIndex ||
+            snapshot.CommittedOutcomes is not { Count: 0 } || !snapshot.CatalogImage.IsEmpty || !snapshot.RetryCheckpoint.IsEmpty)
+            return false;
+
+        // An uncommitted suffix may be replaced. A committed entry at this same index must agree with the baseline.
+        if (snapshot.LastIncludedIndex == FollowerLogAppend.EffectiveCommitIndex(owner))
+        {
+            var term = journal.TryGetEntryOffset(snapshot.LastIncludedIndex, out var location) ? location.Term : journal.SnapshotBaseline.LastIncludedTerm;
+            if (term != snapshot.LastIncludedTerm)
+                return false;
+        }
+
         try
         {
-            // Past the publish there is no way back: a caller's cancellation must not fail the log half way through.
-            await ReplaceLogAndStoreAsync(journal, owner, snapshot, leader, CancellationToken.None).ConfigureAwait(false);
+            var image = RangeGroupImage.Unpack(snapshot.RangeImage.Span);
+            return image.Cluster == cluster && string.Equals(image.Group.ToString("N"), owner.GroupId, StringComparison.Ordinal) && image.Configuration == voting.Index &&
+                   image.Applied.Index == snapshot.LastIncludedIndex && image.Applied.Term == snapshot.LastIncludedTerm &&
+                   !image.Restore().BlocksTransfer(snapshot.LastIncludedIndex);
         }
-        catch
+        catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException or FormatException)
         {
-            // The in-memory state may trail the durable one, so the log is never surfaced as ready after a failed step.
-            owner.Readiness = FollowerLogReadiness.Failed;
-            throw;
+            return false;
         }
+    }
+
+    private static string? RefuseCompletion(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot, in StateInstallLeader leader)
+    {
+        if (!MatchesFormat(journal, owner, in snapshot) || (journal.RangeCluster != null && leader.Term < snapshot.LastIncludedTerm))
+            return FollowerLogRefusal.NotReady;
+
+        var topologyMismatch = FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot);
+        var state = owner.Meta.MemberState;
+        return true switch
+        {
+            _ when state == GroupMemberState.Unseeded && !leader.CeilingChecked => FollowerLogRefusal.Unseeded,
+            _ when state == GroupMemberState.Complete => FollowerLogRefusal.NotReady,
+            _ when !string.Equals(snapshot.GroupId, owner.GroupId, StringComparison.Ordinal) => FollowerLogRefusal.NotMember,
+            _ when topologyMismatch != null => topologyMismatch,
+            _ when RefusesLeaderVoting(journal, owner, in leader) => FollowerLogRefusal.TopologyMismatch,
+            _ when leader.Term < owner.Meta.CurrentTerm => FollowerLogRefusal.StaleTerm,
+            _ when IsMalformed(journal, owner, in snapshot) => FollowerLogRefusal.NotReady,
+            _ => null,
+        };
+    }
+
+    private static string? RefuseSnapshot(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)
+    {
+        if (!MatchesFormat(journal, owner, in snapshot))
+            return FollowerLogRefusal.NotReady;
+
+        var topologyMismatch = FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot);
+        return true switch
+        {
+            _ when !string.Equals(snapshot.GroupId, owner.GroupId, StringComparison.Ordinal) => FollowerLogRefusal.NotMember,
+            _ when topologyMismatch != null => topologyMismatch,
+            _ when IsMalformed(journal, owner, in snapshot) || !journal.Snapshot.Fits(snapshot) => FollowerLogRefusal.NotReady,
+            _ => null,
+        };
+    }
+
+    private static string? RefuseTransfer(in GroupLogMetadata meta, in StateInstallLeader leader, (ulong Index, ulong CommitIndex) point)
+    {
+        return true switch
+        {
+            _ when leader.Term < meta.CurrentTerm => FollowerLogRefusal.StaleTerm,
+            _ when meta.MemberState == GroupMemberState.Unseeded && !leader.CeilingChecked => FollowerLogRefusal.Unseeded,
+            _ when point.Index < point.CommitIndex => FollowerLogRefusal.NotReady,
+            _ => null,
+        };
+    }
+
+    private static bool RefusesLeaderVoting(FollowerLogJournal journal, IFollowerLogContext owner, in StateInstallLeader leader) => leader.EffectiveVoting is { } voting &&
+        (voting.Term > leader.Term || !voting.CanVote(leader.NodeId) || journal.Voting.ConflictsWith(voting, FollowerLogAppend.EffectiveCommitIndex(owner)));
+
+    private static bool RefusesVotingRestore(ReplicaVotingRecord? current, in GroupSnapshot snapshot)
+    {
+        var incoming = snapshot.VotingConfiguration;
+        return incoming == null
+            ? current != null
+            : !incoming.IsAtOrBefore(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm) || (current != null &&
+                                                                                                (incoming.Index < current.Index || incoming.Term < current.Term ||
+                                                                                                 (incoming.Index == current.Index && !incoming.SameConfiguration(current))));
     }
 
     private static async Task ReplaceLogAndStoreAsync(
@@ -147,142 +266,19 @@ internal static class FollowerLogStateInstall
         await StoreAsync(journal, owner, complete, cancellationToken).ConfigureAwait(false);
     }
 
-    private static GroupLogMetadata AdoptedTerm(in GroupLogMetadata meta, in StateInstallLeader leader) => true switch
+    private static async Task ReplaceStateAsync(FollowerLogJournal journal, IFollowerLogContext owner, GroupSnapshot snapshot, StateInstallLeader leader)
     {
-        _ when meta.MemberState == GroupMemberState.Unseeded => meta with { CurrentTerm = leader.Term, VotedFor = leader.NodeId },
-        _ when leader.Term > meta.CurrentTerm => meta with { CurrentTerm = leader.Term, VotedFor = string.Empty },
-        _ => meta,
-    };
-
-    private static string? RefuseTransfer(in GroupLogMetadata meta, in StateInstallLeader leader, (ulong Index, ulong CommitIndex) point)
-    {
-        return true switch
-        {
-            _ when leader.Term < meta.CurrentTerm => FollowerLogRefusal.StaleTerm,
-            _ when meta.MemberState == GroupMemberState.Unseeded && !leader.CeilingChecked => FollowerLogRefusal.Unseeded,
-            _ when point.Index < point.CommitIndex => FollowerLogRefusal.NotReady,
-            _ => null,
-        };
-    }
-
-    private static string? RefuseSnapshot(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)
-    {
-        if (!MatchesFormat(journal, owner, in snapshot))
-            return FollowerLogRefusal.NotReady;
-
-        var topologyMismatch = FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot);
-        return true switch
-        {
-            _ when !string.Equals(snapshot.GroupId, owner.GroupId, StringComparison.Ordinal) => FollowerLogRefusal.NotMember,
-            _ when topologyMismatch != null => topologyMismatch,
-            _ when IsMalformed(journal, owner, in snapshot) || !journal.Snapshot.Fits(snapshot) => FollowerLogRefusal.NotReady,
-            _ => null,
-        };
-    }
-
-    private static string? RefuseCompletion(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot, in StateInstallLeader leader)
-    {
-        if (!MatchesFormat(journal, owner, in snapshot) || (journal.RangeCluster != null && leader.Term < snapshot.LastIncludedTerm))
-            return FollowerLogRefusal.NotReady;
-
-        var topologyMismatch = FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot);
-        var state = owner.Meta.MemberState;
-        return true switch
-        {
-            _ when state == GroupMemberState.Unseeded && !leader.CeilingChecked => FollowerLogRefusal.Unseeded,
-            _ when state == GroupMemberState.Complete => FollowerLogRefusal.NotReady,
-            _ when !string.Equals(snapshot.GroupId, owner.GroupId, StringComparison.Ordinal) => FollowerLogRefusal.NotMember,
-            _ when topologyMismatch != null => topologyMismatch,
-            _ when RefusesLeaderVoting(journal, owner, in leader) => FollowerLogRefusal.TopologyMismatch,
-            _ when leader.Term < owner.Meta.CurrentTerm => FollowerLogRefusal.StaleTerm,
-            _ when IsMalformed(journal, owner, in snapshot) => FollowerLogRefusal.NotReady,
-            _ => null,
-        };
-    }
-
-    private static bool MatchesFormat(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)
-    {
-        if (journal.RangeCluster is not { } cluster)
-            return snapshot.RangeImage.IsEmpty;
-
-        if (snapshot.RangeImage.IsEmpty || snapshot.VotingConfiguration is not { IsJoint: false } voting ||
-            snapshot.CommitIndex != snapshot.LastIncludedIndex || snapshot.CommittedOutcomes is not { Count: 0 } ||
-            !snapshot.CatalogImage.IsEmpty || !snapshot.RetryCheckpoint.IsEmpty)
-            return false;
-
-        // An uncommitted suffix may be replaced. A committed entry at this same index must agree with the baseline.
-        if (snapshot.LastIncludedIndex == FollowerLogAppend.EffectiveCommitIndex(owner))
-        {
-            var term = journal.TryGetEntryOffset(snapshot.LastIncludedIndex, out var location)
-                ? location.Term
-                : journal.SnapshotBaseline.LastIncludedTerm;
-            if (term != snapshot.LastIncludedTerm)
-                return false;
-        }
-
         try
         {
-            var image = RangeGroupImage.Unpack(snapshot.RangeImage.Span);
-            return image.Cluster == cluster && string.Equals(image.Group.ToString("N"), owner.GroupId, StringComparison.Ordinal) && image.Configuration == voting.Index &&
-                image.Applied.Index == snapshot.LastIncludedIndex && image.Applied.Term == snapshot.LastIncludedTerm &&
-                !image.Restore().BlocksTransfer(snapshot.LastIncludedIndex);
+            // Past the publish there is no way back: a caller's cancellation must not fail the log half way through.
+            await ReplaceLogAndStoreAsync(journal, owner, snapshot, leader, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException or FormatException)
+        catch
         {
-            return false;
+            // The in-memory state may trail the durable one, so the log is never surfaced as ready after a failed step.
+            owner.Readiness = FollowerLogReadiness.Failed;
+            throw;
         }
-    }
-
-    private static bool IsMalformed(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)
-    {
-        // Terms start at 1, and a zero baseline collides with the "unverifiable term" sentinel and would make recovery discard the whole
-        // durable suffix. The transferred state is authoritative for the covered prefix, so one below the durable commit index is refused:
-        // durable watermarks never move back. A commit index below the included index is internally inconsistent.
-        var baselineInvalid = snapshot.LastIncludedIndex == 0UL || snapshot.LastIncludedTerm == 0UL || snapshot.CommitIndex < snapshot.LastIncludedIndex ||
-                              RefusesVotingRestore(journal.Voting.At(FollowerLogAppend.EffectiveCommitIndex(owner)), in snapshot);
-        var belowCommit = snapshot.LastIncludedIndex < FollowerLogAppend.EffectiveCommitIndex(owner);
-
-        // A snapshot with an unresolved outcome would write invalid idempotency state to disk and poison the next recovery, and so would
-        // an outcome beyond the boundary, which a direct snapshot bypassing the on-disk decoder can carry. Both are refused before anything
-        // durable is written.
-        return baselineInvalid || belowCommit || HasUnresolvedOutcome(snapshot.CommittedOutcomes) || HasOutcomeBeyond(snapshot.CommittedOutcomes, snapshot.LastIncludedIndex);
-    }
-
-    private static bool HasOutcomeBeyond(IReadOnlyList<GroupIdempotencyRecord> outcomes, ulong lastIncludedIndex)
-    {
-        for (var i = 0; i < outcomes.Count; i++)
-        {
-            if (outcomes[i].LogIndex > lastIncludedIndex)
-                return true;
-        }
-
-        return false;
-    }
-
-    private static bool HasUnresolvedOutcome(IReadOnlyList<GroupIdempotencyRecord> outcomes)
-    {
-        for (var i = 0; i < outcomes.Count; i++)
-        {
-            if (outcomes[i].ResolvedUtc == null)
-                return true;
-        }
-
-        return false;
-    }
-
-    private static bool RefusesLeaderVoting(FollowerLogJournal journal, IFollowerLogContext owner, in StateInstallLeader leader) =>
-        leader.EffectiveVoting is { } voting &&
-        (voting.Term > leader.Term || !voting.CanVote(leader.NodeId) ||
-         journal.Voting.ConflictsWith(voting, FollowerLogAppend.EffectiveCommitIndex(owner)));
-
-    private static bool RefusesVotingRestore(ReplicaVotingRecord? current, in GroupSnapshot snapshot)
-    {
-        var incoming = snapshot.VotingConfiguration;
-        return incoming == null
-            ? current != null
-            : !incoming.IsAtOrBefore(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm) ||
-              (current != null && (incoming.Index < current.Index || incoming.Term < current.Term ||
-                                   (incoming.Index == current.Index && !incoming.SameConfiguration(current))));
     }
 
     private static async Task StoreAsync(FollowerLogJournal journal, IFollowerLogContext owner, GroupLogMetadata candidate, CancellationToken cancellationToken)

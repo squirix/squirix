@@ -76,6 +76,6 @@ public sealed class StateHistoryReuseTests
     {
         var leader = new NodeState(0, NodeRole.Leader, 2, 0, [new LogEntry(2, 1)], NodeRuntime.Create(1, 1, 0, 0, 0, false), false);
         return ClusterState.CreateInitial(3).WithNodes([leader, NodeState.CreateInitial(1), NodeState.CreateInitial(2)])
-            .WithMessages([new InFlightMessage(10, MessagePayload.VoteResponse(1, 0, 2, true))], 11);
+                           .WithMessages([new InFlightMessage(10, MessagePayload.VoteResponse(1, 0, 2, true))], 11);
     }
 }

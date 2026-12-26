@@ -11,8 +11,8 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Single-consumer rolling estimates. Catalog changes invalidate the sweep. Membership churn bounds count error.</summary>
 internal sealed class RangeStorageSampler
 {
-    private readonly AcorinStorageReader _inventory;
     private readonly TimeProvider _clock;
+    private readonly AcorinStorageReader _inventory;
     private readonly int _pages;
     private readonly long[] _versions;
     private Sweep? _active;
@@ -27,20 +27,37 @@ internal sealed class RangeStorageSampler
         _versions = new long[_inventory.PartitionCount];
     }
 
-    internal ValueTask<RangeStorageEstimate[]?> CaptureAsync(CatalogCheckpoint current, CancellationToken token) =>
-        ValueTask.FromResult(Sample(current, token));
+    internal ValueTask<RangeStorageEstimate[]?> CaptureAsync(CatalogCheckpoint current, CancellationToken token) => ValueTask.FromResult(Sample(current, token));
+
+    private RangeStorageEstimate[]? Finish(Sweep sweep, CancellationToken token)
+    {
+        long changes = 0;
+        for (var i = 0; i < _versions.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var revision = _inventory.StorageRevision(i);
+            if (_versions[i] < 0 || revision < _versions[i] || revision - _versions[i] > long.MaxValue - changes)
+                return null;
+
+            changes += revision - _versions[i];
+        }
+
+        for (var i = 0; i < sweep.Rows.Length; i++)
+            sweep.Rows[i] = sweep.Rows[i] with { MembershipChanges = changes };
+
+        return _clock.GetElapsedTime(sweep.Started) <= RangeSamplingPolicy.MaximumAge ? sweep.Rows : null;
+    }
 
     private RangeStorageEstimate[]? Sample(CatalogCheckpoint current, CancellationToken token)
     {
         var sweep = _active;
         _active = null;
         token.ThrowIfCancellationRequested();
-        if (current.Ranges is not { Revision: > 0 } state || state.Routes.IsDefaultOrEmpty ||
-            state.Routes.Length > RangeSamplingPolicy.MaximumCardinality)
+        if (current.Ranges is not { Revision: > 0 } state || state.Routes.IsDefaultOrEmpty || state.Routes.Length > RangeSamplingPolicy.MaximumCardinality)
             return null;
 
-        if (sweep == null || sweep.Map.Cluster != current.ClusterId || sweep.Map.Revision != state.Revision ||
-            sweep.Revision != current.Revision || _clock.GetElapsedTime(sweep.Started) > RangeSamplingPolicy.MaximumAge)
+        if (sweep == null || sweep.Map.Cluster != current.ClusterId || sweep.Map.Revision != state.Revision || sweep.Revision != current.Revision ||
+            _clock.GetElapsedTime(sweep.Started) > RangeSamplingPolicy.MaximumAge)
         {
             if (!RangeRouteMap.TryCreate(current.ClusterId, state.Revision, state.Routes.AsSpan(), out var map))
                 return null;
@@ -86,25 +103,6 @@ internal sealed class RangeStorageSampler
         return Finish(sweep, token);
     }
 
-    private RangeStorageEstimate[]? Finish(Sweep sweep, CancellationToken token)
-    {
-        long changes = 0;
-        for (var i = 0; i < _versions.Length; i++)
-        {
-            token.ThrowIfCancellationRequested();
-            var revision = _inventory.StorageRevision(i);
-            if (_versions[i] < 0 || revision < _versions[i] || revision - _versions[i] > long.MaxValue - changes)
-                return null;
-
-            changes += revision - _versions[i];
-        }
-
-        for (var i = 0; i < sweep.Rows.Length; i++)
-            sweep.Rows[i] = sweep.Rows[i] with { MembershipChanges = changes };
-
-        return _clock.GetElapsedTime(sweep.Started) <= RangeSamplingPolicy.MaximumAge ? sweep.Rows : null;
-    }
-
     private sealed class Sweep
     {
         internal Sweep(RangeRouteMap map, CatalogCheckpoint current, long started)
@@ -137,23 +135,23 @@ internal sealed class RangeStorageSampler
             }
         }
 
-        internal RangeRouteMap Map { get; }
-
-        internal ulong Revision { get; }
-
-        internal long Started { get; }
-
         internal Dictionary<Guid, int> Indices { get; }
 
-        internal Dictionary<Guid, Guid> Targets { get; } = [];
-
-        internal RangeStorageEstimate[] Rows { get; }
-
-        internal int Partition { get; set; }
+        internal RangeRouteMap Map { get; }
 
         internal int Offset { get; set; }
 
         internal int Pages { get; set; }
+
+        internal int Partition { get; set; }
+
+        internal ulong Revision { get; }
+
+        internal RangeStorageEstimate[] Rows { get; }
+
+        internal long Started { get; }
+
+        internal Dictionary<Guid, Guid> Targets { get; } = [];
 
         internal bool Accumulate(ref AcorinStoragePage page)
         {

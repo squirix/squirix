@@ -33,6 +33,72 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
 
     private readonly Meter _testMeter = new("test");
 
+    /// <summary>An update whose fenced read finds the key absent, with no outcome recorded, answers false without calling the inner pipeline.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AbsentUpdateAnswersFalse(CancellationToken cancellationToken)
+    {
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
+        var cache = Create(inner.Object, static (_, _, _) => false, static (_, _, _) => ValueTask.FromResult(default(NodeCacheEntryPeek<string>)));
+
+        // The inner double has no update set up: a call would throw.
+        var updated = await cache.UpdateAsync(OperationId, new CacheKey(CacheName, Key), "v2", cancellationToken);
+
+        _ = await Assert.That(updated).IsFalse();
+    }
+
+    /// <summary>An add of an absent key is admitted and written without a fenced read.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AdmittedAddSkipsFence(CancellationToken cancellationToken)
+    {
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
+        _ = inner.TryAddEntryAsync(OperationId, new CacheKey(CacheName, Key), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(ValueTask.FromResult(true));
+        var cache = Create(inner.Object, static (_, _, _) => false, static (_, _, _) => throw new InvalidOperationException("The fence must not run."));
+
+        var added = await cache.TryAddEntryAsync(OperationId, new CacheKey(CacheName, Key), Stored, cancellationToken);
+
+        _ = await Assert.That(added).IsTrue();
+    }
+
+    /// <summary>An update of a present key is admitted and written without a fenced read.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AdmittedUpdateSkipsFence(CancellationToken cancellationToken)
+    {
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(Stored));
+        _ = inner.UpdateAsync(OperationId, new CacheKey(CacheName, Key), "v2", Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(ValueTask.FromResult(true));
+        var cache = Create(inner.Object, static (_, _, _) => false, static (_, _, _) => throw new InvalidOperationException("The fence must not run."));
+
+        var updated = await cache.UpdateAsync(OperationId, new CacheKey(CacheName, Key), "v2", cancellationToken);
+
+        _ = await Assert.That(updated).IsTrue();
+    }
+
+    /// <summary>A fenced read that confirms the refusal, with no outcome recorded, answers false without calling the inner pipeline.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ConfirmedRefusalAnswersFalse(CancellationToken cancellationToken)
+    {
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(Stored));
+        var cache = Create(inner.Object, static (_, _, _) => false, static (_, _, _) => ValueTask.FromResult(new NodeCacheEntryPeek<string>(Stored, false)));
+
+        // The inner double has no add set up: a call would throw.
+        var added = await cache.TryAddEntryAsync(OperationId, new CacheKey(CacheName, Key), Stored, cancellationToken);
+
+        _ = await Assert.That(added).IsFalse();
+    }
+
     /// <summary>An add refused by the fenced read replays the outcome the fence recorded for the same operation instead of answering false.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -40,8 +106,10 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
     {
         var recorded = false;
         var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(Stored));
-        _ = inner.TryAddEntryAsync(OperationId, new CacheKey(CacheName, Key), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult(true));
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(Stored));
+        _ = inner.TryAddEntryAsync(OperationId, new CacheKey(CacheName, Key), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(ValueTask.FromResult(true));
         var cache = Create(
             inner.Object,
             (_, _, _) => Volatile.Read(ref recorded),
@@ -63,8 +131,10 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
     {
         var recorded = false;
         var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
-        _ = inner.UpdateAsync(OperationId, new CacheKey(CacheName, Key), "v2", Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult(true));
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
+        _ = inner.UpdateAsync(OperationId, new CacheKey(CacheName, Key), "v2", Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(ValueTask.FromResult(true));
         var cache = Create(
             inner.Object,
             (_, _, _) => Volatile.Read(ref recorded),
@@ -79,51 +149,6 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
         _ = await Assert.That(updated).IsTrue();
     }
 
-    /// <summary>An add of an absent key is admitted and written without a fenced read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AdmittedAddSkipsFence(CancellationToken cancellationToken)
-    {
-        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
-        _ = inner.TryAddEntryAsync(OperationId, new CacheKey(CacheName, Key), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult(true));
-        var cache = Create(inner.Object, static (_, _, _) => false, static (_, _, _) => throw new InvalidOperationException("The fence must not run."));
-
-        var added = await cache.TryAddEntryAsync(OperationId, new CacheKey(CacheName, Key), Stored, cancellationToken);
-
-        _ = await Assert.That(added).IsTrue();
-    }
-
-    /// <summary>An update of a present key is admitted and written without a fenced read.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AdmittedUpdateSkipsFence(CancellationToken cancellationToken)
-    {
-        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(Stored));
-        _ = inner.UpdateAsync(OperationId, new CacheKey(CacheName, Key), "v2", Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult(true));
-        var cache = Create(inner.Object, static (_, _, _) => false, static (_, _, _) => throw new InvalidOperationException("The fence must not run."));
-
-        var updated = await cache.UpdateAsync(OperationId, new CacheKey(CacheName, Key), "v2", cancellationToken);
-
-        _ = await Assert.That(updated).IsTrue();
-    }
-
-    /// <summary>A fenced read that confirms the refusal, with no outcome recorded, answers false without calling the inner pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ConfirmedRefusalAnswersFalse(CancellationToken cancellationToken)
-    {
-        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(Stored));
-        var cache = Create(inner.Object, static (_, _, _) => false, static (_, _, _) => ValueTask.FromResult(new NodeCacheEntryPeek<string>(Stored, false)));
-
-        // The inner double has no add set up: a call would throw.
-        var added = await cache.TryAddEntryAsync(OperationId, new CacheKey(CacheName, Key), Stored, cancellationToken);
-
-        _ = await Assert.That(added).IsFalse();
-    }
-
     /// <summary>An update whose fenced read finds an entry past its deadline goes to the inner pipeline, which commits the expiry before it answers.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -131,7 +156,8 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
     {
         var reached = false;
         var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
         _ = inner.UpdateAsync(OperationId, new CacheKey(CacheName, Key), "v2", Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync((_, _, _, _, _) =>
         {
             Volatile.Write(ref reached, true);
@@ -143,21 +169,6 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
 
         _ = await Assert.That(updated).IsFalse();
         _ = await Assert.That(Volatile.Read(ref reached)).IsTrue();
-    }
-
-    /// <summary>An update whose fenced read finds the key absent, with no outcome recorded, answers false without calling the inner pipeline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AbsentUpdateAnswersFalse(CancellationToken cancellationToken)
-    {
-        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
-        var cache = Create(inner.Object, static (_, _, _) => false, static (_, _, _) => ValueTask.FromResult(default(NodeCacheEntryPeek<string>)));
-
-        // The inner double has no update set up: a call would throw.
-        var updated = await cache.UpdateAsync(OperationId, new CacheKey(CacheName, Key), "v2", cancellationToken);
-
-        _ = await Assert.That(updated).IsFalse();
     }
 
     /// <inheritdoc />

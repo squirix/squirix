@@ -23,21 +23,34 @@ public sealed class ReplicaEntryCatchUpCorruptTests : ServerUnitTestBase
 
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
-    /// <summary>A leader entry whose payload is not a canonical record ends the session as corrupt, before anything is sent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public Task UndecodableLeaderEntryIsCorrupt(CancellationToken cancellationToken) =>
-        AssertCorruptAsync(new FollowerLogEntry(1, 1, new byte[] { 1, 2, 3 }), cancellationToken);
-
     /// <summary>A leader entry whose payload carries another position than the entry ends the session as corrupt, before anything is sent.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public Task MisplacedLeaderEntryIsCorrupt(CancellationToken cancellationToken)
     {
-        var record = new ReplicaLogRecord(2, 1, "op", "cache", new byte[] { 1 }, "user-mutation", "cache", new byte[] { 1 }, "set", new byte[] { 1 }, ReadOnlyMemory<byte>.Empty, 0, 0, 0);
+        var record = new ReplicaLogRecord(
+            2,
+            1,
+            "op",
+            "cache",
+            new byte[] { 1 },
+            "user-mutation",
+            "cache",
+            new byte[] { 1 },
+            "set",
+            new byte[] { 1 },
+            ReadOnlyMemory<byte>.Empty,
+            0,
+            0,
+            0);
 
         return AssertCorruptAsync(new FollowerLogEntry(1, 1, ReplicaLogCodec.Encode(in record)), cancellationToken);
     }
+
+    /// <summary>A leader entry whose payload is not a canonical record ends the session as corrupt, before anything is sent.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public Task UndecodableLeaderEntryIsCorrupt(CancellationToken cancellationToken) => AssertCorruptAsync(new FollowerLogEntry(1, 1, new byte[] { 1, 2, 3 }), cancellationToken);
 
     private static async Task AssertCorruptAsync(FollowerLogEntry entry, CancellationToken cancellationToken)
     {

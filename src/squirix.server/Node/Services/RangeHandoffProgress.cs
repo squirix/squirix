@@ -3,6 +3,7 @@ using System.IO;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Services;
 
@@ -48,20 +49,32 @@ internal static class RangeHandoffProgress
         Done = 11,
     }
 
-    internal static Action Next(
-        CatalogCheckpoint catalog,
+    internal static RangeCatalogCommand CatalogStep(
+        CatalogCheckpoint state,
         RangeTransferIdentity identity,
         RangeTransferRecord? source,
-        RangeTransferRecord? target,
+        RangeTransferRecord target,
         RangeTransferManifest? export)
+    {
+        var item = RangeHandoffProof.Find(state, identity) ?? ThrowHelper.Throw<RangeDecision>(new InvalidDataException("Missing catalog reservation."));
+        return Next(state, identity, source, target, export) switch
+        {
+            Action.Commit => new RangeCatalogCommand(RangeCatalogAction.Commit, state.Revision, item.Change, source!.Position, target.Position, target.Digest),
+            Action.Publish => new RangeCatalogCommand(RangeCatalogAction.Publish, state.Revision, item.Change, Decision: item.Decision, Applied: target.Position),
+            Action.Release => new RangeCatalogCommand(RangeCatalogAction.Release, state.Revision, item.Change, Decision: item.Decision, Cleanup: source!.Position),
+            _ => throw new InvalidDataException("Incompatible range participant proofs."),
+        };
+    }
+
+    internal static Action Next(CatalogCheckpoint catalog, RangeTransferIdentity identity, RangeTransferRecord? source, RangeTransferRecord? target, RangeTransferManifest? export)
     {
         if (RangeHandoffProof.Find(catalog, identity) is not { } item)
             return Action.Wait;
         if (item.Released != 0)
             return Action.Done;
-        var invalid = !Valid(source, identity.Parent.Owner) || !Valid(target, identity.Target) ||
-            (source != null && target != null && source.Freeze != target.Freeze &&
-             !(item.Aborted && target.Step == RangeTransferStep.Abort && target.Freeze == default));
+        var invalid = !Valid(source, identity.Parent.Owner) || !Valid(target, identity.Target) || (source != null && target != null && source.Freeze != target.Freeze &&
+                                                                                                   !(item.Aborted && target.Step == RangeTransferStep.Abort &&
+                                                                                                     target.Freeze == default));
 
         return (invalid, item.Aborted) switch
         {
@@ -72,35 +85,13 @@ internal static class RangeHandoffProgress
 
         bool Valid(RangeTransferRecord? record, Guid group)
         {
-            return record == null ||
-            (record.Group == group && record.Identity == identity && RangeHandoffProof.Matches(item, record, false));
+            return record == null || (record.Group == group && record.Identity == identity && RangeHandoffProof.Matches(item, record, false));
         }
     }
 
-    internal static RangeCatalogCommand CatalogStep(
-        CatalogCheckpoint state,
-        RangeTransferIdentity identity,
-        RangeTransferRecord? source,
-        RangeTransferRecord target,
-        RangeTransferManifest? export)
+    internal static RangeTransferRecord ParticipantStep(CatalogCheckpoint state, RangeTransferIdentity identity, RangeTransferRecord? source, RangeTransferRecord? target)
     {
-        var item = RangeHandoffProof.Find(state, identity) ?? Utils.ThrowHelper.Throw<RangeDecision>(new InvalidDataException("Missing catalog reservation."));
-        return Next(state, identity, source, target, export) switch
-        {
-            Action.Commit => new RangeCatalogCommand(RangeCatalogAction.Commit, state.Revision, item.Change, source!.Position, target.Position, target.Digest),
-            Action.Publish => new RangeCatalogCommand(RangeCatalogAction.Publish, state.Revision, item.Change, Decision: item.Decision, Applied: target.Position),
-            Action.Release => new RangeCatalogCommand(RangeCatalogAction.Release, state.Revision, item.Change, Decision: item.Decision, Cleanup: source!.Position),
-            _ => throw new InvalidDataException("Incompatible range participant proofs."),
-        };
-    }
-
-    internal static RangeTransferRecord ParticipantStep(
-        CatalogCheckpoint state,
-        RangeTransferIdentity identity,
-        RangeTransferRecord? source,
-        RangeTransferRecord? target)
-    {
-        var item = RangeHandoffProof.Find(state, identity) ?? Utils.ThrowHelper.Throw<RangeDecision>(new InvalidDataException("Missing catalog reservation."));
+        var item = RangeHandoffProof.Find(state, identity) ?? ThrowHelper.Throw<RangeDecision>(new InvalidDataException("Missing catalog reservation."));
         var decision = new HandoffLogPosition(item.Decision, item.DecisionTerm);
         var publication = new HandoffLogPosition(item.Published, item.PublicationTerm);
         var empty = new RangeTransferRecord(identity, default, RangeTransferStep.Freeze, default, 0, ReplicaTargetStageDigest.Empty);
@@ -128,41 +119,12 @@ internal static class RangeHandoffProgress
         };
     }
 
-    private static Action AbortAction(RangeTransferRecord? target, RangeTransferRecord? source) =>
-        (target?.Step, source?.Step) switch
-        {
-            (RangeTransferStep.Abort, RangeTransferStep.ReleaseFence) => Action.Release,
-            (RangeTransferStep.Abort, _) => Action.Reopen,
-            _ => Action.AbortTarget,
-        };
-
-    private static Action Continue(
-        RangeDecision item, RangeTransferIdentity identity, RangeTransferRecord? source, RangeTransferRecord? target, RangeTransferManifest? export)
+    private static Action AbortAction(RangeTransferRecord? target, RangeTransferRecord? source) => (target?.Step, source?.Step) switch
     {
-        return source?.Step switch
-        {
-            null when item.Decision == 0 && target == null => Action.Freeze,
-            null when item.Decision == 0 => Action.Wait,
-            RangeTransferStep.Retire when target?.Step == RangeTransferStep.Publish => Action.Release,
-            RangeTransferStep.Freeze when item.Decision == 0 => BeforeDecision(identity, source, target, export),
-            null or RangeTransferStep.Freeze => AfterDecision(item, source, target),
-            _ => Action.Wait,
-        };
-    }
-
-    private static Action BeforeDecision(
-        RangeTransferIdentity identity, RangeTransferRecord source, RangeTransferRecord? target, RangeTransferManifest? export)
-    {
-        var sealedExport = target?.Step == RangeTransferStep.Seal && export != null &&
-            export.Identity == identity && export.Freeze == source.Position &&
-            target.Sequence == export.Count && string.Equals(target.Digest, export.Digest, StringComparison.Ordinal);
-        return target?.Step switch
-        {
-            null or RangeTransferStep.Chunk => Action.Copy,
-            _ when sealedExport => Action.Commit,
-            _ => Action.Wait,
-        };
-    }
+        (RangeTransferStep.Abort, RangeTransferStep.ReleaseFence) => Action.Release,
+        (RangeTransferStep.Abort, _) => Action.Reopen,
+        _ => Action.AbortTarget,
+    };
 
     private static Action AfterDecision(RangeDecision item, RangeTransferRecord? source, RangeTransferRecord? target)
     {
@@ -174,6 +136,31 @@ internal static class RangeHandoffProgress
             RangeTransferStep.Activate when item.Published == 0 => Action.Publish,
             RangeTransferStep.Activate => Action.ConfirmTarget,
             RangeTransferStep.Publish when source != null => Action.Retire,
+            _ => Action.Wait,
+        };
+    }
+
+    private static Action BeforeDecision(RangeTransferIdentity identity, RangeTransferRecord source, RangeTransferRecord? target, RangeTransferManifest? export)
+    {
+        var sealedExport = target?.Step == RangeTransferStep.Seal && export != null && export.Identity == identity && export.Freeze == source.Position &&
+                           target.Sequence == export.Count && string.Equals(target.Digest, export.Digest, StringComparison.Ordinal);
+        return target?.Step switch
+        {
+            null or RangeTransferStep.Chunk => Action.Copy,
+            _ when sealedExport => Action.Commit,
+            _ => Action.Wait,
+        };
+    }
+
+    private static Action Continue(RangeDecision item, RangeTransferIdentity identity, RangeTransferRecord? source, RangeTransferRecord? target, RangeTransferManifest? export)
+    {
+        return source?.Step switch
+        {
+            null when item.Decision == 0 && target == null => Action.Freeze,
+            null when item.Decision == 0 => Action.Wait,
+            RangeTransferStep.Retire when target?.Step == RangeTransferStep.Publish => Action.Release,
+            RangeTransferStep.Freeze when item.Decision == 0 => BeforeDecision(identity, source, target, export),
+            null or RangeTransferStep.Freeze => AfterDecision(item, source, target),
             _ => Action.Wait,
         };
     }

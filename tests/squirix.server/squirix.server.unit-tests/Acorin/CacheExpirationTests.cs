@@ -49,11 +49,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
         var timeProvider = new FakeTimeProvider();
         var cache = new NodeCache<string>(timeProvider, new EntrySizeEstimator<string>());
 
-        _ = await Assert.That(
-                             cache.TryAdd(
-                                 SlotKey.Default("k"),
-                                 new SlotEntry<string> { Value = "expired", Expiration = TimeSpan.FromMilliseconds(10) },
-                                 cancellationToken))
+        _ = await Assert.That(cache.TryAdd(SlotKey.Default("k"), new SlotEntry<string> { Value = "expired", Expiration = TimeSpan.FromMilliseconds(10) }, cancellationToken))
                         .IsTrue();
 
         timeProvider.Advance(TimeSpan.FromMilliseconds(25));
@@ -71,10 +67,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
         var cache = new NodeCache<string>(timeProvider, new EntrySizeEstimator<string>());
         var now = timeProvider.GetUtcNow().UtcDateTime;
 
-        cache.Set(
-            SlotKey.Default("k"),
-            new SlotEntry<string> { Value = "v", Expiration = TimeSpan.FromMinutes(5), ExpiresUtc = now.AddMinutes(1) },
-            cancellationToken);
+        cache.Set(SlotKey.Default("k"), new SlotEntry<string> { Value = "v", Expiration = TimeSpan.FromMinutes(5), ExpiresUtc = now.AddMinutes(1) }, cancellationToken);
 
         var stored = await Assert.That(cache.GetEntry(SlotKey.Default("k"), cancellationToken)).IsNotNull();
         _ = await Assert.That(stored.ExpiresUtc).IsEqualTo(now.AddMinutes(1));
@@ -92,10 +85,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
         var cache = new NodeCache<string>(timeProvider, new EntrySizeEstimator<string>());
         var now = timeProvider.GetUtcNow().UtcDateTime;
 
-        cache.Set(
-            SlotKey.Default("k"),
-            new SlotEntry<string> { Value = "v", Expiration = TimeSpan.FromMinutes(1), ExpiresUtc = now.AddMinutes(5) },
-            cancellationToken);
+        cache.Set(SlotKey.Default("k"), new SlotEntry<string> { Value = "v", Expiration = TimeSpan.FromMinutes(1), ExpiresUtc = now.AddMinutes(5) }, cancellationToken);
 
         var stored = await Assert.That(cache.GetEntry(SlotKey.Default("k"), cancellationToken)).IsNotNull();
         _ = await Assert.That(stored.ExpiresUtc).IsEqualTo(now.AddMinutes(1));

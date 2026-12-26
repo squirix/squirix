@@ -42,8 +42,7 @@ public sealed class DynamicLegacyVolumeTests
 
         foreach (var join in new[] { false, true })
         {
-            var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
-                LaunchAsync(join), TimeSpan.FromSeconds(30), TimeProvider.System, token);
+            var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(LaunchAsync(join), TimeSpan.FromSeconds(30), TimeProvider.System, token);
             _ = await Assert.That(failure.Message).Contains("Configure a new data directory", StringComparison.Ordinal);
             var after = await InspectAsync(disk, token);
             _ = await Assert.That(after.Count).IsEqualTo(original.Count);
@@ -55,9 +54,7 @@ public sealed class DynamicLegacyVolumeTests
 
         async Task LaunchAsync(bool join)
         {
-            await using var unexpected = join
-                ? await voter.JoinAsync(directory, cluster, second, 3, token)
-                : await voter.StartAsync(directory, cluster, manifest, 3, token);
+            await using var unexpected = join ? await voter.JoinAsync(directory, cluster, second, 3, token) : await voter.StartAsync(directory, cluster, manifest, 3, token);
         }
     }
 

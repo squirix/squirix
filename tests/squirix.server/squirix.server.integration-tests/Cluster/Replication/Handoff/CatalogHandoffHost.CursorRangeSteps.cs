@@ -9,6 +9,7 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
+using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -82,6 +83,12 @@ internal static partial class CatalogHandoffHost
             Released = 5,
         }
 
+        internal static async Task AdvanceToAsync(Authority metadata, RangeTransferIdentity id, CursorCut stop, CancellationToken token, bool expectAbort = false) =>
+            _ = await DriveAsync(metadata, id, stop, expectAbort, null, token);
+
+        internal static Task<Authority> ReleaseSetupAsync((ServerApplication App, Uri Address)[] hosts, Authority metadata, RangeTransferIdentity id, CancellationToken token) =>
+            DriveAsync(metadata, id, CursorCut.Released, false, hosts, token);
+
         internal static async Task<RangeTransferIdentity> ReserveRangeAsync(
             Authority metadata,
             RangeRoute parent,
@@ -100,7 +107,8 @@ internal static partial class CatalogHandoffHost
                 RangeDecisionLedger.Configuration(state, parent.Owner),
                 RangeDecisionLedger.Configuration(state, target),
                 [parent],
-                [successor]) { After = after, Through = through };
+                [successor])
+            { After = after, Through = through };
             var command = new CatalogLogCommand(
                 CatalogLogCommand.RangeVersion,
                 state.ClusterId,
@@ -117,12 +125,6 @@ internal static partial class CatalogHandoffHost
             return id;
         }
 
-        internal static async Task AdvanceToAsync(Authority metadata, RangeTransferIdentity id, CursorCut stop, CancellationToken token, bool expectAbort = false) =>
-            _ = await DriveAsync(metadata, id, stop, expectAbort, null, token);
-
-        internal static Task<Authority> ReleaseSetupAsync((ServerApplication App, Uri Address)[] hosts, Authority metadata, RangeTransferIdentity id, CancellationToken token) =>
-            DriveAsync(metadata, id, CursorCut.Released, false, hosts, token);
-
         private static (CatalogHostState Catalog, RangeHandoffDriver.Peers Peers, RangeHandoffDriver Driver) BindDriver(Authority metadata, TransferProgress progress)
         {
             var services = metadata.App.Services;
@@ -132,17 +134,49 @@ internal static partial class CatalogHandoffHost
             return (catalog, peers, driver);
         }
 
-        private static bool IsCurrent(Authority metadata) => metadata.Committer.Tenure is { Authorized: true } tenure && tenure.Term == metadata.Term;
-
-        private static bool ReachedCut(RangeDecision proof, CursorCut stop, bool expectAbort)
+        private static async Task DecideTailAsync(Authority metadata, (Authority Source, Authority Target) pair, CursorState state, CancellationToken token)
         {
-            return stop switch
+            await AdvanceToAsync(metadata, state.Tail, CursorCut.Sealed, token);
+            var sealedTail = await RangeHandoffDriver.ReadLocalAsync(pair.Target.Committer, state.Tail.Target, state.Tail, token);
+            _ = await Assert.That(sealedTail!.Step).IsEqualTo(RangeTransferStep.Seal);
+            _ = await Assert.That(sealedTail.Sequence).IsEqualTo(1);
+            _ = await Assert.That(sealedTail.Freeze).IsEqualTo(state.Freeze.Position);
+            var prior = State(metadata);
+            _ = await Assert.That(Proof(prior, state.Tail).Decision).IsEqualTo(0UL);
+            await VerifyFencedAsync(pair, state, token);
+            await ReadPrefixAsync(pair.Target, state.Keys.Prefix, state.Prefix.Attempt, token);
+            var prefix = Proof(prior, state.Prefix);
+            await RejectStaleActivationAsync(prefix.Decision, prefix.DecisionTerm);
+            await RejectStaleActivationAsync(prior.Revision + 1, metadata.Term);
+
+            // v2 binds the decision to the exact attempt. A later revision cannot reopen the prefix.
+            var target = pair.Target.App.Services.Require<CatalogHostState>();
+            var delayed = ReplayAfterRevisionAsync();
+            _ = await Assert.That(target.PublishedRevision.PendingTargets).IsEqualTo(1);
+            await AdvanceToAsync(metadata, state.Tail, CursorCut.Decided, token);
+            var chosen = State(metadata);
+            var decision = Proof(chosen, state.Tail);
+            await delayed;
+            _ = await Assert.That(target.PublishedRevision.PendingTargets).IsEqualTo(0);
+            _ = await Assert.That(decision.Published).IsEqualTo(0UL);
+            _ = await Assert.That(decision.Barrier!.Value).IsEqualTo(state.Freeze.Position);
+            _ = await Assert.That(decision.Ready!.Value).IsEqualTo(sealedTail.Position);
+            _ = await Assert.That(decision.Digest).IsEqualTo(sealedTail.Digest);
+            await CreateRace.WaitForViewsAsync(pair, chosen.Revision, token);
+            await VerifyFencedAsync(pair, state, token);
+            await ReadPrefixAsync(pair.Target, state.Keys.Prefix, state.Prefix.Attempt, token);
+            return;
+
+            async Task ReplayAfterRevisionAsync()
             {
-                _ when proof.Aborted != expectAbort => throw new InvalidDataException("Unexpected abort of the cursor handoff."),
-                CursorCut.Released => proof.Released != 0,
-                CursorCut.Decided => proof.Decision != 0,
-                _ => false,
-            };
+                await target.PublishedRevision.WaitAsync(prior.Revision + 1, token);
+                await RejectStaleActivationAsync(prior.Revision + 1, metadata.Term);
+            }
+
+            Task RejectStaleActivationAsync(ulong revision, ulong term)
+            {
+                return RejectActivationAsync(metadata, pair.Target, state.Prefix, prefix, (revision, term), token);
+            }
         }
 
         private static async Task<Authority> DriveAsync(
@@ -206,6 +240,23 @@ internal static partial class CatalogHandoffHost
             }
         }
 
+        private static bool IsCurrent(Authority metadata) => metadata.Committer.Tenure is { Authorized: true } tenure && tenure.Term == metadata.Term;
+
+        private static RangeDecision Proof(CatalogCheckpoint state, RangeTransferIdentity id) => RangeHandoffProof.Find(state, id) ??
+                                                                                                 ThrowHelper.Throw<RangeDecision>(
+                                                                                                     new InvalidDataException("The exact range attempt is absent."));
+
+        private static bool ReachedCut(RangeDecision proof, CursorCut stop, bool expectAbort)
+        {
+            return stop switch
+            {
+                _ when proof.Aborted != expectAbort => throw new InvalidDataException("Unexpected abort of the cursor handoff."),
+                CursorCut.Released => proof.Released != 0,
+                CursorCut.Decided => proof.Decision != 0,
+                _ => false,
+            };
+        }
+
         private static async Task<bool> ReachedParticipantAsync(
             RangeHandoffDriver.Peers peers,
             RangeTransferIdentity id,
@@ -224,57 +275,6 @@ internal static partial class CatalogHandoffHost
             var group = stop == CursorCut.Frozen ? id.Parent.Owner : id.Target;
             var step = stop == CursorCut.Frozen ? RangeTransferStep.Freeze : RangeTransferStep.Seal;
             return (await peers.ReadAsync(group, id, stopping))?.Step == step;
-        }
-
-        private static CatalogCheckpoint State(Authority leader) => leader.App.Services.Require<CatalogHostState>().Current!;
-
-        private static RangeDecision Proof(CatalogCheckpoint state, RangeTransferIdentity id) => RangeHandoffProof.Find(state, id) ??
-                                                                                                 Utils.ThrowHelper.Throw<RangeDecision>(
-                                                                                                     new InvalidDataException("The exact range attempt is absent."));
-
-        private static async Task DecideTailAsync(Authority metadata, (Authority Source, Authority Target) pair, CursorState state, CancellationToken token)
-        {
-            await AdvanceToAsync(metadata, state.Tail, CursorCut.Sealed, token);
-            var sealedTail = await RangeHandoffDriver.ReadLocalAsync(pair.Target.Committer, state.Tail.Target, state.Tail, token);
-            _ = await Assert.That(sealedTail!.Step).IsEqualTo(RangeTransferStep.Seal);
-            _ = await Assert.That(sealedTail.Sequence).IsEqualTo(1);
-            _ = await Assert.That(sealedTail.Freeze).IsEqualTo(state.Freeze.Position);
-            var prior = State(metadata);
-            _ = await Assert.That(Proof(prior, state.Tail).Decision).IsEqualTo(0UL);
-            await VerifyFencedAsync(pair, state, token);
-            await ReadPrefixAsync(pair.Target, state.Keys.Prefix, state.Prefix.Attempt, token);
-            var prefix = Proof(prior, state.Prefix);
-            await RejectStaleActivationAsync(prefix.Decision, prefix.DecisionTerm);
-            await RejectStaleActivationAsync(prior.Revision + 1, metadata.Term);
-
-            // v2 binds the decision to the exact attempt. A later revision cannot reopen the prefix.
-            var target = pair.Target.App.Services.Require<CatalogHostState>();
-            var delayed = ReplayAfterRevisionAsync();
-            _ = await Assert.That(target.PublishedRevision.PendingTargets).IsEqualTo(1);
-            await AdvanceToAsync(metadata, state.Tail, CursorCut.Decided, token);
-            var chosen = State(metadata);
-            var decision = Proof(chosen, state.Tail);
-            await delayed;
-            _ = await Assert.That(target.PublishedRevision.PendingTargets).IsEqualTo(0);
-            _ = await Assert.That(decision.Published).IsEqualTo(0UL);
-            _ = await Assert.That(decision.Barrier!.Value).IsEqualTo(state.Freeze.Position);
-            _ = await Assert.That(decision.Ready!.Value).IsEqualTo(sealedTail.Position);
-            _ = await Assert.That(decision.Digest).IsEqualTo(sealedTail.Digest);
-            await CreateRace.WaitForViewsAsync(pair, chosen.Revision, token);
-            await VerifyFencedAsync(pair, state, token);
-            await ReadPrefixAsync(pair.Target, state.Keys.Prefix, state.Prefix.Attempt, token);
-            return;
-
-            async Task ReplayAfterRevisionAsync()
-            {
-                await target.PublishedRevision.WaitAsync(prior.Revision + 1, token);
-                await RejectStaleActivationAsync(prior.Revision + 1, metadata.Term);
-            }
-
-            Task RejectStaleActivationAsync(ulong revision, ulong term)
-            {
-                return RejectActivationAsync(metadata, pair.Target, state.Prefix, prefix, (revision, term), token);
-            }
         }
 
         private static async Task RejectActivationAsync(
@@ -307,6 +307,8 @@ internal static partial class CatalogHandoffHost
             var sender = metadata.App.Services.Require<CatalogHostState>().LocalNodeId;
             _ = await Assert.That(await handler.ExecuteRangeAsync(sender, frame, token)).IsNull();
         }
+
+        private static CatalogCheckpoint State(Authority leader) => leader.App.Services.Require<CatalogHostState>().Current!;
 
         private static async Task VerifyCursorAsync(CatalogCheckpoint before, CatalogCheckpoint current, CursorState state)
         {

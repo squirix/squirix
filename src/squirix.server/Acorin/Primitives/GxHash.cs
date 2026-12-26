@@ -16,8 +16,8 @@ internal static class GxHash
     private static readonly Vector128<byte> CombineFirst = Vector128.Create(0x89C222E5FC3BC28EUL, 0xF2784542B09D3E21UL).AsByte();
     private static readonly Vector128<byte> CombineSecond = Vector128.Create(0xCB6B2E9B03FCE279UL, 0x39136BD9B361DC58UL).AsByte();
     private static readonly Vector128<byte> FinishFirst = Vector128.Create(0x8F2F35DB713B01D0UL, 0x85459F85AF163956UL).AsByte();
-    private static readonly Vector128<byte> FinishSecond = Vector128.Create(0x92CFA39C1DE09647UL, 0xB89C054F3DD99ACAUL).AsByte();
     private static readonly Vector128<byte> FinishLast = Vector128.Create(0x5544B1B7C78B122BUL, 0xD0012E32A689D2B7UL).AsByte();
+    private static readonly Vector128<byte> FinishSecond = Vector128.Create(0x92CFA39C1DE09647UL, 0xB89C054F3DD99ACAUL).AsByte();
 
     internal static bool IsAccelerated => X86Aes.IsSupported || ArmAes.IsSupported;
 
@@ -29,6 +29,21 @@ internal static class GxHash
         state = Round(state, FinishFirst);
         state = Round(state, FinishSecond);
         return LastRound(state, FinishLast).AsUInt64().ToScalar();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> Combine(Vector128<byte> state, Vector128<byte> block)
+    {
+        var key = Round(Round(block, CombineFirst), CombineSecond);
+        return LastRound(state, key);
+    }
+
+    private static Vector128<byte> FoldGroup(ReadOnlySpan<byte> blocks)
+    {
+        var state = ReadBlock(blocks);
+        for (var offset = BlockSize; offset < GroupSize; offset += BlockSize)
+            state = Round(state, ReadBlock(blocks[offset..]));
+        return state;
     }
 
     private static Vector128<byte> FoldMessage(ReadOnlySpan<byte> key)
@@ -68,13 +83,9 @@ internal static class GxHash
         return state;
     }
 
-    private static Vector128<byte> FoldGroup(ReadOnlySpan<byte> blocks)
-    {
-        var state = ReadBlock(blocks);
-        for (var offset = BlockSize; offset < GroupSize; offset += BlockSize)
-            state = Round(state, ReadBlock(blocks[offset..]));
-        return state;
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> LastRound(Vector128<byte> state, Vector128<byte> key) =>
+        X86Aes.IsSupported ? X86Aes.EncryptLast(state, key) : ArmAes.Encrypt(state, Vector128<byte>.Zero) ^ key;
 
     private static Vector128<byte> PadBlock(ReadOnlySpan<byte> prefix)
     {
@@ -91,19 +102,6 @@ internal static class GxHash
     private static Vector128<byte> ReadBlock(ReadOnlySpan<byte> bytes) => Vector128.Create(bytes);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<byte> Combine(Vector128<byte> state, Vector128<byte> block)
-    {
-        var key = Round(Round(block, CombineFirst), CombineSecond);
-        return LastRound(state, key);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector128<byte> Round(Vector128<byte> state, Vector128<byte> key) =>
-        X86Aes.IsSupported
-            ? X86Aes.Encrypt(state, key)
-            : ArmAes.MixColumns(ArmAes.Encrypt(state, Vector128<byte>.Zero)) ^ key;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<byte> LastRound(Vector128<byte> state, Vector128<byte> key) =>
-        X86Aes.IsSupported ? X86Aes.EncryptLast(state, key) : ArmAes.Encrypt(state, Vector128<byte>.Zero) ^ key;
+        X86Aes.IsSupported ? X86Aes.Encrypt(state, key) : ArmAes.MixColumns(ArmAes.Encrypt(state, Vector128<byte>.Zero)) ^ key;
 }

@@ -19,8 +19,7 @@ internal static partial class CatalogHandoffHost
     {
         internal static partial class RangeRestart
         {
-            internal static async Task ActivatedAsync(
-                (ServerApplication App, Uri Address)[] hosts, CursorHosts control, RestartPoint restart, CancellationToken token)
+            internal static async Task ActivatedAsync((ServerApplication App, Uri Address)[] hosts, CursorHosts control, RestartPoint restart, CancellationToken token)
             {
                 var (metadata, target, id) = await DecideAsync(hosts, true, token);
                 var catalog = metadata.App.Services.Require<CatalogHostState>();

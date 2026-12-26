@@ -7,18 +7,18 @@ namespace Squirix.Server.Threading;
 
 /// <summary>Async mutual-exclusion lock that hands ownership to queued waiters in FIFO order.</summary>
 /// <remarks>
-/// Pair with <see cref="AsyncLockHolder"/> through <see langword="using"/> to release the lock on the scope exit.
+/// Pair with <see cref="AsyncLockHolder" /> through <see langword="using" /> to release the lock on the scope exit.
 /// <para>
 /// A free lock is taken synchronously without allocating. A contended acquisition queues one waiter node (plus one
 /// cancellation registration for a cancelable token); a release hands ownership to the oldest queued waiter, so
 /// acquisition order is arrival order (the journal order follows the <c language="csharp">MutationGate</c> order). Every queued waiter
 /// is released by exactly one event, whichever comes first: the hand-off, its own cancellation (the node leaves the
-/// queue at once), or <see cref="Dispose"/>, which faults it with <see cref="ObjectDisposedException"/> even when it
-/// waits on <see cref="CancellationToken.None"/>. Waiter continuations never run inline on the completing thread.
+/// queue at once), or <see cref="Dispose" />, which faults it with <see cref="ObjectDisposedException" /> even when it
+/// waits on <see cref="CancellationToken.None" />. Waiter continuations never run inline on the completing thread.
 /// </para>
 /// <para>
 /// Every acquisition, whether a free take or a hand-off, issues a new ownership generation that the returned
-/// <see cref="AsyncLockHolder"/> exposes as its <see cref="AsyncLockOwnership"/>: surfaces the lock protects check that
+/// <see cref="AsyncLockHolder" /> exposes as its <see cref="AsyncLockOwnership" />: surfaces the lock protects check that
 /// ownership instead of asking whether the lock is held at all, so they tell the holder from any other flow.
 /// </para>
 /// <para>
@@ -35,10 +35,10 @@ internal sealed class AsyncLock : IDisposable
     private int _disposed;
     private Waiter? _head;
 
-    /// <summary>The generation of the current holder, or zero while the lock is free; written only under <see cref="_sync"/>.</summary>
+    /// <summary>The generation of the current holder, or zero while the lock is free; written only under <see cref="_sync" />.</summary>
     private ulong _holderGeneration;
 
-    /// <summary>The last generation issued; guarded by <see cref="_sync"/>. Starts at zero, so no acquisition ever gets generation zero.</summary>
+    /// <summary>The last generation issued; guarded by <see cref="_sync" />. Starts at zero, so no acquisition ever gets generation zero.</summary>
     private ulong _lastGeneration;
 
     private Waiter? _tail;
@@ -53,7 +53,7 @@ internal sealed class AsyncLock : IDisposable
         }
     }
 
-    /// <summary>Refuses further acquisitions and faults every queued waiter with <see cref="ObjectDisposedException"/>; idempotent.</summary>
+    /// <summary>Refuses further acquisitions and faults every queued waiter with <see cref="ObjectDisposedException" />; idempotent.</summary>
     /// <remarks>The current holder, if any, is unaffected and can still release.</remarks>
     public void Dispose()
     {
@@ -76,14 +76,14 @@ internal sealed class AsyncLock : IDisposable
         }
     }
 
-    /// <summary>Gets a value indicating whether the acquisition issued <paramref name="generation"/> still owns the lock.</summary>
-    /// <param name="generation">The generation of an acquisition; only <see cref="AsyncLockOwnership"/> asks.</param>
+    /// <summary>Gets a value indicating whether the acquisition issued <paramref name="generation" /> still owns the lock.</summary>
+    /// <param name="generation">The generation of an acquisition; only <see cref="AsyncLockOwnership" /> asks.</param>
     /// <returns>
-    /// <see langword="true"/> only while the acquisition issued <paramref name="generation"/> has not released; zero (a
-    /// <see langword="default"/> ownership) is never held.
+    /// <see langword="true" /> only while the acquisition issued <paramref name="generation" /> has not released; zero (a
+    /// <see langword="default" /> ownership) is never held.
     /// </returns>
     /// <remarks>
-    /// Lock-free: the holder generation is one 64-bit field read atomically. It is written under <see cref="_sync"/>
+    /// Lock-free: the holder generation is one 64-bit field read atomically. It is written under <see cref="_sync" />
     /// before the acquisition is published (the lock exit or the waiter completion), so the acquiring flow always reads
     /// its own generation, and its release is ordered before anything the same flow does next. Generations only grow,
     /// so a released or superseded acquisition never matches again.
@@ -95,7 +95,7 @@ internal sealed class AsyncLock : IDisposable
     /// <returns>The holder that releases the lock when disposed.</returns>
     /// <remarks>
     /// A disposed lock or a lock disposed while the acquisition is queued faults the result with
-    /// <see cref="ObjectDisposedException"/>; a canceled wait faults it with <see cref="OperationCanceledException"/>.
+    /// <see cref="ObjectDisposedException" />; a canceled wait faults it with <see cref="OperationCanceledException" />.
     /// </remarks>
     internal ValueTask<AsyncLockHolder> LockAsync(CancellationToken cancellationToken)
     {
@@ -122,14 +122,14 @@ internal sealed class AsyncLock : IDisposable
         }
     }
 
-    /// <summary>Releases the acquisition issued <paramref name="generation"/>: hands ownership to the oldest queued waiter, or marks the lock free when none is queued.</summary>
+    /// <summary>Releases the acquisition issued <paramref name="generation" />: hands ownership to the oldest queued waiter, or marks the lock free when none is queued.</summary>
     /// <param name="generation">The generation of the releasing acquisition.</param>
-    /// <returns><see langword="true"/> when this call released the acquisition; <see langword="false"/> when it no longer held the lock.</returns>
+    /// <returns><see langword="true" /> when this call released the acquisition; <see langword="false" /> when it no longer held the lock.</returns>
     /// <remarks>
     /// Never throws. A release by an acquisition that no longer holds the lock, such as a copy of a holder that was already
     /// released, is ignored: it can neither hand the lock off nor free it from under the current holder. After
-    /// <see cref="Dispose"/> the queue is empty, so the current holder's release only marks the lock free. A hand-off issues
-    /// the next generation before completing the waiter, so the releasing ownership stops matching <see cref="IsHeldBy"/> at
+    /// <see cref="Dispose" /> the queue is empty, so the current holder's release only marks the lock free. A hand-off issues
+    /// the next generation before completing the waiter, so the releasing ownership stops matching <see cref="IsHeldBy" /> at
     /// once and the new holder observes its own generation when it resumes.
     /// </remarks>
     internal bool Release(ulong generation)
@@ -185,7 +185,7 @@ internal sealed class AsyncLock : IDisposable
 
     /// <summary>Issues the next ownership generation and publishes it as the current holder's.</summary>
     /// <returns>The issued generation, never zero.</returns>
-    /// <remarks>Callers hold <see cref="_sync"/>.</remarks>
+    /// <remarks>Callers hold <see cref="_sync" />.</remarks>
     private ulong IssueGeneration()
     {
         var generation = ++_lastGeneration;
@@ -195,8 +195,8 @@ internal sealed class AsyncLock : IDisposable
 
     /// <summary>Marks the lock held when it is free.</summary>
     /// <param name="generation">The generation issued to the caller, or zero when the lock is held.</param>
-    /// <returns><see langword="true"/> when the lock was free and is now held by the caller.</returns>
-    /// <remarks>Callers hold <see cref="_sync"/>.</remarks>
+    /// <returns><see langword="true" /> when the lock was free and is now held by the caller.</returns>
+    /// <remarks>Callers hold <see cref="_sync" />.</remarks>
     private bool TryTakeFree(out ulong generation)
     {
         if (_holderGeneration != 0)

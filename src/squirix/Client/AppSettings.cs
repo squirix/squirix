@@ -28,11 +28,8 @@ internal static class AppSettings
 
     internal static SquirixClientOptions Read(JsonElement root)
     {
-        if (!TryGetProperty(root, "Squirix", out var squirix)
-            || !TryGetProperty(squirix, "Client", out var client)
-            || !TryGetProperty(client, "Endpoints", out var endpoints)
-            || endpoints.ValueKind != JsonValueKind.Array
-            || endpoints.GetArrayLength() == 0)
+        if (!TryGetProperty(root, "Squirix", out var squirix) || !TryGetProperty(squirix, "Client", out var client) || !TryGetProperty(client, "Endpoints", out var endpoints) ||
+            endpoints.ValueKind != JsonValueKind.Array || endpoints.GetArrayLength() == 0)
             throw new InvalidOperationException($"{FileName} must define Squirix:Client:Endpoints as a non-empty array.");
 
         var options = new SquirixClientOptions();

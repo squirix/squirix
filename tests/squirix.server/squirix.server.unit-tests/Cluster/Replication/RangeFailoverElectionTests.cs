@@ -25,7 +25,9 @@ public sealed class RangeFailoverElectionTests
         var restored = false;
         var catalogOnline = true;
         var votes = new ScriptedVotes(call =>
-            (replicas == 5 && string.Equals(call.NodeId, "n3", StringComparison.Ordinal)) || (restored && string.Equals(call.NodeId, "n2", StringComparison.Ordinal)) ? Grant(call) : null);
+            (replicas == 5 && string.Equals(call.NodeId, "n3", StringComparison.Ordinal)) || (restored && string.Equals(call.NodeId, "n2", StringComparison.Ordinal))
+                ? Grant(call)
+                : null);
         await using var catalog = await OpenAsync(CatalogLogCommand.GroupId, 3, new ScriptedVotes(call => catalogOnline ? Grant(call) : null));
         await using var data = await OpenAsync("ca051045c2484e678ab55d5b9d1c7164", replicas, votes);
         string[] members = replicas == 3 ? ["n1", "n2", "n3", "n4"] : ["n1", "n2", "n3", "n4", "n5", "n6"];
@@ -66,12 +68,6 @@ public sealed class RangeFailoverElectionTests
             _ = await Assert.That(string.Equals(call.NodeId, members[^1], StringComparison.Ordinal)).IsFalse();
     }
 
-    private static async Task<ElectionEvent> TickAsync(ElectionScope scope, ReplicaGroupElection driver, CancellationToken token)
-    {
-        scope.Time.Advance(Options.ElectionTimeout);
-        return (await driver.StepAsync(token)).Event;
-    }
-
     private static async Task CommitAsync(ElectionScope data, string[] members, ulong index, ulong oldSet, ulong newSet, CancellationToken token)
     {
         var voting = new ReplicaVotingConfiguration(members.Length, oldSet, newSet);
@@ -84,4 +80,10 @@ public sealed class RangeFailoverElectionTests
     }
 
     private static FollowerLogVoteResult Grant(VoteCall call) => new(true, string.Empty, call.PreVote ? 0UL : call.Term);
+
+    private static async Task<ElectionEvent> TickAsync(ElectionScope scope, ReplicaGroupElection driver, CancellationToken token)
+    {
+        scope.Time.Advance(Options.ElectionTimeout);
+        return (await driver.StepAsync(token)).Event;
+    }
 }

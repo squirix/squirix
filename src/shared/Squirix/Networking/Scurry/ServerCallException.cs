@@ -33,11 +33,11 @@ internal sealed class ServerCallException : Exception
         Error = error;
     }
 
+    internal BinaryCallError Error { get; }
+
     internal bool RefusedBeforeAppend { get; init; }
 
     internal FrameStatus StatusCode { get; }
-
-    internal BinaryCallError Error { get; }
 
     internal string? FindTrailer(string key)
     {

@@ -7,8 +7,8 @@ namespace Squirix.Transport.Wire.Primitives;
 /// <summary>Partitioner 1 hashes the complete strict UTF-8 key, independently of local storage hashing.</summary>
 internal static class RangePartitioner
 {
-    internal const byte Version = 1;
     internal const int MaxKeyLength = 1024;
+    internal const byte Version = 1;
 
     internal static ulong Hash(ReadOnlySpan<char> key)
     {

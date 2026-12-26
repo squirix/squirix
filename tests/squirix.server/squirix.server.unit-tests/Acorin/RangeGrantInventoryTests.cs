@@ -20,6 +20,28 @@ namespace Squirix.Server.UnitTests.Acorin;
 /// <summary>Exercises the physical side of a one-entry grant below the configured cluster ceiling.</summary>
 public sealed class RangeGrantInventoryTests
 {
+    /// <summary>Checks that incomplete index cannot prove empty interval.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task IncompleteIndexCannotProveEmptyInterval()
+    {
+        var index = new SlotStore<int>.KeyInventory();
+        var position = RangeKeyInventory.Position.For(new SlotKey("cache", "acknowledged"));
+        var hash = (ulong)position.Hash;
+        var page = new SlotKey[1];
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(
+            (index, hash, position, page),
+            static state => _ = state.index.CopyRangeKeys(1, state.hash, state.position.Hash + 1, null, state.page));
+        index.Add(in position);
+        _ = await Assert.That(index.CopyRangeKeys(1, hash, position.Hash + 1, null, page)).IsEqualTo(1);
+        _ = await Assert.That(page[0]).IsEqualTo(position.Key);
+        index.Remove(position.Key);
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(
+            (index, hash, position, page),
+            static state => _ = state.index.CopyRangeKeys(1, state.hash, state.position.Hash + 1, null, state.page));
+        _ = await Assert.That(index.CopyRangeKeys(0, hash, position.Hash + 1, null, page)).IsEqualTo(0);
+    }
+
     /// <summary>Checks that replayed move keeps one victim and its original deadline.</summary>
     /// <param name="backed">Whether to use backing storage.</param>
     /// <param name="token">Cancels the scenario.</param>
@@ -78,24 +100,6 @@ public sealed class RangeGrantInventoryTests
         _ = await Assert.That(cache.GetEntryRaw(incoming, token)!.ReplicaOrigin).IsEqualTo(replacement.ReplicaOrigin);
         _ = await Assert.That(cache.EntryCount).IsEqualTo(2);
         await AssertInventoryAsync(cache, token);
-    }
-
-    /// <summary>Checks that incomplete index cannot prove empty interval.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task IncompleteIndexCannotProveEmptyInterval()
-    {
-        var index = new SlotStore<int>.KeyInventory();
-        var position = RangeKeyInventory.Position.For(new SlotKey("cache", "acknowledged"));
-        var hash = (ulong)position.Hash;
-        var page = new SlotKey[1];
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws((index, hash, position, page), static state => _ = state.index.CopyRangeKeys(1, state.hash, state.position.Hash + 1, null, state.page));
-        index.Add(in position);
-        _ = await Assert.That(index.CopyRangeKeys(1, hash, position.Hash + 1, null, page)).IsEqualTo(1);
-        _ = await Assert.That(page[0]).IsEqualTo(position.Key);
-        index.Remove(position.Key);
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws((index, hash, position, page), static state => _ = state.index.CopyRangeKeys(1, state.hash, state.position.Hash + 1, null, state.page));
-        _ = await Assert.That(index.CopyRangeKeys(0, hash, position.Hash + 1, null, page)).IsEqualTo(0);
     }
 
     private static async Task AssertCollisionAsync(NodeCache<SlotValue> cache, SlotKey first, SlotKey second, CancellationToken token)

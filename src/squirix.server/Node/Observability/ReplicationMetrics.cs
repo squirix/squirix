@@ -20,9 +20,9 @@ internal sealed class ReplicationMetrics
 {
     private const string GroupTag = "group";
     private const string IndexUnit = "{index}";
+    private readonly Counter<long>? _compactionSkippedTotal;
 
     private readonly Counter<long>? _compactionsTotal;
-    private readonly Counter<long>? _compactionSkippedTotal;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, GroupObservation> _groups = [with(StringComparer.Ordinal)];
     private readonly Counter<long>? _idempotencyRefusalsTotal;
@@ -113,42 +113,6 @@ internal sealed class ReplicationMetrics
         _compactionsTotal.Add(1, in tags);
     }
 
-    /// <summary>Counts one new operation a led replica group refused retryably because its idempotency state was full.</summary>
-    /// <param name="nodeId">The observing node identifier.</param>
-    /// <param name="groupId">The replica group identifier.</param>
-    internal void ReportIdempotencyRefusal(string nodeId, string groupId)
-    {
-        if (_idempotencyRefusalsTotal == null)
-            return;
-
-        var tags = new TagList
-        {
-            { "node", nodeId },
-            { GroupTag, groupId },
-        };
-        _idempotencyRefusalsTotal.Add(1, in tags);
-    }
-
-    /// <summary>Counts one replica group log record refused as inconsistent before it touched memory.</summary>
-    /// <param name="nodeId">The observing node identifier.</param>
-    /// <param name="groupId">The replica group identifier.</param>
-    internal void ReportInconsistentRecord(string nodeId, string groupId)
-    {
-        if (_inconsistentRecordsTotal == null)
-            return;
-
-        var tags = new TagList
-        {
-            { "node", nodeId },
-            { GroupTag, groupId },
-        };
-        _inconsistentRecordsTotal.Add(1, in tags);
-    }
-
-    /// <summary>Counts one commit that ended with an unknown outcome after the local append.</summary>
-    /// <param name="kind">The kind of the record the commit carried.</param>
-    internal void ReportUnknownCommit(GroupRecordKind kind) => _unknownCommitsTotal?.Add(LeaderView.OperationName(kind));
-
     /// <summary>Counts one pass that found the owned replica group log past a threshold but did not compact it.</summary>
     /// <param name="nodeId">The observing node identifier.</param>
     /// <param name="groupId">The replica group identifier.</param>
@@ -165,26 +129,6 @@ internal sealed class ReplicationMetrics
             { "reason", reason },
         };
         _compactionSkippedTotal.Add(1, in tags);
-    }
-
-    internal GroupObservation[] SnapshotGroups()
-    {
-        lock (_gate)
-        {
-            if (_groupSnapshot != null)
-                return _groupSnapshot;
-
-            var snapshot = new GroupObservation[_groups.Count];
-            var index = 0;
-            foreach (var pair in _groups)
-            {
-                snapshot[index] = pair.Value;
-                index++;
-            }
-
-            _groupSnapshot = snapshot;
-            return snapshot;
-        }
     }
 
     /// <summary>Observes one replica-group snapshot on a read path without mutating replication state.</summary>
@@ -225,6 +169,62 @@ internal sealed class ReplicationMetrics
             AddMismatch(snapshot.NodeId, snapshot.GroupId, "topology");
         if (generationRaised)
             AddMismatch(snapshot.NodeId, snapshot.GroupId, "generation");
+    }
+
+    /// <summary>Counts one new operation a led replica group refused retryably because its idempotency state was full.</summary>
+    /// <param name="nodeId">The observing node identifier.</param>
+    /// <param name="groupId">The replica group identifier.</param>
+    internal void ReportIdempotencyRefusal(string nodeId, string groupId)
+    {
+        if (_idempotencyRefusalsTotal == null)
+            return;
+
+        var tags = new TagList
+        {
+            { "node", nodeId },
+            { GroupTag, groupId },
+        };
+        _idempotencyRefusalsTotal.Add(1, in tags);
+    }
+
+    /// <summary>Counts one replica group log record refused as inconsistent before it touched memory.</summary>
+    /// <param name="nodeId">The observing node identifier.</param>
+    /// <param name="groupId">The replica group identifier.</param>
+    internal void ReportInconsistentRecord(string nodeId, string groupId)
+    {
+        if (_inconsistentRecordsTotal == null)
+            return;
+
+        var tags = new TagList
+        {
+            { "node", nodeId },
+            { GroupTag, groupId },
+        };
+        _inconsistentRecordsTotal.Add(1, in tags);
+    }
+
+    /// <summary>Counts one commit that ended with an unknown outcome after the local append.</summary>
+    /// <param name="kind">The kind of the record the commit carried.</param>
+    internal void ReportUnknownCommit(GroupRecordKind kind) => _unknownCommitsTotal?.Add(LeaderView.OperationName(kind));
+
+    internal GroupObservation[] SnapshotGroups()
+    {
+        lock (_gate)
+        {
+            if (_groupSnapshot != null)
+                return _groupSnapshot;
+
+            var snapshot = new GroupObservation[_groups.Count];
+            var index = 0;
+            foreach (var pair in _groups)
+            {
+                snapshot[index] = pair.Value;
+                index++;
+            }
+
+            _groupSnapshot = snapshot;
+            return snapshot;
+        }
     }
 
     private void AddMismatch(string nodeId, string groupId, string reason)
@@ -359,15 +359,15 @@ internal sealed class ReplicationMetrics
 
         internal bool Leads { get; init; }
 
-        internal IReadOnlyList<ReplicaPeerStatus> Peers { get; init; } = [];
-
         internal long LogBytes { get; init; }
+
+        internal IReadOnlyList<ReplicaPeerStatus> Peers { get; init; } = [];
 
         internal int RetainedEntries { get; init; }
 
-        internal long SnapshotIndex { get; init; }
-
         internal ReplicaElectionRole Role { get; init; }
+
+        internal long SnapshotIndex { get; init; }
 
         internal bool WriteQuorumAvailable { get; init; }
     }
@@ -389,6 +389,16 @@ internal sealed class ReplicationMetrics
     /// <summary>The metrics only the leader of a group reports: its view of the other copies, its write quorum and authority.</summary>
     private static class LeaderView
     {
+        internal static string OperationName(GroupRecordKind kind) => kind switch
+        {
+            GroupRecordKind.UserMutation => "user_mutation",
+            GroupRecordKind.Expiration => "expiration",
+            GroupRecordKind.Metadata => "metadata",
+            GroupRecordKind.LeaderTerm => "leader_term",
+            GroupRecordKind.Control => "control",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unsupported record kind."),
+        };
+
         internal static void Register(Meter meter, Func<GroupObservation[]> snapshot)
         {
             _ = meter.CreateObservableGauge(
@@ -405,16 +415,6 @@ internal sealed class ReplicationMetrics
                 () => ObserveAuthority(snapshot()),
                 description: "Whether this node leads the replica group and holds write authority, as 1=holds, 0=does not");
         }
-
-        internal static string OperationName(GroupRecordKind kind) => kind switch
-        {
-            GroupRecordKind.UserMutation => "user_mutation",
-            GroupRecordKind.Expiration => "expiration",
-            GroupRecordKind.Metadata => "metadata",
-            GroupRecordKind.LeaderTerm => "leader_term",
-            GroupRecordKind.Control => "control",
-            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unsupported record kind."),
-        };
 
         private static IEnumerable<Measurement<int>> ObserveAuthority(GroupObservation[] snapshot)
         {

@@ -14,6 +14,28 @@ namespace Squirix.Server.Storage.Replication;
 /// </remarks>
 internal static class FollowerLogElection
 {
+    internal static FollowerLogVoteResult CheckPreVote(FollowerLogJournal journal, IFollowerLogContext owner, in ElectionVoteRequest request)
+    {
+        // A pre-vote probe never steps the term: an isolated follower soliciting probes must not inflate
+        // its durable term, and the reported term always stays the locally persisted one.
+        return true switch
+        {
+            _ when request.Term < owner.Meta.CurrentTerm => new FollowerLogVoteResult(false, FollowerLogRefusal.StaleTerm, owner.Meta.CurrentTerm),
+            _ when journal.Voting.At(owner.LastLogIndex)?.CanVote(request.CandidateId) == false => new FollowerLogVoteResult(
+                false,
+                FollowerLogRefusal.NotMember,
+                owner.Meta.CurrentTerm),
+            _ when ConflictsWithVotingConfiguration(journal, owner, in request) => new FollowerLogVoteResult(false, FollowerLogRefusal.TopologyMismatch, owner.Meta.CurrentTerm),
+            _ when request.Term == owner.Meta.CurrentTerm && owner.Meta.VotedFor.Length != 0 && !string.Equals(owner.Meta.VotedFor, request.CandidateId, StringComparison.Ordinal)
+                => new FollowerLogVoteResult(false, FollowerLogRefusal.AlreadyVoted, owner.Meta.CurrentTerm),
+            _ when !FollowerLogAppend.IsLogUpToDate(request.LastLogTerm, request.LastLogIndex, CurrentLastLogTerm(journal, owner), owner.LastLogIndex) => new FollowerLogVoteResult(
+                false,
+                FollowerLogRefusal.StaleLog,
+                owner.Meta.CurrentTerm),
+            _ => new FollowerLogVoteResult(true, string.Empty, owner.Meta.CurrentTerm),
+        };
+    }
+
     internal static async Task<ulong> ObserveTermAsync(FollowerLogJournal journal, IFollowerLogContext owner, ulong term, CancellationToken cancellationToken)
     {
         if (owner.Refuses || term <= owner.Meta.CurrentTerm)
@@ -24,28 +46,6 @@ internal static class FollowerLogElection
         await FollowerLogAppend.PersistMirroredMetaOrFailReadinessAsync(journal, owner, observed, cancellationToken).ConfigureAwait(false);
         owner.Meta = observed;
         return term;
-    }
-
-    internal static FollowerLogVoteResult CheckPreVote(FollowerLogJournal journal, IFollowerLogContext owner, in ElectionVoteRequest request)
-    {
-        // A pre-vote probe never steps the term: an isolated follower soliciting probes must not inflate
-        // its durable term, and the reported term always stays the locally persisted one.
-        return true switch
-        {
-            _ when request.Term < owner.Meta.CurrentTerm => new FollowerLogVoteResult(false, FollowerLogRefusal.StaleTerm, owner.Meta.CurrentTerm),
-            _ when journal.Voting.At(owner.LastLogIndex)?.CanVote(request.CandidateId) == false =>
-                new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, owner.Meta.CurrentTerm),
-            _ when ConflictsWithVotingConfiguration(journal, owner, in request) =>
-                new FollowerLogVoteResult(false, FollowerLogRefusal.TopologyMismatch, owner.Meta.CurrentTerm),
-            _ when request.Term == owner.Meta.CurrentTerm && owner.Meta.VotedFor.Length != 0 &&
-                   !string.Equals(owner.Meta.VotedFor, request.CandidateId, StringComparison.Ordinal) => new FollowerLogVoteResult(
-                false,
-                FollowerLogRefusal.AlreadyVoted,
-                owner.Meta.CurrentTerm),
-            _ when !FollowerLogAppend.IsLogUpToDate(request.LastLogTerm, request.LastLogIndex, CurrentLastLogTerm(journal, owner), owner.LastLogIndex) =>
-                new FollowerLogVoteResult(false, FollowerLogRefusal.StaleLog, owner.Meta.CurrentTerm),
-            _ => new FollowerLogVoteResult(true, string.Empty, owner.Meta.CurrentTerm),
-        };
     }
 
     internal static async Task<FollowerLogVoteResult> RequestVoteAsync(
@@ -101,9 +101,19 @@ internal static class FollowerLogElection
     /// <returns>Whether the configuration disagrees with the ballot or with a known durable identity.</returns>
     /// <remarks>Other positions remain subject to the log freshness check and the candidate's quorum.</remarks>
     private static bool ConflictsWithVotingConfiguration(FollowerLogJournal journal, IFollowerLogContext owner, in ElectionVoteRequest request) =>
-        request.EffectiveVoting is { } proposed &&
-        (!proposed.CanVote(request.CandidateId) || !proposed.IsAtOrBefore(request.LastLogIndex, request.LastLogTerm) ||
-         journal.Voting.ConflictsWith(proposed, owner.Meta.CommitIndex));
+        request.EffectiveVoting is { } proposed && (!proposed.CanVote(request.CandidateId) || !proposed.IsAtOrBefore(request.LastLogIndex, request.LastLogTerm) ||
+                                                    journal.Voting.ConflictsWith(proposed, owner.Meta.CommitIndex));
+
+    private static ulong CurrentLastLogTerm(FollowerLogJournal journal, IFollowerLogContext owner)
+    {
+        return true switch
+        {
+            _ when owner.LastLogIndex == 0UL => 0UL,
+            _ when journal.TryGetEntryOffset(owner.LastLogIndex, out var location) => location.Term,
+            _ when journal.SnapshotBaseline.LastIncludedIndex == owner.LastLogIndex => journal.SnapshotBaseline.LastIncludedTerm,
+            _ => 0UL,
+        };
+    }
 
     /// <summary>Persists a vote record mirrored into both slots and makes it the metadata of the log once its first copy is durable.</summary>
     /// <param name="journal">The storage surface.</param>
@@ -119,16 +129,5 @@ internal static class FollowerLogElection
     {
         await FollowerLogAppend.PersistDeferredMirrorOrFailAsync(journal, owner, candidate, cancellationToken).ConfigureAwait(false);
         owner.Meta = candidate;
-    }
-
-    private static ulong CurrentLastLogTerm(FollowerLogJournal journal, IFollowerLogContext owner)
-    {
-        return true switch
-        {
-            _ when owner.LastLogIndex == 0UL => 0UL,
-            _ when journal.TryGetEntryOffset(owner.LastLogIndex, out var location) => location.Term,
-            _ when journal.SnapshotBaseline.LastIncludedIndex == owner.LastLogIndex => journal.SnapshotBaseline.LastIncludedTerm,
-            _ => 0UL,
-        };
     }
 }

@@ -58,12 +58,6 @@ internal static class RangePlannerTrace
 
         internal CatalogCheckpoint State { get; set; }
 
-        internal RangePlacementIntent? Observe(RangeObservation[] windows, ulong term = 2) =>
-            Report(windows, term).Choice;
-
-        internal RangeAdaptivePlanner.Report Report(RangeObservation[] windows, ulong term = 2) =>
-            _planner.Observe(State, term, windows);
-
         internal RangeObservation[] MemoryWindow(bool tight = false, bool growing = true)
         {
             var windows = Next();
@@ -181,6 +175,22 @@ internal static class RangePlannerTrace
             }
         }
 
+        internal RangePlacementIntent? Observe(RangeObservation[] windows, ulong term = 2) => Report(windows, term).Choice;
+
+        internal RangeAdaptivePlanner.Report Report(RangeObservation[] windows, ulong term = 2) => _planner.Observe(State, term, windows);
+
+        private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) => new(
+            node.NodeId,
+            node.Incarnation,
+            node.NodeId,
+            node.NodeId,
+            true,
+            32,
+            16,
+            new RangePlacementResources(1L << 30, 2L << 30, TimeSpan.TicksPerSecond, NetworkCapacity, 10000),
+            default,
+            new RangePlacementResources(1024, 1024, 1000, 1024, 10));
+
         private static RangeDemand HotKey()
         {
             var histogram = new long[256];
@@ -192,20 +202,11 @@ internal static class RangePlannerTrace
             };
         }
 
-        private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
-            new(
-                node.NodeId,
-                node.Incarnation,
-                node.NodeId,
-                node.NodeId,
-                true,
-                32,
-                16,
-                new RangePlacementResources(1L << 30, 2L << 30, TimeSpan.TicksPerSecond, NetworkCapacity, 10000),
-                default,
-                new RangePlacementResources(1024, 1024, 1000, 1024, 10));
-
-        private static CatalogNodeIdentity Node(string name, int id) =>
-            new(name, Id(id), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+        private static CatalogNodeIdentity Node(string name, int id) => new(
+            name,
+            Id(id),
+            new Uri($"https://{name}.example:5100"),
+            new Uri($"https://{name}.example:6100"),
+            new Uri($"rediss://{name}.example:7100"));
     }
 }

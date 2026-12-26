@@ -9,13 +9,13 @@ internal sealed class ClusterDirectCall : WireMessage
 {
     internal static WireParser<ClusterDirectCall> Parser { get; } = new(Read);
 
-    internal required BinaryOperation Operation { get; init; }
+    internal ReadOnlyMemory<byte> Body { get; init; }
 
     internal required ClusterDirectHint Hint { get; init; }
 
-    internal WireMessage? PayloadMessage { get; init; }
+    internal required BinaryOperation Operation { get; init; }
 
-    internal ReadOnlyMemory<byte> Body { get; init; }
+    internal WireMessage? PayloadMessage { get; init; }
 
     internal override void Encode(ref WireWriter writer)
     {
@@ -43,8 +43,7 @@ internal sealed class ClusterDirectCall : WireMessage
         var hint = new ClusterDirectHint(reader.Text(), reader.Unsigned(), reader.Unsigned(), reader.Boolean());
         hint = hint with { Range = NativeRangeStamp.Read(ref reader, hint.Asking) };
         var supported = operation is (>= BinaryOperation.SetEntry and <= BinaryOperation.RefreshDistributed) or BinaryOperation.AtomicRemove;
-        var valid = supported &&
-            hint.Epoch != 0 && hint.Term >= 2 && Guid.TryParseExact(hint.GroupId, "N", out var group) && group != Guid.Empty;
+        var valid = supported && hint.Epoch != 0 && hint.Term >= 2 && Guid.TryParseExact(hint.GroupId, "N", out var group) && group != Guid.Empty;
         return valid
             ? new ClusterDirectCall { Operation = operation, Hint = hint, Body = reader.TailBytes(out _) }
             : throw new InvalidDataException("Invalid native cluster call.");

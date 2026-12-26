@@ -7,7 +7,10 @@ using Squirix.Server.Cluster.Transport;
 
 namespace Squirix.Server.Networking.Scurry;
 
-/// <summary>Builds the TLS handshake of the internal mTLS listener: the node presents its certificate and requires a client certificate that <see cref="PeerHandshakeVerifier" /> trusts.</summary>
+/// <summary>
+/// Builds the TLS handshake of the internal mTLS listener: the node presents its certificate and requires a client certificate that <see cref="PeerHandshakeVerifier" />
+/// trusts.
+/// </summary>
 /// <remarks>
 /// The handshake runs through a per-connection callback so the verifier can name the remote endpoint of a refused connection. The trust decision is the
 /// one of <see cref="PeerHandshakeVerifier.VerifyConfiguredPeer" /> alone: the operating system chain policy errors of the TLS stack do not decide.
@@ -15,8 +18,8 @@ namespace Squirix.Server.Networking.Scurry;
 [Immutable]
 internal sealed class InboundPeerHandshake
 {
-    private readonly string[] _remotePeerNodeIds;
     private readonly bool _allowsCatalogJoin;
+    private readonly string[] _remotePeerNodeIds;
     private readonly SslStreamCertificateContext _serverCertificateContext;
     private readonly PeerHandshakeVerifier _verifier;
 

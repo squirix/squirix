@@ -26,6 +26,31 @@ namespace Squirix.Server.UnitTests.Node.Services;
 
 public sealed partial class RangeTransferPayloadTests
 {
+    /// <summary>A failed durability barrier must be retried before any later commit can be deferred.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task FailedActivationCheckpointRemainsPending(CancellationToken token)
+    {
+        var attempts = 0;
+        (string Group, ulong Index) persisted = default;
+        var recovery = new RangeActivationRecovery { Pending = 5, PersistAsync = PersistAsync };
+        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(recovery.CheckpointAsync("target", 10, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(recovery.Pending).IsEqualTo(5UL);
+        await recovery.CheckpointAsync("target", 10, token);
+        _ = await Assert.That(recovery.Pending).IsEqualTo(0UL);
+        await recovery.CheckpointAsync("target", 11, token);
+        _ = await Assert.That(attempts).IsEqualTo(2);
+        _ = await Assert.That(persisted).IsEqualTo(("target", 5UL));
+        return;
+
+        Task PersistAsync(string group, ulong index, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            persisted = (group, index);
+            return ++attempts == 1 ? Task.FromException(new IOException("Injected checkpoint failure.")) : Task.CompletedTask;
+        }
+    }
+
     /// <summary>Replay must prove a newer physical write before skipping either an image item or a tombstone.</summary>
     /// <param name="present">Whether the frozen image contains the key.</param>
     /// <param name="proof">The relationship between the recovered cache and the target log.</param>
@@ -69,7 +94,14 @@ public sealed partial class RangeTransferPayloadTests
         _ = await Assert.That(manifest.Count).IsEqualTo(1);
         var bytes = stream.ToArray();
         var chunk = new RangeTransferRecord(interval, new HandoffLogPosition(1, 2), RangeTransferStep.Chunk, position, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
-        var seal = new RangeTransferRecord(interval, new HandoffLogPosition(2, 2), RangeTransferStep.Seal, position, manifest.Count, manifest.Digest, Seal: new HandoffLogPosition(2, 2));
+        var seal = new RangeTransferRecord(
+            interval,
+            new HandoffLogPosition(2, 2),
+            RangeTransferStep.Seal,
+            position,
+            manifest.Count,
+            manifest.Digest,
+            Seal: new HandoffLogPosition(2, 2));
         var activation = seal with { Position = new HandoffLogPosition(3, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(16, 3) };
         var latest = new NodeCacheEntry<StoredValue>(StoredValue.FromText("latest"), 12);
         var group = target.ToString("N");
@@ -98,87 +130,6 @@ public sealed partial class RangeTransferPayloadTests
             await harness.Cache.SetEntryAsync(NewOperationId(), key, entry, null, (true, null), token);
         }
     }
-
-    /// <summary>A failed durability barrier must be retried before any later commit can be deferred.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    public async Task FailedActivationCheckpointRemainsPending(CancellationToken token)
-    {
-        var attempts = 0;
-        (string Group, ulong Index) persisted = default;
-        var recovery = new RangeActivationRecovery { Pending = 5, PersistAsync = PersistAsync };
-        _ = await NodeAsyncAssert.ThrowsAsync<IOException>(recovery.CheckpointAsync("target", 10, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
-        _ = await Assert.That(recovery.Pending).IsEqualTo(5UL);
-        await recovery.CheckpointAsync("target", 10, token);
-        _ = await Assert.That(recovery.Pending).IsEqualTo(0UL);
-        await recovery.CheckpointAsync("target", 11, token);
-        _ = await Assert.That(attempts).IsEqualTo(2);
-        _ = await Assert.That(persisted).IsEqualTo(("target", 5UL));
-        return;
-
-        Task PersistAsync(string group, ulong index, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            persisted = (group, index);
-            return ++attempts == 1 ? Task.FromException(new IOException("Injected checkpoint failure.")) : Task.CompletedTask;
-        }
-    }
-
-    private static RangeTransferRecord CreateReplayFreeze(Guid source, Guid target)
-    {
-        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
-        var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, target, 1, 1, null, null);
-        var position = new HandoffLogPosition(7, 2);
-        return new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
-    }
-
-    private static async Task VerifyDelayedReplayAsync(
-        RangeTransferPayload payload,
-        RangeTransferManifest manifest,
-        RangeTransferRecord activation,
-        MemoryStream stream,
-        FollowerLog reopened,
-        CacheKey key,
-        CancellationToken token)
-    {
-        var before = payload.CurrentOrigin(key);
-        var pending = RangeActivationRecovery.RequireReplayBoundaryAsync(payload, key, activation, reopened, 3, token);
-        var fault = await NodeAsyncAssert.ThrowsAsync<ReplicaUnseededException>(pending, TimeSpan.FromSeconds(5), TimeProvider.System, token);
-        _ = await Assert.That(ReplicaRetryableFault.Is(fault)).IsTrue();
-        _ = await Assert.That(payload.CurrentOrigin(key)).IsEqualTo(before);
-
-        _ = await Assert.That((await reopened.AdvanceCommitAsync(5, token)).Success).IsTrue();
-        await RangeActivationRecovery.RequireReplayBoundaryAsync(payload, key, activation, reopened, 5, token);
-        stream.Position = 0;
-        _ = await payload.ActivateAsync(manifest, activation, stream, current => current == activation, token, (reopened, 5));
-    }
-
-    private static RangeBatchPin ReplayPin(RangeTransferRecord freeze, bool present)
-    {
-        var interval = freeze.Identity;
-        var route = interval.Parent;
-        var source = route.Owner;
-        var position = freeze.Position;
-        var grant = new RangeGrantState("cache", 1, 10, 5, 5, present ? 1 : 0, []);
-        var image = new RangeGroupImage(interval.Cluster, source, 1, position, [route], [new RangeRejectionFloor(0, route.End, 4)], [], [freeze.Encode()])
-        {
-            Quota = new RangeQuotaShare(10, 5),
-            Grants = [present ? grant with { Keys = grant.Keys.Add("key") } : grant],
-        };
-        image = RangeOccupiedCharges.Source(image, freeze);
-        var status = new FollowerLogStatus(source.ToString("N"), default, 1, 2, "a", 7, 2, 7, 7, FollowerLogReadiness.Ready, GroupMemberState.Complete)
-        {
-            VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
-        };
-        return new RangeBatchPin(image, status, position, true, false);
-    }
-
-    private static FollowerLog Open(string root, string group) => new(
-        Path.Join(root, "target"),
-        group,
-        GroupComposition.Create(group),
-        NullLogger<FollowerLog>.Instance,
-        TimeProvider.System);
 
     private static async Task AppendWritesAsync(
         string root,
@@ -234,6 +185,62 @@ public sealed partial class RangeTransferPayloadTests
                 0);
             return new FollowerLogEntry(index, 2, authority.Encode(in record));
         }
+    }
+
+    private static RangeTransferRecord CreateReplayFreeze(Guid source, Guid target)
+    {
+        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
+        var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, target, 1, 1, null, null);
+        var position = new HandoffLogPosition(7, 2);
+        return new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
+    }
+
+    private static FollowerLog Open(string root, string group) => new(
+        Path.Join(root, "target"),
+        group,
+        GroupComposition.Create(group),
+        NullLogger<FollowerLog>.Instance,
+        TimeProvider.System);
+
+    private static RangeBatchPin ReplayPin(RangeTransferRecord freeze, bool present)
+    {
+        var interval = freeze.Identity;
+        var route = interval.Parent;
+        var source = route.Owner;
+        var position = freeze.Position;
+        var grant = new RangeGrantState("cache", 1, 10, 5, 5, present ? 1 : 0, []);
+        var image = new RangeGroupImage(interval.Cluster, source, 1, position, [route], [new RangeRejectionFloor(0, route.End, 4)], [], [freeze.Encode()])
+        {
+            Quota = new RangeQuotaShare(10, 5),
+            Grants = [present ? grant with { Keys = grant.Keys.Add("key") } : grant],
+        };
+        image = RangeOccupiedCharges.Source(image, freeze);
+        var status = new FollowerLogStatus(source.ToString("N"), default, 1, 2, "a", 7, 2, 7, 7, FollowerLogReadiness.Ready, GroupMemberState.Complete)
+        {
+            VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
+        };
+        return new RangeBatchPin(image, status, position, true, false);
+    }
+
+    private static async Task VerifyDelayedReplayAsync(
+        RangeTransferPayload payload,
+        RangeTransferManifest manifest,
+        RangeTransferRecord activation,
+        MemoryStream stream,
+        FollowerLog reopened,
+        CacheKey key,
+        CancellationToken token)
+    {
+        var before = payload.CurrentOrigin(key);
+        var pending = RangeActivationRecovery.RequireReplayBoundaryAsync(payload, key, activation, reopened, 3, token);
+        var fault = await NodeAsyncAssert.ThrowsAsync<ReplicaUnseededException>(pending, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(ReplicaRetryableFault.Is(fault)).IsTrue();
+        _ = await Assert.That(payload.CurrentOrigin(key)).IsEqualTo(before);
+
+        _ = await Assert.That((await reopened.AdvanceCommitAsync(5, token)).Success).IsTrue();
+        await RangeActivationRecovery.RequireReplayBoundaryAsync(payload, key, activation, reopened, 5, token);
+        stream.Position = 0;
+        _ = await payload.ActivateAsync(manifest, activation, stream, current => current == activation, token, (reopened, 5));
     }
 
     private static async Task VerifyReplayAsync(

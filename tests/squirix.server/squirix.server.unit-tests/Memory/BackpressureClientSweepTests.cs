@@ -208,26 +208,6 @@ public sealed class BackpressureClientSweepTests : DisposableServerUnitTestBase
         _ = await Assert.That(gate.TrackedClients).IsEqualTo(0);
     }
 
-    /// <summary>Verifies a sweep examines enough entries to keep up when many entries were added since the previous one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SweepKeepsUpWithClientChurn(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider();
-        using var gate = CreateGate(clock, RateLimitedOptions(1, 2));
-        clock.Advance(TimeSpan.FromSeconds(1));
-        await TriggerSweepAsync(gate, cancellationToken);
-
-        for (var i = 0; i < 600; i++)
-            (await gate.AcquireAsync("rest", "get", $"rest:client-{NodeInvariantIndexStrings.Format(i)}", cancellationToken)).Lease.Dispose();
-
-        _ = await Assert.That(gate.TrackedClients).IsEqualTo(600);
-
-        clock.Advance(TimeSpan.FromSeconds(1));
-        await TriggerSweepAsync(gate, cancellationToken);
-        _ = await Assert.That(gate.TrackedClients).IsEqualTo(0);
-    }
-
     /// <summary>Verifies the sweep retains a client with a pending slowdown reservation and the client limit still holds.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -268,6 +248,26 @@ public sealed class BackpressureClientSweepTests : DisposableServerUnitTestBase
         _ = await Assert.That(trackedAfterSweep).IsEqualTo(2);
         _ = await Assert.That(firstDecision.IsAccepted).IsTrue();
         _ = await Assert.That(secondDecision.RejectReason).IsEqualTo("client_concurrency_limit");
+    }
+
+    /// <summary>Verifies a sweep examines enough entries to keep up when many entries were added since the previous one.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SweepKeepsUpWithClientChurn(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider();
+        using var gate = CreateGate(clock, RateLimitedOptions(1, 2));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await TriggerSweepAsync(gate, cancellationToken);
+
+        for (var i = 0; i < 600; i++)
+            (await gate.AcquireAsync("rest", "get", $"rest:client-{NodeInvariantIndexStrings.Format(i)}", cancellationToken)).Lease.Dispose();
+
+        _ = await Assert.That(gate.TrackedClients).IsEqualTo(600);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await TriggerSweepAsync(gate, cancellationToken);
+        _ = await Assert.That(gate.TrackedClients).IsEqualTo(0);
     }
 
     /// <inheritdoc />

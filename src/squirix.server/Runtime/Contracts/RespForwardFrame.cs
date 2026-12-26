@@ -11,17 +11,15 @@ namespace Squirix.Server.Runtime.Contracts;
 /// <summary>One authenticated peer hop carrying one command for the fixed RESP namespace.</summary>
 internal sealed class RespForwardFrame : WireMessage
 {
-    internal const int MaxFrameBytes = EntryLimits.MaxRespBulkBytes + (16 * 1024);
     internal const int MaxArguments = AtomicSlotContract.MaximumKeys + 1;
+    internal const int MaxFrameBytes = EntryLimits.MaxRespBulkBytes + (16 * 1024);
     private const int ConnectionLimit = 128;
-    private const int TokenLimit = ConnectionAuthenticationProtocol.MaximumTokenBytes;
     private const int EnvelopeLimit = MaxFrameBytes + TokenLimit + ConnectionLimit + 256;
+    private const int TokenLimit = ConnectionAuthenticationProtocol.MaximumTokenBytes;
 
     internal static WireParser<RespForwardFrame> Parser { get; } = new(Read);
 
-    internal required ClusterDirectHint Hint { get; init; }
-
-    internal required string OperationId { get; init; }
+    internal required byte[] Command { get; init; }
 
     internal required string ConnectionId { get; init; }
 
@@ -29,12 +27,13 @@ internal sealed class RespForwardFrame : WireMessage
 
     internal required long DeadlineUtcTicks { get; init; }
 
-    internal required byte[] Command { get; init; }
+    internal required ClusterDirectHint Hint { get; init; }
+
+    internal required string OperationId { get; init; }
 
     internal static bool ReadBulk(ref ReadOnlySpan<byte> bytes)
     {
-        if (!TryReadNumber(ref bytes, "$"u8[0], EntryLimits.MaxRespBulkBytes, out var length) ||
-            bytes.Length < length + 2 || !bytes[length..].StartsWith("\r\n"u8))
+        if (!TryReadNumber(ref bytes, "$"u8[0], EntryLimits.MaxRespBulkBytes, out var length) || bytes.Length < length + 2 || !bytes[length..].StartsWith("\r\n"u8))
             return false;
 
         bytes = bytes[(length + 2)..];
@@ -71,10 +70,11 @@ internal sealed class RespForwardFrame : WireMessage
         writer.Bytes(Command);
     }
 
+    private static InvalidDataException Invalid() => new("Invalid RESP forwarding frame.");
+
     private static RespForwardFrame Read(ref WireReader reader)
     {
-        if (reader.Remaining > EnvelopeLimit || !reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) ||
-            reader.Byte() != 1 || reader.Byte() != "F"u8[0] || reader.Byte() != 1 ||
+        if (reader.Remaining > EnvelopeLimit || !reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) || reader.Byte() != 1 || reader.Byte() != "F"u8[0] || reader.Byte() != 1 ||
             !reader.ReadBytes(4, out _).Span.SequenceEqual("resp"u8))
             throw Invalid();
 
@@ -109,27 +109,21 @@ internal sealed class RespForwardFrame : WireMessage
     private static bool TryReadNumber(ref ReadOnlySpan<byte> bytes, byte prefix, int maximum, out int value)
     {
         value = 0;
-        if (bytes.Length < 4 || bytes[0] != prefix || !char.IsAsciiDigit(Convert.ToChar(bytes[1])) ||
-            !Utf8Parser.TryParse(bytes[1..], out value, out var consumed) || value > maximum ||
-            consumed > 7 || (consumed > 1 && bytes[1] == "0"u8[0]) || !bytes[(consumed + 1)..].StartsWith("\r\n"u8))
+        if (bytes.Length < 4 || bytes[0] != prefix || !char.IsAsciiDigit(Convert.ToChar(bytes[1])) || !Utf8Parser.TryParse(bytes[1..], out value, out var consumed) ||
+            value > maximum || consumed > 7 || (consumed > 1 && bytes[1] == "0"u8[0]) || !bytes[(consumed + 1)..].StartsWith("\r\n"u8))
             return false;
 
         bytes = bytes[(consumed + 3)..];
         return true;
     }
 
-    private static InvalidDataException Invalid() => new("Invalid RESP forwarding frame.");
-
     private void Validate()
     {
-        if (Hint.Range is not { Configuration: > 0, ClearRevision: 0 } range ||
-            range.Cluster == Guid.Empty || range.RangeId == Guid.Empty || Hint.Asking != (range.Attempt != Guid.Empty) ||
-            Hint.Term < 2 || Hint.Epoch == 0 || !Guid.TryParseExact(Hint.GroupId, "N", out var group) ||
-            group == Guid.Empty || group == Guid.AllBitsSet || !string.Equals(group.ToString("N"), Hint.GroupId, StringComparison.Ordinal) ||
-            (OperationId.Length != 0 && !WireReader.IsCompactId(OperationId)) ||
-            ConnectionId.Length is 0 or > ConnectionLimit || !Ascii.IsValid(ConnectionId) ||
-            (Credential != null && (Credential.Length is 0 or > TokenLimit || !Ascii.IsValid(Credential))) ||
-            DeadlineUtcTicks <= 0 || DeadlineUtcTicks > DateTime.MaxValue.Ticks ||
+        if (Hint.Range is not { Configuration: > 0, ClearRevision: 0 } range || range.Cluster == Guid.Empty || range.RangeId == Guid.Empty ||
+            Hint.Asking != (range.Attempt != Guid.Empty) || Hint.Term < 2 || Hint.Epoch == 0 || !Guid.TryParseExact(Hint.GroupId, "N", out var group) || group == Guid.Empty ||
+            group == Guid.AllBitsSet || !string.Equals(group.ToString("N"), Hint.GroupId, StringComparison.Ordinal) ||
+            (OperationId.Length != 0 && !WireReader.IsCompactId(OperationId)) || ConnectionId.Length is 0 or > ConnectionLimit || !Ascii.IsValid(ConnectionId) ||
+            (Credential != null && (Credential.Length is 0 or > TokenLimit || !Ascii.IsValid(Credential))) || DeadlineUtcTicks <= 0 || DeadlineUtcTicks > DateTime.MaxValue.Ticks ||
             Command.Length is 0 or > MaxFrameBytes)
             throw Invalid();
 

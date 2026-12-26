@@ -15,27 +15,8 @@ internal static class RangeBatchSetup
         var routes = state.Ranges!.Routes;
         var parent = routes[source];
         return new Work(
-            new RangeTransferIdentity(
-                state.ClusterId,
-                Guid.NewGuid(),
-                Guid.NewGuid(),
-                parent,
-                parent.Start,
-                parent.End,
-                routes[target].Owner,
-                1,
-                1,
-                null,
-                null),
+            new RangeTransferIdentity(state.ClusterId, Guid.NewGuid(), Guid.NewGuid(), parent, parent.Start, parent.End, routes[target].Owner, 1, 1, null, null),
             Phase.Fresh);
-    }
-
-    internal static CatalogCheckpoint Reserve(CatalogCheckpoint state, Work work)
-    {
-        var id = work.Identity;
-        var successor = id.Parent with { Id = Guid.NewGuid(), Owner = id.Target, Epoch = 2 };
-        var change = new RangeChange(id.Plan, id.Attempt, 1, 1, [id.Parent], [successor]);
-        return RangeDecisionLedger.Apply(state, new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change), state.Revision + 1, 3);
     }
 
     internal static CatalogCheckpoint Catalog()
@@ -52,7 +33,18 @@ internal static class RangeBatchSetup
                 new Uri($"https://{name}.example:6100"),
                 new Uri($"rediss://{name}.example:7100"));
             members.Add(new CatalogAdmission(node, members.Count < 3 ? Guid.Empty : Guid.NewGuid(), members.Count < 3 ? 1UL : ulong.CreateChecked(members.Count)));
-            hosts.Add(new RangePlacementBudgetHost(name, node.Incarnation, name, name, true, 64, 32, new RangePlacementResources(100, 100, 100, 100, 100), default, new RangePlacementResources(1, 1, 1, 1, 1)));
+            hosts.Add(
+                new RangePlacementBudgetHost(
+                    name,
+                    node.Incarnation,
+                    name,
+                    name,
+                    true,
+                    64,
+                    32,
+                    new RangePlacementResources(100, 100, 100, 100, 100),
+                    default,
+                    new RangePlacementResources(1, 1, 1, 1, 1)));
         }
 
         var membership = new CatalogMembership(cluster, 5, members.ToImmutable(), true);
@@ -76,6 +68,14 @@ internal static class RangeBatchSetup
             Groups = new CatalogGroupDirectory(groups.ToImmutable(), membership, 16),
             Ranges = new RangeCatalogState(16, routes.ToImmutable(), metadata),
         };
+    }
+
+    internal static CatalogCheckpoint Reserve(CatalogCheckpoint state, Work work)
+    {
+        var id = work.Identity;
+        var successor = id.Parent with { Id = Guid.NewGuid(), Owner = id.Target, Epoch = 2 };
+        var change = new RangeChange(id.Plan, id.Attempt, 1, 1, [id.Parent], [successor]);
+        return RangeDecisionLedger.Apply(state, new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change), state.Revision + 1, 3);
     }
 
     internal static Lease Take(RangeBatchScheduler scheduler, CatalogCheckpoint state, params Work[] candidates) =>

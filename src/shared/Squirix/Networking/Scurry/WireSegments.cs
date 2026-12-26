@@ -14,9 +14,9 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
     private const int MetadataBytes = 16 * 1024;
 
     private readonly List<Segment> _segments = [];
-    private Memory<byte> _scratch;
     private byte[]? _current;
     private Memory<byte> _frame;
+    private Memory<byte> _scratch;
     private int _used;
 
     internal WireSegments(byte[]? scratch = null)
@@ -25,20 +25,6 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
     }
 
     public void Advance(int count) => _used += count;
-
-    public Memory<byte> GetMemory(int sizeHint = 0)
-    {
-        var capacity = Math.Max(1, sizeHint);
-        var block = _current ?? _scratch;
-        if (block.Length - _used >= capacity)
-            return block[_used..];
-
-        Seal();
-        _current = ArrayPool<byte>.Shared.Rent(Math.Max(MetadataBytes, capacity));
-        return _current;
-    }
-
-    public Span<byte> GetSpan(int sizeHint = 0) => GetMemory(sizeHint).Span;
 
     public void Dispose()
     {
@@ -58,16 +44,19 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
         _segments.Clear();
     }
 
-    /// <summary>Reserves a complete ordinary frame for a single TLS write.</summary>
-    /// <param name="length">Length of the encoded frame, including its header.</param>
-    /// <returns>The writable frame, valid until disposal.</returns>
-    internal Memory<byte> ReserveFrame(int length) => _frame = GetMemory(length)[..length];
-
-    internal void Write(ReadOnlyMemory<byte> value)
+    public Memory<byte> GetMemory(int sizeHint = 0)
     {
+        var capacity = Math.Max(1, sizeHint);
+        var block = _current ?? _scratch;
+        if (block.Length - _used >= capacity)
+            return block[_used..];
+
         Seal();
-        _segments.Add(new Segment(value, null));
+        _current = ArrayPool<byte>.Shared.Rent(Math.Max(MetadataBytes, capacity));
+        return _current;
     }
+
+    public Span<byte> GetSpan(int sizeHint = 0) => GetMemory(sizeHint).Span;
 
     internal IEnumerable<ReadOnlyMemory<byte>> Chunks()
     {
@@ -90,10 +79,21 @@ internal sealed class WireSegments : IBufferWriter<byte>, IDisposable
         }
     }
 
+    /// <summary>Reserves a complete ordinary frame for a single TLS write.</summary>
+    /// <param name="length">Length of the encoded frame, including its header.</param>
+    /// <returns>The writable frame, valid until disposal.</returns>
+    internal Memory<byte> ReserveFrame(int length) => _frame = GetMemory(length)[..length];
+
     internal async ValueTask SendAsync(Stream stream, CancellationToken cancellationToken)
     {
         foreach (var chunk in Chunks())
             await stream.WriteAsync(chunk, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal void Write(ReadOnlyMemory<byte> value)
+    {
+        Seal();
+        _segments.Add(new Segment(value, null));
     }
 
     private void Seal()

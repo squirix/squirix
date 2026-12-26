@@ -63,14 +63,6 @@ internal sealed partial class CacheCommands
 
         private static bool IsTimeOption(RequestReader request, int index) => request.IsCommand(index, "EX"u8) || request.IsCommand(index, "PX"u8);
 
-        private static WriteCondition ReadCondition(RequestReader request, int index)
-        {
-            if (request.IsCommand(index, "NX"u8))
-                return WriteCondition.Absent;
-            var present = request.IsCommand(index, "XX"u8);
-            return present ? WriteCondition.Present : WriteCondition.Any;
-        }
-
         private static Response? ParseSet(RequestReader request, DateTime now, out WriteArguments arguments)
         {
             arguments = default;
@@ -103,6 +95,14 @@ internal sealed partial class CacheCommands
 
             arguments = new WriteArguments(2, expiry, condition);
             return null;
+        }
+
+        private static WriteCondition ReadCondition(RequestReader request, int index)
+        {
+            if (request.IsCommand(index, "NX"u8))
+                return WriteCondition.Absent;
+            var present = request.IsCommand(index, "XX"u8);
+            return present ? WriteCondition.Present : WriteCondition.Any;
         }
 
         private static bool TryReadPositive(RequestReader request, int index, bool seconds, DateTime now, out TimeSpan duration) =>

@@ -20,9 +20,8 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class ReplicaGroupMembershipTests : ServerUnitTestBase
 {
-    private static readonly string[] Nodes = ["a", "b", "c", "d", "e"];
-
     private static readonly byte[] Fingerprint = [9];
+    private static readonly string[] Nodes = ["a", "b", "c", "d", "e"];
 
     /// <summary>The served groups are exactly the owners whose replica group on the placement contains the node.</summary>
     /// <param name="replicaCount">Replica factor.</param>

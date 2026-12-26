@@ -40,6 +40,16 @@ public sealed class AsyncLockTests : ServerUnitTestBase
         asyncLock.Dispose();
     }
 
+    /// <summary>A default holder compares without throwing.</summary>
+    [Test]
+    public async Task DefaultHolderEqualsDoesNotThrow()
+    {
+        var first = default(AsyncLockHolder);
+        var second = default(AsyncLockHolder);
+
+        _ = await Assert.That(first.Equals(second)).IsTrue();
+    }
+
     /// <summary>Disposing the lock faults a waiter parked on a token that can never be canceled instead of leaving it parked forever.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -72,7 +82,11 @@ public sealed class AsyncLockTests : ServerUnitTestBase
 
         _ = await Assert.That(waiter.IsFaulted).IsTrue();
         _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, AsyncLockHolder>(waiter, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, AsyncLockHolder>(asyncLock.LockAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, AsyncLockHolder>(
+            asyncLock.LockAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         holder.Dispose();
         holder.Dispose();
@@ -111,14 +125,19 @@ public sealed class AsyncLockTests : ServerUnitTestBase
         holder.Dispose();
     }
 
-    /// <summary>A default holder compares without throwing.</summary>
+    /// <summary>Locking a disposed lock faults with ObjectDisposedException instead of waiting.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task DefaultHolderEqualsDoesNotThrow()
+    public async Task LockAfterDisposeThrowsObjectDisposed(CancellationToken cancellationToken)
     {
-        var first = default(AsyncLockHolder);
-        var second = default(AsyncLockHolder);
+        var asyncLock = new AsyncLock();
+        asyncLock.Dispose();
 
-        _ = await Assert.That(first.Equals(second)).IsTrue();
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, AsyncLockHolder>(
+            asyncLock.LockAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <summary>Concurrent lock, cancel and dispose interleavings keep exclusion and settle every waiter exactly once, with no lost wakeup.</summary>
@@ -129,17 +148,6 @@ public sealed class AsyncLockTests : ServerUnitTestBase
     {
         for (var round = 0; round < StressRounds; round++)
             await RunStressRoundAsync(round % 2 == 0, cancellationToken);
-    }
-
-    /// <summary>Locking a disposed lock faults with ObjectDisposedException instead of waiting.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LockAfterDisposeThrowsObjectDisposed(CancellationToken cancellationToken)
-    {
-        var asyncLock = new AsyncLock();
-        asyncLock.Dispose();
-
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, AsyncLockHolder>(asyncLock.LockAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
     /// <summary>Releasing the lock hands ownership to queued waiters one at a time in arrival order.</summary>

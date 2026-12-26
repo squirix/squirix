@@ -26,32 +26,6 @@ internal static class ReplicaGroupFollowers
     /// <summary>Bounds the verification of the owner's replica slots, which covers the first TLS handshake to each follower.</summary>
     private static readonly TimeSpan VerificationBound = TimeSpan.FromSeconds(30);
 
-    /// <summary>Verifies the owner's replica slots, as its readiness service does, until every slot counts, so the first write finds a write quorum.</summary>
-    /// <param name="owner">The group owner.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>An asynchronous operation.</returns>
-    /// <exception cref="TimeoutException">The owner did not verify every replica slot within the bound.</exception>
-    /// <remarks>
-    /// The owner probes its followers once at start with a short real-time budget that also covers the first TLS handshake; a probe that
-    /// loses that race is not retried by a write, only by this verification.
-    /// </remarks>
-    internal static async Task AwaitVerifiedAsync(ITestNodeHost owner, CancellationToken cancellationToken)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(VerificationBound);
-        var committer = ReplicaNodeCommitters.OwnCommitter(owner);
-        var verdict = ReplicaVerification.Pending;
-        try
-        {
-            while ((verdict = await committer.VerifyReplicasAsync(deadline.Token)) != ReplicaVerification.AllReady)
-                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token);
-        }
-        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new TimeoutException($"The owner did not verify every replica slot within {VerificationBound}; last verdict {verdict}.", exception);
-        }
-    }
-
     /// <summary>Waits until every follower's copy of the group log holds the owner's last appended entry.</summary>
     /// <param name="owner">The group owner.</param>
     /// <param name="groupId">The owned group identifier, which is the owner's node identifier.</param>
@@ -59,7 +33,10 @@ internal static class ReplicaGroupFollowers
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="InvalidOperationException">No follower received the entry, or a follower did not move at all while it waited: replication itself is broken.</exception>
-    /// <exception cref="SkipTestException">Some follower kept advancing but did not reach the entry in time while another received it; a follower that misses an entry stays behind, so the run cannot show what it checks.</exception>
+    /// <exception cref="SkipTestException">
+    /// Some follower kept advancing but did not reach the entry in time while another received it; a follower that misses an entry stays behind, so
+    /// the run cannot show what it checks.
+    /// </exception>
     /// <remarks>
     /// A follower that stays behind although it keeps receiving appends, or one that receives nothing, is not caught up by waiting; the
     /// exceptions above report it.
@@ -111,8 +88,33 @@ internal static class ReplicaGroupFollowers
             : new SkipTestException($"A follower fell behind and is never caught up, so the run is inconclusive: {message}");
     }
 
-    private static IFollowerLog Log(ITestNodeHost node, string nodeId, string groupId) =>
-        node.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(groupId, out var log)
-            ? log
-            : throw new InvalidOperationException($"Node {nodeId} does not serve group log {groupId}.");
+    /// <summary>Verifies the owner's replica slots, as its readiness service does, until every slot counts, so the first write finds a write quorum.</summary>
+    /// <param name="owner">The group owner.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>An asynchronous operation.</returns>
+    /// <exception cref="TimeoutException">The owner did not verify every replica slot within the bound.</exception>
+    /// <remarks>
+    /// The owner probes its followers once at start with a short real-time budget that also covers the first TLS handshake; a probe that
+    /// loses that race is not retried by a write, only by this verification.
+    /// </remarks>
+    internal static async Task AwaitVerifiedAsync(ITestNodeHost owner, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(VerificationBound);
+        var committer = ReplicaNodeCommitters.OwnCommitter(owner);
+        var verdict = ReplicaVerification.Pending;
+        try
+        {
+            while ((verdict = await committer.VerifyReplicasAsync(deadline.Token)) != ReplicaVerification.AllReady)
+                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token);
+        }
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The owner did not verify every replica slot within {VerificationBound}; last verdict {verdict}.", exception);
+        }
+    }
+
+    private static IFollowerLog Log(ITestNodeHost node, string nodeId, string groupId) => node.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(groupId, out var log)
+        ? log
+        : throw new InvalidOperationException($"Node {nodeId} does not serve group log {groupId}.");
 }

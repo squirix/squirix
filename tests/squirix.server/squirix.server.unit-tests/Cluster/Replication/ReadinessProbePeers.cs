@@ -21,7 +21,13 @@ internal static class ReadinessProbePeers
 
     internal static readonly TimeSpan NeverTimeout = TimeSpan.FromHours(1);
 
-    internal static Task<ReplicaProbeResult[]> ProbeAsync(ScriptedFollowers followers, bool[] candidates, int answersNeeded, CancellationToken cancellationToken, ReplicaGroupState? election = null, ulong term = 1UL)
+    internal static Task<ReplicaProbeResult[]> ProbeAsync(
+        ScriptedFollowers followers,
+        bool[] candidates,
+        int answersNeeded,
+        CancellationToken cancellationToken,
+        ReplicaGroupState? election = null,
+        ulong term = 1UL)
     {
         var leader = new FollowerLogStatus(GroupId, Fingerprint, 1, 1, string.Empty, 3, 1, 1, 0, FollowerLogReadiness.Ready, GroupMemberState.Complete);
         var header = new ReplicaRpcHeader(GroupId, Fingerprint, 1, term, "n1", "n1");
@@ -41,8 +47,8 @@ internal static class ReadinessProbePeers
     {
         private readonly FollowerLogAppendResult?[] _answers = new FollowerLogAppendResult?[8];
         private readonly bool[] _faulty = new bool[8];
-        private readonly bool[] _thrown = new bool[8];
         private readonly TaskCompletionSource<FollowerLogAppendResult>?[] _hanging = new TaskCompletionSource<FollowerLogAppendResult>?[8];
+        private readonly bool[] _thrown = new bool[8];
 
         internal ScriptedFollowers()
         {
@@ -58,14 +64,14 @@ internal static class ReadinessProbePeers
 
         internal void Fail(string nodeId) => _faulty[SlotOf(nodeId)] = true;
 
-        internal void Throw(string nodeId) => _thrown[SlotOf(nodeId)] = true;
-
         internal TaskCompletionSource<FollowerLogAppendResult> Hang(string nodeId)
         {
             var source = new TaskCompletionSource<FollowerLogAppendResult>(TaskCreationOptions.RunContinuationsAsynchronously);
             _hanging[SlotOf(nodeId)] = source;
             return source;
         }
+
+        internal void Throw(string nodeId) => _thrown[SlotOf(nodeId)] = true;
 
         private static int SlotOf(string nodeId) => nodeId[1] - '1';
 

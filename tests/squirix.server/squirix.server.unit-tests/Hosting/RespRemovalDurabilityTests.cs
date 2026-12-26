@@ -15,6 +15,23 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>Verifies that a persistent RESP removal records the tombstone and reports the observed presence.</summary>
 public sealed class RespRemovalDurabilityTests : IsolatedStorageTestBase
 {
+    /// <summary>A deletion decided for a live key returns one even when its old deadline crosses during the flush.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(30_000)]
+    public async Task LiveRemovalKeepsResultAcrossExpiry(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var gated = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
+        await using var host = await StartWithJournalAsync(gated, clock, cancellationToken);
+        await using var client = await host.ConnectAsync(cancellationToken);
+        await RespExchange.ExchangeAsync(client, RespTestHost.Command("SET", "live", "value", "PX", "1000"), "+OK\r\n", cancellationToken);
+
+        await RemoveWhileFlushIsStalledAsync(gated, clock, client, cancellationToken);
+
+        _ = await Assert.That(gated.Journal.AppendedOps).IsEqualTo(2);
+    }
+
     /// <summary>Removed keys stay absent when the node reopens the journal with an earlier wall clock.</summary>
     /// <param name="command">The command that takes the removal path.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -54,22 +71,8 @@ public sealed class RespRemovalDurabilityTests : IsolatedStorageTestBase
         await RespExchange.ExchangeAsync(restored, RespTestHost.Command("GET", "live"), "$-1\r\n", cancellationToken);
     }
 
-    /// <summary>A deletion decided for a live key returns one even when its old deadline crosses during the flush.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Timeout(30_000)]
-    public async Task LiveRemovalKeepsResultAcrossExpiry(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        await using var gated = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        await using var host = await StartWithJournalAsync(gated, clock, cancellationToken);
-        await using var client = await host.ConnectAsync(cancellationToken);
-        await RespExchange.ExchangeAsync(client, RespTestHost.Command("SET", "live", "value", "PX", "1000"), "+OK\r\n", cancellationToken);
-
-        await RemoveWhileFlushIsStalledAsync(gated, clock, client, cancellationToken);
-
-        _ = await Assert.That(gated.Journal.AppendedOps).IsEqualTo(2);
-    }
+    private static string RemoveCommand(string command, string key) =>
+        string.Equals(command, "PEXPIRE", StringComparison.Ordinal) ? RespTestHost.Command(command, key, "0") : RespTestHost.Command(command, key);
 
     private static async Task RemoveWhileFlushIsStalledAsync(StallableJournal gated, FakeTimeProvider clock, SslStream client, CancellationToken cancellationToken)
     {
@@ -86,9 +89,6 @@ public sealed class RespRemovalDurabilityTests : IsolatedStorageTestBase
             await removal;
         }
     }
-
-    private static string RemoveCommand(string command, string key) =>
-        string.Equals(command, "PEXPIRE", StringComparison.Ordinal) ? RespTestHost.Command(command, key, "0") : RespTestHost.Command(command, key);
 
     private ValueTask<RespTestHost> StartWithJournalAsync(StallableJournal gated, TimeProvider clock, CancellationToken cancellationToken) => RespTestHost.StartAsync(
         cancellationToken,

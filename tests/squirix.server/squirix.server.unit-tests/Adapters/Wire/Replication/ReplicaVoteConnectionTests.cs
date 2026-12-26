@@ -78,17 +78,13 @@ public sealed class ReplicaVoteConnectionTests
         _ = await Assert.That(await running).IsEqualTo((1, 0UL));
     }
 
-    private static async Task<(int Granted, ulong Highest)> StartRoundAsync(
-        IServerClientPool pool,
-        FakeTimeProvider clock,
-        bool preVote,
-        CancellationToken cancellationToken)
+    private static async Task<(int Granted, ulong Highest)> StartRoundAsync(IServerClientPool pool, FakeTimeProvider clock, bool preVote, CancellationToken cancellationToken)
     {
         string[] members = ["node-a", NativePeerFixture.Node];
         var state = new ReplicaGroupState(members.Length, Timing, clock);
         var header = new ReplicaRpcHeader("g", new byte[32], 1, 2, string.Empty, members[0]);
-        var (granted, highest, _) = await new ReplicaVoteRound(new ReplicaRpcGateway(pool), members, 0, state)
-            .RunAsync(preVote, header, preVote ? 1UL : 2UL, (0, 0), cancellationToken);
+        var (granted, highest, _) =
+            await new ReplicaVoteRound(new ReplicaRpcGateway(pool), members, 0, state).RunAsync(preVote, header, preVote ? 1UL : 2UL, (0, 0), cancellationToken);
         return (granted, highest);
     }
 }

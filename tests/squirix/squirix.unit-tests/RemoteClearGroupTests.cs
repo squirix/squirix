@@ -33,9 +33,8 @@ public sealed class RemoteClearGroupTests
         var healthy = RemoteClearGroup.RunAsync(
             "group-b",
             true,
-            static (_, after, _) => ValueTask.FromResult(after.Length == 0
-                ? new ClusterScanResponse { More = true, AfterKey = "b-first", Keys = { "b-first" } }
-                : new ClusterScanResponse { Keys = { "b-last" } }),
+            static (_, after, _) => ValueTask.FromResult(
+                after.Length == 0 ? new ClusterScanResponse { More = true, AfterKey = "b-first", Keys = { "b-first" } } : new ClusterScanResponse { Keys = { "b-last" } }),
             static (removed, _, _) => ValueTask.FromResult(removed),
             token);
 

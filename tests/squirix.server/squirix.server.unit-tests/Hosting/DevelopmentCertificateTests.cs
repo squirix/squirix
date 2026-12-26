@@ -59,6 +59,5 @@ public sealed class DevelopmentCertificateTests
         return services.BuildServiceProvider();
     }
 
-    private static X509Certificate2? ResolveNodeCertificate(NodeProvider provider)
-        => provider.GetService<DevelopmentCertificate.NodeCertificate>()?.Value;
+    private static X509Certificate2? ResolveNodeCertificate(NodeProvider provider) => provider.GetService<DevelopmentCertificate.NodeCertificate>()?.Value;
 }

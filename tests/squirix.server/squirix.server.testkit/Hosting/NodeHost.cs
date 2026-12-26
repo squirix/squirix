@@ -4,7 +4,9 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.MemoryPressure;
 using Squirix.Server.Node.Observability.Metrics;
 using Squirix.Server.TestKit.Networking;
 
@@ -28,7 +30,8 @@ internal static class NodeHost
             InFlightRequestTracker.AddTo(services);
 
         var app = services.BuildNode();
-        await SquirixServer.ApplicationHandle.StartWithRollbackAsync(app, static (node, token) => TransportFixture.OpenStorageAsync(node.Services, token), cancellationToken).ConfigureAwait(false);
+        await SquirixServer.ApplicationHandle.StartWithRollbackAsync(app, static (node, token) => TransportFixture.OpenStorageAsync(node.Services, token), cancellationToken)
+                           .ConfigureAwait(false);
         return app;
     }
 
@@ -58,8 +61,8 @@ internal static class NodeHost
             args.MemoryPressureOptions = _options.MemoryPressureOptions;
             if (_options.EvictionBudgetBytes is { } budget)
             {
-                args.Eviction = new Core.EvictionOptions { EvictOnMemoryPressure = true };
-                args.MemoryPressureOptions = new Node.MemoryPressure.PressureOptions { MaxEstimatedCacheBytes = budget, MemoryAccountingEnabled = true };
+                args.Eviction = new EvictionOptions { EvictOnMemoryPressure = true };
+                args.MemoryPressureOptions = new PressureOptions { MaxEstimatedCacheBytes = budget, MemoryAccountingEnabled = true };
             }
 
             args.SecurityOptions = _options.SecurityOptions;

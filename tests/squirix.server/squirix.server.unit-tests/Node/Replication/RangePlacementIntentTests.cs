@@ -19,9 +19,107 @@ public sealed partial class RangePlacementIntentTests
 {
     private static readonly Guid Group = Guid.NewGuid();
     private static readonly Guid Range = Guid.NewGuid();
-    private static readonly RangeLeadershipOutcome Winner = new(RangeLeadershipResult.Elected, "bravo", 3, 1);
+
     private static readonly RangePlacementIntent Move = new(
-        Guid.NewGuid(), 1, 4, RangePlacementKind.Leader, Group, Range, "bravo", 0, Guid.Empty, "alpha", 9200, 9500, 7500, 10, 0, 30, 2);
+        Guid.NewGuid(),
+        1,
+        4,
+        RangePlacementKind.Leader,
+        Group,
+        Range,
+        "bravo",
+        0,
+        Guid.Empty,
+        "alpha",
+        9200,
+        9500,
+        7500,
+        10,
+        0,
+        30,
+        2);
+
+    private static readonly RangeLeadershipOutcome Winner = new(RangeLeadershipResult.Elected, "bravo", 3, 1);
+
+    /// <summary>Composite plans need permission for every step and defaults permit none.</summary>
+    [Test]
+    public async Task GatesActionsIndependently()
+    {
+        foreach (var kind in Enum.GetValues<RangePlacementKind>())
+            _ = await Assert.That(default(RangePlacementExecution).Allows(kind)).IsFalse();
+        var transfer = new RangePlacementExecution(false, false, true, false, false);
+        _ = await Assert.That(transfer.Allows(RangePlacementKind.Transfer)).IsTrue();
+        _ = await Assert.That(transfer.Allows(RangePlacementKind.SplitAndMove)).IsFalse();
+        _ = await Assert.That(transfer.Allows(RangePlacementKind.Colocate)).IsFalse();
+        _ = await Assert.That((transfer with { Split = true }).Allows(RangePlacementKind.SplitAndMove)).IsTrue();
+        _ = await Assert.That((transfer with { Merge = true }).Allows(RangePlacementKind.Colocate)).IsTrue();
+        _ = await Assert.That((transfer with { Replica = true }).Allows(RangePlacementKind.Leader)).IsFalse();
+    }
+
+    /// <summary>A valid learner identity alone cannot override the committed failure-domain requirement.</summary>
+    [Test]
+    public async Task LearnerQueuePreservesFaultDomains()
+    {
+        var (state, genesis) = PlacementSetup.Create();
+        var delta = PlacementSetup.Node("delta");
+        var members = new CatalogMembership(state.ClusterId, 5, state.Membership!.Admissions.Add(new CatalogAdmission(delta, Guid.NewGuid(), 5)), true);
+        var policy = state.Ranges!.Metadata.Policy;
+        var budget = state.Ranges.Metadata.Budget!;
+        state = PlacementSetup.WithPolicy(
+            state with { Revision = 6, Membership = members },
+            policy with { Execution = new RangePlacementExecution(false, true, false, false, false) });
+        var intent = Move with { Kind = RangePlacementKind.Replica, Target = delta.NodeId };
+        var learner = new CatalogLearnerPlan(intent.Id, Group, delta.NodeId, intent.SourceNode);
+        _ = await Assert.That(state.Groups!.FindPlacement(Group)!.CanAssign(learner, members)).IsTrue();
+        var host = PlacementSetup.Host(delta) with { EnrolledAt = 6, Foreground = new RangeForegroundBudget(100, 0, 100, 10) };
+        var conflict = budget with { Hosts = budget.Hosts.Add(host with { Domain = "bravo" }) };
+        var blocked = PlacementSetup.WithBudget(state, conflict);
+        _ = await Assert.That(conflict.FitsExisting(blocked)).IsTrue();
+        _ = await Assert.That(PlacementSetup.Replay(blocked, genesis, new RangePlacementIntentCommand(blocked.Revision, intent)).Ranges!.Metadata.Placement.Pending).IsNull();
+        var allowed = PlacementSetup.WithBudget(state, budget with { Hosts = budget.Hosts.Add(host) });
+        _ = await Assert.That(PlacementSetup.Replay(allowed, genesis, new RangePlacementIntentCommand(allowed.Revision, intent)).Ranges!.Metadata.Placement.Pending)
+                        .IsEqualTo(intent);
+    }
+
+    /// <summary>Missing placement limits cannot admit work or obstruct completion of durable work.</summary>
+    [Test]
+    public async Task MissingBudgetBlocksOnlyNewIntent()
+    {
+        var (state, genesis) = PlacementSetup.Create();
+        var missing = PlacementSetup.WithBudget(state, null);
+        var refused = PlacementSetup.Replay(missing, genesis, new RangePlacementIntentCommand(missing.Revision, Move));
+        _ = await Assert.That(refused.Ranges!.Metadata.Placement.Pending).IsNull();
+        var accepted = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, Move));
+        var completed = PlacementSetup.Replay(
+            PlacementSetup.WithBudget(accepted, null),
+            genesis,
+            new RangePlacementIntentCommand(accepted.Revision, Move, true, Leadership: Winner));
+        _ = await Assert.That(completed.Ranges!.Metadata.Placement.Completed).IsEqualTo(Move);
+    }
+
+    /// <summary>Only the enabled action at the exact map, policy and catalog revisions enters the queue.</summary>
+    [Test]
+    public async Task RejectsStaleDisabledAndPausedPlans()
+    {
+        var (state, genesis) = PlacementSetup.Create();
+        var policy = state.Ranges!.Metadata.Policy;
+        foreach (var blocked in new[] { policy with { Execution = default }, policy with { ObserveOnly = true }, policy with { Paused = true } })
+        {
+            var before = PlacementSetup.WithPolicy(state, in blocked);
+            var after = PlacementSetup.Replay(before, genesis, new RangePlacementIntentCommand(before.Revision, Move));
+            _ = await Assert.That(after.Ranges!.Metadata.Placement.Pending).IsNull();
+        }
+
+        var stale = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(3, Move));
+        var policyChanged = PlacementSetup.Replay(stale, genesis, new RangePlacementIntentCommand(stale.Revision, Move with { PolicyRevision = 2 }));
+        var mapChanged = PlacementSetup.Replay(policyChanged, genesis, new RangePlacementIntentCommand(policyChanged.Revision, Move with { MapRevision = 3 }));
+        var foreign = PlacementSetup.Replay(mapChanged, genesis, new RangePlacementIntentCommand(mapChanged.Revision, Move with { Target = "unknown" }));
+        _ = await Assert.That(foreign.Ranges!.Metadata.Placement.Pending).IsNull();
+        var accepted = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, Move));
+        var paused = PlacementSetup.WithPolicy(accepted with { Revision = 6 }, policy with { Revision = 6, Paused = true, Execution = default });
+        var closed = PlacementSetup.Restore(PlacementSetup.Replay(paused, genesis, new RangePlacementIntentCommand(paused.Revision, Move, true, Leadership: Winner)));
+        _ = await Assert.That(closed.Ranges!.Metadata.Placement.Completed).IsEqualTo(Move);
+    }
 
     /// <summary>A new coordinator sees pending work first and restarts the entire uncertain cooldown.</summary>
     [Test]
@@ -59,75 +157,13 @@ public sealed partial class RangePlacementIntentTests
         var stale = PlacementSetup.Replay(completed, genesis, new RangePlacementIntentCommand(completed.Revision, next));
         var duplicate = PlacementSetup.Replay(stale, genesis, new RangePlacementIntentCommand(stale.Revision, Move, AfterCooldown: queue.CompletedAt));
         _ = await Assert.That(duplicate.Ranges!.Metadata.Placement).IsEqualTo(queue);
-        var replacement = PlacementSetup.Restore(PlacementSetup.Replay(duplicate, genesis, new RangePlacementIntentCommand(duplicate.Revision, next, AfterCooldown: queue.CompletedAt)));
+        var replacement = PlacementSetup.Restore(
+            PlacementSetup.Replay(duplicate, genesis, new RangePlacementIntentCommand(duplicate.Revision, next, AfterCooldown: queue.CompletedAt)));
         _ = await Assert.That(replacement.Ranges!.Metadata.Placement.Pending).IsEqualTo(next);
         completed.ValidateSuccessor(replacement);
         var lost = state with { Revision = replacement.Revision + 1 };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((completed, lost), static item => item.completed.ValidateSuccessor(item.lost));
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((accepted, lost), static item => item.accepted.ValidateSuccessor(item.lost));
-    }
-
-    /// <summary>Only the enabled action at the exact map, policy and catalog revisions enters the queue.</summary>
-    [Test]
-    public async Task RejectsStaleDisabledAndPausedPlans()
-    {
-        var (state, genesis) = PlacementSetup.Create();
-        var policy = state.Ranges!.Metadata.Policy;
-        foreach (var blocked in new[] { policy with { Execution = default }, policy with { ObserveOnly = true }, policy with { Paused = true } })
-        {
-            var before = PlacementSetup.WithPolicy(state, in blocked);
-            var after = PlacementSetup.Replay(before, genesis, new RangePlacementIntentCommand(before.Revision, Move));
-            _ = await Assert.That(after.Ranges!.Metadata.Placement.Pending).IsNull();
-        }
-
-        var stale = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(3, Move));
-        var policyChanged = PlacementSetup.Replay(stale, genesis, new RangePlacementIntentCommand(stale.Revision, Move with { PolicyRevision = 2 }));
-        var mapChanged = PlacementSetup.Replay(policyChanged, genesis, new RangePlacementIntentCommand(policyChanged.Revision, Move with { MapRevision = 3 }));
-        var foreign = PlacementSetup.Replay(mapChanged, genesis, new RangePlacementIntentCommand(mapChanged.Revision, Move with { Target = "unknown" }));
-        _ = await Assert.That(foreign.Ranges!.Metadata.Placement.Pending).IsNull();
-        var accepted = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, Move));
-        var paused = PlacementSetup.WithPolicy(accepted with { Revision = 6 }, policy with { Revision = 6, Paused = true, Execution = default });
-        var closed = PlacementSetup.Restore(PlacementSetup.Replay(paused, genesis, new RangePlacementIntentCommand(paused.Revision, Move, true, Leadership: Winner)));
-        _ = await Assert.That(closed.Ranges!.Metadata.Placement.Completed).IsEqualTo(Move);
-    }
-
-    /// <summary>Missing placement limits cannot admit work or obstruct completion of durable work.</summary>
-    [Test]
-    public async Task MissingBudgetBlocksOnlyNewIntent()
-    {
-        var (state, genesis) = PlacementSetup.Create();
-        var missing = PlacementSetup.WithBudget(state, null);
-        var refused = PlacementSetup.Replay(missing, genesis, new RangePlacementIntentCommand(missing.Revision, Move));
-        _ = await Assert.That(refused.Ranges!.Metadata.Placement.Pending).IsNull();
-        var accepted = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, Move));
-        var completed = PlacementSetup.Replay(PlacementSetup.WithBudget(accepted, null), genesis, new RangePlacementIntentCommand(accepted.Revision, Move, true, Leadership: Winner));
-        _ = await Assert.That(completed.Ranges!.Metadata.Placement.Completed).IsEqualTo(Move);
-    }
-
-    /// <summary>A valid learner identity alone cannot override the committed failure-domain requirement.</summary>
-    [Test]
-    public async Task LearnerQueuePreservesFaultDomains()
-    {
-        var (state, genesis) = PlacementSetup.Create();
-        var delta = PlacementSetup.Node("delta");
-        var members = new CatalogMembership(
-            state.ClusterId,
-            5,
-            state.Membership!.Admissions.Add(new CatalogAdmission(delta, Guid.NewGuid(), 5)),
-            true);
-        var policy = state.Ranges!.Metadata.Policy;
-        var budget = state.Ranges.Metadata.Budget!;
-        state = PlacementSetup.WithPolicy(state with { Revision = 6, Membership = members }, policy with { Execution = new RangePlacementExecution(false, true, false, false, false) });
-        var intent = Move with { Kind = RangePlacementKind.Replica, Target = delta.NodeId };
-        var learner = new CatalogLearnerPlan(intent.Id, Group, delta.NodeId, intent.SourceNode);
-        _ = await Assert.That(state.Groups!.FindPlacement(Group)!.CanAssign(learner, members)).IsTrue();
-        var host = PlacementSetup.Host(delta) with { EnrolledAt = 6, Foreground = new RangeForegroundBudget(100, 0, 100, 10) };
-        var conflict = budget with { Hosts = budget.Hosts.Add(host with { Domain = "bravo" }) };
-        var blocked = PlacementSetup.WithBudget(state, conflict);
-        _ = await Assert.That(conflict.FitsExisting(blocked)).IsTrue();
-        _ = await Assert.That(PlacementSetup.Replay(blocked, genesis, new RangePlacementIntentCommand(blocked.Revision, intent)).Ranges!.Metadata.Placement.Pending).IsNull();
-        var allowed = PlacementSetup.WithBudget(state, budget with { Hosts = budget.Hosts.Add(host) });
-        _ = await Assert.That(PlacementSetup.Replay(allowed, genesis, new RangePlacementIntentCommand(allowed.Revision, intent)).Ranges!.Metadata.Placement.Pending).IsEqualTo(intent);
     }
 
     /// <summary>Source export, recipient staging and the coordinator spool overlap on the shared voters.</summary>
@@ -159,47 +195,8 @@ public sealed partial class RangePlacementIntentTests
         _ = await Assert.That(PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, intent)).Ranges!.Metadata.Placement.Pending).IsEqualTo(intent);
     }
 
-    /// <summary>Composite plans need permission for every step and defaults permit none.</summary>
-    [Test]
-    public async Task GatesActionsIndependently()
-    {
-        foreach (var kind in Enum.GetValues<RangePlacementKind>())
-            _ = await Assert.That(default(RangePlacementExecution).Allows(kind)).IsFalse();
-        var transfer = new RangePlacementExecution(false, false, true, false, false);
-        _ = await Assert.That(transfer.Allows(RangePlacementKind.Transfer)).IsTrue();
-        _ = await Assert.That(transfer.Allows(RangePlacementKind.SplitAndMove)).IsFalse();
-        _ = await Assert.That(transfer.Allows(RangePlacementKind.Colocate)).IsFalse();
-        _ = await Assert.That((transfer with { Split = true }).Allows(RangePlacementKind.SplitAndMove)).IsTrue();
-        _ = await Assert.That((transfer with { Merge = true }).Allows(RangePlacementKind.Colocate)).IsTrue();
-        _ = await Assert.That((transfer with { Replica = true }).Allows(RangePlacementKind.Leader)).IsFalse();
-    }
-
     private static class PlacementSetup
     {
-        internal static CatalogCheckpoint Restore(CatalogCheckpoint state) => CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(state));
-
-        internal static CatalogCheckpoint WithPolicy(CatalogCheckpoint state, in RangeCatalogPolicy policy) =>
-            state with { Ranges = state.Ranges! with { Metadata = state.Ranges.Metadata with { Policy = policy } } };
-
-        internal static CatalogCheckpoint WithBudget(CatalogCheckpoint state, RangePlacementBudget? budget) =>
-            state with { Ranges = state.Ranges! with { Metadata = state.Ranges.Metadata with { Budget = budget } } };
-
-        internal static CatalogCheckpoint Replay(CatalogCheckpoint state, CatalogGenesisFile genesis, RangePlacementIntentCommand command)
-        {
-            var log = new CatalogLogCommand(
-                CatalogLogCommand.RangeVersion,
-                state.ClusterId,
-                state.Revision + 1,
-                2,
-                CatalogOperation.PlacementIntent,
-                null,
-                null,
-                null,
-                Intent: command);
-            var entry = new FollowerLogEntry(log.Index, log.Term, CatalogLogCodec.Encode(log));
-            return CatalogLogApply.Apply(state, genesis, in entry, true);
-        }
-
         internal static (CatalogCheckpoint State, CatalogGenesisFile Genesis) Create()
         {
             var alpha = Node("alpha");
@@ -222,20 +219,47 @@ public sealed partial class RangePlacementIntentTests
             return (state, new CatalogGenesisFile("alpha", alpha.Incarnation, manifest, new string('a', 64)));
         }
 
-        internal static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
-            new(
-                node.NodeId,
-                node.Incarnation,
-                node.NodeId,
-                node.NodeId,
-                true,
-                64,
-                32,
-                new RangePlacementResources(100, 100, 100, 100, 100),
-                default,
-                new RangePlacementResources(1, 1, 1, 1, 1));
+        internal static RangePlacementBudgetHost Host(CatalogNodeIdentity node) => new(
+            node.NodeId,
+            node.Incarnation,
+            node.NodeId,
+            node.NodeId,
+            true,
+            64,
+            32,
+            new RangePlacementResources(100, 100, 100, 100, 100),
+            default,
+            new RangePlacementResources(1, 1, 1, 1, 1));
 
-        internal static CatalogNodeIdentity Node(string name) =>
-            new(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+        internal static CatalogNodeIdentity Node(string name) => new(
+            name,
+            Guid.NewGuid(),
+            new Uri($"https://{name}.example:5100"),
+            new Uri($"https://{name}.example:6100"),
+            new Uri($"rediss://{name}.example:7100"));
+
+        internal static CatalogCheckpoint Replay(CatalogCheckpoint state, CatalogGenesisFile genesis, RangePlacementIntentCommand command)
+        {
+            var log = new CatalogLogCommand(
+                CatalogLogCommand.RangeVersion,
+                state.ClusterId,
+                state.Revision + 1,
+                2,
+                CatalogOperation.PlacementIntent,
+                null,
+                null,
+                null,
+                Intent: command);
+            var entry = new FollowerLogEntry(log.Index, log.Term, CatalogLogCodec.Encode(log));
+            return CatalogLogApply.Apply(state, genesis, in entry, true);
+        }
+
+        internal static CatalogCheckpoint Restore(CatalogCheckpoint state) => CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(state));
+
+        internal static CatalogCheckpoint WithBudget(CatalogCheckpoint state, RangePlacementBudget? budget) =>
+            state with { Ranges = state.Ranges! with { Metadata = state.Ranges.Metadata with { Budget = budget } } };
+
+        internal static CatalogCheckpoint WithPolicy(CatalogCheckpoint state, in RangeCatalogPolicy policy) =>
+            state with { Ranges = state.Ranges! with { Metadata = state.Ranges.Metadata with { Policy = policy } } };
     }
 }

@@ -13,17 +13,15 @@ internal sealed record RangeChange(
     ImmutableArray<RangeRoute> Parents,
     ImmutableArray<RangeRoute> Successors)
 {
-    internal bool IsTransfer => Parents.Length == 1 && Successors.Length == 1;
-
     [JsonInclude]
     internal HandoffBoundary? After { get; init; }
+
+    internal bool IsTransfer => Parents.Length == 1 && Successors.Length == 1;
 
     [JsonInclude]
     internal HandoffBoundary? Through { get; init; }
 
-    internal bool SameAs(RangeChange other) =>
-        Plan == other.Plan && Attempt == other.Attempt && After == other.After && Through == other.Through &&
-        SourceConfiguration == other.SourceConfiguration &&
-        TargetConfiguration == other.TargetConfiguration && Parents.AsSpan().SequenceEqual(other.Parents.AsSpan()) &&
-        Successors.AsSpan().SequenceEqual(other.Successors.AsSpan());
+    internal bool SameAs(RangeChange other) => Plan == other.Plan && Attempt == other.Attempt && After == other.After && Through == other.Through &&
+                                               SourceConfiguration == other.SourceConfiguration && TargetConfiguration == other.TargetConfiguration &&
+                                               Parents.AsSpan().SequenceEqual(other.Parents.AsSpan()) && Successors.AsSpan().SequenceEqual(other.Successors.AsSpan());
 }

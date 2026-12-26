@@ -18,8 +18,7 @@ internal sealed partial class CacheCommands
     internal async Task<RespForwardReply> ExecuteForwardedAsync(RespForwardFrame frame, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var budget = ServerDeadlineBudget.Start(new DateTime(frame.DeadlineUtcTicks, DateTimeKind.Utc), _clock)
-            .CappedAt(RpcAttemptTimeout.OperationDeadline);
+        var budget = ServerDeadlineBudget.Start(new DateTime(frame.DeadlineUtcTicks, DateTimeKind.Utc), _clock).CappedAt(RpcAttemptTimeout.OperationDeadline);
         var left = budget.Remaining;
         if (left <= TimeSpan.Zero || _authority == null)
             return Forwarding.EncodeReply(in RetryRange);
@@ -28,8 +27,7 @@ internal sealed partial class CacheCommands
         using var request = new RequestReader();
         var input = new MemoryStream(frame.Command, false);
         await using var disposeInput = input.ConfigureAwait(false);
-        if (await request.ReadAsync(input, deadline.Token).ConfigureAwait(false) != ParseStatus.Done ||
-            request.HasFollowingBytes || input.Position != input.Length)
+        if (await request.ReadAsync(input, deadline.Token).ConfigureAwait(false) != ParseStatus.Done || request.HasFollowingBytes || input.Position != input.Length)
             return Forwarding.EncodeReply(in Response.Syntax);
 
         var operation = Identify(request);
@@ -60,13 +58,7 @@ internal sealed partial class CacheCommands
             return Forwarding.EncodeReply(in Response.NoAuth);
         }
 
-        var response = await ExecuteAsync(
-            operation,
-            request,
-            frame.ConnectionId,
-            identity,
-            deadline.Token,
-            forwarding: (frame, budget)).ConfigureAwait(false);
+        var response = await ExecuteAsync(operation, request, frame.ConnectionId, identity, deadline.Token, forwarding: (frame, budget)).ConfigureAwait(false);
         return Forwarding.EncodeReply(in response);
     }
 
@@ -136,8 +128,7 @@ internal sealed partial class CacheCommands
             return new RespForwardReply { Payload = [.. buffer.WrittenSpan] };
         }
 
-        internal static bool IsMutation(BinaryOperation operation) =>
-            operation is not (BinaryOperation.GetValue or BinaryOperation.GetExpiration);
+        internal static bool IsMutation(BinaryOperation operation) => operation is not (BinaryOperation.GetValue or BinaryOperation.GetExpiration);
 
         internal static string[]? ReadKeys(RequestReader request, bool atomic)
         {
@@ -153,12 +144,7 @@ internal sealed partial class CacheCommands
             return keys;
         }
 
-        internal static async ValueTask<Response> SendAsync(
-            IRespRangeAuthority ranges,
-            string node,
-            RespForwardFrame frame,
-            BinaryOperation operation,
-            CancellationToken token)
+        internal static async ValueTask<Response> SendAsync(IRespRangeAuthority ranges, string node, RespForwardFrame frame, BinaryOperation operation, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             try
@@ -166,14 +152,12 @@ internal sealed partial class CacheCommands
                 var response = await ranges.ForwardAsync(node, frame, token).ConfigureAwait(false);
                 return response.Payload.AsSpan().SequenceEqual("$-1\r\n"u8) ? default : Response.Encoded(response.Payload);
             }
-            catch (ServerCallException error) when (
-                error.StatusCode == FrameStatus.Unavailable && OwnerUnreachableFailure.IsConnectFailure(error.InnerException))
+            catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable && OwnerUnreachableFailure.IsConnectFailure(error.InnerException))
             {
                 // The local transport proved that no request reached the peer.
                 return RetryRange;
             }
-            catch (ServerCallException error) when (!IsMutation(operation) &&
-                error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded)
+            catch (ServerCallException error) when (!IsMutation(operation) && error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded)
             {
                 // Never turn a lost read into a miss or resend it from this ingress.
                 return RetryRange;

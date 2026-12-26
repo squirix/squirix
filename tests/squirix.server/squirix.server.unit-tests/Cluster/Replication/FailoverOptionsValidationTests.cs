@@ -186,10 +186,8 @@ public sealed class FailoverOptionsValidationTests : IsolatedStorageTestBase
     private async Task<string> WriteSettingsAsync(string fileName, string failover, string quorumReads, CancellationToken cancellationToken)
     {
         var path = Path.Join(Dir, fileName);
-        var json =
-            "{\"Squirix\":{\"Cluster\":{\"ClusterId\":\"c1\",\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":3,\"PersistenceEnabled\":true," +
-            $"\"AutomaticFailoverEnabled\":{failover},\"QuorumReadsEnabled\":{quorumReads}," +
-            "\"ReplicationEnabled\":true}}}";
+        var json = "{\"Squirix\":{\"Cluster\":{\"ClusterId\":\"c1\",\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":3,\"PersistenceEnabled\":true," +
+                   $"\"AutomaticFailoverEnabled\":{failover},\"QuorumReadsEnabled\":{quorumReads}," + "\"ReplicationEnabled\":true}}}";
         await File.WriteAllTextAsync(path, json, cancellationToken);
         return path;
     }

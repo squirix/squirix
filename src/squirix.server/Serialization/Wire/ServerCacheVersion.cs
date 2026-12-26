@@ -8,6 +8,10 @@ namespace Squirix.Server.Serialization.Wire;
 /// <summary>Maps committed versions to and from their binary wire representation.</summary>
 internal static class ServerCacheVersion
 {
+    internal static ReplicaEntryVersion? Decode(ReadOnlySpan<byte> version) => EntryVersionWire.HasShape(version)
+        ? new ReplicaEntryVersion(new ReplicaEntryOrigin(new Guid(version.Slice(1, 16)), BinaryPrimitives.ReadUInt64LittleEndian(version[17..])))
+        : null;
+
     internal static ReadOnlyMemory<byte>? Encode(in ReplicaEntryOrigin origin)
     {
         if (!origin.IsKnown)
@@ -19,9 +23,4 @@ internal static class ServerCacheVersion
         BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(17), origin.Index);
         return bytes;
     }
-
-    internal static ReplicaEntryVersion? Decode(ReadOnlySpan<byte> version) =>
-        EntryVersionWire.HasShape(version)
-            ? new ReplicaEntryVersion(new ReplicaEntryOrigin(new Guid(version.Slice(1, 16)), BinaryPrimitives.ReadUInt64LittleEndian(version[17..])))
-            : null;
 }

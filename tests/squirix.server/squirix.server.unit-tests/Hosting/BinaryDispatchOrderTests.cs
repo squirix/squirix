@@ -103,15 +103,13 @@ public sealed class BinaryDispatchOrderTests
                 if (frame.Id == 0)
                 {
                     await entered.Task.WaitAsync(stop.Token).ConfigureAwait(false);
-                    prefixValid = MemoryMarshal.TryGetArray(body, out var prefix) && ReferenceEquals(prefix.Array, firstPage) &&
-                                  body.Length == 1 && body.Span[0] == 42;
+                    prefixValid = MemoryMarshal.TryGetArray(body, out var prefix) && ReferenceEquals(prefix.Array, firstPage) && body.Length == 1 && body.Span[0] == 42;
                 }
                 else if (frame.Id == 1)
                 {
                     entered.SetResult();
                     await release.Task.WaitAsync(stop.Token).ConfigureAwait(false);
-                    valid = MemoryMarshal.TryGetArray(body, out var segment) && ReferenceEquals(segment.Array, firstPage) &&
-                            body.Span.IndexOfAnyExcept<byte>(1) < 0;
+                    valid = MemoryMarshal.TryGetArray(body, out var segment) && ReferenceEquals(segment.Array, firstPage) && body.Span.IndexOfAnyExcept<byte>(1) < 0;
                 }
 
                 return new BinaryResponse(FrameStatus.Ok);
@@ -148,24 +146,6 @@ public sealed class BinaryDispatchOrderTests
         }
     }
 
-    private static byte[] WritePage(PipeWriter writer, int id, BinaryOperation operation)
-    {
-        var memory = writer.GetMemory(4096);
-        var bytes = memory.Span;
-        if (id == 1)
-        {
-            Frames.WriteRequest(bytes, 0, 1, (Unsafe.BitCast<BinaryOperation, int>(BinaryOperation.GetValue) << 16) | 5000);
-            bytes[Frames.RequestBytes] = 42;
-            bytes = bytes[(Frames.RequestBytes + 1)..];
-        }
-
-        Frames.WriteRequest(bytes, id, bytes.Length - Frames.RequestBytes, (Unsafe.BitCast<BinaryOperation, int>(operation) << 16) | 5000);
-        bytes[Frames.RequestBytes..].Fill(byte.CreateChecked(id));
-        var array = MemoryMarshal.TryGetArray<byte>(memory, out var segment) ? segment.Array! : throw new InvalidOperationException();
-        writer.Advance(memory.Length);
-        return array;
-    }
-
     private static async Task ReadReplyAsync(PipeReader reader, int expectedId, CancellationToken cancellationToken)
     {
         var read = await reader.ReadAtLeastAsync(Frames.ReplyBytes, cancellationToken);
@@ -191,5 +171,23 @@ public sealed class BinaryDispatchOrderTests
         if (fragmented)
             _ = await input.WriteAsync(bytes.AsMemory(0, split), cancellationToken).ConfigureAwait(false);
         _ = await input.WriteAsync(bytes.AsMemory(fragmented ? split : 0), cancellationToken).ConfigureAwait(false);
+    }
+
+    private static byte[] WritePage(PipeWriter writer, int id, BinaryOperation operation)
+    {
+        var memory = writer.GetMemory(4096);
+        var bytes = memory.Span;
+        if (id == 1)
+        {
+            Frames.WriteRequest(bytes, 0, 1, (Unsafe.BitCast<BinaryOperation, int>(BinaryOperation.GetValue) << 16) | 5000);
+            bytes[Frames.RequestBytes] = 42;
+            bytes = bytes[(Frames.RequestBytes + 1)..];
+        }
+
+        Frames.WriteRequest(bytes, id, bytes.Length - Frames.RequestBytes, (Unsafe.BitCast<BinaryOperation, int>(operation) << 16) | 5000);
+        bytes[Frames.RequestBytes..].Fill(byte.CreateChecked(id));
+        var array = MemoryMarshal.TryGetArray<byte>(memory, out var segment) ? segment.Array! : throw new InvalidOperationException();
+        writer.Advance(memory.Length);
+        return array;
     }
 }

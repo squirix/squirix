@@ -59,7 +59,10 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
             await using var second = started[1];
             await using var third = started[2];
             await first.Services.Require<CatalogHostState>().WaitUntilAsync(
-                static catalog => catalog.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(40), TimeProvider.System, token);
+                static catalog => catalog.Current?.Ranges is { Revision: > 0 },
+                TimeSpan.FromSeconds(40),
+                TimeProvider.System,
+                token);
             var retired = third.Services.Require<ReplicaGroupRegistry>();
             _ = await Assert.That(retired.TryGetLog(CatalogLogCommand.GroupId, out var retiredLog)).IsTrue();
             await using var candidate = await StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(root, "d"), token, (joining, manifest.ClusterId));
@@ -85,13 +88,6 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
         }
     }
 
-    private static Task WaitForRetiredLogAsync(ReplicaGroupRegistry registry, IFollowerLog log, CancellationToken token) =>
-        (Registry: registry, Log: log).WaitUntilAsync(
-            static state => state.Log.IsDisposed && !state.Registry.TryGetLog(CatalogLogCommand.GroupId, out _),
-            TimeSpan.FromSeconds(12),
-            TimeProvider.System,
-            token);
-
     private static async Task VerifyMirroredRevisionAsync(ServerApplication retired, ulong revision, CancellationToken token)
     {
         var mirror = retired.Services.Require<CatalogHostState>();
@@ -99,34 +95,11 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
         _ = await Assert.That(mirror.Current!.Membership!.Contains("n3")).IsTrue();
     }
 
-    private static async Task VerifyRetiredNodeDataAsync(Uri native, CancellationToken token)
-    {
-        using var channel = CreateBinaryChannel(native);
-        await VerifyWriteAsync(new CacheWireClient(channel), "{dynamic-join-steady-2}retired-metadata", token);
-    }
-
-    private static async Task<ulong> WaitForReplacementAsync(ServerApplication candidate, Guid operation, CancellationToken token)
-    {
-        var host = candidate.Services.Require<CatalogHostState>();
-        await (Host: host, Operation: operation).WaitUntilAsync(
-            static state => state.Host.State?.Current?.MetadataLearners is { IsEmpty: false } changes &&
-                            changes[^1].Promotion?.OperationId == state.Operation,
-            TimeSpan.FromSeconds(55),
-            TimeProvider.System,
-            token);
-        var current = host.State!.Current!;
-        _ = await Assert.That(current.MetadataVoting!.Voters.AsSpan().SequenceEqual(["n1", "n2", "n4"])).IsTrue();
-        var registry = candidate.Services.Require<ReplicaGroupRegistry>();
-        _ = await Assert.That(registry.TryGetLog(CatalogLogCommand.GroupId, out var log)).IsTrue();
-        var copy = await log!.GetStatusAsync(token);
-        _ = await Assert.That(copy.VotingConfiguration!.CanVote("n4")).IsTrue();
-        _ = await Assert.That(copy.VotingConfiguration.CanVote("n3")).IsFalse();
-        _ = await Assert.That(copy.CommitIndex).IsGreaterThanOrEqualTo(current.MetadataVoting.Index);
-        return current.Revision;
-    }
-
     private static async Task<ulong> VerifyQuorumAsync(
-        (ServerApplication Original, ServerApplication Candidate) hosts, GenesisManifest manifest, ulong after, CancellationToken token)
+        (ServerApplication Original, ServerApplication Candidate) hosts,
+        GenesisManifest manifest,
+        ulong after,
+        CancellationToken token)
     {
         var original = hosts.Original.Services.Require<ReplicaGroupCommitters>();
         var candidate = hosts.Candidate.Services.Require<ReplicaGroupCommitters>();
@@ -134,8 +107,7 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
         await (original, candidate).WaitUntilAsync(
             pair =>
             {
-                leader = pair.original.FindAuthorized(CatalogLogCommand.GroupId) ??
-                    pair.candidate.FindAuthorized(CatalogLogCommand.GroupId);
+                leader = pair.original.FindAuthorized(CatalogLogCommand.GroupId) ?? pair.candidate.FindAuthorized(CatalogLogCommand.GroupId);
                 return leader != null;
             },
             token);
@@ -154,4 +126,35 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
         await (Catalog: catalog, committed.Revision).WaitUntilAsync(static state => state.Catalog.State?.Current?.Revision >= state.Revision, token);
         return committed.Revision;
     }
+
+    private static async Task VerifyRetiredNodeDataAsync(Uri native, CancellationToken token)
+    {
+        using var channel = CreateBinaryChannel(native);
+        await VerifyWriteAsync(new CacheWireClient(channel), "{dynamic-join-steady-2}retired-metadata", token);
+    }
+
+    private static async Task<ulong> WaitForReplacementAsync(ServerApplication candidate, Guid operation, CancellationToken token)
+    {
+        var host = candidate.Services.Require<CatalogHostState>();
+        await (Host: host, Operation: operation).WaitUntilAsync(
+            static state => state.Host.State?.Current?.MetadataLearners is { IsEmpty: false } changes && changes[^1].Promotion?.OperationId == state.Operation,
+            TimeSpan.FromSeconds(55),
+            TimeProvider.System,
+            token);
+        var current = host.State!.Current!;
+        _ = await Assert.That(current.MetadataVoting!.Voters.AsSpan().SequenceEqual(["n1", "n2", "n4"])).IsTrue();
+        var registry = candidate.Services.Require<ReplicaGroupRegistry>();
+        _ = await Assert.That(registry.TryGetLog(CatalogLogCommand.GroupId, out var log)).IsTrue();
+        var copy = await log!.GetStatusAsync(token);
+        _ = await Assert.That(copy.VotingConfiguration!.CanVote("n4")).IsTrue();
+        _ = await Assert.That(copy.VotingConfiguration.CanVote("n3")).IsFalse();
+        _ = await Assert.That(copy.CommitIndex).IsGreaterThanOrEqualTo(current.MetadataVoting.Index);
+        return current.Revision;
+    }
+
+    private static Task WaitForRetiredLogAsync(ReplicaGroupRegistry registry, IFollowerLog log, CancellationToken token) => (Registry: registry, Log: log).WaitUntilAsync(
+        static state => state.Log.IsDisposed && !state.Registry.TryGetLog(CatalogLogCommand.GroupId, out _),
+        TimeSpan.FromSeconds(12),
+        TimeProvider.System,
+        token);
 }

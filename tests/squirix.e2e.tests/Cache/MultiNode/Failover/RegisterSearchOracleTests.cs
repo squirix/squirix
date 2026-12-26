@@ -12,21 +12,6 @@ namespace Squirix.E2ETests.Cache.MultiNode.Failover;
 /// <summary>Checks the search against independently enumerated sequential executions of small histories.</summary>
 public sealed class RegisterSearchOracleTests
 {
-    /// <summary>Long histories use a heap-backed search stack rather than exhausting the process call stack.</summary>
-    [Test]
-    public async Task LongHistoryDoesNotExhaustCallStack()
-    {
-        var writes = new RegisterWrite[10_000];
-        var reads = new RegisterRead[10_000];
-        for (var i = 0; i < writes.Length; i++)
-        {
-            writes[i] = new RegisterWrite("k", i + 1, i * 4, (i * 4) + 1, true);
-            reads[i] = new RegisterRead("k", (i * 4) + 2, (i * 4) + 3, i + 1);
-        }
-
-        _ = await Assert.That(RegisterLinearizability.Check(writes, reads, CancellationToken.None)).IsEmpty();
-    }
-
     /// <summary>Every observation triple is checked with overlapping and disjoint read intervals.</summary>
     /// <param name="overlap">Whether the reads overlap each other and the final write.</param>
     [Test]
@@ -47,6 +32,38 @@ public sealed class RegisterSearchOracleTests
             var actual = RegisterLinearizability.Check(writes, reads, CancellationToken.None).Count == 0;
             _ = await Assert.That(actual).IsEqualTo(expected).Because($"observations {first}, {second}, {third}; overlap={overlap}");
         }
+    }
+
+    /// <summary>Long histories use a heap-backed search stack rather than exhausting the process call stack.</summary>
+    [Test]
+    public async Task LongHistoryDoesNotExhaustCallStack()
+    {
+        var writes = new RegisterWrite[10_000];
+        var reads = new RegisterRead[10_000];
+        for (var i = 0; i < writes.Length; i++)
+        {
+            writes[i] = new RegisterWrite("k", i + 1, i * 4, (i * 4) + 1, true);
+            reads[i] = new RegisterRead("k", (i * 4) + 2, (i * 4) + 3, i + 1);
+        }
+
+        _ = await Assert.That(RegisterLinearizability.Check(writes, reads, CancellationToken.None)).IsEmpty();
+    }
+
+    private static bool IsLegal((long Start, long End, long Value, bool Read)[] operations)
+    {
+        var value = 0L;
+        var timestamp = long.MinValue;
+        foreach (var (start, end, observed, read) in operations)
+        {
+            timestamp = Math.Max(timestamp, start);
+            if (timestamp > end)
+                return false;
+            if (read && observed != value)
+                return false;
+            value = read ? value : observed;
+        }
+
+        return true;
     }
 
     private static bool Permits(RegisterWrite[] writes, RegisterRead[] reads, bool includeAmbiguous)
@@ -77,22 +94,5 @@ public sealed class RegisterSearchOracleTests
         }
 
         return false;
-    }
-
-    private static bool IsLegal((long Start, long End, long Value, bool Read)[] operations)
-    {
-        var value = 0L;
-        var timestamp = long.MinValue;
-        foreach (var (start, end, observed, read) in operations)
-        {
-            timestamp = Math.Max(timestamp, start);
-            if (timestamp > end)
-                return false;
-            if (read && observed != value)
-                return false;
-            value = read ? value : observed;
-        }
-
-        return true;
     }
 }

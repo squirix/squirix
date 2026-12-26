@@ -40,24 +40,11 @@ internal sealed record RangePlacementIntent(
     int CooldownSeconds,
     ulong LeaderTerm = 0)
 {
-    internal bool HasShape()
-    {
-        return !(Id == Guid.Empty || PolicyRevision == 0 || MapRevision == 0 || Group == Guid.Empty ||
-            (Range == Guid.Empty && Kind is not (RangePlacementKind.Leader or RangePlacementKind.Replica)) ||
-            Target is not { Length: <= 128 } || SourceNode is not { Length: <= 128 } ||
-            Before < 0 || Peak < 0 || Settled < 0 || Milliseconds < 0 || ReplicatedBytes < 0 ||
-            CooldownSeconds is < 1 or > 86400 || (Kind == RangePlacementKind.SplitAndMove) != (Boundary != 0) ||
-            (Kind is RangePlacementKind.Merge or RangePlacementKind.Colocate) != (Neighbor != Guid.Empty) ||
-            (Neighbor != Guid.Empty && Neighbor == Range)) && HasValidTarget();
-    }
-
     internal bool Eligible(CatalogCheckpoint state)
     {
         if (state.Ranges is not { Metadata.Budget: { } budget } ranges || ranges.Revision != MapRevision ||
-            ranges.Metadata.Policy is not { Paused: false, ObserveOnly: false } policy ||
-            policy.Revision != PolicyRevision || !policy.Execution.Allows(Kind) || !Ready(state, Group) ||
-            !budget.FitsExisting(state) ||
-            !RangeRouteMap.TryCreate(state.ClusterId, MapRevision, ranges.Routes.AsSpan(), out var map))
+            ranges.Metadata.Policy is not { Paused: false, ObserveOnly: false } policy || policy.Revision != PolicyRevision || !policy.Execution.Allows(Kind) ||
+            !Ready(state, Group) || !budget.FitsExisting(state) || !RangeRouteMap.TryCreate(state.ClusterId, MapRevision, ranges.Routes.AsSpan(), out var map))
             return false;
 
         for (var i = 0; i < map.Count; i++)
@@ -72,9 +59,17 @@ internal sealed record RangePlacementIntent(
         return false;
     }
 
-    private static bool Ready(CatalogCheckpoint state, Guid group) =>
-        RangeDecisionLedger.Configuration(state, group) != 0 && !RangeDecisionLedger.Uses(state, group) &&
-        !RangeGroupLifecycle.IsRetired(state, group) && !RangeGroupLifecycle.IsDraining(state, group);
+    internal bool HasShape()
+    {
+        return !(Id == Guid.Empty || PolicyRevision == 0 || MapRevision == 0 || Group == Guid.Empty ||
+                 (Range == Guid.Empty && Kind is not (RangePlacementKind.Leader or RangePlacementKind.Replica)) || Target is not { Length: <= 128 } ||
+                 SourceNode is not { Length: <= 128 } || Before < 0 || Peak < 0 || Settled < 0 || Milliseconds < 0 || ReplicatedBytes < 0 || CooldownSeconds is < 1 or > 86400 ||
+                 Kind == RangePlacementKind.SplitAndMove != (Boundary != 0) || Kind is RangePlacementKind.Merge or RangePlacementKind.Colocate != (Neighbor != Guid.Empty) ||
+                 (Neighbor != Guid.Empty && Neighbor == Range)) && HasValidTarget();
+    }
+
+    private static bool Ready(CatalogCheckpoint state, Guid group) => RangeDecisionLedger.Configuration(state, group) != 0 && !RangeDecisionLedger.Uses(state, group) &&
+                                                                      !RangeGroupLifecycle.IsRetired(state, group) && !RangeGroupLifecycle.IsDraining(state, group);
 
     private bool AllowsRoute(CatalogCheckpoint state, RangePlacementBudget budget, RangeRouteMap map, int i)
     {
@@ -93,21 +88,13 @@ internal sealed record RangePlacementIntent(
             return source.EffectiveVoters.AsSpan().Contains(SourceNode) && source.EffectiveVoters.AsSpan().Contains(Target);
         }
 
-        if (route.Epoch == ulong.MaxValue ||
-            (Kind is RangePlacementKind.SplitAndMove or RangePlacementKind.Colocate && route.Epoch == ulong.MaxValue - 1) ||
-            (Kind == RangePlacementKind.SplitAndMove && (Boundary <= route.Start || Boundary >= route.End ||
-                map.Count >= RangeCatalogPolicy.MaximumObservedRanges)))
+        if (route.Epoch == ulong.MaxValue || (Kind is RangePlacementKind.SplitAndMove or RangePlacementKind.Colocate && route.Epoch == ulong.MaxValue - 1) ||
+            (Kind == RangePlacementKind.SplitAndMove && (Boundary <= route.Start || Boundary >= route.End || map.Count >= RangeCatalogPolicy.MaximumObservedRanges)))
             return false;
 
         var target = Kind == RangePlacementKind.Merge ? Group : Guid.ParseExact(Target, "N");
-        return (target == Group || (Ready(state, target) && budget.AllowsTransfer(state, Group, target))) &&
-            MatchesNeighbor(map, i, target);
+        return (target == Group || (Ready(state, target) && budget.AllowsTransfer(state, Group, target))) && MatchesNeighbor(map, i, target);
     }
-
-    private bool MatchesNeighbor(RangeRouteMap map, int i, Guid target) =>
-        Neighbor == Guid.Empty ||
-        (i > 0 && map[i - 1].Id == Neighbor && map[i - 1].Owner == target && map[i - 1].Epoch != ulong.MaxValue) ||
-        (i + 1 < map.Count && map[i + 1].Id == Neighbor && map[i + 1].Owner == target && map[i + 1].Epoch != ulong.MaxValue);
 
     private bool HasValidTarget()
     {
@@ -116,9 +103,15 @@ internal sealed record RangePlacementIntent(
             RangePlacementKind.Leader => LeaderTerm != 0 && SourceNode.Length > 0 && Target.Length > 0 && !string.Equals(Target, SourceNode, StringComparison.Ordinal),
             RangePlacementKind.Replica => SourceNode.Length > 0 && Target.Length > 0 && !string.Equals(Target, SourceNode, StringComparison.Ordinal),
             RangePlacementKind.Merge => Target.Length == 0 || (Guid.TryParseExact(Target, "N", out var owner) && owner == Group),
-            RangePlacementKind.Transfer or RangePlacementKind.SplitAndMove or RangePlacementKind.Colocate =>
-                Guid.TryParseExact(Target, "N", out var target) && target != Guid.Empty && target != Group,
+            RangePlacementKind.Transfer or RangePlacementKind.SplitAndMove or RangePlacementKind.Colocate => Guid.TryParseExact(Target, "N", out var target) &&
+                                                                                                             target != Guid.Empty && target != Group,
             _ => false,
         };
     }
+
+    private bool MatchesNeighbor(RangeRouteMap map, int i, Guid target) => Neighbor == Guid.Empty ||
+                                                                           (i > 0 && map[i - 1].Id == Neighbor && map[i - 1].Owner == target &&
+                                                                            map[i - 1].Epoch != ulong.MaxValue) || (i + 1 < map.Count && map[i + 1].Id == Neighbor &&
+                                                                                                                    map[i + 1].Owner == target &&
+                                                                                                                    map[i + 1].Epoch != ulong.MaxValue);
 }

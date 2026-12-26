@@ -22,20 +22,6 @@ internal static class RangePlacementProgress
         Close = 3,
     }
 
-    internal static bool IsRange(RangePlacementIntent intent) => intent.Kind is
-        RangePlacementKind.Transfer or RangePlacementKind.Colocate or RangePlacementKind.SplitAndMove or RangePlacementKind.Merge;
-
-    internal static bool Unused(RangeCatalogMetadata metadata, Guid plan)
-    {
-        foreach (var item in metadata.Decisions)
-        {
-            if (item.Change.Plan == plan)
-                return false;
-        }
-
-        return true;
-    }
-
     internal static bool CanReserve(CatalogCheckpoint state, RangeChange change)
     {
         var queue = state.Ranges!.Metadata.Placement;
@@ -49,8 +35,7 @@ internal static class RangePlacementProgress
         var step = Resolve(state, intent, out var parent);
         return step switch
         {
-            Step.Transfer => change is { IsTransfer: true, After: null } && change.Parents[0] == parent &&
-                             change.Successors[0].Owner == Guid.ParseExact(intent.Target, "N"),
+            Step.Transfer => change is { IsTransfer: true, After: null } && change.Parents[0] == parent && change.Successors[0].Owner == Guid.ParseExact(intent.Target, "N"),
             Step.Geometry => Geometry(intent, change),
 
             // Only a published prefix can justify continuing a partially moved range.
@@ -58,6 +43,9 @@ internal static class RangePlacementProgress
                  RangeBatchLedger.CanContinue(state.Ranges.Metadata, change),
         };
     }
+
+    internal static bool IsRange(RangePlacementIntent intent) =>
+        intent.Kind is RangePlacementKind.Transfer or RangePlacementKind.Colocate or RangePlacementKind.SplitAndMove or RangePlacementKind.Merge;
 
     internal static Step Resolve(CatalogCheckpoint state, RangePlacementIntent intent, out RangeRoute parent)
     {
@@ -88,9 +76,20 @@ internal static class RangePlacementProgress
         parent = last.Change.Successors[1];
         var transfer = intent with { Kind = RangePlacementKind.Transfer, Boundary = 0, MapRevision = last.Published, Range = parent.Id };
         var eligible = last.Published != 0 && last is { Applied: not null, Cleanup: not null } &&
-                       last.Change.SourceConfiguration == RangeDecisionLedger.Configuration(state, intent.Group) &&
-                       transfer.Eligible(state) && ranges.Routes.AsSpan().Contains(parent);
+                       last.Change.SourceConfiguration == RangeDecisionLedger.Configuration(state, intent.Group) && transfer.Eligible(state) &&
+                       ranges.Routes.AsSpan().Contains(parent);
         return eligible ? Step.Transfer : Step.Close;
+    }
+
+    internal static bool Unused(RangeCatalogMetadata metadata, Guid plan)
+    {
+        foreach (var item in metadata.Decisions)
+        {
+            if (item.Change.Plan == plan)
+                return false;
+        }
+
+        return true;
     }
 
     internal static bool ValidHistory(RangeCatalogMetadata metadata, RangePlacementIntent intent, ulong accepted, ulong completed)
@@ -122,25 +121,7 @@ internal static class RangePlacementProgress
         return completed == 0 || !partial;
     }
 
-    private static RangeDecision? LastDecision(RangeCatalogMetadata metadata, Guid plan)
-    {
-        RangeDecision? last = null;
-        foreach (var item in metadata.Decisions)
-        {
-            if (item.Change.Plan == plan)
-                last = item;
-        }
-
-        return last;
-    }
-
-    private static bool AdvanceHistory(
-        RangePlacementIntent intent,
-        RangeDecision item,
-        ref bool geometry,
-        ref bool terminal,
-        ref Guid parent,
-        ref bool partial)
+    private static bool AdvanceHistory(RangePlacementIntent intent, RangeDecision item, ref bool geometry, ref bool terminal, ref Guid parent, ref bool partial)
     {
         var change = item.Change;
         if (geometry)
@@ -162,6 +143,39 @@ internal static class RangePlacementProgress
         return true;
     }
 
+    private static bool Continues(RangePlacementIntent intent, RangeChange change, Guid parent, bool partial) => change.IsTransfer && change.Parents[0].Id == parent &&
+                                                                                                                 change.Parents[0].Owner == intent.Group &&
+                                                                                                                 change.Successors[0].Owner == Guid.ParseExact(
+                                                                                                                     intent.Target,
+                                                                                                                     "N") && change.After != null == partial;
+
+    private static bool Follows(RangeDecision item, bool terminal, ulong previous, ulong completed) =>
+        !terminal && previous != 0 && item.Reservation > previous && (completed == 0 || (item.Released != 0 && item.Released < completed));
+
+    private static bool Geometry(RangePlacementIntent intent, RangeChange change) => change.Parents[0].Owner == intent.Group && change.Successors[0].Owner == intent.Group &&
+                                                                                     (intent.Kind == RangePlacementKind.SplitAndMove
+                                                                                         ? change.Parents.Length == 1 && change.Parents[0].Id == intent.Range &&
+                                                                                           change.Successors.Length == 2 && change.Successors[1].Start == intent.Boundary &&
+                                                                                           change.Successors[1].Owner == intent.Group &&
+                                                                                           change.Successors[0].End == intent.Boundary &&
+                                                                                           change.Successors[1].Epoch != ulong.MaxValue
+                                                                                         : intent.Kind == RangePlacementKind.Merge && change.Successors.Length == 1 &&
+                                                                                           change.Parents.Length == 2 && change.Parents[1].Owner == intent.Group &&
+                                                                                           ((change.Parents[0].Id == intent.Range && change.Parents[1].Id == intent.Neighbor) ||
+                                                                                            (change.Parents[0].Id == intent.Neighbor && change.Parents[1].Id == intent.Range)));
+
+    private static RangeDecision? LastDecision(RangeCatalogMetadata metadata, Guid plan)
+    {
+        RangeDecision? last = null;
+        foreach (var item in metadata.Decisions)
+        {
+            if (item.Change.Plan == plan)
+                last = item;
+        }
+
+        return last;
+    }
+
     private static Step ResolveInitial(CatalogCheckpoint state, RangePlacementIntent intent, RangeCatalogState ranges, out RangeRoute parent)
     {
         parent = default;
@@ -178,24 +192,4 @@ internal static class RangePlacementProgress
 
         return Step.Close;
     }
-
-    private static bool Follows(RangeDecision item, bool terminal, ulong previous, ulong completed) =>
-        !terminal && previous != 0 && item.Reservation > previous &&
-        (completed == 0 || (item.Released != 0 && item.Released < completed));
-
-    private static bool Continues(RangePlacementIntent intent, RangeChange change, Guid parent, bool partial) =>
-        change.IsTransfer && change.Parents[0].Id == parent && change.Parents[0].Owner == intent.Group &&
-        change.Successors[0].Owner == Guid.ParseExact(intent.Target, "N") && (change.After != null) == partial;
-
-    private static bool Geometry(RangePlacementIntent intent, RangeChange change) =>
-        change.Parents[0].Owner == intent.Group && change.Successors[0].Owner == intent.Group &&
-        (intent.Kind == RangePlacementKind.SplitAndMove
-            ? change.Parents.Length == 1 && change.Parents[0].Id == intent.Range &&
-              change.Successors.Length == 2 && change.Successors[1].Start == intent.Boundary &&
-              change.Successors[1].Owner == intent.Group && change.Successors[0].End == intent.Boundary &&
-              change.Successors[1].Epoch != ulong.MaxValue
-            : intent.Kind == RangePlacementKind.Merge && change.Successors.Length == 1 && change.Parents.Length == 2 &&
-              change.Parents[1].Owner == intent.Group &&
-              ((change.Parents[0].Id == intent.Range && change.Parents[1].Id == intent.Neighbor) ||
-               (change.Parents[0].Id == intent.Neighbor && change.Parents[1].Id == intent.Range)));
 }

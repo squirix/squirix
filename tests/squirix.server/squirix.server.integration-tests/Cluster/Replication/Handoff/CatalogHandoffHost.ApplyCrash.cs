@@ -22,6 +22,14 @@ internal static partial class CatalogHandoffHost
     {
         internal static partial class RangeRestart
         {
+            private static async Task ActivateAsync(Authority metadata, RangeTransferIdentity id, CancellationToken token)
+            {
+                // The interrupted apply must not block the test that releases it.
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                token.ThrowIfCancellationRequested();
+                await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Confirmed, token);
+            }
+
             private static async Task InterruptAsync((ServerApplication App, Uri Address)[] hosts, CancellationToken token)
             {
                 var (metadata, target, id) = await DecideAsync(hosts, true, token);
@@ -59,12 +67,18 @@ internal static partial class CatalogHandoffHost
                 }
             }
 
-            private static async Task ActivateAsync(Authority metadata, RangeTransferIdentity id, CancellationToken token)
+            private static async Task<(ReplicaEntryOrigin Origin, string Pending)> VerifyPrefixAsync(ServerApplication app, RangeTransferIdentity id, CancellationToken token)
             {
-                // The interrupted apply must not block the test that releases it.
-                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-                token.ThrowIfCancellationRequested();
-                await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Confirmed, token);
+                var cache = app.Services.Require<ICacheRawReader<StoredValue>>();
+                var second = KeyInRange(id.Parent, "second");
+                var left = cache.GetEntryRaw(new CacheKey(Cache, Primary), token)!.ReplicaOrigin;
+                var right = cache.GetEntryRaw(new CacheKey(Cache, second), token)!.ReplicaOrigin;
+                var firstMoved = left.Group == id.Target;
+                var moved = firstMoved ? left : right;
+                var pending = firstMoved ? right : left;
+                _ = await Assert.That(moved.Group).IsEqualTo(id.Target);
+                _ = await Assert.That(pending.Group).IsEqualTo(id.Parent.Owner);
+                return (moved, firstMoved ? second : Primary);
             }
 
             private static async Task<string> VerifyStoppedPrefixAsync(Authority target, RangeTransferIdentity id, CancellationToken token)
@@ -99,21 +113,6 @@ internal static partial class CatalogHandoffHost
                 var view = catalog.Current!;
                 _ = await Assert.That(Decision(view)).IsEqualTo(claim);
                 return $"{origin.Index},{record.Position.Term}";
-            }
-
-            private static async Task<(ReplicaEntryOrigin Origin, string Pending)> VerifyPrefixAsync(
-                ServerApplication app, RangeTransferIdentity id, CancellationToken token)
-            {
-                var cache = app.Services.Require<ICacheRawReader<StoredValue>>();
-                var second = KeyInRange(id.Parent, "second");
-                var left = cache.GetEntryRaw(new CacheKey(Cache, Primary), token)!.ReplicaOrigin;
-                var right = cache.GetEntryRaw(new CacheKey(Cache, second), token)!.ReplicaOrigin;
-                var firstMoved = left.Group == id.Target;
-                var moved = firstMoved ? left : right;
-                var pending = firstMoved ? right : left;
-                _ = await Assert.That(moved.Group).IsEqualTo(id.Target);
-                _ = await Assert.That(pending.Group).IsEqualTo(id.Parent.Owner);
-                return (moved, firstMoved ? second : Primary);
             }
         }
     }

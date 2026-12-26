@@ -15,6 +15,8 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication.Handoff;
 
 internal static partial class CatalogHandoffHost
 {
+    internal sealed record Qualification(bool Merged, string Role, string File, ReplicaNetworkFaults Faults);
+
     internal static class HeldRanges
     {
         internal static Task RunAsync(int replicas, bool merged, string role, CancellationToken token)
@@ -25,14 +27,12 @@ internal static partial class CatalogHandoffHost
         }
     }
 
-    internal sealed record Qualification(bool Merged, string Role, string File, ReplicaNetworkFaults Faults);
-
     internal sealed partial class ParallelSlots
     {
         private sealed class HeldElection
         {
-            private readonly ParallelSlots _scenario;
             private readonly Qualification _qualification;
+            private readonly ParallelSlots _scenario;
 
             internal HeldElection(ParallelSlots scenario)
             {
@@ -97,15 +97,6 @@ internal static partial class CatalogHandoffHost
                 return await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             }
 
-            private bool Selected(int index) => _qualification.Role switch
-            {
-                "source" => index == 0,
-                "target" => index == 1,
-                "catalog" => index == 2,
-                "together" => true,
-                _ => throw new InvalidOperationException("Unknown election role."),
-            };
-
             private ReplicaNetworkFaults.LeaderCut CutLeaders(Authority[] previous)
             {
                 var selected = new List<(string Group, string Node)>();
@@ -120,7 +111,10 @@ internal static partial class CatalogHandoffHost
             }
 
             private async Task<Authority[]> ObserveElectionsAsync(
-                (ServerApplication App, Uri Address)[] hosts, Authority[] previous, ReplicaNetworkFaults.LeaderCut cut, CancellationToken token)
+                (ServerApplication App, Uri Address)[] hosts,
+                Authority[] previous,
+                ReplicaNetworkFaults.LeaderCut cut,
+                CancellationToken token)
             {
                 var current = new Authority[previous.Length];
                 for (var i = 0; i < previous.Length; i++)
@@ -146,6 +140,15 @@ internal static partial class CatalogHandoffHost
 
                 return current;
             }
+
+            private bool Selected(int index) => _qualification.Role switch
+            {
+                "source" => index == 0,
+                "target" => index == 1,
+                "catalog" => index == 2,
+                "together" => true,
+                _ => throw new InvalidOperationException("Unknown election role."),
+            };
         }
     }
 }

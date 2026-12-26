@@ -20,14 +20,14 @@ namespace Squirix.E2ETests.Cluster;
 
 internal static class DynamicClockProcessScenario
 {
-    private const int StepSeconds = 240;
-
     /// <summary>Margin against the host clock while only the candidate uses libfaketime.</summary>
     private const int ReferenceMarginSeconds = 1;
 
-    private static readonly string Key = RangeProcessKeys.Moving("clock-expiry");
-    private static readonly string ControlKey = RangeProcessKeys.Moving("clock-control");
+    private const int StepSeconds = 240;
     private static readonly string ClockKey = RangeProcessKeys.Moving("clock-reference");
+    private static readonly string ControlKey = RangeProcessKeys.Moving("clock-control");
+
+    private static readonly string Key = RangeProcessKeys.Moving("clock-expiry");
 
     internal static async Task VerifyAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, CancellationToken token)
     {
@@ -75,17 +75,6 @@ internal static class DynamicClockProcessScenario
         await SaveAsync(directory, (voters, target, epoch), (leader, replacement), (deadline, refusal, recovery), (baseline, stepped, restored), token);
     }
 
-    private static async Task<DateTime> ProbeDeadlineAsync(ICache<string> cache, CancellationToken token)
-    {
-        // The SDK rebases the server's remaining TTL to the client clock, revealing the injected offset.
-        var start = TimeProvider.System.GetTimestamp();
-        var probe = await cache.GetEntryAsync(ClockKey, token);
-        _ = await Assert.That(TimeProvider.System.GetElapsedTime(start)).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
-        _ = await Assert.That(probe.Found).IsTrue();
-        _ = await Assert.That(probe.Entry!.Value).IsEqualTo("clock-reference");
-        return probe.Entry.ExpiresUtc!.Value;
-    }
-
     private static async Task<DateTime> ConfirmValuesAsync(ICache<string> cache, CancellationToken token)
     {
         await cache.SetAsync(ControlKey, "retained-control", cancellationToken: token);
@@ -99,45 +88,15 @@ internal static class DynamicClockProcessScenario
         return deadline;
     }
 
-    private static async Task<Refusal> StepClockAsync(ICache<string> cache, string clock, DateTime deadline, CancellationToken token)
+    private static async Task<DateTime> ProbeDeadlineAsync(ICache<string> cache, CancellationToken token)
     {
-        using var update = File.OpenHandle(clock, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
-        var offset = string.Create(CultureInfo.InvariantCulture, $"+{StepSeconds:000}\n");
-        await RandomAccess.WriteAsync(update, Encoding.ASCII.GetBytes(offset), 0, token);
-        var error = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(
-            cache.GetValueAsync(Key, token), TimeSpan.FromSeconds(25), TimeProvider.System, token);
-        var refused = DateTime.UtcNow;
-        _ = await Assert.That((error.StatusCode, error.Message)).IsEqualTo((CacheTransportStatusCode.Unavailable, "replica_expiration_pending"));
-        _ = await Assert.That(refused.AddSeconds(ReferenceMarginSeconds)).IsLessThan(deadline);
-        _ = await Assert.That(refused.AddSeconds(StepSeconds - ReferenceMarginSeconds)).IsGreaterThan(deadline);
-        return new Refusal(refused, nameof(CacheTransportStatusCode.Unavailable), error.Message);
-    }
-
-    private static async Task<Recovery> VerifyRecoveryAsync(ICache<string> cache, DateTime deadline, CancellationToken token)
-    {
-        var after = await Eventually.SucceedsAsync(
-            cache, static (warmed, stopping) => warmed.GetEntryAsync(Key, stopping), TimeSpan.FromSeconds(25), [], token);
-        var observed = DateTime.UtcNow;
-        _ = await Assert.That(after.Found).IsTrue();
-        _ = await Assert.That(after.Entry!.Value).IsEqualTo("before-expiry");
-
-        // The SDK reconstructs ExpiresUtc from the remaining TTL at the time of each read.
-        var recoveredDeadline = after.Entry.ExpiresUtc!.Value;
-        _ = await Assert.That((recoveredDeadline - deadline).Duration()).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
-        _ = await Assert.That((await cache.GetValueAsync(ControlKey, token)).Value).IsEqualTo("retained-control");
-        var removed = await cache.RemoveAsync(Key, token);
-        _ = await Assert.That(removed).IsTrue();
-        var missing = await cache.GetValueAsync(Key, token);
-        _ = await Assert.That(missing.Found).IsFalse();
-        var deleted = DateTime.UtcNow;
-        _ = await Assert.That(await cache.TryAddAsync(Key, "fresh-after-delete", cancellationToken: token)).IsTrue();
-        var recreated = await cache.GetEntryAsync(Key, token);
-        _ = await Assert.That(recreated.Found).IsTrue();
-        _ = await Assert.That(recreated.Entry!.Value).IsEqualTo("fresh-after-delete");
-        _ = await Assert.That(recreated.Entry.ExpiresUtc).IsNull();
-        var verified = DateTime.UtcNow;
-        _ = await Assert.That(verified.AddSeconds(ReferenceMarginSeconds)).IsLessThan(deadline);
-        return new Recovery(observed, recoveredDeadline, after.Entry.Value!, removed, deleted, recreated.Entry.Value!, verified);
+        // The SDK rebases the server's remaining TTL to the client clock, revealing the injected offset.
+        var start = TimeProvider.System.GetTimestamp();
+        var probe = await cache.GetEntryAsync(ClockKey, token);
+        _ = await Assert.That(TimeProvider.System.GetElapsedTime(start)).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
+        _ = await Assert.That(probe.Found).IsTrue();
+        _ = await Assert.That(probe.Entry!.Value).IsEqualTo("clock-reference");
+        return probe.Entry.ExpiresUtc!.Value;
     }
 
     private static Task SaveAsync(
@@ -188,7 +147,46 @@ internal static class DynamicClockProcessScenario
         return File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
     }
 
-    private sealed record Refusal(DateTime At, string Status, string Detail);
+    private static async Task<Refusal> StepClockAsync(ICache<string> cache, string clock, DateTime deadline, CancellationToken token)
+    {
+        using var update = File.OpenHandle(clock, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+        var offset = string.Create(CultureInfo.InvariantCulture, $"+{StepSeconds:000}\n");
+        await RandomAccess.WriteAsync(update, Encoding.ASCII.GetBytes(offset), 0, token);
+        var error = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cache.GetValueAsync(Key, token), TimeSpan.FromSeconds(25), TimeProvider.System, token);
+        var refused = DateTime.UtcNow;
+        _ = await Assert.That((error.StatusCode, error.Message)).IsEqualTo((CacheTransportStatusCode.Unavailable, "replica_expiration_pending"));
+        _ = await Assert.That(refused.AddSeconds(ReferenceMarginSeconds)).IsLessThan(deadline);
+        _ = await Assert.That(refused.AddSeconds(StepSeconds - ReferenceMarginSeconds)).IsGreaterThan(deadline);
+        return new Refusal(refused, nameof(CacheTransportStatusCode.Unavailable), error.Message);
+    }
+
+    private static async Task<Recovery> VerifyRecoveryAsync(ICache<string> cache, DateTime deadline, CancellationToken token)
+    {
+        var after = await Eventually.SucceedsAsync(cache, static (warmed, stopping) => warmed.GetEntryAsync(Key, stopping), TimeSpan.FromSeconds(25), [], token);
+        var observed = DateTime.UtcNow;
+        _ = await Assert.That(after.Found).IsTrue();
+        _ = await Assert.That(after.Entry!.Value).IsEqualTo("before-expiry");
+
+        // The SDK reconstructs ExpiresUtc from the remaining TTL at the time of each read.
+        var recoveredDeadline = after.Entry.ExpiresUtc!.Value;
+        _ = await Assert.That((recoveredDeadline - deadline).Duration()).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
+        _ = await Assert.That((await cache.GetValueAsync(ControlKey, token)).Value).IsEqualTo("retained-control");
+        var removed = await cache.RemoveAsync(Key, token);
+        _ = await Assert.That(removed).IsTrue();
+        var missing = await cache.GetValueAsync(Key, token);
+        _ = await Assert.That(missing.Found).IsFalse();
+        var deleted = DateTime.UtcNow;
+        _ = await Assert.That(await cache.TryAddAsync(Key, "fresh-after-delete", cancellationToken: token)).IsTrue();
+        var recreated = await cache.GetEntryAsync(Key, token);
+        _ = await Assert.That(recreated.Found).IsTrue();
+        _ = await Assert.That(recreated.Entry!.Value).IsEqualTo("fresh-after-delete");
+        _ = await Assert.That(recreated.Entry.ExpiresUtc).IsNull();
+        var verified = DateTime.UtcNow;
+        _ = await Assert.That(verified.AddSeconds(ReferenceMarginSeconds)).IsLessThan(deadline);
+        return new Recovery(observed, recoveredDeadline, after.Entry.Value!, removed, deleted, recreated.Entry.Value!, verified);
+    }
 
     private sealed record Recovery(DateTime At, DateTime Deadline, string Value, bool Removed, DateTime Deleted, string Recreated, DateTime Verified);
+
+    private sealed record Refusal(DateTime At, string Status, string Detail);
 }

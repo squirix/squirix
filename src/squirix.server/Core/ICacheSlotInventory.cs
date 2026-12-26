@@ -7,8 +7,6 @@ namespace Squirix.Server.Core;
 /// <typeparam name="T">The stored value type.</typeparam>
 internal interface ICacheSlotInventory<T>
 {
-    IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(int slot, CancellationToken cancellationToken);
-
     /// <summary>Enumerates the keys of one physical slot, optionally including expired entries.</summary>
     /// <param name="slot">The slot to enumerate.</param>
     /// <param name="includeExpired">Whether expired entries are included.</param>
@@ -17,4 +15,6 @@ internal interface ICacheSlotInventory<T>
     IAsyncEnumerable<CacheKey> EnumerateKeysAsync(int slot, bool includeExpired, CancellationToken cancellationToken);
 
     IAsyncEnumerable<string> EnumerateScanKeysAsync(string cacheName, string afterKey, CancellationToken cancellationToken);
+
+    IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(int slot, CancellationToken cancellationToken);
 }

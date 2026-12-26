@@ -22,6 +22,21 @@ public sealed class OwnerRouterAuthorityWaitTests
     /// <summary>The leader wait of the routers <see cref="RerouteAttempts.CreateRouter" /> builds.</summary>
     private static readonly TimeSpan LeaderWait = TimeSpan.FromSeconds(2);
 
+    /// <summary>A node that leads without authority but already saw a higher term refuses a forwarded call as stale at once, without waiting.</summary>
+    [Test]
+    public async Task InternalCallAfterHigherTermIsNotHeld()
+    {
+        var table = new FakeLeaderTable(Self, default) { LedWithoutAuthority = true, LedTerm = 3, HighestObservedTerm = 4, GrantOnWait = true };
+        var attempts = new RerouteAttempts.Attempts();
+        var router = RerouteAttempts.CreateRouter(table, true, TimeProvider.System);
+
+        var failure = NodeExceptionAssert.For<ServerCallException>().Throws((Router: router, Attempts: attempts), static s => _ = s.Attempts.RunAsync(s.Router));
+
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
+        _ = await Assert.That(table.AuthorityWaits.Count).IsEqualTo(0);
+        _ = await Assert.That(attempts.Targets.Count).IsEqualTo(0);
+    }
+
     /// <summary>
     /// A forwarded call that reaches a node elected right before it, whose leader-term entry is not committed yet, waits for the node's own
     /// authority within the leader wait and then runs here: the client gets no refusal to retry.
@@ -48,25 +63,14 @@ public sealed class OwnerRouterAuthorityWaitTests
         var table = new FakeLeaderTable(Self, default) { LedWithoutAuthority = true, LedTerm = 3 };
         var attempts = new RerouteAttempts.Attempts();
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(RerouteAttempts.CreateRouter(table, true, TimeProvider.System)), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(RerouteAttempts.CreateRouter(table, true, TimeProvider.System)),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That((failure.StatusCode, failure.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
         _ = await Assert.That(table.AuthorityWaits.Count).IsEqualTo(1);
-        _ = await Assert.That(attempts.Targets.Count).IsEqualTo(0);
-    }
-
-    /// <summary>A node that leads without authority but already saw a higher term refuses a forwarded call as stale at once, without waiting.</summary>
-    [Test]
-    public async Task InternalCallAfterHigherTermIsNotHeld()
-    {
-        var table = new FakeLeaderTable(Self, default) { LedWithoutAuthority = true, LedTerm = 3, HighestObservedTerm = 4, GrantOnWait = true };
-        var attempts = new RerouteAttempts.Attempts();
-        var router = RerouteAttempts.CreateRouter(table, true, TimeProvider.System);
-
-        var failure = NodeExceptionAssert.For<ServerCallException>().Throws((Router: router, Attempts: attempts), static s => _ = s.Attempts.RunAsync(s.Router));
-
-        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
-        _ = await Assert.That(table.AuthorityWaits.Count).IsEqualTo(0);
         _ = await Assert.That(attempts.Targets.Count).IsEqualTo(0);
     }
 }

@@ -131,19 +131,22 @@ internal static class ModelTransitionUtil
         return result;
     }
 
-    private static NodeRuntime PatchRuntime(NodeState node, in NodePatch patch) => NodeRuntime.Create(
-        patch.CommitIndex ?? node.CommitIndex,
-        patch.AppliedIndex ?? node.AppliedIndex,
-        patch.VotesGranted ?? node.VotesGranted,
-        patch.ReadIndex ?? node.ReadIndex,
-        patch.ReadAcks ?? node.ReadAcks,
-        patch.ReadReady ?? node.ReadReady,
-        patch.Stopping ?? node.Stopping) with
+    private static NodeRuntime PatchRuntime(NodeState node, in NodePatch patch)
     {
-        KnownLeaderTerm = patch.KnownLeaderTerm ?? node.KnownLeaderTerm,
-        KnownLeaderId = patch.KnownLeaderId ?? node.KnownLeaderId,
-        DurableCommitIndex = ResolveDurableCommitIndex(node, in patch),
-    };
+        var patchCommitIndex = patch.CommitIndex ?? node.CommitIndex;
+        var patchAppliedIndex = patch.AppliedIndex ?? node.AppliedIndex;
+        var patchVotesGranted = patch.VotesGranted ?? node.VotesGranted;
+        var patchReadIndex = patch.ReadIndex ?? node.ReadIndex;
+        var patchReadAcks = patch.ReadAcks ?? node.ReadAcks;
+        var patchReadReady = patch.ReadReady ?? node.ReadReady;
+        var patchStopping = patch.Stopping ?? node.Stopping;
+        return NodeRuntime.Create(patchCommitIndex, patchAppliedIndex, patchVotesGranted, patchReadIndex, patchReadAcks, patchReadReady, patchStopping) with
+        {
+            KnownLeaderTerm = patch.KnownLeaderTerm ?? node.KnownLeaderTerm,
+            KnownLeaderId = patch.KnownLeaderId ?? node.KnownLeaderId,
+            DurableCommitIndex = ResolveDurableCommitIndex(node, in patch),
+        };
+    }
 
     private static int ResolveDurableCommitIndex(NodeState node, in NodePatch patch) =>
         patch.DurableCommitIndex ?? patch.CommitIndex ?? (WritesElectionMetadata(node, in patch) ? node.CommitIndex : node.DurableCommitIndex);

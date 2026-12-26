@@ -16,8 +16,8 @@ namespace Squirix.E2ETests.Cluster;
 internal static class DynamicMetadataReplacementScenario
 {
     internal const int Replicas = 3;
-    private const string CatalogGroup = "cluster-catalog";
     private const string Candidate = "metadata-candidate";
+    private const string CatalogGroup = "cluster-catalog";
 
     internal static JsonObject ReplacementOptions(Guid operation) => new()
     {
@@ -27,7 +27,10 @@ internal static class DynamicMetadataReplacementScenario
     };
 
     internal static async Task VerifyAsync(
-        (string Directory, Guid Cluster, Guid Operation) settings, DynamicProcessNode[] original, ServerProcess[] processes, CancellationToken token)
+        (string Directory, Guid Cluster, Guid Operation) settings,
+        DynamicProcessNode[] original,
+        ServerProcess[] processes,
+        CancellationToken token)
     {
         var (directory, cluster, operation) = settings;
         using var candidate = new DynamicProcessNode(Candidate);
@@ -35,9 +38,8 @@ internal static class DynamicMetadataReplacementScenario
         await using var joined = await JoinAfterSeedReconnectAsync((directory, cluster), candidate, original[0], token);
         await DynamicAdmissionProbe.VerifyReceiptAsync(directory, cluster, candidate.NodeId, Replicas, token);
         await (Candidate: joined, Replaced: processes[2]).WaitUntilValueAsync(
-            static async (live, stopping) =>
-                await DynamicProcessScenario.HasLocalGroupAsync(live.Candidate, CatalogGroup, stopping) &&
-                !await DynamicProcessScenario.HasLocalGroupAsync(live.Replaced, CatalogGroup, stopping),
+            static async (live, stopping) => await DynamicProcessScenario.HasLocalGroupAsync(live.Candidate, CatalogGroup, stopping) &&
+                                             !await DynamicProcessScenario.HasLocalGroupAsync(live.Replaced, CatalogGroup, stopping),
             TimeSpan.FromSeconds(55),
             token);
 
@@ -54,7 +56,10 @@ internal static class DynamicMetadataReplacementScenario
     }
 
     private static async Task<ServerProcess> JoinAfterSeedReconnectAsync(
-        (string Directory, Guid Cluster) settings, DynamicProcessNode candidate, DynamicProcessNode seed, CancellationToken token)
+        (string Directory, Guid Cluster) settings,
+        DynamicProcessNode candidate,
+        DynamicProcessNode seed,
+        CancellationToken token)
     {
         await using var relay = TcpPartitionProxy.StartListening(new IPEndPoint(IPAddress.Loopback, seed.PeerPort), token);
         await relay.PartitionAsync();
@@ -99,8 +104,10 @@ internal static class DynamicMetadataReplacementScenario
         return lead == 0 ? voters.Original.NodeId : voters.Candidate.NodeId;
     }
 
-    private static Task WriteCertificateAsync(string directory, DynamicProcessNode node, CancellationToken token) =>
-        File.WriteAllBytesAsync(Path.Join(directory, node.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(node.NodeId), token);
+    private static Task WriteCertificateAsync(string directory, DynamicProcessNode node, CancellationToken token) => File.WriteAllBytesAsync(
+        Path.Join(directory, node.NodeId + ".pfx"),
+        SharedClusterCertificates.GetNodePfx(node.NodeId),
+        token);
 
     private static async Task WriteEvidenceAsync((Guid Cluster, Guid Operation) identity, (string Before, string After) leaders, CancellationToken token)
     {

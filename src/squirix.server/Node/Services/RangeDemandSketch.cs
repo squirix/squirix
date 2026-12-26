@@ -8,17 +8,18 @@ namespace Squirix.Server.Node.Services;
 /// <summary>One externally synchronized client window. Neither the histogram nor the sketch stores key material.</summary>
 internal sealed class RangeDemandSketch
 {
-    private const int Capacity = 64;
     private const int Bins = 256;
+    private const int Capacity = 64;
 
     /// <summary>
     /// The frozen placement policy already budgets 200 bp of noise. Do not silently add more
     /// uncertainty when reducing the sketch to the exact-weight input of RangeSplitPlanner.
     /// </summary>
     private const int NoiseFloorBasisPoints = 200;
-    private readonly Dictionary<ulong, int> _positions = [with(Capacity)];
+
     private readonly RangeDemandKey[] _heap = new RangeDemandKey[Capacity];
     private readonly long[] _histogram = new long[Bins];
+    private readonly Dictionary<ulong, int> _positions = [with(Capacity)];
 
     internal long Count { get; private set; }
 
@@ -80,6 +81,15 @@ internal sealed class RangeDemandSketch
         return true;
     }
 
+    internal long[] Histogram() => _histogram[..];
+
+    internal RangeDemandKey[] Keys()
+    {
+        var result = _heap[.._positions.Count];
+        Array.Sort(result, static (a, b) => a.Hash.CompareTo(b.Hash));
+        return result;
+    }
+
     internal void Observe(ulong hash, long latencyTicks)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(latencyTicks);
@@ -115,30 +125,6 @@ internal sealed class RangeDemandSketch
         }
     }
 
-    internal long[] Histogram() => _histogram[..];
-
-    internal RangeDemandKey[] Keys()
-    {
-        var result = _heap[.._positions.Count];
-        Array.Sort(result, static (a, b) => a.Hash.CompareTo(b.Hash));
-        return result;
-    }
-
-    private static bool TryTotal(ReadOnlySpan<long> histogram, out long total)
-    {
-        total = 0;
-        if (histogram.Length != Bins)
-            return false;
-        foreach (var count in histogram)
-        {
-            if (count < 0 || count > long.MaxValue - total)
-                return false;
-            total += count;
-        }
-
-        return true;
-    }
-
     /// <summary>
     /// Exact ticks through 15, pairs through 31, then four equal-width bins per power of two.
     /// Always report the upper edge so a latency guard cannot miss a breach within a bin.
@@ -152,6 +138,8 @@ internal sealed class RangeDemandSketch
         var exponent = BitOperations.Log2(ulong.CreateChecked(ticks));
         return 24 + ((exponent - 5) * 4) + int.CreateChecked((ticks >> (exponent - 2)) & 3);
     }
+
+    private static bool Less(in RangeDemandKey a, in RangeDemandKey b) => a.Count < b.Count || (a.Count == b.Count && a.Hash < b.Hash);
 
     private static long Percentile(ReadOnlySpan<long> histogram, long total)
     {
@@ -173,8 +161,26 @@ internal sealed class RangeDemandSketch
         throw new InvalidOperationException("The histogram does not contain its declared sample count.");
     }
 
-    private static bool Less(in RangeDemandKey a, in RangeDemandKey b) =>
-        a.Count < b.Count || (a.Count == b.Count && a.Hash < b.Hash);
+    private static bool TryTotal(ReadOnlySpan<long> histogram, out long total)
+    {
+        total = 0;
+        if (histogram.Length != Bins)
+            return false;
+        foreach (var count in histogram)
+        {
+            if (count < 0 || count > long.MaxValue - total)
+                return false;
+            total += count;
+        }
+
+        return true;
+    }
+
+    private void Put(int index, in RangeDemandKey key)
+    {
+        _heap[index] = key;
+        _positions[key.Hash] = index;
+    }
 
     private void Sink(int index, in RangeDemandKey key)
     {
@@ -191,11 +197,5 @@ internal sealed class RangeDemandSketch
         }
 
         Put(index, in key);
-    }
-
-    private void Put(int index, in RangeDemandKey key)
-    {
-        _heap[index] = key;
-        _positions[key.Hash] = index;
     }
 }

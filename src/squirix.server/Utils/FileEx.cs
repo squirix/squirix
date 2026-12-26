@@ -11,14 +11,14 @@ namespace Squirix.Server.Utils;
 /// <summary>File helpers for durable publication, discovery, and best-effort deletion.</summary>
 internal static class FileEx
 {
+    /// <summary>Gets the Unix mode of every file created for persistence: owner read and write only (0600).</summary>
+    internal const UnixFileMode PrivateFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
     /// <summary>Maximum number of attempts <see cref="PublishFile" /> makes under a transient Windows sharing failure.</summary>
     internal const int PublishAttempts = 5;
 
     /// <summary>Text used in place of the holders when none could be determined.</summary>
     internal const string UnknownHolders = "unknown";
-
-    /// <summary>Gets the Unix mode of every file created for persistence: owner read and write only (0600).</summary>
-    internal const UnixFileMode PrivateFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
     private const int DarwinCloseOnExec = 0x1000000;
 
@@ -51,50 +51,30 @@ internal static class FileEx
         return null;
     }
 
-    /// <summary>Opens a persistence file, creating it when missing, and restricts it to the owner on Unix.</summary>
-    /// <param name="path">The file path.</param>
-    /// <param name="mode">How the operating system opens or creates the file.</param>
-    /// <param name="access">The access to the file.</param>
-    /// <param name="share">How other handles may share the file.</param>
-    /// <param name="options">Additional file options.</param>
-    /// <returns>The open handle; the caller owns it.</returns>
+    /// <summary>
+    /// Flushes the parent directory of <paramref name="filePath" /> so a recent directory-entry change
+    /// (create, rename, or delete) survives a crash.
+    /// </summary>
+    /// <param name="filePath">Path of the file whose parent directory must be flushed.</param>
     /// <remarks>
-    /// <see cref="File.OpenHandle(string, FileMode, FileAccess, FileShare, FileOptions, long)" /> has no create mode, so the mode is read from the handle right after the open
-    /// and set only when it differs from <see cref="PrivateFileMode" />. A file that already existed is tightened too.
-    /// A file created here has the process umask mode until then. The data directory is owner-only once the startup tightening has run, but <c language="csharp">node.lock</c>
-    /// is opened before it, so in a directory that already existed loose that one file is briefly reachable.
-    /// The file system must support Unix permissions; one that refuses the change (some network and FAT-style mounts) fails the open.
-    /// Windows keeps the inherited access rules.
+    /// On Unix, opens the parent directory and calls <c language="csharp">fsync(2)</c> to guarantee directory-entry durability.
+    /// On Windows, this is a no-op: Microsoft does not document <c language="csharp">FlushFileBuffers</c> as a
+    /// directory-entry durability primitive, and NTFS metadata journaling provides implicit directory-entry
+    /// durability without an explicit flush. This matches upstream SQLite behavior (<c language="csharp">os_win.c</c>),
+    /// which never fsyncs directories on Windows.
     /// </remarks>
-    /// <exception cref="IOException">Thrown when the file cannot be opened, or when its mode cannot be set.</exception>
-    internal static SafeFileHandle OpenPrivate(
-        string path,
-        FileMode mode,
-        FileAccess access,
-        FileShare share = FileShare.Read,
-        FileOptions options = FileOptions.None)
+    /// <exception cref="IOException">Thrown when the Unix directory descriptor cannot be opened or flushed.</exception>
+    internal static void FlushDirectoryEntry(string filePath)
     {
-        var handle = File.OpenHandle(path, mode, access, share, options);
         if (OperatingSystem.IsWindows())
-            return handle;
+            return;
 
-        try
-        {
-            if (File.GetUnixFileMode(handle) != PrivateFileMode)
-                File.SetUnixFileMode(handle, PrivateFileMode);
+        var directory = Path.GetDirectoryName(filePath);
+        if (string.IsNullOrEmpty(directory))
+            return;
 
-            return handle;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            handle.Dispose();
-            throw new IOException($"Cannot restrict '{path}' to its owner: {ex.Message} The file system holding the data directory must support Unix file permissions.", ex);
-        }
-        catch
-        {
-            handle.Dispose();
-            throw;
-        }
+        using var handle = OpenDirectoryForFlush(directory);
+        RandomAccess.FlushToDisk(handle);
     }
 
     /// <summary>Opens a checkpoint staging file while tolerating transient Windows sharing conflicts.</summary>
@@ -120,30 +100,45 @@ internal static class FileEx
         }
     }
 
-    /// <summary>
-    /// Flushes the parent directory of <paramref name="filePath" /> so a recent directory-entry change
-    /// (create, rename, or delete) survives a crash.
-    /// </summary>
-    /// <param name="filePath">Path of the file whose parent directory must be flushed.</param>
+    /// <summary>Opens a persistence file, creating it when missing, and restricts it to the owner on Unix.</summary>
+    /// <param name="path">The file path.</param>
+    /// <param name="mode">How the operating system opens or creates the file.</param>
+    /// <param name="access">The access to the file.</param>
+    /// <param name="share">How other handles may share the file.</param>
+    /// <param name="options">Additional file options.</param>
+    /// <returns>The open handle; the caller owns it.</returns>
     /// <remarks>
-    /// On Unix, opens the parent directory and calls <c language="csharp">fsync(2)</c> to guarantee directory-entry durability.
-    /// On Windows, this is a no-op: Microsoft does not document <c language="csharp">FlushFileBuffers</c> as a
-    /// directory-entry durability primitive, and NTFS metadata journaling provides implicit directory-entry
-    /// durability without an explicit flush. This matches upstream SQLite behavior (<c language="csharp">os_win.c</c>),
-    /// which never fsyncs directories on Windows.
+    /// <see cref="File.OpenHandle(string, FileMode, FileAccess, FileShare, FileOptions, long)" /> has no create mode, so the mode is read from the handle right after the open
+    /// and set only when it differs from <see cref="PrivateFileMode" />. A file that already existed is tightened too.
+    /// A file created here has the process umask mode until then. The data directory is owner-only once the startup tightening has run, but <c language="csharp">node.lock</c>
+    /// is opened before it, so in a directory that already existed loose that one file is briefly reachable.
+    /// The file system must support Unix permissions; one that refuses the change (some network and FAT-style mounts) fails the open.
+    /// Windows keeps the inherited access rules.
     /// </remarks>
-    /// <exception cref="IOException">Thrown when the Unix directory descriptor cannot be opened or flushed.</exception>
-    internal static void FlushDirectoryEntry(string filePath)
+    /// <exception cref="IOException">Thrown when the file cannot be opened, or when its mode cannot be set.</exception>
+    internal static SafeFileHandle OpenPrivate(string path, FileMode mode, FileAccess access, FileShare share = FileShare.Read, FileOptions options = FileOptions.None)
     {
+        var handle = File.OpenHandle(path, mode, access, share, options);
         if (OperatingSystem.IsWindows())
-            return;
+            return handle;
 
-        var directory = Path.GetDirectoryName(filePath);
-        if (string.IsNullOrEmpty(directory))
-            return;
+        try
+        {
+            if (File.GetUnixFileMode(handle) != PrivateFileMode)
+                File.SetUnixFileMode(handle, PrivateFileMode);
 
-        using var handle = OpenDirectoryForFlush(directory);
-        RandomAccess.FlushToDisk(handle);
+            return handle;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            handle.Dispose();
+            throw new IOException($"Cannot restrict '{path}' to its owner: {ex.Message} The file system holding the data directory must support Unix file permissions.", ex);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Publishes a fully written temp file under a final name that must not exist.</summary>
@@ -228,6 +223,9 @@ internal static class FileEx
         }
     }
 
+    private static IOException BuildExhaustedException(IOException last, string tempPath, string? holders) =>
+        new($"{last.Message} Holders of '{tempPath}': {holders ?? UnknownHolders}.", last) { HResult = last.HResult };
+
     /// <summary>Returns the platform-specific <c language="csharp">O_CLOEXEC</c> flag so the directory descriptor is closed on exec.</summary>
     /// <remarks>
     /// Unknown Unix platforms return <c language="csharp">0</c> (no close-on-exec), preserving the previous behavior rather than
@@ -244,9 +242,6 @@ internal static class FileEx
             _ => 0,
         };
     }
-
-    private static IOException BuildExhaustedException(IOException last, string tempPath, string? holders) =>
-        new($"{last.Message} Holders of '{tempPath}': {holders ?? UnknownHolders}.", last) { HResult = last.HResult };
 
     private static bool IsTransientWindowsSharingFailure(IOException exception)
     {
@@ -277,6 +272,12 @@ internal static class FileEx
         throw new IOException($"Failed to open directory '{directory}' for flushing; errno={Marshal.GetLastPInvokeError()}.");
     }
 
+    private static void SignalGate(object? state)
+    {
+        if (state is ManualResetEventSlim gate)
+            gate.Set();
+    }
+
     private static bool TryDeleteExistingFile(string validatedPath)
     {
         try
@@ -305,11 +306,5 @@ internal static class FileEx
         {
             timer.Dispose();
         }
-    }
-
-    private static void SignalGate(object? state)
-    {
-        if (state is ManualResetEventSlim gate)
-            gate.Set();
     }
 }

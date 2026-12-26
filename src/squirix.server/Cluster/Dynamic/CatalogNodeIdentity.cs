@@ -15,8 +15,8 @@ namespace Squirix.Server.Cluster.Dynamic;
 [Immutable]
 internal sealed record CatalogNodeIdentity(string NodeId, Guid Incarnation, Uri PeerAddress, Uri NativeAddress, Uri RespAddress)
 {
-    private const int MaximumIdLength = 128;
     private const int MaximumAddressLength = 2048;
+    private const int MaximumIdLength = 128;
 
     internal static bool IsValidNodeId(string? id)
     {
@@ -32,25 +32,22 @@ internal sealed record CatalogNodeIdentity(string NodeId, Guid Incarnation, Uri 
         return true;
     }
 
+    internal bool TryAddAddresses(HashSet<(string Host, int Port)> addresses) => IsValidNodeId(NodeId) && Incarnation != Guid.Empty &&
+                                                                                 TryAddAddress(PeerAddress, Uri.UriSchemeHttps, addresses) &&
+                                                                                 TryAddAddress(NativeAddress, Uri.UriSchemeHttps, addresses) && TryAddAddress(
+                                                                                     RespAddress,
+                                                                                     "rediss",
+                                                                                     addresses);
+
     internal void ValidateAddresses(HashSet<(string Host, int Port)> addresses)
     {
         if (!TryAddAddresses(addresses))
             throw new InvalidDataException("Catalog members require valid identities and distinct origins. Use https for peer and native addresses and rediss for RESP.");
     }
 
-    internal bool TryAddAddresses(HashSet<(string Host, int Port)> addresses) =>
-        IsValidNodeId(NodeId) && Incarnation != Guid.Empty &&
-        TryAddAddress(PeerAddress, Uri.UriSchemeHttps, addresses) &&
-        TryAddAddress(NativeAddress, Uri.UriSchemeHttps, addresses) &&
-        TryAddAddress(RespAddress, "rediss", addresses);
-
     private static bool TryAddAddress(Uri? address, string scheme, HashSet<(string Host, int Port)> addresses) =>
-        address is { IsAbsoluteUri: true, Port: > 0, AbsoluteUri.Length: <= MaximumAddressLength } &&
-        !string.IsNullOrWhiteSpace(address.Host) &&
-        string.Equals(address.AbsolutePath, "/", StringComparison.Ordinal) &&
-        string.IsNullOrEmpty(address.UserInfo) &&
-        string.IsNullOrEmpty(address.Query) &&
-        string.IsNullOrEmpty(address.Fragment) &&
-        string.Equals(address.Scheme, scheme, StringComparison.Ordinal) &&
+        address is { IsAbsoluteUri: true, Port: > 0, AbsoluteUri.Length: <= MaximumAddressLength } && !string.IsNullOrWhiteSpace(address.Host) &&
+        string.Equals(address.AbsolutePath, "/", StringComparison.Ordinal) && string.IsNullOrEmpty(address.UserInfo) && string.IsNullOrEmpty(address.Query) &&
+        string.IsNullOrEmpty(address.Fragment) && string.Equals(address.Scheme, scheme, StringComparison.Ordinal) &&
         addresses.Add((address.IdnHost.ToUpperInvariant(), address.Port));
 }

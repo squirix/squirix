@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -72,19 +73,22 @@ internal static class JournalFlushTailMeasurement
         return scenarios;
     }
 
-    private static async Task<TailResult> RunScenarioAsync(string root, TailScenario scenario, int warmupSeconds, int seconds)
+    private static string Exceedance(LatencySamples samples)
     {
-        var host = await JournalMeasurementHost.CreateAsync(root, scenario.GroupCommit).ConfigureAwait(false);
-        var noise = DiskNoise.Start(root, scenario.NoiseWriters);
-        try
-        {
-            return await MeasureAsync(host, scenario, warmupSeconds, seconds).ConfigureAwait(false);
-        }
-        finally
-        {
-            noise.Dispose();
-            await host.DisposeAsync().ConfigureAwait(false);
-        }
+        var cells = new string[Thresholds.Length];
+        for (var i = 0; i < Thresholds.Length; i++)
+            cells[i] = samples.CountAbove(Thresholds[i]).ToString(CultureInfo.InvariantCulture);
+
+        return string.Join(" | ", cells);
+    }
+
+    private static string IoExceedance(TailResult result)
+    {
+        var cells = new string[Thresholds.Length];
+        for (var i = 0; i < Thresholds.Length; i++)
+            cells[i] = (result.Flushes.CountAbove(Thresholds[i]) + result.Writes.CountAbove(Thresholds[i])).ToString(CultureInfo.InvariantCulture);
+
+        return string.Join(" | ", cells);
     }
 
     private static async Task<TailResult> MeasureAsync(JournalMeasurementHost host, TailScenario scenario, int warmupSeconds, int seconds)
@@ -125,6 +129,9 @@ internal static class JournalFlushTailMeasurement
         return new TailResult(scenario, elapsed, endToEnd, host.Writer.Flushes, host.Writer.Writes, probe.ReadMaxAge());
     }
 
+    private static string Percentiles(LatencySamples samples) =>
+        $"{MeasurementOutput.Fixed2(samples.Percentile(0.5))} | {MeasurementOutput.Fixed2(samples.Percentile(0.99))} | {MeasurementOutput.Fixed2(samples.Percentile(0.999))} | {MeasurementOutput.Fixed2(samples.MaxMs())}";
+
     private static void PrintTables(List<TailResult> results)
     {
         var endToEnd = new List<string>();
@@ -136,7 +143,8 @@ internal static class JournalFlushTailMeasurement
             endToEnd.Add($"{r.Key()} {MeasurementOutput.Fixed0(r.OpsPerSecond)} | {Percentiles(r.EndToEnd)} |");
             flushes.Add($"{r.Key()} {r.Flushes.Count} | {Percentiles(r.Flushes)} |");
             writes.Add($"{r.Key()} {r.Writes.Count} | {Percentiles(r.Writes)} |");
-            exceedance.Add($"{r.Key()} {r.Flushes.Count + r.Writes.Count} | {IoExceedance(r)} | {Exceedance(r.EndToEnd)} | {MeasurementOutput.Fixed2(r.ProbeMaxAge.TotalMilliseconds)} |");
+            exceedance.Add(
+                $"{r.Key()} {r.Flushes.Count + r.Writes.Count} | {IoExceedance(r)} | {Exceedance(r.EndToEnd)} | {MeasurementOutput.Fixed2(r.ProbeMaxAge.TotalMilliseconds)} |");
         }
 
         MeasurementOutput.Table("End-to-end durable append latency (ms)", "| noise | group commit | payload | writers | ops/s | p50 | p99 | p99.9 | max |", endToEnd);
@@ -148,24 +156,18 @@ internal static class JournalFlushTailMeasurement
             exceedance);
     }
 
-    private static string Percentiles(LatencySamples samples) =>
-        $"{MeasurementOutput.Fixed2(samples.Percentile(0.5))} | {MeasurementOutput.Fixed2(samples.Percentile(0.99))} | {MeasurementOutput.Fixed2(samples.Percentile(0.999))} | {MeasurementOutput.Fixed2(samples.MaxMs())}";
-
-    private static string Exceedance(LatencySamples samples)
+    private static async Task<TailResult> RunScenarioAsync(string root, TailScenario scenario, int warmupSeconds, int seconds)
     {
-        var cells = new string[Thresholds.Length];
-        for (var i = 0; i < Thresholds.Length; i++)
-            cells[i] = samples.CountAbove(Thresholds[i]).ToString(System.Globalization.CultureInfo.InvariantCulture);
-
-        return string.Join(" | ", cells);
-    }
-
-    private static string IoExceedance(TailResult result)
-    {
-        var cells = new string[Thresholds.Length];
-        for (var i = 0; i < Thresholds.Length; i++)
-            cells[i] = (result.Flushes.CountAbove(Thresholds[i]) + result.Writes.CountAbove(Thresholds[i])).ToString(System.Globalization.CultureInfo.InvariantCulture);
-
-        return string.Join(" | ", cells);
+        var host = await JournalMeasurementHost.CreateAsync(root, scenario.GroupCommit).ConfigureAwait(false);
+        var noise = DiskNoise.Start(root, scenario.NoiseWriters);
+        try
+        {
+            return await MeasureAsync(host, scenario, warmupSeconds, seconds).ConfigureAwait(false);
+        }
+        finally
+        {
+            noise.Dispose();
+            await host.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

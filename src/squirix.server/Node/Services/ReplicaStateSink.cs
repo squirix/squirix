@@ -6,6 +6,7 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
@@ -20,21 +21,21 @@ namespace Squirix.Server.Node.Services;
 
 /// <summary>Writes a state transfer into the cache of the node: wipes the keys of one group and stores the transferred entries.</summary>
 /// <remarks>
-/// <para>
-/// Every key is removed and every entry stored through the local cache chain the follower apply uses, below memory admission and with the
-/// the replica apply context active, so the effects reach memory and the cache journal like applied records do. An entry already past its deadline is
-/// stored all the same: on a replicated host expiry is decided by committed records, and the replayed record removes it.
-/// </para>
-/// <para>
-/// A wipe step examines a bounded number of keys of the group. The walk over the node entries is kept between the steps of a group, so a large group
-/// is wiped in many short calls without walking the other groups again. Nothing writes the keys of a group meanwhile: the apply driver of the group
-/// is held from <see cref="EnterAsync" /> to <see cref="Leave" />.
-/// </para>
-/// <para>
-/// The transfer is the lowest-priority writer of the node journal: before every key it checks the high-water mark of the journal and stops there,
-/// leaving the headroom above it to client writes and the follower apply. A refusal of the journal quota that slips through is caught as well; a
-/// refused write changes neither memory nor journal, so the same key or entry is simply tried again by the next step.
-/// </para>
+///     <para>
+///     Every key is removed and every entry stored through the local cache chain the follower apply uses, below memory admission and with the
+///     the replica apply context active, so the effects reach memory and the cache journal like applied records do. An entry already past its deadline is
+///     stored all the same: on a replicated host expiry is decided by committed records, and the replayed record removes it.
+///     </para>
+///     <para>
+///     A wipe step examines a bounded number of keys of the group. The walk over the node entries is kept between the steps of a group, so a large group
+///     is wiped in many short calls without walking the other groups again. Nothing writes the keys of a group meanwhile: the apply driver of the group
+///     is held from <see cref="EnterAsync" /> to <see cref="Leave" />.
+///     </para>
+///     <para>
+///     The transfer is the lowest-priority writer of the node journal: before every key it checks the high-water mark of the journal and stops there,
+///     leaving the headroom above it to client writes and the follower apply. A refusal of the journal quota that slips through is caught as well; a
+///     refused write changes neither memory nor journal, so the same key or entry is simply tried again by the next step.
+///     </para>
 /// </remarks>
 [ThreadSafe]
 internal sealed class ReplicaStateSink : IReplicaStateSink
@@ -86,6 +87,9 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     public bool IsSnapshotFailed => _snapshots.HasFatalFailure;
 
     /// <inheritdoc />
+    public void AdoptCatalog(in GroupSnapshot snapshot) => _appliers.For(snapshot.GroupId).Catalog!.AdoptImage(in snapshot);
+
+    /// <inheritdoc />
     /// <remarks>Waits for local recovery first: a journal replay that ran after the wipe could insert keys the wipe removed.</remarks>
     public async ValueTask<bool> EnterAsync(string groupId, CancellationToken cancellationToken)
     {
@@ -120,11 +124,24 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     }
 
     /// <inheritdoc />
+    public ValueTask<bool> PrepareRangeAsync(string groupId, CancellationToken token) =>
+        _work[groupId].Install?.PrepareAsync(_appliers.PersistRangeSourceAsync, token) ?? ValueTask.FromResult(false);
+
+    /// <inheritdoc />
     public void ResetAppliedTo(string groupId, ulong index) => _appliers.For(groupId).ResetTo(index);
 
     /// <inheritdoc />
-    public ValueTask<bool> PrepareRangeAsync(string groupId, CancellationToken token) =>
-        _work[groupId].Install?.PrepareAsync(_appliers.PersistRangeSourceAsync, token) ?? ValueTask.FromResult(false);
+    public async ValueTask<ReplicaStateTotals> SealAsync(string groupId, CancellationToken cancellationToken)
+    {
+        await _journal.AwaitDurabilityCommitAsync(cancellationToken).ConfigureAwait(false);
+        return _work[groupId].Checksum.Totals;
+    }
+
+    /// <inheritdoc />
+    public bool ValidatesCatalog(in GroupSnapshot snapshot) => _appliers.For(snapshot.GroupId).Catalog?.ValidatesImage(in snapshot) == true;
+
+    /// <inheritdoc />
+    public bool ValidatesData(in GroupSnapshot snapshot) => snapshot.CatalogImage.IsEmpty && snapshot.RangeImage.IsEmpty && _appliers.For(snapshot.GroupId).RangeCluster is null;
 
     /// <inheritdoc />
     public bool ValidatesRange(in GroupSnapshot snapshot)
@@ -137,30 +154,12 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
         if (work.Install is { } cached)
             return work.Baseline == snapshot && cached.IsCurrent();
 
-        if (_appliers.For(snapshot.GroupId).RangeParticipant is not RangeParticipant participant ||
-            participant.ValidateInstall(in snapshot) is not { } install)
+        if (_appliers.For(snapshot.GroupId).RangeParticipant is not RangeParticipant participant || participant.ValidateInstall(in snapshot) is not { } install)
             return false;
 
         work.Baseline = snapshot;
         work.Install = install;
         return true;
-    }
-
-    /// <inheritdoc />
-    public bool ValidatesData(in GroupSnapshot snapshot) =>
-        snapshot.CatalogImage.IsEmpty && snapshot.RangeImage.IsEmpty && _appliers.For(snapshot.GroupId).RangeCluster is null;
-
-    /// <inheritdoc />
-    public bool ValidatesCatalog(in GroupSnapshot snapshot) => _appliers.For(snapshot.GroupId).Catalog?.ValidatesImage(in snapshot) == true;
-
-    /// <inheritdoc />
-    public void AdoptCatalog(in GroupSnapshot snapshot) => _appliers.For(snapshot.GroupId).Catalog!.AdoptImage(in snapshot);
-
-    /// <inheritdoc />
-    public async ValueTask<ReplicaStateTotals> SealAsync(string groupId, CancellationToken cancellationToken)
-    {
-        await _journal.AwaitDurabilityCommitAsync(cancellationToken).ConfigureAwait(false);
-        return _work[groupId].Checksum.Totals;
     }
 
     /// <inheritdoc />
@@ -177,8 +176,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
             if (work.Install != null && _appliers.For(groupId).RangeParticipant is RangeParticipant participant)
                 participant.InvalidateForInstall();
             await _appliers.WaitForReplayEffectsAsync(cancellationToken).ConfigureAwait(false);
-            work.Cursor = (work.Install?.WalkAsync(_entries) ?? _entries.EnumerateKeysAsync(groupId, CancellationToken.None))
-                .GetAsyncEnumerator(CancellationToken.None);
+            work.Cursor = (work.Install?.WalkAsync(_entries) ?? _entries.EnumerateKeysAsync(groupId, CancellationToken.None)).GetAsyncEnumerator(CancellationToken.None);
         }
 
         // Never wait for other groups while holding our gate. Opposite snapshot installs can run concurrently.
@@ -241,7 +239,8 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
                 var entry = Decode(in item, out var encodedLength);
                 try
                 {
-                    await ReplicaCacheApplier.SetReplicaEntryAsync(_local, string.Empty, new CacheKey(item.CacheName, keys[i]), entry, encodedLength, CancellationToken.None).ConfigureAwait(false);
+                    await ReplicaCacheApplier.SetReplicaEntryAsync(_local, string.Empty, new CacheKey(item.CacheName, keys[i]), entry, encodedLength, CancellationToken.None)
+                                             .ConfigureAwait(false);
                 }
                 catch (JournalCapacityExceededException)
                 {
@@ -271,9 +270,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
             throw new InvalidDataException("A transferred entry names a deadline out of range.");
 
         var decoded = JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(item.Payload.Span, item.ExpiresUtcTicks, out var entry, out encodedLength);
-        return decoded && entry != null
-            ? entry
-            : throw new InvalidDataException("A transferred entry payload is undecodable.");
+        return decoded && entry != null ? entry : throw new InvalidDataException("A transferred entry payload is undecodable.");
     }
 
     /// <summary>Refuses a batch with an entry the locator does not assign to the group of the transfer, before anything is written.</summary>
@@ -288,7 +285,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
             var key = Encoding.UTF8.GetString(entries[i].Key.Span);
             if (_work[groupId].Install is { } install)
             {
-                key = Squirix.Networking.Scurry.WireReader.Utf8.GetString(entries[i].Key.Span);
+                key = WireReader.Utf8.GetString(entries[i].Key.Span);
                 var entry = Decode(entries[i], out _);
                 install.RequireWritable(new CacheKey(entries[i].CacheName, key), entry.ReplicaOrigin);
                 keys[i] = key;
@@ -326,21 +323,21 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     /// <summary>What the sink keeps for one group between the calls of a transfer.</summary>
     private sealed class GroupWork
     {
+        internal GroupSnapshot Baseline { get; set; }
+
         /// <summary>Gets the running checksum of the entries written.</summary>
         internal ReplicaStateChecksum Checksum { get; } = new();
-
-        internal RangeInstall? Install { get; set; }
-
-        internal IDisposable? Rebuild { get; set; }
-
-        internal GroupSnapshot Baseline { get; set; }
 
         /// <summary>Gets or sets the walk over the keys of the group; <see langword="null" /> before the first wipe step and after the last.</summary>
         /// <remarks>The walk holds no unmanaged resources and owns no pooled buffers.</remarks>
         internal IAsyncEnumerator<CacheKey>? Cursor { get; set; }
 
+        internal RangeInstall? Install { get; set; }
+
         /// <summary>Gets or sets the key taken from the walk whose removal the journal refused; the next wipe step removes it first.</summary>
         internal CacheKey? PendingKey { get; set; }
+
+        internal IDisposable? Rebuild { get; set; }
 
         /// <summary>Forgets the walk, the pending key and the checksum.</summary>
         internal void Reset()

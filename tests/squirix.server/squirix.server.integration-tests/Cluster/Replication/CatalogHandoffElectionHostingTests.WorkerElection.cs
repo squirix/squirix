@@ -34,9 +34,27 @@ public sealed partial class CatalogHandoffElectionHostingTests
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var a = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(directory, "a"), token, configuration: (null, null, null, network.Bind("n1", race.Attach)));
-            await using var b = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(directory, "b"), token, configuration: (null, null, null, network.Bind("n2", race.Attach)));
-            await using var c = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(directory, "c"), token, configuration: (null, null, null, network.Bind("n3", race.Attach)));
+            await using var a = await StartVoterAsync(
+                owned,
+                (nodes[0], peers),
+                path,
+                Path.Join(directory, "a"),
+                token,
+                configuration: (null, null, null, network.Bind("n1", race.Attach)));
+            await using var b = await StartVoterAsync(
+                owned,
+                (nodes[1], peers),
+                path,
+                Path.Join(directory, "b"),
+                token,
+                configuration: (null, null, null, network.Bind("n2", race.Attach)));
+            await using var c = await StartVoterAsync(
+                owned,
+                (nodes[2], peers),
+                path,
+                Path.Join(directory, "c"),
+                token,
+                configuration: (null, null, null, network.Bind("n3", race.Attach)));
             await race.VerifyAsync([(a, nodes[0].Uri), (b, nodes[1].Uri), (c, nodes[2].Uri)], network, token);
         }
         finally

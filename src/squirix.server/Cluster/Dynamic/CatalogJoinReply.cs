@@ -14,11 +14,11 @@ namespace Squirix.Server.Cluster.Dynamic;
 internal sealed record CatalogJoinReply(CatalogJoinStatus Status, CatalogAdmission? Admission, GenesisManifest? Manifest, byte[]? Checkpoint = null)
 {
     [JsonInclude]
-    internal ImmutableArray<CatalogNodeIdentity> Referrals { get; init; } = [];
-
-    [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal string? Agreement { get; init; }
+
+    [JsonInclude]
+    internal ImmutableArray<CatalogNodeIdentity> Referrals { get; init; } = [];
 
     internal static CatalogJoinReply Redirect(GenesisManifest manifest, CatalogCheckpoint current)
     {
@@ -42,6 +42,7 @@ internal sealed record CatalogJoinReply(CatalogJoinStatus Status, CatalogAdmissi
     }
 
     internal bool Matches(CatalogJoinRequest request) =>
-        Manifest is { Version: GenesisManifest.CurrentVersion or GenesisManifest.RangeVersion, Voters.IsDefault: false } manifest && request.Matches(manifest.ClusterId, manifest.Version == GenesisManifest.RangeVersion, manifest.DataReplicaCount) &&
+        Manifest is { Version: GenesisManifest.CurrentVersion or GenesisManifest.RangeVersion, Voters.IsDefault: false } manifest &&
+        request.Matches(manifest.ClusterId, manifest.Version == GenesisManifest.RangeVersion, manifest.DataReplicaCount) &&
         string.Equals(Agreement, request.Agreement, StringComparison.Ordinal);
 }

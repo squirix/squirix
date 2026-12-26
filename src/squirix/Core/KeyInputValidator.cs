@@ -12,16 +12,6 @@ internal static class KeyInputValidator
 
     private const string TooLongMessage = "Cache key exceeds the maximum length of 1024 characters.";
 
-    /// <summary>Validates a key, or throws <see cref="ArgumentException" /> when invalid.</summary>
-    /// <param name="key">The key to validate.</param>
-    /// <param name="parameterName">The caller parameter name for exceptions.</param>
-    /// <exception cref="ArgumentException">Thrown when <paramref name="key" /> is invalid.</exception>
-    internal static void Validate(string? key, string parameterName)
-    {
-        if (!TryValidate(key, out var error))
-            throw new ArgumentException(GetMessage(error), parameterName);
-    }
-
     /// <summary>Attempts to validate a key without throwing.</summary>
     /// <param name="key">The key to validate.</param>
     /// <param name="error">The failure reason when validation fails.</param>
@@ -56,6 +46,16 @@ internal static class KeyInputValidator
 
         error = default;
         return true;
+    }
+
+    /// <summary>Validates a key, or throws <see cref="ArgumentException" /> when invalid.</summary>
+    /// <param name="key">The key to validate.</param>
+    /// <param name="parameterName">The caller parameter name for exceptions.</param>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key" /> is invalid.</exception>
+    internal static void Validate(string? key, string parameterName)
+    {
+        if (!TryValidate(key, out var error))
+            throw new ArgumentException(GetMessage(error), parameterName);
     }
 
     /// <summary>Returns a stable, non-user-input diagnostic message for the given validation error.</summary>

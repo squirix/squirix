@@ -12,12 +12,12 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Retains one sealed local observation. Discard samples spanning admission, ownership or election changes.</summary>
 internal sealed class RangeTelemetryWorker : NodeWorkerBase
 {
-    private readonly TimeProvider _clock;
-    private readonly Func<CatalogCheckpoint?> _catalog;
-    private readonly RangeTelemetry _telemetry;
     private readonly Func<CancellationToken, ValueTask<RangeHostResources>> _capture;
+    private readonly Func<CatalogCheckpoint?> _catalog;
+    private readonly TimeProvider _clock;
     private readonly string _node;
     private readonly Func<CatalogCheckpoint, CancellationToken, ValueTask<RangeStorageEstimate[]?>>? _storage;
+    private readonly RangeTelemetry _telemetry;
     private RangeObservation? _baseline;
     private RangeStorageEstimate[]? _estimates;
     private ulong _storageRevision;
@@ -48,8 +48,7 @@ internal sealed class RangeTelemetryWorker : NodeWorkerBase
         {
             _estimates = await _storage(current, token).ConfigureAwait(false);
         }
-        catch (Exception error) when (!token.IsCancellationRequested &&
-            error is IOException or ObjectDisposedException or InvalidDataException)
+        catch (Exception error) when (!token.IsCancellationRequested && error is IOException or ObjectDisposedException or InvalidDataException)
         {
             _estimates = null;
         }
@@ -71,7 +70,7 @@ internal sealed class RangeTelemetryWorker : NodeWorkerBase
             linked.Token.ThrowIfCancellationRequested();
         }
         catch (Exception error) when (!token.IsCancellationRequested &&
-            error is OperationCanceledException or IOException or ServerCallException or ObjectDisposedException or TimeoutException)
+                                      error is OperationCanceledException or IOException or ServerCallException or ObjectDisposedException or TimeoutException)
         {
             _ = _telemetry.Rotate(default);
             _telemetry.Publish(null);
@@ -96,8 +95,8 @@ internal sealed class RangeTelemetryWorker : NodeWorkerBase
         }
 
         _baseline = sample;
-        var stable = previous != null && previous.Cluster == sample.Cluster && previous.Revision == sample.Revision &&
-            previous.MapRevision == sample.MapRevision && StableLeaders(previous.Resources, resources);
+        var stable = previous != null && previous.Cluster == sample.Cluster && previous.Revision == sample.Revision && previous.MapRevision == sample.MapRevision &&
+                     StableLeaders(previous.Resources, resources);
         _telemetry.Publish(stable && window.Complete ? sample : null);
     }
 
@@ -110,9 +109,7 @@ internal sealed class RangeTelemetryWorker : NodeWorkerBase
             var remaining = RangeSamplingPolicy.Duration;
             while (remaining > TimeSpan.Zero)
             {
-                var wait = _estimates == null && _storage != null && remaining > TimeSpan.FromSeconds(1)
-                    ? TimeSpan.FromSeconds(1)
-                    : remaining;
+                var wait = _estimates == null && _storage != null && remaining > TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : remaining;
                 await Task.Delay(wait, _clock, stoppingToken).ConfigureAwait(false);
                 await MeasureStorageAsync(stoppingToken).ConfigureAwait(false);
 

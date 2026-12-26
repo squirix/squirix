@@ -26,83 +26,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Range payloads carry absolute expiry, CAS identity, deletion outcomes and exact source retirement bounds.</summary>
 public sealed partial class RangeTransferPayloadTests
 {
-    /// <summary>Matching the key and generation is insufficient without matching bytes and absolute deadline.</summary>
-    [Test]
-    public async Task ReuseRequiresExactFrozenEntry()
-    {
-        var source = Guid.NewGuid();
-        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
-        var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, Guid.NewGuid(), 1, 1, null, null);
-        var position = new HandoffLogPosition(7, 2);
-        var freeze = new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
-        var deadline = DateTime.UnixEpoch.AddDays(1);
-        var original = new ReplicaEntryOrigin(source, 5);
-        var local = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11, deadline).WithReplicaOrigin(in original);
-        var item = new ReplicaStateEntry("cache", Encoding.UTF8.GetBytes("key"), ReplicaCacheApplier.EncodeEntry(local), deadline.Ticks);
-        _ = await Assert.That(ReferenceEquals(local, RangeTransferPayload.ResolveEntry(in item, freeze, local))).IsTrue();
-
-        NodeCacheEntry<StoredValue>[] mismatches =
-        [
-            new NodeCacheEntry<StoredValue>(StoredValue.FromText("lost"), 11, deadline).WithReplicaOrigin(in original),
-            new NodeCacheEntry<StoredValue>(local.Value, 11, deadline.AddTicks(1)).WithReplicaOrigin(in original),
-            new NodeCacheEntry<StoredValue>(local.Value, 12, deadline).WithReplicaOrigin(in original),
-            local.WithReplicaOrigin(new ReplicaEntryOrigin(source, 4)),
-        ];
-        foreach (var mismatch in mismatches)
-        {
-            var fallback = RangeTransferPayload.ResolveEntry(in item, freeze, mismatch);
-            _ = await Assert.That(ReferenceEquals(mismatch, fallback)).IsFalse();
-            _ = await Assert.That(fallback.ExpiresUtc).IsEqualTo(deadline);
-            _ = await Assert.That(ReplicaCacheApplier.EncodeEntry(fallback).AsSpan().SequenceEqual(item.Payload.Span)).IsTrue();
-        }
-    }
-
-    /// <summary>A lost source pin invalidates this spool even if an adjacent apply finishes before cleanup.</summary>
-    /// <param name="token">Test cancellation.</param>
-    [Test]
-    public async Task ExportRejectsTransientPinLoss(CancellationToken token)
-    {
-        using var root = new TempDirectory("export-pin");
-        await using var journal = await StallableJournal.CreateAsync(root, false, token);
-        var harness = new FusedWriteHarness(root, journal);
-        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
-        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
-        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
-        var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, Guid.NewGuid(), 1, 1, null, null);
-        var position = new HandoffLogPosition(7, 2);
-        var freeze = new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
-        var pin = ColocatedPin(freeze);
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11)
-            .WithReplicaOrigin(new ReplicaEntryOrigin(route.Owner, 5));
-        inventory.Set(new SlotKey("cache", "kept"), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
-        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "kept"), entry, null, (true, null), token);
-        await using var spool = new MemoryStream();
-        var interrupted = false;
-
-        var export = RangeHandoffDriver.ExportLocalAsync(payload, freeze, Current, () => spool, token);
-        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            export,
-            TimeSpan.FromSeconds(5),
-            TimeProvider.System,
-            token);
-        _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-        _ = await Assert.That(interrupted).IsTrue();
-        _ = await Assert.That(spool.CanRead).IsFalse();
-        _ = await Assert.That(Current()).IsNotNull();
-        await using var retry = await RangeHandoffDriver.ExportLocalAsync(payload, freeze, Current, static () => new MemoryStream(), token);
-        _ = await Assert.That(retry.Length).IsGreaterThan(0L);
-        return;
-
-        RangeBatchPin? Current()
-        {
-            if (interrupted || spool.Length == 0)
-                return pin;
-
-            interrupted = true;
-            return null;
-        }
-    }
-
     /// <summary>A late source cleanup cannot remove the target copy or a newer return to the source.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -158,6 +81,78 @@ public sealed partial class RangeTransferPayloadTests
         }
     }
 
+    /// <summary>A lost source pin invalidates this spool even if an adjacent apply finishes before cleanup.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ExportRejectsTransientPinLoss(CancellationToken token)
+    {
+        using var root = new TempDirectory("export-pin");
+        await using var journal = await StallableJournal.CreateAsync(root, false, token);
+        var harness = new FusedWriteHarness(root, journal);
+        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
+        var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
+        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
+        var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, Guid.NewGuid(), 1, 1, null, null);
+        var position = new HandoffLogPosition(7, 2);
+        var freeze = new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
+        var pin = ColocatedPin(freeze);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11).WithReplicaOrigin(new ReplicaEntryOrigin(route.Owner, 5));
+        inventory.Set(new SlotKey("cache", "kept"), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
+        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "kept"), entry, null, (true, null), token);
+        await using var spool = new MemoryStream();
+        var interrupted = false;
+
+        var export = RangeHandoffDriver.ExportLocalAsync(payload, freeze, Current, () => spool, token);
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(export, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(interrupted).IsTrue();
+        _ = await Assert.That(spool.CanRead).IsFalse();
+        _ = await Assert.That(Current()).IsNotNull();
+        await using var retry = await RangeHandoffDriver.ExportLocalAsync(payload, freeze, Current, static () => new MemoryStream(), token);
+        _ = await Assert.That(retry.Length).IsGreaterThan(0L);
+        return;
+
+        RangeBatchPin? Current()
+        {
+            if (interrupted || spool.Length == 0)
+                return pin;
+
+            interrupted = true;
+            return null;
+        }
+    }
+
+    /// <summary>Matching the key and generation is insufficient without matching bytes and absolute deadline.</summary>
+    [Test]
+    public async Task ReuseRequiresExactFrozenEntry()
+    {
+        var source = Guid.NewGuid();
+        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
+        var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, Guid.NewGuid(), 1, 1, null, null);
+        var position = new HandoffLogPosition(7, 2);
+        var freeze = new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
+        var deadline = DateTime.UnixEpoch.AddDays(1);
+        var original = new ReplicaEntryOrigin(source, 5);
+        var local = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11, deadline).WithReplicaOrigin(in original);
+        var item = new ReplicaStateEntry("cache", Encoding.UTF8.GetBytes("key"), ReplicaCacheApplier.EncodeEntry(local), deadline.Ticks);
+        _ = await Assert.That(ReferenceEquals(local, RangeTransferPayload.ResolveEntry(in item, freeze, local))).IsTrue();
+
+        NodeCacheEntry<StoredValue>[] mismatches =
+        [
+            new NodeCacheEntry<StoredValue>(StoredValue.FromText("lost"), 11, deadline).WithReplicaOrigin(in original),
+            new NodeCacheEntry<StoredValue>(local.Value, 11, deadline.AddTicks(1)).WithReplicaOrigin(in original),
+            new NodeCacheEntry<StoredValue>(local.Value, 12, deadline).WithReplicaOrigin(in original),
+            local.WithReplicaOrigin(new ReplicaEntryOrigin(source, 4)),
+        ];
+        foreach (var mismatch in mismatches)
+        {
+            var fallback = RangeTransferPayload.ResolveEntry(in item, freeze, mismatch);
+            _ = await Assert.That(ReferenceEquals(mismatch, fallback)).IsFalse();
+            _ = await Assert.That(fallback.ExpiresUtc).IsEqualTo(deadline);
+            _ = await Assert.That(ReplicaCacheApplier.EncodeEntry(fallback).AsSpan().SequenceEqual(item.Payload.Span)).IsTrue();
+        }
+    }
+
     private static RangeBatchPin ColocatedPin(RangeTransferRecord freeze)
     {
         var interval = freeze.Identity;
@@ -182,46 +177,19 @@ public sealed partial class RangeTransferPayloadTests
             Grants = [grant with { Keys = grant.Keys.Add("kept") }],
         };
         image = RangeOccupiedCharges.Source(image, freeze);
-        var status = new FollowerLogStatus(
-            source.ToString("N"),
-            default,
-            1,
-            2,
-            "a",
-            7,
-            2,
-            7,
-            7,
-            FollowerLogReadiness.Ready,
-            GroupMemberState.Complete)
+        var status = new FollowerLogStatus(source.ToString("N"), default, 1, 2, "a", 7, 2, 7, 7, FollowerLogReadiness.Ready, GroupMemberState.Complete)
         {
             VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
         };
         return new RangeBatchPin(image, status, position, true, false);
     }
 
-    private static async Task VerifyLimitsAsync(
-        RangeTransferPayload payload, RangeTransferRecord freeze, RangeBatchPin pin, long length, CancellationToken token)
-    {
-        await using var tooSmall = new MemoryStream();
-        _ = await NodeAsyncAssert.ThrowsAsync<RangeExportLimitException>(
-            payload.ExportAsync(freeze, CurrentPin, tooSmall, token, maximumBytes: length - 1),
-            TimeSpan.FromSeconds(10),
-            TimeProvider.System,
-            token);
-        _ = await Assert.That(tooSmall.Length).IsLessThan(length);
-        await using var exact = new MemoryStream();
-        _ = await Assert.That(await payload.ExportAsync(freeze, CurrentPin, exact, token, maximumBytes: length)).IsEqualTo(length);
-        return;
-
-        RangeBatchPin? CurrentPin()
-        {
-            return pin;
-        }
-    }
-
     private static async Task RejectInvalidActivationAsync(
-        RangeTransferPayload payload, RangeTransferManifest manifest, RangeTransferRecord activate, MemoryStream stream, CancellationToken token)
+        RangeTransferPayload payload,
+        RangeTransferManifest manifest,
+        RangeTransferRecord activate,
+        MemoryStream stream,
+        CancellationToken token)
     {
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
             payload.ActivateAsync(manifest, activate, stream, static _ => false, token),
@@ -242,6 +210,52 @@ public sealed partial class RangeTransferPayloadTests
         bool IsCurrent(RangeTransferRecord current)
         {
             return current == activate;
+        }
+    }
+
+    private static async Task RejectLateEntriesAsync(
+        RangeTransferPayload payload,
+        RangeTransferRecord freeze,
+        RangeBatchPin pin,
+        CacheKey key,
+        Func<CacheKey, ReplicaEntryOrigin, Task> put,
+        CancellationToken token)
+    {
+        var position = freeze.Position;
+        var source = freeze.Identity.Parent.Owner;
+
+        // A source effect at the freeze index is outside the frozen prefix, just like a later write.
+        foreach (var index in new[] { position.Index, position.Index + 1 })
+        {
+            await put(key, new ReplicaEntryOrigin(source, index));
+            await using var invalid = new MemoryStream();
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(payload.ExportAsync(freeze, Current, invalid, token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        }
+
+        return;
+
+        RangeBatchPin? Current()
+        {
+            return pin;
+        }
+    }
+
+    private static async Task VerifyLimitsAsync(RangeTransferPayload payload, RangeTransferRecord freeze, RangeBatchPin pin, long length, CancellationToken token)
+    {
+        await using var tooSmall = new MemoryStream();
+        _ = await NodeAsyncAssert.ThrowsAsync<RangeExportLimitException>(
+            payload.ExportAsync(freeze, CurrentPin, tooSmall, token, maximumBytes: length - 1),
+            TimeSpan.FromSeconds(10),
+            TimeProvider.System,
+            token);
+        _ = await Assert.That(tooSmall.Length).IsLessThan(length);
+        await using var exact = new MemoryStream();
+        _ = await Assert.That(await payload.ExportAsync(freeze, CurrentPin, exact, token, maximumBytes: length)).IsEqualTo(length);
+        return;
+
+        RangeBatchPin? CurrentPin()
+        {
+            return pin;
         }
     }
 
@@ -282,36 +296,5 @@ public sealed partial class RangeTransferPayloadTests
             token);
         await payload.RetireAsync(retire, current => current == retire, token);
         _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)!.ReplicaOrigin).IsEqualTo(newer);
-    }
-
-    private static async Task RejectLateEntriesAsync(
-        RangeTransferPayload payload,
-        RangeTransferRecord freeze,
-        RangeBatchPin pin,
-        CacheKey key,
-        Func<CacheKey, ReplicaEntryOrigin, Task> put,
-        CancellationToken token)
-    {
-        var position = freeze.Position;
-        var source = freeze.Identity.Parent.Owner;
-
-        // A source effect at the freeze index is outside the frozen prefix, just like a later write.
-        foreach (var index in new[] { position.Index, position.Index + 1 })
-        {
-            await put(key, new ReplicaEntryOrigin(source, index));
-            await using var invalid = new MemoryStream();
-            _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
-                payload.ExportAsync(freeze, Current, invalid, token),
-                TimeSpan.FromSeconds(10),
-                TimeProvider.System,
-                token);
-        }
-
-        return;
-
-        RangeBatchPin? Current()
-        {
-            return pin;
-        }
     }
 }

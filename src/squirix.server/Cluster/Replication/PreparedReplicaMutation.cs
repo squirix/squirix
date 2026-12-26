@@ -17,7 +17,13 @@ internal sealed record PreparedReplicaMutation
     {
     }
 
-    private PreparedReplicaMutation(ReplicaOperationIdentity identity, ulong term, ulong logIndex, ReplicaMutationPayload payload, bool copyBuffers, ReadOnlyMemory<byte> routingKey)
+    private PreparedReplicaMutation(
+        ReplicaOperationIdentity identity,
+        ulong term,
+        ulong logIndex,
+        ReplicaMutationPayload payload,
+        bool copyBuffers,
+        ReadOnlyMemory<byte> routingKey)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(payload);
@@ -49,8 +55,6 @@ internal sealed record PreparedReplicaMutation
     /// <summary>Gets a value indicating whether the entry is a durable control record without a client outcome.</summary>
     internal bool IsControlRecord { get; init; }
 
-    internal int RangeReceiptBytes { get; init; }
-
     internal ulong LogIndex { get; }
 
     internal ReadOnlyMemory<byte> OperationFingerprint { get; }
@@ -62,6 +66,8 @@ internal sealed record PreparedReplicaMutation
     internal ReadOnlyMemory<byte> OutcomePayload { get; }
 
     internal uint PayloadChecksum { get; }
+
+    internal int RangeReceiptBytes { get; init; }
 
     internal ReadOnlyMemory<byte> RoutingKey { get; init; }
 
@@ -75,6 +81,10 @@ internal sealed record PreparedReplicaMutation
     /// <param name="routingKey">Owned UTF-8 key bytes for moves.</param>
     /// <returns>The mutation, which owns the fingerprint, canonical and outcome buffers.</returns>
     /// <remarks>The caller hands the buffers over: nobody else holds them, they are not pooled, and nobody mutates them afterwards.</remarks>
-    internal static PreparedReplicaMutation TakeOwnership(ReplicaOperationIdentity identity, ulong term, ulong logIndex, ReplicaMutationPayload payload, ReadOnlyMemory<byte> routingKey = default) =>
-        new(identity, term, logIndex, payload, false, routingKey);
+    internal static PreparedReplicaMutation TakeOwnership(
+        ReplicaOperationIdentity identity,
+        ulong term,
+        ulong logIndex,
+        ReplicaMutationPayload payload,
+        ReadOnlyMemory<byte> routingKey = default) => new(identity, term, logIndex, payload, false, routingKey);
 }

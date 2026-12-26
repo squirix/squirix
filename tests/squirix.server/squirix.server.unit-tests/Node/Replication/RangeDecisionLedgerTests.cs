@@ -20,39 +20,12 @@ public sealed class RangeDecisionLedgerTests
     private static readonly Guid Target = Id(3);
     private static readonly RangeRoute Parent = new(Id(4), 0, RangeBoundaryCodec.EndOfSpace, Source, 1);
     private static readonly RangeRoute Left = new(Id(5), 0, 1UL << 63, Source, 2);
-    private static readonly RangeRoute Right = new(Id(6), 1UL << 63, RangeBoundaryCodec.EndOfSpace, Source, 2);
-    private static readonly RangeChange Split = new(Id(10), Id(11), 1, 1, [Parent], [Left, Right]);
-    private static readonly RangeChange Transfer = new(Id(12), Id(13), 1, 1, [Parent], [Parent with { Id = Id(7), Owner = Target, Epoch = 2 }]);
 
-    /// <summary>A decision alone cannot publish an owner or erase another attempt's fence.</summary>
-    [Test]
-    public async Task TransferKeepsActivationEvidence()
-    {
-        var before = Create();
-        var reserved = Apply(before, new RangeCatalogCommand(RangeCatalogAction.Reserve, 13, Transfer));
-        Reject(reserved, new RangeCatalogCommand(RangeCatalogAction.Reserve, 13, Split));
-        Reject(reserved, new RangeCatalogCommand(RangeCatalogAction.Reserve, 14, Split));
-        Reject(reserved, new RangeCatalogCommand(RangeCatalogAction.Abort, 14, Split));
-        Reject(reserved, Commit(14, Transfer with { Attempt = Id(40) }));
-        Reject(reserved, Commit(14, Transfer) with { Barrier = new HandoffLogPosition(1, 1) });
-        Reject(reserved, Commit(14, Transfer) with { Ready = new HandoffLogPosition(2, 2) });
-        var decided = Apply(reserved, Commit(14, Transfer));
-        _ = await Assert.That(decided.Ranges!.Routes[0]).IsEqualTo(Parent);
-        _ = await Assert.That(decided.Ranges.Metadata.Decisions[0].Decision).IsEqualTo(15UL);
-        Reject(decided, new RangeCatalogCommand(RangeCatalogAction.Abort, 15, Transfer));
-        Reject(decided, new RangeCatalogCommand(RangeCatalogAction.Release, 15, Transfer, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
-        Reject(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, Transfer, Decision: 14, Applied: new HandoffLogPosition(82, 5)));
-        Reject(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, Transfer, Decision: 15, Applied: new HandoffLogPosition(80, 5)));
-        var published = Apply(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, Transfer, Decision: 15, Applied: new HandoffLogPosition(82, 5)));
-        _ = await Assert.That(published.Ranges!.Routes[0]).IsEqualTo(Transfer.Successors[0]);
-        _ = await Assert.That(RangeDecisionLedger.Uses(published, Source)).IsTrue();
-        var released = Apply(published, new RangeCatalogCommand(RangeCatalogAction.Release, 16, Transfer, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
-        _ = await Assert.That(RangeDecisionLedger.Uses(released, Source)).IsFalse();
-        _ = await Assert.That(released.Ranges!.Metadata.Decisions[0].Released).IsEqualTo(17UL);
-        Reject(released, new RangeCatalogCommand(RangeCatalogAction.Abort, 17, Transfer));
-        Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, Transfer));
-        _ = await Assert.That(before.Ranges!.Routes[0]).IsEqualTo(Parent);
-    }
+    private static readonly RangeRoute Right = new(Id(6), 1UL << 63, RangeBoundaryCodec.EndOfSpace, Source, 2);
+
+    private static readonly RangeChange Split = new(Id(10), Id(11), 1, 1, [Parent], [Left, Right]);
+
+    private static readonly RangeChange Transfer = new(Id(12), Id(13), 1, 1, [Parent], [Parent with { Id = Id(7), Owner = Target, Epoch = 2 }]);
 
     /// <summary>Abort remains exclusive until the participant acknowledges cleanup.</summary>
     [Test]
@@ -69,6 +42,25 @@ public sealed class RangeDecisionLedgerTests
         var fresh = Apply(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 16, Split));
         _ = await Assert.That(fresh.Ranges!.Routes[0]).IsEqualTo(Parent);
         _ = await Assert.That(fresh.Ranges.Metadata.Decisions.Length).IsEqualTo(2);
+    }
+
+    /// <summary>Checks that drain preserves capacity for unseen namespaces.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task DrainPreservesUnseenNamespaceCapacity()
+    {
+        var founder = RangeGroupAllocation.InitialGroupId(Id(1), 0);
+        var empty = RangeGroupAllocation.InitialGroupId(Id(1), 1);
+        var before = Create(founder);
+        var ranges = before.Ranges!;
+        var metadata = ranges.Metadata with { NamespaceQuota = new RangeNamespaceQuota(1, 3) };
+        before = before with { Ranges = ranges with { Metadata = metadata } };
+        before.Validate();
+        Reject(before, new RangeCatalogCommand(RangeCatalogAction.Drain, before.Revision, Group: founder));
+        _ = await Assert.That(RangeGroupLifecycle.Referenced(before, founder)).IsTrue();
+        var other = Create(empty) with { Ranges = before.Ranges };
+        var next = Apply(other, new RangeCatalogCommand(RangeCatalogAction.Drain, other.Revision, Group: empty));
+        _ = await Assert.That(RangeGroupLifecycle.IsDraining(next, empty)).IsTrue();
     }
 
     /// <summary>A split and subsequent merge replace whole parent sets and never reuse retired identities.</summary>
@@ -97,85 +89,6 @@ public sealed class RangeDecisionLedgerTests
         _ = await Assert.That(merged.Ranges!.Routes.Length).IsEqualTo(1);
         _ = await Assert.That(merged.Ranges.Routes[0]).IsEqualTo(successor);
         _ = await Assert.That(merged.Ranges.Metadata.Retired.Length).IsEqualTo(3);
-    }
-
-    /// <summary>A prefix moves only once and keeps both voter sets pinned through final cleanup.</summary>
-    [Test]
-    public async Task PrefixSurvivesEveryCatalogRestart()
-    {
-        var cursor = HandoffBoundary.FromKey("cache", "abc"u8);
-        var first = Transfer with { Through = cursor };
-        var held = Apply(Create(), new RangeCatalogCommand(RangeCatalogAction.Reserve, 13, first));
-        var committed = Apply(held, Commit(14, first));
-        var active = Apply(committed, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, first, Decision: 15, Applied: new HandoffLogPosition(82, 5)));
-        _ = await Assert.That(active.Ranges!.Routes[0]).IsEqualTo(Parent);
-        _ = await Assert.That(active.Ranges.Metadata.Overlays[0].Key).IsEqualTo("abc");
-        var next = Transfer with { Attempt = Id(80), After = cursor, Successors = [Transfer.Successors[0] with { Id = Id(81) }] };
-        Reject(active, new RangeCatalogCommand(RangeCatalogAction.Reserve, 16, next));
-        var released = Apply(active, new RangeCatalogCommand(RangeCatalogAction.Release, 16, first, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
-        _ = await Assert.That(RangeDecisionLedger.Uses(released, Source)).IsTrue();
-        Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, Split));
-        Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, next with { After = null }));
-        Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, next with { Through = cursor }));
-        var final = Apply(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, next));
-        Reject(final, Commit(18, next) with { Barrier = new HandoffLogPosition(101, 4), Ready = new HandoffLogPosition(83, 6) });
-        Reject(final, Commit(18, next) with { Barrier = new HandoffLogPosition(103, 5), Ready = new HandoffLogPosition(81, 5) });
-        var decided = Apply(final, Commit(18, next) with { Barrier = new HandoffLogPosition(103, 5), Ready = new HandoffLogPosition(83, 6) });
-        var published = Apply(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 19, next, Decision: 19, Applied: new HandoffLogPosition(84, 6)));
-        _ = await Assert.That(published.Ranges!.Metadata.Overlays.IsEmpty).IsTrue();
-        _ = await Assert.That(published.Ranges.Routes[0]).IsEqualTo(next.Successors[0]);
-        var done = Apply(published, new RangeCatalogCommand(RangeCatalogAction.Release, 20, next, Decision: 19, Cleanup: new HandoffLogPosition(104, 5)));
-        _ = await Assert.That(RangeDecisionLedger.Uses(done, Target)).IsFalse();
-        var back = new RangeChange(Id(84), Id(85), 1, 1, next.Successors, [Parent with { Id = Id(86), Epoch = 3 }]);
-        var returning = Apply(done, new RangeCatalogCommand(RangeCatalogAction.Reserve, 21, back));
-        var confirmed = Apply(returning, Commit(22, back) with { Barrier = new HandoffLogPosition(85, 6), Ready = new HandoffLogPosition(105, 5) });
-        var returned = Apply(confirmed, new RangeCatalogCommand(RangeCatalogAction.Publish, 23, back, Decision: 23, Applied: new HandoffLogPosition(106, 5)));
-        active.ValidateSuccessor(returned);
-    }
-
-    /// <summary>Checks that grant reservations fence reconfiguration and duplicate credit.</summary>
-    /// <param name="refused">Whether the request was refused.</param>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task GrantsFenceReconfigureAndDoubleCredit(bool refused)
-    {
-        var before = Create();
-        var ranges = before.Ranges!;
-        before = before with { Ranges = ranges with { Metadata = ranges.Metadata with { NamespaceQuota = new RangeNamespaceQuota(3, 2) } } };
-        var intent = new RangeGrantIntent(Id(60), "orders", Source, Target, 1, 1, 1, 0, 0);
-        var reserve = RangeGrantLedger.Propose(before, "orders", Source, Target, 1, intent.Attempt)!;
-        _ = await Assert.That(reserve.Grant).IsEqualTo(intent);
-        var pending = Apply(before, reserve);
-        Reject(pending, reserve with { ExpectedRevision = pending.Revision });
-        Reject(pending, new RangeCatalogCommand(RangeCatalogAction.Reserve, pending.Revision, Split));
-        Reject(pending, reserve with { ExpectedRevision = pending.Revision, Result = new RangeGrantResult(intent.Attempt, Target, new HandoffLogPosition(80, 4), false) });
-        var decided = Apply(pending, reserve with
-        {
-            ExpectedRevision = pending.Revision,
-            Result = new RangeGrantResult(intent.Attempt, Source, new HandoffLogPosition(71, 4), refused),
-        });
-        var credit = reserve with { ExpectedRevision = decided.Revision, Result = new RangeGrantResult(intent.Attempt, Target, new HandoffLogPosition(80, 4), false) };
-        if (refused)
-            Reject(decided, credit);
-        else
-            decided = Apply(decided, credit);
-        Reject(decided, credit with { ExpectedRevision = decided.Revision });
-        _ = await Assert.That(RangeDecisionLedger.Uses(decided, Source)).IsTrue();
-        var closed = Apply(decided, reserve with
-        {
-            ExpectedRevision = decided.Revision,
-            Result = new RangeGrantResult(intent.Attempt, Source, new HandoffLogPosition(72, 5), refused),
-        });
-        before.ValidateSuccessor(closed);
-        _ = await Assert.That(RangeDecisionLedger.Uses(closed, Source)).IsFalse();
-        _ = await Assert.That(RangeDecisionLedger.Uses(closed, Target)).IsFalse();
-        Reject(closed, reserve with { ExpectedRevision = closed.Revision, Grant = intent with { Attempt = Id(61) } });
-        var next = intent with { Attempt = Id(62), DonorRevision = 1, RecipientRevision = refused ? 0UL : 1UL };
-        var proposal = RangeGrantLedger.Propose(closed, "orders", Source, Target, 1, next.Attempt)!;
-        _ = await Assert.That(proposal.Grant).IsEqualTo(next);
-        _ = Apply(closed, proposal);
     }
 
     /// <summary>Checks that grant driver recovers from stale replies across tenures.</summary>
@@ -239,33 +152,118 @@ public sealed class RangeDecisionLedgerTests
         }
     }
 
-    /// <summary>Checks that drain preserves capacity for unseen namespaces.</summary>
+    /// <summary>Checks that grant reservations fence reconfiguration and duplicate credit.</summary>
+    /// <param name="refused">Whether the request was refused.</param>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
-    public async Task DrainPreservesUnseenNamespaceCapacity()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task GrantsFenceReconfigureAndDoubleCredit(bool refused)
     {
-        var founder = RangeGroupAllocation.InitialGroupId(Id(1), 0);
-        var empty = RangeGroupAllocation.InitialGroupId(Id(1), 1);
-        var before = Create(founder);
+        var before = Create();
         var ranges = before.Ranges!;
-        var metadata = ranges.Metadata with { NamespaceQuota = new RangeNamespaceQuota(1, 3) };
-        before = before with { Ranges = ranges with { Metadata = metadata } };
-        before.Validate();
-        Reject(before, new RangeCatalogCommand(RangeCatalogAction.Drain, before.Revision, Group: founder));
-        _ = await Assert.That(RangeGroupLifecycle.Referenced(before, founder)).IsTrue();
-        var other = Create(empty) with { Ranges = before.Ranges };
-        var next = Apply(other, new RangeCatalogCommand(RangeCatalogAction.Drain, other.Revision, Group: empty));
-        _ = await Assert.That(RangeGroupLifecycle.IsDraining(next, empty)).IsTrue();
+        before = before with { Ranges = ranges with { Metadata = ranges.Metadata with { NamespaceQuota = new RangeNamespaceQuota(3, 2) } } };
+        var intent = new RangeGrantIntent(Id(60), "orders", Source, Target, 1, 1, 1, 0, 0);
+        var reserve = RangeGrantLedger.Propose(before, "orders", Source, Target, 1, intent.Attempt)!;
+        _ = await Assert.That(reserve.Grant).IsEqualTo(intent);
+        var pending = Apply(before, reserve);
+        Reject(pending, reserve with { ExpectedRevision = pending.Revision });
+        Reject(pending, new RangeCatalogCommand(RangeCatalogAction.Reserve, pending.Revision, Split));
+        Reject(pending, reserve with { ExpectedRevision = pending.Revision, Result = new RangeGrantResult(intent.Attempt, Target, new HandoffLogPosition(80, 4), false) });
+        var decided = Apply(
+            pending,
+            reserve with
+            {
+                ExpectedRevision = pending.Revision,
+                Result = new RangeGrantResult(intent.Attempt, Source, new HandoffLogPosition(71, 4), refused),
+            });
+        var credit = reserve with { ExpectedRevision = decided.Revision, Result = new RangeGrantResult(intent.Attempt, Target, new HandoffLogPosition(80, 4), false) };
+        if (refused)
+            Reject(decided, credit);
+        else
+            decided = Apply(decided, credit);
+        Reject(decided, credit with { ExpectedRevision = decided.Revision });
+        _ = await Assert.That(RangeDecisionLedger.Uses(decided, Source)).IsTrue();
+        var closed = Apply(
+            decided,
+            reserve with
+            {
+                ExpectedRevision = decided.Revision,
+                Result = new RangeGrantResult(intent.Attempt, Source, new HandoffLogPosition(72, 5), refused),
+            });
+        before.ValidateSuccessor(closed);
+        _ = await Assert.That(RangeDecisionLedger.Uses(closed, Source)).IsFalse();
+        _ = await Assert.That(RangeDecisionLedger.Uses(closed, Target)).IsFalse();
+        Reject(closed, reserve with { ExpectedRevision = closed.Revision, Grant = intent with { Attempt = Id(61) } });
+        var next = intent with { Attempt = Id(62), DonorRevision = 1, RecipientRevision = refused ? 0UL : 1UL };
+        var proposal = RangeGrantLedger.Propose(closed, "orders", Source, Target, 1, next.Attempt)!;
+        _ = await Assert.That(proposal.Grant).IsEqualTo(next);
+        _ = Apply(closed, proposal);
     }
 
-    private static RangeCatalogCommand Commit(ulong revision, RangeChange change) =>
-        new(
-            RangeCatalogAction.Commit,
-            revision,
-            change,
-            new HandoffLogPosition(100, 4),
-            change.IsTransfer ? new HandoffLogPosition(80, 5) : null,
-            new string('a', 64));
+    /// <summary>A prefix moves only once and keeps both voter sets pinned through final cleanup.</summary>
+    [Test]
+    public async Task PrefixSurvivesEveryCatalogRestart()
+    {
+        var cursor = HandoffBoundary.FromKey("cache", "abc"u8);
+        var first = Transfer with { Through = cursor };
+        var held = Apply(Create(), new RangeCatalogCommand(RangeCatalogAction.Reserve, 13, first));
+        var committed = Apply(held, Commit(14, first));
+        var active = Apply(committed, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, first, Decision: 15, Applied: new HandoffLogPosition(82, 5)));
+        _ = await Assert.That(active.Ranges!.Routes[0]).IsEqualTo(Parent);
+        _ = await Assert.That(active.Ranges.Metadata.Overlays[0].Key).IsEqualTo("abc");
+        var next = Transfer with { Attempt = Id(80), After = cursor, Successors = [Transfer.Successors[0] with { Id = Id(81) }] };
+        Reject(active, new RangeCatalogCommand(RangeCatalogAction.Reserve, 16, next));
+        var released = Apply(active, new RangeCatalogCommand(RangeCatalogAction.Release, 16, first, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
+        _ = await Assert.That(RangeDecisionLedger.Uses(released, Source)).IsTrue();
+        Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, Split));
+        Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, next with { After = null }));
+        Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, next with { Through = cursor }));
+        var final = Apply(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, next));
+        Reject(final, Commit(18, next) with { Barrier = new HandoffLogPosition(101, 4), Ready = new HandoffLogPosition(83, 6) });
+        Reject(final, Commit(18, next) with { Barrier = new HandoffLogPosition(103, 5), Ready = new HandoffLogPosition(81, 5) });
+        var decided = Apply(final, Commit(18, next) with { Barrier = new HandoffLogPosition(103, 5), Ready = new HandoffLogPosition(83, 6) });
+        var published = Apply(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 19, next, Decision: 19, Applied: new HandoffLogPosition(84, 6)));
+        _ = await Assert.That(published.Ranges!.Metadata.Overlays.IsEmpty).IsTrue();
+        _ = await Assert.That(published.Ranges.Routes[0]).IsEqualTo(next.Successors[0]);
+        var done = Apply(published, new RangeCatalogCommand(RangeCatalogAction.Release, 20, next, Decision: 19, Cleanup: new HandoffLogPosition(104, 5)));
+        _ = await Assert.That(RangeDecisionLedger.Uses(done, Target)).IsFalse();
+        var back = new RangeChange(Id(84), Id(85), 1, 1, next.Successors, [Parent with { Id = Id(86), Epoch = 3 }]);
+        var returning = Apply(done, new RangeCatalogCommand(RangeCatalogAction.Reserve, 21, back));
+        var confirmed = Apply(returning, Commit(22, back) with { Barrier = new HandoffLogPosition(85, 6), Ready = new HandoffLogPosition(105, 5) });
+        var returned = Apply(confirmed, new RangeCatalogCommand(RangeCatalogAction.Publish, 23, back, Decision: 23, Applied: new HandoffLogPosition(106, 5)));
+        active.ValidateSuccessor(returned);
+    }
+
+    /// <summary>A decision alone cannot publish an owner or erase another attempt's fence.</summary>
+    [Test]
+    public async Task TransferKeepsActivationEvidence()
+    {
+        var before = Create();
+        var reserved = Apply(before, new RangeCatalogCommand(RangeCatalogAction.Reserve, 13, Transfer));
+        Reject(reserved, new RangeCatalogCommand(RangeCatalogAction.Reserve, 13, Split));
+        Reject(reserved, new RangeCatalogCommand(RangeCatalogAction.Reserve, 14, Split));
+        Reject(reserved, new RangeCatalogCommand(RangeCatalogAction.Abort, 14, Split));
+        Reject(reserved, Commit(14, Transfer with { Attempt = Id(40) }));
+        Reject(reserved, Commit(14, Transfer) with { Barrier = new HandoffLogPosition(1, 1) });
+        Reject(reserved, Commit(14, Transfer) with { Ready = new HandoffLogPosition(2, 2) });
+        var decided = Apply(reserved, Commit(14, Transfer));
+        _ = await Assert.That(decided.Ranges!.Routes[0]).IsEqualTo(Parent);
+        _ = await Assert.That(decided.Ranges.Metadata.Decisions[0].Decision).IsEqualTo(15UL);
+        Reject(decided, new RangeCatalogCommand(RangeCatalogAction.Abort, 15, Transfer));
+        Reject(decided, new RangeCatalogCommand(RangeCatalogAction.Release, 15, Transfer, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
+        Reject(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, Transfer, Decision: 14, Applied: new HandoffLogPosition(82, 5)));
+        Reject(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, Transfer, Decision: 15, Applied: new HandoffLogPosition(80, 5)));
+        var published = Apply(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, Transfer, Decision: 15, Applied: new HandoffLogPosition(82, 5)));
+        _ = await Assert.That(published.Ranges!.Routes[0]).IsEqualTo(Transfer.Successors[0]);
+        _ = await Assert.That(RangeDecisionLedger.Uses(published, Source)).IsTrue();
+        var released = Apply(published, new RangeCatalogCommand(RangeCatalogAction.Release, 16, Transfer, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
+        _ = await Assert.That(RangeDecisionLedger.Uses(released, Source)).IsFalse();
+        _ = await Assert.That(released.Ranges!.Metadata.Decisions[0].Released).IsEqualTo(17UL);
+        Reject(released, new RangeCatalogCommand(RangeCatalogAction.Abort, 17, Transfer));
+        Reject(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 17, Transfer));
+        _ = await Assert.That(before.Ranges!.Routes[0]).IsEqualTo(Parent);
+    }
 
     private static CatalogCheckpoint Apply(CatalogCheckpoint before, RangeCatalogCommand command)
     {
@@ -278,37 +276,13 @@ public sealed class RangeDecisionLedgerTests
         return recovered;
     }
 
-    private static void Reject(CatalogCheckpoint state, RangeCatalogCommand command)
-    {
-        var bytes = CatalogCheckpointStore.Pack(state);
-        var next = RangeDecisionLedger.Apply(state, command, state.Revision + 1, 3);
-        if (!bytes.AsSpan().SequenceEqual(CatalogCheckpointStore.Pack(next)))
-            throw new InvalidDataException($"Rejected {command.Action} changed the durable catalog at {state.Revision}.");
-    }
-
-    private static RangeGrantFrame CreateGrantRequest(Guid cluster, Guid attempt, RangeGrantDecision reserved) =>
-        new()
-        {
-            Cluster = cluster,
-            Group = Source,
-            Attempt = attempt,
-            Reservation = reserved.Reservation.Index,
-            Decision = 0,
-            CreditedAt = 0,
-        };
-
-    private static RangeGrantFrame CreateGrantResponse(Guid cluster, Guid attempt, RangeGrantDecision reserved, in RangeGrantResult reply) =>
-        new()
-        {
-            Cluster = cluster,
-            Group = Source,
-            Attempt = attempt,
-            Reservation = reserved.Reservation.Index,
-            Decision = 0,
-            CreditedAt = 0,
-            Term = 5,
-            Record = reply,
-        };
+    private static RangeCatalogCommand Commit(ulong revision, RangeChange change) => new(
+        RangeCatalogAction.Commit,
+        revision,
+        change,
+        new HandoffLogPosition(100, 4),
+        change.IsTransfer ? new HandoffLogPosition(80, 5) : null,
+        new string('a', 64));
 
     private static CatalogCheckpoint Create(Guid? second = null)
     {
@@ -323,15 +297,48 @@ public sealed class RangeDecisionLedgerTests
         };
     }
 
-    private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>
-        new(
-            new CatalogGroupPlan(operation, group, "alpha", ["alpha", "bravo", "charlie"]),
-            revision,
-            new CatalogGroupProof(group, operation, 2, 2, 1),
-            revision + 1);
+    private static RangeGrantFrame CreateGrantRequest(Guid cluster, Guid attempt, RangeGrantDecision reserved) => new()
+    {
+        Cluster = cluster,
+        Group = Source,
+        Attempt = attempt,
+        Reservation = reserved.Reservation.Index,
+        Decision = 0,
+        CreditedAt = 0,
+    };
 
-    private static CatalogNodeIdentity Node(string name, int incarnation) =>
-        new(name, Id(incarnation), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+    private static RangeGrantFrame CreateGrantResponse(Guid cluster, Guid attempt, RangeGrantDecision reserved, in RangeGrantResult reply) => new()
+    {
+        Cluster = cluster,
+        Group = Source,
+        Attempt = attempt,
+        Reservation = reserved.Reservation.Index,
+        Decision = 0,
+        CreditedAt = 0,
+        Term = 5,
+        Record = reply,
+    };
 
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
+    private static CatalogNodeIdentity Node(string name, int incarnation) => new(
+        name,
+        Id(incarnation),
+        new Uri($"https://{name}.example:5100"),
+        new Uri($"https://{name}.example:6100"),
+        new Uri($"rediss://{name}.example:7100"));
+
+    private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) => new(
+        new CatalogGroupPlan(operation, group, "alpha", ["alpha", "bravo", "charlie"]),
+        revision,
+        new CatalogGroupProof(group, operation, 2, 2, 1),
+        revision + 1);
+
+    private static void Reject(CatalogCheckpoint state, RangeCatalogCommand command)
+    {
+        var bytes = CatalogCheckpointStore.Pack(state);
+        var next = RangeDecisionLedger.Apply(state, command, state.Revision + 1, 3);
+        if (!bytes.AsSpan().SequenceEqual(CatalogCheckpointStore.Pack(next)))
+            throw new InvalidDataException($"Rejected {command.Action} changed the durable catalog at {state.Revision}.");
+    }
 }

@@ -16,8 +16,7 @@ public sealed class BinaryReplyOwnershipTests
     /// <summary>A later lookup may reuse the wire ID before the caller consumes the first result.</summary>
     /// <param name="cancellationToken">The cancellation token for the test.</param>
     [Test]
-    public Task UnreadReplySurvivesCorrelationIdReuse(CancellationToken cancellationToken) =>
-        BinaryCompletionPeer.WithPeerAsync(CheckUnreadReplyAsync, cancellationToken);
+    public Task UnreadReplySurvivesCorrelationIdReuse(CancellationToken cancellationToken) => BinaryCompletionPeer.WithPeerAsync(CheckUnreadReplyAsync, cancellationToken);
 
     private static async Task CheckUnreadReplyAsync(BinaryCacheClient client, SslStream peer, CancellationToken token)
     {

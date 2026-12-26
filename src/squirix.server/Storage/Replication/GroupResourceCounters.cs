@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace Squirix.Server.Storage.Replication;
@@ -6,11 +7,15 @@ namespace Squirix.Server.Storage.Replication;
 internal sealed class GroupResourceCounters
 {
     private long _appendBytes;
+    private long _peakFlush;
     private long _transferBytes;
     private long _writtenBytes;
-    private long _peakFlush;
 
-    internal void RecordWrite(int bytes) => _ = Interlocked.Add(ref _writtenBytes, bytes);
+    internal Sample Drain() => new(
+        Interlocked.Exchange(ref _appendBytes, 0),
+        Interlocked.Exchange(ref _transferBytes, 0),
+        Interlocked.Exchange(ref _writtenBytes, 0),
+        Interlocked.Exchange(ref _peakFlush, 0));
 
     internal void RecordFlush(long ticks)
     {
@@ -32,12 +37,8 @@ internal sealed class GroupResourceCounters
             _ = Interlocked.Add(ref _transferBytes, transfer);
     }
 
-    internal Sample Drain() => new(
-        Interlocked.Exchange(ref _appendBytes, 0),
-        Interlocked.Exchange(ref _transferBytes, 0),
-        Interlocked.Exchange(ref _writtenBytes, 0),
-        Interlocked.Exchange(ref _peakFlush, 0));
+    internal void RecordWrite(int bytes) => _ = Interlocked.Add(ref _writtenBytes, bytes);
 
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+    [StructLayout(LayoutKind.Auto)]
     internal readonly record struct Sample(long AppendBytes, long TransferBytes, long DiskBytes, long FlushTicks);
 }

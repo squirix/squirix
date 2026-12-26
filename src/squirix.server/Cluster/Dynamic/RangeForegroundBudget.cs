@@ -5,9 +5,8 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="ReservedDiskBytesPerSecond">Write capacity reserved for other workloads.</param>
 /// <param name="ControlP99Ticks">Control p99 latency in ticks.</param>
 /// <param name="ControlRequestsPerSecond">Control request rate.</param>
-internal sealed record RangeForegroundBudget(
-    long DiskBytesPerSecond, long ReservedDiskBytesPerSecond, long ControlP99Ticks, long ControlRequestsPerSecond)
+internal sealed record RangeForegroundBudget(long DiskBytesPerSecond, long ReservedDiskBytesPerSecond, long ControlP99Ticks, long ControlRequestsPerSecond)
 {
-    internal bool Valid => DiskBytesPerSecond > 0 && ReservedDiskBytesPerSecond >= 0 &&
-        ReservedDiskBytesPerSecond < DiskBytesPerSecond && ControlP99Ticks > 0 && ControlRequestsPerSecond > 0;
+    internal bool Valid =>
+        DiskBytesPerSecond > 0 && ReservedDiskBytesPerSecond >= 0 && ReservedDiskBytesPerSecond < DiskBytesPerSecond && ControlP99Ticks > 0 && ControlRequestsPerSecond > 0;
 }

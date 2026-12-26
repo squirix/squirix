@@ -73,9 +73,8 @@ internal static class ReplicaGroupCommitterVoting
         private bool CanReconfigure(in FollowerLogStatus status)
         {
             // A committed but unapplied freeze, or an uncommitted tail, cannot be certified by the old prefix.
-            return committer.Applier.RangeCluster == null ||
-                (status.LastLogIndex == status.CommitIndex && committer.Applier.AppliedIndex == status.CommitIndex &&
-                 committer.Applier.RangePrefix?.CanReconfigure(status.CommitIndex, status.VotingConfiguration!.Index) == true);
+            return committer.Applier.RangeCluster == null || (status.LastLogIndex == status.CommitIndex && committer.Applier.AppliedIndex == status.CommitIndex &&
+                                                              committer.Applier.RangePrefix?.CanReconfigure(status.CommitIndex, status.VotingConfiguration!.Index) == true);
         }
     }
 

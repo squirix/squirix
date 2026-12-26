@@ -28,50 +28,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     private static readonly Guid Cluster = new(0x15a492b1, 0x65d2, 0x48ce, 0x91, 0xfd, 0x52, 0xaa, 0xf3, 0x76, 0x39, 0xa1);
     private static readonly string ClusterId = Cluster.ToString("D");
 
-    /// <summary>Checks the effective port and durations loaded by the standalone host.</summary>
-    /// <param name="flags">Explicit command-line overrides.</param>
-    /// <param name="port">Expected RESP port.</param>
-    /// <param name="interval">Expected expiration sweep interval.</param>
-    /// <param name="wait">Expected group commit wait.</param>
-    /// <param name="cancellationToken">Test cancellation.</param>
-    [Test]
-    [Arguments("", 6381, 350, 8)]
-    [Arguments("--resp-port 0 --expiration-sweep-interval-ms -1 --journal-group-commit-max-wait-ms 0", 0, -1, 0)]
-    [Arguments("--expiration-sweep-interval-ms 1 --journal-group-commit-max-wait-ms 100", 6381, 1, 100)]
-    public async Task DoctorReportsEffectiveRuntimeOptions(string flags, int port, int interval, int wait, CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-cli-settings");
-        var path = Path.Join(dir, "settings.json");
-        const string settings = """{"Squirix":{"Resp":{"Port":6381},"Cluster":{"ExpirationSweepIntervalMilliseconds":350,"Journal":{"GroupCommitMaxWait":"00:00:00.008"}}}}""";
-        await File.WriteAllTextAsync(path, settings, cancellationToken);
-        var (exit, output) = await Host.RunHostAsync($"exec \"{await Host.FindHostDllAsync()}\" doctor --settings \"{path}\" {flags}", cancellationToken);
-        _ = await Assert.That(exit).IsEqualTo(0);
-        _ = await Assert.That(output).Contains(string.Create(CultureInfo.InvariantCulture, $"RESP port: {port}{Environment.NewLine}"), StringComparison.Ordinal);
-        _ = await Assert.That(output).Contains(
-            string.Create(CultureInfo.InvariantCulture, $"Expiration sweep interval (ms): {interval}{Environment.NewLine}"),
-            StringComparison.Ordinal);
-        _ = await Assert.That(output).Contains(
-            string.Create(CultureInfo.InvariantCulture, $"Journal group commit max wait (ms): {wait}{Environment.NewLine}"),
-            StringComparison.Ordinal);
-    }
-
-    /// <summary>Checks argument syntax and delegates range errors to server configuration validation.</summary>
-    /// <param name="flags">Invalid arguments.</param>
-    /// <param name="error">Expected diagnostic.</param>
-    /// <param name="cancellationToken">Test cancellation.</param>
-    [Test]
-    [Arguments("--resp-port 65536", "RESP port must be between")]
-    [Arguments("--expiration-sweep-interval-ms 0", "ExpirationSweepIntervalMilliseconds must be")]
-    [Arguments("--journal-group-commit-max-wait-ms 101", "Journal GroupCommitMaxWait must be")]
-    [Arguments("--journal-group-commit-max-wait-ms 0.5", "requires a 32-bit integer")]
-    [Arguments("--resp-port", "requires a value")]
-    public async Task DoctorRejectsInvalidRuntimeOptions(string flags, string error, CancellationToken cancellationToken)
-    {
-        var (exit, output) = await Host.RunHostAsync($"exec \"{await Host.FindHostDllAsync()}\" doctor {flags}", cancellationToken);
-        _ = await Assert.That(exit).IsEqualTo(1);
-        _ = await Assert.That(output).Contains(error, StringComparison.Ordinal);
-    }
-
     /// <summary>Doctor checks memory eviction against the same file, environment and flag as run.</summary>
     /// <param name="fileEnabled">Whether accounting is enabled in the selected file.</param>
     /// <param name="environment">The environment override in the child process.</param>
@@ -123,6 +79,41 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         _ = await Assert.That(output).Contains("[Squirix.Server] Doctor", StringComparison.Ordinal);
     }
 
+    /// <summary>The offline command must not create or overwrite a probe before refusing unknown data.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DoctorPreservesUnrecognizedVolume(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-doctor-unknown");
+        var settings = await WriteSettingsAsync(dir, 3, cancellationToken);
+        var data = Directory.CreateDirectory(Path.Join(dir, "data"));
+        var probe = Path.Join(data.FullName, ".squirix-doctor-probe");
+        await File.WriteAllTextAsync(probe, "preserve", cancellationToken);
+
+        var (exit, output) = await Host.RunDoctorAsync(settings, null, true, cancellationToken);
+        _ = await Assert.That(exit).IsEqualTo(1);
+        _ = await Assert.That(output).Contains("Missing range cluster descriptor", StringComparison.Ordinal);
+        _ = await Assert.That(await File.ReadAllTextAsync(probe, cancellationToken)).IsEqualTo("preserve");
+        _ = await Assert.That(data.GetFileSystemInfos().Length).IsEqualTo(1);
+    }
+
+    /// <summary>Checks argument syntax and delegates range errors to server configuration validation.</summary>
+    /// <param name="flags">Invalid arguments.</param>
+    /// <param name="error">Expected diagnostic.</param>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    [Arguments("--resp-port 65536", "RESP port must be between")]
+    [Arguments("--expiration-sweep-interval-ms 0", "ExpirationSweepIntervalMilliseconds must be")]
+    [Arguments("--journal-group-commit-max-wait-ms 101", "Journal GroupCommitMaxWait must be")]
+    [Arguments("--journal-group-commit-max-wait-ms 0.5", "requires a 32-bit integer")]
+    [Arguments("--resp-port", "requires a value")]
+    public async Task DoctorRejectsInvalidRuntimeOptions(string flags, string error, CancellationToken cancellationToken)
+    {
+        var (exit, output) = await Host.RunHostAsync($"exec \"{await Host.FindHostDllAsync()}\" doctor {flags}", cancellationToken);
+        _ = await Assert.That(exit).IsEqualTo(1);
+        _ = await Assert.That(output).Contains(error, StringComparison.Ordinal);
+    }
+
     /// <summary>Verifies doctor without a data directory reads catalog metadata in the default data directory hosting uses and exits with code 1.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -141,6 +132,33 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         _ = await Assert.That(output).Contains($"  Persistence: enabled (data dir: {dataDir}, default)", StringComparison.Ordinal);
         _ = await Assert.That(output).Contains("fingerprint MISMATCH", StringComparison.Ordinal);
         _ = await Assert.That(output).Contains(MismatchError, StringComparison.Ordinal);
+    }
+
+    /// <summary>Checks the effective port and durations loaded by the standalone host.</summary>
+    /// <param name="flags">Explicit command-line overrides.</param>
+    /// <param name="port">Expected RESP port.</param>
+    /// <param name="interval">Expected expiration sweep interval.</param>
+    /// <param name="wait">Expected group commit wait.</param>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    [Arguments("", 6381, 350, 8)]
+    [Arguments("--resp-port 0 --expiration-sweep-interval-ms -1 --journal-group-commit-max-wait-ms 0", 0, -1, 0)]
+    [Arguments("--expiration-sweep-interval-ms 1 --journal-group-commit-max-wait-ms 100", 6381, 1, 100)]
+    public async Task DoctorReportsEffectiveRuntimeOptions(string flags, int port, int interval, int wait, CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-cli-settings");
+        var path = Path.Join(dir, "settings.json");
+        const string settings = """{"Squirix":{"Resp":{"Port":6381},"Cluster":{"ExpirationSweepIntervalMilliseconds":350,"Journal":{"GroupCommitMaxWait":"00:00:00.008"}}}}""";
+        await File.WriteAllTextAsync(path, settings, cancellationToken);
+        var (exit, output) = await Host.RunHostAsync($"exec \"{await Host.FindHostDllAsync()}\" doctor --settings \"{path}\" {flags}", cancellationToken);
+        _ = await Assert.That(exit).IsEqualTo(0);
+        _ = await Assert.That(output).Contains(string.Create(CultureInfo.InvariantCulture, $"RESP port: {port}{Environment.NewLine}"), StringComparison.Ordinal);
+        _ = await Assert.That(output).Contains(
+            string.Create(CultureInfo.InvariantCulture, $"Expiration sweep interval (ms): {interval}{Environment.NewLine}"),
+            StringComparison.Ordinal);
+        _ = await Assert.That(output).Contains(
+            string.Create(CultureInfo.InvariantCulture, $"Journal group commit max wait (ms): {wait}{Environment.NewLine}"),
+            StringComparison.Ordinal);
     }
 
     /// <summary>Verifies doctor reports an empty RF&gt;1 data directory as not activated and exits with code 0.</summary>
@@ -177,24 +195,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         _ = await Assert.That(Directory.Exists(dataDir)).IsFalse();
         _ = await Assert.That(output).Contains("  Replication: not activated", StringComparison.Ordinal);
         _ = await Assert.That(output).DoesNotContain("Error:", StringComparison.Ordinal);
-    }
-
-    /// <summary>The offline command must not create or overwrite a probe before refusing unknown data.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DoctorPreservesUnrecognizedVolume(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-doctor-unknown");
-        var settings = await WriteSettingsAsync(dir, 3, cancellationToken);
-        var data = Directory.CreateDirectory(Path.Join(dir, "data"));
-        var probe = Path.Join(data.FullName, ".squirix-doctor-probe");
-        await File.WriteAllTextAsync(probe, "preserve", cancellationToken);
-
-        var (exit, output) = await Host.RunDoctorAsync(settings, null, true, cancellationToken);
-        _ = await Assert.That(exit).IsEqualTo(1);
-        _ = await Assert.That(output).Contains("Missing range cluster descriptor", StringComparison.Ordinal);
-        _ = await Assert.That(await File.ReadAllTextAsync(probe, cancellationToken)).IsEqualTo("preserve");
-        _ = await Assert.That(data.GetFileSystemInfos().Length).IsEqualTo(1);
     }
 
     /// <summary>Verifies doctor reports a group fingerprint disagreeing with settings and exits with code 1.</summary>

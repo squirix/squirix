@@ -21,18 +21,18 @@ internal static class ReplicaGroupCommitterTransfer
         /// <param name="frozen">The range physical image owned by this transfer pass.</param>
         /// <returns>The snapshot with <see cref="ReplicaTransferOutcome.Transferred" />, or the reason nothing was captured and no hold was taken.</returns>
         /// <remarks>
-        /// <para>
-        /// One step under the commit gate: no write appends, commits or applies between the checks and the capture. The committer must be started
-        /// on the pipeline of the target and lead its term: an elected leader holds a tenure of the term, the log is in it, and the election
-        /// state says leader in it with no higher term observed; a statically led group passes the static term check. Nothing may wait to
-        /// be applied, the outcomes of the log must be rebuilt, and the applied index is made durable (one flush) so the snapshot is taken
-        /// at the applied index of memory. The capture itself refuses an index of zero, a copy that is not complete and an entry without a
-        /// known outcome.
-        /// </para>
-        /// <para>
-        /// Authority is not asked for: a leader whose only other live member needs the transfer cannot get authority without it. Everything
-        /// captured is committed data, since the applied index never passes the commit index.
-        /// </para>
+        ///     <para>
+        ///     One step under the commit gate: no write appends, commits or applies between the checks and the capture. The committer must be started
+        ///     on the pipeline of the target and lead its term: an elected leader holds a tenure of the term, the log is in it, and the election
+        ///     state says leader in it with no higher term observed; a statically led group passes the static term check. Nothing may wait to
+        ///     be applied, the outcomes of the log must be rebuilt, and the applied index is made durable (one flush) so the snapshot is taken
+        ///     at the applied index of memory. The capture itself refuses an index of zero, a copy that is not complete and an entry without a
+        ///     known outcome.
+        ///     </para>
+        ///     <para>
+        ///     Authority is not asked for: a leader whose only other live member needs the transfer cannot get authority without it. Everything
+        ///     captured is committed data, since the applied index never passes the commit index.
+        ///     </para>
         /// </remarks>
         internal async Task<(ReplicaTransferOutcome Outcome, GroupSnapshot Snapshot)> CaptureForTransferAsync(
             (IReplicaCommitPipeline Pipeline, ulong Term) target,
@@ -46,11 +46,13 @@ internal static class ReplicaGroupCommitterTransfer
             committer.ThrowIfDisposed();
             using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
             committer.ThrowIfDisposed();
-            if (!committer.Registry.TryGetLog(committer.GroupId, out var log) || !ReferenceEquals(committer.RunningPipeline, target.Pipeline) || committer.Coordinator is not { } coordinator)
+            if (!committer.Registry.TryGetLog(committer.GroupId, out var log) || !ReferenceEquals(committer.RunningPipeline, target.Pipeline) ||
+                committer.Coordinator is not { } coordinator)
                 return (ReplicaTransferOutcome.NotLeading, default);
 
             var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-            var refusal = committer.LeadershipRefusal(in status, target.Term) ?? await committer.ApplyRefusalAsync(log, (coordinator, status.CommitIndex), durability, cancellationToken).ConfigureAwait(false);
+            var refusal = committer.LeadershipRefusal(in status, target.Term) ??
+                          await committer.ApplyRefusalAsync(log, (coordinator, status.CommitIndex), durability, cancellationToken).ConfigureAwait(false);
             if (refusal is { } refused)
                 return (refused, default);
 
@@ -87,6 +89,33 @@ internal static class ReplicaGroupCommitterTransfer
             return (ReplicaTransferOutcome.Transferred, snapshot);
         }
 
+        /// <summary>Flushes the applied index once nothing waits to be applied and the idempotency outcomes of the log are rebuilt.</summary>
+        /// <param name="log">The owned group log.</param>
+        /// <param name="committed">The running coordinator and the durable commit index of the log.</param>
+        /// <param name="durability">The node cache journal whose frames the applies appended.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>The reason the state cannot be captured yet, or <see langword="null" /> once the durable applied index is the one of memory.</returns>
+        /// <remarks>
+        /// Runs under the commit gate. Nothing committed may wait to be applied: the applied index of memory is the commit index of the log and of
+        /// the coordinator. An uncommitted tail, such as the leader-term entry of a leadership without authority, does not wait for an apply.
+        /// </remarks>
+        private async Task<ReplicaTransferOutcome?> ApplyRefusalAsync(
+            IFollowerLog log,
+            (ReplicaCommitCoordinator Coordinator, ulong CommitIndex) committed,
+            IJournalDurabilityCoordinator durability,
+            CancellationToken cancellationToken)
+        {
+            var applied = committer.Applier.AppliedIndex;
+            if (committed.CommitIndex != applied || committed.Coordinator.CommitIndex != applied)
+                return ReplicaTransferOutcome.PendingApply;
+
+            if (!log.Idempotency.OutcomesRebuilt)
+                return ReplicaTransferOutcome.UnresolvedOutcome;
+
+            await committer.Applier.FlushAsync(log, durability, cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+
         private async Task<ReplicaTransferOutcome?> CaptureRangeAsync(
             (IReplicaCommitPipeline Pipeline, ulong Term) target,
             Guid cluster,
@@ -96,8 +125,7 @@ internal static class ReplicaGroupCommitterTransfer
             CancellationToken cancellationToken)
         {
             var prefix = committer.Applier.RangePrefix;
-            if (prefix == null || frozen == null || snapshot.RangeImage.IsEmpty ||
-                snapshot.LastIncludedIndex != snapshot.CommitIndex || snapshot.LastIncludedTerm > target.Term ||
+            if (prefix == null || frozen == null || snapshot.RangeImage.IsEmpty || snapshot.LastIncludedIndex != snapshot.CommitIndex || snapshot.LastIncludedTerm > target.Term ||
                 snapshot.VotingConfiguration is not { } voting || !string.Equals(prefix.Image.Group.ToString("N"), snapshot.GroupId, StringComparison.Ordinal) ||
                 !prefix.Matches(cluster, prefix.Image.Group, voting.Index, new HandoffLogPosition(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm)) ||
                 !await frozen.CaptureAsync(prefix, snapshot.RangeImage, cancellationToken).ConfigureAwait(false))
@@ -109,29 +137,6 @@ internal static class ReplicaGroupCommitterTransfer
             return ReferenceEquals(prefix, committer.Applier.RangePrefix) && committer.Applier.AppliedIndex == snapshot.LastIncludedIndex
                 ? null
                 : ReplicaTransferOutcome.PendingApply;
-        }
-
-        /// <summary>Flushes the applied index once nothing waits to be applied and the idempotency outcomes of the log are rebuilt.</summary>
-        /// <param name="log">The owned group log.</param>
-        /// <param name="committed">The running coordinator and the durable commit index of the log.</param>
-        /// <param name="durability">The node cache journal whose frames the applies appended.</param>
-        /// <param name="cancellationToken">Cancellation token.</param>
-        /// <returns>The reason the state cannot be captured yet, or <see langword="null" /> once the durable applied index is the one of memory.</returns>
-        /// <remarks>
-        /// Runs under the commit gate. Nothing committed may wait to be applied: the applied index of memory is the commit index of the log and of
-        /// the coordinator. An uncommitted tail, such as the leader-term entry of a leadership without authority, does not wait for an apply.
-        /// </remarks>
-        private async Task<ReplicaTransferOutcome?> ApplyRefusalAsync(IFollowerLog log, (ReplicaCommitCoordinator Coordinator, ulong CommitIndex) committed, IJournalDurabilityCoordinator durability, CancellationToken cancellationToken)
-        {
-            var applied = committer.Applier.AppliedIndex;
-            if (committed.CommitIndex != applied || committed.Coordinator.CommitIndex != applied)
-                return ReplicaTransferOutcome.PendingApply;
-
-            if (!log.Idempotency.OutcomesRebuilt)
-                return ReplicaTransferOutcome.UnresolvedOutcome;
-
-            await committer.Applier.FlushAsync(log, durability, cancellationToken).ConfigureAwait(false);
-            return null;
         }
 
         /// <summary>Tells whether this committer leads the term of the follower's pipeline right now.</summary>

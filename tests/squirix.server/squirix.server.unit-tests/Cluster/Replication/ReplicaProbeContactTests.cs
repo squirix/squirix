@@ -16,28 +16,27 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class ReplicaProbeContactTests
 {
-    /// <summary>
-    /// A follower that answered a start probe from its log counts as in contact with the elected leader; an unreachable or refusing one
-    /// does not.
-    /// </summary>
-    /// <returns>An asynchronous operation.</returns>
+    /// <summary>An already received probe reply ages while the round waits for a different replica.</summary>
     [Test]
-    public async Task ProbeAnswersCountAsContact()
+    public async Task FastProbeContactExpiresDuringRound()
     {
         var time = new FakeTimeProvider();
         var options = new ElectionTimerOptions { ElectionTimeout = TimeSpan.FromMilliseconds(500), JitterSeed = 5UL };
-        var state = new ReplicaGroupState(5, options, time);
+        var state = new ReplicaGroupState(3, options, time);
         state.SetElectionDriven(true);
-        _ = state.BecomeLeader(2UL);
+        _ = state.BecomeLeader(1UL);
         time.Advance(options.ElectionTimeout);
+        var followers = new ScriptedFollowers();
+        followers.Answer("n2", new FollowerLogAppendResult(false, RefusalCodes.LogMismatch, 1, 2));
+        var slow = followers.Hang("n3");
 
-        ReplicaReadinessProbe.RecordReply(state, 1, 2UL, new FollowerLogAppendResult(false, RefusalCodes.NotReady, 2, 0));
-        var silent = state.HasQuorumContact(0, options.ElectionTimeout);
-        ReplicaReadinessProbe.RecordReply(state, 1, 2UL, new FollowerLogAppendResult(true, string.Empty, 2, 3));
-        ReplicaReadinessProbe.RecordReply(state, 2, 2UL, new FollowerLogAppendResult(false, RefusalCodes.LogMismatch, 2, 1));
+        var pending = ProbeAsync(followers, [false, true, true], int.MaxValue, CancellationToken.None, state);
+        var contactWhileWaiting = state.HasQuorumContact(0, options.ElectionTimeout);
+        time.Advance(options.ElectionTimeout);
+        slow.SetResult(new FollowerLogAppendResult(false, RefusalCodes.NotReady, 1, 0));
+        _ = await pending;
 
-        _ = await Assert.That(silent).IsFalse();
-        _ = await Assert.That(state.HasQuorumContact(0, options.ElectionTimeout)).IsTrue();
+        _ = await Assert.That((contactWhileWaiting, state.HasQuorumContact(0, options.ElectionTimeout))).IsEqualTo((true, false));
     }
 
     /// <summary>An incomplete follower can renew contact only for a probe whose term is at least the follower's term.</summary>
@@ -59,8 +58,32 @@ public sealed class ReplicaProbeContactTests
 
         var results = await ProbeAsync(followers, [false, true, false], 1, CancellationToken.None, state);
 
-        _ = await Assert.That((results[1].Kind, state.HasQuorumContact(0, options.ElectionTimeout)))
-                        .IsEqualTo((ReplicaProbeKind.Incomplete, expectedContact));
+        _ = await Assert.That((results[1].Kind, state.HasQuorumContact(0, options.ElectionTimeout))).IsEqualTo((ReplicaProbeKind.Incomplete, expectedContact));
+    }
+
+    /// <summary>A joint readiness probe waits for both voting sets and cancels an unneeded request.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task JointProbeRequiresBothMajorities(CancellationToken cancellationToken)
+    {
+        var followers = new ScriptedFollowers();
+        var silent = followers.Hang("n2");
+        followers.Answer("n3", new FollowerLogAppendResult(true, string.Empty, 2, 4));
+        var incoming = followers.Hang("n4");
+        var voting = new ReplicaVotingConfiguration(4, 0b0111, 0b1110);
+        var header = new ReplicaRpcHeader("group", default, 1, 2, "n1", "n1");
+        var leader = new FollowerLogStatus("group", default, 1, 2, string.Empty, 4, 2, 3, 3, FollowerLogReadiness.Ready, GroupMemberState.Complete);
+        var budget = new ReplicaProbeBudget(TimeSpan.FromSeconds(30), int.MaxValue, voting, 1);
+
+        var round = ReplicaReadinessProbe.ProbeAllAsync(followers.Gateway, ([false, true, true, true], ["n1", "n2", "n3", "n4"]), header, leader, budget, null, cancellationToken);
+        _ = await Assert.That(round.IsCompleted).IsFalse();
+        _ = await Assert.That(incoming.Task.IsCanceled).IsFalse();
+        incoming.SetResult(new FollowerLogAppendResult(false, RefusalCodes.LogMismatch, 2, 3));
+        var results = await round.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That((results[1].Kind, results[2].Kind, results[3].Kind))
+                        .IsEqualTo((ReplicaProbeKind.Unreachable, ReplicaProbeKind.Accepted, ReplicaProbeKind.LogMismatch));
+        _ = await Assert.That(silent.Task.IsCanceled).IsTrue();
     }
 
     /// <summary>A newer term in a probe refusal revokes authority while an older-term contact and a pending probe still exist.</summary>
@@ -90,51 +113,27 @@ public sealed class ReplicaProbeContactTests
         _ = await Assert.That(state.HasAuthority).IsFalse();
     }
 
-    /// <summary>A joint readiness probe waits for both voting sets and cancels an unneeded request.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>
+    /// A follower that answered a start probe from its log counts as in contact with the elected leader; an unreachable or refusing one
+    /// does not.
+    /// </summary>
+    /// <returns>An asynchronous operation.</returns>
     [Test]
-    public async Task JointProbeRequiresBothMajorities(CancellationToken cancellationToken)
-    {
-        var followers = new ScriptedFollowers();
-        var silent = followers.Hang("n2");
-        followers.Answer("n3", new FollowerLogAppendResult(true, string.Empty, 2, 4));
-        var incoming = followers.Hang("n4");
-        var voting = new ReplicaVotingConfiguration(4, 0b0111, 0b1110);
-        var header = new ReplicaRpcHeader("group", default, 1, 2, "n1", "n1");
-        var leader = new FollowerLogStatus("group", default, 1, 2, string.Empty, 4, 2, 3, 3, FollowerLogReadiness.Ready, GroupMemberState.Complete);
-        var budget = new ReplicaProbeBudget(TimeSpan.FromSeconds(30), int.MaxValue, voting, 1);
-
-        var round = ReplicaReadinessProbe.ProbeAllAsync(followers.Gateway, ([false, true, true, true], ["n1", "n2", "n3", "n4"]), header, leader, budget, null, cancellationToken);
-        _ = await Assert.That(round.IsCompleted).IsFalse();
-        _ = await Assert.That(incoming.Task.IsCanceled).IsFalse();
-        incoming.SetResult(new FollowerLogAppendResult(false, RefusalCodes.LogMismatch, 2, 3));
-        var results = await round.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That((results[1].Kind, results[2].Kind, results[3].Kind))
-                        .IsEqualTo((ReplicaProbeKind.Unreachable, ReplicaProbeKind.Accepted, ReplicaProbeKind.LogMismatch));
-        _ = await Assert.That(silent.Task.IsCanceled).IsTrue();
-    }
-
-    /// <summary>An already received probe reply ages while the round waits for a different replica.</summary>
-    [Test]
-    public async Task FastProbeContactExpiresDuringRound()
+    public async Task ProbeAnswersCountAsContact()
     {
         var time = new FakeTimeProvider();
         var options = new ElectionTimerOptions { ElectionTimeout = TimeSpan.FromMilliseconds(500), JitterSeed = 5UL };
-        var state = new ReplicaGroupState(3, options, time);
+        var state = new ReplicaGroupState(5, options, time);
         state.SetElectionDriven(true);
-        _ = state.BecomeLeader(1UL);
+        _ = state.BecomeLeader(2UL);
         time.Advance(options.ElectionTimeout);
-        var followers = new ScriptedFollowers();
-        followers.Answer("n2", new FollowerLogAppendResult(false, RefusalCodes.LogMismatch, 1, 2));
-        var slow = followers.Hang("n3");
 
-        var pending = ProbeAsync(followers, [false, true, true], int.MaxValue, CancellationToken.None, state);
-        var contactWhileWaiting = state.HasQuorumContact(0, options.ElectionTimeout);
-        time.Advance(options.ElectionTimeout);
-        slow.SetResult(new FollowerLogAppendResult(false, RefusalCodes.NotReady, 1, 0));
-        _ = await pending;
+        ReplicaReadinessProbe.RecordReply(state, 1, 2UL, new FollowerLogAppendResult(false, RefusalCodes.NotReady, 2, 0));
+        var silent = state.HasQuorumContact(0, options.ElectionTimeout);
+        ReplicaReadinessProbe.RecordReply(state, 1, 2UL, new FollowerLogAppendResult(true, string.Empty, 2, 3));
+        ReplicaReadinessProbe.RecordReply(state, 2, 2UL, new FollowerLogAppendResult(false, RefusalCodes.LogMismatch, 2, 1));
 
-        _ = await Assert.That((contactWhileWaiting, state.HasQuorumContact(0, options.ElectionTimeout))).IsEqualTo((true, false));
+        _ = await Assert.That(silent).IsFalse();
+        _ = await Assert.That(state.HasQuorumContact(0, options.ElectionTimeout)).IsTrue();
     }
 }

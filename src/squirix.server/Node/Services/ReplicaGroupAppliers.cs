@@ -27,9 +27,9 @@ namespace Squirix.Server.Node.Services;
 internal sealed class ReplicaGroupAppliers
 {
     private readonly ConcurrentDictionary<string, ReplicaGroupApplier> _appliers = new(StringComparer.Ordinal);
-    private readonly ReplicaGroupRegistry _registry;
     private readonly Func<CatalogCheckpoint?>? _catalog;
     private readonly Func<string, ReplicaGroupApplier> _create;
+    private readonly ReplicaGroupRegistry _registry;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupAppliers" /> class.</summary>
     /// <param name="registry">Replica group registry of this node; each of its groups gets an applier.</param>
@@ -79,12 +79,14 @@ internal sealed class ReplicaGroupAppliers
     /// <summary>Gets the identifiers of the served groups, in registry order.</summary>
     internal IReadOnlyList<string> GroupIds => _registry.GroupIds;
 
-    internal RangeTelemetry? Telemetry { get; init; }
+    /// <summary>Gets the identifier of this node, the node label of the metrics.</summary>
+    internal string NodeId { get; }
 
     internal RangeHostWork RangeWork { get; }
 
-    /// <summary>Gets the identifier of this node, the node label of the metrics.</summary>
-    internal string NodeId { get; }
+    internal RangeTelemetry? Telemetry { get; init; }
+
+    internal void AttachCatalog(CatalogReplicaState catalog) => _appliers.GetOrAdd(CatalogLogCommand.GroupId, _create).Catalog = catalog;
 
     /// <summary>Gets the applier of a served group.</summary>
     /// <param name="groupId">Replica group identifier.</param>
@@ -93,20 +95,6 @@ internal sealed class ReplicaGroupAppliers
     internal ReplicaGroupApplier For(string groupId) => _registry.ExplicitMetadataGenesis && _registry.TryGetLog(groupId, out _)
         ? _appliers.GetOrAdd(groupId, _create)
         : _appliers[groupId];
-
-    internal async Task WaitForReplayEffectsAsync(CancellationToken token)
-    {
-        if (!_registry.EntryPolicy.IsDynamic)
-            return;
-
-        foreach (var (_, applier) in _appliers)
-        {
-            using var settled = await applier.ReplayEffectGate.LockAsync(token).ConfigureAwait(false);
-        }
-    }
-
-    internal void AttachCatalog(CatalogReplicaState catalog) =>
-        _appliers.GetOrAdd(CatalogLogCommand.GroupId, _create).Catalog = catalog;
 
     internal async Task PersistRangeSourceAsync(RangeTransferRecord activation, CancellationToken token)
     {
@@ -124,10 +112,20 @@ internal sealed class ReplicaGroupAppliers
         {
             // Registration can lag the catalog during restart. Only a current placement can prove the source is remote.
             var group = activation.Identity.Parent.Owner;
-            if (_catalog?.Invoke() is not { } catalog || catalog.ClusterId != activation.Identity.Cluster ||
-                activation.Decision is not { } decision || catalog.Revision < decision.Index ||
-                (!RangeGroupLifecycle.IsRetired(catalog, group) && catalog.Groups?.FindPlacement(group)?.IsAssigned(NodeId) != false))
+            if (_catalog?.Invoke() is not { } catalog || catalog.ClusterId != activation.Identity.Cluster || activation.Decision is not { } decision ||
+                catalog.Revision < decision.Index || (!RangeGroupLifecycle.IsRetired(catalog, group) && catalog.Groups?.FindPlacement(group)?.IsAssigned(NodeId) != false))
                 throw new ReplicaUnseededException("Waiting for the range source assignment and local journal.");
+        }
+    }
+
+    internal async Task WaitForReplayEffectsAsync(CancellationToken token)
+    {
+        if (!_registry.EntryPolicy.IsDynamic)
+            return;
+
+        foreach (var (_, applier) in _appliers)
+        {
+            using var settled = await applier.ReplayEffectGate.LockAsync(token).ConfigureAwait(false);
         }
     }
 

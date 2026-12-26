@@ -23,9 +23,9 @@ internal sealed class VerifiedPeerCertificates
 {
     private readonly PeerChainCache _chains;
     private readonly TimeProvider _clock;
+    private readonly Func<string, bool?>? _isAdmitted;
     private readonly IServerLogger _logger;
     private readonly string[] _nodeIds;
-    private readonly Func<string, bool?>? _isAdmitted;
     private readonly ConditionalWeakTable<X509Certificate2, Verdict> _verdicts = [];
 
     /// <summary>Initializes a new instance of the <see cref="VerifiedPeerCertificates" /> class.</summary>
@@ -56,11 +56,18 @@ internal sealed class VerifiedPeerCertificates
     /// <param name="isAdmitted">Consults committed catalog membership for an authenticated dynamic peer.</param>
     /// <returns>The verifier, or <see langword="null" /> when <paramref name="mtls" /> is not enabled.</returns>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
-    internal static VerifiedPeerCertificates? CreateIfEnabled(TopologyOptions cluster, MtlsCertificate mtls, TimeProvider clock, IServerLogger logger, Func<string, bool?>? isAdmitted = null)
+    internal static VerifiedPeerCertificates? CreateIfEnabled(
+        TopologyOptions cluster,
+        MtlsCertificate mtls,
+        TimeProvider clock,
+        IServerLogger logger,
+        Func<string, bool?>? isAdmitted = null)
     {
         ArgumentNullException.ThrowIfNull(cluster);
         ArgumentNullException.ThrowIfNull(mtls);
-        return mtls is { Enabled: true, PeerChains: { } peerChains } ? new VerifiedPeerCertificates(peerChains, MtlsTopology.GetRemotePeerNodeIds(cluster), clock, logger, isAdmitted) : null;
+        return mtls is { Enabled: true, PeerChains: { } peerChains }
+            ? new VerifiedPeerCertificates(peerChains, MtlsTopology.GetRemotePeerNodeIds(cluster), clock, logger, isAdmitted)
+            : null;
     }
 
     /// <summary>Checks a peer certificate against the cluster trust root and the configured peers, consulting the chain cache only the first time.</summary>

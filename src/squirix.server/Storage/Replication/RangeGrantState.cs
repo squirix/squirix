@@ -10,16 +10,9 @@ namespace Squirix.Server.Storage.Replication;
 /// <param name="Effective">The current allocation.</param>
 /// <param name="Charged">The number of charged keys.</param>
 /// <param name="History">The ordered participant history.</param>
-internal sealed record RangeGrantState(
-    string Cache,
-    ulong Configuration,
-    int Capacity,
-    int Initial,
-    int Effective,
-    int Charged,
-    RangeGrantOperation[] History)
+internal sealed record RangeGrantState(string Cache, ulong Configuration, int Capacity, int Initial, int Effective, int Charged, RangeGrantOperation[] History)
 {
-    internal RangeOccupiedMove[] Occupied { get; init; } = [];
-
     internal ImmutableSortedSet<string> Keys { get; init; } = ImmutableSortedSet.Create(RangeChargedKeys.Order);
+
+    internal RangeOccupiedMove[] Occupied { get; init; } = [];
 }

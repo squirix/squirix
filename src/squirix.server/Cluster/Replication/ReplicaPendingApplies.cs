@@ -139,7 +139,12 @@ internal sealed class ReplicaPendingApplies
             // so resolve them: a same-identity retry replays the outcome instead of staying unknown until the record ages out.
             // An own entry of a run drops its operation even when its record is gone, as nothing is left to wait for.
             // Control entries answer no client retry. Release their pins before any post-apply hook can fail.
-            var resolved = (foreign || resolveOwn || pending.IsControlRecord) && _idempotency.TryResolve(pending.OperationScope, pending.OperationId, outcome, pending.LogIndex, pending.Term);
+            var resolved = (foreign || resolveOwn || pending.IsControlRecord) && _idempotency.TryResolve(
+                pending.OperationScope,
+                pending.OperationId,
+                outcome,
+                pending.LogIndex,
+                pending.Term);
             if (resolved || (resolveOwn && !foreign))
                 _resolved(pending);
         }

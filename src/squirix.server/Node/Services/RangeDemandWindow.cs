@@ -2,8 +2,7 @@ using System;
 
 namespace Squirix.Server.Node.Services;
 
-internal sealed record RangeDemandWindow(
-    RangeSamplingPolicy Policy, long Sequence, long Started, long Ended, bool Complete, RangeDemand[] Rows)
+internal sealed record RangeDemandWindow(RangeSamplingPolicy Policy, long Sequence, long Started, long Ended, bool Complete, RangeDemand[] Rows)
 {
     internal RangeConfidence Confidence(RangeDemand? row, TimeProvider clock, long now)
     {

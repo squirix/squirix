@@ -15,18 +15,9 @@ namespace Squirix.Server.Storage.Replication;
 /// <param name="Position">The committed log position.</param>
 /// <param name="CutoffUtcTicks">The committed collection cutoff in UTC ticks.</param>
 /// <param name="PreviousBatch">The preceding batch identifier for continuation records.</param>
-internal sealed record RangeRetryRecord(
-    Guid Cluster,
-    Guid Group,
-    ulong Configuration,
-    HandoffLogPosition Position,
-    long CutoffUtcTicks,
-    Guid PreviousBatch = default)
+internal sealed record RangeRetryRecord(Guid Cluster, Guid Group, ulong Configuration, HandoffLogPosition Position, long CutoffUtcTicks, Guid PreviousBatch = default)
 {
     private const byte Collection = 0x81;
-
-    internal static bool HasMarker(ReadOnlySpan<byte> payload) =>
-        payload.Length >= 8 && payload.StartsWith("SQR3"u8) && payload[7] == Collection;
 
     internal static RangeRetryRecord Decode(ReadOnlySpan<byte> payload)
     {
@@ -42,6 +33,8 @@ internal sealed record RangeRetryRecord(
         item.Validate();
         return item;
     }
+
+    internal static bool HasMarker(ReadOnlySpan<byte> payload) => payload.Length >= 8 && payload.StartsWith("SQR3"u8) && payload[7] == Collection;
 
     internal byte[] Encode()
     {
@@ -67,9 +60,8 @@ internal sealed record RangeRetryRecord(
 
     private void Validate()
     {
-        if (Cluster == Guid.Empty || Group == Guid.Empty || Cluster == Guid.AllBitsSet || Group == Guid.AllBitsSet ||
-            PreviousBatch == Guid.AllBitsSet || Configuration == 0 || !Position.IsValid() || Position.Index <= Configuration ||
-            CutoffUtcTicks < DateTime.UnixEpoch.Ticks || CutoffUtcTicks > DateTime.MaxValue.Ticks)
+        if (Cluster == Guid.Empty || Group == Guid.Empty || Cluster == Guid.AllBitsSet || Group == Guid.AllBitsSet || PreviousBatch == Guid.AllBitsSet || Configuration == 0 ||
+            !Position.IsValid() || Position.Index <= Configuration || CutoffUtcTicks < DateTime.UnixEpoch.Ticks || CutoffUtcTicks > DateTime.MaxValue.Ticks)
             throw new InvalidDataException("Invalid range receipt collection.");
     }
 }

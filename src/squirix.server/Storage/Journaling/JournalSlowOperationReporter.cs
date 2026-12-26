@@ -79,8 +79,8 @@ internal sealed class JournalSlowOperationReporter
         // Diagnostics only: a faulty log sink must not mask the cancellation of the wait.
         // A sink failure has nowhere to go without global state, so it is discarded by design.
         _ = Isolated.Run(
-                (Logger: _logger, WaitingFor: waitingFor, IoOperation: ioOperation ?? "none", IoMs: ioMs, GateHolder: gateHolder ?? "none", GateHeldMs: gateHeldMs),
-                static state => StorageLog.JournalWaitCanceledWhileStalled(state.Logger, state.WaitingFor, state.IoOperation, state.IoMs, state.GateHolder, state.GateHeldMs));
+            (Logger: _logger, WaitingFor: waitingFor, IoOperation: ioOperation ?? "none", IoMs: ioMs, GateHolder: gateHolder ?? "none", GateHeldMs: gateHeldMs),
+            static state => StorageLog.JournalWaitCanceledWhileStalled(state.Logger, state.WaitingFor, state.IoOperation, state.IoMs, state.GateHolder, state.GateHeldMs));
     }
 
     private long ElapsedMs(long startedTimestamp) => Convert.ToInt64(_timeProvider.GetElapsedTime(startedTimestamp).TotalMilliseconds);

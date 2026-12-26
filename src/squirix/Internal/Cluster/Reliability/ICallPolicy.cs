@@ -10,7 +10,17 @@ internal interface ICallPolicy : IAsyncDisposable
 {
     void BeginDrain();
 
-    ValueTask<T> ExecuteTransportAsync<TState, T>(Func<TState, CancellationToken, long, ValueTask<T>> action, TState state, DeadlineBudget budget, Action<SquirixTransportException>? onFailure, CancellationToken cancellationToken);
+    ValueTask<T> ExecuteAsync<TState, T>(
+        Func<TState, CancellationToken, ValueTask<T>> action,
+        TState state,
+        CancellationToken cancellationToken,
+        DeadlineBudget? budget = null,
+        Action<SquirixTransportException>? onFailure = null);
 
-    ValueTask<T> ExecuteAsync<TState, T>(Func<TState, CancellationToken, ValueTask<T>> action, TState state, CancellationToken cancellationToken, DeadlineBudget? budget = null, Action<SquirixTransportException>? onFailure = null);
+    ValueTask<T> ExecuteTransportAsync<TState, T>(
+        Func<TState, CancellationToken, long, ValueTask<T>> action,
+        TState state,
+        DeadlineBudget budget,
+        Action<SquirixTransportException>? onFailure,
+        CancellationToken cancellationToken);
 }

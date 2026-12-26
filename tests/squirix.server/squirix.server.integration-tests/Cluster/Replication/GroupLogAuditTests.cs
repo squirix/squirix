@@ -32,29 +32,6 @@ public sealed class GroupLogAuditTests : NodeIntegrationTestBase
 
     private static readonly string[] Three = ["node-a", "node-b", "node-c"];
 
-    /// <summary>Writes committed through the leader, one of them retried, appear once each and identically on every member.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CommittedWritesPassTheAudit(CancellationToken cancellationToken)
-    {
-        await using var cluster = await StartClusterAsync(Three[0], Three[1], Three[2], Options("audit-writes"), cancellationToken);
-        var probe = new ClusterLeaderProbe<IntegrationStartOptions>(cluster);
-        var (leader, _) = await probe.WaitForStableLeaderAsync(Group, Three, Bound, cancellationToken);
-        var key = cluster[leader].FindKeyOwnedBy(Scope, Group);
-        var operations = new string[5];
-        for (var i = 0; i < operations.Length; i++)
-        {
-            operations[i] = Guid.NewGuid().ToString("N");
-            await CommitAsync(probe, cluster[leader], key, operations[i], cancellationToken);
-        }
-
-        await CommitAsync(probe, cluster[leader], key, operations[0], cancellationToken);
-        var report = await GroupLogAudit.RunAsync(cluster, Group, Three, Bound, cancellationToken);
-
-        _ = await Assert.That(report.ClientEntries).IsEqualTo(operations.Length);
-        _ = await Assert.That(report.SharedFrom).IsLessThanOrEqualTo(report.SharedTo);
-    }
-
     /// <summary>
     /// Writes before and after the leader stops, and a retry of an earlier write through the new leader, appear once each and identically on
     /// the two remaining members.
@@ -79,6 +56,29 @@ public sealed class GroupLogAuditTests : NodeIntegrationTestBase
         var report = await GroupLogAudit.RunAsync(cluster, Group, survivors, Bound, cancellationToken);
 
         _ = await Assert.That(report.ClientEntries).IsEqualTo(2);
+    }
+
+    /// <summary>Writes committed through the leader, one of them retried, appear once each and identically on every member.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CommittedWritesPassTheAudit(CancellationToken cancellationToken)
+    {
+        await using var cluster = await StartClusterAsync(Three[0], Three[1], Three[2], Options("audit-writes"), cancellationToken);
+        var probe = new ClusterLeaderProbe<IntegrationStartOptions>(cluster);
+        var (leader, _) = await probe.WaitForStableLeaderAsync(Group, Three, Bound, cancellationToken);
+        var key = cluster[leader].FindKeyOwnedBy(Scope, Group);
+        var operations = new string[5];
+        for (var i = 0; i < operations.Length; i++)
+        {
+            operations[i] = Guid.NewGuid().ToString("N");
+            await CommitAsync(probe, cluster[leader], key, operations[i], cancellationToken);
+        }
+
+        await CommitAsync(probe, cluster[leader], key, operations[0], cancellationToken);
+        var report = await GroupLogAudit.RunAsync(cluster, Group, Three, Bound, cancellationToken);
+
+        _ = await Assert.That(report.ClientEntries).IsEqualTo(operations.Length);
+        _ = await Assert.That(report.SharedFrom).IsLessThanOrEqualTo(report.SharedTo);
     }
 
     /// <summary>Concurrent inserts evict once on all three copies. A promoted follower chooses subsequent victims and a restarted member catches up.</summary>
@@ -128,13 +128,73 @@ public sealed class GroupLogAuditTests : NodeIntegrationTestBase
         var index = host.GetRequiredService<ReplicaGroupAppliers>().For(Group).AppliedIndex;
         foreach (var id in Three)
         {
-            await cluster[id].GetRequiredService<ReplicaGroupAppliers>().For(Group).WaitAppliedAsync(index, cancellationToken).WaitAsync(Bound, TimeProvider.System, cancellationToken);
+            await cluster[id].GetRequiredService<ReplicaGroupAppliers>().For(Group).WaitAppliedAsync(index, cancellationToken)
+                             .WaitAsync(Bound, TimeProvider.System, cancellationToken);
             _ = await Assert.That(cluster[id].GetRequiredService<ICacheStats>().EntryCount).IsEqualTo(0);
         }
 
         var audit = await GroupLogAudit.RunAsync(cluster, Group, Three, Bound, cancellationToken);
         _ = await Assert.That(audit.ClientEntries).IsEqualTo(2);
     }
+
+    /// <summary>Commits one write through the committers of a node with authority, retrying while the group is not ready to take it.</summary>
+    /// <param name="probe">The leader probe whose ledger checks election safety on every attempt.</param>
+    /// <param name="node">The node with authority.</param>
+    /// <param name="key">A key of the group.</param>
+    /// <param name="operationId">The operation identifier every attempt carries, so a retry never writes twice.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <param name="value">Optional payload for pressure tests.</param>
+    /// <returns>A task that completes once the write committed.</returns>
+    private static Task CommitAsync(
+        ClusterLeaderProbe<IntegrationStartOptions> probe,
+        ITestNodeHost node,
+        string key,
+        string operationId,
+        CancellationToken cancellationToken,
+        string? value = null) => probe.Ledger(Group).UntilValueAsync(
+        (Committers: node.GetRequiredService<ReplicaGroupCommitters>(), Key: key, OperationId: operationId, Value: value ?? operationId),
+        static async (write, token) =>
+        {
+            try
+            {
+                await write.Committers.ForKey(Scope, write.Key).CommitSetAsync(
+                    write.OperationId,
+                    Scope,
+                    write.Key,
+                    new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(write.Value) },
+                    token);
+                return true;
+            }
+            catch (ServerCallException exception) when (exception.StatusCode is FrameStatus.Unavailable or FrameStatus.ResourceExhausted)
+            {
+                return false;
+            }
+            catch (SquirixException)
+            {
+                return false;
+            }
+        },
+        "a write commits",
+        cancellationToken);
+
+    private static void ConfigureCapacity(TestServiceCollection services)
+    {
+        services.UseLruCapacity(2);
+        _ = services.RemoveAll<TriggerOptions>().AddSingleton(new TriggerOptions { SnapshotEveryNOps = 1, MinGapBetweenSnapshots = TimeSpan.Zero });
+    }
+
+    private static IntegrationStartOptions Options(string scope, bool bounded = false, bool clean = true, long? budget = null) => new()
+    {
+        ReplicaCount = 3,
+        UsePersistence = true,
+        ExtraScope = scope,
+        CleanTestDir = clean,
+        EvictionBudgetBytes = budget,
+        ServicesConfigure = bounded ? ConfigureCapacity : null,
+        AutomaticFailoverEnabled = true,
+        QuorumReadsEnabled = true,
+        ElectionTiming = new TestElectionTiming(),
+    };
 
     private static string[] OwnedKeys(ITestNodeHost host)
     {
@@ -167,57 +227,9 @@ public sealed class GroupLogAuditTests : NodeIntegrationTestBase
             foreach (var key in keys)
             {
                 var target = new CacheKey(Scope, key);
-                _ = await Assert.That(StoredValueProbe.Text(physical.RawReader.GetEntryRaw(target, token)?.Value)).IsEqualTo(StoredValueProbe.Text(expected.GetEntryRaw(target, token)?.Value));
+                _ = await Assert.That(StoredValueProbe.Text(physical.RawReader.GetEntryRaw(target, token)?.Value))
+                                .IsEqualTo(StoredValueProbe.Text(expected.GetEntryRaw(target, token)?.Value));
             }
         }
     }
-
-    /// <summary>Commits one write through the committers of a node with authority, retrying while the group is not ready to take it.</summary>
-    /// <param name="probe">The leader probe whose ledger checks election safety on every attempt.</param>
-    /// <param name="node">The node with authority.</param>
-    /// <param name="key">A key of the group.</param>
-    /// <param name="operationId">The operation identifier every attempt carries, so a retry never writes twice.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <param name="value">Optional payload for pressure tests.</param>
-    /// <returns>A task that completes once the write committed.</returns>
-    private static Task CommitAsync(ClusterLeaderProbe<IntegrationStartOptions> probe, ITestNodeHost node, string key, string operationId, CancellationToken cancellationToken, string? value = null) =>
-        probe.Ledger(Group).UntilValueAsync(
-            (Committers: node.GetRequiredService<ReplicaGroupCommitters>(), Key: key, OperationId: operationId, Value: value ?? operationId),
-            static async (write, token) =>
-            {
-                try
-                {
-                    await write.Committers.ForKey(Scope, write.Key).CommitSetAsync(write.OperationId, Scope, write.Key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(write.Value) }, token);
-                    return true;
-                }
-                catch (ServerCallException exception) when (exception.StatusCode is FrameStatus.Unavailable or FrameStatus.ResourceExhausted)
-                {
-                    return false;
-                }
-                catch (SquirixException)
-                {
-                    return false;
-                }
-            },
-            "a write commits",
-            cancellationToken);
-
-    private static void ConfigureCapacity(TestServiceCollection services)
-    {
-        services.UseLruCapacity(2);
-        _ = services.RemoveAll<TriggerOptions>().AddSingleton(new TriggerOptions { SnapshotEveryNOps = 1, MinGapBetweenSnapshots = TimeSpan.Zero });
-    }
-
-    private static IntegrationStartOptions Options(string scope, bool bounded = false, bool clean = true, long? budget = null) => new()
-    {
-        ReplicaCount = 3,
-        UsePersistence = true,
-        ExtraScope = scope,
-        CleanTestDir = clean,
-        EvictionBudgetBytes = budget,
-        ServicesConfigure = bounded ? ConfigureCapacity : null,
-        AutomaticFailoverEnabled = true,
-        QuorumReadsEnabled = true,
-        ElectionTiming = new TestElectionTiming(),
-    };
 }

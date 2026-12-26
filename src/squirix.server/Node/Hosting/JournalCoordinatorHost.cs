@@ -16,9 +16,9 @@ namespace Squirix.Server.Node.Hosting;
 internal sealed class JournalCoordinatorHost : IAsyncDisposable
 {
     private const long BytesPerMb = 1024L * 1024L;
+    private readonly IServerLogger<JournalCoordinatorHost> _log;
 
     private readonly IServerLoggerFactory _loggerFactory;
-    private readonly IServerLogger<JournalCoordinatorHost> _log;
     private readonly TimeProvider _timeProvider;
     private IJournalCoordinator? _coordinator;
 
@@ -48,22 +48,14 @@ internal sealed class JournalCoordinatorHost : IAsyncDisposable
         // would skip the manifest ledger, the replica group registry, and its follower logs. The journal
         // itself never throws from disposal; the filter is defence in depth for any other coordinator this host is handed.
         var failure = await coordinator.DisposeAsync()
-                                       .CaptureFailureAsync(static ex => ex is TimeoutException or AggregateException or ObjectDisposedException or IOException or InvalidOperationException)
+                                       .CaptureFailureAsync(static ex =>
+                                            ex is TimeoutException or AggregateException or ObjectDisposedException or IOException or InvalidOperationException)
                                        .ConfigureAwait(false);
         if (failure != null)
             DiagnosticsLog.JournalDisposeFailedOnHostShutdown(_log, failure);
 
         _coordinator = null;
     }
-
-    /// <summary>Stops the owned journal within its own shutdown budget, so a failure to drain it reaches the caller instead of a disposal.</summary>
-    /// <returns>A task that completes when the journal is stopped.</returns>
-    /// <remarks>Rethrows whatever <see cref="IJournalCoordinatorShutdown.StopAsync" /> reports; see it for the exact contract of a retry.</remarks>
-    /// <exception cref="TimeoutException">The journal thread did not exit in time; the journal stays open until a later stop or disposal.</exception>
-    /// <exception cref="IOException">The final write or flush failed, or accepted frames were lost, so acknowledged frames may not be durable.</exception>
-    /// <exception cref="InvalidOperationException">The journal thread latched a failure, so acknowledged frames may not be durable.</exception>
-    /// <exception cref="ObjectDisposedException">The journal thread latched a failure other than a refused shutdown step.</exception>
-    internal ValueTask StopAsync() => _coordinator is IJournalCoordinatorShutdown shutdown ? shutdown.StopAsync() : ValueTask.CompletedTask;
 
     /// <summary>Replaces the owned coordinator; test seam for host disposal over a failing coordinator.</summary>
     /// <param name="coordinator">The coordinator this host owns and disposes from now on.</param>
@@ -88,9 +80,20 @@ internal sealed class JournalCoordinatorHost : IAsyncDisposable
         _coordinator = JournalCoordinatorFactory.Create(persistence, manifest, manifestStore, gate, _loggerFactory, _timeProvider, out var repairs);
         LogRepairs(repairs);
         var policy = new JournalSegmentPolicy(persistence);
-        if (!policy.LeavesHeadroomBelowHighWater)
-            StorageLog.JournalSegmentLeavesNoHeadroom(_log, Convert.ToInt32(policy.MaxSegmentBytes / BytesPerMb), Convert.ToInt32(policy.MaxTotalBytes / BytesPerMb), policy.MaxSegmentCount);
+        if (policy.LeavesHeadroomBelowHighWater)
+            return;
+        var mb = Convert.ToInt32(policy.MaxSegmentBytes / BytesPerMb);
+        StorageLog.JournalSegmentLeavesNoHeadroom(_log, mb, Convert.ToInt32(policy.MaxTotalBytes / BytesPerMb), policy.MaxSegmentCount);
     }
+
+    /// <summary>Stops the owned journal within its own shutdown budget, so a failure to drain it reaches the caller instead of a disposal.</summary>
+    /// <returns>A task that completes when the journal is stopped.</returns>
+    /// <remarks>Rethrows whatever <see cref="IJournalCoordinatorShutdown.StopAsync" /> reports; see it for the exact contract of a retry.</remarks>
+    /// <exception cref="TimeoutException">The journal thread did not exit in time; the journal stays open until a later stop or disposal.</exception>
+    /// <exception cref="IOException">The final write or flush failed, or accepted frames were lost, so acknowledged frames may not be durable.</exception>
+    /// <exception cref="InvalidOperationException">The journal thread latched a failure, so acknowledged frames may not be durable.</exception>
+    /// <exception cref="ObjectDisposedException">The journal thread latched a failure other than a refused shutdown step.</exception>
+    internal ValueTask StopAsync() => _coordinator is IJournalCoordinatorShutdown shutdown ? shutdown.StopAsync() : ValueTask.CompletedTask;
 
     private void LogRepairs(IReadOnlyList<JournalRepair> repairs)
     {

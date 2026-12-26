@@ -17,14 +17,14 @@ namespace Squirix.Server.Node.Services;
 internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDisposable
 {
     private static readonly TimeSpan RefreshWindow = TimeSpan.FromMilliseconds(200);
-    private readonly AsyncLock _gate = new();
     private readonly CatalogHostState _catalog;
+    private readonly TimeProvider _clock;
+    private readonly AsyncLock _gate = new();
     private readonly IGroupLeaderTable _leaders;
     private readonly CatalogLearnerProofObserver _observer;
-    private readonly TimeProvider _clock;
     private ClusterTopologyResponse? _cached;
-    private ulong _revision;
     private long _readAt;
+    private ulong _revision;
 
     internal CatalogTopologyDiscovery(CatalogHostState catalog, IGroupLeaderTable leaders, CatalogLearnerProofObserver observer, TimeProvider clock)
     {
@@ -60,8 +60,7 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> observe,
         CancellationToken cancellationToken)
     {
-        if (view.Membership is not { } members || view.Groups is not { } groups ||
-            view.Ranges is not { Revision: > 0 } ranges)
+        if (view.Membership is not { } members || view.Groups is not { } groups || view.Ranges is not { Revision: > 0 } ranges)
             return null;
 
         var topology = new ClusterTopologyResponse
@@ -73,14 +72,15 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         foreach (var member in members.Admissions)
         {
             var node = member.Node;
-            topology.Nodes.Add(new ClusterTopologyNode
-            {
-                NodeId = node.NodeId,
-                Incarnation = node.Incarnation.ToString("N"),
-                NativeAddress = node.NativeAddress.AbsoluteUri,
-                RespAddress = node.RespAddress.AbsoluteUri,
-                PeerAddress = node.PeerAddress.AbsoluteUri,
-            });
+            topology.Nodes.Add(
+                new ClusterTopologyNode
+                {
+                    NodeId = node.NodeId,
+                    Incarnation = node.Incarnation.ToString("N"),
+                    NativeAddress = node.NativeAddress.AbsoluteUri,
+                    RespAddress = node.RespAddress.AbsoluteUri,
+                    PeerAddress = node.PeerAddress.AbsoluteUri,
+                });
         }
 
         AddRanges(topology, ranges);
@@ -101,14 +101,15 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         topology.MapRevision = ranges.Revision;
         foreach (var route in ranges.Routes)
         {
-            topology.Ranges.Add(new ClusterTopologyRange
-            {
-                RangeId = route.Id.ToString("N"),
-                Start = Boundary(route.Start, false),
-                End = Boundary(route.End, route.End == RangeBoundaryCodec.EndOfSpace),
-                GroupId = route.Owner.ToString("N"),
-                Epoch = route.Epoch,
-            });
+            topology.Ranges.Add(
+                new ClusterTopologyRange
+                {
+                    RangeId = route.Id.ToString("N"),
+                    Start = Boundary(route.Start, false),
+                    End = Boundary(route.End, route.End == RangeBoundaryCodec.EndOfSpace),
+                    GroupId = route.Owner.ToString("N"),
+                    Epoch = route.Epoch,
+                });
         }
 
         foreach (var id in ranges.Metadata.Retired)
@@ -117,13 +118,14 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         // The hash is only a routing hint. A collision requires an exact tuple check on the server.
         foreach (var prefix in ranges.Metadata.Overlays)
         {
-            topology.Overlays.Add(new ClusterTopologyOverlay
-            {
-                Parent = prefix.Parent.ToString("N"),
-                Target = prefix.Target.ToString("N"),
-                Attempt = prefix.Attempt.ToString("N"),
-                ThroughHash = RangePartitioner.Hash(prefix.Key),
-            });
+            topology.Overlays.Add(
+                new ClusterTopologyOverlay
+                {
+                    Parent = prefix.Parent.ToString("N"),
+                    Target = prefix.Target.ToString("N"),
+                    Attempt = prefix.Attempt.ToString("N"),
+                    ThroughHash = RangePartitioner.Hash(prefix.Key),
+                });
         }
 
         return;
@@ -141,8 +143,7 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
     {
         var voters = placement.EffectiveVoters;
         var promotion = placement.EffectivePromotion;
-        if (leader is { } hint && (!voters.AsSpan().Contains(hint.NodeId) ||
-            hint.Term < (promotion?.ConfigurationTerm ?? placement.Proof!.Term)))
+        if (leader is { } hint && (!voters.AsSpan().Contains(hint.NodeId) || hint.Term < (promotion?.ConfigurationTerm ?? placement.Proof!.Term)))
             leader = null;
         var group = new ClusterTopologyGroup
         {

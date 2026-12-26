@@ -13,10 +13,10 @@ namespace Squirix.Server.Node.Services;
 internal sealed class MemoryEvictionService : NodeWorkerBase
 {
     private readonly ICacheOwner<StoredValue> _cache;
-    private readonly IMemoryPressureStateEvaluator _evaluator;
-    private readonly IRequestCache<StoredValue> _local;
-    private readonly ReplicaGroupCommitters? _groups;
     private readonly TimeProvider _clock;
+    private readonly IMemoryPressureStateEvaluator _evaluator;
+    private readonly ReplicaGroupCommitters? _groups;
+    private readonly IRequestCache<StoredValue> _local;
     private readonly IServerLogger<MemoryEvictionService> _logger;
     private int _nextGroup;
 
@@ -66,10 +66,7 @@ internal sealed class MemoryEvictionService : NodeWorkerBase
     private async Task<bool> RemoveOneAsync(CancellationToken token)
     {
         if (_groups == null)
-        {
-            return _cache.SelectPressureVictim(string.Empty) is { } key &&
-                await _local.RemoveAsync(Guid.NewGuid().ToString("N"), key, token).ConfigureAwait(false);
-        }
+            return _cache.SelectPressureVictim(string.Empty) is { } key && await _local.RemoveAsync(Guid.NewGuid().ToString("N"), key, token).ConfigureAwait(false);
 
         var leaders = _groups.LedCommitters;
         for (var i = 0; i < leaders.Count; i++)
@@ -77,8 +74,7 @@ internal sealed class MemoryEvictionService : NodeWorkerBase
             if (_nextGroup >= leaders.Count)
                 _nextGroup = 0;
             var leader = leaders[_nextGroup++];
-            if (_groups.FindAuthorized(leader.GroupId) == leader &&
-                _cache.SelectPressureVictim(leader.GroupId) is { } candidate &&
+            if (_groups.FindAuthorized(leader.GroupId) == leader && _cache.SelectPressureVictim(leader.GroupId) is { } candidate &&
                 leader.HasRangeAuthority(candidate.Namespace, candidate.Key))
                 return await leader.CommitRemoveAsync(Guid.CreateVersion7(leader.Clock.GetUtcNow()).ToString("N"), candidate.Namespace, candidate.Key, token).ConfigureAwait(false);
         }

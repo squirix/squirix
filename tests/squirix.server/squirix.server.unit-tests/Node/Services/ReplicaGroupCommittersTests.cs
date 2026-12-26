@@ -27,23 +27,32 @@ public sealed class ReplicaGroupCommittersTests : ServerUnitTestBase
 {
     private const string CacheName = "cache";
 
-    /// <summary>Each write commits in the log of the led group that owns its key, and nothing reaches the other logs.</summary>
+    /// <summary>Disposing the committers disposes every led committer, so each refuses a write afterwards.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task WriteCommitsInOwnerGroup(CancellationToken cancellationToken)
+    public async Task DisposeDisposesEveryGroup(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-led-groups-dispatch");
+        using var dir = new TempDirectory("squirix-led-groups-dispose");
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var cache = new StubCache();
-        await using var committers = LeadTwo(registry, (new ScriptedGateway(), new ScriptedGateway()), cache, TimeProvider.System);
-        var replicated = new ReplicatedCache(cache, committers);
+        var committers = LeadTwo(registry, (new ScriptedGateway(), new ScriptedGateway()), new StubCache(), TimeProvider.System);
+        await committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken);
+        await committers.For("n2").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
 
-        await replicated.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "b"), Entry("b"), cancellationToken);
-        await replicated.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "a"), Entry("a"), cancellationToken);
+        await committers.DisposeAsync();
 
-        await SequenceAssert.EqualAsync(["a"], await KeysAsync(registry, "n1", cancellationToken), StringComparer.Ordinal);
-        await SequenceAssert.EqualAsync(["b"], await KeysAsync(registry, "n2", cancellationToken), StringComparer.Ordinal);
-        _ = await Assert.That((await KeysAsync(registry, "n3", cancellationToken)).Count).IsEqualTo(0);
+        var first = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var second = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committers.For("n2").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That((first.StatusCode, first.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
+        _ = await Assert.That((second.StatusCode, second.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
     }
 
     /// <summary>A key of a group the node only follows is refused as a stale owner, and nothing is appended to any log.</summary>
@@ -66,22 +75,6 @@ public sealed class ReplicaGroupCommittersTests : ServerUnitTestBase
         _ = await Assert.That(gateway.Appends.Count).IsEqualTo(0);
     }
 
-    /// <summary>A node that leads only its own group takes every key to its committer without asking for the owner.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OwnGroupSkipsOwnerLookup(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-led-groups-own");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        await using var own = CreateGroupCommitter(registry, "n1", new ScriptedGateway(), new StubCache(), TimeProvider.System, (TimeProvider.System, null));
-
-        // The owner lookup has no setups: asking it would fail the test.
-        await using var committers = new ReplicaGroupCommitters([own], "n1", INodeLocator.Mock(MockBehavior.Strict).Object, TimeProvider.System);
-
-        _ = await Assert.That(committers.ForKey(CacheName, "c")).IsSameReferenceAs(own);
-        _ = await Assert.That((committers.Leads("n1"), committers.Leads("n2"))).IsEqualTo((true, false));
-    }
-
     /// <summary>A committer refuses the applier of another group at construction, so no group's entries are applied by a foreign driver.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -99,23 +92,38 @@ public sealed class ReplicaGroupCommittersTests : ServerUnitTestBase
         _ = await Assert.That(failure.Message).Contains("'n1'");
     }
 
-    /// <summary>Disposing the committers disposes every led committer, so each refuses a write afterwards.</summary>
+    /// <summary>A node that leads only its own group takes every key to its committer without asking for the owner.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task DisposeDisposesEveryGroup(CancellationToken cancellationToken)
+    public async Task OwnGroupSkipsOwnerLookup(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-led-groups-dispose");
+        using var dir = new TempDirectory("squirix-led-groups-own");
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var committers = LeadTwo(registry, (new ScriptedGateway(), new ScriptedGateway()), new StubCache(), TimeProvider.System);
-        await committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken);
-        await committers.For("n2").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
+        await using var own = CreateGroupCommitter(registry, "n1", new ScriptedGateway(), new StubCache(), TimeProvider.System, (TimeProvider.System, null));
 
-        await committers.DisposeAsync();
+        // The owner lookup has no setups: asking it would fail the test.
+        await using var committers = new ReplicaGroupCommitters([own], "n1", INodeLocator.Mock(MockBehavior.Strict).Object, TimeProvider.System);
 
-        var first = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var second = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committers.For("n2").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(committers.ForKey(CacheName, "c")).IsSameReferenceAs(own);
+        _ = await Assert.That((committers.Leads("n1"), committers.Leads("n2"))).IsEqualTo((true, false));
+    }
 
-        _ = await Assert.That((first.StatusCode, first.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
-        _ = await Assert.That((second.StatusCode, second.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
+    /// <summary>Each write commits in the log of the led group that owns its key, and nothing reaches the other logs.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task WriteCommitsInOwnerGroup(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-led-groups-dispatch");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var cache = new StubCache();
+        await using var committers = LeadTwo(registry, (new ScriptedGateway(), new ScriptedGateway()), cache, TimeProvider.System);
+        var replicated = new ReplicatedCache(cache, committers);
+
+        await replicated.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "b"), Entry("b"), cancellationToken);
+        await replicated.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "a"), Entry("a"), cancellationToken);
+
+        await SequenceAssert.EqualAsync(["a"], await KeysAsync(registry, "n1", cancellationToken), StringComparer.Ordinal);
+        await SequenceAssert.EqualAsync(["b"], await KeysAsync(registry, "n2", cancellationToken), StringComparer.Ordinal);
+        _ = await Assert.That((await KeysAsync(registry, "n3", cancellationToken)).Count).IsEqualTo(0);
     }
 }

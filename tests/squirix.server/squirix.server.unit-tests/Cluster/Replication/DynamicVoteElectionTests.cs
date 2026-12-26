@@ -58,13 +58,13 @@ public sealed class DynamicVoteElectionTests
         var expectations = IReplicaVoteGateway.Mock(MockBehavior.Strict);
         _ = expectations.PreVoteAsync(Arg.Any<string>(), Arg.Any<ReplicaRpcHeader>(), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
                         .ReturnsAsync((node, _, _, _, _) =>
-                        {
-                            if (!string.Equals(node, "n3", StringComparison.Ordinal))
-                                return Task.FromResult(new FollowerLogVoteResult(false, RefusalCodes.StaleLog, 1));
+                         {
+                             if (!string.Equals(node, "n3", StringComparison.Ordinal))
+                                 return Task.FromResult(new FollowerLogVoteResult(false, RefusalCodes.StaleLog, 1));
 
-                            _ = sent.TrySetResult();
-                            return reply.Task;
-                        });
+                             _ = sent.TrySetResult();
+                             return reply.Task;
+                         });
         await using var scope = await OpenAsync("n2", 3, new ReplicaVoteGatewayWithDefaults(expectations.Object));
         await SeedStableVotingAsync(scope.Log, cancellationToken);
         var election = CreateElection(scope, Three);
@@ -79,6 +79,16 @@ public sealed class DynamicVoteElectionTests
         _ = await Assert.That((await pending).Event).IsEqualTo(ElectionEvent.PreVoteLost);
         _ = await Assert.That(scope.Leadership.Calls).IsEqualTo(string.Empty);
         _ = await Assert.That((await scope.Log.GetStatusAsync(cancellationToken)).CurrentTerm).IsEqualTo(1UL);
+    }
+
+    private static async Task AppendVotingAsync(FollowerLog log, ulong index, ulong newVoters, CancellationToken cancellationToken)
+    {
+        var voting = new ReplicaVotingConfiguration(5, 0b0_0111, newVoters);
+        var config = new ReplicaVotingRecord(index, 1, ["n1", "n2", "n3", "n4", "n5"], in voting);
+        var payload = new byte[ReplicaVotingRecordCodec.Measure(config)];
+        ReplicaVotingRecordCodec.Write(config, payload);
+        var append = new FollowerLogAppendRequest("n2", 1, index - 1, index == 1 ? 0UL : 1UL, index - 1, new[] { new FollowerLogEntry(index, 1, payload) });
+        _ = await Assert.That((await log.AppendAsync(append, cancellationToken)).Success).IsTrue();
     }
 
     private static int CountTarget(ScriptedVotes votes, string node)
@@ -97,15 +107,5 @@ public sealed class DynamicVoteElectionTests
     {
         await AppendVotingAsync(log, 1, 0b0_0111, cancellationToken);
         _ = await log.AdvanceCommitAsync(1, cancellationToken);
-    }
-
-    private static async Task AppendVotingAsync(FollowerLog log, ulong index, ulong newVoters, CancellationToken cancellationToken)
-    {
-        var voting = new ReplicaVotingConfiguration(5, 0b0_0111, newVoters);
-        var config = new ReplicaVotingRecord(index, 1, ["n1", "n2", "n3", "n4", "n5"], in voting);
-        var payload = new byte[ReplicaVotingRecordCodec.Measure(config)];
-        ReplicaVotingRecordCodec.Write(config, payload);
-        var append = new FollowerLogAppendRequest("n2", 1, index - 1, index == 1 ? 0UL : 1UL, index - 1, new[] { new FollowerLogEntry(index, 1, payload) });
-        _ = await Assert.That((await log.AppendAsync(append, cancellationToken)).Success).IsTrue();
     }
 }

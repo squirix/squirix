@@ -29,42 +29,6 @@ public sealed class DataDirectoryLockTests : ServerUnitTestBase
         _ = await Assert.That(File.Exists(Path.Join(dataDir, DataDirectoryLock.LockFileName))).IsTrue();
     }
 
-    /// <summary>The operating system enforces the lock on the supported test hosts.</summary>
-    [Test]
-    public async Task AcquireReportsEnforcedLock()
-    {
-        using var root = new TempDirectory("squirix-data-dir-lock-enforced");
-
-        using var held = DataDirectoryLock.Acquire(root);
-
-        _ = await Assert.That(held.IsEnforced).IsTrue();
-    }
-
-    /// <summary>A second acquire on a held directory fails and names the directory.</summary>
-    [Test]
-    public async Task SecondAcquireFailsWhileHeld()
-    {
-        using var root = new TempDirectory("squirix-data-dir-lock-held");
-        using var first = DataDirectoryLock.Acquire(root);
-
-        var ex = NodeExceptionAssert.For<InvalidOperationException>().Throws(root.ToString(), static dir => DataDirectoryLock.Acquire(dir).Dispose());
-
-        _ = await Assert.That(ex.Message).Contains("in use by another node");
-        _ = await Assert.That(ex.Message).Contains(new DirectoryInfo(root).Name);
-    }
-
-    /// <summary>Disposing the holder releases the directory, and the lock file stays in place.</summary>
-    [Test]
-    public async Task AcquireSucceedsAfterDispose()
-    {
-        using var root = new TempDirectory("squirix-data-dir-lock-release");
-        DataDirectoryLock.Acquire(root).Dispose();
-
-        using var second = DataDirectoryLock.Acquire(root);
-
-        _ = await Assert.That(File.Exists(Path.Join(root, DataDirectoryLock.LockFileName))).IsTrue();
-    }
-
     /// <summary>Acquiring a missing directory creates every created level with 0700 and the lock file with 0600.</summary>
     [Test]
     public async Task AcquireCreatesOwnerOnlyEntries()
@@ -81,5 +45,41 @@ public sealed class DataDirectoryLockTests : ServerUnitTestBase
         _ = await Assert.That(File.GetUnixFileMode(Path.Join(dataDir, DataDirectoryLock.LockFileName))).IsEqualTo(FileEx.PrivateFileMode);
         _ = await Assert.That(File.GetUnixFileMode(dataDir)).IsEqualTo(DirectoryEx.PrivateDirectoryMode);
         _ = await Assert.That(File.GetUnixFileMode(parent)).IsEqualTo(DirectoryEx.PrivateDirectoryMode);
+    }
+
+    /// <summary>The operating system enforces the lock on the supported test hosts.</summary>
+    [Test]
+    public async Task AcquireReportsEnforcedLock()
+    {
+        using var root = new TempDirectory("squirix-data-dir-lock-enforced");
+
+        using var held = DataDirectoryLock.Acquire(root);
+
+        _ = await Assert.That(held.IsEnforced).IsTrue();
+    }
+
+    /// <summary>Disposing the holder releases the directory, and the lock file stays in place.</summary>
+    [Test]
+    public async Task AcquireSucceedsAfterDispose()
+    {
+        using var root = new TempDirectory("squirix-data-dir-lock-release");
+        DataDirectoryLock.Acquire(root).Dispose();
+
+        using var second = DataDirectoryLock.Acquire(root);
+
+        _ = await Assert.That(File.Exists(Path.Join(root, DataDirectoryLock.LockFileName))).IsTrue();
+    }
+
+    /// <summary>A second acquire on a held directory fails and names the directory.</summary>
+    [Test]
+    public async Task SecondAcquireFailsWhileHeld()
+    {
+        using var root = new TempDirectory("squirix-data-dir-lock-held");
+        using var first = DataDirectoryLock.Acquire(root);
+
+        var ex = NodeExceptionAssert.For<InvalidOperationException>().Throws(root.ToString(), static dir => DataDirectoryLock.Acquire(dir).Dispose());
+
+        _ = await Assert.That(ex.Message).Contains("in use by another node");
+        _ = await Assert.That(ex.Message).Contains(new DirectoryInfo(root).Name);
     }
 }

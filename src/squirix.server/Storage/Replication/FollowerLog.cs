@@ -82,7 +82,13 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// </summary>
     private int _readiness = FollowerLogReadinessValue.Unknown;
 
-    internal FollowerLog(string persistenceRoot, string groupId, GroupComposition composition, IServerLogger<FollowerLog> log, FollowerLogOptions options, Guid? rangeCluster = null)
+    internal FollowerLog(
+        string persistenceRoot,
+        string groupId,
+        GroupComposition composition,
+        IServerLogger<FollowerLog> log,
+        FollowerLogOptions options,
+        Guid? rangeCluster = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
         ArgumentNullException.ThrowIfNull(composition);
@@ -193,13 +199,13 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// <summary>Gets the number of flushes of the group log file and of the metadata file this log completed.</summary>
     internal long FlushCount => _durability.FlushCount + Metadata.FlushCount;
 
-    internal GroupResourceCounters Resources => _durability.Resources;
-
     /// <summary>Gets the durable idempotency state of the replica group.</summary>
     internal GroupIdempotencyState Idempotency { get; }
 
     /// <summary>Gets the store of the durable group metadata.</summary>
     internal GroupMetadataStore Metadata => _journal.Metadata;
+
+    internal GroupResourceCounters Resources => _durability.Resources;
 
     /// <summary>Gets the published snapshot file path, or <see langword="null" /> when none is published.</summary>
     internal string? SnapshotPath => _journal.Snapshot.SnapshotExists ? _journal.Snapshot.SnapshotPath : null;
@@ -216,6 +222,8 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             return !IsDisposed && Readiness == FollowerLogReadiness.Ready;
         }
     }
+
+    private bool LocalVoteDenied => _journal.Voting.RefusesLocalVote(_lastLogIndex);
 
     /// <summary>
     /// Gets the refusal marker of a refused call: <see cref="FollowerLogRefusal.Incomplete" /> for an open log whose copy is marked incomplete,
@@ -235,8 +243,6 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// them and does not.
     /// </remarks>
     private bool RefusesBallot => !IsOpen || _meta.MemberState is not (GroupMemberState.Complete or GroupMemberState.Incomplete);
-
-    private bool LocalVoteDenied => _journal.Voting.RefusesLocalVote(_lastLogIndex);
 
     /// <inheritdoc />
     public async Task<string?> AcceptBootstrapOfferAsync(ReadOnlyMemory<byte> topologyFingerprint, ulong configurationGeneration, CancellationToken cancellationToken)
@@ -327,6 +333,15 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             CaptureStatus().IsTopologyMismatch(fingerprint, generation),
             (leader, index, snapshot),
             cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    void IFollowerLog.BindRangeCapture(Guid cluster, Func<ulong, ReadOnlyMemory<byte>> capture)
+    {
+        if (_journal.RangeCluster != cluster)
+            throw new InvalidDataException("A range snapshot provider belongs to another cluster.");
+
+        _journal.RangeCapture = capture;
     }
 
     /// <inheritdoc />
@@ -475,34 +490,6 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     }
 
     /// <inheritdoc />
-    void IFollowerLog.BindRangeCapture(Guid cluster, Func<ulong, ReadOnlyMemory<byte>> capture)
-    {
-        if (_journal.RangeCluster != cluster)
-            throw new InvalidDataException("A range snapshot provider belongs to another cluster.");
-
-        _journal.RangeCapture = capture;
-    }
-
-    async ValueTask<RangeGroupImage?> IFollowerLog.ReadRangeImageAsync(CancellationToken token)
-    {
-        using var guard = await _gate.LockAsync(token).ConfigureAwait(false);
-        if (!IsOpen || _journal.RangeCluster == null)
-            throw new InvalidOperationException("Range recovery requires an open range WAL.");
-
-        var baseline = _journal.SnapshotBaseline;
-        if (baseline.LastIncludedIndex == 0)
-            return null;
-
-        var image = RangeGroupImage.ReadBaseline(baseline.RangeImage);
-        var invalid = image.Cluster != _journal.RangeCluster || !string.Equals(image.Group.ToString("N"), GroupId, StringComparison.Ordinal) ||
-            image.Configuration != baseline.VotingConfiguration?.Index ||
-            image.Applied != new HandoffLogPosition(baseline.LastIncludedIndex, baseline.LastIncludedTerm);
-        return invalid
-            ? throw new InvalidDataException("The range image differs from the recovered WAL boundary.")
-            : image;
-    }
-
-    /// <inheritdoc />
     public async ValueTask<FollowerLogStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
         using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
@@ -569,6 +556,22 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         return IsDisposed || Readiness != FollowerLogReadiness.Ready
             ? throw new InvalidOperationException($"Replica group '{GroupId}' log is not ready to read its entries.")
             : await FollowerLogRead.ReadRangeAsync(_journal, this, fromIndex, maxCount, maxPayloadBytes, cancellationToken).ConfigureAwait(false);
+    }
+
+    async ValueTask<RangeGroupImage?> IFollowerLog.ReadRangeImageAsync(CancellationToken token)
+    {
+        using var guard = await _gate.LockAsync(token).ConfigureAwait(false);
+        if (!IsOpen || _journal.RangeCluster == null)
+            throw new InvalidOperationException("Range recovery requires an open range WAL.");
+
+        var baseline = _journal.SnapshotBaseline;
+        if (baseline.LastIncludedIndex == 0)
+            return null;
+
+        var image = RangeGroupImage.ReadBaseline(baseline.RangeImage);
+        var invalid = image.Cluster != _journal.RangeCluster || !string.Equals(image.Group.ToString("N"), GroupId, StringComparison.Ordinal) ||
+                      image.Configuration != baseline.VotingConfiguration?.Index || image.Applied != new HandoffLogPosition(baseline.LastIncludedIndex, baseline.LastIncludedTerm);
+        return invalid ? throw new InvalidDataException("The range image differs from the recovered WAL boundary.") : image;
     }
 
     /// <inheritdoc />
@@ -714,7 +717,11 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// <returns>The outcome of the appending attempt.</returns>
     /// <exception cref="ReplicaShutdownRefusedException">The shutdown refused or cut the term write, so no frame was scheduled.</exception>
     /// <remarks>Callers hold <c language="csharp">_gate</c>.</remarks>
-    private async Task<FollowerLogAppendResult> AppendLockedAsync(FollowerLogAppendRequest request, CancellationToken cancellationToken, Action? onScheduled = null, bool enforceVoting = false)
+    private async Task<FollowerLogAppendResult> AppendLockedAsync(
+        FollowerLogAppendRequest request,
+        CancellationToken cancellationToken,
+        Action? onScheduled = null,
+        bool enforceVoting = false)
     {
         if (Refuses)
             return new FollowerLogAppendResult(false, RefusalCode, _meta.CurrentTerm, _lastLogIndex);

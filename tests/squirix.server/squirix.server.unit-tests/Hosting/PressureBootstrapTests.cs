@@ -15,6 +15,19 @@ namespace Squirix.Server.UnitTests.Hosting;
 [Immutable]
 public sealed class PressureBootstrapTests : ServerUnitTestBase
 {
+    /// <summary>Verifies an explicit false environment value overrides enabled accounting from settings.</summary>
+    [Test]
+    [NotInParallel]
+    public async Task EnvironmentCanDisableAccounting()
+    {
+        var settings = new UnresolvedMemoryPressureOptions { MemoryAccountingEnabled = true };
+        using var accounting = new TempEnvironmentVariable("SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED", "false");
+
+        var loaded = PressureBootstrap.ApplyEnvironment(settings);
+
+        _ = await Assert.That(loaded.MemoryAccountingEnabled).IsFalse();
+    }
+
     /// <summary>Verifies environment variables override defaults for memory pressure bootstrap.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -32,18 +45,5 @@ public sealed class PressureBootstrapTests : ServerUnitTestBase
             _ = await Assert.That(loaded.HighPressureThresholdPercent).IsEqualTo(70);
             _ = await Assert.That(loaded.CriticalPressureThresholdPercent).IsEqualTo(90);
         }
-    }
-
-    /// <summary>Verifies an explicit false environment value overrides enabled accounting from settings.</summary>
-    [Test]
-    [NotInParallel]
-    public async Task EnvironmentCanDisableAccounting()
-    {
-        var settings = new UnresolvedMemoryPressureOptions { MemoryAccountingEnabled = true };
-        using var accounting = new TempEnvironmentVariable("SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED", "false");
-
-        var loaded = PressureBootstrap.ApplyEnvironment(settings);
-
-        _ = await Assert.That(loaded.MemoryAccountingEnabled).IsFalse();
     }
 }

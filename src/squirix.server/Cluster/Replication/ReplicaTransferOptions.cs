@@ -10,12 +10,6 @@ namespace Squirix.Server.Cluster.Replication;
 [Immutable]
 internal sealed class ReplicaTransferOptions
 {
-    /// <summary>
-    /// The payload bytes one transfer message may carry, including room for the largest entry's metadata.
-    /// A snapshot chunk counts its bytes; an entry batch counts, per entry, the UTF-8 bytes of the cache name, the key and the payload plus <see cref="EntryFramingBytes" />.
-    /// </summary>
-    internal const int MessageBudgetBytes = EntryLimits.MaxReplicatedValueBytes + Frames.MaxEnvelopeBytes;
-
     /// <summary>The target for batches of entries that fit together.</summary>
     internal const int EntryBatchTargetBytes = EntryLimits.MaxSendMessageSizeBytes - Frames.MaxEnvelopeBytes;
 
@@ -24,6 +18,12 @@ internal sealed class ReplicaTransferOptions
 
     /// <summary>The largest entry count that can fit in a transfer message under its per-entry budget.</summary>
     internal const int MaxMessageEntries = EntryBatchTargetBytes / EntryFramingBytes;
+
+    /// <summary>
+    /// The payload bytes one transfer message may carry, including room for the largest entry's metadata.
+    /// A snapshot chunk counts its bytes; an entry batch counts, per entry, the UTF-8 bytes of the cache name, the key and the payload plus <see cref="EntryFramingBytes" />.
+    /// </summary>
+    internal const int MessageBudgetBytes = EntryLimits.MaxReplicatedValueBytes + Frames.MaxEnvelopeBytes;
 
     /// <summary>Gets the longest time a transfer may stay silent before the group is released; 30 seconds unless set.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The timeout is not positive.</exception>
@@ -37,7 +37,10 @@ internal sealed class ReplicaTransferOptions
         }
     } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Gets the longest time a follower may keep a transfer step busy because its journal is at the high-water mark before the leader gives the transfer up; 5 minutes unless set.</summary>
+    /// <summary>
+    /// Gets the longest time a follower may keep a transfer step busy because its journal is at the high-water mark before the leader gives the transfer up; 5 minutes unless
+    /// set.
+    /// </summary>
     /// <remarks>The time restarts with every accepted reply, so a transfer that makes progress between pauses is never ended by it.</remarks>
     /// <exception cref="ArgumentOutOfRangeException">The budget is not positive.</exception>
     internal TimeSpan JournalStallBudget

@@ -14,72 +14,8 @@ public sealed class RangeRouteMapTests
     private static readonly Guid Owner = Id(101);
     private static readonly UInt128 End = (UInt128)ulong.MaxValue + 1;
     private static readonly RangeRoute Left = new(Id(1), 0, 100, Owner, 1);
+
     private static readonly RangeRoute Right = new(Id(2), 100, End, Owner, 3);
-
-    /// <summary>Checks immutable snapshots at both ends of the hash space.</summary>
-    [Test]
-    public async Task UnsignedBoundariesUsePrivateSnapshot()
-    {
-        RangeRoute[] routes = [Left, Right];
-        var map = Create(routes);
-        routes[0] = default;
-        _ = await Assert.That(map.Lookup(0)).IsEqualTo(Left);
-        _ = await Assert.That(map.Lookup(99)).IsEqualTo(Left);
-        _ = await Assert.That(map.Lookup(100)).IsEqualTo(Right);
-        _ = await Assert.That(map.Lookup(ulong.MaxValue)).IsEqualTo(Right);
-    }
-
-    /// <summary>Checks lookup at widened equal cuts for several group counts.</summary>
-    [Test]
-    public async Task EqualCutsCoverBothSidesOfEachBoundary()
-    {
-        const ulong midpoint = 1UL << 63;
-        foreach (var count in new[] { 1, 2, 3, 5, 16, 255, 256 })
-        {
-            var routes = new RangeRoute[count];
-            for (var i = 0; i < count; i++)
-            {
-                var start = (ulong)(End * uint.CreateChecked(i) / uint.CreateChecked(count));
-                var end = End * uint.CreateChecked(i + 1) / uint.CreateChecked(count);
-                routes[i] = new RangeRoute(Id(i + 1), start, end, Owner, 1);
-            }
-
-            var map = Create(routes);
-            foreach (var route in routes)
-            {
-                _ = await Assert.That(map.Lookup(route.Start)).IsEqualTo(route);
-                _ = await Assert.That(map.Lookup((ulong)(route.End - 1))).IsEqualTo(route);
-            }
-
-            _ = await Assert.That(map.Lookup(midpoint)).IsEqualTo(routes[count / 2]);
-            _ = await Assert.That(map.Lookup(midpoint - 1)).IsEqualTo(routes[(count - 1) / 2]);
-        }
-    }
-
-    /// <summary>Rejects maps without exact disjoint coverage.</summary>
-    [Test]
-    public async Task RejectsMalformedCompleteViews()
-    {
-        RangeRoute[][] invalid =
-        [
-            [],
-            [Right],
-            [Left],
-            [Right, Left],
-            [Left, Right with { Start = 99 }],
-            [Left, Right with { Start = 101 }],
-            [Left, Right with { End = End + 1 }],
-            [Left, Right with { End = ulong.MaxValue }],
-            [Left, Right with { Id = Left.Id }],
-            [Left, Right with { Id = Guid.Empty }],
-            [Left, Right with { Owner = Guid.Empty }],
-            [Left, Right with { Owner = Guid.AllBitsSet }],
-            [Left, Right with { Epoch = 0 }],
-            [Left with { End = 0 }, Right with { Start = 0 }],
-        ];
-        foreach (var routes in invalid)
-            _ = await Assert.That(RangeRouteMap.TryCreate(Cluster, 1, routes, out _)).IsFalse();
-    }
 
     /// <summary>Verifies lineage and preservation of unaffected routes.</summary>
     [Test]
@@ -114,39 +50,31 @@ public sealed class RangeRouteMapTests
         _ = await Assert.That(current.Lineage[4]).IsEqualTo(new RangeRouteEdge(merged, moved, 3, 4, true));
     }
 
-    /// <summary>Checks indirect ancestry and rejects reuse after refresh.</summary>
+    /// <summary>Checks lookup at widened equal cuts for several group counts.</summary>
     [Test]
-    public async Task RefreshRetainsIdsAndSkippedLineage()
+    public async Task EqualCutsCoverBothSidesOfEachBoundary()
     {
-        var current = Create([Left, Right]);
-        var moved = Left with { Id = Id(3), Epoch = 2, Owner = Id(102) };
-        _ = await Assert.That(RangeRouteMap.TryInstall(ref current, Cluster, 1, 2, [Left], [moved])).IsTrue();
-        var first = Left with { Id = Id(4), Epoch = 6, End = 150 };
-        var second = Right with { Id = Id(5), Epoch = 7, Start = 150 };
-        RangeRoute[] complete = [first, second];
-        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Owner, 9, complete, [])).IsFalse();
-        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 2, complete, [])).IsFalse();
-        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 9, complete, [first.Id])).IsFalse();
-        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 9, [first with { Epoch = 3 }, second], [])).IsFalse();
-        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 9, [first with { Id = moved.Id }, second], [])).IsFalse();
-        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 9, complete, [Id(6)])).IsTrue();
-        complete[0] = default;
-        _ = await Assert.That(current.Lookup(110)).IsEqualTo(first);
-        _ = await Assert.That(current.Lineage.Count).IsEqualTo(4);
-        _ = await Assert.That(current.Lineage[0]).IsEqualTo(new RangeRouteEdge(Left, moved, 1, 2, true));
-        _ = await Assert.That(current.Lineage[1]).IsEqualTo(new RangeRouteEdge(moved, first, 2, 9, false));
-        _ = await Assert.That(current.Lineage[2]).IsEqualTo(new RangeRouteEdge(Right, first, 2, 9, false));
-        _ = await Assert.That(current.Lineage[3]).IsEqualTo(new RangeRouteEdge(Right, second, 2, 9, false));
-        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 10, [first, second], [])).IsTrue();
-        foreach (var retired in new[] { Left.Id, moved.Id, Right.Id, Id(6) })
+        const ulong midpoint = 1UL << 63;
+        foreach (var count in new[] { 1, 2, 3, 5, 16, 255, 256 })
         {
-            var reused = first with { Id = retired, Owner = Id(102), Epoch = 8 };
-            _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 11, [reused, second], [])).IsFalse();
-            _ = await Assert.That(RangeRouteMap.TryInstall(ref current, Cluster, 10, 11, [first], [reused])).IsFalse();
-        }
+            var routes = new RangeRoute[count];
+            for (var i = 0; i < count; i++)
+            {
+                var start = (ulong)(End * uint.CreateChecked(i) / uint.CreateChecked(count));
+                var end = End * uint.CreateChecked(i + 1) / uint.CreateChecked(count);
+                routes[i] = new RangeRoute(Id(i + 1), start, end, Owner, 1);
+            }
 
-        _ = await Assert.That(current.Revision).IsEqualTo(10UL);
-        _ = await Assert.That(current.Lineage.Count).IsEqualTo(4);
+            var map = Create(routes);
+            foreach (var route in routes)
+            {
+                _ = await Assert.That(map.Lookup(route.Start)).IsEqualTo(route);
+                _ = await Assert.That(map.Lookup((ulong)(route.End - 1))).IsEqualTo(route);
+            }
+
+            _ = await Assert.That(map.Lookup(midpoint)).IsEqualTo(routes[count / 2]);
+            _ = await Assert.That(map.Lookup(midpoint - 1)).IsEqualTo(routes[(count - 1) / 2]);
+        }
     }
 
     /// <summary>Verifies atomic rejection of mismatched or malformed deltas.</summary>
@@ -207,6 +135,83 @@ public sealed class RangeRouteMapTests
         }
     }
 
+    /// <summary>Checks indirect ancestry and rejects reuse after refresh.</summary>
+    [Test]
+    public async Task RefreshRetainsIdsAndSkippedLineage()
+    {
+        var current = Create([Left, Right]);
+        var moved = Left with { Id = Id(3), Epoch = 2, Owner = Id(102) };
+        _ = await Assert.That(RangeRouteMap.TryInstall(ref current, Cluster, 1, 2, [Left], [moved])).IsTrue();
+        var first = Left with { Id = Id(4), Epoch = 6, End = 150 };
+        var second = Right with { Id = Id(5), Epoch = 7, Start = 150 };
+        RangeRoute[] complete = [first, second];
+        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Owner, 9, complete, [])).IsFalse();
+        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 2, complete, [])).IsFalse();
+        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 9, complete, [first.Id])).IsFalse();
+        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 9, [first with { Epoch = 3 }, second], [])).IsFalse();
+        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 9, [first with { Id = moved.Id }, second], [])).IsFalse();
+        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 9, complete, [Id(6)])).IsTrue();
+        complete[0] = default;
+        _ = await Assert.That(current.Lookup(110)).IsEqualTo(first);
+        _ = await Assert.That(current.Lineage.Count).IsEqualTo(4);
+        _ = await Assert.That(current.Lineage[0]).IsEqualTo(new RangeRouteEdge(Left, moved, 1, 2, true));
+        _ = await Assert.That(current.Lineage[1]).IsEqualTo(new RangeRouteEdge(moved, first, 2, 9, false));
+        _ = await Assert.That(current.Lineage[2]).IsEqualTo(new RangeRouteEdge(Right, first, 2, 9, false));
+        _ = await Assert.That(current.Lineage[3]).IsEqualTo(new RangeRouteEdge(Right, second, 2, 9, false));
+        _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 10, [first, second], [])).IsTrue();
+        foreach (var retired in new[] { Left.Id, moved.Id, Right.Id, Id(6) })
+        {
+            var reused = first with { Id = retired, Owner = Id(102), Epoch = 8 };
+            _ = await Assert.That(RangeRouteMap.TryRefresh(ref current, Cluster, 11, [reused, second], [])).IsFalse();
+            _ = await Assert.That(RangeRouteMap.TryInstall(ref current, Cluster, 10, 11, [first], [reused])).IsFalse();
+        }
+
+        _ = await Assert.That(current.Revision).IsEqualTo(10UL);
+        _ = await Assert.That(current.Lineage.Count).IsEqualTo(4);
+    }
+
+    /// <summary>Rejects maps without exact disjoint coverage.</summary>
+    [Test]
+    public async Task RejectsMalformedCompleteViews()
+    {
+        RangeRoute[][] invalid =
+        [
+            [],
+            [Right],
+            [Left],
+            [Right, Left],
+            [Left, Right with { Start = 99 }],
+            [Left, Right with { Start = 101 }],
+            [Left, Right with { End = End + 1 }],
+            [Left, Right with { End = ulong.MaxValue }],
+            [Left, Right with { Id = Left.Id }],
+            [Left, Right with { Id = Guid.Empty }],
+            [Left, Right with { Owner = Guid.Empty }],
+            [Left, Right with { Owner = Guid.AllBitsSet }],
+            [Left, Right with { Epoch = 0 }],
+            [Left with { End = 0 }, Right with { Start = 0 }],
+        ];
+        foreach (var routes in invalid)
+            _ = await Assert.That(RangeRouteMap.TryCreate(Cluster, 1, routes, out _)).IsFalse();
+    }
+
+    /// <summary>Checks immutable snapshots at both ends of the hash space.</summary>
+    [Test]
+    public async Task UnsignedBoundariesUsePrivateSnapshot()
+    {
+        RangeRoute[] routes = [Left, Right];
+        var map = Create(routes);
+        routes[0] = default;
+        _ = await Assert.That(map.Lookup(0)).IsEqualTo(Left);
+        _ = await Assert.That(map.Lookup(99)).IsEqualTo(Left);
+        _ = await Assert.That(map.Lookup(100)).IsEqualTo(Right);
+        _ = await Assert.That(map.Lookup(ulong.MaxValue)).IsEqualTo(Right);
+    }
+
+    private static RangeRouteMap Create(RangeRoute[] routes) => RangeRouteMap.TryCreate(Cluster, 1, routes, out var map) ? map : throw new InvalidOperationException();
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
     /// <summary>Generates reproducible, full-width cuts using SplitMix64.</summary>
     /// <param name="state">Current generator state.</param>
     /// <returns>The next unsigned sample.</returns>
@@ -221,13 +226,4 @@ public sealed class RangeRouteMapTests
             return z ^ (z >> 31);
         }
     }
-
-    private static RangeRouteMap Create(RangeRoute[] routes)
-    {
-        return RangeRouteMap.TryCreate(Cluster, 1, routes, out var map)
-            ? map
-            : throw new InvalidOperationException();
-    }
-
-    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 }

@@ -19,34 +19,6 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
 {
-    /// <summary>A request that waits for the follower longer than the append timeout is canceled and failed, and the next entry is then sent.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task TimedOutAppendUnblocksNext(CancellationToken cancellationToken)
-    {
-        var time = new FakeTimeProvider();
-        var gateway = new ParkingFollowerGateway { ObservesCancellation = true };
-        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, TimeSpan.FromSeconds(5)) { TimeProvider = time };
-        try
-        {
-            var first = EnqueueAsync(sender, 1);
-            var second = EnqueueAsync(sender, 2);
-            _ = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-
-            time.Advance(TimeSpan.FromSeconds(5));
-            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(first, HangGuard, TimeProvider.System, cancellationToken);
-            var next = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
-            next.Accept();
-
-            _ = await Assert.That((await BoundedAsync(second, cancellationToken)).LogIndex).IsEqualTo(2UL);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
-    }
-
     /// <summary>An entry beyond the backlog cap fails at once, without waiting for the follower.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -111,6 +83,38 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
         }
     }
 
+    /// <summary>A gateway that ignores cancellation does not hold dispose past the shutdown budget, dispose does not throw, and the leak is reported.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DisposeBoundedWhenCancelIgnored(CancellationToken cancellationToken)
+    {
+        var gateway = new ParkingFollowerGateway();
+        var reported = TimeSpan.Zero;
+        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, HangGuard)
+        {
+            TimeProvider = TimeProvider.System,
+            ShutdownBudget = TimeSpan.FromMilliseconds(100),
+            ShutdownLeakReporter = budget => reported = budget,
+        };
+        try
+        {
+            var inFlight = EnqueueAsync(sender, 1);
+            var firstCall = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+
+            await sender.DisposeAsync().AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+            _ = await Assert.That(inFlight.IsCompleted).IsFalse();
+            _ = await Assert.That(reported).IsEqualTo(TimeSpan.FromMilliseconds(100));
+            firstCall.Accept();
+            _ = await Assert.That((await BoundedAsync(inFlight, cancellationToken)).LogIndex).IsEqualTo(1UL);
+        }
+        finally
+        {
+            gateway.ReleaseAll();
+            await sender.DisposeAsync();
+        }
+    }
+
     /// <summary>Disposing a sender with a request in flight cancels it and fails the entries still waiting, and a later enqueue fails too.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -139,28 +143,26 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
         }
     }
 
-    /// <summary>A gateway that ignores cancellation does not hold dispose past the shutdown budget, dispose does not throw, and the leak is reported.</summary>
+    /// <summary>
+    /// The ordering of completions does not hold when the sender is disposed: the entries still waiting fail at once while the request in
+    /// flight, which holds the earlier entries, may still run, so a caller that needs every entry awaits them in log order.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task DisposeBoundedWhenCancelIgnored(CancellationToken cancellationToken)
+    public async Task DisposeFailsWaitingBeforeInFlight(CancellationToken cancellationToken)
     {
         var gateway = new ParkingFollowerGateway();
-        var reported = TimeSpan.Zero;
-        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, HangGuard)
-        {
-            TimeProvider = TimeProvider.System,
-            ShutdownBudget = TimeSpan.FromMilliseconds(100),
-            ShutdownLeakReporter = budget => reported = budget,
-        };
+        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, HangGuard) { TimeProvider = TimeProvider.System, ShutdownBudget = TimeSpan.FromMilliseconds(100) };
         try
         {
             var inFlight = EnqueueAsync(sender, 1);
             var firstCall = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+            var waiting = EnqueueAsync(sender, 2);
 
             await sender.DisposeAsync().AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
 
+            _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(waiting, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
             _ = await Assert.That(inFlight.IsCompleted).IsFalse();
-            _ = await Assert.That(reported).IsEqualTo(TimeSpan.FromMilliseconds(100));
             firstCall.Accept();
             _ = await Assert.That((await BoundedAsync(inFlight, cancellationToken)).LogIndex).IsEqualTo(1UL);
         }
@@ -209,6 +211,39 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
         await sender.DisposeAsync().AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(gateway.CallCount).IsEqualTo(0);
+    }
+
+    /// <summary>
+    /// The acknowledgement of the last entry of a run implies the earlier entries have completed: a refused prefix is already failed and
+    /// the entries before the last one of its own request are already acknowledged, which lets a fan-out await only the last task.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LastAckImpliesEarlierTasksCompleted(CancellationToken cancellationToken)
+    {
+        var gateway = new ParkingFollowerGateway();
+        var sender = CreateSender(gateway);
+        try
+        {
+            var first = EnqueueAsync(sender, 1);
+            var second = EnqueueAsync(sender, 2);
+            var third = EnqueueAsync(sender, 3);
+            (await BoundedAsync(gateway.CallAsync(0), cancellationToken)).Refuse(FollowerLogRefusal.LogMismatch);
+            (await BoundedAsync(gateway.CallAsync(1), cancellationToken)).Accept();
+
+            var last = await BoundedAsync(third, cancellationToken);
+
+            _ = await Assert.That(last.LogIndex).IsEqualTo(3UL);
+            _ = await Assert.That(first.IsFaulted).IsTrue();
+            _ = await Assert.That(second.IsCompletedSuccessfully).IsTrue();
+            var refusal = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(first, HangGuard, TimeProvider.System, cancellationToken);
+            _ = await Assert.That(refusal.Message).IsEqualTo($"Follower 'n2' refused append: {FollowerLogRefusal.LogMismatch}.");
+        }
+        finally
+        {
+            gateway.ReleaseAll();
+            await sender.DisposeAsync();
+        }
     }
 
     /// <summary>An entry that does not follow the entries enqueued before it is refused instead of being sent out of order.</summary>
@@ -267,61 +302,26 @@ public sealed class ReplicaFollowerSenderFailureTests : ServerUnitTestBase
         }
     }
 
-    /// <summary>
-    /// The acknowledgement of the last entry of a run implies the earlier entries have completed: a refused prefix is already failed and
-    /// the entries before the last one of its own request are already acknowledged, which lets a fan-out await only the last task.
-    /// </summary>
+    /// <summary>A request that waits for the follower longer than the append timeout is canceled and failed, and the next entry is then sent.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task LastAckImpliesEarlierTasksCompleted(CancellationToken cancellationToken)
+    public async Task TimedOutAppendUnblocksNext(CancellationToken cancellationToken)
     {
-        var gateway = new ParkingFollowerGateway();
-        var sender = CreateSender(gateway);
+        var time = new FakeTimeProvider();
+        var gateway = new ParkingFollowerGateway { ObservesCancellation = true };
+        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, TimeSpan.FromSeconds(5)) { TimeProvider = time };
         try
         {
             var first = EnqueueAsync(sender, 1);
             var second = EnqueueAsync(sender, 2);
-            var third = EnqueueAsync(sender, 3);
-            (await BoundedAsync(gateway.CallAsync(0), cancellationToken)).Refuse(FollowerLogRefusal.LogMismatch);
-            (await BoundedAsync(gateway.CallAsync(1), cancellationToken)).Accept();
+            _ = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
 
-            var last = await BoundedAsync(third, cancellationToken);
+            time.Advance(TimeSpan.FromSeconds(5));
+            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(first, HangGuard, TimeProvider.System, cancellationToken);
+            var next = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
+            next.Accept();
 
-            _ = await Assert.That(last.LogIndex).IsEqualTo(3UL);
-            _ = await Assert.That(first.IsFaulted).IsTrue();
-            _ = await Assert.That(second.IsCompletedSuccessfully).IsTrue();
-            var refusal = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(first, HangGuard, TimeProvider.System, cancellationToken);
-            _ = await Assert.That(refusal.Message).IsEqualTo($"Follower 'n2' refused append: {FollowerLogRefusal.LogMismatch}.");
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
-    }
-
-    /// <summary>
-    /// The ordering of completions does not hold when the sender is disposed: the entries still waiting fail at once while the request in
-    /// flight, which holds the earlier entries, may still run, so a caller that needs every entry awaits them in log order.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DisposeFailsWaitingBeforeInFlight(CancellationToken cancellationToken)
-    {
-        var gateway = new ParkingFollowerGateway();
-        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, HangGuard) { TimeProvider = TimeProvider.System, ShutdownBudget = TimeSpan.FromMilliseconds(100) };
-        try
-        {
-            var inFlight = EnqueueAsync(sender, 1);
-            var firstCall = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            var waiting = EnqueueAsync(sender, 2);
-
-            await sender.DisposeAsync().AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-
-            _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(waiting, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-            _ = await Assert.That(inFlight.IsCompleted).IsFalse();
-            firstCall.Accept();
-            _ = await Assert.That((await BoundedAsync(inFlight, cancellationToken)).LogIndex).IsEqualTo(1UL);
+            _ = await Assert.That((await BoundedAsync(second, cancellationToken)).LogIndex).IsEqualTo(2UL);
         }
         finally
         {

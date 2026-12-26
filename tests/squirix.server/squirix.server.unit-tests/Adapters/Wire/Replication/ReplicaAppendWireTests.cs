@@ -47,16 +47,6 @@ public sealed class ReplicaAppendWireTests
         _ = await Assert.That(decoded.Entries[1].Term).IsEqualTo(secondTerm);
     }
 
-    /// <summary>The last representable log index can be reconstructed.</summary>
-    [Test]
-    public async Task SequentialBatchCanEndAtMaximumIndex()
-    {
-        var request = new AppendReplicaEntriesRequest { PrevLogIndex = ulong.MaxValue - 1, Entries = [new FollowerLogEntry(ulong.MaxValue, ulong.MaxValue, default)] };
-        var bytes = request.ToByteArray();
-        _ = await Assert.That(bytes[0]).IsEqualTo(byte.CreateChecked(2));
-        _ = await Assert.That(AppendReplicaEntriesRequest.Parser.ParseFrom(bytes).Entries[0].LogIndex).IsEqualTo(ulong.MaxValue);
-    }
-
     /// <summary>The term and commit position can be recovered from the envelope and previous index.</summary>
     [Test]
     public async Task ReconstructsSharedTermsAndCommitPosition()
@@ -83,7 +73,21 @@ public sealed class ReplicaAppendWireTests
     [Test]
     public void RejectsMalformedSequentialRange()
     {
-        foreach (var bytes in new byte[][] { [4, 0, 0, 0], [16, 0, 0, 0], [17, 1, 0, 0, 0, 17, 0, 0, 0, 0, 0], [2, 0, 0, 0, 0], [2, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1, 0, 0, 1, 7, 0], [2, 0, 0, 0, 2, 7, 0] })
+        foreach (var bytes in new byte[][]
+                 {
+                     [4, 0, 0, 0], [16, 0, 0, 0], [17, 1, 0, 0, 0, 17, 0, 0, 0, 0, 0], [2, 0, 0, 0, 0], [2, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1, 0, 0, 1, 7, 0],
+                     [2, 0, 0, 0, 2, 7, 0],
+                 })
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static frame => _ = AppendReplicaEntriesRequest.Parser.ParseFrom(frame));
+    }
+
+    /// <summary>The last representable log index can be reconstructed.</summary>
+    [Test]
+    public async Task SequentialBatchCanEndAtMaximumIndex()
+    {
+        var request = new AppendReplicaEntriesRequest { PrevLogIndex = ulong.MaxValue - 1, Entries = [new FollowerLogEntry(ulong.MaxValue, ulong.MaxValue, default)] };
+        var bytes = request.ToByteArray();
+        _ = await Assert.That(bytes[0]).IsEqualTo(byte.CreateChecked(2));
+        _ = await Assert.That(AppendReplicaEntriesRequest.Parser.ParseFrom(bytes).Entries[0].LogIndex).IsEqualTo(ulong.MaxValue);
     }
 }

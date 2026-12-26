@@ -124,7 +124,9 @@ internal static class DynamicProcessScenario
         {
             for (var index = 0; index < nodes.Length; index++)
             {
-                var node = new DynamicProcessNode(string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"), observeHandoff: scenario is Scenario.RegisterHandoff or Scenario.RespHandoff or Scenario.JoinAndTargetLoss)
+                var node = new DynamicProcessNode(
+                    string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"),
+                    observeHandoff: scenario is Scenario.RegisterHandoff or Scenario.RespHandoff or Scenario.JoinAndTargetLoss)
                 {
                     ObserveRegister = scenario == Scenario.RegisterHandoff,
                     AcceptExpansion = index < 3 && scenario is Scenario.WholeBalance or Scenario.PopulatedWholeBalance or Scenario.OperatorExpansion or Scenario.ActiveDiskLoss
@@ -204,7 +206,11 @@ internal static class DynamicProcessScenario
     }
 
     private static async Task RunClusterAsync(
-        string directory, DynamicProcessNode[] nodes, (Scenario Case, DynamicPeerRelays? Relays) fault, DynamicProcessTiming timing, CancellationToken token)
+        string directory,
+        DynamicProcessNode[] nodes,
+        (Scenario Case, DynamicPeerRelays? Relays) fault,
+        DynamicProcessTiming timing,
+        CancellationToken token)
     {
         var clusterId = Guid.NewGuid();
         var path = Path.Join(directory, "genesis.json");
@@ -224,8 +230,8 @@ internal static class DynamicProcessScenario
             var processes = await DynamicProcessNode.AwaitClusterStartupAsync(clusterId, nodes, starting);
             timing.Begin("metadata readiness");
             await Verification.VerifyMetadataGroupsAsync(processes, token);
-            if (fault.Case is not (Scenario.JoinAndTargetLoss or Scenario.SeedAndLeaderLoss or Scenario.MetadataQuorumLoss
-                or Scenario.DataQuorumLoss or Scenario.RegisterHandoff or Scenario.RespHandoff))
+            if (fault.Case is not (Scenario.JoinAndTargetLoss or Scenario.SeedAndLeaderLoss or Scenario.MetadataQuorumLoss or Scenario.DataQuorumLoss or Scenario.RegisterHandoff
+                or Scenario.RespHandoff))
                 timing.Begin("scenario verification");
 
             await (fault.Case switch
@@ -265,8 +271,7 @@ internal static class DynamicProcessScenario
         }
     }
 
-    private static Task<ServerProcess>[] StartNodes(
-        string directory, Guid clusterId, string path, DynamicProcessNode[] nodes, Guid operation, CancellationToken token)
+    private static Task<ServerProcess>[] StartNodes(string directory, Guid clusterId, string path, DynamicProcessNode[] nodes, Guid operation, CancellationToken token)
     {
         var replacement = operation != Guid.Empty ? DynamicMetadataReplacementScenario.ReplacementOptions(operation) : null;
         var starting = new Task<ServerProcess>[nodes.Length];
@@ -338,7 +343,13 @@ internal static class DynamicProcessScenario
             _ = await Assert.That((await cache.GetValueAsync(absent, token)).Found).IsFalse();
         }
 
-        internal static async Task VerifyJoinAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, DynamicProcessTiming timing, CancellationToken token)
+        internal static async Task VerifyJoinAsync(
+            string directory,
+            Guid clusterId,
+            DynamicProcessNode[] nodes,
+            ServerProcess[] processes,
+            DynamicProcessTiming timing,
+            CancellationToken token)
         {
             const string cacheName = "dynamic-process";
             timing.Begin("prepare writes");
@@ -393,7 +404,13 @@ internal static class DynamicProcessScenario
             }
         }
 
-        internal static async Task VerifyMetadataQuorumLossAsync(string directory, Guid clusterId, DynamicProcessNode seed, ServerProcess[] processes, DynamicProcessTiming timing, CancellationToken token)
+        internal static async Task VerifyMetadataQuorumLossAsync(
+            string directory,
+            Guid clusterId,
+            DynamicProcessNode seed,
+            ServerProcess[] processes,
+            DynamicProcessTiming timing,
+            CancellationToken token)
         {
             timing.Begin("discover route and write baseline");
             var configuredSeed = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_SEED");
@@ -533,6 +550,41 @@ internal static class DynamicProcessScenario
             _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
         }
 
+        private static async Task VerifyCandidateRestartAsync(
+            (string Directory, Guid ClusterId) deployment,
+            (DynamicProcessNode[] Nodes, ServerProcess[] Processes, DynamicProcessNode Candidate, ServerProcess Joined, ServerProcess Victim) cluster,
+            (ICache<string> Cache, string Name, string Key) client,
+            (string SourceGroup, ulong SourceEpoch, string OwnerGroup, ulong OwnerEpoch) placement,
+            DynamicProcessTiming timing,
+            CancellationToken token)
+        {
+            var (directory, clusterId) = deployment;
+            var (nodes, processes, candidate, joined, victim) = cluster;
+            var (cache, cacheName, key) = client;
+            var (sourceGroup, sourceEpoch, ownerGroup, ownerEpoch) = placement;
+            var replicaCount = processes.Length;
+            timing.Begin("restore voting group");
+            var index = Array.IndexOf(processes, victim);
+            await using var revived = index < 0 ? null : await nodes[index].StartAsync(directory, clusterId, null, replicaCount, token);
+            ServerProcess[] live = [.. processes];
+            if (revived != null)
+            {
+                live[index] = revived;
+                await joined.StopAsync(token);
+            }
+
+            // The promoted replica may have won the joint election. Establish a surviving
+            // source leader before the cold restart so the candidate must catch up as a follower.
+            var incumbent = await DynamicTopologyProbe.FindServingNodeAsync(live[0].Uri, DynamicJoinedFollower.Key, sourceEpoch + 1, joined.Uri, token);
+            _ = await Assert.That(incumbent).IsNotEqualTo(nodes[^1].Uri);
+            _ = await Assert.That((await cache.GetValueAsync(DynamicJoinedFollower.Key, token)).Found).IsFalse();
+            timing.Begin("cold restart and verify candidate");
+            await using var restored = await candidate.StartAsync(directory, clusterId, null, replicaCount, token);
+            var (recoveredGroup, recoveredEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(restored.Uri, key, ownerEpoch, token);
+            _ = await Assert.That((recoveredGroup, recoveredEpoch)).IsEqualTo((ownerGroup, ownerEpoch));
+            await DynamicJoinedFollower.VerifyAsync((directory, clusterId), (nodes, live, candidate, restored), (cache, cacheName, sourceGroup), token);
+        }
+
         private static async Task VerifyRetirementAsync(
             string directory,
             string nodeId,
@@ -574,41 +626,6 @@ internal static class DynamicProcessScenario
                     await Console.Out.WriteLineAsync((await process.ReadOutputTailAsync()).AsMemory(), token);
                 throw new TimeoutException($"Replica retirement stalled. {detailsSummary}. {ownership}", error);
             }
-        }
-
-        private static async Task VerifyCandidateRestartAsync(
-            (string Directory, Guid ClusterId) deployment,
-            (DynamicProcessNode[] Nodes, ServerProcess[] Processes, DynamicProcessNode Candidate, ServerProcess Joined, ServerProcess Victim) cluster,
-            (ICache<string> Cache, string Name, string Key) client,
-            (string SourceGroup, ulong SourceEpoch, string OwnerGroup, ulong OwnerEpoch) placement,
-            DynamicProcessTiming timing,
-            CancellationToken token)
-        {
-            var (directory, clusterId) = deployment;
-            var (nodes, processes, candidate, joined, victim) = cluster;
-            var (cache, cacheName, key) = client;
-            var (sourceGroup, sourceEpoch, ownerGroup, ownerEpoch) = placement;
-            var replicaCount = processes.Length;
-            timing.Begin("restore voting group");
-            var index = Array.IndexOf(processes, victim);
-            await using var revived = index < 0 ? null : await nodes[index].StartAsync(directory, clusterId, null, replicaCount, token);
-            ServerProcess[] live = [.. processes];
-            if (revived != null)
-            {
-                live[index] = revived;
-                await joined.StopAsync(token);
-            }
-
-            // The promoted replica may have won the joint election. Establish a surviving
-            // source leader before the cold restart so the candidate must catch up as a follower.
-            var incumbent = await DynamicTopologyProbe.FindServingNodeAsync(live[0].Uri, DynamicJoinedFollower.Key, sourceEpoch + 1, joined.Uri, token);
-            _ = await Assert.That(incumbent).IsNotEqualTo(nodes[^1].Uri);
-            _ = await Assert.That((await cache.GetValueAsync(DynamicJoinedFollower.Key, token)).Found).IsFalse();
-            timing.Begin("cold restart and verify candidate");
-            await using var restored = await candidate.StartAsync(directory, clusterId, null, replicaCount, token);
-            var (recoveredGroup, recoveredEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(restored.Uri, key, ownerEpoch, token);
-            _ = await Assert.That((recoveredGroup, recoveredEpoch)).IsEqualTo((ownerGroup, ownerEpoch));
-            await DynamicJoinedFollower.VerifyAsync((directory, clusterId), (nodes, live, candidate, restored), (cache, cacheName, sourceGroup), token);
         }
 
         private static async Task<ServerProcess> VerifyTargetLeaderLossAsync(

@@ -13,16 +13,16 @@ namespace Squirix.Server.TestKit.Replication;
 
 /// <summary>The first start of the replica group this node owns: seeds the copy of the owner once every other member can be seeded with it.</summary>
 /// <remarks>
-/// <para>
-/// A copy of a group on a fresh disk is unseeded and holds no data of the group. Only the owner of a group may complete its own copy without
-/// seeing a complete member, and only when every other member answered with the same topology, a ready log, and an unseeded copy: then no
-/// member holds data the empty copy could contradict. The owner offers every member a place in the start, and completes its own copy once
-/// all of them accepted. The offered members complete on the first call of a complete member, which the leadership of the owner sends.
-/// </para>
-/// <para>
-/// <see cref="RunOnceAsync" /> runs one iteration and never waits: the caller decides when to run the next. A member that did not answer in
-/// time, or an iteration that ended before every offer was accepted, leaves nothing but harmless offers, which a later iteration repeats.
-/// </para>
+///     <para>
+///     A copy of a group on a fresh disk is unseeded and holds no data of the group. Only the owner of a group may complete its own copy without
+///     seeing a complete member, and only when every other member answered with the same topology, a ready log, and an unseeded copy: then no
+///     member holds data the empty copy could contradict. The owner offers every member a place in the start, and completes its own copy once
+///     all of them accepted. The offered members complete on the first call of a complete member, which the leadership of the owner sends.
+///     </para>
+///     <para>
+///     <see cref="RunOnceAsync" /> runs one iteration and never waits: the caller decides when to run the next. A member that did not answer in
+///     time, or an iteration that ended before every offer was accepted, leaves nothing but harmless offers, which a later iteration repeats.
+///     </para>
 /// </remarks>
 [Immutable]
 internal sealed class ReplicaGroupBootstrap
@@ -102,18 +102,6 @@ internal sealed class ReplicaGroupBootstrap
         return new ReplicaBootstrapOutcome(ReplicaBootstrapResult.Completed, string.Empty);
     }
 
-    /// <summary>Tells whether the state of the own copy settles the iteration before anybody is asked.</summary>
-    /// <param name="status">The own log status.</param>
-    /// <returns>The outcome, or <see langword="null" /> when the copy is unseeded and ready, so the members are asked.</returns>
-    /// <exception cref="ArgumentOutOfRangeException">The state is not a named value.</exception>
-    private static ReplicaBootstrapOutcome? Settled(in FollowerLogStatus status) => status.MemberState switch
-    {
-        GroupMemberState.Complete => new ReplicaBootstrapOutcome(ReplicaBootstrapResult.AlreadyComplete, string.Empty),
-        GroupMemberState.Incomplete => new ReplicaBootstrapOutcome(ReplicaBootstrapResult.Incomplete, string.Empty),
-        GroupMemberState.Unseeded => status.Readiness == FollowerLogReadiness.Ready ? null : new ReplicaBootstrapOutcome(ReplicaBootstrapResult.LogNotReady, string.Empty),
-        _ => throw new ArgumentOutOfRangeException(nameof(status), status.MemberState, "Unsupported group member state."),
-    };
-
     /// <summary>Waits for the calls to every member and picks the problem to report.</summary>
     /// <param name="calls">The calls, in member order; each ends with the problem it found, or <see langword="null" />.</param>
     /// <returns>A member that holds a complete copy if there is one, otherwise the first problem in member order; <see langword="null" /> when there is none.</returns>
@@ -131,6 +119,18 @@ internal sealed class ReplicaGroupBootstrap
 
         return first;
     }
+
+    /// <summary>Tells whether the state of the own copy settles the iteration before anybody is asked.</summary>
+    /// <param name="status">The own log status.</param>
+    /// <returns>The outcome, or <see langword="null" /> when the copy is unseeded and ready, so the members are asked.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The state is not a named value.</exception>
+    private static ReplicaBootstrapOutcome? Settled(in FollowerLogStatus status) => status.MemberState switch
+    {
+        GroupMemberState.Complete => new ReplicaBootstrapOutcome(ReplicaBootstrapResult.AlreadyComplete, string.Empty),
+        GroupMemberState.Incomplete => new ReplicaBootstrapOutcome(ReplicaBootstrapResult.Incomplete, string.Empty),
+        GroupMemberState.Unseeded => status.Readiness == FollowerLogReadiness.Ready ? null : new ReplicaBootstrapOutcome(ReplicaBootstrapResult.LogNotReady, string.Empty),
+        _ => throw new ArgumentOutOfRangeException(nameof(status), status.MemberState, "Unsupported group member state."),
+    };
 
     /// <summary>Reads the status of one member and judges whether the member can be seeded.</summary>
     /// <param name="nodeId">The member.</param>

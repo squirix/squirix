@@ -70,9 +70,7 @@ internal static class BinaryJournalTestSegmentWriter
     /// <param name="dir">The data directory.</param>
     /// <param name="index">The segment index.</param>
     /// <returns>The segment path.</returns>
-    internal static string SegmentPath(string dir, int index) => PathKit.Combine(
-        dir,
-        $"{FilePrefixes.Journal}{NodeInvariantIndexStrings.FormatD6(index)}{FileExtensions.Journal}");
+    internal static string SegmentPath(string dir, int index) => PathKit.Combine(dir, $"{FilePrefixes.Journal}{NodeInvariantIndexStrings.FormatD6(index)}{FileExtensions.Journal}");
 
     /// <summary>Overwrites the file format version byte of a segment header.</summary>
     /// <param name="path">The segment path.</param>

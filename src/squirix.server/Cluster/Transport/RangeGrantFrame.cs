@@ -12,28 +12,23 @@ internal sealed class RangeGrantFrame : WireMessage
 {
     internal static WireParser<RangeGrantFrame> Parser { get; } = new(Read);
 
-    internal required Guid Cluster { get; init; }
-    internal required Guid Group { get; init; }
     internal required Guid Attempt { get; init; }
-    internal required ulong Reservation { get; init; }
-    internal required ulong Decision { get; init; }
+
+    internal required Guid Cluster { get; init; }
+
     internal required ulong CreditedAt { get; init; }
-    internal ulong Term { get; init; }
-    internal RangeGrantResult? Record { get; init; }
+
+    internal required ulong Decision { get; init; }
+
+    internal required Guid Group { get; init; }
 
     internal bool IsRequest => Record == null && Term == 0 && ValidIdentity();
 
-    internal RangeGrantDecision? Find(CatalogCheckpoint? state)
-    {
-        if (!IsRequest || state?.Ranges == null || state.ClusterId != Cluster)
-            return null;
+    internal RangeGrantResult? Record { get; init; }
 
-        var proof = RangeGrantLedger.Find(state.Ranges.Metadata, Attempt);
-        var matches = proof is { Released: null } && proof.NextGroup == Group &&
-                      proof.Reservation.Index == Reservation && (proof.Decision?.Index ?? 0) == Decision &&
-                      proof.CreditedAt == CreditedAt;
-        return matches ? proof : null;
-    }
+    internal required ulong Reservation { get; init; }
+
+    internal ulong Term { get; init; }
 
     internal override void Encode(ref WireWriter writer)
     {
@@ -55,10 +50,20 @@ internal sealed class RangeGrantFrame : WireMessage
         }
     }
 
+    internal RangeGrantDecision? Find(CatalogCheckpoint? state)
+    {
+        if (!IsRequest || state?.Ranges == null || state.ClusterId != Cluster)
+            return null;
+
+        var proof = RangeGrantLedger.Find(state.Ranges.Metadata, Attempt);
+        var matches = proof is { Released: null } && proof.NextGroup == Group && proof.Reservation.Index == Reservation && (proof.Decision?.Index ?? 0) == Decision &&
+                      proof.CreditedAt == CreditedAt;
+        return matches ? proof : null;
+    }
+
     private static RangeGrantFrame Read(ref WireReader reader)
     {
-        if (reader.Remaining > 512 || !reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) ||
-            reader.Byte() != 1 || reader.Byte() != "Q"u8[0])
+        if (reader.Remaining > 512 || !reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) || reader.Byte() != 1 || reader.Byte() != "Q"u8[0])
             throw new InvalidDataException("Invalid range grant envelope.");
 
         var cluster = ReadGuid(ref reader);
@@ -81,16 +86,15 @@ internal sealed class RangeGrantFrame : WireMessage
         return frame;
     }
 
-    private bool ValidIdentity() => Cluster != Guid.Empty && Group != Guid.Empty && Group != Guid.AllBitsSet && Attempt != Guid.Empty &&
-        Reservation > 0 && (Decision == 0 || Decision > Reservation) && (CreditedAt == 0 || (Decision != 0 && CreditedAt > Decision));
+    private bool ValidIdentity() => Cluster != Guid.Empty && Group != Guid.Empty && Group != Guid.AllBitsSet && Attempt != Guid.Empty && Reservation > 0 &&
+                                    (Decision == 0 || Decision > Reservation) && (CreditedAt == 0 || (Decision != 0 && CreditedAt > Decision));
 
     private void Validate()
     {
         if (IsRequest)
             return;
 
-        if (!ValidIdentity() || Record is not { } item || Term < item.Position.Term || Term == 0 ||
-            !item.Position.IsValid() || item.Group != Group || item.Attempt != Attempt)
+        if (!ValidIdentity() || Record is not { } item || Term < item.Position.Term || Term == 0 || !item.Position.IsValid() || item.Group != Group || item.Attempt != Attempt)
             throw new InvalidDataException("Grant reply does not match its catalog positions.");
     }
 }

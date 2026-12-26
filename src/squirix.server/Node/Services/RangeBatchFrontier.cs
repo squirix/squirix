@@ -19,65 +19,13 @@ namespace Squirix.Server.Node.Services;
 /// <param name="More">Whether more keys remain.</param>
 internal readonly record struct RangeBatchFrontier(HandoffBoundary? Through, int Count, long Bytes, bool More)
 {
-    internal static async Task<RangeBatchFrontier> PlanAsync(
-        RangeKeyReader inventory,
-        RangeTransferIdentity interval,
-        IReadOnlyList<GroupIdempotencyRecord> receipts,
-        Func<CacheKey, long> measure,
-        CancellationToken token,
-        int maximumKeys = HandoffFields.MaximumPlannedKeys,
-        int byteBudget = ReplicaTransferOptions.EntryBatchTargetBytes)
-    {
-        ArgumentOutOfRangeException.ThrowIfLessThan(maximumKeys, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumKeys, HandoffFields.MaximumPlannedKeys);
-        ArgumentOutOfRangeException.ThrowIfLessThan(byteBudget, HandoffFields.ImageChunkBytes);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(byteBudget, ReplicaTransferOptions.EntryBatchTargetBytes);
-        var bounds = new Bounds(interval);
-        var page = new SortedList<AcorinRangePosition, long>(maximumKeys + 1);
-        await foreach (var key in inventory(interval.Start, interval.End, token).ConfigureAwait(false))
-        {
-            var position = AcorinRangePosition.For(key);
-            if (!bounds.Contains(in position))
-                continue;
-
-            var bytes = measure(key);
-            if (bytes < 0)
-                throw new InvalidDataException("A range item cannot have a negative size.");
-
-            var size = checked(bytes + ReplicaTransferOptions.EntryFramingBytes +
-                WireReader.Utf8.GetByteCount(key.Namespace) + WireReader.Utf8.GetByteCount(key.Key));
-            page.Add(position, size);
-            if (page.Count > maximumKeys)
-                break;
-        }
-
-        // Receipts are not ordered by the key index. Keep only the lowest K+1 distinct tuples.
-        foreach (var receipt in receipts)
-        {
-            token.ThrowIfCancellationRequested();
-            var position = ReceiptPosition(in receipt);
-            if (!bounds.Contains(in position))
-                continue;
-
-            // Include expiration outcomes, which the preview handoff codec cannot represent.
-            var charge = 128L + WireReader.Utf8.GetByteCount(receipt.OperationScope) + receipt.RoutingKey.Length +
-                receipt.OperationFingerprint.Length + receipt.OutcomePayload.Length;
-            page[position] = checked(page.GetValueOrDefault(position) + charge);
-            if (page.Count > maximumKeys + 1)
-                page.RemoveAt(page.Count - 1);
-        }
-
-        return SelectFrontier(interval, maximumKeys, byteBudget, page);
-    }
-
     /// <summary>The caller holds the frozen export pin while reading both the image and the physical inventory.</summary>
     /// <param name="inventory">Enumerates the physical keys within the interval.</param>
     /// <param name="freeze">The committed source fence.</param>
     /// <param name="current">Returns the active export pin.</param>
     /// <param name="token">Cancels inventory enumeration.</param>
     /// <returns>Whether the frozen image and physical inventory permit an empty seal.</returns>
-    internal static async Task<bool> CanSealEmptyAsync(
-        RangeKeyReader inventory, RangeTransferRecord freeze, Func<RangeBatchPin?> current, CancellationToken token)
+    internal static async Task<bool> CanSealEmptyAsync(RangeKeyReader inventory, RangeTransferRecord freeze, Func<RangeBatchPin?> current, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var pin = current();
@@ -103,6 +51,56 @@ internal readonly record struct RangeBatchFrontier(HandoffBoundary? Through, int
         return ReferenceEquals(pin, current());
     }
 
+    internal static async Task<RangeBatchFrontier> PlanAsync(
+        RangeKeyReader inventory,
+        RangeTransferIdentity interval,
+        IReadOnlyList<GroupIdempotencyRecord> receipts,
+        Func<CacheKey, long> measure,
+        CancellationToken token,
+        int maximumKeys = HandoffFields.MaximumPlannedKeys,
+        int byteBudget = ReplicaTransferOptions.EntryBatchTargetBytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maximumKeys, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumKeys, HandoffFields.MaximumPlannedKeys);
+        ArgumentOutOfRangeException.ThrowIfLessThan(byteBudget, HandoffFields.ImageChunkBytes);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(byteBudget, ReplicaTransferOptions.EntryBatchTargetBytes);
+        var bounds = new Bounds(interval);
+        var page = new SortedList<AcorinRangePosition, long>(maximumKeys + 1);
+        await foreach (var key in inventory(interval.Start, interval.End, token).ConfigureAwait(false))
+        {
+            var position = AcorinRangePosition.For(key);
+            if (!bounds.Contains(in position))
+                continue;
+
+            var bytes = measure(key);
+            if (bytes < 0)
+                throw new InvalidDataException("A range item cannot have a negative size.");
+
+            var size = checked(bytes + ReplicaTransferOptions.EntryFramingBytes + WireReader.Utf8.GetByteCount(key.Namespace) + WireReader.Utf8.GetByteCount(key.Key));
+            page.Add(position, size);
+            if (page.Count > maximumKeys)
+                break;
+        }
+
+        // Receipts are not ordered by the key index. Keep only the lowest K+1 distinct tuples.
+        foreach (var receipt in receipts)
+        {
+            token.ThrowIfCancellationRequested();
+            var position = ReceiptPosition(in receipt);
+            if (!bounds.Contains(in position))
+                continue;
+
+            // Include expiration outcomes, which the preview handoff codec cannot represent.
+            var charge = 128L + WireReader.Utf8.GetByteCount(receipt.OperationScope) + receipt.RoutingKey.Length + receipt.OperationFingerprint.Length +
+                         receipt.OutcomePayload.Length;
+            page[position] = checked(page.GetValueOrDefault(position) + charge);
+            if (page.Count > maximumKeys + 1)
+                page.RemoveAt(page.Count - 1);
+        }
+
+        return SelectFrontier(interval, maximumKeys, byteBudget, page);
+    }
+
     internal static AcorinRangePosition ReceiptPosition(in GroupIdempotencyRecord receipt)
     {
         return receipt.IsUnresolved || receipt.RoutingKey.IsEmpty || string.IsNullOrWhiteSpace(receipt.OperationScope)
@@ -110,8 +108,7 @@ internal readonly record struct RangeBatchFrontier(HandoffBoundary? Through, int
             : AcorinRangePosition.For(new CacheKey(receipt.OperationScope, WireReader.Utf8.GetString(receipt.RoutingKey.Span)));
     }
 
-    private static RangeBatchFrontier SelectFrontier(
-        RangeTransferIdentity interval, int maximumKeys, int byteBudget, SortedList<AcorinRangePosition, long> page)
+    private static RangeBatchFrontier SelectFrontier(RangeTransferIdentity interval, int maximumKeys, int byteBudget, SortedList<AcorinRangePosition, long> page)
     {
         long total = 0;
         for (var i = 0; i < page.Count; i++)
@@ -131,8 +128,8 @@ internal readonly record struct RangeBatchFrontier(HandoffBoundary? Through, int
 
     internal readonly struct Bounds
     {
-        private readonly RangeTransferIdentity _interval;
         private readonly AcorinRangePosition? _after;
+        private readonly RangeTransferIdentity _interval;
         private readonly AcorinRangePosition? _through;
 
         internal Bounds(RangeTransferIdentity interval)
@@ -145,16 +142,12 @@ internal readonly record struct RangeBatchFrontier(HandoffBoundary? Through, int
             _through = Decode(interval.Through);
         }
 
-        internal bool Contains(in AcorinRangePosition value) =>
-            value.Hash >= _interval.Start && value.Hash < _interval.End &&
-            (_after is null || value.CompareTo(_after.Value) > 0) &&
-            (_through is null || value.CompareTo(_through.Value) <= 0);
+        internal bool Contains(in AcorinRangePosition value) => value.Hash >= _interval.Start && value.Hash < _interval.End &&
+                                                                (_after is null || value.CompareTo(_after.Value) > 0) && (_through is null || value.CompareTo(_through.Value) <= 0);
 
-        private static AcorinRangePosition? Decode(HandoffBoundary? cursor) =>
-            cursor == null
-                ? null
-                : AcorinRangePosition.For(new CacheKey(
-                    WireReader.Utf8.GetString(Convert.FromHexString(cursor.Namespace)),
-                    WireReader.Utf8.GetString(Convert.FromHexString(cursor.Key))));
+        private static AcorinRangePosition? Decode(HandoffBoundary? cursor) => cursor == null
+            ? null
+            : AcorinRangePosition.For(
+                new CacheKey(WireReader.Utf8.GetString(Convert.FromHexString(cursor.Namespace)), WireReader.Utf8.GetString(Convert.FromHexString(cursor.Key))));
     }
 }

@@ -11,6 +11,27 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>AR38. Only bounded, reproducible estimates may reach the placement planner.</summary>
 public sealed class RangeDemandSketchTests
 {
+    /// <summary>Checks that every histogram bucket includes its upper edge.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task EveryHistogramBucketIncludesItsUpperEdge()
+    {
+        var sketch = new RangeDemandSketch();
+        for (var bin = 0; bin < 256; bin++)
+        {
+            var upper = bin switch
+            {
+                < 16 => long.CreateChecked(bin),
+                < 24 => 17L + ((bin - 16) * 2),
+                _ => long.CreateChecked(((5UL + uint.CreateChecked(bin % 4)) << (3 + ((bin - 24) / 4))) - 1),
+            };
+            sketch.Observe(0, upper);
+        }
+
+        foreach (var count in sketch.Histogram())
+            _ = await Assert.That(count).IsEqualTo(1L);
+    }
+
     /// <summary>Checks that hot hashes survive churn and replay has stable bounds.</summary>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
@@ -58,29 +79,6 @@ public sealed class RangeDemandSketchTests
         }
     }
 
-    /// <summary>Checks that uncertain or incomplete demand cannot justify split.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task UncertainDemandCannotJustifySplit()
-    {
-        var window = new RangeDemandSketch();
-        for (ulong i = 0; i < 1000; i++)
-            window.Observe(i, 1);
-        _ = await Assert.That(RangeDemandSketch.TrySplitSamples(window.Keys(), window.Count, out var samples)).IsFalse();
-        _ = await Assert.That(samples.Length).IsEqualTo(0);
-
-        RangeDemandKey[] keys = [new(0, 25, 2), new(1, 25, 0), new(2, 25, 0), new(3, 25, 0)];
-        _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 100, out var reliable)).IsTrue();
-        _ = await Assert.That(reliable[0].Weight).IsEqualTo(23L);
-        _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 101, out _)).IsFalse();
-        keys[0] = new RangeDemandKey(0, 25, 3);
-        _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 100, out _)).IsFalse();
-        keys[0] = new RangeDemandKey(1, 25, 0);
-        _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 100, out _)).IsFalse();
-        keys[0] = new RangeDemandKey(0, 76, 0);
-        _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 151, out _)).IsFalse();
-    }
-
     /// <summary>Checks that recompute nearest rank from merged counts without averaging percentiles.</summary>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
@@ -104,27 +102,6 @@ public sealed class RangeDemandSketchTests
         _ = await Assert.That(tail.P99Ticks).IsEqualTo(long.MaxValue);
     }
 
-    /// <summary>Checks that every histogram bucket includes its upper edge.</summary>
-    /// <returns>The asynchronous test operation.</returns>
-    [Test]
-    public async Task EveryHistogramBucketIncludesItsUpperEdge()
-    {
-        var sketch = new RangeDemandSketch();
-        for (var bin = 0; bin < 256; bin++)
-        {
-            var upper = bin switch
-            {
-                < 16 => long.CreateChecked(bin),
-                < 24 => 17L + ((bin - 16) * 2),
-                _ => long.CreateChecked(((5UL + uint.CreateChecked(bin % 4)) << (3 + ((bin - 24) / 4))) - 1),
-            };
-            sketch.Observe(0, upper);
-        }
-
-        foreach (var count in sketch.Histogram())
-            _ = await Assert.That(count).IsEqualTo(1L);
-    }
-
     /// <summary>Checks that reject invalid or overflowing windows before changing counts.</summary>
     /// <returns>The asynchronous test operation.</returns>
     [Test]
@@ -146,5 +123,28 @@ public sealed class RangeDemandSketchTests
         _ = await Assert.That(target[1]).IsEqualTo(0L);
         source[^1] = long.MaxValue;
         _ = await Assert.That(RangeDemandSketch.TryP99(source, out _)).IsFalse();
+    }
+
+    /// <summary>Checks that uncertain or incomplete demand cannot justify split.</summary>
+    /// <returns>The asynchronous test operation.</returns>
+    [Test]
+    public async Task UncertainDemandCannotJustifySplit()
+    {
+        var window = new RangeDemandSketch();
+        for (ulong i = 0; i < 1000; i++)
+            window.Observe(i, 1);
+        _ = await Assert.That(RangeDemandSketch.TrySplitSamples(window.Keys(), window.Count, out var samples)).IsFalse();
+        _ = await Assert.That(samples.Length).IsEqualTo(0);
+
+        RangeDemandKey[] keys = [new(0, 25, 2), new(1, 25, 0), new(2, 25, 0), new(3, 25, 0)];
+        _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 100, out var reliable)).IsTrue();
+        _ = await Assert.That(reliable[0].Weight).IsEqualTo(23L);
+        _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 101, out _)).IsFalse();
+        keys[0] = new RangeDemandKey(0, 25, 3);
+        _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 100, out _)).IsFalse();
+        keys[0] = new RangeDemandKey(1, 25, 0);
+        _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 100, out _)).IsFalse();
+        keys[0] = new RangeDemandKey(0, 76, 0);
+        _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 151, out _)).IsFalse();
     }
 }

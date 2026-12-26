@@ -41,8 +41,8 @@ internal static class FailoverDemo
 
     internal static async Task WaitForSignalAsync(CancellationToken cancellationToken)
     {
-        var signal = await Task.Run(static () => Console.In.ReadLineAsync(CancellationToken.None).AsTask(), CancellationToken.None)
-                               .WaitAsync(cancellationToken).ConfigureAwait(false);
+        var signal = await Task.Run(static () => Console.In.ReadLineAsync(CancellationToken.None).AsTask(), CancellationToken.None).WaitAsync(cancellationToken)
+                               .ConfigureAwait(false);
         if (!string.Equals(signal, "continue", StringComparison.Ordinal))
             throw new InvalidOperationException("Expected the failover controller to send continue.");
     }

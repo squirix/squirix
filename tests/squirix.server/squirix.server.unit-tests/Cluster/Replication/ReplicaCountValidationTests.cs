@@ -49,6 +49,15 @@ public sealed class ReplicaCountValidationTests : IsolatedStorageTestBase
         _ = await Assert.That(TopologyValidator.TryValidate(topology, out _)).IsTrue();
     }
 
+    /// <summary>RF&gt;1 requires persistence before activation refusal.</summary>
+    [Test]
+    public async Task CatalogRequiresPersistence()
+    {
+        var options = CreateServerOptions(3);
+        _ = await Assert.That(options.TryValidate(out var errors)).IsFalse();
+        _ = await Assert.That(errors[0]).Contains("requires persistence", StringComparison.Ordinal);
+    }
+
     /// <summary>Configurator copies replica placement fields.</summary>
     [Test]
     public async Task ConfiguratorCopiesCountAndGenesis()
@@ -142,15 +151,6 @@ public sealed class ReplicaCountValidationTests : IsolatedStorageTestBase
         var failures = new List<string>();
         ReplicationActivationGuard.CollectFailures(failures, 2, true, false, true);
         _ = await Assert.That(failures).Contains(ReplicationActivationGuard.MtlsRequired, StringComparer.Ordinal);
-    }
-
-    /// <summary>RF&gt;1 requires persistence before activation refusal.</summary>
-    [Test]
-    public async Task CatalogRequiresPersistence()
-    {
-        var options = CreateServerOptions(3);
-        _ = await Assert.That(options.TryValidate(out var errors)).IsFalse();
-        _ = await Assert.That(errors[0]).Contains("requires persistence", StringComparison.Ordinal);
     }
 
     /// <summary>Settings with an obsolete generation cannot silently become standalone.</summary>

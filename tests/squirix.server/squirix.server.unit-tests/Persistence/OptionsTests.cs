@@ -63,22 +63,6 @@ public sealed class OptionsTests
         _ = await Assert.That(options.EffectiveJournalMaxSegmentMb).IsEqualTo(1);
     }
 
-    /// <summary>Verifies local scalar validation rejects non-positive values via <see cref="PersistenceOptions.Validate" />.</summary>
-    /// <param name="propertyName">Property being validated.</param>
-    [Test]
-    [Arguments(nameof(PersistenceOptions.JournalMaxSegmentMb))]
-    [Arguments(nameof(PersistenceOptions.JournalStallDegradedThreshold))]
-    [Arguments(nameof(PersistenceOptions.ReplicaLogCompactionMb))]
-    [Arguments(nameof(PersistenceOptions.ReplicaLogCompactionEntries))]
-    [Arguments(nameof(PersistenceOptions.ReplicaLogRetentionMaxMb))]
-    public async Task ValidateRejectsNonPositiveScalars(string propertyName)
-    {
-        var options = CreateWithInvalidScalar(propertyName);
-        var ex = NodeExceptionAssert.For<InvalidOperationException>().Throws(options, static value => value.Validate());
-
-        _ = await Assert.That(ex.Message).Contains(propertyName, StringComparison.Ordinal);
-    }
-
     /// <summary>The journal segment and total sizes accept the smallest size that holds the largest frame and refuse one megabyte less.</summary>
     [Test]
     public async Task JournalSizesHoldLargestFrame()
@@ -86,10 +70,12 @@ public sealed class OptionsTests
         var smallest = new PersistenceOptions { JournalMaxSegmentMb = JournalSegmentLimits.MinSegmentMb, JournalMaxTotalBytesMb = JournalSegmentLimits.MinSegmentMb };
         smallest.Validate();
 
-        var segment = NodeExceptionAssert.For<InvalidOperationException>()
-                                         .Throws(smallest with { JournalMaxSegmentMb = JournalSegmentLimits.MinSegmentMb - 1 }, static value => value.Validate());
-        var total = NodeExceptionAssert.For<InvalidOperationException>()
-                                       .Throws(smallest with { JournalMaxTotalBytesMb = JournalSegmentLimits.MinSegmentMb - 1 }, static value => value.Validate());
+        var segment = NodeExceptionAssert.For<InvalidOperationException>().Throws(
+            smallest with { JournalMaxSegmentMb = JournalSegmentLimits.MinSegmentMb - 1 },
+            static value => value.Validate());
+        var total = NodeExceptionAssert.For<InvalidOperationException>().Throws(
+            smallest with { JournalMaxTotalBytesMb = JournalSegmentLimits.MinSegmentMb - 1 },
+            static value => value.Validate());
 
         _ = await Assert.That(segment.Message).Contains(nameof(PersistenceOptions.JournalMaxSegmentMb), StringComparison.Ordinal);
         _ = await Assert.That(total.Message).Contains(nameof(PersistenceOptions.JournalMaxTotalBytesMb), StringComparison.Ordinal);
@@ -105,6 +91,22 @@ public sealed class OptionsTests
         var below = NodeExceptionAssert.For<InvalidOperationException>().Throws(equal with { ReplicaLogRetentionMaxMb = 63 }, static value => value.Validate());
 
         _ = await Assert.That(below.Message).Contains(nameof(PersistenceOptions.ReplicaLogRetentionMaxMb), StringComparison.Ordinal);
+    }
+
+    /// <summary>Verifies local scalar validation rejects non-positive values via <see cref="PersistenceOptions.Validate" />.</summary>
+    /// <param name="propertyName">Property being validated.</param>
+    [Test]
+    [Arguments(nameof(PersistenceOptions.JournalMaxSegmentMb))]
+    [Arguments(nameof(PersistenceOptions.JournalStallDegradedThreshold))]
+    [Arguments(nameof(PersistenceOptions.ReplicaLogCompactionMb))]
+    [Arguments(nameof(PersistenceOptions.ReplicaLogCompactionEntries))]
+    [Arguments(nameof(PersistenceOptions.ReplicaLogRetentionMaxMb))]
+    public async Task ValidateRejectsNonPositiveScalars(string propertyName)
+    {
+        var options = CreateWithInvalidScalar(propertyName);
+        var ex = NodeExceptionAssert.For<InvalidOperationException>().Throws(options, static value => value.Validate());
+
+        _ = await Assert.That(ex.Message).Contains(propertyName, StringComparison.Ordinal);
     }
 
     /// <summary>

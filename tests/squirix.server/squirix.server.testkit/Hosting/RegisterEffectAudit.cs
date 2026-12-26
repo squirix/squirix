@@ -48,73 +48,25 @@ internal static class RegisterEffectAudit
         return effects;
     }
 
-    private static void ReadPrefix(
-        string root,
-        in GroupLogMetadata meta,
-        string cache,
-        Dictionary<(string Group, ulong Index), string> entries,
-        List<Effect> effects,
-        CancellationToken token)
-    {
-        var group = meta.GroupId;
-        var left = GroupStoragePaths.GetLogSlotPath(root, group, 0);
-        var right = GroupStoragePaths.GetLogSlotPath(root, group, 1);
-        var (leftHead, leftLength) = Header(left);
-        var (rightHead, rightLength) = Header(right);
-        var (slot, _) = GroupLogSlots.Select(leftHead, leftLength, rightHead, rightLength, root);
-        using var handle = File.OpenHandle(slot == 0 ? left : right);
-        long offset = GroupLogSlots.HeaderSize;
-        Span<byte> header = stackalloc byte[GroupLogCodec.FramePreambleByteCount + sizeof(int)];
-        ulong previous = 0;
-        while (previous < meta.CommitIndex)
-        {
-            token.ThrowIfCancellationRequested();
-            ReadExactly(handle, header, offset);
-            offset += header.Length;
-            if (!GroupLogCodec.TryReadFrameHeaderLength(header, out var length) ||
-                length - header.Length > RandomAccess.GetLength(handle) - offset)
-                throw new InvalidDataException($"Invalid committed frame after {group}/{previous}.");
-
-            var data = new byte[length];
-            header.CopyTo(data);
-            ReadExactly(handle, data.AsSpan(header.Length), offset);
-            offset += length - header.Length;
-            if (!GroupLogCodec.TryReadFrame(data, out var entry) || entry.LogIndex == 0 ||
-                entry.LogIndex > meta.CommitIndex || (previous != 0 && entry.LogIndex != previous + 1))
-                throw new InvalidDataException($"Invalid committed sequence after {group}/{previous}.");
-
-            previous = entry.LogIndex;
-            var position = (group, previous);
-            var digest = Convert.ToHexString(SHA256.HashData(data));
-            if (entries.TryAdd(position, digest))
-                AddEffect(in entry, position, cache, effects);
-            else if (!string.Equals(entries[position], digest, StringComparison.Ordinal))
-                throw new InvalidDataException($"Divergent committed entries at {position}.");
-        }
-    }
-
-    private static void AddEffect(
-        in FollowerLogEntry entry,
-        (string Group, ulong Index) position,
-        string cache,
-        List<Effect> effects)
+    private static void AddEffect(in FollowerLogEntry entry, (string Group, ulong Index) position, string cache, List<Effect> effects)
     {
         if (RangeMutationCodec.ReadData(in entry) is not { } record || !string.Equals(record.CacheName, cache, StringComparison.Ordinal))
             return;
 
         if (!string.Equals(record.MutationKind, ReplicaMutationKinds.Set, StringComparison.Ordinal) ||
-            ReplicaCacheApplier.Resolve(in record, out var value, out _) != ReplicaEffectKind.Upsert ||
-            value == null || value.Value.Kind != StoredValueKind.Integer || !ReplicaOutcomeCodec.DecodeApplied(record.OutcomePayload))
+            ReplicaCacheApplier.Resolve(in record, out var value, out _) != ReplicaEffectKind.Upsert || value == null || value.Value.Kind != StoredValueKind.Integer ||
+            !ReplicaOutcomeCodec.DecodeApplied(record.OutcomePayload))
             throw new InvalidDataException($"Unexpected register effect at {position}.");
 
-        effects.Add(new Effect(
-            position.Group,
-            entry.LogIndex,
-            entry.Term,
-            record.OperationId,
-            Encoding.UTF8.GetString(record.KeyPayload.Span),
-            value.Value.Integer,
-            Convert.ToHexString(record.OutcomePayload.Span)));
+        effects.Add(
+            new Effect(
+                position.Group,
+                entry.LogIndex,
+                entry.Term,
+                record.OperationId,
+                Encoding.UTF8.GetString(record.KeyPayload.Span),
+                value.Value.Integer,
+                Convert.ToHexString(record.OutcomePayload.Span)));
     }
 
     private static (byte[] Head, long Length) Header(string path)
@@ -141,6 +93,48 @@ internal static class RegisterEffectAudit
         }
     }
 
-    internal readonly record struct Effect(
-        string Group, ulong Index, ulong Term, string Operation, string Key, long Value, string Receipt);
+    private static void ReadPrefix(
+        string root,
+        in GroupLogMetadata meta,
+        string cache,
+        Dictionary<(string Group, ulong Index), string> entries,
+        List<Effect> effects,
+        CancellationToken token)
+    {
+        var group = meta.GroupId;
+        var left = GroupStoragePaths.GetLogSlotPath(root, group, 0);
+        var right = GroupStoragePaths.GetLogSlotPath(root, group, 1);
+        var (leftHead, leftLength) = Header(left);
+        var (rightHead, rightLength) = Header(right);
+        var (slot, _) = GroupLogSlots.Select(leftHead, leftLength, rightHead, rightLength, root);
+        using var handle = File.OpenHandle(slot == 0 ? left : right);
+        long offset = GroupLogSlots.HeaderSize;
+        Span<byte> header = stackalloc byte[GroupLogCodec.FramePreambleByteCount + sizeof(int)];
+        ulong previous = 0;
+        while (previous < meta.CommitIndex)
+        {
+            token.ThrowIfCancellationRequested();
+            ReadExactly(handle, header, offset);
+            offset += header.Length;
+            if (!GroupLogCodec.TryReadFrameHeaderLength(header, out var length) || length - header.Length > RandomAccess.GetLength(handle) - offset)
+                throw new InvalidDataException($"Invalid committed frame after {group}/{previous}.");
+
+            var data = new byte[length];
+            header.CopyTo(data);
+            ReadExactly(handle, data.AsSpan(header.Length), offset);
+            offset += length - header.Length;
+            if (!GroupLogCodec.TryReadFrame(data, out var entry) || entry.LogIndex == 0 || entry.LogIndex > meta.CommitIndex || (previous != 0 && entry.LogIndex != previous + 1))
+                throw new InvalidDataException($"Invalid committed sequence after {group}/{previous}.");
+
+            previous = entry.LogIndex;
+            var position = (group, previous);
+            var digest = Convert.ToHexString(SHA256.HashData(data));
+            if (entries.TryAdd(position, digest))
+                AddEffect(in entry, position, cache, effects);
+            else if (!string.Equals(entries[position], digest, StringComparison.Ordinal))
+                throw new InvalidDataException($"Divergent committed entries at {position}.");
+        }
+    }
+
+    internal readonly record struct Effect(string Group, ulong Index, ulong Term, string Operation, string Key, long Value, string Receipt);
 }

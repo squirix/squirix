@@ -24,124 +24,17 @@ public sealed partial class CatalogGroupBootstrapTests
 {
     private static readonly Guid Cluster = Id(30);
     private static readonly GenesisManifest Manifest = RangeHostingManifest.Create(Cluster, [Node("n1", 1), Node("n2", 2), Node("n3", 3)], 1);
-    private static readonly GenesisManifest Pair = Manifest with { InitialGroups = 2 };
-    private static readonly CatalogGroupPlan Group = RangeGroupAdmission.Initial(Manifest)[0];
-    private static readonly CatalogGroupPlan Target = RangeGroupAdmission.Initial(Pair)[1];
-    private static readonly RangeRoute Parent = RangeInitialPlacement.Route(RangeGroupAllocation.InitialRangeId(Cluster, 0), Group.GroupId, 0, 2);
-    private static readonly RangeRoute Neighbor = RangeInitialPlacement.Route(RangeGroupAllocation.InitialRangeId(Cluster, 1), Target.GroupId, 1, 2);
     private static readonly HandoffLogPosition Barrier = new(29, 4);
-    private static readonly HandoffLogPosition Ready = new(33, 7);
+
     private static readonly string Digest = new('a', 64);
+    private static readonly CatalogGroupPlan Group = RangeGroupAdmission.Initial(Manifest)[0];
 
-    /// <summary>Another ready founder may advance while the first is waiting, but publication needs both committed proofs.</summary>
-    /// <param name="token">The test cancellation token.</param>
-    [Test]
-    public async Task ReadyFounderCanPassWaitingFounder(CancellationToken token)
-    {
-        var plans = RangeGroupAdmission.Initial(Pair);
-        var members = CatalogMembership.Bootstrap(Pair, 1);
-        var groups = new CatalogGroupDirectory([], members, 1).Declare(plans[0], members, 2).Declare(plans[1], members, 3);
-        var current = new CatalogCheckpoint(Cluster, 3, members) { Groups = groups };
-        var genesis = Command(0, CatalogOperation.Genesis) with { GenesisDigest = Digest };
-        var second = new CatalogGroupProof(plans[1].GroupId, plans[1].OperationId, 2, 2, 1);
-        var command = await CatalogBootstrapService.NextPlacementAsync(genesis, current, plans, ObserveSecondAsync, token);
-        _ = await Assert.That(command!.Operation).IsEqualTo(CatalogOperation.GroupReady);
-        _ = await Assert.That(command.Proof).IsEqualTo(second);
-        var partial = current with { Revision = 4, Groups = groups.MarkReady(second, members, 4) };
-        _ = await Assert.That(CatalogBootstrapService.BootstrapAdvanced(current, partial, command)).IsTrue();
-        _ = await Assert.That(CatalogBootstrapService.BootstrapAdvanced(current, current with { Revision = 4 }, command)).IsFalse();
-        _ = await Assert.That(CatalogBootstrapService.BootstrapAdvanced(partial, partial with { Revision = 5 }, command)).IsFalse();
-        var blocked = await CatalogBootstrapService.NextPlacementAsync(genesis, partial, plans, ObserveSecondAsync, token);
-        _ = await Assert.That(blocked).IsNull();
+    private static readonly GenesisManifest Pair = Manifest with { InitialGroups = 2 };
+    private static readonly CatalogGroupPlan Target = RangeGroupAdmission.Initial(Pair)[1];
+    private static readonly RangeRoute Neighbor = RangeInitialPlacement.Route(RangeGroupAllocation.InitialRangeId(Cluster, 1), Target.GroupId, 1, 2);
 
-        var first = new CatalogGroupProof(plans[0].GroupId, plans[0].OperationId, 3, 4, 1);
-        var ready = partial with { Revision = 5, Groups = partial.Groups.MarkReady(first, members, 5) };
-        var publish = await CatalogBootstrapService.NextPlacementAsync(genesis, ready, plans, ObserveSecondAsync, token);
-        _ = await Assert.That(publish!.Range!.Action).IsEqualTo(RangeCatalogAction.Initial);
-        _ = await Assert.That(publish.Range.Owners.AsSpan().SequenceEqual([plans[0].GroupId, plans[1].GroupId])).IsTrue();
-        return;
-
-        Task<CatalogGroupProof?> ObserveSecondAsync(CatalogGroupPlan plan, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(plan.GroupId == second.GroupId ? second : null);
-        }
-    }
-
-    /// <summary>A group with an elected term and an uncommitted no-op cannot receive ranges until both logs record their decisions.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task WaitsForBothCommittedBoundaries(CancellationToken cancellationToken)
-    {
-        using var directory = new TempDirectory("catalog-group-bootstrap");
-        var genesis = await CreateGenesisAsync(directory, cancellationToken);
-        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
-        await using (var catalog = Open(directory, CatalogLogCommand.GroupId))
-        {
-            await catalog.OpenSeededAsync(cancellationToken);
-            var seed = Command(1, CatalogOperation.Genesis) with { GenesisDigest = genesis.Digest };
-            await AppendCatalogAsync(catalog, seed, cancellationToken);
-            await AppendCatalogAsync(catalog, Command(2, CatalogOperation.DeclareGroup) with { Plan = Group }, cancellationToken);
-            _ = await catalog.AdvanceCommitAsync(1, cancellationToken);
-            var beforePlacement = await store.ReplayCommittedAsync(catalog, genesis, cancellationToken);
-            _ = await Assert.That(beforePlacement!.Groups).IsNull();
-
-            await AppendCatalogAsync(catalog, BootstrapLog.Initial(3), cancellationToken);
-            _ = await catalog.AdvanceCommitAsync(3, cancellationToken);
-            var declared = await store.ReplayCommittedAsync(catalog, genesis, cancellationToken);
-            _ = await Assert.That(declared!.Ranges!.Routes.IsEmpty).IsTrue();
-            _ = await Assert.That(declared.Groups!.Placements[0].DeclaringRevision).IsEqualTo(2UL);
-
-            var proof = await GetProofAsync(store, directory, cancellationToken);
-            await AppendCatalogAsync(catalog, Command(4, CatalogOperation.GroupReady) with { Proof = proof }, cancellationToken);
-            await AppendCatalogAsync(catalog, BootstrapLog.Initial(5), cancellationToken);
-            _ = await catalog.AdvanceCommitAsync(4, cancellationToken);
-            var ready = await store.ReplayCommittedAsync(catalog, genesis, cancellationToken);
-            _ = await Assert.That(ready!.Groups!.Placements[0].Proof).IsEqualTo(proof);
-            _ = await Assert.That(ready.Ranges!.Routes.IsEmpty).IsTrue();
-            await AppendCatalogAsync(catalog, Command(6, CatalogOperation.DeclareGroup) with { Plan = Group with { PreferredLeader = "n2" } }, cancellationToken);
-            await AppendCatalogAsync(catalog, Command(7, CatalogOperation.DeclareGroup) with { Plan = Group with { GroupId = Target.GroupId } }, cancellationToken);
-            _ = await catalog.AdvanceCommitAsync(7, cancellationToken);
-        }
-
-        await using var restarted = Open(directory, CatalogLogCommand.GroupId);
-        await restarted.OpenAsync(cancellationToken);
-        var restored = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(restarted, genesis, cancellationToken);
-        _ = await Assert.That(restored!.Revision).IsEqualTo(7UL);
-        _ = await Assert.That(restored.Ranges!.Revision).IsEqualTo(5UL);
-        _ = await Assert.That(restored.Ranges.Routes.Length).IsEqualTo(1);
-        _ = await Assert.That(restored.Ranges.Routes[0]).IsEqualTo(
-            new RangeRoute(RangeGroupAllocation.InitialRangeId(Cluster, 0), 0, RangeBoundaryCodec.EndOfSpace, Group.GroupId, 1));
-        _ = await Assert.That(restored.Groups!.Placements.Length).IsEqualTo(1);
-        _ = await Assert.That(restored.Groups.Placements[0].Plan.Matches(Group)).IsTrue();
-    }
-
-    /// <summary>A committed retry cannot change a group's initial voters, and a foreign proof cannot enable it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReusesStablePlanAndRejectsForeignProof(CancellationToken cancellationToken)
-    {
-        using var directory = new TempDirectory("catalog-group-retry");
-        var genesis = await CreateGenesisAsync(directory, cancellationToken);
-        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
-        await using var catalog = Open(directory, CatalogLogCommand.GroupId);
-        await catalog.OpenSeededAsync(cancellationToken);
-        await AppendCatalogAsync(catalog, Command(1, CatalogOperation.Genesis) with { GenesisDigest = genesis.Digest }, cancellationToken);
-        await AppendCatalogAsync(catalog, Command(2, CatalogOperation.DeclareGroup) with { Plan = Group }, cancellationToken);
-        await AppendCatalogAsync(catalog, Command(3, CatalogOperation.DeclareGroup) with { Plan = Group with { PreferredLeader = "n2" } }, cancellationToken);
-        await AppendCatalogAsync(catalog, Command(4, CatalogOperation.DeclareGroup) with { Plan = Group with { GroupId = Id(43) } }, cancellationToken);
-        var wrongPlacement = new CatalogGroupProof(Group.GroupId, Id(50), 2, 2, 1);
-        await AppendCatalogAsync(catalog, Command(5, CatalogOperation.GroupReady) with { Proof = wrongPlacement }, cancellationToken);
-        await AppendCatalogAsync(catalog, BootstrapLog.Initial(6), cancellationToken);
-        _ = await catalog.AdvanceCommitAsync(6, cancellationToken);
-
-        var replayed = await store.ReplayCommittedAsync(catalog, genesis, cancellationToken);
-        _ = await Assert.That(replayed!.Revision).IsEqualTo(6UL);
-        _ = await Assert.That(replayed.Groups!.Placements.Length).IsEqualTo(1);
-        _ = await Assert.That(replayed.Groups.Placements[0].Plan.PreferredLeader).IsEqualTo("n1");
-        _ = await Assert.That(replayed.Groups.Placements[0].Proof).IsNull();
-        _ = await Assert.That(replayed.Ranges!.Routes.IsEmpty).IsTrue();
-    }
+    private static readonly RangeRoute Parent = RangeInitialPlacement.Route(RangeGroupAllocation.InitialRangeId(Cluster, 0), Group.GroupId, 0, 2);
+    private static readonly HandoffLogPosition Ready = new(33, 7);
 
     /// <summary>Only the committed promotion changes effective voters, preserving the founding plan and serving range epoch.</summary>
     /// <param name="token">The test cancellation token.</param>
@@ -167,7 +60,14 @@ public sealed partial class CatalogGroupBootstrapTests
             await AppendCatalogAsync(catalog, BootstrapLog.Initial(4), token);
             await AppendCatalogAsync(catalog, Command(5, CatalogOperation.AssignLearner) with { Learner = learner }, token);
             await AppendCatalogAsync(catalog, Command(6, CatalogOperation.Admit) with { Join = admission, AuthenticatedNode = "n4" }, token);
-            var host = Manifest.PlacementBudget!.Hosts[0] with { NodeId = "n4", Incarnation = Id(4), Host = "n4", Domain = "n4", Foreground = new RangeForegroundBudget(100, 0, 100, 10) };
+            var host = Manifest.PlacementBudget!.Hosts[0] with
+            {
+                NodeId = "n4",
+                Incarnation = Id(4),
+                Host = "n4",
+                Domain = "n4",
+                Foreground = new RangeForegroundBudget(100, 0, 100, 10),
+            };
             await BootstrapLog.AppendRangeAsync(catalog, 7, new RangeCatalogCommand(RangeCatalogAction.EnrollHost, 6, Host: host), token);
             await AppendCatalogAsync(catalog, Command(8, CatalogOperation.AssignLearner) with { Learner = learner }, token);
             _ = await catalog.AdvanceCommitAsync(7, token);
@@ -186,25 +86,6 @@ public sealed partial class CatalogGroupBootstrapTests
         }
 
         await BootstrapLog.VerifyPromotionAsync(directory, genesis, (learner, verified, promoted), token);
-    }
-
-    /// <summary>Each data group has its own member width regardless of the metadata voter count.</summary>
-    [Test]
-    public async Task ResolvesGroupsWithDifferentWidths()
-    {
-        var manifest = Manifest;
-        var genesis = CatalogMembership.Bootstrap(manifest, 1);
-        var fourth = CatalogJoinRequest.ForRange(Cluster, Id(7), Node("n4", 4), 3);
-        var fifth = CatalogJoinRequest.ForRange(Cluster, Id(8), Node("n5", 5), 3);
-        var joined = genesis.ApplyAdmission(fourth, "n4", 2).Membership.ApplyAdmission(fifth, "n5", 3).Membership;
-        var wide = new CatalogGroupPlan(Id(65), Id(66), "n5", ["n1", "n2", "n3", "n4", "n5"]);
-        var directory = new CatalogGroupDirectory([], joined, 3).Declare(Group, joined, 4).Declare(wide, joined, 5);
-        var checkpoint = new CatalogCheckpoint(Cluster, 5, joined) { Groups = directory };
-        IReplicaGroupLocator locator = new CatalogReplicaLocator(manifest, () => checkpoint);
-
-        _ = await Assert.That(locator.GetReplicaMembers(CatalogLogCommand.GroupId).AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
-        _ = await Assert.That(locator.GetReplicaMembers(Group.StorageId).AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
-        _ = await Assert.That(locator.GetReplicaMembers(wide.StorageId).AsSpan().SequenceEqual(wide.Voters.AsSpan())).IsTrue();
     }
 
     /// <summary>Only final publication changes the geometry. Partial progress survives a cold restart.</summary>
@@ -257,6 +138,87 @@ public sealed partial class CatalogGroupBootstrapTests
         _ = await Assert.That(restored.Groups!.FindPlacement(Group.GroupId)!.DeclaringRevision).IsEqualTo(2UL);
     }
 
+    /// <summary>Another ready founder may advance while the first is waiting, but publication needs both committed proofs.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ReadyFounderCanPassWaitingFounder(CancellationToken token)
+    {
+        var plans = RangeGroupAdmission.Initial(Pair);
+        var members = CatalogMembership.Bootstrap(Pair, 1);
+        var groups = new CatalogGroupDirectory([], members, 1).Declare(plans[0], members, 2).Declare(plans[1], members, 3);
+        var current = new CatalogCheckpoint(Cluster, 3, members) { Groups = groups };
+        var genesis = Command(0, CatalogOperation.Genesis) with { GenesisDigest = Digest };
+        var second = new CatalogGroupProof(plans[1].GroupId, plans[1].OperationId, 2, 2, 1);
+        var command = await CatalogBootstrapService.NextPlacementAsync(genesis, current, plans, ObserveSecondAsync, token);
+        _ = await Assert.That(command!.Operation).IsEqualTo(CatalogOperation.GroupReady);
+        _ = await Assert.That(command.Proof).IsEqualTo(second);
+        var partial = current with { Revision = 4, Groups = groups.MarkReady(second, members, 4) };
+        _ = await Assert.That(CatalogBootstrapService.BootstrapAdvanced(current, partial, command)).IsTrue();
+        _ = await Assert.That(CatalogBootstrapService.BootstrapAdvanced(current, current with { Revision = 4 }, command)).IsFalse();
+        _ = await Assert.That(CatalogBootstrapService.BootstrapAdvanced(partial, partial with { Revision = 5 }, command)).IsFalse();
+        var blocked = await CatalogBootstrapService.NextPlacementAsync(genesis, partial, plans, ObserveSecondAsync, token);
+        _ = await Assert.That(blocked).IsNull();
+
+        var first = new CatalogGroupProof(plans[0].GroupId, plans[0].OperationId, 3, 4, 1);
+        var ready = partial with { Revision = 5, Groups = partial.Groups.MarkReady(first, members, 5) };
+        var publish = await CatalogBootstrapService.NextPlacementAsync(genesis, ready, plans, ObserveSecondAsync, token);
+        _ = await Assert.That(publish!.Range!.Action).IsEqualTo(RangeCatalogAction.Initial);
+        _ = await Assert.That(publish.Range.Owners.AsSpan().SequenceEqual([plans[0].GroupId, plans[1].GroupId])).IsTrue();
+        return;
+
+        Task<CatalogGroupProof?> ObserveSecondAsync(CatalogGroupPlan plan, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(plan.GroupId == second.GroupId ? second : null);
+        }
+    }
+
+    /// <summary>Each data group has its own member width regardless of the metadata voter count.</summary>
+    [Test]
+    public async Task ResolvesGroupsWithDifferentWidths()
+    {
+        var manifest = Manifest;
+        var genesis = CatalogMembership.Bootstrap(manifest, 1);
+        var fourth = CatalogJoinRequest.ForRange(Cluster, Id(7), Node("n4", 4), 3);
+        var fifth = CatalogJoinRequest.ForRange(Cluster, Id(8), Node("n5", 5), 3);
+        var joined = genesis.ApplyAdmission(fourth, "n4", 2).Membership.ApplyAdmission(fifth, "n5", 3).Membership;
+        var wide = new CatalogGroupPlan(Id(65), Id(66), "n5", ["n1", "n2", "n3", "n4", "n5"]);
+        var directory = new CatalogGroupDirectory([], joined, 3).Declare(Group, joined, 4).Declare(wide, joined, 5);
+        var checkpoint = new CatalogCheckpoint(Cluster, 5, joined) { Groups = directory };
+        IReplicaGroupLocator locator = new CatalogReplicaLocator(manifest, () => checkpoint);
+
+        _ = await Assert.That(locator.GetReplicaMembers(CatalogLogCommand.GroupId).AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
+        _ = await Assert.That(locator.GetReplicaMembers(Group.StorageId).AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
+        _ = await Assert.That(locator.GetReplicaMembers(wide.StorageId).AsSpan().SequenceEqual(wide.Voters.AsSpan())).IsTrue();
+    }
+
+    /// <summary>A committed retry cannot change a group's initial voters, and a foreign proof cannot enable it.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReusesStablePlanAndRejectsForeignProof(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("catalog-group-retry");
+        var genesis = await CreateGenesisAsync(directory, cancellationToken);
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
+        await using var catalog = Open(directory, CatalogLogCommand.GroupId);
+        await catalog.OpenSeededAsync(cancellationToken);
+        await AppendCatalogAsync(catalog, Command(1, CatalogOperation.Genesis) with { GenesisDigest = genesis.Digest }, cancellationToken);
+        await AppendCatalogAsync(catalog, Command(2, CatalogOperation.DeclareGroup) with { Plan = Group }, cancellationToken);
+        await AppendCatalogAsync(catalog, Command(3, CatalogOperation.DeclareGroup) with { Plan = Group with { PreferredLeader = "n2" } }, cancellationToken);
+        await AppendCatalogAsync(catalog, Command(4, CatalogOperation.DeclareGroup) with { Plan = Group with { GroupId = Id(43) } }, cancellationToken);
+        var wrongPlacement = new CatalogGroupProof(Group.GroupId, Id(50), 2, 2, 1);
+        await AppendCatalogAsync(catalog, Command(5, CatalogOperation.GroupReady) with { Proof = wrongPlacement }, cancellationToken);
+        await AppendCatalogAsync(catalog, BootstrapLog.Initial(6), cancellationToken);
+        _ = await catalog.AdvanceCommitAsync(6, cancellationToken);
+
+        var replayed = await store.ReplayCommittedAsync(catalog, genesis, cancellationToken);
+        _ = await Assert.That(replayed!.Revision).IsEqualTo(6UL);
+        _ = await Assert.That(replayed.Groups!.Placements.Length).IsEqualTo(1);
+        _ = await Assert.That(replayed.Groups.Placements[0].Plan.PreferredLeader).IsEqualTo("n1");
+        _ = await Assert.That(replayed.Groups.Placements[0].Proof).IsNull();
+        _ = await Assert.That(replayed.Ranges!.Routes.IsEmpty).IsTrue();
+    }
+
     /// <summary>Checks that stale abort cannot clear new attempt.</summary>
     /// <param name="token">Cancels the scenario.</param>
     /// <returns>The asynchronous test operation.</returns>
@@ -294,7 +256,69 @@ public sealed partial class CatalogGroupBootstrapTests
         _ = await Assert.That(retried.Routes[0]).IsEqualTo(Parent);
     }
 
-    private static async Task CommitPromotionAsync(FollowerLog catalog, CatalogCheckpointStore store, CatalogGenesisFile genesis, CatalogLearnerPromotion promoted, CancellationToken token)
+    /// <summary>A group with an elected term and an uncommitted no-op cannot receive ranges until both logs record their decisions.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task WaitsForBothCommittedBoundaries(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("catalog-group-bootstrap");
+        var genesis = await CreateGenesisAsync(directory, cancellationToken);
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
+        await using (var catalog = Open(directory, CatalogLogCommand.GroupId))
+        {
+            await catalog.OpenSeededAsync(cancellationToken);
+            var seed = Command(1, CatalogOperation.Genesis) with { GenesisDigest = genesis.Digest };
+            await AppendCatalogAsync(catalog, seed, cancellationToken);
+            await AppendCatalogAsync(catalog, Command(2, CatalogOperation.DeclareGroup) with { Plan = Group }, cancellationToken);
+            _ = await catalog.AdvanceCommitAsync(1, cancellationToken);
+            var beforePlacement = await store.ReplayCommittedAsync(catalog, genesis, cancellationToken);
+            _ = await Assert.That(beforePlacement!.Groups).IsNull();
+
+            await AppendCatalogAsync(catalog, BootstrapLog.Initial(3), cancellationToken);
+            _ = await catalog.AdvanceCommitAsync(3, cancellationToken);
+            var declared = await store.ReplayCommittedAsync(catalog, genesis, cancellationToken);
+            _ = await Assert.That(declared!.Ranges!.Routes.IsEmpty).IsTrue();
+            _ = await Assert.That(declared.Groups!.Placements[0].DeclaringRevision).IsEqualTo(2UL);
+
+            var proof = await GetProofAsync(store, directory, cancellationToken);
+            await AppendCatalogAsync(catalog, Command(4, CatalogOperation.GroupReady) with { Proof = proof }, cancellationToken);
+            await AppendCatalogAsync(catalog, BootstrapLog.Initial(5), cancellationToken);
+            _ = await catalog.AdvanceCommitAsync(4, cancellationToken);
+            var ready = await store.ReplayCommittedAsync(catalog, genesis, cancellationToken);
+            _ = await Assert.That(ready!.Groups!.Placements[0].Proof).IsEqualTo(proof);
+            _ = await Assert.That(ready.Ranges!.Routes.IsEmpty).IsTrue();
+            await AppendCatalogAsync(catalog, Command(6, CatalogOperation.DeclareGroup) with { Plan = Group with { PreferredLeader = "n2" } }, cancellationToken);
+            await AppendCatalogAsync(catalog, Command(7, CatalogOperation.DeclareGroup) with { Plan = Group with { GroupId = Target.GroupId } }, cancellationToken);
+            _ = await catalog.AdvanceCommitAsync(7, cancellationToken);
+        }
+
+        await using var restarted = Open(directory, CatalogLogCommand.GroupId);
+        await restarted.OpenAsync(cancellationToken);
+        var restored = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(restarted, genesis, cancellationToken);
+        _ = await Assert.That(restored!.Revision).IsEqualTo(7UL);
+        _ = await Assert.That(restored.Ranges!.Revision).IsEqualTo(5UL);
+        _ = await Assert.That(restored.Ranges.Routes.Length).IsEqualTo(1);
+        _ = await Assert.That(restored.Ranges.Routes[0]).IsEqualTo(
+            new RangeRoute(RangeGroupAllocation.InitialRangeId(Cluster, 0), 0, RangeBoundaryCodec.EndOfSpace, Group.GroupId, 1));
+        _ = await Assert.That(restored.Groups!.Placements.Length).IsEqualTo(1);
+        _ = await Assert.That(restored.Groups.Placements[0].Plan.Matches(Group)).IsTrue();
+    }
+
+    private static async Task AppendCatalogAsync(FollowerLog log, CatalogLogCommand command, CancellationToken cancellationToken)
+    {
+        var entry = new FollowerLogEntry(command.Index, command.Term, CatalogLogCodec.Encode(command));
+        var request = new FollowerLogAppendRequest("n1", command.Term, command.Index - 1, command.Index == 1 ? 0UL : 1UL, 0, new[] { entry });
+        _ = await Assert.That((await log.AppendAsync(request, cancellationToken)).Success).IsTrue();
+    }
+
+    private static CatalogLogCommand Command(ulong index, CatalogOperation operation) => new(CatalogLogCommand.RangeVersion, Cluster, index, 1, operation, null, null, null);
+
+    private static async Task CommitPromotionAsync(
+        FollowerLog catalog,
+        CatalogCheckpointStore store,
+        CatalogGenesisFile genesis,
+        CatalogLearnerPromotion promoted,
+        CancellationToken token)
     {
         await AppendCatalogAsync(catalog, Command(12, CatalogOperation.LearnerPromoted) with { LearnerPromotion = promoted with { ConfigurationIndex = 11 } }, token);
         await AppendCatalogAsync(catalog, Command(13, CatalogOperation.LearnerPromoted) with { LearnerPromotion = promoted with { OperationId = Id(69) } }, token);
@@ -307,6 +331,9 @@ public sealed partial class CatalogGroupBootstrapTests
         await AppendCatalogAsync(catalog, Command(15, CatalogOperation.LearnerPromoted) with { LearnerPromotion = promoted with { ConfigurationIndex = 14 } }, token);
         _ = await catalog.AdvanceCommitAsync(15, token);
     }
+
+    private static Task<CatalogGenesisFile> CreateGenesisAsync(string directory, CancellationToken cancellationToken) =>
+        new CatalogGenesisStore(directory).AuthorizeAsync("n1", Manifest, cancellationToken);
 
     private static async Task<CatalogGroupProof> GetProofAsync(CatalogCheckpointStore store, string directory, CancellationToken cancellationToken)
     {
@@ -327,27 +354,7 @@ public sealed partial class CatalogGroupBootstrapTests
         return await Assert.That(await store.ObserveReadyGroupAsync(Group.GroupId, log, 2, cancellationToken)).IsNotNull();
     }
 
-    private static Task<CatalogGenesisFile> CreateGenesisAsync(string directory, CancellationToken cancellationToken) =>
-        new CatalogGenesisStore(directory).AuthorizeAsync("n1", Manifest, cancellationToken);
-
-    private static FollowerLog Open(string directory, string groupId) =>
-        new(
-            directory,
-            groupId,
-            GroupComposition.Create(groupId),
-            NullLogger<FollowerLog>.Instance,
-            new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System },
-            Cluster);
-
-    private static CatalogLogCommand Command(ulong index, CatalogOperation operation) =>
-        new(CatalogLogCommand.RangeVersion, Cluster, index, 1, operation, null, null, null);
-
-    private static async Task AppendCatalogAsync(FollowerLog log, CatalogLogCommand command, CancellationToken cancellationToken)
-    {
-        var entry = new FollowerLogEntry(command.Index, command.Term, CatalogLogCodec.Encode(command));
-        var request = new FollowerLogAppendRequest("n1", command.Term, command.Index - 1, command.Index == 1 ? 0UL : 1UL, 0, new[] { entry });
-        _ = await Assert.That((await log.AppendAsync(request, cancellationToken)).Success).IsTrue();
-    }
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static CatalogNodeIdentity Node(string name, int incarnation) => new(
         name,
@@ -356,29 +363,23 @@ public sealed partial class CatalogGroupBootstrapTests
         new Uri($"https://{name}.example:6000"),
         new Uri($"rediss://{name}.example:7200"));
 
-    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private static FollowerLog Open(string directory, string groupId) => new(
+        directory,
+        groupId,
+        GroupComposition.Create(groupId),
+        NullLogger<FollowerLog>.Instance,
+        new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System },
+        Cluster);
 
     private static class BootstrapLog
     {
-        internal static async Task VerifyPromotionAsync(
+        internal static async Task ActivatePrefixAsync(
             string directory,
             CatalogGenesisFile genesis,
-            (CatalogLearnerPlan Learner, CatalogLearnerProof Verified, CatalogLearnerPromotion Promoted) assignment,
+            CatalogCheckpointStore store,
+            RangeChange first,
+            RangeChange last,
             CancellationToken token)
-        {
-            var (learner, verified, promoted) = assignment;
-            await using var restarted = Open(directory, CatalogLogCommand.GroupId);
-            await restarted.OpenAsync(token);
-            var recovered = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(restarted, genesis, token);
-            var placement = recovered!.Groups!.Placements[0];
-            _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 8, verified, 11, promoted, 14));
-            _ = await Assert.That(placement.EffectiveVoters.AsSpan().SequenceEqual(["n1", "n2", "n4"])).IsTrue();
-            _ = await Assert.That(placement.Plan.Voters.AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
-            _ = await Assert.That(recovered.Ranges!.Revision).IsEqualTo(4UL);
-        }
-
-        internal static async Task ActivatePrefixAsync(
-            string directory, CatalogGenesisFile genesis, CatalogCheckpointStore store, RangeChange first, RangeChange last, CancellationToken token)
         {
             await using var log = Open(directory, CatalogLogCommand.GroupId);
             await PrepareServingMapAsync(log, genesis, token);
@@ -395,23 +396,21 @@ public sealed partial class CatalogGroupBootstrapTests
             _ = await Assert.That(checkpoint.Ranges.Routes[0]).IsEqualTo(Parent);
         }
 
-        internal static RangeChange Move(int id) =>
-            new(Id(69), Id(id), 1, 1, [Parent], [Parent with { Id = Id(id + 1), Owner = Target.GroupId, Epoch = 2 }]);
+        internal static Task AppendRangeAsync(FollowerLog log, ulong index, RangeCatalogCommand range, CancellationToken token) =>
+            AppendCatalogAsync(log, Command(index, CatalogOperation.Range) with { Range = range }, token);
 
         internal static HandoffBoundary Boundary() => RangeHostingManifest.Boundary(Parent.End);
 
-        internal static CatalogLogCommand Initial(ulong index, bool pair = false) =>
-            Command(index, CatalogOperation.Range) with
-            {
-                Range = new RangeCatalogCommand(
-                    RangeCatalogAction.Initial,
-                    index - 1,
-                    Owners: pair ? [Group.GroupId, Target.GroupId] : [Group.GroupId],
-                    Ids: pair ? [Parent.Id, Neighbor.Id] : [Parent.Id]),
-            };
+        internal static CatalogLogCommand Initial(ulong index, bool pair = false) => Command(index, CatalogOperation.Range) with
+        {
+            Range = new RangeCatalogCommand(
+                RangeCatalogAction.Initial,
+                index - 1,
+                Owners: pair ? [Group.GroupId, Target.GroupId] : [Group.GroupId],
+                Ids: pair ? [Parent.Id, Neighbor.Id] : [Parent.Id]),
+        };
 
-        internal static Task AppendRangeAsync(FollowerLog log, ulong index, RangeCatalogCommand range, CancellationToken token) =>
-            AppendCatalogAsync(log, Command(index, CatalogOperation.Range) with { Range = range }, token);
+        internal static RangeChange Move(int id) => new(Id(69), Id(id), 1, 1, [Parent], [Parent with { Id = Id(id + 1), Owner = Target.GroupId, Epoch = 2 }]);
 
         internal static async Task PrepareServingMapAsync(FollowerLog log, CatalogGenesisFile genesis, CancellationToken token)
         {
@@ -422,6 +421,23 @@ public sealed partial class CatalogGroupBootstrapTests
             await AppendCatalogAsync(log, Command(4, CatalogOperation.GroupReady) with { Proof = new CatalogGroupProof(Group.GroupId, Group.OperationId, 2, 2, 1) }, token);
             await AppendCatalogAsync(log, Command(5, CatalogOperation.GroupReady) with { Proof = new CatalogGroupProof(Target.GroupId, Target.OperationId, 2, 2, 1) }, token);
             await AppendCatalogAsync(log, Initial(6, true), token);
+        }
+
+        internal static async Task VerifyPromotionAsync(
+            string directory,
+            CatalogGenesisFile genesis,
+            (CatalogLearnerPlan Learner, CatalogLearnerProof Verified, CatalogLearnerPromotion Promoted) assignment,
+            CancellationToken token)
+        {
+            var (learner, verified, promoted) = assignment;
+            await using var restarted = Open(directory, CatalogLogCommand.GroupId);
+            await restarted.OpenAsync(token);
+            var recovered = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(restarted, genesis, token);
+            var placement = recovered!.Groups!.Placements[0];
+            _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 8, verified, 11, promoted, 14));
+            _ = await Assert.That(placement.EffectiveVoters.AsSpan().SequenceEqual(["n1", "n2", "n4"])).IsTrue();
+            _ = await Assert.That(placement.Plan.Voters.AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
+            _ = await Assert.That(recovered.Ranges!.Revision).IsEqualTo(4UL);
         }
     }
 }

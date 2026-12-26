@@ -79,12 +79,6 @@ internal sealed record MtlsOptions
         CollectPemFailures(hasPemCert, hasPemKey, failures);
     }
 
-    private void CollectPfxFailures(List<string> failures)
-    {
-        if (!File.Exists(CertPfxPath))
-            failures.Add("Cluster mTLS PFX file was not found.");
-    }
-
     private void CollectPemFailures(bool hasPemCert, bool hasPemKey, List<string> failures)
     {
         if (!hasPemCert)
@@ -96,6 +90,12 @@ internal sealed record MtlsOptions
             failures.Add("Cluster mTLS requires SQUIRIX_CLUSTER_MTLS_KEY_PATH when PEM mode is used.");
         else if (!File.Exists(KeyPath))
             failures.Add("Cluster mTLS private key file was not found.");
+    }
+
+    private void CollectPfxFailures(List<string> failures)
+    {
+        if (!File.Exists(CertPfxPath))
+            failures.Add("Cluster mTLS PFX file was not found.");
     }
 
     private void CollectPortFailures(int? primaryListenPort, List<string> failures)

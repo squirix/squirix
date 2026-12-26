@@ -18,6 +18,59 @@ public sealed class JournalWriteBatchBufferTests
 
     private static readonly byte[] TwoTabFrame = [0x09, 0x09];
 
+    /// <summary>Batch boundaries and flushed bytes match a capacity-only reference model for mixed frame sizes.</summary>
+    [Test]
+    public async Task BatchBoundariesMatchCapacityOnlyModel()
+    {
+        const int capacity = 200_000;
+        int[] sizes = [1, 70_000, 5, 130_000, 60_000, 64 * 1024, 199_999, 3, 100_000, 100_000, 100_001, 50_000, 7, 150_000, 49_999, 1];
+        var buffer = new JournalWriteBatchBuffer(capacity);
+        var model = new byte[capacity];
+        var modelLength = 0;
+        var flushes = 0;
+
+        for (var i = 0; i < sizes.Length; i++)
+        {
+            var frame = MakeFrame(sizes[i], i + 1);
+            var modelFlushes = modelLength + frame.Length > capacity;
+            var staged = buffer.TryStageAppend(MakeItem(frame));
+
+            _ = await Assert.That(staged).IsEqualTo(!modelFlushes);
+            if (modelFlushes)
+            {
+                _ = await Assert.That(buffer.ActiveSpan.SequenceEqual(model.AsSpan(0, modelLength))).IsTrue();
+                buffer.Clear();
+                modelLength = 0;
+                flushes++;
+                _ = await Assert.That(buffer.TryStageAppend(MakeItem(frame))).IsTrue();
+            }
+
+            frame.CopyTo(model, modelLength);
+            modelLength += frame.Length;
+            _ = await Assert.That(buffer.StagedByteLength).IsEqualTo(modelLength);
+        }
+
+        _ = await Assert.That(buffer.ActiveSpan.SequenceEqual(model.AsSpan(0, modelLength))).IsTrue();
+        _ = await Assert.That(flushes).IsGreaterThan(3);
+    }
+
+    /// <summary>Clearing keeps the grown array and later appends reuse it.</summary>
+    [Test]
+    public async Task ClearKeepsGrownArray()
+    {
+        var buffer = new JournalWriteBatchBuffer(CapacityBytes);
+        _ = buffer.TryStageAppend(MakeItem(MakeFrame(InitialAllocationBytes + 1, 1)));
+        _ = buffer.TryStageAppend(MakeItem(MakeFrame(5, 2)));
+        var grownLength = buffer.AllocatedLength;
+
+        buffer.Clear();
+        var single = MakeFrame(5, 3);
+        _ = buffer.TryStageAppend(MakeItem(single));
+
+        _ = await Assert.That(buffer.AllocatedLength).IsEqualTo(grownLength);
+        _ = await Assert.That(buffer.ActiveSpan == single.AsSpan()).IsTrue();
+    }
+
     /// <summary>Clearing resets staged bytes and pending appends for reuse.</summary>
     [Test]
     public async Task ClearResetsBuffer()
@@ -30,77 +83,6 @@ public sealed class JournalWriteBatchBufferTests
         _ = await Assert.That(buffer.IsEmpty).IsTrue();
         _ = await Assert.That(buffer.StagedByteLength).IsEqualTo(0);
         _ = await Assert.That(buffer.PendingAppends).IsEmpty();
-    }
-
-    /// <summary>A freshly constructed buffer is empty and exposes no staged bytes.</summary>
-    [Test]
-    public async Task NewBufferIsEmpty()
-    {
-        var buffer = new JournalWriteBatchBuffer();
-
-        _ = await Assert.That(buffer.IsEmpty).IsTrue();
-        _ = await Assert.That(buffer.StagedByteLength).IsEqualTo(0);
-        _ = await Assert.That(buffer.ActiveSpan.IsEmpty).IsTrue();
-        _ = await Assert.That(buffer.PendingAppends).IsEmpty();
-    }
-
-    /// <summary>A non-positive capacity is rejected.</summary>
-    [Test]
-    public void NonPositiveCapacityThrows() => _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(0, static value => _ = new JournalWriteBatchBuffer(value));
-
-    /// <summary>A single frame exposes the original array and tracks the pending append.</summary>
-    [Test]
-    public async Task SingleFrameUsesOriginalArray()
-    {
-        var buffer = new JournalWriteBatchBuffer(64);
-        byte[] frame = [1, 2, 3, 4];
-
-        _ = await Assert.That(buffer.TryStageAppend(MakeItem(frame))).IsTrue();
-
-        _ = await Assert.That(buffer.IsEmpty).IsFalse();
-        _ = await Assert.That(buffer.StagedByteLength).IsEqualTo(4);
-        _ = await Assert.That(buffer.ActiveSpan == frame.AsSpan()).IsTrue();
-        _ = await Assert.That(buffer.AllocatedLength).IsEqualTo(0);
-        _ = await Assert.That(buffer.ActiveSpan.SequenceEqual(frame)).IsTrue();
-        _ = await Assert.That(buffer.PendingAppends).HasSingleItem();
-    }
-
-    /// <summary>A frame larger than the configured capacity is rejected so callers fall back to a direct write.</summary>
-    [Test]
-    public async Task StageAppendRejectsOversizedFrame()
-    {
-        var buffer = new JournalWriteBatchBuffer(8);
-
-        _ = await Assert.That(buffer.TryStageAppend(MakeItem(new byte[16]))).IsFalse();
-        _ = await Assert.That(buffer.IsEmpty).IsTrue();
-    }
-
-    /// <summary>The second append joins both frames in the small initial array in order.</summary>
-    [Test]
-    public async Task SecondAppendCombinesBothFrames()
-    {
-        var buffer = new JournalWriteBatchBuffer(CapacityBytes);
-
-        _ = await Assert.That(buffer.AllocatedLength).IsEqualTo(0);
-        _ = await Assert.That(buffer.TryStageAppend(MakeItem([1, 2]))).IsTrue();
-        _ = await Assert.That(buffer.AllocatedLength).IsEqualTo(0);
-        _ = await Assert.That(buffer.TryStageAppend(MakeItem([3, 4]))).IsTrue();
-
-        _ = await Assert.That(buffer.AllocatedLength).IsEqualTo(InitialAllocationBytes);
-        byte[] expected = [1, 2, 3, 4];
-        _ = await Assert.That(buffer.ActiveSpan.SequenceEqual(expected)).IsTrue();
-    }
-
-    /// <summary>A capacity below the initial size allocates exactly the capacity.</summary>
-    [Test]
-    public async Task SmallCapacityAllocatesCapacity()
-    {
-        var buffer = new JournalWriteBatchBuffer(100);
-
-        _ = await Assert.That(buffer.TryStageAppend(MakeItem(MakeFrame(10, 1)))).IsTrue();
-        _ = await Assert.That(buffer.TryStageAppend(MakeItem(MakeFrame(10, 2)))).IsTrue();
-
-        _ = await Assert.That(buffer.AllocatedLength).IsEqualTo(100);
     }
 
     /// <summary>Growth across several doublings preserves staged bytes exactly and never exceeds the capacity.</summary>
@@ -156,6 +138,22 @@ public sealed class JournalWriteBatchBufferTests
         _ = await Assert.That(buffer.StagedByteLength).IsEqualTo(CapacityBytes);
     }
 
+    /// <summary>A freshly constructed buffer is empty and exposes no staged bytes.</summary>
+    [Test]
+    public async Task NewBufferIsEmpty()
+    {
+        var buffer = new JournalWriteBatchBuffer();
+
+        _ = await Assert.That(buffer.IsEmpty).IsTrue();
+        _ = await Assert.That(buffer.StagedByteLength).IsEqualTo(0);
+        _ = await Assert.That(buffer.ActiveSpan.IsEmpty).IsTrue();
+        _ = await Assert.That(buffer.PendingAppends).IsEmpty();
+    }
+
+    /// <summary>A non-positive capacity is rejected.</summary>
+    [Test]
+    public void NonPositiveCapacityThrows() => _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(0, static value => _ = new JournalWriteBatchBuffer(value));
+
     /// <summary>A frame above the capacity is rejected without allocating or growing.</summary>
     [Test]
     public async Task OversizedFrameDoesNotAllocateOrGrow()
@@ -171,57 +169,59 @@ public sealed class JournalWriteBatchBufferTests
         _ = await Assert.That(buffer.StagedByteLength).IsEqualTo(10);
     }
 
-    /// <summary>Clearing keeps the grown array and later appends reuse it.</summary>
+    /// <summary>The second append joins both frames in the small initial array in order.</summary>
     [Test]
-    public async Task ClearKeepsGrownArray()
+    public async Task SecondAppendCombinesBothFrames()
     {
         var buffer = new JournalWriteBatchBuffer(CapacityBytes);
-        _ = buffer.TryStageAppend(MakeItem(MakeFrame(InitialAllocationBytes + 1, 1)));
-        _ = buffer.TryStageAppend(MakeItem(MakeFrame(5, 2)));
-        var grownLength = buffer.AllocatedLength;
 
-        buffer.Clear();
-        var single = MakeFrame(5, 3);
-        _ = buffer.TryStageAppend(MakeItem(single));
+        _ = await Assert.That(buffer.AllocatedLength).IsEqualTo(0);
+        _ = await Assert.That(buffer.TryStageAppend(MakeItem([1, 2]))).IsTrue();
+        _ = await Assert.That(buffer.AllocatedLength).IsEqualTo(0);
+        _ = await Assert.That(buffer.TryStageAppend(MakeItem([3, 4]))).IsTrue();
 
-        _ = await Assert.That(buffer.AllocatedLength).IsEqualTo(grownLength);
-        _ = await Assert.That(buffer.ActiveSpan == single.AsSpan()).IsTrue();
+        _ = await Assert.That(buffer.AllocatedLength).IsEqualTo(InitialAllocationBytes);
+        byte[] expected = [1, 2, 3, 4];
+        _ = await Assert.That(buffer.ActiveSpan.SequenceEqual(expected)).IsTrue();
     }
 
-    /// <summary>Batch boundaries and flushed bytes match a capacity-only reference model for mixed frame sizes.</summary>
+    /// <summary>A single frame exposes the original array and tracks the pending append.</summary>
     [Test]
-    public async Task BatchBoundariesMatchCapacityOnlyModel()
+    public async Task SingleFrameUsesOriginalArray()
     {
-        const int capacity = 200_000;
-        int[] sizes = [1, 70_000, 5, 130_000, 60_000, 64 * 1024, 199_999, 3, 100_000, 100_000, 100_001, 50_000, 7, 150_000, 49_999, 1];
-        var buffer = new JournalWriteBatchBuffer(capacity);
-        var model = new byte[capacity];
-        var modelLength = 0;
-        var flushes = 0;
+        var buffer = new JournalWriteBatchBuffer(64);
+        byte[] frame = [1, 2, 3, 4];
 
-        for (var i = 0; i < sizes.Length; i++)
-        {
-            var frame = MakeFrame(sizes[i], i + 1);
-            var modelFlushes = modelLength + frame.Length > capacity;
-            var staged = buffer.TryStageAppend(MakeItem(frame));
+        _ = await Assert.That(buffer.TryStageAppend(MakeItem(frame))).IsTrue();
 
-            _ = await Assert.That(staged).IsEqualTo(!modelFlushes);
-            if (modelFlushes)
-            {
-                _ = await Assert.That(buffer.ActiveSpan.SequenceEqual(model.AsSpan(0, modelLength))).IsTrue();
-                buffer.Clear();
-                modelLength = 0;
-                flushes++;
-                _ = await Assert.That(buffer.TryStageAppend(MakeItem(frame))).IsTrue();
-            }
+        _ = await Assert.That(buffer.IsEmpty).IsFalse();
+        _ = await Assert.That(buffer.StagedByteLength).IsEqualTo(4);
+        _ = await Assert.That(buffer.ActiveSpan == frame.AsSpan()).IsTrue();
+        _ = await Assert.That(buffer.AllocatedLength).IsEqualTo(0);
+        _ = await Assert.That(buffer.ActiveSpan.SequenceEqual(frame)).IsTrue();
+        _ = await Assert.That(buffer.PendingAppends).HasSingleItem();
+    }
 
-            frame.CopyTo(model, modelLength);
-            modelLength += frame.Length;
-            _ = await Assert.That(buffer.StagedByteLength).IsEqualTo(modelLength);
-        }
+    /// <summary>A capacity below the initial size allocates exactly the capacity.</summary>
+    [Test]
+    public async Task SmallCapacityAllocatesCapacity()
+    {
+        var buffer = new JournalWriteBatchBuffer(100);
 
-        _ = await Assert.That(buffer.ActiveSpan.SequenceEqual(model.AsSpan(0, modelLength))).IsTrue();
-        _ = await Assert.That(flushes).IsGreaterThan(3);
+        _ = await Assert.That(buffer.TryStageAppend(MakeItem(MakeFrame(10, 1)))).IsTrue();
+        _ = await Assert.That(buffer.TryStageAppend(MakeItem(MakeFrame(10, 2)))).IsTrue();
+
+        _ = await Assert.That(buffer.AllocatedLength).IsEqualTo(100);
+    }
+
+    /// <summary>A frame larger than the configured capacity is rejected so callers fall back to a direct write.</summary>
+    [Test]
+    public async Task StageAppendRejectsOversizedFrame()
+    {
+        var buffer = new JournalWriteBatchBuffer(8);
+
+        _ = await Assert.That(buffer.TryStageAppend(MakeItem(new byte[16]))).IsFalse();
+        _ = await Assert.That(buffer.IsEmpty).IsTrue();
     }
 
     private static byte[] MakeFrame(int length, int seed)

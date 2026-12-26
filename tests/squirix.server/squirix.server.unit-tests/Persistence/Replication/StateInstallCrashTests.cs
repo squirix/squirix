@@ -128,32 +128,27 @@ public sealed class StateInstallCrashTests : ServerUnitTestBase
         _ = await Assert.That(next.Success).IsTrue();
     }
 
-    /// <summary>The state of a snapshot published beside an old log and an incomplete record is never changed by recovery, which raises only the watermarks.</summary>
+    /// <summary>A completion with a fault at the first slot write fails readiness, and the copy is not reported complete.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task RecoveryNeverWritesComplete(CancellationToken cancellationToken)
+    public async Task FailedCompletionFailsReadiness(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-transfer-recovery");
-        using var sourceDir = new TempDirectory("squirix-transfer-recovery-source");
+        using var dir = new TempDirectory("squirix-transfer-failed");
+        using var sourceDir = new TempDirectory("squirix-transfer-failed-source");
         var snapshot = await StateInstallScenario.LeaderSnapshotAsync(sourceDir, cancellationToken);
-        await using (var log = StateInstallScenario.NewLog(dir))
-        {
-            await StateInstallScenario.OpenBehindAsync(log, cancellationToken);
-            _ = await Assert.That(await FollowerSnapshotScenario.BeginAsync(log, StateInstallScenario.SnapshotIndex, 1UL, cancellationToken)).IsNull();
-        }
+        var faults = new StateInstallFaultHooks();
+        await using var log = StateInstallScenario.NewLog(dir, faults);
+        await StateInstallScenario.OpenBehindAsync(log, cancellationToken);
+        _ = await Assert.That(await FollowerSnapshotScenario.BeginAsync(log, StateInstallScenario.SnapshotIndex, 1UL, cancellationToken)).IsNull();
+        faults.FailSlotWrite(1);
 
-        await new GroupSnapshotStore(dir, GroupId).PublishAsync(snapshot, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(
+            log.CompleteStateInstallAsync(snapshot, Leader(1UL), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
-        for (var round = 0; round < 2; round++)
-        {
-            await using var reopened = StateInstallScenario.NewLog(dir);
-            await reopened.OpenAsync(cancellationToken);
-            var durable = await GroupMetadataFile.ReadAsync(GroupStoragePaths.GetMetadataPath(dir, GroupId), cancellationToken);
-
-            _ = await Assert.That((durable.MemberState, durable.CommitIndex, durable.LastAppliedIndex)).IsEqualTo((GroupMemberState.Incomplete, 3UL, 3UL));
-            _ = await Assert.That((await reopened.GetStatusAsync(cancellationToken)).MemberState).IsEqualTo(GroupMemberState.Incomplete);
-            await AssertAppendsRefusedAsync(reopened, 2UL, cancellationToken);
-        }
+        _ = await Assert.That((log.Readiness, log.IsComplete)).IsEqualTo((FollowerLogReadiness.Failed, false));
     }
 
     /// <summary>
@@ -186,9 +181,40 @@ public sealed class StateInstallCrashTests : ServerUnitTestBase
         var durable = await GroupMetadataFile.ReadAsync(GroupStoragePaths.GetMetadataPath(dir, GroupId), cancellationToken);
         var status = await reopened.GetStatusAsync(cancellationToken);
 
-        _ = await Assert.That((reopened.Readiness, durable.MemberState, status.MemberState)).IsEqualTo((FollowerLogReadiness.Ready, GroupMemberState.Incomplete, GroupMemberState.Incomplete));
-        var append = await reopened.AppendAsync(new FollowerLogAppendRequest("leader", term, status.LastLogIndex, status.LastLogTerm, 0UL, ReadOnlyMemory<FollowerLogEntry>.Empty), cancellationToken);
+        _ = await Assert.That((reopened.Readiness, durable.MemberState, status.MemberState))
+                        .IsEqualTo((FollowerLogReadiness.Ready, GroupMemberState.Incomplete, GroupMemberState.Incomplete));
+        var append = await reopened.AppendAsync(
+            new FollowerLogAppendRequest("leader", term, status.LastLogIndex, status.LastLogTerm, 0UL, ReadOnlyMemory<FollowerLogEntry>.Empty),
+            cancellationToken);
         _ = await Assert.That((append.Success, append.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.Incomplete));
+    }
+
+    /// <summary>The state of a snapshot published beside an old log and an incomplete record is never changed by recovery, which raises only the watermarks.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RecoveryNeverWritesComplete(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-transfer-recovery");
+        using var sourceDir = new TempDirectory("squirix-transfer-recovery-source");
+        var snapshot = await StateInstallScenario.LeaderSnapshotAsync(sourceDir, cancellationToken);
+        await using (var log = StateInstallScenario.NewLog(dir))
+        {
+            await StateInstallScenario.OpenBehindAsync(log, cancellationToken);
+            _ = await Assert.That(await FollowerSnapshotScenario.BeginAsync(log, StateInstallScenario.SnapshotIndex, 1UL, cancellationToken)).IsNull();
+        }
+
+        await new GroupSnapshotStore(dir, GroupId).PublishAsync(snapshot, cancellationToken);
+
+        for (var round = 0; round < 2; round++)
+        {
+            await using var reopened = StateInstallScenario.NewLog(dir);
+            await reopened.OpenAsync(cancellationToken);
+            var durable = await GroupMetadataFile.ReadAsync(GroupStoragePaths.GetMetadataPath(dir, GroupId), cancellationToken);
+
+            _ = await Assert.That((durable.MemberState, durable.CommitIndex, durable.LastAppliedIndex)).IsEqualTo((GroupMemberState.Incomplete, 3UL, 3UL));
+            _ = await Assert.That((await reopened.GetStatusAsync(cancellationToken)).MemberState).IsEqualTo(GroupMemberState.Incomplete);
+            await AssertAppendsRefusedAsync(reopened, 2UL, cancellationToken);
+        }
     }
 
     /// <summary>Damage to either slot after a durable begin does not remove the mark.</summary>
@@ -215,23 +241,13 @@ public sealed class StateInstallCrashTests : ServerUnitTestBase
         await AssertAppendsRefusedAsync(reopened, 2UL, cancellationToken);
     }
 
-    /// <summary>A completion with a fault at the first slot write fails readiness, and the copy is not reported complete.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FailedCompletionFailsReadiness(CancellationToken cancellationToken)
+    private static async Task AssertAppendsRefusedAsync(FollowerLog log, ulong lastLogIndex, CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-transfer-failed");
-        using var sourceDir = new TempDirectory("squirix-transfer-failed-source");
-        var snapshot = await StateInstallScenario.LeaderSnapshotAsync(sourceDir, cancellationToken);
-        var faults = new StateInstallFaultHooks();
-        await using var log = StateInstallScenario.NewLog(dir, faults);
-        await StateInstallScenario.OpenBehindAsync(log, cancellationToken);
-        _ = await Assert.That(await FollowerSnapshotScenario.BeginAsync(log, StateInstallScenario.SnapshotIndex, 1UL, cancellationToken)).IsNull();
-        faults.FailSlotWrite(1);
+        var append = await log.AppendAsync(FollowerFoundationScenario.Append("leader", lastLogIndex + 1UL, 1UL, "x"), cancellationToken);
+        var probe = await log.AppendAsync(new FollowerLogAppendRequest("leader", 1UL, lastLogIndex, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Empty), cancellationToken);
 
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(log.CompleteStateInstallAsync(snapshot, Leader(1UL), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That((log.Readiness, log.IsComplete)).IsEqualTo((FollowerLogReadiness.Failed, false));
+        _ = await Assert.That((append.Success, append.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.Incomplete));
+        _ = await Assert.That((probe.Success, probe.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.Incomplete));
     }
 
     private static async Task CrashAsync(FollowerLog log, StateInstallFaultHooks faults, GroupSnapshot snapshot, CrashPoint point, CancellationToken cancellationToken)
@@ -253,15 +269,10 @@ public sealed class StateInstallCrashTests : ServerUnitTestBase
                 throw new ArgumentOutOfRangeException(nameof(point), point, "Unsupported crash point.");
         }
 
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(log.CompleteStateInstallAsync(snapshot, Leader(1UL), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
-    private static async Task AssertAppendsRefusedAsync(FollowerLog log, ulong lastLogIndex, CancellationToken cancellationToken)
-    {
-        var append = await log.AppendAsync(FollowerFoundationScenario.Append("leader", lastLogIndex + 1UL, 1UL, "x"), cancellationToken);
-        var probe = await log.AppendAsync(new FollowerLogAppendRequest("leader", 1UL, lastLogIndex, 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Empty), cancellationToken);
-
-        _ = await Assert.That((append.Success, append.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.Incomplete));
-        _ = await Assert.That((probe.Success, probe.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.Incomplete));
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(
+            log.CompleteStateInstallAsync(snapshot, Leader(1UL), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 }
