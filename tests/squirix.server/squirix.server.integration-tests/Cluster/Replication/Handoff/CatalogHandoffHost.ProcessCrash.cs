@@ -144,7 +144,8 @@ internal static partial class CatalogHandoffHost
             {
                 var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token, TimeSpan.FromSeconds(35));
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
-                await CatalogElectionDiagnostics.WaitForInitialRangesAsync(hosts, catalog, token);
+                using (var timing = new StageTiming("initial-ranges"))
+                    await CatalogElectionDiagnostics.WaitForInitialRangesAsync(hosts, catalog, token);
                 var initial = catalog.Current!;
                 var parent = Resolve(initial, Primary).Parent;
                 var target = Other(initial.Groups!, parent.Owner);
