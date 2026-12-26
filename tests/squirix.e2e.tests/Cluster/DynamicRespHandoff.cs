@@ -479,15 +479,31 @@ internal static class DynamicRespHandoff
             string value,
             CancellationToken token)
         {
-            var (nativeDirect, nativeForwards) = await DynamicRouteMetrics.SumAsync(members, offline, token);
+            using var probe = new Activity("native-route-probe");
+            using var listener = NativeRouteTrace.Listen(probe);
+            var before = await DynamicRouteMetrics.ReadNativeAsync(members, offline, token);
+            probe.DisplayName = "SET";
             await native.SetAsync(key, value, cancellationToken: token);
-            var (writtenDirect, writtenForwards) = await DynamicRouteMetrics.SumAsync(members, offline, token);
-            _ = await Assert.That((writtenDirect - nativeDirect, writtenForwards - nativeForwards)).IsEqualTo((1L, 0L));
+            var written = await DynamicRouteMetrics.ReadNativeAsync(members, offline, token);
+            var writes = written.Since(in before);
+            await VerifyNativeSampleAsync("SET", writes, members);
+            probe.DisplayName = "GET";
             var read = await native.GetValueAsync(key, token);
             _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, value));
-            var (servedDirect, servedForwards) = await DynamicRouteMetrics.SumAsync(members, offline, token);
-            _ = await Assert.That((servedDirect - writtenDirect, servedForwards - writtenForwards)).IsEqualTo((1L, 0L));
-            return (servedDirect - nativeDirect, servedForwards - nativeForwards);
+            var served = await DynamicRouteMetrics.ReadNativeAsync(members, offline, token);
+            var reads = served.Since(in written);
+            await VerifyNativeSampleAsync("GET", reads, members);
+            return (served.Direct - before.Direct, served.Forwards - before.Forwards);
+        }
+
+        private static async Task VerifyNativeSampleAsync(string operation, DynamicRouteMetrics.NativeTraffic sample, ServerProcess[] members)
+        {
+            TestContext.GetRequiredCurrent().Output.WriteLine($"native {operation} {sample}");
+            if (sample != new DynamicRouteMetrics.NativeTraffic(1, 0, 1, 0))
+                Array.ForEach(members, static member => _ = member.CaptureFailure());
+
+            _ = await Assert.That((sample.Direct, sample.Forwards)).IsEqualTo((1L, 0L));
+            _ = await Assert.That((sample.Succeeded, sample.Refused)).IsEqualTo((1L, 0L));
         }
 
         private static async Task WaitForNativeRouteAsync(ICache<string> native, string key, CancellationToken token)

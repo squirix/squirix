@@ -48,6 +48,26 @@ internal static class DynamicRouteMetrics
         }
     }
 
+    internal static async Task<NativeTraffic> ReadNativeAsync(ServerProcess[] processes, ServerProcess? offline, CancellationToken token)
+    {
+        var samples = await CollectAsync(processes, offline, ReadMetricsAsync, token);
+        return ReadNative(samples);
+    }
+
+    internal static NativeTraffic ReadNative(string[] samples)
+    {
+        var (direct, forwards) = SumNative(samples);
+        var succeeded = 0L;
+        var refused = 0L;
+        foreach (var body in samples)
+        {
+            succeeded += Find(body, "squirix_native_direct_succeeded_total");
+            refused += Find(body, "squirix_native_direct_refused_total");
+        }
+
+        return new NativeTraffic(direct, forwards, succeeded, refused);
+    }
+
     internal static async Task<RespTraffic> ReadRespTrafficAsync(ServerProcess[] processes, ServerProcess? offline, CancellationToken token)
     {
         var samples = await CollectAsync(processes, offline, ReadMetricsAsync, token);
@@ -172,6 +192,13 @@ internal static class DynamicRouteMetrics
         _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, expected.Value));
         var (directAfter, forwardsAfter) = await SumAsync(processes, offline, token);
         _ = await Assert.That((directAfter - directBefore, forwardsAfter - forwardsBefore)).IsEqualTo(difference);
+    }
+
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct NativeTraffic(long Direct, long Forwards, long Succeeded, long Refused)
+    {
+        internal NativeTraffic Since(in NativeTraffic earlier) =>
+            new(Direct - earlier.Direct, Forwards - earlier.Forwards, Succeeded - earlier.Succeeded, Refused - earlier.Refused);
     }
 
     [StructLayout(LayoutKind.Auto)]

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Net.Security;
 using System.Threading;
 using System.Threading.Channels;
@@ -204,6 +205,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         var cached = Volatile.Read(ref _view);
         var view = await GetViewAsync(key, in budget, token).ConfigureAwait(false);
         const int maxRoutingAttempts = 5;
+        var sends = 0;
         var routingAttempt = 1;
         var backoffAttempt = 1;
         NativeClusterTopology? retriedReadView = null;
@@ -222,12 +224,12 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
                 var source = Routing.RequireRoute(view, key, atomicKeys);
                 try
                 {
-                    return await SendToEndpointAsync(in source, action, state, in budget, token).ConfigureAwait(false);
+                    return await PointAttempt.DispatchAsync(this, in source, action, state, in budget, (++sends, false), token).ConfigureAwait(false);
                 }
                 catch (SquirixTransportException ex) when (Routing.DirectRedirect(atomicKeys, ex) is { } redirect)
                 {
                     var destination = await FollowAsync(key, source, view, redirect, budget, token).ConfigureAwait(false);
-                    return await SendToEndpointAsync(in destination, action, state, in budget, token).ConfigureAwait(false);
+                    return await PointAttempt.DispatchAsync(this, in destination, action, state, in budget, (++sends, true), token).ConfigureAwait(false);
                 }
             }
             catch (SquirixTransportException ex) when (ex.Status.IsUnavailableOrRedirect)
@@ -397,6 +399,44 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
     {
         lock (_lifetime)
             return SendAsync(ClientFor(route.Address), route.Hint, action, state, in budget, token);
+    }
+
+    private static class PointAttempt
+    {
+        internal static ValueTask<TResult> DispatchAsync<TState, TResult>(
+            NativeClusterClient client,
+            in NativeClusterRoute route,
+            Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action,
+            TState state,
+            in DeadlineBudget budget,
+            (int Number, bool Redirected) attempt,
+            CancellationToken token) =>
+            NativeAttemptDiagnostics.Observe(attempt.Number, attempt.Redirected)
+                ? TraceAsync(client, route, action, state, budget, attempt, token)
+                : client.SendToEndpointAsync(in route, action, state, in budget, token);
+
+        private static async ValueTask<TResult> TraceAsync<TState, TResult>(
+            NativeClusterClient client,
+            NativeClusterRoute route,
+            Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action,
+            TState state,
+            DeadlineBudget budget,
+            (int Number, bool Redirected) attempt,
+            CancellationToken token)
+        {
+            using var activity = NativeAttemptDiagnostics.Start(route.Hint, route.Address.Authority, attempt.Number, attempt.Redirected);
+            try
+            {
+                var result = await client.SendToEndpointAsync(in route, action, state, in budget, token).ConfigureAwait(false);
+                _ = activity?.SetStatus(ActivityStatusCode.Ok);
+                return result;
+            }
+            catch (SquirixTransportException error)
+            {
+                NativeAttemptDiagnostics.RecordFailure(activity, error);
+                throw;
+            }
+        }
     }
 
     private static class Routing

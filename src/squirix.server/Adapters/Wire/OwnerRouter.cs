@@ -9,6 +9,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Adapters.Wire;
@@ -142,15 +143,10 @@ internal sealed class OwnerRouter
         var native = request?.ClusterDirectHint;
         if (native is { } hint)
         {
-            if (ClusterDirectAuthority == null)
-                throw new ServerCallException(FrameStatus.Unimplemented, "Direct cluster routing is disabled.");
-
-            if (request?.IsResp != true)
-                Routes?.DirectRequests?.Add(1);
             return DirectRoute.ExecuteAsync(
                 this,
-                ClusterDirectAuthority.EnsureLocalAsync(canonicalName, key, groupId, hint, cancellationToken),
-                (groupId, request?.RequiredLocalGroup, hint, canonicalName, key),
+                ClusterDirectAuthority ?? ThrowHelper.Throw<IClusterDirectAuthority>(new ServerCallException(FrameStatus.Unimplemented, "Direct cluster routing is disabled.")),
+                (groupId, request?.RequiredLocalGroup, hint, canonicalName, key, request?.IsResp != true),
                 state,
                 local,
                 cancellationToken);
@@ -493,26 +489,41 @@ internal sealed class OwnerRouter
     {
         internal static async ValueTask<TResponse> ExecuteAsync<TState, TResponse>(
             OwnerRouter router,
-            ValueTask authority,
-            (string Group, string? Expected, ClusterDirectHint Hint, string Cache, string Key) target,
+            IClusterDirectAuthority authority,
+            (string Group, string? Expected, ClusterDirectHint Hint, string Cache, string Key, bool Native) target,
             TState input,
             Func<TState, CancellationToken, ValueTask<TResponse>> execute,
             CancellationToken token)
         {
-            await authority.ConfigureAwait(false);
-            if (target.Expected != null && !string.Equals(target.Expected, target.Group, StringComparison.Ordinal))
+            var metrics = target.Native ? router.Routes : null;
+            metrics?.DirectRequests?.Add(1);
+            try
+            {
+                await authority.EnsureLocalAsync(target.Cache, target.Key, target.Group, target.Hint, token).ConfigureAwait(false);
+                Validate(router, target.Group, target.Expected, in target.Hint, target.Cache, target.Key);
+                var result = await execute(input, token).ConfigureAwait(false);
+                metrics?.DirectSucceeded?.Add(1);
+                return result;
+            }
+            catch (ServerCallException error) when (error.RefusedBeforeAppend || ClusterNativeRedirect.IsKnownRefusal(error.Error.Detail))
+            {
+                metrics?.DirectRefused?.Add(1);
+                throw;
+            }
+        }
+
+        private static void Validate(OwnerRouter router, string group, string? expected, in ClusterDirectHint hint, string cache, string key)
+        {
+            if (expected != null && !string.Equals(expected, group, StringComparison.Ordinal))
                 throw ServerOpContract.SlotTransferInProgress();
 
-            if (target.Hint.Range != null && (!string.Equals(target.Hint.GroupId, target.Group, StringComparison.Ordinal) || !string.Equals(
-                    router._ownershipResolver.GetOwner(target.Cache, target.Key),
-                    target.Group,
-                    StringComparison.Ordinal)))
+            if (hint.Range != null && (!string.Equals(hint.GroupId, group, StringComparison.Ordinal) ||
+                                       !string.Equals(router._ownershipResolver.GetOwner(cache, key), group, StringComparison.Ordinal)))
                 throw ServerOpContract.SlotTransferInProgress();
 
-            var current = router.ResolveNow(target.Group);
-            return router.IsSelf(in current) && current.Term == target.Hint.Term
-                ? await execute(input, token).ConfigureAwait(false)
-                : throw router.RefuseInternal(target.Group, in current);
+            var current = router.ResolveNow(group);
+            if (!router.IsSelf(in current) || current.Term != hint.Term)
+                throw router.RefuseInternal(group, in current);
         }
     }
 }

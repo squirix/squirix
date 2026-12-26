@@ -39,6 +39,17 @@ public sealed class DynamicRespSamplingTests
         _ = await Assert.That(failure.Message).IsEqualTo("unavailable");
     }
 
+    /// <summary>A successful read after two refusals still consumes three direct attempts.</summary>
+    [Test]
+    public async Task NativeRetriesRemainVisible()
+    {
+        var first = Metrics(1) + "\nsquirix_native_direct_succeeded_total 4\nsquirix_native_direct_refused_total 2";
+        const string second = "squirix_native_direct_requests_total 3\nsquirix_owner_forwards_total 0\nsquirix_native_direct_succeeded_total 1\nsquirix_native_direct_refused_total 2";
+        var before = DynamicRouteMetrics.ReadNative([first]);
+        var after = DynamicRouteMetrics.ReadNative([first, second]);
+        _ = await Assert.That(after.Since(in before)).IsEqualTo(new DynamicRouteMetrics.NativeTraffic(3, 0, 1, 2));
+    }
+
     /// <summary>All five live requests start before any reply, and the final reply is required for both totals.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]

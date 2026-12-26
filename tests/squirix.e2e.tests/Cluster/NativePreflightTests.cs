@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -70,14 +73,34 @@ public sealed class NativePreflightTests
         await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
         var cache = await client.GetCacheAsync<string>("native-preflight", token);
         _ = await Assert.That((await cache.GetValueAsync(key, token)).Found).IsFalse();
-        var created = await cache.TryAddAsync(key, "confirmed-once", cancellationToken: token);
+        var attempts = new List<Activity>();
+        bool created;
+        using (var probeActivity = new Activity("native-preflight"))
+        using (NativeRouteTrace.Listen(probeActivity, attempts.Add))
+            created = await cache.TryAddAsync(key, "confirmed-once", cancellationToken: token);
 
         _ = await Assert.That(created).IsTrue();
         _ = await Assert.That(fault.Calls).IsEqualTo(refusals + 1);
+        await VerifyAttemptsAsync(attempts, refusals, group, term);
         _ = await Assert.That(await fault.IsSingleOperationOnAsync((leader, before.Endpoint, term), (group, epoch), key, token)).IsTrue();
         _ = await Assert.That(await DynamicTopologyProbe.FindLeaderAsync(seed, key, 1, null, token)).IsEqualTo(before);
         _ = await Assert.That((await cache.GetValueAsync(key, token)).Value).IsEqualTo("confirmed-once");
     }
 
     private static Uri SecureResp(Uri address) => new UriBuilder(address) { Scheme = "rediss" }.Uri;
+
+    private static async Task VerifyAttemptsAsync(List<Activity> attempts, int refusals, string group, ulong term)
+    {
+        _ = await Assert.That(attempts.Count).IsEqualTo(refusals + 1);
+        for (var i = 0; i < attempts.Count; i++)
+        {
+            var attempt = attempts[i];
+            _ = await Assert.That(attempt.GetTagItem("attempt") as string).IsEqualTo((i + 1).ToString(CultureInfo.InvariantCulture));
+            _ = await Assert.That(attempt.GetTagItem("group") as string).IsEqualTo(group);
+            _ = await Assert.That(attempt.GetTagItem("term") as string).IsEqualTo(term.ToString(CultureInfo.InvariantCulture));
+            _ = await Assert.That(attempt.Status).IsEqualTo(i < refusals ? ActivityStatusCode.Error : ActivityStatusCode.Ok);
+            if (i < refusals)
+                _ = await Assert.That(attempt.StatusDescription).IsEqualTo("cluster_route_unavailable");
+        }
+    }
 }

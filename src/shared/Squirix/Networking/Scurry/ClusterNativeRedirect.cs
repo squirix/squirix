@@ -24,6 +24,18 @@ internal sealed class ClusterNativeRedirect : WireMessage
 
     internal required ClusterDirectHint Hint { get; init; }
 
+    internal static bool IsKnownRefusal(string? detail) =>
+        string.Equals(detail, Detail, StringComparison.Ordinal) ||
+        string.Equals(detail, ExpiryNotStarted, StringComparison.Ordinal) ||
+        string.Equals(detail, LeaderChanged, StringComparison.Ordinal) ||
+        string.Equals(detail, NoLeaderAuthority, StringComparison.Ordinal) ||
+        string.Equals(detail, NoWriteMajority, StringComparison.Ordinal) ||
+        string.Equals(detail, ReadIndexUnapplied, StringComparison.Ordinal) ||
+        string.Equals(detail, ReadQuorumUnconfirmed, StringComparison.Ordinal) ||
+        string.Equals(detail, Retry, StringComparison.Ordinal) ||
+        string.Equals(detail, RouteUnavailable, StringComparison.Ordinal) ||
+        string.Equals(detail, WindowRefused, StringComparison.Ordinal);
+
     internal override void Encode(ref WireWriter writer)
     {
         if (Hint.Range is not { } range)
