@@ -21,10 +21,10 @@ internal sealed class RangeHandoffEvents
         4104, "InvalidRangeExport", "Invalid range export from {Source} to {Target} for attempt {Attempt}");
 
     private static readonly LogEvent Scheduler = new(
-        4103, "RangeExpansionProgress", "Expansion revision={Revision} ranges={Ranges} active={Active} pending={Pending} canStart={CanStart} pressure={Pressure} retry={Retry} lastError={LastError} storage={Storage} transitions={Transitions}");
+        4103, "RangeExpansionProgress", "Expansion revision={Revision} ranges={Ranges} active={Active} pending={Pending} canStart={CanStart} pressure={Pressure} retry={Retry} lastError={LastError} storage={Storage} transitions={Transitions} timestamp={Timestamp}");
 
     private static readonly LogEvent PlanDeferred = new(
-        4105, "RangePlanDeferred", "Range planning deferred source={Source} attempt={Attempt} reason={Reason} pressure={Pressure} storage={Storage}");
+        4105, "RangePlanDeferred", "Range planning deferred source={Source} attempt={Attempt} reason={Reason} pressure={Pressure} storage={Storage} timestamp={Timestamp}");
 
     private readonly IServerLogger _logger;
 
@@ -66,7 +66,7 @@ internal sealed class RangeHandoffEvents
                 ServerLogLevel.Debug,
                 null,
                 (state.catalog.Revision, map.Routes.Length, state.work.Active, state.work.Pending, state.work.CanStart,
-                    state.pressure.Pressure, state.retry, state.error, DescribeStorage(state.pressure.Storage), transitions.ToString()));
+                    state.pressure.Pressure, state.retry, state.error, DescribeStorage(state.pressure.Storage), transitions.ToString(), Stopwatch.GetTimestamp()));
         });
     }
 
@@ -75,7 +75,7 @@ internal sealed class RangeHandoffEvents
         _ = Isolated.Run((Logger: _logger, id.Parent.Owner, id.Attempt, reason, pressure), static state =>
         {
             if (state.Logger.IsEnabled(ServerLogLevel.Debug))
-                PlanDeferred.Write(state.Logger, ServerLogLevel.Debug, null, (state.Owner, state.Attempt, state.reason, state.pressure.Pressure, DescribeStorage(state.pressure.Storage)));
+                PlanDeferred.Write(state.Logger, ServerLogLevel.Debug, null, (state.Owner, state.Attempt, state.reason, state.pressure.Pressure, DescribeStorage(state.pressure.Storage), Stopwatch.GetTimestamp()));
         });
     }
 
@@ -110,6 +110,7 @@ internal sealed class RangeHandoffEvents
             "journal-latency" => string.Create(culture, $"{signal.Reason} group={signal.Group} ageMs={signal.AgeMs:F2} journalLatencyMs={signal.LatencyMs:F2} journalAppends={signal.Appends}"),
             "journal-high-water" => string.Create(culture, $"{signal.Reason} group={signal.Group} journalAppends={signal.Appends}"),
             "append-refused" => $"{signal.Reason} group={signal.Group}",
+            "recent-slow-append" => string.Create(culture, $"{signal.Reason} group={signal.Group} ageMs={signal.AgeMs:F2} appendLatencyMs={signal.LatencyMs:F2}"),
             _ => string.Create(culture, $"{signal.Reason} group={signal.Group} ageMs={signal.AgeMs:F2}"),
         };
     }

@@ -144,8 +144,9 @@ internal static class DynamicTopologyProbe
         var seedClient = new CacheWireClient(seedChannel);
         var hash = RangePartitioner.Hash(key);
         using var deadline = new TimedCancellation(TimeSpan.FromSeconds(50), TimeProvider.System, token);
-        ulong joinedRevision = 0;
-        ulong seedRevision = 0;
+        var started = Stopwatch.GetTimestamp();
+        var joinedTrace = new CutoverTrace();
+        var seedTrace = new CutoverTrace();
         var unavailableRounds = 0;
         try
         {
@@ -156,8 +157,8 @@ internal static class DynamicTopologyProbe
                 var joinedRead = ReadViewAsync(joinedClient, deadline.Token, end);
                 var seedRead = ReadViewAsync(seedClient, deadline.Token, end);
                 var views = await Task.WhenAll(joinedRead, seedRead).ConfigureAwait(false);
-                joinedRevision = views[0]?.Revision ?? joinedRevision;
-                seedRevision = views[1]?.Revision ?? seedRevision;
+                joinedTrace.Observe(views[0], hash, started);
+                seedTrace.Observe(views[1], hash, started);
                 if (views[0] == null && views[1] == null)
                     unavailableRounds++;
 
@@ -172,7 +173,9 @@ internal static class DynamicTopologyProbe
         catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
         {
             throw new TimeoutException(
-                $"Hash {hash} did not reach ownership epoch {minimumEpoch}. Last catalog revisions: joined {joinedRevision}, seed {seedRevision}. Polls without topology from either node: {unavailableRounds}.", error);
+                $"Hash {hash} did not reach ownership epoch {minimumEpoch}. Last catalog revisions: joined {joinedTrace.Revision}, seed {seedTrace.Revision}. Polls without topology from either node: {unavailableRounds}. " +
+                $"Started={started} frequency={Stopwatch.Frequency} joined={joinedTrace} seed={seedTrace}",
+                error);
         }
     }
 
@@ -852,6 +855,37 @@ internal static class DynamicTopologyProbe
             if (current.Start < old.Start || current.End > old.End || string.Equals(old.Id, current.Id, StringComparison.Ordinal) ||
                 current.Epoch != old.Epoch + (changed ? 2UL : 1UL) || changed == founders.Contains(current.Group))
                 throw new InvalidOperationException("Unexpected range lineage, epoch or destination during first expansion.");
+        }
+    }
+
+    private sealed class CutoverTrace
+    {
+        private readonly StringBuilder _timeline = new();
+        private int _polls;
+        private int _unavailable;
+
+        internal ulong Revision { get; private set; }
+
+        public override string ToString() => $"[polls={_polls} unavailable={_unavailable} {_timeline}]";
+
+        internal void Observe(ClusterTopologyResponse? view, ulong hash, long started)
+        {
+            _polls++;
+            if (view == null)
+            {
+                _unavailable++;
+                return;
+            }
+
+            if (Revision == view.Revision && _timeline.Length > 0)
+                return;
+
+            Revision = view.Revision;
+            var owner = FindOwnership(view, hash, 0);
+            var leader = owner is { } route ? FindLeader(view, route.GroupId) : null;
+            _ = _timeline.Append(
+                CultureInfo.InvariantCulture,
+                $"{Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}ms rev={Revision} ranges={view.Ranges.Count} owner={owner?.GroupId} epoch={owner?.Epoch} leader={leader?.Endpoint} term={leader?.Term} | ");
         }
     }
 }

@@ -338,9 +338,9 @@ internal static class DynamicRegisterHandoff
             };
             await File.WriteAllTextAsync(prefix + ".restart.json", report.ToJsonString(), token);
         }
-        catch (TimeoutException failure)
+        catch (Exception failure) when (!token.IsCancellationRequested)
         {
-            await ReportTimeoutAsync(starting, prefix, failure);
+            await ReportRestartFailureAsync(starting, prefix, failure);
 
             throw;
         }
@@ -353,28 +353,44 @@ internal static class DynamicRegisterHandoff
         await RegisterEffects.VerifyAsync(prefix + ".effects.json", volumes, registers.History, token);
     }
 
-    private static async Task ReportTimeoutAsync(Task<ServerProcess>[] starting, string prefix, TimeoutException failure)
+    private static async Task ReportRestartFailureAsync(Task<ServerProcess>[] starting, string prefix, Exception failure)
     {
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        foreach (var start in starting)
+        var observers = Array.ConvertAll(starting, start => ReportNodeAsync(start, prefix, true, budget.Token));
+        var observations = await Task.WhenAll(observers);
+        var reports = Array.ConvertAll(starting, start => ReportNodeAsync(start, prefix, false, budget.Token));
+        var errors = await Task.WhenAll(reports);
+        for (var index = 0; index < starting.Length; index++)
         {
-            if (!start.IsCompletedSuccessfully)
-                continue;
+            if ((errors[index] ?? observations[index]) is { } error)
+                failure.Data[$"restart-node-{index}"] = error;
+        }
+    }
 
-            var process = await start;
-            try
+    private static async Task<Exception?> ReportNodeAsync(Task<ServerProcess> start, string prefix, bool observe, CancellationToken token)
+    {
+        if (!start.IsCompletedSuccessfully)
+            return null;
+
+        var process = await start;
+        try
+        {
+            if (observe)
             {
-                var view = await DynamicTopologyProbe.Diagnostics.ReadObservationAsync(process.Uri, Moving, budget.Token);
-                await Console.Out.WriteLineAsync($"{process.Uri} {view}".AsMemory(), budget.Token);
-                await process.StopAsync(budget.Token);
-                var output = await process.ReadOutputTailAsync().WaitAsync(budget.Token);
-                await File.WriteAllTextAsync($"{prefix}.restart-{process.Uri.Port}.log", output, budget.Token);
-                await Console.Out.WriteLineAsync(output.AsMemory(), budget.Token);
+                _ = process.CaptureFailure();
+                var view = await DynamicTopologyProbe.Diagnostics.ReadObservationAsync(process.Uri, Stationary, token);
+                await Console.Out.WriteLineAsync($"{process.Uri} {view}".AsMemory(), token);
+                return null;
             }
-            catch (Exception error)
-            {
-                failure.Data[process.Uri] = error;
-            }
+
+            await process.StopAsync(token);
+            var output = await process.ReadOutputTailAsync(true).WaitAsync(token);
+            await File.WriteAllTextAsync($"{prefix}.restart-{process.Uri.Port}.log", output, token);
+            return null;
+        }
+        catch (Exception error)
+        {
+            return error;
         }
     }
 

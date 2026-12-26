@@ -25,6 +25,7 @@ internal sealed class ReplicaLocalAppends
     private ulong _started;
     private long _appendStarted;
     private long _lastSlowAppend;
+    private double _lastSlowLatencyMs;
 
     /// <summary>How an append ended.</summary>
     internal enum Outcome
@@ -46,10 +47,11 @@ internal sealed class ReplicaLocalAppends
     }
 
     /// <summary>Gets a value indicating whether a recent or current local log append is waiting on durable storage.</summary>
-    internal bool HasSlowDurability => SlowDurability(out _) != null;
+    internal bool HasSlowDurability => SlowDurability(out _, out _) != null;
 
-    internal string? SlowDurability(out double milliseconds)
+    internal string? SlowDurability(out double milliseconds, out double latencyMs)
     {
+        latencyMs = 0;
         var started = Volatile.Read(ref _appendStarted);
         var slow = Volatile.Read(ref _lastSlowAppend);
         if (started != 0)
@@ -68,6 +70,7 @@ internal sealed class ReplicaLocalAppends
             if (age < TimeSpan.FromSeconds(1))
             {
                 milliseconds = age.TotalMilliseconds;
+                latencyMs = Volatile.Read(ref _lastSlowLatencyMs);
                 return "recent-slow-append";
             }
         }
@@ -117,8 +120,12 @@ internal sealed class ReplicaLocalAppends
         }
 
         var started = Interlocked.Exchange(ref _appendStarted, 0);
-        if (started != 0 && Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMilliseconds(10))
+        var elapsed = started == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(started);
+        if (elapsed >= TimeSpan.FromMilliseconds(10))
+        {
+            Volatile.Write(ref _lastSlowLatencyMs, elapsed.TotalMilliseconds);
             Volatile.Write(ref _lastSlowAppend, Stopwatch.GetTimestamp());
+        }
 
         _ = Interlocked.Decrement(ref _inFlight);
     }

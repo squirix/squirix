@@ -67,10 +67,19 @@ internal sealed class VersionedHandoff
 
     internal async Task VerifyBatchAfterMoveAsync(string stationary, CancellationToken token)
     {
-        var written = await _second.Cache.SetManyAsync(
-            [new KeyValuePair<string, long>(stationary, 20), new KeyValuePair<string, long>(_key, _second.Value), new KeyValuePair<string, long>(stationary, 21)],
-            cancellationToken: token);
+        KeyValuePair<string, long>[] entries = [new(stationary, 20), new(_key, _second.Value), new(stationary, 21)];
+        var started = Stopwatch.GetTimestamp();
+        var written = await _second.Cache.SetManyAsync(entries, cancellationToken: token);
         _ = await Assert.That(written.Count).IsEqualTo(3);
+        for (var index = 0; index < written.Count; index++)
+        {
+            if (written[index].Error is { } failure)
+            {
+                var (key, value) = entries[index];
+                Console.WriteLine($"SetMany failed after restart index={index} key={key} value={value} started={started} finished={Stopwatch.GetTimestamp()} {DescribeError(failure)}");
+            }
+        }
+
         _ = await Assert.That((written[0].Succeeded, written[1].Succeeded, written[2].Succeeded)).IsEqualTo((true, true, true));
 
         var read = await _second.Cache.GetManyAsync([_key, stationary, _key], token);
@@ -85,7 +94,7 @@ internal sealed class VersionedHandoff
 
     private static async Task TraceStationaryReadFailureAsync(ICache<long> cache, string key, Exception batchError, CancellationToken token)
     {
-        await Console.Out.WriteLineAsync($"GetMany failed for the stationary key '{key}' {DescribeReadError(batchError)}".AsMemory(), token);
+        await Console.Out.WriteLineAsync($"GetMany failed for the stationary key '{key}' {DescribeError(batchError)}".AsMemory(), token);
 
         string outcome;
         try
@@ -95,13 +104,13 @@ internal sealed class VersionedHandoff
         }
         catch (Exception error) when (!token.IsCancellationRequested)
         {
-            outcome = DescribeReadError(error);
+            outcome = DescribeError(error);
         }
 
         await Console.Out.WriteLineAsync($"GetValue after the GetMany failure for '{key}': {outcome}".AsMemory(), token);
     }
 
-    private static string DescribeReadError(Exception error) =>
+    private static string DescribeError(Exception error) =>
         error is SquirixTransportException transport ? $"status={transport.StatusCode}, error={error}" : $"error={error}";
 
     private static async Task<NamespaceEntry> SeedAsync(ICache<long> cache, string key, long value, TimeSpan ttl, CancellationToken token)

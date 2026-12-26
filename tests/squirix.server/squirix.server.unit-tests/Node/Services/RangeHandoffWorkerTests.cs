@@ -39,6 +39,21 @@ public sealed class RangeHandoffWorkerTests
         _ = await Assert.That(logger.Count(4103, $"[{Change.Attempt:N} transfer=True reserved=9")).IsEqualTo(1);
     }
 
+    /// <summary>Age since the slow append and its actual duration are distinct in both scheduler diagnostics.</summary>
+    [Test]
+    public async Task AppendDurationIsSeparateFromSampleAge()
+    {
+        var logger = new EventRecordingLogger();
+        var events = new RangeHandoffEvents(logger);
+        var sample = new CatalogHandoffLoad.Sample(HandoffPressure.Storage, new CatalogHandoffLoad.StorageSignal("source", "recent-slow-append", 780, 12.5));
+        events.Report(Reserve(), (1, 0, true), in sample, false, null);
+        events.Deferred(Identity, "admission", in sample);
+        const string expected = "group=source ageMs=780.00 appendLatencyMs=12.50";
+        _ = await Assert.That(logger.Count(4103, expected)).IsEqualTo(1);
+        _ = await Assert.That(logger.Count(4103, "timestamp=")).IsEqualTo(1);
+        _ = await Assert.That(logger.Count(4105, expected + " timestamp=")).IsEqualTo(1);
+    }
+
     /// <summary>Planning reports the original journal sample even if pressure changes before logging.</summary>
     [Test]
     public async Task DeferredPlanKeepsAdmissionSample()

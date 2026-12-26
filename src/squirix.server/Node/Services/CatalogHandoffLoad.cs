@@ -140,8 +140,8 @@ internal sealed class CatalogHandoffLoad
 
         // A slow append must never mask a full journal on the same host.
         var storage = group.HandoffDurability is IJournalCoordinator journal ? ObserveJournal(journal, group.GroupId) : default;
-        return !storage.Blocked && group.LocalAppends.SlowDurability(out var milliseconds) is { } reason
-            ? new StorageSignal(group.GroupId, reason, milliseconds)
+        return !storage.Blocked && group.LocalAppends.SlowDurability(out var milliseconds, out var latencyMs) is { } reason
+            ? new StorageSignal(group.GroupId, reason, milliseconds, latencyMs)
             : storage;
     }
 
