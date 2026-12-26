@@ -16,6 +16,7 @@
   explicit rule against the outer TestKit namespaces (including the root).
 -->
 <NsDepCopConfig IsEnabled="true"
+                InheritanceDepth="2"
                 ChildCanDependOnParentImplicitly="true"
                 CheckAssemblyDependencies="true">
 

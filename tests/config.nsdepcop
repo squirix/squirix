@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<NsDepCopConfig IsEnabled="true" CheckAssemblyDependencies="true">
+  <!-- Test executables may share helpers, but must never reference one another. -->
+  <DisallowedAssembly From="*" To="/^Squirix\..*Tests$/" />
+  <!-- Keep shared infrastructure independent of test suites. -->
+  <Disallowed From="/^Squirix\.(?:.*\.)?(?:Support|Fixtures|TestKit|RegisterTestKit|Testing|TestSettings)(?:\.|$)/"
+              To="/^Squirix\.(?:.*\.)?\w*Tests(?:$|\.(?!(?:Support|Fixtures)(?:\.|$)))/" />
+</NsDepCopConfig>

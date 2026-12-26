@@ -17,6 +17,7 @@
     E2ETests.Fixtures.*        → no test area (shared hosts, clients, and helpers live here)
 -->
 <NsDepCopConfig IsEnabled="true"
+                InheritanceDepth="1"
                 ChildCanDependOnParentImplicitly="true"
                 CheckAssemblyDependencies="true">
 
