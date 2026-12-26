@@ -8,7 +8,6 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
-using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
@@ -72,7 +71,7 @@ internal static partial class CatalogHandoffHost
                     if (!applying)
                     {
                         var parked = HandoffVolume.ParkVolume(directory, nodes, victim.Uri);
-                        DamageParkedJournal(RangeVolume.Preflight(parked, manifest.ClusterId), target.ToString("N"));
+                        await HandoffVolume.DamageParkedJournalAsync(parked, manifest.ClusterId, target.ToString("N"), token);
                         resume.SetResult();
                     }
 

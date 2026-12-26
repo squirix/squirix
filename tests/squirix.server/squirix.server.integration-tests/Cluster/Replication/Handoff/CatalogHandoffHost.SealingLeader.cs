@@ -9,7 +9,6 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
-using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -76,7 +75,7 @@ internal static partial class CatalogHandoffHost
             var baseline = await ReadSealedAsync(original, claim, token);
             await original.App.DisposeAsync();
             var parked = HandoffVolume.ParkVolume(setup.Directory, setup.Nodes, original.Address);
-            DamageParkedJournal(RangeVolume.Preflight(parked, claim.Cluster), group);
+            await HandoffVolume.DamageParkedJournalAsync(parked, claim.Cluster, group, token);
             var live = Array.FindAll(hosts, host => host.App != original.App);
             _ = await Assert.That(live.Length).IsEqualTo(hosts.Length - 1);
             var target = await FindLeaderAsync(live, group, null, token, TimeSpan.FromSeconds(25));
@@ -114,29 +113,6 @@ internal static partial class CatalogHandoffHost
             var recovered = await FindLeaderAsync(live, sourceGroup, null, token, TimeSpan.FromSeconds(25));
             await publication.VerifyRecoveryAsync(metadata, target, recovered, claim, baseline, token);
             await VerifyControlAsync(live, control, claim, token);
-        }
-
-        private static void DamageParkedJournal(string volume, string group)
-        {
-            Span<byte> header = stackalloc byte[1];
-            var damaged = false;
-            for (var slot = 0; slot < 2; slot++)
-            {
-                var path = GroupStoragePaths.GetLogSlotPath(volume, group, slot);
-                if (!File.Exists(path))
-                    continue;
-
-                using var journal = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-                if (RandomAccess.Read(journal, header, 0) != 1)
-                    continue;
-
-                header[0] ^= 0xff;
-                RandomAccess.Write(journal, header, 0);
-                damaged = true;
-            }
-
-            if (!damaged)
-                throw new InvalidDataException("No sealed journal was found on the stopped test voter.");
         }
 
         private static async Task VerifySurvivorsAsync(Authority leader, string[] survivors, ulong revision, CancellationToken token)

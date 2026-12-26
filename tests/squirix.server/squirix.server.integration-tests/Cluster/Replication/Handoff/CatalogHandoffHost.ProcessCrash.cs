@@ -352,8 +352,7 @@ internal static partial class CatalogHandoffHost
                 {
                     var victim = Array.Find(peers, peer => string.Equals(peer.NodeId, lost.Voter, StringComparison.Ordinal)) ??
                                  ThrowHelper.Throw<ServerPeer>(new InvalidDataException("Unknown sealing voter."));
-                    var volume = RangeVolume.Preflight(Path.Join(directory, victim.NodeId), view.ClusterId);
-                    DamageParkedJournal(volume, claim.Change.Successors[0].Owner.ToString("N"));
+                    await HandoffVolume.DamageParkedJournalAsync(Path.Join(directory, victim.NodeId), view.ClusterId, claim.Change.Successors[0].Owner.ToString("N"), token);
                 }
 
                 using var identity = new ClusterIdentity();

@@ -1,8 +1,11 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
+using Squirix.Server.Node.Replication;
 using Squirix.Server.Storage;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.Utils;
@@ -33,6 +36,67 @@ internal static class HandoffVolume
 
         MoveContents(source, destination);
         return destination;
+    }
+
+    internal static async Task DamageParkedJournalAsync(string root, Guid cluster, string group, CancellationToken token)
+    {
+        using var lease = LockStoppedVolume(root);
+        var volume = RangeVolume.Preflight(root, cluster);
+
+        // Acquire both slots before changing either. Only the open may be retried, never the header flip.
+        using var first = await OpenSlotAsync(GroupStoragePaths.GetLogSlotPath(volume, group, 0), token);
+        using var second = await OpenSlotAsync(GroupStoragePaths.GetLogSlotPath(volume, group, 1), token);
+        token.ThrowIfCancellationRequested();
+        var damaged = DamageHeader(first);
+        damaged |= DamageHeader(second);
+        if (!damaged)
+            throw new InvalidDataException("No sealed journal was found on the stopped test voter.");
+    }
+
+    private static bool DamageHeader(SafeFileHandle? journal)
+    {
+        Span<byte> header = stackalloc byte[1];
+        if (journal == null || RandomAccess.Read(journal, header, 0) != 1)
+            return false;
+
+        header[0] ^= 0xff;
+        RandomAccess.Write(journal, header, 0);
+        return true;
+    }
+
+    private static async Task<SafeFileHandle?> OpenSlotAsync(string path, CancellationToken token)
+    {
+        const int sharingViolation = -2147024864; // ERROR_SHARING_VIOLATION (0x80070020)
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            return File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (IOException error) when (OperatingSystem.IsWindows() && error.HResult == sharingViolation)
+        {
+            var first = FileHolderDiagnostics.DescribeHolders(path) ?? FileEx.UnknownHolders;
+            Console.WriteLine($"Stopped journal '{path}' busy. Holders: {first}. Test PID: {Environment.ProcessId}.");
+            var failure = error;
+            for (var attempt = 1; attempt < FileEx.PublishAttempts; attempt++)
+            {
+                await Task.Delay(FileEx.PublishRetryDelay, TimeProvider.System, token);
+                try
+                {
+                    return File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                }
+                catch (IOException busy) when (busy.HResult == sharingViolation)
+                {
+                    failure = busy;
+                }
+            }
+
+            var last = FileHolderDiagnostics.DescribeHolders(path) ?? FileEx.UnknownHolders;
+            throw new IOException($"Cannot open stopped journal '{path}' exclusively. First holders: {first}. Last holders: {last}. Test PID: {Environment.ProcessId}.", failure);
+        }
     }
 
     private static string StoppedVolume(TempDirectory directory, ClusterNode[] nodes, Uri stopped)

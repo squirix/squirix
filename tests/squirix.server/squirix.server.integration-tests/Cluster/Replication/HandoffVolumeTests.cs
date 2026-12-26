@@ -2,18 +2,60 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Node.Replication;
 using Squirix.Server.Storage;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Core.Enums;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Checks storage isolation during handoff fault injection.</summary>
 public sealed class HandoffVolumeTests
 {
+    private static readonly TimeSpan FailureBudget = TimeSpan.FromSeconds(5);
+
+    /// <summary>A temporary Windows reader delays exclusive access without skipping or double-flipping either slot.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [RunOn(OS.Windows)]
+    public async Task JournalOpensBothSlotsBeforeDamage(CancellationToken token)
+    {
+        using var root = TempDirectory.CreateShortPath();
+        var cluster = Guid.NewGuid();
+        var (first, second) = await SeedSlotsAsync(root, cluster, token);
+        using var holder = File.OpenHandle(second);
+        var damage = HandoffVolume.DamageParkedJournalAsync(root, cluster, "group", token);
+        var waited = !damage.IsCompleted;
+        holder.Dispose();
+        await damage;
+        _ = await Assert.That(waited).IsTrue();
+        _ = await Assert.That((await File.ReadAllBytesAsync(first, token)).AsSpan().SequenceEqual(ReadOnlyMemory<byte>.Of(254, 3).Span)).IsTrue();
+        _ = await Assert.That((await File.ReadAllBytesAsync(second, token)).AsSpan().SequenceEqual(ReadOnlyMemory<byte>.Of(253, 4).Span)).IsTrue();
+    }
+
+    /// <summary>A persistent holder is identified and neither slot is modified.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [RunOn(OS.Windows)]
+    public async Task JournalReportsPersistentHolder(CancellationToken token)
+    {
+        using var root = TempDirectory.CreateShortPath();
+        var cluster = Guid.NewGuid();
+        var (first, second) = await SeedSlotsAsync(root, cluster, token);
+        using var holder = File.OpenHandle(second);
+        var damage = HandoffVolume.DamageParkedJournalAsync(root, cluster, "group", token);
+        var error = await NodeAsyncAssert.ThrowsAsync<IOException>(damage, FailureBudget, TimeProvider.System, token);
+        _ = await Assert.That(error.Message).Contains(second).And.Contains($"pid {Environment.ProcessId}");
+        holder.Dispose();
+        _ = await Assert.That((await File.ReadAllBytesAsync(first, token)).AsSpan().SequenceEqual(ReadOnlyMemory<byte>.Of(1, 3).Span)).IsTrue();
+        _ = await Assert.That((await File.ReadAllBytesAsync(second, token)).AsSpan().SequenceEqual(ReadOnlyMemory<byte>.Of(2, 4).Span)).IsTrue();
+    }
+
     /// <summary>A sharing violation identifies the exact nested file and its holder without retrying the move.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
@@ -61,5 +103,16 @@ public sealed class HandoffVolumeTests
         _ = await Assert.That(File.Exists(Path.Join(parked, DataDirectoryLock.LockFileName))).IsTrue();
         var contents = await File.ReadAllTextAsync(Path.Join(parked, "data", "journal"), token);
         _ = await Assert.That(contents).IsEqualTo("journal-content");
+    }
+
+    private static async Task<(string First, string Second)> SeedSlotsAsync(string root, Guid cluster, CancellationToken token)
+    {
+        using var volume = await RangeVolume.OpenAsync(root, cluster, token);
+        var first = GroupStoragePaths.GetLogSlotPath(volume.DataDirectory, "group", 0);
+        var second = GroupStoragePaths.GetLogSlotPath(volume.DataDirectory, "group", 1);
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(first)!);
+        await File.WriteAllBytesAsync(first, ReadOnlyMemory<byte>.Of(1, 3), token);
+        await File.WriteAllBytesAsync(second, ReadOnlyMemory<byte>.Of(2, 4), token);
+        return (first, second);
     }
 }
