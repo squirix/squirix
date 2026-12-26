@@ -37,6 +37,38 @@ public sealed class IdempotencyCodecTests : ServerUnitTestBase
         _ = await Assert.That(IdempotencyCodec.ComputeEncodedLength(record)).IsEqualTo(86);
     }
 
+    /// <summary>Default replies retain their exact bytes as completed outcomes.</summary>
+    /// <param name="kind">The RPC reply kind.</param>
+    [Test]
+    [Arguments("remove")]
+    [Arguments("set")]
+    [Arguments("refresh")]
+    public async Task DefaultResponseRoundTrips(string kind)
+    {
+        WireMessage response = kind switch
+        {
+            "remove" => new RemoveAsyncResponse(),
+            "set" => new SetAsyncResponse(),
+            _ => new RefreshDistributedAsyncResponse(),
+        };
+        var record = new PersistedIdempotencyRecord(
+            "0123456789abcdef0123456789abcdef",
+            kind + "|default|k",
+            response.ToByteArray(),
+            new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc));
+        var bytes = BufferKit.ToOwnedBytes(IdempotencyCodec.ComputeEncodedLength(record), record, static (state, buffer) => IdempotencyCodec.Write(state, buffer));
+
+        var decoded = IdempotencyCodec.Read(bytes);
+
+        _ = await Assert.That(decoded.State).IsEqualTo(IdempotencyRecordState.Completed);
+        _ = await Assert.That(decoded.OperationId).IsEqualTo(record.OperationId);
+        _ = await Assert.That(decoded.Fingerprint).IsEqualTo(record.Fingerprint);
+        _ = await Assert.That(decoded.CreatedUtc).IsEqualTo(record.CreatedUtc);
+        _ = await Assert.That(decoded.ResponseBytes).IsEmpty();
+        if (response is RemoveAsyncResponse)
+            _ = await Assert.That(RemoveAsyncResponse.Parser.ParseFrom(decoded.ResponseBytes).Removed).IsFalse();
+    }
+
     /// <summary>Length computation rejects oversized UTF-8 fields.</summary>
     [Test]
     public async Task EncodedLengthRejectsOversizedOpId()
@@ -94,38 +126,6 @@ public sealed class IdempotencyCodecTests : ServerUnitTestBase
     /// <summary>Truncated buffer must throw InvalidDataException.</summary>
     [Test]
     public void ReadThrowsOnTruncatedBuffer() => _ = NodeExceptionAssert.For<InvalidDataException>().Throws(0, static _ => IdempotencyCodec.Read([]));
-
-    /// <summary>Default replies retain their exact bytes as completed outcomes.</summary>
-    /// <param name="kind">The RPC reply kind.</param>
-    [Test]
-    [Arguments("remove")]
-    [Arguments("set")]
-    [Arguments("refresh")]
-    public async Task DefaultResponseRoundTrips(string kind)
-    {
-        WireMessage response = kind switch
-        {
-            "remove" => new RemoveAsyncResponse(),
-            "set" => new SetAsyncResponse(),
-            _ => new RefreshDistributedAsyncResponse(),
-        };
-        var record = new PersistedIdempotencyRecord(
-            "0123456789abcdef0123456789abcdef",
-            kind + "|default|k",
-            response.ToByteArray(),
-            new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc));
-        var bytes = BufferKit.ToOwnedBytes(IdempotencyCodec.ComputeEncodedLength(record), record, static (state, buffer) => IdempotencyCodec.Write(state, buffer));
-
-        var decoded = IdempotencyCodec.Read(bytes);
-
-        _ = await Assert.That(decoded.State).IsEqualTo(IdempotencyRecordState.Completed);
-        _ = await Assert.That(decoded.OperationId).IsEqualTo(record.OperationId);
-        _ = await Assert.That(decoded.Fingerprint).IsEqualTo(record.Fingerprint);
-        _ = await Assert.That(decoded.CreatedUtc).IsEqualTo(record.CreatedUtc);
-        _ = await Assert.That(decoded.ResponseBytes).IsEmpty();
-        if (response is RemoveAsyncResponse)
-            _ = await Assert.That(RemoveAsyncResponse.Parser.ParseFrom(decoded.ResponseBytes).Removed).IsFalse();
-    }
 
     /// <summary>A started record with an invalid fingerprint presence flag is rejected.</summary>
     [Test]

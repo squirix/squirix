@@ -21,10 +21,10 @@ namespace Squirix.Server.UnitTests.Persistence.Replication;
 public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
 {
     private const int AppendUnconfirmedEventId = 4077;
-    private const int TruncateUnconfirmedEventId = 4078;
     private const string GroupId = "grp-latch";
     private const string LeaderId = "leader-1";
     private const ulong Term = 1UL;
+    private const int TruncateUnconfirmedEventId = 4078;
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A failure of the commit-index write of the apply loop fails the readiness of the log and is reported to its caller; no append is reported unconfirmed.</summary>
@@ -51,6 +51,30 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
         _ = await Assert.That(events.Count(AppendUnconfirmedEventId)).IsEqualTo(0);
     }
 
+    /// <summary>A failure before the frames are scheduled is definite: the exact failure surfaces, the log stays ready, nothing is logged as unconfirmed, and the next append succeeds.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FailureBeforeSchedulingStaysDefinite(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-latch-schedule");
+        using var hooks = new StallableFollowerLogFaultHooks();
+        var events = new EventRecordingLogger();
+        await using var log = Create(dir, events, hooks);
+        await log.OpenSeededAsync(cancellationToken);
+
+        hooks.FailNextFrameScheduling(new ObjectDisposedException("Injected frame scheduling failure."));
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+            log.AppendAsync(Append(1UL, "a"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var next = await log.AppendAsync(Append(1UL, "a"), cancellationToken);
+
+        _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Ready);
+        _ = await Assert.That(events.Count(AppendUnconfirmedEventId)).IsEqualTo(0);
+        _ = await Assert.That(next.Success).IsTrue();
+    }
+
     /// <summary>A failure of the flush that follows the written frame latches the log the same way.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -62,7 +86,11 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
         await log.OpenSeededAsync(cancellationToken);
 
         hooks.ArmFlush();
-        _ = await NodeAsyncAssert.ThrowsAsync<GroupLogAppendUnconfirmedException>(log.AppendAsync(Append(1UL, "a"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<GroupLogAppendUnconfirmedException>(
+            log.AppendAsync(Append(1UL, "a"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
     }
@@ -80,7 +108,11 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
         _ = await log.AppendAsync(Append(1UL, "a"), cancellationToken);
 
         hooks.Arm();
-        var failure = await NodeAsyncAssert.ThrowsAsync<GroupLogAppendUnconfirmedException>(log.AppendAsync(Append(2UL, "b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<GroupLogAppendUnconfirmedException>(
+            log.AppendAsync(Append(2UL, "b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(failure.InnerException).IsTypeOf<IOException>();
         _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
@@ -105,7 +137,11 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
         {
             await log.OpenSeededAsync(cancellationToken);
             hooks.Arm();
-            _ = await NodeAsyncAssert.ThrowsAsync<GroupLogAppendUnconfirmedException>(log.AppendAsync(Append(1UL, "a"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<GroupLogAppendUnconfirmedException>(
+                log.AppendAsync(Append(1UL, "a"), cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             hooks.Disarm();
             var lengthAtLatch = FollowerLogTestKit.GetLogLength(GroupLogFile.ActivePath(dir, GroupId));
 
@@ -123,26 +159,6 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
 
         _ = await Assert.That(status.Readiness).IsEqualTo(FollowerLogReadiness.Ready);
         _ = await Assert.That(status.LastLogIndex).IsEqualTo(1UL);
-    }
-
-    /// <summary>A failure before the frames are scheduled is definite: the exact failure surfaces, the log stays ready, nothing is logged as unconfirmed, and the next append succeeds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FailureBeforeSchedulingStaysDefinite(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-latch-schedule");
-        using var hooks = new StallableFollowerLogFaultHooks();
-        var events = new EventRecordingLogger();
-        await using var log = Create(dir, events, hooks);
-        await log.OpenSeededAsync(cancellationToken);
-
-        hooks.FailNextFrameScheduling(new ObjectDisposedException("Injected frame scheduling failure."));
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(log.AppendAsync(Append(1UL, "a"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var next = await log.AppendAsync(Append(1UL, "a"), cancellationToken);
-
-        _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Ready);
-        _ = await Assert.That(events.Count(AppendUnconfirmedEventId)).IsEqualTo(0);
-        _ = await Assert.That(next.Success).IsTrue();
     }
 
     /// <summary>A truncate that fails before its durable point latches the log failed and rethrows the original failure, not an unconfirmed append.</summary>
@@ -168,7 +184,11 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
                 0UL,
                 ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, Term + 1, Encoding.UTF8.GetBytes("c"))));
 
-            _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(log.AppendAsync(conflicting, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+                log.AppendAsync(conflicting, cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             var next = await log.AppendAsync(Append(3UL, "d"), cancellationToken);
 
             // The memory is reconciled to the cut while the file may still hold both frames; only a restart tells.
@@ -198,11 +218,10 @@ public sealed class GroupLogAppendLatchTests : ServerUnitTestBase
         0UL,
         ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(index, Term, Encoding.UTF8.GetBytes(payload))));
 
-    private static FollowerLog Create(string dir, EventRecordingLogger logger, IFollowerLogFaultHooks hooks) =>
-        new(
-            dir,
-            GroupId,
-            GroupComposition.Create(GroupId),
-            logger,
-            new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks });
+    private static FollowerLog Create(string dir, EventRecordingLogger logger, IFollowerLogFaultHooks hooks) => new(
+        dir,
+        GroupId,
+        GroupComposition.Create(GroupId),
+        logger,
+        new FollowerLogOptions { ShutdownTimeProvider = TimeProvider.System, TimeProvider = TimeProvider.System, FaultHooks = hooks });
 }

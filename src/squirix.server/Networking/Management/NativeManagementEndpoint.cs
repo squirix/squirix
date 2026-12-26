@@ -26,9 +26,9 @@ internal sealed class NativeManagementEndpoint
     internal static readonly FrozenSet<string> Probes = new[] { "/health", "/health/live", "/health/ready", "/health/ready/details" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
     private const string JsonContentType = "application/json; charset=utf-8";
 
-    private const string OkStatus = "200 OK";
-
     private const int MaxHeaderBytes = 16 * 1024;
+
+    private const string OkStatus = "200 OK";
     private const string TextContentType = "text/plain";
 
     private static readonly ReadOnlyMemory<byte> CompatibilityHealthBody = Encoding.UTF8.GetBytes("\"OK\"");
@@ -42,11 +42,16 @@ internal sealed class NativeManagementEndpoint
     private readonly Func<string, CancellationToken, ValueTask<bool>> _authenticateBearer;
 
     private readonly IServerLogger<NativeManagementEndpoint> _logger;
-    private readonly IServiceProvider _services;
     private readonly MonitoringApiKey? _monitoringKey;
     private readonly PairingStore? _pairing;
+    private readonly IServiceProvider _services;
 
-    internal NativeManagementEndpoint(IServiceProvider services, Func<string, CancellationToken, ValueTask<bool>> authenticateBearer, IServerLogger<NativeManagementEndpoint> logger, MonitoringApiKey? monitoringKey = null, PairingStore? pairing = null)
+    internal NativeManagementEndpoint(
+        IServiceProvider services,
+        Func<string, CancellationToken, ValueTask<bool>> authenticateBearer,
+        IServerLogger<NativeManagementEndpoint> logger,
+        MonitoringApiKey? monitoringKey = null,
+        PairingStore? pairing = null)
     {
         _services = services;
         _pairing = pairing;
@@ -97,9 +102,9 @@ internal sealed class NativeManagementEndpoint
         return false;
     }
 
-    private static bool HasUnsupportedBody(ReadOnlySpan<char> name, ReadOnlySpan<char> value) =>
-        name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) ||
-        (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) && value is not "0");
+    private static bool HasUnsupportedBody(ReadOnlySpan<char> name, ReadOnlySpan<char> value) => name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) ||
+                                                                                                 (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) &&
+                                                                                                  value is not "0");
 
     private static bool IsInvalidHeaderName(ReadOnlySpan<char> name)
     {
@@ -118,10 +123,11 @@ internal sealed class NativeManagementEndpoint
             Events.LogRequestEvent.Write(logger, ServerLogLevel.Information, null, ValueTuple.Create(path));
     }
 
-    private static bool MatchesMetricsPath(string configuredPath, string requestPath) =>
-        string.Equals(configuredPath, requestPath, StringComparison.OrdinalIgnoreCase) ||
-        (requestPath.Contains('%', StringComparison.Ordinal) &&
-         string.Equals(configuredPath, Uri.UnescapeDataString(requestPath), StringComparison.OrdinalIgnoreCase));
+    private static bool MatchesMetricsPath(string configuredPath, string requestPath) => string.Equals(configuredPath, requestPath, StringComparison.OrdinalIgnoreCase) ||
+                                                                                         (requestPath.Contains('%', StringComparison.Ordinal) && string.Equals(
+                                                                                             configuredPath,
+                                                                                             Uri.UnescapeDataString(requestPath),
+                                                                                             StringComparison.OrdinalIgnoreCase));
 
     private static (Request? Request, Response? Error) ParseRequest(string headers)
     {
@@ -171,8 +177,7 @@ internal sealed class NativeManagementEndpoint
                 var headerSize = delimiter >= 0 ? searchStart + delimiter : total;
                 if (headerSize > previous && HasInvalidHeaderBytes(buffer.AsSpan(previous, headerSize - previous)))
                     return (null, Response.Empty("400 Bad Request"));
-                if (delimiter >= 0 && total != headerSize + 4 &&
-                    Encoding.ASCII.GetString(buffer, 0, headerSize).StartsWith("POST /monitoring/pair ", StringComparison.Ordinal))
+                if (delimiter >= 0 && total != headerSize + 4 && Encoding.ASCII.GetString(buffer, 0, headerSize).StartsWith("POST /monitoring/pair ", StringComparison.Ordinal))
                     return (null, Response.Empty("400 Bad Request"));
                 if (delimiter >= 0)
                     return ParseRequest(Encoding.ASCII.GetString(buffer, 0, headerSize));
@@ -184,33 +189,6 @@ internal sealed class NativeManagementEndpoint
         {
             ArrayPool<byte>.Shared.Return(buffer, true);
         }
-    }
-
-    private static bool TryReadPairHeaders(string[] lines, out string? ticket)
-    {
-        ticket = null;
-        var lengthSeen = false;
-        for (var i = 1; i < lines.Length; i++)
-        {
-            var colon = lines[i].IndexOf(':', StringComparison.Ordinal);
-            var name = lines[i].AsSpan(0, colon);
-            var value = lines[i].AsSpan(colon + 1).Trim();
-            if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
-            {
-                if (lengthSeen)
-                    return false;
-                lengthSeen = true;
-            }
-
-            if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!value.StartsWith("Pair ", StringComparison.Ordinal) || !PairingStore.IsSecret(value[5..].ToString()))
-                    return false;
-                ticket = value[5..].ToString();
-            }
-        }
-
-        return lengthSeen && ticket != null;
     }
 
     private static bool TryReadHeaders(string[] lines, bool requireHost, bool rejectBody, out string? bearer, out string? apiKey)
@@ -246,14 +224,41 @@ internal sealed class NativeManagementEndpoint
         return hostSeen || !requireHost;
     }
 
+    private static bool TryReadPairHeaders(string[] lines, out string? ticket)
+    {
+        ticket = null;
+        var lengthSeen = false;
+        for (var i = 1; i < lines.Length; i++)
+        {
+            var colon = lines[i].IndexOf(':', StringComparison.Ordinal);
+            var name = lines[i].AsSpan(0, colon);
+            var value = lines[i].AsSpan(colon + 1).Trim();
+            if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+            {
+                if (lengthSeen)
+                    return false;
+                lengthSeen = true;
+            }
+
+            if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!value.StartsWith("Pair ", StringComparison.Ordinal) || !PairingStore.IsSecret(value[5..].ToString()))
+                    return false;
+                ticket = value[5..].ToString();
+            }
+        }
+
+        return lengthSeen && ticket != null;
+    }
+
     private static bool TryValidateHeader(ReadOnlySpan<char> name, ReadOnlySpan<char> value, bool rejectBody, ref bool hostSeen)
     {
         if (rejectBody && HasUnsupportedBody(name, value))
             return false;
         if (!name.Equals("Host", StringComparison.OrdinalIgnoreCase))
             return true;
-        if (hostSeen || value.IsEmpty || value.IndexOfAny(InvalidHostCharacters) >= 0 ||
-            !Uri.TryCreate($"https://{value}", UriKind.Absolute, out var authority) || authority.HostNameType == UriHostNameType.Unknown)
+        if (hostSeen || value.IsEmpty || value.IndexOfAny(InvalidHostCharacters) >= 0 || !Uri.TryCreate($"https://{value}", UriKind.Absolute, out var authority) ||
+            authority.HostNameType == UriHostNameType.Unknown)
             return false;
 
         hostSeen = true;
@@ -278,17 +283,6 @@ internal sealed class NativeManagementEndpoint
             await stream.WriteAsync(response.Body, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<Response> CheckReadinessAsync(CancellationToken cancellationToken)
-    {
-        var status = await _services.Require<ReadinessMonitor>().GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        return status switch
-        {
-            ReadinessStatus.Healthy => new Response(OkStatus, TextContentType, HealthyBody, true),
-            ReadinessStatus.Degraded => new Response(OkStatus, TextContentType, DegradedBody, true),
-            _ => new Response("503 Service Unavailable", TextContentType, UnhealthyBody, true),
-        };
-    }
-
     private bool AuthenticatePairing(string credential)
     {
         try
@@ -301,19 +295,15 @@ internal sealed class NativeManagementEndpoint
         }
     }
 
-    private Response RedeemPair(string ticket)
+    private async ValueTask<Response> CheckReadinessAsync(CancellationToken cancellationToken)
     {
-        try
+        var status = await _services.Require<ReadinessMonitor>().GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        return status switch
         {
-            var credential = _pairing?.Redeem(ticket);
-            return credential == null
-                ? Response.Empty("401 Unauthorized")
-                : new Response(OkStatus, TextContentType, Encoding.ASCII.GetBytes(credential), true);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            return Response.Empty("503 Service Unavailable");
-        }
+            ReadinessStatus.Healthy => new Response(OkStatus, TextContentType, HealthyBody, true),
+            ReadinessStatus.Degraded => new Response(OkStatus, TextContentType, DegradedBody, true),
+            _ => new Response("503 Service Unavailable", TextContentType, UnhealthyBody, true),
+        };
     }
 
     private async ValueTask<Response> ExecuteAsync(Request request, IPAddress remote, CancellationToken cancellationToken)
@@ -345,8 +335,7 @@ internal sealed class NativeManagementEndpoint
 
         var metrics = _services.Require<PrometheusMetricsEndpointOptions>();
         var response = Response.Empty("404 Not Found");
-        if (metrics.Enabled && MatchesMetricsPath(metrics.Path, request.Path) &&
-            _services.Find<PrometheusMetricsScraper>() is { } scraper)
+        if (metrics.Enabled && MatchesMetricsPath(metrics.Path, request.Path) && _services.Find<PrometheusMetricsScraper>() is { } scraper)
         {
             response = await CanAccessDetailsAsync(remote, request.Bearer, cancellationToken, request.ApiKey).ConfigureAwait(false)
                 ? new Response(OkStatus, "text/plain; version=0.0.4", Encoding.UTF8.GetBytes(scraper.Scrape()), false)
@@ -354,6 +343,19 @@ internal sealed class NativeManagementEndpoint
         }
 
         return response;
+    }
+
+    private Response RedeemPair(string ticket)
+    {
+        try
+        {
+            var credential = _pairing?.Redeem(ticket);
+            return credential == null ? Response.Empty("401 Unauthorized") : new Response(OkStatus, TextContentType, Encoding.ASCII.GetBytes(credential), true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return Response.Empty("503 Service Unavailable");
+        }
     }
 
     private readonly record struct Request(string Path, string? Bearer, string? ApiKey, bool Head, string? PairTicket);

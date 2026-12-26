@@ -177,8 +177,8 @@ public sealed class PendingAppendRegistryTests
         registry.Track(item, buffer, 64, ack);
         _ = Interlocked.Increment(ref counter.Value);
 
-        _ = await Assert.That(registry.Untrack(item, out var entry)).IsTrue();
-        _ = await Assert.That(entry).IsNotNull();
+        _ = await Assert.That(registry.Untrack(item, out var removed)).IsTrue();
+        var entry = await Assert.That(removed).IsNotNull();
         _ = await Assert.That(entry.FrameBytes).IsSameReferenceAs(buffer);
         _ = Interlocked.Decrement(ref counter.Value);
         ArrayPool<byte>.Shared.ReturnCleared(buffer);

@@ -15,14 +15,11 @@ namespace Squirix.Server.Cluster.Replication;
 [Immutable]
 internal sealed class ElectionTimerOptions
 {
-    /// <summary>The longest configurable wait for a leader; a request deadline is far shorter.</summary>
-    internal static readonly TimeSpan MaxLeaderWaitTimeout = TimeSpan.FromMinutes(1);
-
     /// <summary>The time kept free in a per-attempt timeout of a call, so a node that waited for a leader still refuses before the caller's attempt ends.</summary>
     internal static readonly TimeSpan LeaderRefusalMargin = TimeSpan.FromSeconds(1);
 
-    /// <summary>The longest wait for a leader that is derived from the timing: the per-attempt timeout of a call less <see cref="LeaderRefusalMargin" />.</summary>
-    private static readonly TimeSpan MaxDerivedLeaderWait = RpcAttemptTimeout.PerAttempt - LeaderRefusalMargin;
+    /// <summary>The longest configurable wait for a leader; a request deadline is far shorter.</summary>
+    internal static readonly TimeSpan MaxLeaderWaitTimeout = TimeSpan.FromMinutes(1);
 
     private static readonly TimeSpan DefaultAppendTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan DefaultApplyTimeout = TimeSpan.FromSeconds(30);
@@ -32,14 +29,8 @@ internal sealed class ElectionTimerOptions
     private static readonly TimeSpan DefaultMaxJitter = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan DefaultVoteRpcTimeout = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>Gets the time a new leader may wait for authority before it gives the group up; it doubles for each give-up of the same node.</summary>
-    /// <remarks>
-    /// The window starts after the first promotion attempt returned without authority. A healthy promotion needs the launch probes (up to 1
-    /// second), one readiness retry gap (up to 5 seconds), and the catch-up of the followers a majority needs, so the bound is well above
-    /// it. A leader interrupted while a follower is still catching up is elected again and continues with a doubled window, the catch-up
-    /// progress being kept on the follower.
-    /// </remarks>
-    internal TimeSpan AuthorityTimeout { get; init; } = DefaultAuthorityTimeout;
+    /// <summary>The longest wait for a leader that is derived from the timing: the per-attempt timeout of a call less <see cref="LeaderRefusalMargin" />.</summary>
+    private static readonly TimeSpan MaxDerivedLeaderWait = RpcAttemptTimeout.PerAttempt - LeaderRefusalMargin;
 
     /// <summary>Gets the time a leader with authority may fail to append to its own group log before it gives the group up.</summary>
     /// <remarks>
@@ -58,6 +49,15 @@ internal sealed class ElectionTimerOptions
     /// </remarks>
     internal TimeSpan ApplyTimeout { get; init; } = DefaultApplyTimeout;
 
+    /// <summary>Gets the time a new leader may wait for authority before it gives the group up; it doubles for each give-up of the same node.</summary>
+    /// <remarks>
+    /// The window starts after the first promotion attempt returned without authority. A healthy promotion needs the launch probes (up to 1
+    /// second), one readiness retry gap (up to 5 seconds), and the catch-up of the followers a majority needs, so the bound is well above
+    /// it. A leader interrupted while a follower is still catching up is elected again and continues with a doubled window, the catch-up
+    /// progress being kept on the follower.
+    /// </remarks>
+    internal TimeSpan AuthorityTimeout { get; init; } = DefaultAuthorityTimeout;
+
     /// <summary>Gets the time without leader contact after which a follower starts an election; also the window of the leader quorum check.</summary>
     internal TimeSpan ElectionTimeout { get; init; } = DefaultElectionTimeout;
 
@@ -72,7 +72,8 @@ internal sealed class ElectionTimerOptions
     /// <remarks>
     /// <see cref="LeaderWaitTimeoutOverride" /> when set; otherwise <see cref="ElectionTimeout" /> plus <see cref="MaxJitter" />, the longest a
     /// follower waits before it campaigns, capped at <see cref="MaxDerivedLeaderWait" /> so the refusal that ends the wait reaches a caller
-    /// whose attempt times out after <see cref="RpcAttemptTimeout.PerAttempt" />. The time left before the attempt or the request deadline, less <see cref="LeaderRefusalMargin" />, caps it further.
+    /// whose attempt times out after <see cref="RpcAttemptTimeout.PerAttempt" />. The time left before the attempt or the request deadline, less <see cref="LeaderRefusalMargin" />, caps
+    /// it further.
     /// The value bounds each single wait; all the waits of one call share one attempt budget, so an explicit override above the derived cap
     /// extends that budget to the override plus <see cref="LeaderRefusalMargin" />.
     /// </remarks>

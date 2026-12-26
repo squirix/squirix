@@ -88,9 +88,8 @@ internal static class ProtocolPolicyChecker
 
             _ = sb.Append("{\"kind\":");
             JsonText.AppendString(sb, KindName(state.Messages[i].Kind));
-            _ = sb.Append(",\"from\":").Append(Int(state.Messages[i].From))
-                  .Append(",\"to\":").Append(Int(state.Messages[i].To))
-                  .Append(",\"term\":").Append(Int(state.Messages[i].Term)).Append('}');
+            _ = sb.Append(",\"from\":").Append(Int(state.Messages[i].From)).Append(",\"to\":").Append(Int(state.Messages[i].To)).Append(",\"term\":")
+                  .Append(Int(state.Messages[i].Term)).Append('}');
         }
 
         _ = sb.Append("]}");
@@ -132,9 +131,8 @@ internal static class ProtocolPolicyChecker
     {
         _ = sb.Append("{\"id\":").Append(Int(node.Id)).Append(",\"role\":");
         JsonText.AppendString(sb, RoleName(node.Role));
-        _ = sb.Append(",\"term\":").Append(Int(node.CurrentTerm))
-              .Append(",\"votedFor\":").Append(Int(node.VotedFor))
-              .Append(",\"commitIndex\":").Append(Int(node.CommitIndex)).Append('}');
+        _ = sb.Append(",\"term\":").Append(Int(node.CurrentTerm)).Append(",\"votedFor\":").Append(Int(node.VotedFor)).Append(",\"commitIndex\":").Append(Int(node.CommitIndex))
+              .Append('}');
     }
 
     private static void AppendPath(StringBuilder sb, IReadOnlyList<string> path)
@@ -162,9 +160,7 @@ internal static class ProtocolPolicyChecker
             return new PolicyViolation(HintNamesOneSuccessor, NamedItselfDetail(in message), state.Fingerprint(false), FormatEvent(state, in message));
 
         var named = CountSuccessorsNamed(state, message.From, message.Term);
-        return named > 1
-            ? new PolicyViolation(HintNamesOneSuccessor, TwoSuccessorsDetail(in message, named), state.Fingerprint(false), FormatEvent(state, in message))
-            : null;
+        return named > 1 ? new PolicyViolation(HintNamesOneSuccessor, TwoSuccessorsDetail(in message, named), state.Fingerprint(false), FormatEvent(state, in message)) : null;
     }
 
     /// <summary>Returns the first term in which one member named two different successors, or <see langword="null" />.</summary>
@@ -185,11 +181,7 @@ internal static class ProtocolPolicyChecker
             if (emission.SecondSuccessor < 0)
                 continue;
 
-            return new PolicyViolation(
-                HintNamesOneSuccessor,
-                TwoSuccessorsInTermDetail(in emission),
-                state.Fingerprint(false),
-                TwoHintsEvent(in emission));
+            return new PolicyViolation(HintNamesOneSuccessor, TwoSuccessorsInTermDetail(in emission), state.Fingerprint(false), TwoHintsEvent(in emission));
         }
 
         return null;
@@ -234,33 +226,26 @@ internal static class ProtocolPolicyChecker
     private static string FormatEvent(ClusterState state, in InFlightMessage message)
     {
         var sb = new StringBuilder(96);
-        _ = sb.Append("TransferHint(from=").Append(Int(message.From))
-              .Append(",to=").Append(Int(message.To))
-              .Append(",term=").Append(Int(message.Term))
-              .Append(",senderRole=").Append(RoleName(state.Nodes[message.From].Role))
-              .Append(",senderTerm=").Append(Int(state.Nodes[message.From].CurrentTerm))
-              .Append(')');
+        _ = sb.Append("TransferHint(from=").Append(Int(message.From)).Append(",to=").Append(Int(message.To)).Append(",term=").Append(Int(message.Term)).Append(",senderRole=")
+              .Append(RoleName(state.Nodes[message.From].Role)).Append(",senderTerm=").Append(Int(state.Nodes[message.From].CurrentTerm)).Append(')');
         return sb.ToString();
     }
 
     private static string Int(int value) => value.ToString(CultureInfo.InvariantCulture);
 
-    private static string NamedItselfDetail(in InFlightMessage message) =>
-        NodePrefix + Int(message.From) + " named itself as the successor in term " + Int(message.Term);
+    private static string NamedItselfDetail(in InFlightMessage message) => NodePrefix + Int(message.From) + " named itself as the successor in term " + Int(message.Term);
 
-    private static string StillServingDetail(in InFlightMessage message) =>
-        NodePrefix + Int(message.From) + " sent a transfer hint in term " + Int(message.Term) + " while it is still the leader of that term, so it did not retire";
+    private static string StillServingDetail(in InFlightMessage message) => NodePrefix + Int(message.From) + " sent a transfer hint in term " + Int(message.Term) +
+                                                                            " while it is still the leader of that term, so it did not retire";
 
-    private static string TwoHintsEvent(in ModelHintEmission emission) =>
-        "TransferHint(from=" + Int(emission.Sender) + ",to=" + Int(emission.FirstSuccessor) + ",term=" +
-        Int(emission.Term) + ") then TransferHint(from=" + Int(emission.Sender) + ",to=" +
-        Int(emission.SecondSuccessor) + ",term=" + Int(emission.Term) + ")";
+    private static string TwoHintsEvent(in ModelHintEmission emission) => "TransferHint(from=" + Int(emission.Sender) + ",to=" + Int(emission.FirstSuccessor) + ",term=" +
+                                                                          Int(emission.Term) + ") then TransferHint(from=" + Int(emission.Sender) + ",to=" +
+                                                                          Int(emission.SecondSuccessor) + ",term=" + Int(emission.Term) + ")";
 
-    private static string TwoSuccessorsDetail(in InFlightMessage message, int count) =>
-        NodePrefix + Int(message.From) + " named " + Int(count) + " different successors in term " + Int(message.Term) + ", so the retirement did not name one";
+    private static string TwoSuccessorsDetail(in InFlightMessage message, int count) => NodePrefix + Int(message.From) + " named " + Int(count) + " different successors in term " +
+                                                                                        Int(message.Term) + ", so the retirement did not name one";
 
-    private static string TwoSuccessorsInTermDetail(in ModelHintEmission emission) =>
-        NodePrefix + Int(emission.Sender) + " named " + Int(emission.FirstSuccessor) + " and " +
-        Int(emission.SecondSuccessor) + " as different successors in term " + Int(emission.Term) +
-        ", so the retirement did not name one";
+    private static string TwoSuccessorsInTermDetail(in ModelHintEmission emission) => NodePrefix + Int(emission.Sender) + " named " + Int(emission.FirstSuccessor) + " and " +
+                                                                                      Int(emission.SecondSuccessor) + " as different successors in term " + Int(emission.Term) +
+                                                                                      ", so the retirement did not name one";
 }

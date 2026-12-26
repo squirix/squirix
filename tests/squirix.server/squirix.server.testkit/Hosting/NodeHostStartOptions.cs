@@ -2,6 +2,7 @@ using System;
 using System.Security.Cryptography.X509Certificates;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Backpressure;
@@ -14,23 +15,29 @@ namespace Squirix.Server.TestKit.Hosting;
 [Immutable]
 internal sealed class NodeHostStartOptions
 {
-    internal long? EvictionBudgetBytes { get; init; }
-
     internal AdmissionOptions? BackpressureOptions { get; init; }
 
     internal MtlsCertificate? Certificate { get; init; }
 
     internal bool ConsoleLogging { get; init; } = true;
 
+    internal GenesisManifest? DynamicGenesis { get; init; }
+
     /// <summary>Gets the election timing registered for the node before <see cref="ServicesConfigure" /> runs; the product defaults when not set.</summary>
     internal TestElectionTiming? ElectionTiming { get; init; }
+
+    internal long? EvictionBudgetBytes { get; init; }
+
+    internal TimeSpan? ExpirationSweepInterval { get; init; }
 
     /// <summary>Gets a value indicating whether the closed replication service is mapped for transport/identity tests only.</summary>
     internal bool FoundationOnly { get; init; }
 
-    internal TimeSpan? ExpirationSweepInterval { get; init; }
+    internal Uri? ManagementUri { get; init; }
 
     internal PressureOptions? MemoryPressureOptions { get; init; }
+
+    internal bool MetricsEnabled { get; init; }
 
     internal MtlsOptions? MtlsOptions { get; init; }
 
@@ -38,12 +45,9 @@ internal sealed class NodeHostStartOptions
 
     internal PersistenceOptions? PersistenceOptions { get; init; }
 
-    internal Uri? ManagementUri { get; init; }
-    internal RespOptions? Resp { get; init; }
-
-    internal bool MetricsEnabled { get; init; }
-
     internal bool PrometheusMetricsEnabled { get; init; }
+
+    internal RespOptions? Resp { get; init; }
 
     internal SecurityOptions? SecurityOptions { get; init; }
 

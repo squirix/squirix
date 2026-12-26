@@ -20,8 +20,7 @@ internal static class GroupSnapshotPointers
             return default;
 
         var bytes = image.Slice(offset, SlotSize);
-        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes) != Magic ||
-            Crc32C.Compute(bytes[..CrcOffset]) != BinaryPrimitives.ReadUInt32LittleEndian(bytes[CrcOffset..]))
+        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes) != Magic || Crc32C.Compute(bytes[..CrcOffset]) != BinaryPrimitives.ReadUInt32LittleEndian(bytes[CrcOffset..]))
             return default;
 
         var sequence = BinaryPrimitives.ReadUInt64LittleEndian(bytes[4..]);
@@ -34,7 +33,11 @@ internal static class GroupSnapshotPointers
         return sequence == 0UL ? default : pointer;
     }
 
-    internal static void Encode(Span<byte> slot, ulong sequence, Guid generation, (ulong Generation, long Offset, long RewrittenOffset, long RewrittenBoundary, ulong RewrittenGeneration) position = default)
+    internal static void Encode(
+        Span<byte> slot,
+        ulong sequence,
+        Guid generation,
+        (ulong Generation, long Offset, long RewrittenOffset, long RewrittenBoundary, ulong RewrittenGeneration) position = default)
     {
         slot.Clear();
         BinaryPrimitives.WriteUInt32LittleEndian(slot, Magic);

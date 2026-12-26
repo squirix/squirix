@@ -2,6 +2,7 @@ using System;
 using BenchmarkDotNet.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Node.Replication;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
@@ -13,26 +14,16 @@ public class ReplicaPlacementBenchmarks
 {
     private string[] _groupBuffer = [];
     private INodeLocator? _locator;
-    private MtlsOptions? _mtls;
-    private IReplicaGroupLocator? _rf1;
-    private IReplicaGroupLocator? _rf2;
-    private IReplicaGroupLocator? _rf3;
-    private IReplicaGroupLocator? _rf5;
-    private TopologyOptions? _topology;
+    private BenchmarkRangeCatalog? _rf3;
+    private BenchmarkRangeCatalog? _rf5;
 
-    /// <summary>Computes the topology fingerprint for a fixed five-node vector.</summary>
-    /// <returns>Fingerprint hex length used as a sink.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when setup has not run.</exception>
+    /// <summary>Computes the canonical five-node catalog digest.</summary>
+    /// <returns>Digest length.</returns>
     [Benchmark]
-    public int ComputeTopologyFingerprint()
-    {
-        var topology = ThrowHelper.Required(_topology, "Benchmark was not initialized.");
-        var mtls = ThrowHelper.Required(_mtls, "Benchmark was not initialized.");
-        return TopologyFingerprint.CreateFromTopology(topology, mtls).ToString().Length;
-    }
+    public int ComputeGenesisDigest() => CatalogGenesisStore.ComputeDigest(ThrowHelper.Required(_rf5, "Benchmark was not initialized.").Manifest).Length;
 
     /// <summary>Resolves the original owner for a fixed cache key.</summary>
-    /// <returns>Owner node identifier.</returns>
+    /// <returns>Storage group identifier.</returns>
     /// <exception cref="InvalidOperationException">Thrown when setup has not run.</exception>
     [Benchmark]
     public string GetOriginalOwner()
@@ -42,77 +33,44 @@ public class ReplicaPlacementBenchmarks
     }
 
     /// <summary>Resolves an RF=5 replica group without allocating.</summary>
-    /// <returns>Original owner from the group.</returns>
+    /// <returns>First voter in the group.</returns>
     /// <exception cref="InvalidOperationException">Thrown when setup has not run.</exception>
     [Benchmark]
-    public string GetReplicaGroupRfFive() => WriteGroup(_rf5);
-
-    /// <summary>Resolves an RF=1 replica group without allocating.</summary>
-    /// <returns>Original owner from the group.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when setup has not run.</exception>
-    [Benchmark]
-    public string GetReplicaGroupRfOne() => WriteGroup(_rf1);
+    public string GetReplicaGroupRfFive() => WriteCatalogGroup(_rf5, 5);
 
     /// <summary>Resolves an RF=3 replica group without allocating.</summary>
-    /// <returns>Original owner from the group.</returns>
+    /// <returns>First voter in the group.</returns>
     /// <exception cref="InvalidOperationException">Thrown when setup has not run.</exception>
     [Benchmark]
-    public string GetReplicaGroupRfThree() => WriteGroup(_rf3);
+    public string GetReplicaGroupRfThree() => WriteCatalogGroup(_rf3, 3);
 
-    /// <summary>Resolves an RF=2 replica group without allocating.</summary>
-    /// <returns>Original owner from the group.</returns>
+    /// <summary>Resolves a key to its storage group and voters at RF=5.</summary>
+    /// <returns>First voter in the group.</returns>
     /// <exception cref="InvalidOperationException">Thrown when setup has not run.</exception>
     [Benchmark]
-    public string GetReplicaGroupRfTwo() => WriteGroup(_rf2);
+    public string RouteKeyRfFive() => WriteCatalogGroup(_rf5, 5, true);
+
+    /// <summary>Resolves a key to its storage group and voters at RF=3.</summary>
+    /// <returns>First voter in the group.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when setup has not run.</exception>
+    [Benchmark]
+    public string RouteKeyRfThree() => WriteCatalogGroup(_rf3, 3, true);
 
     /// <summary>Builds locators used by ownership and replica-group benchmarks.</summary>
     [GlobalSetup]
     public void Setup()
     {
-        var topology = CreateTopology();
-        var nodes = new string[topology.Peers.Count];
-        for (var i = 0; i < nodes.Length; i++)
-            nodes[i] = topology.Peers[i].NodeId;
-
-        var ring = new PhysicalNodeRing(nodes);
-        _locator = RuntimeServiceRegistration.CreateHashLocator(nodes, topology.VirtualNodes);
-        _rf1 = new ReplicaGroupLocator(ring, 1);
-        _rf2 = new ReplicaGroupLocator(ring, 2);
-        _rf3 = new ReplicaGroupLocator(ring, 3);
-        _rf5 = new ReplicaGroupLocator(ring, 5);
+        _rf3 = new BenchmarkRangeCatalog(false);
+        _rf5 = new BenchmarkRangeCatalog(true);
+        _locator = _rf3;
         _groupBuffer = new string[PolicyOptions.MaxReplicaCount];
-        _topology = topology;
-        _mtls = new MtlsOptions();
     }
 
-    private static TopologyOptions CreateTopology()
+    private string WriteCatalogGroup(BenchmarkRangeCatalog? catalog, int count, bool route = false)
     {
-        ServerPeer[] peers =
-        [
-            new() { NodeId = "node-a", Uri = LoopbackUri(6001) },
-            new() { NodeId = "node-b", Uri = LoopbackUri(6002) },
-            new() { NodeId = "node-c", Uri = LoopbackUri(6003) },
-            new() { NodeId = "node-d", Uri = LoopbackUri(6004) },
-            new() { NodeId = "node-e", Uri = LoopbackUri(6005) },
-        ];
-        return new TopologyOptions(peers)
-        {
-            ClusterId = "bench",
-            NodeId = "node-a",
-            Uri = peers[0].Uri,
-            VirtualNodes = 128,
-            ReplicaCount = 3,
-            ConfigurationGeneration = 1,
-        };
-    }
-
-    private static Uri LoopbackUri(int port) => new UriBuilder("https", "127.0.0.1", port).Uri;
-
-    private string WriteGroup(IReplicaGroupLocator? locator)
-    {
-        var groupLocator = ThrowHelper.Required(locator, "Benchmark was not initialized.");
-        var destination = _groupBuffer.AsSpan(0, groupLocator.ReplicaCount);
-        groupLocator.GetReplicaGroup("node-c", destination);
-        return destination[0];
+        var placement = ThrowHelper.Required(catalog, "Benchmark was not initialized.");
+        var group = route ? placement.GetOwner("cache", "bench-key") : placement.Group;
+        placement.Replicas.GetReplicaGroup(group, _groupBuffer.AsSpan(0, count));
+        return _groupBuffer[0];
     }
 }

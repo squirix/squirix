@@ -15,4 +15,7 @@ public readonly record struct CacheEntryResult<T>(bool Found, CacheEntry<T>? Ent
 
     /// <summary>Gets the entry value when found.</summary>
     public T? Value => Entry == null ? default : Entry.Value;
+
+    /// <summary>Gets the opaque version of an entry in a dynamic cluster, when available.</summary>
+    public string? VersionToken { get; init; }
 }

@@ -23,22 +23,14 @@ public sealed class NoQuorumFailoverTests
     /// <summary>The group under test, named after its owner; the test finds its leader at run time.</summary>
     private const string Group = "nodeA";
 
+    /// <summary>The per-attempt timeout of the SDK, which the SDK applies as a cancellation token and the server never sees; mirrors the internal per-attempt timeout of the SDK.</summary>
+    private static readonly TimeSpan AttemptTimeout = TimeSpan.FromSeconds(3);
+
     /// <summary>How far past the operation deadline a failure may arrive on a loaded agent.</summary>
     private static readonly TimeSpan Margin = TimeSpan.FromSeconds(10);
 
     /// <summary>The operation deadline of the SDK: five per-attempt timeouts of three seconds, shared by every attempt of one call.</summary>
     private static readonly TimeSpan OperationDeadline = TimeSpan.FromSeconds(15);
-
-    /// <summary>The per-attempt timeout of the SDK, which the SDK applies as a cancellation token and the server never sees; mirrors the internal per-attempt timeout of the SDK.</summary>
-    private static readonly TimeSpan AttemptTimeout = TimeSpan.FromSeconds(3);
-
-    /// <summary>The surviving node led the group, so it alone appends the write and never gets a majority for it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>A task that represents the asynchronous test.</returns>
-    [Test]
-    [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
-    public Task SurvivingLeaderFailsWrites(CancellationToken cancellationToken) => WriteFailsAsync(nameof(SurvivingLeaderFailsWrites), true, cancellationToken);
 
     /// <summary>
     /// The surviving node followed the group, so no leader exists to commit the write. Once the node knows no leader, a read through it is
@@ -48,8 +40,14 @@ public sealed class NoQuorumFailoverTests
     /// <returns>A task that represents the asynchronous test.</returns>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
     public Task SurvivingFollowerFailsWrites(CancellationToken cancellationToken) => WriteFailsAsync(nameof(SurvivingFollowerFailsWrites), false, cancellationToken);
+
+    /// <summary>The surviving node led the group, so it alone appends the write and never gets a majority for it.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>A task that represents the asynchronous test.</returns>
+    [Test]
+    [Timeout(120_000)]
+    public Task SurvivingLeaderFailsWrites(CancellationToken cancellationToken) => WriteFailsAsync(nameof(SurvivingLeaderFailsWrites), true, cancellationToken);
 
     /// <summary>
     /// Waits until the surviving follower knows no leader, then reads once through the wire the way the SDK does: with the operation deadline,
@@ -62,26 +60,37 @@ public sealed class NoQuorumFailoverTests
     /// <param name="key">A key of the group.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that represents the asynchronous check.</returns>
-    private static async Task AssertRefusesReadInOneAttemptAsync(HostedCluster cluster, ClusterLeaderProbe<ClusterStartOptions> probe, string survivor, string key, CancellationToken cancellationToken)
+    private static async Task AssertRefusesReadInOneAttemptAsync(
+        HostedCluster cluster,
+        ClusterLeaderProbe<ClusterStartOptions> probe,
+        string survivor,
+        string key,
+        CancellationToken cancellationToken)
     {
         await probe.WaitForNoKnownLeaderAsync(survivor, Group, FailoverSteps.Bound, cancellationToken);
         await using var wire = WireClient.Connect(cluster.GetUri(survivor));
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         attempt.CancelAfter(AttemptTimeout);
-        var refusal = await NodeAsyncAssert.ThrowsAsync<WireCallException>(wire.ReadAsync(CacheName, key, OperationDeadline, attempt.Token), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refusal = await NodeAsyncAssert.ThrowsAsync<WireCallException>(
+            wire.ReadAsync(CacheName, key, OperationDeadline, attempt.Token),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
-        _ = await Assert.That((refusal.StatusCode, refusal.Message))
-            .IsEqualTo((WireStatus.Unavailable, WireClient.NoLeaderRefusalDetail))
-            .Because($"a node without a leader must refuse the read as unavailable within one attempt, got {Describe(refusal)}");
+        _ = await Assert.That((refusal.StatusCode, refusal.Message)).IsEqualTo((WireStatus.Unavailable, WireClient.NoLeaderRefusalDetail))
+                        .Because($"a node without a leader must refuse the read as unavailable within one attempt, got {Describe(refusal)}");
     }
 
-    private static string Describe(Exception exception) => exception is WireCallException rpc ? $"{nameof(WireCallException)} {rpc.StatusCode} '{rpc.Message}'" : exception.GetType().Name;
+    private static string Describe(Exception exception) =>
+        exception is WireCallException rpc ? $"{nameof(WireCallException)} {rpc.StatusCode} '{rpc.Message}'" : exception.GetType().Name;
 
     /// <summary>Determines whether a failure is one the client may answer by sending the write again: an unavailable or timed out call, or an unknown commit.</summary>
     /// <param name="exception">The failure.</param>
     /// <returns><see langword="true" /> for a retryable failure; otherwise <see langword="false" />.</returns>
-    private static bool IsRetryable(Exception exception) =>
-        exception is CommitOutcomeUnknownException or SquirixTransportException { StatusCode: CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded };
+    private static bool IsRetryable(Exception exception) => exception is CommitOutcomeUnknownException or SquirixTransportException
+    {
+        StatusCode: CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded,
+    };
 
     /// <summary>Stops the two other members, then writes through the survivor and measures how it fails.</summary>
     /// <param name="testName">The test name, which names the data directory and seeds the election jitter.</param>
@@ -105,13 +114,18 @@ public sealed class NoQuorumFailoverTests
         using var guard = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         guard.CancelAfter(FailoverSteps.Bound);
         var started = Stopwatch.GetTimestamp();
-        var failure = await NodeAsyncAssert.ThrowsOneOfAsync<CommitOutcomeUnknownException, SquirixTransportException>(cache.SetAsync(key, 2L, cancellationToken: guard.Token), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsOneOfAsync<CommitOutcomeUnknownException, SquirixTransportException>(
+            cache.SetAsync(key, 2L, cancellationToken: guard.Token),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var elapsed = Stopwatch.GetElapsedTime(started);
 
         if (!leaderSurvives)
             await AssertRefusesReadInOneAttemptAsync(cluster, probe, survivor, key, cancellationToken);
 
-        _ = await Assert.That(leaderSurvives || failure is SquirixTransportException { StatusCode: CacheTransportStatusCode.Unavailable }).IsTrue().Because($"a follower without a leader must refuse the write as unavailable, got {Describe(failure)}");
+        _ = await Assert.That(leaderSurvives || failure is SquirixTransportException { StatusCode: CacheTransportStatusCode.Unavailable }).IsTrue()
+                        .Because($"a follower without a leader must refuse the write as unavailable, got {Describe(failure)}");
         _ = await Assert.That(IsRetryable(failure)).IsTrue().Because($"a write without a quorum must fail retryably, got {Describe(failure)}");
         _ = await Assert.That(elapsed).IsLessThanOrEqualTo(OperationDeadline + Margin).Because($"the write ended after {elapsed.TotalSeconds:F1} s with {Describe(failure)}");
     }

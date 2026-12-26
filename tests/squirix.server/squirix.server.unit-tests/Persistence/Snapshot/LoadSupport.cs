@@ -87,7 +87,11 @@ internal static class LoadSupport
     /// <param name="expiredAsOf">The expiry cut-off, or <see langword="null" />.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The canonical bytes and encoded lengths, or a failure description.</returns>
-    internal static async Task<(byte[] Bytes, IReadOnlyList<int?> Lengths, string? Failure)> LoadOutcomeAsync(ISnapshotReader reader, string path, DateTime? expiredAsOf, CancellationToken cancellationToken)
+    internal static async Task<(byte[] Bytes, IReadOnlyList<int?> Lengths, string? Failure)> LoadOutcomeAsync(
+        ISnapshotReader reader,
+        string path,
+        DateTime? expiredAsOf,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -107,7 +111,11 @@ internal static class LoadSupport
     /// <param name="idempotency">The idempotency records.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The file bytes.</returns>
-    internal static async Task<byte[]> WriteAsync(string dir, IReadOnlyList<(CacheKey Key, NodeCacheEntry<object?> Entry)> items, IReadOnlyList<PersistedIdempotencyRecord> idempotency, CancellationToken cancellationToken)
+    internal static async Task<byte[]> WriteAsync(
+        string dir,
+        IReadOnlyList<(CacheKey Key, NodeCacheEntry<object?> Entry)> items,
+        IReadOnlyList<PersistedIdempotencyRecord> idempotency,
+        CancellationToken cancellationToken)
     {
         var writer = new SnapshotWriter(dir);
         var written = await writer.WriteAsync(writer.AllocateIndex(0), items, idempotency, cancellationToken);

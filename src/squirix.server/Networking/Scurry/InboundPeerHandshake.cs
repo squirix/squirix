@@ -7,7 +7,10 @@ using Squirix.Server.Cluster.Transport;
 
 namespace Squirix.Server.Networking.Scurry;
 
-/// <summary>Builds the TLS handshake of the internal mTLS listener: the node presents its certificate and requires a client certificate that <see cref="PeerHandshakeVerifier" /> trusts.</summary>
+/// <summary>
+/// Builds the TLS handshake of the internal mTLS listener: the node presents its certificate and requires a client certificate that <see cref="PeerHandshakeVerifier" />
+/// trusts.
+/// </summary>
 /// <remarks>
 /// The handshake runs through a per-connection callback so the verifier can name the remote endpoint of a refused connection. The trust decision is the
 /// one of <see cref="PeerHandshakeVerifier.VerifyConfiguredPeer" /> alone: the operating system chain policy errors of the TLS stack do not decide.
@@ -15,6 +18,7 @@ namespace Squirix.Server.Networking.Scurry;
 [Immutable]
 internal sealed class InboundPeerHandshake
 {
+    private readonly bool _allowsCatalogJoin;
     private readonly string[] _remotePeerNodeIds;
     private readonly SslStreamCertificateContext _serverCertificateContext;
     private readonly PeerHandshakeVerifier _verifier;
@@ -23,8 +27,9 @@ internal sealed class InboundPeerHandshake
     /// <param name="verifier">The verifier that decides and logs the client certificate check.</param>
     /// <param name="serverCertificate">The certificate this node presents; its chain context is built once, not per handshake.</param>
     /// <param name="remotePeerNodeIds">Configured remote peer node identifiers.</param>
+    /// <param name="allowsCatalogJoin">Offers the restricted admission protocol to chain-trusted candidates.</param>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
-    internal InboundPeerHandshake(PeerHandshakeVerifier verifier, X509Certificate2 serverCertificate, string[] remotePeerNodeIds)
+    internal InboundPeerHandshake(PeerHandshakeVerifier verifier, X509Certificate2 serverCertificate, string[] remotePeerNodeIds, bool allowsCatalogJoin = false)
     {
         ArgumentNullException.ThrowIfNull(verifier);
         ArgumentNullException.ThrowIfNull(serverCertificate);
@@ -32,6 +37,7 @@ internal sealed class InboundPeerHandshake
         _verifier = verifier;
         _serverCertificateContext = SslStreamCertificateContext.Create(serverCertificate, null, false);
         _remotePeerNodeIds = remotePeerNodeIds;
+        _allowsCatalogJoin = allowsCatalogJoin;
     }
 
     /// <summary>Builds the TLS server options of one connection.</summary>
@@ -41,16 +47,16 @@ internal sealed class InboundPeerHandshake
     {
         ServerCertificateContext = _serverCertificateContext,
         ClientCertificateRequired = true,
-        ApplicationProtocols = [PeerFrames.Protocol],
+        ApplicationProtocols = _allowsCatalogJoin ? [PeerFrames.Protocol, CatalogJoinWire.Protocol] : [PeerFrames.Protocol],
         RemoteCertificateValidationCallback = (_, certificate, _, _) => certificate != null && Verify(certificate, remoteEndpoint),
     };
 
     private bool Verify(X509Certificate certificate, EndPoint? remoteEndpoint)
     {
         if (certificate is X509Certificate2 presented)
-            return _verifier.VerifyConfiguredPeer(presented, _remotePeerNodeIds, remoteEndpoint);
+            return _verifier.VerifyConfiguredPeer(presented, _remotePeerNodeIds, remoteEndpoint, _allowsCatalogJoin);
 
         using var copy = new X509Certificate2(certificate);
-        return _verifier.VerifyConfiguredPeer(copy, _remotePeerNodeIds, remoteEndpoint);
+        return _verifier.VerifyConfiguredPeer(copy, _remotePeerNodeIds, remoteEndpoint, _allowsCatalogJoin);
     }
 }

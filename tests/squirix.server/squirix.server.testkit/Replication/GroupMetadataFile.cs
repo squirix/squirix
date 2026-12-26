@@ -18,9 +18,7 @@ internal static class GroupMetadataFile
     {
         var bytes = await ReadBytesAsync(path, cancellationToken).ConfigureAwait(false);
         var read = GroupMetadataSlots.Select(bytes);
-        return read.Status == GroupMetadataReadStatus.Valid
-            ? read.Metadata
-            : throw new InvalidDataException($"The metadata file '{path}' holds no valid record ({read.Status}).");
+        return read.Status == GroupMetadataReadStatus.Valid ? read.Metadata : throw new InvalidDataException($"The metadata file '{path}' holds no valid record ({read.Status}).");
     }
 
     /// <summary>Reads the raw bytes of a metadata file, also while a log holds the file open; for comparing a file before and after an operation.</summary>

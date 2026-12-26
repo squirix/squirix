@@ -9,9 +9,12 @@
         <PackageReference Include="System.IdentityModel.Tokens.Jwt"/>
         <PackageReference Include="Microsoft.IdentityModel.Tokens"/>
         <PackageReference Include="JetBrains.Annotations"/>
+        <PackageReference Include="StackExchange.Redis"/>
     </ItemGroup>
 
     <ItemGroup>
+        <Compile Include="../../shared/RegisterReplay/*.cs" Link="Fixtures/%(Filename)%(Extension)"/>
+        <ProjectReference Include="../../squirix/squirix.register.testkit/Squirix.RegisterTestKit.csproj"/>
         <ProjectReference Include="..\squirix.server.testkit\Squirix.Server.TestKit.csproj"/>
         <ProjectReference Include="..\..\..\src\squirix.protocol-model\Squirix.ProtocolModel.csproj"/>
         <ProjectReference Include="..\..\..\src\squirix.server\Squirix.Server.csproj"/>

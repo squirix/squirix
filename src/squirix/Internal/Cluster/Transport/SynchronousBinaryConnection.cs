@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net.Security;
@@ -18,18 +19,18 @@ namespace Squirix.Internal.Cluster.Transport;
 internal sealed class SynchronousBinaryConnection : IDisposable
 {
     private const string ConnectionClosedMessage = "The binary cache connection closed.";
+    private readonly Lock _lifetime = new();
+    private readonly BlockingCollection<Request> _outgoing = new(new ConcurrentQueue<Request>(), 128);
+    private readonly ConcurrentDictionary<int, Pending> _pending = [];
+    private readonly SemaphoreSlim _slots = new(128);
 
     private readonly TcpClient _socket;
     private readonly Stream _stream;
-    private readonly SemaphoreSlim _slots = new(128);
-    private readonly BlockingCollection<Request> _outgoing = new(new ConcurrentQueue<Request>(), 128);
-    private readonly ConcurrentDictionary<int, Pending> _pending = [];
-    private readonly bool _supportsMutationReplay;
     private readonly bool _supportsExtendedFrames;
-    private readonly Lock _lifetime = new();
+    private readonly bool _supportsMutationReplay;
     private int _activeCalls;
-    private int _next;
     private int _closed;
+    private int _next;
     private int _users = 3;
 
     private SynchronousBinaryConnection(TcpClient socket, Stream stream, bool supportsMutationReplay, bool supportsExtendedFrames)
@@ -57,7 +58,11 @@ internal sealed class SynchronousBinaryConnection : IDisposable
 
     [SuppressMessage("Usage", "VSTHRD002", Justification = "The blocking adapter waits for asynchronous credentials only during connection setup.")]
     [SuppressMessage("Usage", "MA0045", Justification = "The blocking adapter waits for connection setup once per physical connection.")]
-    internal static SynchronousBinaryConnection Connect(Uri uri, Func<CancellationToken, ValueTask<string>>? provider, SslClientAuthenticationOptions? tlsOptions, CancellationToken token)
+    internal static SynchronousBinaryConnection Connect(
+        Uri uri,
+        Func<CancellationToken, ValueTask<string>>? provider,
+        SslClientAuthenticationOptions? tlsOptions,
+        CancellationToken token)
     {
         var connecting = SynchronizationContext.Current == null && TaskScheduler.Current == TaskScheduler.Default
             ? BinaryClientProtocol.ConnectAsync(uri, provider, tlsOptions, token)
@@ -84,8 +89,6 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         }
     }
 
-    private static T UnexpectedReply<T>() => throw new InvalidDataException("Unexpected cache response type.");
-
     private static WireMessage ReadResult(in BinaryClientReply reply, bool preventReplay)
     {
         if (reply.Response is { } response)
@@ -93,10 +96,10 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         if (reply.Failure is not { } failure)
             throw new IOException(ConnectionClosedMessage);
 
-        throw preventReplay && BinaryClientProtocol.IsOutcomeUnconfirmed(failure)
-            ? BinaryClientProtocol.UnknownOutcome(failure)
-            : failure;
+        throw preventReplay && BinaryClientProtocol.IsOutcomeUnconfirmed(failure) ? BinaryClientProtocol.UnknownOutcome(failure) : failure;
     }
+
+    private static T UnexpectedReply<T>() => throw new InvalidDataException("Unexpected cache response type.");
 
     private static void WriteTimeout(Span<byte> header, DateTimeOffset deadline, DateTimeOffset now)
     {
@@ -118,37 +121,6 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         ReleaseUser();
     }
 
-    [SuppressMessage("Usage", "MA0045", Justification = "The caller reserves a slot on the synchronous transport.")]
-    private WireMessage SendRequest(BinaryOperation operation, in BinaryClientRequest request, IWireParser parser, DateTimeOffset deadline, CancellationToken token, CancellationToken lifetime)
-    {
-        _slots.Wait(token);
-        var id = Interlocked.Increment(ref _next) & int.MaxValue;
-        var pending = new Pending(parser);
-        var preventReplay = !_supportsMutationReplay && operation != BinaryOperation.GetDistributed;
-        var queued = false;
-        try
-        {
-            Enqueue(new Request(id, request, deadline), pending, token);
-            queued = true;
-            return ReadResult(pending.Wait(token), preventReplay);
-        }
-        catch (OperationCanceledException error)
-        {
-            if (queued && preventReplay && !lifetime.IsCancellationRequested)
-                throw BinaryClientProtocol.UnknownOutcome(error);
-            throw;
-        }
-        catch (IOException error) when (queued && preventReplay && !lifetime.IsCancellationRequested)
-        {
-            throw BinaryClientProtocol.UnknownOutcome(error);
-        }
-        finally
-        {
-            _ = _pending.TryRemove(id, out _);
-            _ = _slots.Release();
-        }
-    }
-
     private void Enqueue(in Request request, Pending pending, CancellationToken token)
     {
         if (!_pending.TryAdd(request.Id, pending) || !IsAvailable)
@@ -165,26 +137,6 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         }
     }
 
-    private void StartWorkers()
-    {
-        // A connection can outlive the request that opened it.
-        if (ExecutionContext.IsFlowSuppressed())
-        {
-            Start();
-            return;
-        }
-
-        using var flow = ExecutionContext.SuppressFlow();
-        Start();
-        return;
-
-        void Start()
-        {
-            _ = Task.Factory.StartNew(ReadLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            _ = Task.Factory.StartNew(SendLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        }
-    }
-
     private void EnterCall()
     {
         lock (_lifetime)
@@ -195,6 +147,19 @@ internal sealed class SynchronousBinaryConnection : IDisposable
             _activeCalls++;
             _ = Interlocked.Increment(ref _users);
         }
+    }
+
+    private void FlushBatch(Span<byte> bytes, ReadOnlySpan<BufferedFrame> frames)
+    {
+        if (frames.IsEmpty)
+            return;
+
+        // The earlier flush or serialization may have consumed part of the queued requests' budgets.
+        var now = TimeProvider.System.GetUtcNow();
+        foreach (ref readonly var frame in frames)
+            WriteTimeout(bytes[frame.Offset..], frame.Deadline, now);
+
+        _stream.Write(bytes);
     }
 
     private void LeaveCall(bool timedOut)
@@ -236,22 +201,6 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         }
     }
 
-    private void ReadReplies(byte[] buffer, ReadyReply[] ready, ref int count)
-    {
-        while (IsAvailable)
-        {
-            var read = _stream.Read(buffer);
-            if (read == 0)
-                break;
-
-            var bytes = buffer.AsSpan(0, read);
-            while (!bytes.IsEmpty)
-                ReadOneReply(ref bytes, buffer, ready, ref count);
-
-            ReadyReply.Publish(ready, ref count);
-        }
-    }
-
     private void ReadOneReply(ref Span<byte> bytes, byte[] buffer, ReadyReply[] ready, ref int count)
     {
         var header = TakeHeader(ref bytes, buffer, Frames.ReplyBytes, ready, ref count);
@@ -274,28 +223,37 @@ internal sealed class SynchronousBinaryConnection : IDisposable
             bytes = default;
         }
 
-        if (pending != null && _pending.TryRemove(id, out _))
+        if (pending != null && _pending.TryRemove(new KeyValuePair<int, Pending>(id, pending)))
             ready[count++] = new ReadyReply(pending, result);
         if (count == ready.Length)
             ReadyReply.Publish(ready, ref count);
     }
 
-    private Span<byte> TakeHeader(ref Span<byte> bytes, byte[] buffer, int size, ReadyReply[] ready, ref int count)
+    private void ReadReplies(byte[] buffer, ReadyReply[] ready, ref int count)
     {
-        if (bytes.Length >= size)
+        while (IsAvailable)
         {
-            var header = bytes[..size];
-            bytes = bytes[size..];
-            return header;
-        }
+            var read = _stream.Read(buffer);
+            if (read == 0)
+                break;
 
-        // A partial header must never hold up the replies from this read.
-        ReadyReply.Publish(ready, ref count);
-        var available = bytes.Length;
-        bytes.CopyTo(buffer);
-        bytes = default;
-        _stream.ReadExactly(buffer.AsSpan(available, size - available));
-        return buffer.AsSpan(0, size);
+            var bytes = buffer.AsSpan(0, read);
+            while (!bytes.IsEmpty)
+                ReadOneReply(ref bytes, buffer, ready, ref count);
+
+            ReadyReply.Publish(ready, ref count);
+        }
+    }
+
+    [SuppressMessage("Usage", "MA0045", Justification = "The last blocking transport user owns synchronous cleanup.")]
+    private void ReleaseUser()
+    {
+        if (Interlocked.Decrement(ref _users) != 0)
+            return;
+
+        _stream.Dispose();
+        _slots.Dispose();
+        _outgoing.Dispose();
     }
 
     private void SendLoop()
@@ -327,15 +285,79 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         }
     }
 
-    [SuppressMessage("Usage", "MA0045", Justification = "The last blocking transport user owns synchronous cleanup.")]
-    private void ReleaseUser()
+    [SuppressMessage("Usage", "MA0045", Justification = "The caller reserves a slot on the synchronous transport.")]
+    private WireMessage SendRequest(
+        BinaryOperation operation,
+        in BinaryClientRequest request,
+        IWireParser parser,
+        DateTimeOffset deadline,
+        CancellationToken token,
+        CancellationToken lifetime)
     {
-        if (Interlocked.Decrement(ref _users) != 0)
-            return;
+        _slots.Wait(token);
+        var id = Interlocked.Increment(ref _next) & int.MaxValue;
+        var pending = new Pending(parser);
+        var preventReplay = BinaryClientProtocol.RequiresConfirmedOutcome(operation, _supportsMutationReplay, false);
+        var queued = false;
+        try
+        {
+            Enqueue(new Request(id, request, deadline), pending, token);
+            queued = true;
+            return ReadResult(pending.Wait(token), preventReplay);
+        }
+        catch (OperationCanceledException error)
+        {
+            if (queued && preventReplay && !lifetime.IsCancellationRequested)
+                throw BinaryClientProtocol.UnknownOutcome(error);
+            throw;
+        }
+        catch (IOException error) when (queued && preventReplay && !lifetime.IsCancellationRequested)
+        {
+            throw BinaryClientProtocol.UnknownOutcome(error);
+        }
+        finally
+        {
+            _ = _pending.TryRemove(new KeyValuePair<int, Pending>(id, pending));
+            _ = _slots.Release();
+        }
+    }
 
-        _stream.Dispose();
-        _slots.Dispose();
-        _outgoing.Dispose();
+    private void StartWorkers()
+    {
+        // A connection can outlive the request that opened it.
+        if (ExecutionContext.IsFlowSuppressed())
+        {
+            Start();
+            return;
+        }
+
+        using var flow = ExecutionContext.SuppressFlow();
+        Start();
+        return;
+
+        void Start()
+        {
+            _ = Task.Factory.StartNew(ReadLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            _ = Task.Factory.StartNew(SendLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+    }
+
+    private Span<byte> TakeHeader(ref Span<byte> bytes, byte[] buffer, int size, ReadyReply[] ready, ref int count)
+    {
+        if (bytes.Length >= size)
+        {
+            var header = bytes[..size];
+            bytes = bytes[size..];
+            return header;
+        }
+
+        // A partial header must never hold up the replies from this read.
+        ReadyReply.Publish(ready, ref count);
+        var available = bytes.Length;
+        bytes.CopyTo(buffer);
+        bytes = default;
+        _stream.ReadExactly(buffer.AsSpan(available, size - available));
+        return buffer.AsSpan(0, size);
     }
 
     private void WriteRequest(in Request request, byte[] buffer, Span<BufferedFrame> frames, ref int used, ref int count)
@@ -363,25 +385,9 @@ internal sealed class SynchronousBinaryConnection : IDisposable
             _stream.Write(chunk.Span);
     }
 
-    private void FlushBatch(Span<byte> bytes, ReadOnlySpan<BufferedFrame> frames)
-    {
-        if (frames.IsEmpty)
-            return;
-
-        // The earlier flush or serialization may have consumed part of the queued requests' budgets.
-        var now = TimeProvider.System.GetUtcNow();
-        foreach (ref readonly var frame in frames)
-            WriteTimeout(bytes[frame.Offset..], frame.Deadline, now);
-
-        _stream.Write(bytes);
-    }
-
     [Immutable]
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct BufferedFrame(int Offset, DateTimeOffset Deadline);
-
-    [Immutable]
-    private readonly record struct Request(int Id, BinaryClientRequest Frame, DateTimeOffset Deadline);
 
     private readonly record struct ReadyReply(Pending Call, BinaryClientReply Reply)
     {
@@ -398,11 +404,14 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         }
     }
 
+    [Immutable]
+    private readonly record struct Request(int Id, BinaryClientRequest Frame, DateTimeOffset Deadline);
+
     private sealed class Pending
     {
         private readonly object _gate = new();
-        private BinaryClientReply _result;
         private bool _completed;
+        private BinaryClientReply _result;
 
         internal Pending(IWireParser parser)
         {

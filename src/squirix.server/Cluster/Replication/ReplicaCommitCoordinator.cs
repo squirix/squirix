@@ -89,7 +89,13 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         Pipeline = pipeline;
         FaultHooks = faultHooks;
         Idempotency = idempotency;
-        Quorum = new ReplicaCommitQuorum(options.ReplicaCount, options.InitialCommitIndex, eligibility);
+        Eligibility = eligibility;
+        if (options.Voting is { } voting && voting.SlotCount != options.ReplicaCount)
+            throw new ArgumentException("The configured voter slots must match the replica table.", nameof(options));
+
+        Quorum = options.Voting is { } configuration
+            ? new ReplicaCommitQuorum(in configuration, options.InitialCommitIndex, eligibility)
+            : new ReplicaCommitQuorum(options.ReplicaCount, options.InitialCommitIndex, eligibility);
 
         // The leader durably holds its whole log: its own slot counts through the recovered tail, followers only once verified.
         LeaderReplicaIndex = options.LeaderReplicaIndex;
@@ -113,6 +119,9 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
 
     /// <summary>Gets the task source completed when disposal starts: admission then refuses new commits and background follower observation stops waiting.</summary>
     internal TaskCompletionSource Disposing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Gets the participation gate for this coordinator's exact replica slot table.</summary>
+    internal ReplicaEligibility? Eligibility { get; }
 
     /// <summary>Gets the fault-injection hooks.</summary>
     internal IReplicaCommitFaultHooks FaultHooks { get; }
@@ -175,6 +184,9 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
     /// <summary>Initializes the owner callback that reports, with the shutdown budget, a dispose that leaked the gates to a running commit.</summary>
     /// <remarks>This namespace does not log; the owner turns the report into an error log. Unset, the leak is not reported.</remarks>
     internal Action<TimeSpan>? ShutdownLeakReporter { private get; init; }
+
+    /// <summary>Gets the identities of the durable replica slot table of a dynamic coordinator.</summary>
+    internal ReplicaVotingRecord? VotingRecord { get; init; }
 
     /// <summary>Observes all owned post-appending work before releasing resources.</summary>
     /// <returns>An asynchronous operation.</returns>
@@ -317,7 +329,12 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
     /// <param name="attempt">The attempt state of the run.</param>
     /// <param name="callerCancellation">The caller cancellation token.</param>
     /// <returns>The result payload of the run.</returns>
-    internal async Task<ReadOnlyMemory<byte>> ExecuteAsync(PreparedReplicaMutation[] run, bool batch, TimeSpan timeout, ReplicaCommitAttempt attempt, CancellationToken callerCancellation)
+    internal async Task<ReadOnlyMemory<byte>> ExecuteAsync(
+        PreparedReplicaMutation[] run,
+        bool batch,
+        TimeSpan timeout,
+        ReplicaCommitAttempt attempt,
+        CancellationToken callerCancellation)
     {
         // Counted from the start to the end of the body, so dispose sees a run whose per-entry resolution already removed its operations.
         PendingApply.EnterExecution();
@@ -393,7 +410,7 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
     {
         foreach (var entry in run)
         {
-            if (GroupRecordKinds.FromScope(entry.OperationScope) == GroupRecordKind.UserMutation)
+            if (!entry.IsControlRecord && GroupRecordKinds.FromScope(entry.OperationScope) == GroupRecordKind.UserMutation)
                 continue;
             await Pipeline.AdvanceCommitIndexAsync(index, cancellationToken).ConfigureAwait(false);
             return true;

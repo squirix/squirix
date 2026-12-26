@@ -26,6 +26,49 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 [Immutable]
 public sealed class SquirixReplicationBootstrapAdapterTests : ServerUnitTestBase
 {
+    /// <summary>A member that is not the owner of the group cannot offer: the call is refused as not a member and nothing is recorded.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OfferFromMemberThatIsNotOwnerIsRefused(CancellationToken cancellationToken)
+    {
+        await using var scope = await CreateScopeAsync("node-b", false, cancellationToken);
+        var before = await GroupMetadataFile.ReadBytesAsync(MetaPath(scope), cancellationToken);
+
+        var response = await scope.Adapter.OfferReplicaBootstrapAsync(new OfferReplicaBootstrapRequest { Header = scope.Header }, scope.Context);
+
+        _ = await Assert.That((response.Accepted, response.RefusalCode)).IsEqualTo((false, RefusalCodes.NotMember));
+        _ = await Assert.That((await GroupMetadataFile.ReadAsync(MetaPath(scope), cancellationToken)).BootstrapOffered).IsFalse();
+        var after = await GroupMetadataFile.ReadBytesAsync(MetaPath(scope), cancellationToken);
+        await SequenceAssert.EqualAsync(before, after);
+    }
+
+    /// <summary>A complete copy refuses the offer, and the reply names its state.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OfferToCompleteCopyIsRefused(CancellationToken cancellationToken)
+    {
+        await using var scope = await CreateScopeAsync("node-a", true, cancellationToken);
+
+        var response = await scope.Adapter.OfferReplicaBootstrapAsync(new OfferReplicaBootstrapRequest { Header = scope.Header }, scope.Context);
+
+        _ = await Assert.That((response.Accepted, response.MemberState, response.RefusalCode)).IsEqualTo((false, "complete", RefusalCodes.NotReady));
+        _ = await Assert.That((await GroupMetadataFile.ReadAsync(MetaPath(scope), cancellationToken)).BootstrapOffered).IsFalse();
+    }
+
+    /// <summary>An offer under another topology is refused, names the state of the copy, and is not recorded.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OfferWithWrongTopologyIsRefused(CancellationToken cancellationToken)
+    {
+        await using var scope = await CreateScopeAsync("node-a", false, cancellationToken);
+        scope.Header.TopologyFingerprint = Encoding.UTF8.GetBytes("x");
+
+        var response = await scope.Adapter.OfferReplicaBootstrapAsync(new OfferReplicaBootstrapRequest { Header = scope.Header }, scope.Context);
+
+        _ = await Assert.That((response.Accepted, response.MemberState, response.RefusalCode)).IsEqualTo((false, "unseeded", RefusalCodes.TopologyMismatch));
+        _ = await Assert.That((await GroupMetadataFile.ReadAsync(MetaPath(scope), cancellationToken)).BootstrapOffered).IsFalse();
+    }
+
     /// <summary>The offer of the owner is accepted by an unseeded copy and persisted, and the copy stays unseeded and ready.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -58,55 +101,11 @@ public sealed class SquirixReplicationBootstrapAdapterTests : ServerUnitTestBase
         _ = await scope.Adapter.GetReplicaStatusAsync(new GetReplicaStatusRequest { Header = scope.Header }, scope.Context);
         var afterStatus = await scope.Registry.PeerContact.WaitAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken);
 
-        _ = await Assert.That((quiet, afterOffer, between, afterStatus)).IsEqualTo((TimedWaitResult.TimedOut, TimedWaitResult.Signaled, TimedWaitResult.TimedOut, TimedWaitResult.Signaled));
+        _ = await Assert.That((quiet, afterOffer, between, afterStatus))
+                        .IsEqualTo((TimedWaitResult.TimedOut, TimedWaitResult.Signaled, TimedWaitResult.TimedOut, TimedWaitResult.Signaled));
         var contact = scope.Registry.PeerContact;
         _ = await Assert.That((contact.Contacted(scope.Header.SenderNodeId), contact.Contacted(scope.Header.LeaderNodeId))).IsEqualTo((true, false));
     }
-
-    /// <summary>A member that is not the owner of the group cannot offer: the call is refused as not a member and nothing is recorded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OfferFromMemberThatIsNotOwnerIsRefused(CancellationToken cancellationToken)
-    {
-        await using var scope = await CreateScopeAsync("node-b", false, cancellationToken);
-        var before = await GroupMetadataFile.ReadBytesAsync(MetaPath(scope), cancellationToken);
-
-        var response = await scope.Adapter.OfferReplicaBootstrapAsync(new OfferReplicaBootstrapRequest { Header = scope.Header }, scope.Context);
-
-        _ = await Assert.That((response.Accepted, response.RefusalCode)).IsEqualTo((false, RefusalCodes.NotMember));
-        _ = await Assert.That((await GroupMetadataFile.ReadAsync(MetaPath(scope), cancellationToken)).BootstrapOffered).IsFalse();
-        var after = await GroupMetadataFile.ReadBytesAsync(MetaPath(scope), cancellationToken);
-        await SequenceAssert.EqualAsync(before, after);
-    }
-
-    /// <summary>An offer under another topology is refused, names the state of the copy, and is not recorded.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OfferWithWrongTopologyIsRefused(CancellationToken cancellationToken)
-    {
-        await using var scope = await CreateScopeAsync("node-a", false, cancellationToken);
-        scope.Header.TopologyFingerprint = Encoding.UTF8.GetBytes("x");
-
-        var response = await scope.Adapter.OfferReplicaBootstrapAsync(new OfferReplicaBootstrapRequest { Header = scope.Header }, scope.Context);
-
-        _ = await Assert.That((response.Accepted, response.MemberState, response.RefusalCode)).IsEqualTo((false, "unseeded", RefusalCodes.TopologyMismatch));
-        _ = await Assert.That((await GroupMetadataFile.ReadAsync(MetaPath(scope), cancellationToken)).BootstrapOffered).IsFalse();
-    }
-
-    /// <summary>A complete copy refuses the offer, and the reply names its state.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OfferToCompleteCopyIsRefused(CancellationToken cancellationToken)
-    {
-        await using var scope = await CreateScopeAsync("node-a", true, cancellationToken);
-
-        var response = await scope.Adapter.OfferReplicaBootstrapAsync(new OfferReplicaBootstrapRequest { Header = scope.Header }, scope.Context);
-
-        _ = await Assert.That((response.Accepted, response.MemberState, response.RefusalCode)).IsEqualTo((false, "complete", RefusalCodes.NotReady));
-        _ = await Assert.That((await GroupMetadataFile.ReadAsync(MetaPath(scope), cancellationToken)).BootstrapOffered).IsFalse();
-    }
-
-    private static string MetaPath(Scope scope) => GroupStoragePaths.GetMetadataPath(scope.Dir, scope.Header.GroupId);
 
     /// <summary>Creates an adapter over a registry that serves one group, whose copy is unseeded unless asked to be seeded.</summary>
     /// <param name="groupId">The served group; the caller is always the verified node-a.</param>
@@ -126,7 +125,12 @@ public sealed class SquirixReplicationBootstrapAdapterTests : ServerUnitTestBase
 
         var registry = new ReplicaGroupRegistry(dir, [groupId], 1, ReadOnlyMemory<byte>.Of(9), topology.ConfigurationGeneration, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }) { ElectionClock = TimeProvider.System };
         await registry.OpenAsync(cancellationToken);
-        var adapter = new SquirixReplicationServiceAdapter(topology, mtls, ReplicationPeers.Create(topology, material, TimeProvider.System), registry, TestDoubles.CreateReplicaMembers());
+        var adapter = new SquirixReplicationServiceAdapter(
+            topology,
+            mtls,
+            ReplicationPeers.Create(topology, material, TimeProvider.System),
+            registry,
+            TestDoubles.CreateReplicaMembers());
         var httpContext = new PeerCallContext
         {
             LocalPort = mtls.InternalListenPort,
@@ -153,6 +157,8 @@ public sealed class SquirixReplicationBootstrapAdapterTests : ServerUnitTestBase
             Registry = registry,
         };
     }
+
+    private static string MetaPath(Scope scope) => GroupStoragePaths.GetMetadataPath(scope.Dir, scope.Header.GroupId);
 
     [Immutable]
     private sealed class Scope : IAsyncDisposable

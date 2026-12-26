@@ -25,6 +25,57 @@ namespace Squirix.Server.IntegrationTests;
 /// </summary>
 public sealed class HealthReadinessTests : NodeIntegrationTestBase
 {
+    /// <summary>A snapshot cut covers every applied frame, so the journal backlog reported afterwards is zero.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BacklogIsZeroAfterSnapshot(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        await using var cluster = await StartClusterAsync("node_health_backlog", new IntegrationStartOptions { UsePersistence = true, TimeProvider = clock }, cancellationToken);
+        var node = cluster["node_health_backlog"];
+        var snapshot = node.GetRequiredService<Coordinator>();
+        var ledger = node.GetRequiredService<Ledger>();
+        var previousIndex = (await ledger.ReadCurrentOrDefaultAsync(cancellationToken)).LastSnapshot?.Index ?? 0;
+        await GetCache(node).SetEntryAsync(
+            IntegrationMutationOpIds.Default,
+            new CacheKey(ServerCacheNames.DefaultNamespace, "health:backlog"),
+            BuildEntry("v", version: 1),
+            cancellationToken);
+
+        if (!await snapshot.SnapshotAsync(node.GetRequiredService<IJournalCoordinator>(), cancellationToken))
+            await SnapshotPublicationWait.WaitAsync(ledger, snapshot, previousIndex, TimeSpan.FromSeconds(30), cancellationToken);
+        var json = await FetchReadyDetailsAsync(node.ManagementUri, cancellationToken);
+
+        _ = await Assert.That(json.GetProperty("journalBacklogOps").GetUInt64()).IsEqualTo(0UL);
+    }
+
+    /// <summary>All health routes remain available when memory accounting is off, and diagnostics report no measurement even after a write.</summary>
+    /// <param name="usePersistence">Whether to start with persistence enabled.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task HealthRoutesWorkWithoutMemoryAccounting(bool usePersistence, CancellationToken cancellationToken)
+    {
+        const string nodeId = "node-health-no-accounting";
+        await using var cluster = await StartClusterAsync(nodeId, new IntegrationStartOptions { UsePersistence = usePersistence }, cancellationToken);
+        var node = cluster[nodeId];
+        await GetCache(node).SetEntryAsync(
+            IntegrationMutationOpIds.Default,
+            new CacheKey(ServerCacheNames.DefaultNamespace, "health:off"),
+            BuildEntry("v", version: 1),
+            cancellationToken);
+
+        using var live = await HttpClient.GetAsync(new Uri(node.ManagementUri, "/health/live"), cancellationToken);
+        using var ready = await HttpClient.GetAsync(new Uri(node.ManagementUri, "/health/ready"), cancellationToken);
+        var json = await FetchReadyDetailsAsync(node.ManagementUri, cancellationToken);
+
+        _ = await Assert.That(live.IsSuccessStatusCode).IsTrue();
+        _ = await Assert.That(ready.IsSuccessStatusCode).IsTrue();
+        _ = await Assert.That(json.TryGetProperty("memoryPressure", out _)).IsFalse();
+        await AssertJournalReadinessAsync(json);
+    }
+
     /// <summary>
     /// Ensures the <c language="csharp">/health/ready/details</c> endpoint reports all core signals:
     /// <list type="bullet">
@@ -70,49 +121,6 @@ public sealed class HealthReadinessTests : NodeIntegrationTestBase
         await AssertMemoryPressureReadinessAsync(json);
         await AssertJournalDiskReadinessAsync(json);
         await AssertRetentionCleanupReadinessAsync(json);
-    }
-
-    /// <summary>All health routes remain available when memory accounting is off, and diagnostics report no measurement even after a write.</summary>
-    /// <param name="usePersistence">Whether to start with persistence enabled.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task HealthRoutesWorkWithoutMemoryAccounting(bool usePersistence, CancellationToken cancellationToken)
-    {
-        const string nodeId = "node-health-no-accounting";
-        await using var cluster = await StartClusterAsync(nodeId, new IntegrationStartOptions { UsePersistence = usePersistence }, cancellationToken);
-        var node = cluster[nodeId];
-        await GetCache(node).SetEntryAsync(IntegrationMutationOpIds.Default, new CacheKey(ServerCacheNames.DefaultNamespace, "health:off"), BuildEntry("v", version: 1), cancellationToken);
-
-        using var live = await HttpClient.GetAsync(new Uri(node.ManagementUri, "/health/live"), cancellationToken);
-        using var ready = await HttpClient.GetAsync(new Uri(node.ManagementUri, "/health/ready"), cancellationToken);
-        var json = await FetchReadyDetailsAsync(node.ManagementUri, cancellationToken);
-
-        _ = await Assert.That(live.IsSuccessStatusCode).IsTrue();
-        _ = await Assert.That(ready.IsSuccessStatusCode).IsTrue();
-        _ = await Assert.That(json.TryGetProperty("memoryPressure", out _)).IsFalse();
-        await AssertJournalReadinessAsync(json);
-    }
-
-    /// <summary>A snapshot cut covers every applied frame, so the journal backlog reported afterwards is zero.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task BacklogIsZeroAfterSnapshot(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
-        await using var cluster = await StartClusterAsync("node_health_backlog", new IntegrationStartOptions { UsePersistence = true, TimeProvider = clock }, cancellationToken);
-        var node = cluster["node_health_backlog"];
-        var snapshot = node.GetRequiredService<Coordinator>();
-        var ledger = node.GetRequiredService<Ledger>();
-        var previousIndex = (await ledger.ReadCurrentOrDefaultAsync(cancellationToken)).LastSnapshot?.Index ?? 0;
-        await GetCache(node).SetEntryAsync(IntegrationMutationOpIds.Default, new CacheKey(ServerCacheNames.DefaultNamespace, "health:backlog"), BuildEntry("v", version: 1), cancellationToken);
-
-        if (!await snapshot.SnapshotAsync(node.GetRequiredService<IJournalCoordinator>(), cancellationToken))
-            await SnapshotPublicationWait.WaitAsync(ledger, snapshot, previousIndex, TimeSpan.FromSeconds(30), cancellationToken);
-        var json = await FetchReadyDetailsAsync(node.ManagementUri, cancellationToken);
-
-        _ = await Assert.That(json.GetProperty("journalBacklogOps").GetUInt64()).IsEqualTo(0UL);
     }
 
     private static async Task AssertClientPoolReadinessAsync(JsonElement json)

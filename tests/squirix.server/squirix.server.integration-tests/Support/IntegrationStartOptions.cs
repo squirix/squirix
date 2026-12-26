@@ -16,14 +16,14 @@ internal sealed class IntegrationStartOptions : ClusterStartOptions
 
     internal bool CleanTestDir { get; init; } = true;
 
+    internal TimeSpan? ExpirationSweepInterval { get; init; }
+
     internal string? ExtraScope { get; init; }
+
+    internal bool FoundationOnly { get; init; }
 
     /// <summary>Gets the memory pressure options of each node by node identifier; a node that is not listed keeps the defaults.</summary>
     internal IReadOnlyDictionary<string, PressureOptions>? MemoryPressureByNode { get; init; }
-
-    internal TimeSpan? ExpirationSweepInterval { get; init; }
-
-    internal bool FoundationOnly { get; init; }
 
     /// <summary>
     /// Gets a value indicating whether the node starts without provisioned cluster mTLS: peers carry no internode

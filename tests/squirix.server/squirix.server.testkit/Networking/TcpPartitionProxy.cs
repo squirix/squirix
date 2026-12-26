@@ -12,17 +12,17 @@ namespace Squirix.Server.TestKit.Networking;
 
 /// <summary>A loopback TCP relay in front of one upstream listener that tests cut, hold, and heal on demand.</summary>
 /// <remarks>
-/// <para>
-/// Every accepted connection is bridged to <see cref="Upstream" /> by two byte pumps, one per
-/// <see cref="ProxyDirection" />. <see cref="PartitionAsync" /> resets the live connections and makes the proxy
-/// reset every new one until <see cref="Heal" />; <see cref="Hold" /> parks a direction before its next write so
-/// its bytes stay in the pump and kernel buffers until <see cref="Release" />, where TCP backpressure stalls the
-/// sender. Nothing here is timer-driven: the counters and the wait helpers are the only observation points.
-/// </para>
-/// <para>
-/// Teardown is bounded by closing sockets: every pending socket operation is aborted by the close, so
-/// <see cref="DisposeAsync" /> and <see cref="PartitionAsync" /> never wait on a wall clock.
-/// </para>
+///     <para>
+///     Every accepted connection is bridged to <see cref="Upstream" /> by two byte pumps, one per
+///     <see cref="ProxyDirection" />. <see cref="PartitionAsync" /> resets the live connections and makes the proxy
+///     reset every new one until <see cref="Heal" />; <see cref="Hold" /> parks a direction before its next write so
+///     its bytes stay in the pump and kernel buffers until <see cref="Release" />, where TCP backpressure stalls the
+///     sender. Nothing here is timer-driven: the counters and the wait helpers are the only observation points.
+///     </para>
+///     <para>
+///     Teardown is bounded by closing sockets: every pending socket operation is aborted by the close, so
+///     <see cref="DisposeAsync" /> and <see cref="PartitionAsync" /> never wait on a wall clock.
+///     </para>
 /// </remarks>
 [Mutable]
 public sealed class TcpPartitionProxy : IAsyncDisposable
@@ -40,6 +40,7 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
     private readonly CancellationTokenSource _stopping = new();
     private readonly DirectionGate _upstreamToClient;
     private int _disposed;
+    private SocketException? _lastConnectFailure;
     private int _partitioned;
     private Func<int, bool>? _partitionedClients;
 
@@ -146,7 +147,7 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
             connections = [.. _connections];
         }
 
-        return Task.WhenAll(AbortConnections(connections));
+        return Task.WhenAll(ProxiedConnection.AbortAll(connections));
     }
 
     /// <summary>Lets the pumps of <paramref name="direction" /> write again.</summary>
@@ -197,7 +198,7 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
         lock (_gate)
             connections = [.. _connections];
 
-        var aborted = AbortConnections(connections);
+        var aborted = ProxiedConnection.AbortAll(connections);
         await _acceptLoop.ConfigureAwait(false);
 
         // The accept loop has ended, so no bridge is added after this snapshot; each one is cancelled through the stopping token.
@@ -224,20 +225,25 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
             }
         }
 
-        return Task.WhenAll(AbortConnections([.. closing]));
+        return Task.WhenAll(ProxiedConnection.AbortAll([.. closing]));
     }
 
-    private static Task[] AbortConnections(ProxiedConnection[] connections)
-    {
-        var tasks = new Task[connections.Length];
-        for (var i = 0; i < connections.Length; i++)
-        {
-            connections[i].Abort();
-            tasks[i] = connections[i].Completion;
-        }
-
-        return tasks;
-    }
+    /// <summary>Fails setup if any upstream connection failed, even before the waiter subscribed.</summary>
+    /// <param name="expected">The required number of live connections.</param>
+    /// <param name="cancellationToken">Bounds the wait.</param>
+    /// <returns>A task completed when the initial connections are live.</returns>
+    internal Task WaitForInitialConnectionsAsync(int expected, CancellationToken cancellationToken) =>
+        _changed.WaitUntilAsync(
+            () =>
+            {
+                var active = ActiveConnections;
+                return Volatile.Read(ref _lastConnectFailure) is { } failure
+                    ? throw new InvalidOperationException(
+                        $"Proxy {ListenEndPoint} could not connect to {Upstream}: {failure.SocketErrorCode} ({failure.NativeErrorCode}); active={active}/{expected}, accepted={AcceptedConnections}.",
+                        failure)
+                    : active == expected;
+            },
+            cancellationToken);
 
     private async Task AcceptLoopAsync()
     {
@@ -300,8 +306,12 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
         }
         catch (Exception exception) when (exception is SocketException or ObjectDisposedException or OperationCanceledException)
         {
-            if (exception is SocketException && !token.IsCancellationRequested && pending is { Connected: false })
+            if (exception is SocketException failure && !token.IsCancellationRequested && pending is { Connected: false })
+            {
                 _counters.CountConnectFailure();
+                Volatile.Write(ref _lastConnectFailure, failure);
+                _changed.Pulse();
+            }
 
             SocketOps.ResetAndClose(client);
             return;
@@ -614,13 +624,25 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
             _upstream = upstream;
         }
 
-        internal int ClientPort { get; }
-
         /// <summary>Gets a task that completes once the connection is aborted; pumps parked on a held gate race it against the gate.</summary>
         internal Task Aborted => _aborted.Task;
 
+        internal int ClientPort { get; }
+
         /// <summary>Gets a task that completes once both pumps ended and the connection left its proxy.</summary>
         internal Task Completion { get; private set; } = Task.CompletedTask;
+
+        internal static Task[] AbortAll(ProxiedConnection[] connections)
+        {
+            var tasks = new Task[connections.Length];
+            for (var i = 0; i < connections.Length; i++)
+            {
+                connections[i].Abort();
+                tasks[i] = connections[i].Completion;
+            }
+
+            return tasks;
+        }
 
         /// <summary>Resets both sockets, which aborts every pending socket operation of the pumps; later calls are no-ops.</summary>
         internal void Abort()

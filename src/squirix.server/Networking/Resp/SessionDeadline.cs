@@ -8,16 +8,16 @@ namespace Squirix.Server.Networking.Resp;
 
 internal sealed class SessionDeadline : IDisposable
 {
-    private readonly Lock _gate = new();
-    private readonly TimeProvider _clock;
-    private readonly TimeSpan _timeout;
     private readonly CancellationToken _abort;
-    private readonly ITimer _timer;
+    private readonly TimeProvider _clock;
+    private readonly Lock _gate = new();
     private readonly CancellationTokenRegistration _registration;
+    private readonly TimeSpan _timeout;
+    private readonly ITimer _timer;
     private Command? _active;
-    private long _started;
     private bool _armed;
     private int _disposed;
+    private long _started;
 
     internal SessionDeadline(TimeProvider clock, TimeSpan timeout, CancellationToken abort)
     {
@@ -68,6 +68,12 @@ internal sealed class SessionDeadline : IDisposable
         }
     }
 
+    private void Abort()
+    {
+        lock (_gate)
+            _active?.Signal();
+    }
+
     private void Tick()
     {
         lock (_gate)
@@ -90,17 +96,11 @@ internal sealed class SessionDeadline : IDisposable
         }
     }
 
-    private void Abort()
-    {
-        lock (_gate)
-            _active?.Signal();
-    }
-
     private sealed class Command : CancellationTokenSource
     {
         private readonly SessionDeadline _owner;
-        private bool _signaling;
         private bool _released;
+        private bool _signaling;
 
         internal Command(SessionDeadline owner)
         {

@@ -11,10 +11,4 @@ namespace Squirix.Server.TestKit.Hosting;
 /// those that arrived while the web server was draining, since it waits for all of them; <see langword="null" /> when the node does not track
 /// requests or none finished afterwards. For an abrupt shutdown it is best effort: an aborted handler can finish after the phases are published.
 /// </param>
-public sealed record NodeStopPhases(
-    double HostStopMs,
-    double DisposeMs,
-    double PersistenceReleaseMs,
-    double TotalMs,
-    int? InFlightAtStop,
-    double? LastRequestFinishedMs);
+public sealed record NodeStopPhases(double HostStopMs, double DisposeMs, double PersistenceReleaseMs, double TotalMs, int? InFlightAtStop, double? LastRequestFinishedMs);

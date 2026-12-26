@@ -177,11 +177,7 @@ public sealed class TriggerClockTests : IsolatedStorageTestBase
             Arg.Any<IReadOnlyList<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>>(),
             Arg.Any<IReadOnlyList<PersistedIdempotencyRecord>>(),
             Arg.Any<CancellationToken>()).ReturnsAsync((_, _, _, token) => gate?.WaitAsync(token) ?? ValueTask.FromResult("snap-test-path"));
-        return new Coordinator(
-            opt,
-            metrics,
-            new CoordinatorDependencies(capture.Object, writer.Object, store, "test-node", NoOpSnapshotTelemetry.Instance),
-            clock);
+        return new Coordinator(opt, metrics, new CoordinatorDependencies(capture.Object, writer.Object, store, "test-node", NoOpSnapshotTelemetry.Instance), clock);
     }
 
     /// <summary>Journal metrics whose append counters a test advances by hand.</summary>

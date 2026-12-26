@@ -9,6 +9,10 @@ namespace Squirix.Server.UnitTests;
 /// <summary>Pins pool-agnostic release routing used by in-process node startup, which serves pools it cannot name.</summary>
 public sealed class ListenPortPoolHoldTests
 {
+    /// <summary>Ports outside every pool range must pass through fan-out silently.</summary>
+    [Test]
+    public void ReleaseHeldPrimaryIgnoresForeignUri() => ListenPortPool.ReleaseHeldPrimary(new Uri("https://127.0.0.1:7000", UriKind.Absolute));
+
     /// <summary>A held port must become bindable after fan-out release, and re-release must stay a no-op.</summary>
     [Test]
     public void ReleaseHeldPrimaryReleasesOwningPool()
@@ -18,11 +22,6 @@ public sealed class ListenPortPoolHoldTests
         BindExclusively(held.Port);
         ListenPortPool.ReleaseHeldPrimary(held.HttpUri);
     }
-
-    /// <summary>Ports outside every pool range must pass through fan-out silently.</summary>
-    [Test]
-    public void ReleaseHeldPrimaryIgnoresForeignUri() =>
-        ListenPortPool.ReleaseHeldPrimary(new Uri("https://127.0.0.1:7000", UriKind.Absolute));
 
     private static void BindExclusively(int port)
     {

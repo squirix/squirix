@@ -37,99 +37,13 @@ public sealed class LedGroupsTests : ServerUnitTestBase
     /// <summary>The event id of a group whose every replica slot is verified.</summary>
     private const int VerificationCompleteEventId = 4002;
 
-    /// <summary>The event id of a verification attempt that failed and is retried.</summary>
-    private const int VerificationRetryEventId = 4003;
-
     /// <summary>The event id of a verification retried because local storage or memory refused the write.</summary>
     private const int VerificationRefusedEventId = 4051;
 
+    /// <summary>The event id of a verification attempt that failed and is retried.</summary>
+    private const int VerificationRetryEventId = 4003;
+
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
-
-    /// <summary>
-    /// Each group appends its write at index 1 of its own log and sends it to its own followers, n2 and n3, as leader n1; nothing is sent to
-    /// node n1 itself.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task TwoLedGroupsCommitIndependently(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-led-groups-independent");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var ofN1 = new ScriptedGateway();
-        var ofN2 = new ScriptedGateway();
-        await using var committers = LeadTwo(registry, (ofN1, ofN2), new StubCache(), TimeProvider.System);
-
-        await committers.ForKey(CacheName, "a").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken);
-        await committers.ForKey(CacheName, "b").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
-
-        // A commit returns once one follower holds the entry: wait until the slower follower of each group got it as well.
-        await Task.WhenAll(ofN1.SentAsync("n2"), ofN1.SentAsync("n3"), ofN2.SentAsync("n2"), ofN2.SentAsync("n3")).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(await PositionAsync(registry, "n1", cancellationToken)).IsEqualTo((1UL, 1UL));
-        _ = await Assert.That(await PositionAsync(registry, "n2", cancellationToken)).IsEqualTo((1UL, 1UL));
-        await AssertSentAsync(ofN1, "n1");
-        await AssertSentAsync(ofN2, "n2");
-    }
-
-    /// <summary>A group whose followers stopped answering holds its own write only: the other group commits meanwhile.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StalledGroupDoesNotBlockOtherGroup(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-led-groups-stalled");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var cache = new StubCache();
-        var stalledGateway = new ScriptedGateway();
-        stalledGateway.Set("n2", FollowerMode.Silent);
-        stalledGateway.Set("n3", FollowerMode.Silent);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        stalledGateway.OnAppend = () => _ = entered.TrySetResult();
-        var budgetClock = new FakeTimeProvider();
-        var led = new ReplicaGroupCommitter[2];
-        led[0] = CreateGroupCommitter(registry, "n1", new ScriptedGateway(), cache, TimeProvider.System, (TimeProvider.System, null));
-        led[1] = CreateGroupCommitter(registry, "n2", stalledGateway, cache, TimeProvider.System, (budgetClock, null));
-        await using var committers = new ReplicaGroupCommitters(led, "n1", Owners(), TimeProvider.System);
-
-        // The budget of the stalled write runs on a clock nobody moves until the other group has committed.
-        var stalled = committers.For("n2").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
-        await entered.Task.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-        await committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-        var heldMeanwhile = stalled.IsCompleted;
-        budgetClock.Advance(TimeSpan.FromSeconds(5));
-        var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(stalled, HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(heldMeanwhile).IsFalse();
-        _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
-        _ = await Assert.That(await PositionAsync(registry, "n1", cancellationToken)).IsEqualTo((1UL, 1UL));
-        _ = await Assert.That(await PositionAsync(registry, "n2", cancellationToken)).IsEqualTo((1UL, 0UL));
-    }
-
-    /// <summary>
-    /// The same client operation identifier commits once in each group, as the groups keep their outcomes apart; after a restart a retry
-    /// replays the outcome of its own group without appending anything.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OutcomeLookupIsPerGroup(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-led-groups-outcomes");
-        var operationId = NewOperationId();
-        await using (var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken))
-        {
-            await using var committers = LeadTwo(registry, (new ScriptedGateway(), new ScriptedGateway()), new StubCache(), TimeProvider.System);
-            _ = await Assert.That(await committers.For("n1").CommitTryAddAsync(operationId, CacheName, "a", Entry("a"), cancellationToken)).IsTrue();
-            _ = await Assert.That(await committers.For("n2").CommitTryAddAsync(operationId, CacheName, "b", Entry("b"), cancellationToken)).IsTrue();
-        }
-
-        await using var reopened = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        await using var restarted = LeadTwo(reopened, (new ScriptedGateway(), new ScriptedGateway()), new StubCache(), TimeProvider.System);
-
-        // Memory regains both keys from the logs, so an add that ran again would decide false and append a second entry.
-        _ = await Assert.That(await restarted.For("n1").CommitTryAddAsync(operationId, CacheName, "a", Entry("a"), cancellationToken)).IsTrue();
-        _ = await Assert.That(await restarted.For("n2").CommitTryAddAsync(operationId, CacheName, "b", Entry("b"), cancellationToken)).IsTrue();
-        _ = await Assert.That(await PositionAsync(reopened, "n1", cancellationToken)).IsEqualTo((1UL, 1UL));
-        _ = await Assert.That(await PositionAsync(reopened, "n2", cancellationToken)).IsEqualTo((1UL, 1UL));
-    }
 
     /// <summary>
     /// The outcome lookup of memory admission asks the led group that owns the key: an operation recorded in group n2 is found for a key of
@@ -153,40 +67,38 @@ public sealed class LedGroupsTests : ServerUnitTestBase
         _ = await Assert.That((lookup(CacheName, "a", inN2), lookup(CacheName, "b", inN1))).IsEqualTo((false, false));
     }
 
-    /// <summary>After a restart the readiness service verifies the replica slots of every led group, so each regains its write quorum.</summary>
+    /// <summary>One maintenance pass compacts the log of every led group through its commit index, and leaves the followed group alone.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ReadinessVerifiesEveryLedGroup(CancellationToken cancellationToken)
+    public async Task CompactionCompactsEveryLedGroup(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-led-groups-readiness");
-        await using (var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken))
-        {
-            await using var committers = LeadTwo(registry, (new ScriptedGateway(), new ScriptedGateway()), new StubCache(), TimeProvider.System);
-            await committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken);
-            await committers.For("n2").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
-        }
+        using var dir = new TempDirectory("squirix-led-groups-compaction");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var cache = new StubCache();
+        using var meter = new Meter("test");
+        var metrics = new ReplicationMetrics(meter);
+        var appliers = new ReplicaGroupAppliers(registry, cache, "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics);
+        await using var committers = LeadTwo(registry, (new ScriptedGateway(), new ScriptedGateway()), cache, TimeProvider.System, appliers);
+        await committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken);
+        await committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken);
+        await committers.For("n2").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
+        await committers.For("n2").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
+        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
+        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
+        using var service = new ReplicaLogCompactionService(
+            committers,
+            durability.Object,
+            (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, 1)),
+            metrics,
+            (appliers, registry),
+            NullLogger<ReplicaLogCompactionService>.Instance,
+            TimeProvider.System);
 
-        await using var reopened = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var recovering = (reopened.EligibilityFor("n1").AllCanCountInWriteQuorum(), reopened.EligibilityFor("n2").AllCanCountInWriteQuorum());
-        await using var restarted = LeadTwo(reopened, (new ScriptedGateway(), new ScriptedGateway()), new StubCache(), TimeProvider.System);
-        var log = new EventRecordingLogger();
-        using var service = new ReplicaGroupReadinessService(restarted, log, TimeProvider.System);
+        await service.RunOnceAsync(cancellationToken);
 
-        await service.StartAsync(cancellationToken);
-        try
-        {
-            await log.WhenLoggedAsync(VerificationCompleteEventId, "group n1 ").WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-            await log.WhenLoggedAsync(VerificationCompleteEventId, "group n2 ").WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            await service.StopAsync(cancellationToken);
-        }
-
-        _ = await Assert.That(service.ExecuteTask?.IsCompletedSuccessfully).IsTrue().Because("A host stop ends every group loop normally.");
-        _ = await Assert.That(recovering).IsEqualTo((false, false));
-        _ = await Assert.That(reopened.EligibilityFor("n1").AllCanCountInWriteQuorum()).IsTrue();
-        _ = await Assert.That(reopened.EligibilityFor("n2").AllCanCountInWriteQuorum()).IsTrue();
+        _ = await Assert.That(await RetainedAsync(registry, "n1", cancellationToken)).IsEqualTo((2UL, 0));
+        _ = await Assert.That(await RetainedAsync(registry, "n2", cancellationToken)).IsEqualTo((2UL, 0));
+        _ = await Assert.That(await RetainedAsync(registry, "n3", cancellationToken)).IsEqualTo((0UL, 0));
     }
 
     /// <summary>
@@ -254,55 +166,126 @@ public sealed class LedGroupsTests : ServerUnitTestBase
         }
     }
 
-    /// <summary>One maintenance pass compacts the log of every led group through its commit index, and leaves the followed group alone.</summary>
+    /// <summary>
+    /// The same client operation identifier commits once in each group, as the groups keep their outcomes apart; after a restart a retry
+    /// replays the outcome of its own group without appending anything.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task CompactionCompactsEveryLedGroup(CancellationToken cancellationToken)
+    public async Task OutcomeLookupIsPerGroup(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-led-groups-compaction");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var cache = new StubCache();
-        using var meter = new Meter("test");
-        var metrics = new ReplicationMetrics(meter);
-        var appliers = new ReplicaGroupAppliers(registry, cache, "n1", NullLogger<ReplicaGroupAppliers>.Instance, metrics);
-        await using var committers = LeadTwo(registry, (new ScriptedGateway(), new ScriptedGateway()), cache, TimeProvider.System, appliers);
-        await committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken);
-        await committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken);
-        await committers.For("n2").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
-        await committers.For("n2").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
-        var durability = IJournalDurabilityCoordinator.Mock(MockBehavior.Strict);
-        _ = durability.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
-        using var service = new ReplicaLogCompactionService(
-            committers,
-            durability.Object,
-            (new ReplicaLogCompactionOptions(), new ReplicaLogCompactionPolicy(long.MaxValue, 1)),
-            metrics,
-            (appliers, registry),
-            NullLogger<ReplicaLogCompactionService>.Instance,
-            TimeProvider.System);
+        using var dir = new TempDirectory("squirix-led-groups-outcomes");
+        var operationId = NewOperationId();
+        await using (var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken))
+        {
+            await using var committers = LeadTwo(registry, (new ScriptedGateway(), new ScriptedGateway()), new StubCache(), TimeProvider.System);
+            _ = await Assert.That(await committers.For("n1").CommitTryAddAsync(operationId, CacheName, "a", Entry("a"), cancellationToken)).IsTrue();
+            _ = await Assert.That(await committers.For("n2").CommitTryAddAsync(operationId, CacheName, "b", Entry("b"), cancellationToken)).IsTrue();
+        }
 
-        await service.RunOnceAsync(cancellationToken);
+        await using var reopened = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        await using var restarted = LeadTwo(reopened, (new ScriptedGateway(), new ScriptedGateway()), new StubCache(), TimeProvider.System);
 
-        _ = await Assert.That(await RetainedAsync(registry, "n1", cancellationToken)).IsEqualTo((2UL, 0));
-        _ = await Assert.That(await RetainedAsync(registry, "n2", cancellationToken)).IsEqualTo((2UL, 0));
-        _ = await Assert.That(await RetainedAsync(registry, "n3", cancellationToken)).IsEqualTo((0UL, 0));
+        // Memory regains both keys from the logs, so an add that ran again would decide false and append a second entry.
+        _ = await Assert.That(await restarted.For("n1").CommitTryAddAsync(operationId, CacheName, "a", Entry("a"), cancellationToken)).IsTrue();
+        _ = await Assert.That(await restarted.For("n2").CommitTryAddAsync(operationId, CacheName, "b", Entry("b"), cancellationToken)).IsTrue();
+        _ = await Assert.That(await PositionAsync(reopened, "n1", cancellationToken)).IsEqualTo((1UL, 1UL));
+        _ = await Assert.That(await PositionAsync(reopened, "n2", cancellationToken)).IsEqualTo((1UL, 1UL));
     }
 
-    /// <summary>Waits for an event, failing at once with the fault of the service when it ends first.</summary>
-    /// <param name="logged">The task completing when the event is logged.</param>
-    /// <param name="service">The started readiness service.</param>
+    /// <summary>After a restart the readiness service verifies the replica slots of every led group, so each regains its write quorum.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>An asynchronous operation.</returns>
-    /// <exception cref="InvalidOperationException">The service ended without a fault before the event was logged.</exception>
-    private static async Task WhenLoggedUnlessEndedAsync(Task logged, ReplicaGroupReadinessService service, CancellationToken cancellationToken)
+    [Test]
+    public async Task ReadinessVerifiesEveryLedGroup(CancellationToken cancellationToken)
     {
-        var ended = service.ExecuteTask ?? Task.CompletedTask;
-        var first = await Task.WhenAny(logged, ended).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        using var dir = new TempDirectory("squirix-led-groups-readiness");
+        await using (var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken))
+        {
+            await using var committers = LeadTwo(registry, (new ScriptedGateway(), new ScriptedGateway()), new StubCache(), TimeProvider.System);
+            await committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken);
+            await committers.For("n2").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
+        }
 
-        // A service that faulted rethrows its fault here instead of leaving the test to wait for its guard.
-        await first;
-        if (!ReferenceEquals(first, logged))
-            throw new InvalidOperationException("The readiness service ended before the event was logged.");
+        await using var reopened = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var recovering = (reopened.EligibilityFor("n1").AllCanCountInWriteQuorum(), reopened.EligibilityFor("n2").AllCanCountInWriteQuorum());
+        await using var restarted = LeadTwo(reopened, (new ScriptedGateway(), new ScriptedGateway()), new StubCache(), TimeProvider.System);
+        var log = new EventRecordingLogger();
+        using var service = new ReplicaGroupReadinessService(restarted, log, TimeProvider.System);
+
+        await service.StartAsync(cancellationToken);
+        try
+        {
+            await log.WhenLoggedAsync(VerificationCompleteEventId, "group n1 ").WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+            await log.WhenLoggedAsync(VerificationCompleteEventId, "group n2 ").WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            await service.StopAsync(cancellationToken);
+        }
+
+        _ = await Assert.That(service.ExecuteTask?.IsCompletedSuccessfully).IsTrue().Because("A host stop ends every group loop normally.");
+        _ = await Assert.That(recovering).IsEqualTo((false, false));
+        _ = await Assert.That(reopened.EligibilityFor("n1").AllCanCountInWriteQuorum()).IsTrue();
+        _ = await Assert.That(reopened.EligibilityFor("n2").AllCanCountInWriteQuorum()).IsTrue();
+    }
+
+    /// <summary>A group whose followers stopped answering holds its own write only: the other group commits meanwhile.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StalledGroupDoesNotBlockOtherGroup(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-led-groups-stalled");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var cache = new StubCache();
+        var stalledGateway = new ScriptedGateway();
+        stalledGateway.Set("n2", FollowerMode.Silent);
+        stalledGateway.Set("n3", FollowerMode.Silent);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        stalledGateway.OnAppend = () => _ = entered.TrySetResult();
+        var budgetClock = new FakeTimeProvider();
+        var led = new ReplicaGroupCommitter[2];
+        led[0] = CreateGroupCommitter(registry, "n1", new ScriptedGateway(), cache, TimeProvider.System, (TimeProvider.System, null));
+        led[1] = CreateGroupCommitter(registry, "n2", stalledGateway, cache, TimeProvider.System, (budgetClock, null));
+        await using var committers = new ReplicaGroupCommitters(led, "n1", Owners(), TimeProvider.System);
+
+        // The budget of the stalled write runs on a clock nobody moves until the other group has committed.
+        var stalled = committers.For("n2").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
+        await entered.Task.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        await committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        var heldMeanwhile = stalled.IsCompleted;
+        budgetClock.Advance(TimeSpan.FromSeconds(5));
+        var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(stalled, HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(heldMeanwhile).IsFalse();
+        _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+        _ = await Assert.That(await PositionAsync(registry, "n1", cancellationToken)).IsEqualTo((1UL, 1UL));
+        _ = await Assert.That(await PositionAsync(registry, "n2", cancellationToken)).IsEqualTo((1UL, 0UL));
+    }
+
+    /// <summary>
+    /// Each group appends its write at index 1 of its own log and sends it to its own followers, n2 and n3, as leader n1; nothing is sent to
+    /// node n1 itself.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task TwoLedGroupsCommitIndependently(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-led-groups-independent");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var ofN1 = new ScriptedGateway();
+        var ofN2 = new ScriptedGateway();
+        await using var committers = LeadTwo(registry, (ofN1, ofN2), new StubCache(), TimeProvider.System);
+
+        await committers.ForKey(CacheName, "a").CommitSetAsync(NewOperationId(), CacheName, "a", Entry("a"), cancellationToken);
+        await committers.ForKey(CacheName, "b").CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
+
+        // A commit returns once one follower holds the entry: wait until the slower follower of each group got it as well.
+        await Task.WhenAll(ofN1.SentAsync("n2"), ofN1.SentAsync("n3"), ofN2.SentAsync("n2"), ofN2.SentAsync("n3")).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(await PositionAsync(registry, "n1", cancellationToken)).IsEqualTo((1UL, 1UL));
+        _ = await Assert.That(await PositionAsync(registry, "n2", cancellationToken)).IsEqualTo((1UL, 1UL));
+        await AssertSentAsync(ofN1, "n1");
+        await AssertSentAsync(ofN2, "n2");
     }
 
     /// <summary>Asserts that every batch with entries a group sent went to its followers n2 and n3, once each, from leader n1.</summary>
@@ -345,5 +328,22 @@ public sealed class LedGroupsTests : ServerUnitTestBase
     {
         var retention = await LogOf(registry, groupId).GetRetentionAsync(cancellationToken);
         return (retention.SnapshotIndex, retention.RetainedEntries);
+    }
+
+    /// <summary>Waits for an event, failing at once with the fault of the service when it ends first.</summary>
+    /// <param name="logged">The task completing when the event is logged.</param>
+    /// <param name="service">The started readiness service.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>An asynchronous operation.</returns>
+    /// <exception cref="InvalidOperationException">The service ended without a fault before the event was logged.</exception>
+    private static async Task WhenLoggedUnlessEndedAsync(Task logged, ReplicaGroupReadinessService service, CancellationToken cancellationToken)
+    {
+        var ended = service.ExecuteTask ?? Task.CompletedTask;
+        var first = await Task.WhenAny(logged, ended).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+        // A service that faulted rethrows its fault here instead of leaving the test to wait for its guard.
+        await first;
+        if (!ReferenceEquals(first, logged))
+            throw new InvalidOperationException("The readiness service ended before the event was logged.");
     }
 }

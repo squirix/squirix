@@ -46,8 +46,8 @@ public sealed class GetOrAddOrderTests : DisposableServerUnitTestBase
     public async Task PresentKeyReturnsItsValue()
     {
         var api = ICacheApi<StoredValue>.Mock(MockBehavior.Strict);
-        _ = api.AddOrGetAsync(string.Empty, "k", Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
-               .ReturnsAsync(ValueTask.FromResult(new NodeCacheAddOrGetResult<StoredValue>(false, new NodeCacheValueResult<StoredValue>(true, StoredValue.FromText("existing")))));
+        _ = api.AddOrGetAsync(string.Empty, "k", Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(
+            ValueTask.FromResult(new NodeCacheAddOrGetResult<StoredValue>(false, new NodeCacheValueResult<StoredValue>(true, StoredValue.FromText("existing")))));
 
         var response = await CreateAdapter(api.Object).Mutations.GetOrAddAsync(CreateRequest(), CancellationToken.None);
 
@@ -58,14 +58,6 @@ public sealed class GetOrAddOrderTests : DisposableServerUnitTestBase
 
     /// <inheritdoc />
     protected override void DisposeManaged() => _testMeter.Dispose();
-
-    private static GetOrAddAsyncRequest CreateRequest() => new()
-    {
-        CacheName = "c",
-        Key = "k",
-        OperationId = OperationId,
-        Entry = new CacheEntryWire { Value = JsonValueKit.Wire("{\"__v\":\"added\"}"), Expiration = TimeSpan.FromMinutes(1) },
-    };
 
     private static RoutedCacheOperations<StoredValue> CreateAdapter(ICacheApi<StoredValue> api)
     {
@@ -89,4 +81,12 @@ public sealed class GetOrAddOrderTests : DisposableServerUnitTestBase
             false,
             TimeProvider.System);
     }
+
+    private static GetOrAddAsyncRequest CreateRequest() => new()
+    {
+        CacheName = "c",
+        Key = "k",
+        OperationId = OperationId,
+        Entry = new CacheEntryWire { Value = JsonValueKit.Wire("{\"__v\":\"added\"}"), Expiration = TimeSpan.FromMinutes(1) },
+    };
 }

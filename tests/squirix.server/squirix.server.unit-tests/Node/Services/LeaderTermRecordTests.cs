@@ -30,6 +30,57 @@ public sealed class LeaderTermRecordTests : ServerUnitTestBase
     private static readonly string[] Groups = ["n1", "n2", "n3"];
     private static readonly byte[] Key = [107];
 
+    /// <summary>
+    /// The applier refuses a no-op that claims to be applied or names a cache before anything runs: the cache stays untouched and the
+    /// applied index does not move.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ApplierRefusesMalformedNoop(CancellationToken cancellationToken)
+    {
+        var cache = new StubCache();
+        var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, GroupId, "n1");
+        var applied = PrepareNoop(2UL, 1UL) with { OutcomePayload = ReplicaOutcomeTestBytes.Encode(true, ReadOnlyMemory<byte>.Empty) };
+        var cached = PrepareNoop(2UL, 1UL) with { CacheName = "cache" };
+
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            applier.ApplyAsync(1UL, ReplicaLogCodec.Encode(in applied), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            applier.ApplyAsync(1UL, ReplicaLogCodec.Encode(in cached), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(0UL);
+        _ = await Assert.That(cache.Applied.Count).IsEqualTo(0);
+    }
+
+    /// <summary>The apply of a committed no-op touches no cache, records no outcome, drops its pin, and moves the applied index past it.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ApplyChangesNothing(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-leader-term-apply");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var log = LogOf(registry);
+        var noop = PrepareNoop(1UL, 1UL);
+        await AppendCommittedAsync(log, [noop], cancellationToken);
+        _ = log.Idempotency.Reserve(noop.OperationScope, noop.OperationId, noop.OperationFingerprint.Span, GroupRecordKind.LeaderTerm, 1UL, 1UL, GroupReserveKit.Logged);
+        log.Idempotency.MarkOutcomesRebuilt();
+        var cache = new StubCache();
+        var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, GroupId, "n1");
+
+        await applier.CatchUpAsync(log, 0UL, 1UL, cancellationToken);
+
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(1UL);
+        _ = await Assert.That(cache.Applied.Count).IsEqualTo(0);
+        _ = await Assert.That(Lookup(log, in noop)).IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That(log.Idempotency.HasUnresolvedThrough(1UL)).IsFalse();
+    }
+
     /// <summary>The prepared no-op decodes to the leader-term identity of its group and term and resolves to no effect.</summary>
     [Test]
     public async Task CodecRoundTripKeepsIdentity()
@@ -68,24 +119,42 @@ public sealed class LeaderTermRecordTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaCacheApplier.ResolveShape(PrepareNoop(2UL, 1UL))).IsEqualTo(ReplicaEffectKind.NoCacheEffect);
     }
 
-    /// <summary>
-    /// The applier refuses a no-op that claims to be applied or names a cache before anything runs: the cache stays untouched and the
-    /// applied index does not move.
-    /// </summary>
+    /// <summary>A pinned no-op bypasses the capacity while in flight and leaves no outcome once it resolves.</summary>
+    [Test]
+    public async Task NoopBypassesCapacity()
+    {
+        var state = new GroupIdempotencyState(1, TimeSpan.FromHours(1), new FakeTimeProvider(DateTimeOffset.UnixEpoch.AddDays(1)));
+        _ = state.Reserve("client", "first", [1], GroupRecordKind.UserMutation, 1UL, 1UL, GroupReserveKit.Unlogged);
+        _ = state.TryResolve("client", "first", new byte[] { 2 }, 1UL, 1UL);
+
+        var reserved = state.Reserve(ReplicaLeaderOperationId.OperationScope, "term-1", [3], GroupRecordKind.LeaderTerm, 2UL, 1UL, GroupReserveKit.Unlogged);
+        var replayed = state.Reserve(ReplicaLeaderOperationId.OperationScope, "term-1", [3], GroupRecordKind.LeaderTerm, 2UL, 1UL, GroupReserveKit.Unlogged);
+        var resolved = state.TryResolve(ReplicaLeaderOperationId.OperationScope, "term-1", new byte[] { 4 }, 2UL, 1UL);
+
+        _ = await Assert.That(reserved).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(replayed).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(resolved).IsTrue();
+        _ = await Assert.That(state.Lookup(ReplicaLeaderOperationId.OperationScope, "term-1", [3], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That(state.ExportResolved(out _).Count).IsEqualTo(1);
+    }
+
+    /// <summary>The outcome rebuild after a restart reads past a committed no-op and restores only the client outcomes.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task ApplierRefusesMalformedNoop(CancellationToken cancellationToken)
+    public async Task RebuildSkipsNoop(CancellationToken cancellationToken)
     {
-        var cache = new StubCache();
-        var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, GroupId, "n1");
-        var applied = PrepareNoop(2UL, 1UL) with { OutcomePayload = ReplicaOutcomeTestBytes.Encode(true, ReadOnlyMemory<byte>.Empty) };
-        var cached = PrepareNoop(2UL, 1UL) with { CacheName = "cache" };
+        using var dir = new TempDirectory("squirix-leader-term-rebuild");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var log = LogOf(registry);
+        var noop = PrepareNoop(1UL, 1UL);
+        var write = PrepareSet("k1", 2UL);
+        await AppendCommittedAsync(log, [noop, write], cancellationToken);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(applier.ApplyAsync(1UL, ReplicaLogCodec.Encode(in applied), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(applier.ApplyAsync(1UL, ReplicaLogCodec.Encode(in cached), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var restored = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
 
-        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(0UL);
-        _ = await Assert.That(cache.Applied.Count).IsEqualTo(0);
+        _ = await Assert.That(restored).IsEqualTo(1);
+        _ = await Assert.That(Lookup(log, in noop)).IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That(Lookup(log, in write)).IsEqualTo(GroupIdempotencyLookup.Found);
     }
 
     /// <summary>A snapshot keeps the leader-term kind of a record through its wire value.</summary>
@@ -108,72 +177,9 @@ public sealed class LeaderTermRecordTests : ServerUnitTestBase
             2UL);
 
         await store.PublishAsync(new GroupSnapshot(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 2UL, 1UL, 1UL, [record], DateTime.UnixEpoch), cancellationToken);
-        var published = await store.ReadPublishedAsync(cancellationToken);
-
-        _ = await Assert.That(published).IsNotNull();
-        _ = await Assert.That(published!.Value.CommittedOutcomes.Count).IsEqualTo(1);
-        _ = await Assert.That(published.Value.CommittedOutcomes[0].Kind).IsEqualTo(GroupRecordKind.LeaderTerm);
-    }
-
-    /// <summary>A pinned no-op bypasses the capacity while in flight and leaves no outcome once it resolves.</summary>
-    [Test]
-    public async Task NoopBypassesCapacity()
-    {
-        var state = new GroupIdempotencyState(1, TimeSpan.FromHours(1), new FakeTimeProvider(DateTimeOffset.UnixEpoch.AddDays(1)));
-        _ = state.Reserve("client", "first", [1], GroupRecordKind.UserMutation, 1UL, 1UL, GroupReserveKit.Unlogged);
-        _ = state.TryResolve("client", "first", new byte[] { 2 }, 1UL, 1UL);
-
-        var reserved = state.Reserve(ReplicaLeaderOperationId.OperationScope, "term-1", [3], GroupRecordKind.LeaderTerm, 2UL, 1UL, GroupReserveKit.Unlogged);
-        var replayed = state.Reserve(ReplicaLeaderOperationId.OperationScope, "term-1", [3], GroupRecordKind.LeaderTerm, 2UL, 1UL, GroupReserveKit.Unlogged);
-        var resolved = state.TryResolve(ReplicaLeaderOperationId.OperationScope, "term-1", new byte[] { 4 }, 2UL, 1UL);
-
-        _ = await Assert.That(reserved).IsEqualTo(GroupIdempotencyReserveResult.Success);
-        _ = await Assert.That(replayed).IsEqualTo(GroupIdempotencyReserveResult.Success);
-        _ = await Assert.That(resolved).IsTrue();
-        _ = await Assert.That(state.Lookup(ReplicaLeaderOperationId.OperationScope, "term-1", [3], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
-        _ = await Assert.That(state.ExportResolved(out _).Count).IsEqualTo(1);
-    }
-
-    /// <summary>The apply of a committed no-op touches no cache, records no outcome, drops its pin, and moves the applied index past it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ApplyChangesNothing(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-leader-term-apply");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var log = LogOf(registry);
-        var noop = PrepareNoop(1UL, 1UL);
-        await AppendCommittedAsync(log, [noop], cancellationToken);
-        _ = log.Idempotency.Reserve(noop.OperationScope, noop.OperationId, noop.OperationFingerprint.Span, GroupRecordKind.LeaderTerm, 1UL, 1UL, GroupReserveKit.Logged);
-        log.Idempotency.MarkOutcomesRebuilt();
-        var cache = new StubCache();
-        var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, GroupId, "n1");
-
-        await applier.CatchUpAsync(log, 0UL, 1UL, cancellationToken);
-
-        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(1UL);
-        _ = await Assert.That(cache.Applied.Count).IsEqualTo(0);
-        _ = await Assert.That(Lookup(log, in noop)).IsEqualTo(GroupIdempotencyLookup.Miss);
-        _ = await Assert.That(log.Idempotency.HasUnresolvedThrough(1UL)).IsFalse();
-    }
-
-    /// <summary>The outcome rebuild after a restart reads past a committed no-op and restores only the client outcomes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RebuildSkipsNoop(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-leader-term-rebuild");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var log = LogOf(registry);
-        var noop = PrepareNoop(1UL, 1UL);
-        var write = PrepareSet("k1", 2UL);
-        await AppendCommittedAsync(log, [noop, write], cancellationToken);
-
-        var restored = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(restored).IsEqualTo(1);
-        _ = await Assert.That(Lookup(log, in noop)).IsEqualTo(GroupIdempotencyLookup.Miss);
-        _ = await Assert.That(Lookup(log, in write)).IsEqualTo(GroupIdempotencyLookup.Found);
+        var published = await Assert.That(await store.ReadPublishedAsync(cancellationToken)).IsNotNull();
+        _ = await Assert.That(published.CommittedOutcomes.Count).IsEqualTo(1);
+        _ = await Assert.That(published.CommittedOutcomes[0].Kind).IsEqualTo(GroupRecordKind.LeaderTerm);
     }
 
     private static async Task AppendCommittedAsync(IFollowerLog log, ReplicaLogRecord[] records, CancellationToken cancellationToken)
@@ -190,18 +196,22 @@ public sealed class LeaderTermRecordTests : ServerUnitTestBase
         await FollowerLogTestKit.MakeCommitDurableAsync(log, cancellationToken);
     }
 
+    private static ReplicaLogRecord Decode(PreparedReplicaMutation prepared) => ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ??
+                                                                                ThrowHelper.Throw<ReplicaLogRecord>(
+                                                                                    new InvalidOperationException("The prepared record does not decode."));
+
     private static IFollowerLog LogOf(ReplicaGroupRegistry registry) =>
         registry.TryGetLog(GroupId, out var log) ? log : throw new InvalidOperationException($"The group log {GroupId} is not open.");
 
-    private static GroupIdempotencyLookup Lookup(IFollowerLog log, in ReplicaLogRecord record) =>
-        log.Idempotency.Lookup(record.OperationScope, record.OperationId, record.OperationFingerprint.Span, out _);
+    private static GroupIdempotencyLookup Lookup(IFollowerLog log, in ReplicaLogRecord record) => log.Idempotency.Lookup(
+        record.OperationScope,
+        record.OperationId,
+        record.OperationFingerprint.Span,
+        out _);
 
-    private static ReplicaLogRecord PrepareNoop(ulong term, ulong logIndex) =>
-        Decode(new ReplicaMutationFactory(new StubCache(), GroupId, term, TimeProvider.System, NullLogger.Instance).PrepareLeaderTerm(logIndex));
+    private static ReplicaLogRecord PrepareNoop(ulong term, ulong logIndex) => Decode(
+        new ReplicaMutationFactory(new StubCache(), GroupId, term, TimeProvider.System, NullLogger.Instance).PrepareLeaderTerm(logIndex));
 
-    private static ReplicaLogRecord PrepareSet(string key, ulong logIndex) =>
-        Decode(new ReplicaMutationFactory(new StubCache(), GroupId, 1UL, TimeProvider.System, NullLogger.Instance).PrepareSet(NewOperationId(), "cache", key, Entry(key), logIndex));
-
-    private static ReplicaLogRecord Decode(PreparedReplicaMutation prepared) =>
-        ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record does not decode."));
+    private static ReplicaLogRecord PrepareSet(string key, ulong logIndex) => Decode(
+        new ReplicaMutationFactory(new StubCache(), GroupId, 1UL, TimeProvider.System, NullLogger.Instance).PrepareSet(NewOperationId(), "cache", key, Entry(key), logIndex));
 }

@@ -13,6 +13,7 @@
     <ItemGroup>
         <PackageReference Include="TUnit.Mocks" PrivateAssets="all"/>
         <Compile Include="..\..\shared\GoldenSnapshotAssert.cs" Link="Shared\GoldenSnapshotAssert.cs"/>
+        <Compile Include="..\..\shared\RangePartitionerTests.cs" Link="Shared\RangePartitionerTests.cs"/>
         <PackageReference Include="System.IdentityModel.Tokens.Jwt"/>
         <PackageReference Include="JetBrains.Annotations" PrivateAssets="all"/>
     </ItemGroup>

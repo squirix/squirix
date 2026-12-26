@@ -26,6 +26,40 @@ public sealed class JournalFrameWindowReaderTests : ServerUnitTestBase
 
     private static ReadOnlySpan<int> WindowSizes => [JournalFrameEnvelope.HeaderSize, 7, 64, 1_024, JournalFrameWindowReader.DefaultWindowSize];
 
+    /// <summary>Reading frames already buffered moves no bytes, including backward and repeated reads.</summary>
+    [Test]
+    public async Task BufferedFramesDoNotMoveWindow()
+    {
+        var bytes = BuildFrames(Repeat(17, 40));
+        var path = await WriteTempAsync(bytes);
+        try
+        {
+            using var handle = OpenRead(path);
+            using var reader = new JournalFrameWindowReader(handle, bytes.Length, bytes.Length);
+            var frameSize = JournalFrameEnvelope.TotalLength(17);
+            for (var i = 0; i < 40; i++)
+            {
+                var result = reader.ReadNext(i * frameSize, out var buffer, out var length);
+                _ = await Assert.That(result.Status).IsEqualTo(JournalFrameReadStatus.Success);
+                _ = await Assert.That(Convert.ToHexString(buffer!.AsSpan(0, length)))
+                                .IsEqualTo(Convert.ToHexString(bytes.AsSpan((i * frameSize) + JournalFrameEnvelope.HeaderSize, 17)));
+            }
+
+            _ = await Assert.That(reader.CompactedBytes).IsEqualTo(0L);
+            foreach (var i in new[] { 3, 3, 20, 1, 39 })
+            {
+                var result = reader.ReadNext(i * frameSize, out var buffer, out var length);
+                _ = await Assert.That(result.NextFrameOffset).IsEqualTo(long.CreateChecked((i + 1) * frameSize));
+                _ = await Assert.That(Convert.ToHexString(buffer!.AsSpan(0, length)))
+                                .IsEqualTo(Convert.ToHexString(bytes.AsSpan((i * frameSize) + JournalFrameEnvelope.HeaderSize, 17)));
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     /// <summary>Verifies a flipped checksum byte and a flipped payload byte classify like the per-frame reader.</summary>
     [Test]
     public async Task CorruptedFramesMatchReference()
@@ -49,6 +83,21 @@ public sealed class JournalFrameWindowReaderTests : ServerUnitTestBase
         var bytes = BuildFrames(10);
         for (var length = 0; length <= JournalFrameEnvelope.HeaderSize; length++)
             _ = await Assert.That(await CompareAllAsync(bytes, length)).IsEqualTo(string.Empty);
+    }
+
+    /// <summary>Verifies a file cut at every byte of a frame larger than the windows matches the per-frame reader.</summary>
+    [Test]
+    public async Task LargeFrameTruncationMatchesReference()
+    {
+        var bytes = BuildFrames(10, LargePayloadBytes);
+        var largeFrameStart = JournalFrameEnvelope.TotalLength(10);
+        for (var length = largeFrameStart; length <= bytes.Length; length++)
+        {
+            var inFrame = length - largeFrameStart;
+            var isEdge = inFrame <= EdgeBytes || bytes.Length - length <= EdgeBytes;
+            if (isEdge || inFrame % LargeFrameStep == 0)
+                _ = await Assert.That(await CompareAllAsync(bytes, length)).IsEqualTo(string.Empty);
+        }
     }
 
     /// <summary>Verifies an oversized or negative declared length matches the per-frame reader.</summary>
@@ -75,21 +124,6 @@ public sealed class JournalFrameWindowReaderTests : ServerUnitTestBase
             _ = await Assert.That(await CompareAllAsync(bytes, length)).IsEqualTo(string.Empty);
     }
 
-    /// <summary>Verifies a file cut at every byte of a frame larger than the windows matches the per-frame reader.</summary>
-    [Test]
-    public async Task LargeFrameTruncationMatchesReference()
-    {
-        var bytes = BuildFrames(10, LargePayloadBytes);
-        var largeFrameStart = JournalFrameEnvelope.TotalLength(10);
-        for (var length = largeFrameStart; length <= bytes.Length; length++)
-        {
-            var inFrame = length - largeFrameStart;
-            var isEdge = inFrame <= EdgeBytes || bytes.Length - length <= EdgeBytes;
-            if (isEdge || inFrame % LargeFrameStep == 0)
-                _ = await Assert.That(await CompareAllAsync(bytes, length)).IsEqualTo(string.Empty);
-        }
-    }
-
     /// <summary>Verifies valid files with frames crossing window boundaries and a frame larger than the window match the per-frame reader.</summary>
     [Test]
     public async Task ValidFilesMatchReference()
@@ -104,40 +138,6 @@ public sealed class JournalFrameWindowReaderTests : ServerUnitTestBase
         };
         foreach (var bytes in layouts)
             _ = await Assert.That(await CompareAllAsync(bytes, bytes.Length)).IsEqualTo(string.Empty);
-    }
-
-    /// <summary>Reading frames already buffered moves no bytes, including backward and repeated reads.</summary>
-    [Test]
-    public async Task BufferedFramesDoNotMoveWindow()
-    {
-        var bytes = BuildFrames(Repeat(17, 40));
-        var path = await WriteTempAsync(bytes);
-        try
-        {
-            using var handle = OpenRead(path);
-            using var reader = new JournalFrameWindowReader(handle, bytes.Length, bytes.Length);
-            var frameSize = JournalFrameEnvelope.TotalLength(17);
-            for (var i = 0; i < 40; i++)
-            {
-                var result = reader.ReadNext(i * frameSize, out var buffer, out var length);
-                _ = await Assert.That(result.Status).IsEqualTo(JournalFrameReadStatus.Success);
-                _ = await Assert.That(Convert.ToHexString(buffer!.AsSpan(0, length)))
-                    .IsEqualTo(Convert.ToHexString(bytes.AsSpan((i * frameSize) + JournalFrameEnvelope.HeaderSize, 17)));
-            }
-
-            _ = await Assert.That(reader.CompactedBytes).IsEqualTo(0L);
-            foreach (var i in new[] { 3, 3, 20, 1, 39 })
-            {
-                var result = reader.ReadNext(i * frameSize, out var buffer, out var length);
-                _ = await Assert.That(result.NextFrameOffset).IsEqualTo(long.CreateChecked((i + 1) * frameSize));
-                _ = await Assert.That(Convert.ToHexString(buffer!.AsSpan(0, length)))
-                    .IsEqualTo(Convert.ToHexString(bytes.AsSpan((i * frameSize) + JournalFrameEnvelope.HeaderSize, 17)));
-            }
-        }
-        finally
-        {
-            File.Delete(path);
-        }
     }
 
     private static byte[] BuildFrames(params int[] payloadLengths)
@@ -204,10 +204,10 @@ public sealed class JournalFrameWindowReaderTests : ServerUnitTestBase
         return string.Empty;
     }
 
-    private static SafeFileHandle OpenRead(string path) => File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.SequentialScan);
-
     private static string Describe(JournalFrameReadResult result, int payloadLength, ReadOnlySpan<byte> payload) =>
         $"{result.Status}|{result.NextFrameOffset}|{payloadLength}|{Convert.ToHexString(payload)}";
+
+    private static SafeFileHandle OpenRead(string path) => File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.SequentialScan);
 
     private static List<string> ReadWithPerFrameReader(SafeFileHandle handle)
     {

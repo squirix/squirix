@@ -7,7 +7,6 @@ using Squirix.Server.Acorin.Cache;
 using Squirix.Server.Acorin.Layout;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Attributes;
-using Squirix.Server.Core;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
 using TUnit.Assertions;
@@ -17,7 +16,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.Acorin;
 
 /// <summary>
-/// Under <see cref="CacheExpiryAuthority.CommittedRecords" /> the cache never decides expiry on its own clock: an entry past its deadline
+/// Under <see cref="DeadlineAuthority.CommittedRecords" /> the cache never decides expiry on its own clock: an entry past its deadline
 /// stays present for every operation until a committed record removes it.
 /// </summary>
 [Immutable]

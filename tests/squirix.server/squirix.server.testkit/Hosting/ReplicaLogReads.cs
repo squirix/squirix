@@ -16,7 +16,11 @@ internal static class ReplicaLogReads
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The last log index of the copy and the index its published snapshot covers; zero when the log was never compacted.</returns>
     /// <exception cref="InvalidOperationException">The node does not serve the group.</exception>
-    internal static async ValueTask<(ulong LastLogIndex, ulong SnapshotIndex)> ReadAsync<TOptions>(TestCluster<TOptions> cluster, string nodeId, string groupId, CancellationToken cancellationToken)
+    internal static async ValueTask<(ulong LastLogIndex, ulong SnapshotIndex)> ReadAsync<TOptions>(
+        TestCluster<TOptions> cluster,
+        string nodeId,
+        string groupId,
+        CancellationToken cancellationToken)
         where TOptions : ClusterStartOptions
     {
         ArgumentNullException.ThrowIfNull(cluster);

@@ -22,6 +22,25 @@ public sealed class ReplicaLogPayloadTests : IsolatedStorageTestBase
     private const string GroupId = "n1";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(15);
 
+    /// <summary>A divergent uncommitted suffix is replaced without copying the new immutable payloads.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AppendReplacesDivergentTail(CancellationToken cancellationToken)
+    {
+        await using var log = OpenLog(Dir);
+        await log.OpenSeededAsync(cancellationToken);
+        _ = await Assert.That((await log.AppendAsync(Request(ReplicaPipelineTestKit.Mutation(1)), cancellationToken)).Success).IsTrue();
+        var replacement = ReplicaPipelineTestKit.Mutation(1, 2);
+        var last = ReplicaPipelineTestKit.Mutation(2, 2);
+
+        _ = await Assert.That((await log.AppendAsync(Request(replacement, last), cancellationToken)).Success).IsTrue();
+        var tail = await log.GetUncommittedTailAsync(cancellationToken);
+        _ = await Assert.That(tail.Count).IsEqualTo(2);
+        _ = await Assert.That((tail[0].LogIndex, tail[0].Term, tail[1].LogIndex, tail[1].Term)).IsEqualTo((1UL, 2UL, 2UL, 2UL));
+        _ = await Assert.That(tail[0].Payload.Equals(replacement.CanonicalPayload)).IsTrue();
+        _ = await Assert.That(tail[1].Payload.Equals(last.CanonicalPayload)).IsTrue();
+    }
+
     /// <summary>Both append modes retain the exact payload memories and produce identical log files.</summary>
     /// <param name="notify">Whether scheduling starts early replication.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -120,25 +139,6 @@ public sealed class ReplicaLogPayloadTests : IsolatedStorageTestBase
         var recoveredTail = await recovered.GetUncommittedTailAsync(cancellationToken);
         _ = await Assert.That(recoveredTail.Count).IsEqualTo(1);
         await SequenceAssert.EqualMemoryAsync(original.CanonicalPayload, recoveredTail[0].Payload);
-    }
-
-    /// <summary>A divergent uncommitted suffix is replaced without copying the new immutable payloads.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AppendReplacesDivergentTail(CancellationToken cancellationToken)
-    {
-        await using var log = OpenLog(Dir);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await Assert.That((await log.AppendAsync(Request(ReplicaPipelineTestKit.Mutation(1)), cancellationToken)).Success).IsTrue();
-        var replacement = ReplicaPipelineTestKit.Mutation(1, 2);
-        var last = ReplicaPipelineTestKit.Mutation(2, 2);
-
-        _ = await Assert.That((await log.AppendAsync(Request(replacement, last), cancellationToken)).Success).IsTrue();
-        var tail = await log.GetUncommittedTailAsync(cancellationToken);
-        _ = await Assert.That(tail.Count).IsEqualTo(2);
-        _ = await Assert.That((tail[0].LogIndex, tail[0].Term, tail[1].LogIndex, tail[1].Term)).IsEqualTo((1UL, 2UL, 2UL, 2UL));
-        _ = await Assert.That(tail[0].Payload.Equals(replacement.CanonicalPayload)).IsTrue();
-        _ = await Assert.That(tail[1].Payload.Equals(last.CanonicalPayload)).IsTrue();
     }
 
     private static FollowerLog OpenLog(string root) => new(root, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);

@@ -141,6 +141,12 @@ public sealed class ListenPortPool : IDisposable
     /// <returns>A port pool backed by the given range.</returns>
     internal static ListenPortPool ForRange(int startInclusive, int endInclusive) => new(startInclusive, endInclusive);
 
+    internal HeldPort HoldLocalhostPort()
+    {
+        var port = _allocator.ReserveOne(localhost: true);
+        return new HeldPort(this, port, new Uri(string.Create(CultureInfo.InvariantCulture, $"https://localhost:{port}")));
+    }
+
     /// <summary>Binds and holds a specific port previously allocated from this pool.</summary>
     /// <param name="port">The port number to hold.</param>
     /// <returns>The held port when the bind succeeds; otherwise <see langword="null" />.</returns>

@@ -27,23 +27,26 @@ internal static class GroupLogCodec
     /// <summary>Frame preamble byte count: magic(4) + version(1). The full frame header adds the 4-byte body length.</summary>
     internal const int FramePreambleByteCount = sizeof(uint) + sizeof(byte);
 
+    /// <summary>Stored byte of <see cref="GroupMemberState.Complete" />.</summary>
+    private const byte CompleteByte = 1;
+
+    /// <summary>Byte size of the CRC32C checksum closing every frame and metadata file.</summary>
+    private const int CrcByteCount = sizeof(uint);
+
     /// <summary>Fixed body byte count: logIndex(8) + term(8) + payloadLength(4).</summary>
     private const int FrameFixedByteCount = sizeof(ulong) + sizeof(ulong) + sizeof(int);
 
     /// <summary>Byte size of the body-length field opening every frame.</summary>
     private const int FrameLengthFieldSize = sizeof(int);
 
-    /// <summary>Byte size of the CRC32C checksum closing every frame and metadata file.</summary>
-    private const int CrcByteCount = sizeof(uint);
-
-    /// <summary>Byte size of the length prefix framing every variable-length metadata field.</summary>
-    private const int MetaLengthPrefixSize = sizeof(int);
-
     /// <summary>Log frame magic bytes, <c language="csharp">"SQRL"</c>.</summary>
     private const uint FrameMagic = 0x4C525153u;
 
     /// <summary>Log format version.</summary>
     private const byte FrameVersion = 2;
+
+    /// <summary>Stored byte of <see cref="GroupMemberState.Incomplete" />.</summary>
+    private const byte IncompleteByte = 2;
 
     /// <summary>Maximum accepted log frame body length; mirrors the journal frame payload cap so a corrupt header cannot force a multi-GB pool rent.</summary>
     private const int MaxFrameBodyLength = FrameFixedByteCount + (512 * 1024 * 1024);
@@ -54,17 +57,14 @@ internal static class GroupLogCodec
     /// <summary>Fixed metadata size: magic(4) + version(1) + the fixed-width fields.</summary>
     private const int MetaFixedByteCount = sizeof(uint) + sizeof(byte) + MetaFieldsByteCount;
 
+    /// <summary>Byte size of the length prefix framing every variable-length metadata field.</summary>
+    private const int MetaLengthPrefixSize = sizeof(int);
+
     /// <summary>Metadata file magic bytes, <c language="csharp">"SQRM"</c>.</summary>
     private const uint MetaMagic = 0x4D525153u;
 
-    /// <summary>Stored byte of <see cref="GroupMemberState.Unseeded" />.</summary>
-    private const byte UnseededByte = 0;
-
-    /// <summary>Stored byte of <see cref="GroupMemberState.Complete" />.</summary>
-    private const byte CompleteByte = 1;
-
-    /// <summary>Stored byte of <see cref="GroupMemberState.Incomplete" />.</summary>
-    private const byte IncompleteByte = 2;
+    /// <summary>Metadata format version.</summary>
+    private const byte MetaVersion = 3;
 
     /// <summary>Stored byte of a bootstrap offer that was not made.</summary>
     private const byte NotOfferedByte = 0;
@@ -72,8 +72,8 @@ internal static class GroupLogCodec
     /// <summary>Stored byte of a bootstrap offer that was made.</summary>
     private const byte OfferedByte = 1;
 
-    /// <summary>Metadata format version.</summary>
-    private const byte MetaVersion = 3;
+    /// <summary>Stored byte of <see cref="GroupMemberState.Unseeded" />.</summary>
+    private const byte UnseededByte = 0;
 
     /// <summary>Computes the exact encoded length of a log frame.</summary>
     /// <param name="len">The entry payload length in bytes.</param>
@@ -222,6 +222,30 @@ internal static class GroupLogCodec
         return TryReadFramePayload(buffer, out logIndex, out term, out _, out _);
     }
 
+    /// <summary>Reads the total encoded length of a log frame from its 9-byte header (magic, version, body length).</summary>
+    /// <param name="header">The 9-byte frame header: magic(4), version(1), bodyLength(4).</param>
+    /// <param name="frameLength">The total frame length including the header, body and CRC when valid.</param>
+    /// <returns><see langword="true" /> when the header is structurally valid; otherwise <see langword="false" />.</returns>
+    internal static bool TryReadFrameHeaderLength(ReadOnlySpan<byte> header, out int frameLength)
+    {
+        frameLength = 0;
+        if (header.Length < FramePreambleByteCount + FrameLengthFieldSize)
+            return false;
+
+        if (BinaryPrimitives.ReadUInt32LittleEndian(header[..4]) != FrameMagic)
+            return false;
+
+        if (header[4] != FrameVersion)
+            return false;
+
+        var bodyLength = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(5, 4));
+        if (bodyLength is not (>= FrameFixedByteCount and <= MaxFrameBodyLength))
+            return false;
+
+        frameLength = FramePreambleByteCount + FrameLengthFieldSize + bodyLength + CrcByteCount;
+        return true;
+    }
+
     /// <summary>Validates a CRC-complete log frame and reads its index, term and payload extent without copying the payload.</summary>
     /// <param name="buffer">The buffer containing the frame.</param>
     /// <param name="logIndex">The decoded entry index when the frame is valid.</param>
@@ -274,30 +298,6 @@ internal static class GroupLogCodec
             return false;
 
         payloadStart = offset;
-        return true;
-    }
-
-    /// <summary>Reads the total encoded length of a log frame from its 9-byte header (magic, version, body length).</summary>
-    /// <param name="header">The 9-byte frame header: magic(4), version(1), bodyLength(4).</param>
-    /// <param name="frameLength">The total frame length including the header, body and CRC when valid.</param>
-    /// <returns><see langword="true" /> when the header is structurally valid; otherwise <see langword="false" />.</returns>
-    internal static bool TryReadFrameHeaderLength(ReadOnlySpan<byte> header, out int frameLength)
-    {
-        frameLength = 0;
-        if (header.Length < FramePreambleByteCount + FrameLengthFieldSize)
-            return false;
-
-        if (BinaryPrimitives.ReadUInt32LittleEndian(header[..4]) != FrameMagic)
-            return false;
-
-        if (header[4] != FrameVersion)
-            return false;
-
-        var bodyLength = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(5, 4));
-        if (bodyLength is not (>= FrameFixedByteCount and <= MaxFrameBodyLength))
-            return false;
-
-        frameLength = FramePreambleByteCount + FrameLengthFieldSize + bodyLength + CrcByteCount;
         return true;
     }
 

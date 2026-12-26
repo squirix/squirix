@@ -51,6 +51,28 @@ public sealed class JournalDecidedEntryUpdateTests : IsolatedStorageTestBase
         _ = await Assert.That(kit.CountJournalRecords(cancellationToken)).IsEqualTo(0);
     }
 
+    /// <summary>A large update is journaled with its existing tags.</summary>
+    /// <param name="groupCommit">Whether group commit is on.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task LargeUpdatePreservesTags(bool groupCommit, CancellationToken cancellationToken)
+    {
+        var kit = new JournalReplayKit(Dir, groupCommit, journalMaxSegmentMb: 5);
+        await using var session = await kit.OpenAsync(JournalReplayKit.CreateWriteClock(PastStart), cancellationToken);
+        var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["team"] = "a" }.ToFrozenDictionary(StringComparer.Ordinal);
+        await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", tags: tags), cancellationToken);
+        var framesBefore = kit.CountJournalRecords(cancellationToken);
+
+        var largeValue = new string('x', EntryLimitKit.LargeFixtureBytes);
+        _ = await Assert.That(await session.Cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), largeValue, cancellationToken)).IsTrue();
+        _ = await Assert.That(kit.CountJournalRecords(cancellationToken)).IsEqualTo(framesBefore + 1);
+        _ = await Assert.That(session.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken)!.Tags!["team"]).IsEqualTo("a");
+        await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("w"), cancellationToken);
+        _ = await Assert.That(session.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken)!.Value).IsEqualTo("w");
+    }
+
     /// <summary>An entry that expires one tick after now is still live for the decision, so a touch applies.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -76,28 +98,6 @@ public sealed class JournalDecidedEntryUpdateTests : IsolatedStorageTestBase
         _ = await Assert.That(await session.Cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), value, cancellationToken)).IsFalse();
 
         _ = await Assert.That(kit.CountJournalRecords(cancellationToken)).IsEqualTo(0);
-    }
-
-    /// <summary>A large update is journaled with its existing tags.</summary>
-    /// <param name="groupCommit">Whether group commit is on.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task LargeUpdatePreservesTags(bool groupCommit, CancellationToken cancellationToken)
-    {
-        var kit = new JournalReplayKit(Dir, groupCommit, journalMaxSegmentMb: 5);
-        await using var session = await kit.OpenAsync(JournalReplayKit.CreateWriteClock(PastStart), cancellationToken);
-        var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["team"] = "a" }.ToFrozenDictionary(StringComparer.Ordinal);
-        await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", tags: tags), cancellationToken);
-        var framesBefore = kit.CountJournalRecords(cancellationToken);
-
-        var largeValue = new string('x', EntryLimitKit.LargeFixtureBytes);
-        _ = await Assert.That(await session.Cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), largeValue, cancellationToken)).IsTrue();
-        _ = await Assert.That(kit.CountJournalRecords(cancellationToken)).IsEqualTo(framesBefore + 1);
-        _ = await Assert.That(session.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken)!.Tags!["team"]).IsEqualTo("a");
-        await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("w"), cancellationToken);
-        _ = await Assert.That(session.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken)!.Value).IsEqualTo("w");
     }
 
     /// <summary>An update pins an off-millisecond deadline the entry already holds, so memory, journal and replay agree on the rounded-up instant.</summary>

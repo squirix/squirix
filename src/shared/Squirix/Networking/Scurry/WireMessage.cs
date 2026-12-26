@@ -7,8 +7,6 @@ internal abstract class WireMessage : IWireBody
 {
     void IWireBody.Encode(ref WireWriter writer) => Encode(ref writer);
 
-    internal abstract void Encode(ref WireWriter writer);
-
     internal int CalculateSize(string? mutationOperationId = null) => CalculateSize(mutationOperationId, out _);
 
     internal int CalculateSize(string? mutationOperationId, out bool hasBorrowedBytes)
@@ -18,6 +16,10 @@ internal abstract class WireMessage : IWireBody
         hasBorrowedBytes = writer.HasBorrowedBytes;
         return writer.Written;
     }
+
+    internal abstract void Encode(ref WireWriter writer);
+
+    internal byte[] ToByteArray() => WireWriter.ToByteArray(this);
 
     internal int WriteOrMeasure(Span<byte> destination, string? identity, out bool borrowed)
     {
@@ -38,6 +40,4 @@ internal abstract class WireMessage : IWireBody
         var writer = new WireWriter(destination, mutationOperationId);
         Encode(ref writer);
     }
-
-    internal byte[] ToByteArray() => WireWriter.ToByteArray(this);
 }

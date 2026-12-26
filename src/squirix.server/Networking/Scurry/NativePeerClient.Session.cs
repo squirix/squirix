@@ -23,7 +23,9 @@ internal sealed partial class NativePeerClient
         }
 
         internal AsyncSemaphore Capacity { get; }
+
         internal PeerSession? Session { get; set; }
+
         internal AsyncSemaphore Writer { get; } = new(1);
 
         public void Dispose()
@@ -31,68 +33,6 @@ internal sealed partial class NativePeerClient
             Capacity.Dispose();
             Writer.Dispose();
             Session?.Close(new ObjectDisposedException(nameof(NativePeerClient)));
-        }
-    }
-
-    private abstract class PendingCall
-    {
-        private long _abandoned;
-
-        internal TaskCompletionSource<Exception?> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        internal bool IsExpired
-        {
-            get
-            {
-                var since = Volatile.Read(ref _abandoned);
-                return since != 0 && Stopwatch.GetElapsedTime(since) >= RpcAttemptTimeout.OperationDeadline;
-            }
-        }
-
-        internal abstract Task<Exception?> ReadAsync(Stream stream, Memory<byte> header, (int Status, int Size) dimensions);
-
-        protected void Abandon() => Volatile.Write(ref _abandoned, Stopwatch.GetTimestamp());
-    }
-
-    private sealed class PendingCall<T> : PendingCall
-        where T : WireMessage
-    {
-        private readonly WireParser<T> _parser;
-
-        internal PendingCall(WireParser<T> parser)
-        {
-            _parser = parser;
-        }
-
-        private T? Result { get; set; }
-
-        internal override async Task<Exception?> ReadAsync(Stream stream, Memory<byte> header, (int Status, int Size) dimensions)
-        {
-            try
-            {
-                Result = await ReplyReader.ReadBodyAsync(stream, _parser, header, dimensions, CancellationToken.None).ConfigureAwait(false);
-                return null;
-            }
-            catch (ServerCallException error)
-            {
-                return error;
-            }
-        }
-
-        internal async Task<T> WaitAsync(CancellationToken token)
-        {
-            try
-            {
-                var error = await Completion.Task.WaitAsync(token).ConfigureAwait(false);
-                if (error != null)
-                    ExceptionDispatchInfo.Throw(error);
-                return Result!;
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                Abandon();
-                throw;
-            }
         }
     }
 
@@ -123,8 +63,8 @@ internal sealed partial class NativePeerClient
                     return true;
                 try
                 {
-                    return Stopwatch.GetElapsedTime(_lastRequest) < PeerFrames.IdleTimeout / 2 &&
-                        InnerStream is NetworkStream network && !network.Socket.Poll(0, SelectMode.SelectRead);
+                    return Stopwatch.GetElapsedTime(_lastRequest) < PeerFrames.IdleTimeout / 2 && InnerStream is NetworkStream network &&
+                           !network.Socket.Poll(0, SelectMode.SelectRead);
                 }
                 catch (Exception error) when (error is SocketException or ObjectDisposedException)
                 {
@@ -184,6 +124,16 @@ internal sealed partial class NativePeerClient
             }
         }
 
+        internal void RevokeAdmission(PendingCall call)
+        {
+            // RESP delegation watches the connection for cancellation. Never close a successor's session.
+            lock (_sync)
+            {
+                if (!call.Completion.Task.IsCompleted)
+                    Close(new IOException("The forwarding client disconnected."));
+            }
+        }
+
         internal void StartReader() => _ = ReadRepliesAsync();
 
         private async Task ReadRepliesAsync()
@@ -216,12 +166,76 @@ internal sealed partial class NativePeerClient
             }
             catch (Exception error)
             {
-                Close(error switch
-                {
-                    InvalidDataException malformed => new ServerCallException(FrameStatus.DataLoss, "Malformed peer response identifier.", malformed),
-                    ServerCallException => error,
-                    _ => new IOException("The peer response stream closed.", error),
-                });
+                Close(
+                    error switch
+                    {
+                        InvalidDataException malformed => new ServerCallException(FrameStatus.DataLoss, "Malformed peer response identifier.", malformed),
+                        ServerCallException => error,
+                        _ => new IOException("The peer response stream closed.", error),
+                    });
+            }
+        }
+    }
+
+    private abstract class PendingCall
+    {
+        private long _abandoned;
+
+        internal TaskCompletionSource<Exception?> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal bool IsExpired
+        {
+            get
+            {
+                var since = Volatile.Read(ref _abandoned);
+                return since != 0 && Stopwatch.GetElapsedTime(since) >= RpcAttemptTimeout.OperationDeadline;
+            }
+        }
+
+        internal abstract Task<Exception?> ReadAsync(Stream stream, Memory<byte> header, (int Status, int Size) dimensions);
+
+        protected void Abandon() => Volatile.Write(ref _abandoned, Stopwatch.GetTimestamp());
+    }
+
+    private sealed class PendingCall<T> : PendingCall
+        where T : WireMessage
+    {
+        private readonly WireParser<T> _parser;
+
+        internal PendingCall(WireParser<T> parser)
+        {
+            _parser = parser;
+        }
+
+        private T? Result { get; set; }
+
+        internal override async Task<Exception?> ReadAsync(Stream stream, Memory<byte> header, (int Status, int Size) dimensions)
+        {
+            try
+            {
+                Result = await ReplyReader.ReadBodyAsync(stream, _parser, header, dimensions, CancellationToken.None).ConfigureAwait(false);
+                return null;
+            }
+            catch (ServerCallException error)
+            {
+                return error;
+            }
+        }
+
+        internal async Task<T> WaitAsync(PeerSession? delegated, CancellationToken token)
+        {
+            try
+            {
+                var error = await Completion.Task.WaitAsync(token).ConfigureAwait(false);
+                if (error != null)
+                    ExceptionDispatchInfo.Throw(error);
+                return Result!;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                delegated?.RevokeAdmission(this);
+                Abandon();
+                throw;
             }
         }
     }

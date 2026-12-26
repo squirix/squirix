@@ -228,10 +228,9 @@ internal sealed class JournalReplayKit
         var coordinator = (await Assert.That(session.Journal).IsTypeOf<JournalCoordinator>())!;
         var writeStart = clock.GetUtcNow().UtcDateTime;
         await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiration: ttl), cancellationToken);
-        var snapshotted = session.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(snapshotted).IsNotNull();
+        var snapshotted = await Assert.That(session.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
 
-        var cut = (session.ManifestStore, Writer: StoreFactory.CreateWriter(Persistence), Entry: snapshotted!, Coordinator: coordinator, WriteStart: writeStart);
+        var cut = (session.ManifestStore, Writer: StoreFactory.CreateWriter(Persistence), Entry: snapshotted, Coordinator: coordinator, WriteStart: writeStart);
         _ = await coordinator.ExecuteSnapshotCutAsync(
             cut,
             static (state, _, _) => new ValueTask<(int ReplayFromSegment, ulong NextSequence)>((state.Coordinator.CurrentSegmentIndex, state.Coordinator.NextSequence)),

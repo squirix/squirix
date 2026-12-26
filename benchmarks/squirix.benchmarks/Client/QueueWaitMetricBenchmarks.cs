@@ -13,6 +13,18 @@ public class QueueWaitMetricBenchmarks
     private const int Batch = 16_384;
     private MeterListener? _listener;
 
+    /// <summary>Detaches the histogram listener.</summary>
+    [GlobalCleanup]
+    public void Cleanup() => _listener?.Dispose();
+
+    /// <summary>Records queue-wait samples without acquiring a peer permit.</summary>
+    [Benchmark(OperationsPerInvoke = Batch)]
+    public void QueueWaitMetricObserveBatched()
+    {
+        for (var i = 0; i < Batch; i++)
+            CallPolicyMetrics.FinishQueueWait("node-a", CallPolicyMetrics.StartQueueWait());
+    }
+
     /// <summary>Subscribes to the queue-wait histogram on the SDK meter.</summary>
     [GlobalSetup]
     public void Setup()
@@ -28,16 +40,4 @@ public class QueueWaitMetricBenchmarks
         _listener.SetMeasurementEventCallback<double>(static (_, _, _, _) => { });
         _listener.Start();
     }
-
-    /// <summary>Records queue-wait samples without acquiring a peer permit.</summary>
-    [Benchmark(OperationsPerInvoke = Batch)]
-    public void QueueWaitMetricObserveBatched()
-    {
-        for (var i = 0; i < Batch; i++)
-            CallPolicyMetrics.FinishQueueWait("node-a", CallPolicyMetrics.StartQueueWait());
-    }
-
-    /// <summary>Detaches the histogram listener.</summary>
-    [GlobalCleanup]
-    public void Cleanup() => _listener?.Dispose();
 }

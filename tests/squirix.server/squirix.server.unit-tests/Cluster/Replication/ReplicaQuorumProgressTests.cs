@@ -14,6 +14,52 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class ReplicaQuorumProgressTests
 {
+    /// <summary>Admitting a slot at a higher match index signals; admitting at a lower one does not.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AdmitRaisingMatchSignals(CancellationToken cancellationToken)
+    {
+        var quorum = new ReplicaCommitQuorum(3, 2);
+        var wait = quorum.WaitForProgressAsync(quorum.ProgressVersion, cancellationToken);
+
+        quorum.Admit(1, 1);
+        _ = await Assert.That(wait.IsCompleted).IsFalse();
+
+        quorum.Admit(1, 5);
+        await wait.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(5UL);
+    }
+
+    /// <summary>A slot buffers at most the capped number of acknowledgements ahead of its missing prefix; the next one is not recorded.</summary>
+    [Test]
+    public async Task BufferedAcknowledgementsAreCapped()
+    {
+        var quorum = new ReplicaCommitQuorum(3);
+        for (var index = 2UL; index < 2UL + ReplicaCommitQuorum.MaxBufferedAcks; index++)
+            _ = await Assert.That(quorum.TryRecord(1, CreateAcknowledgement(Mutation(index)), Mutation(index))).IsTrue();
+
+        const ulong past = 2UL + ReplicaCommitQuorum.MaxBufferedAcks;
+        _ = await Assert.That(quorum.TryRecord(1, CreateAcknowledgement(Mutation(past)), Mutation(past))).IsFalse();
+
+        _ = await Assert.That(quorum.TryRecord(1, CreateAcknowledgement(Mutation(1)), Mutation(1))).IsTrue();
+        _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(past - 1UL);
+    }
+
+    /// <summary>Canceling the token ends a pending wait as canceled.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CancellationEndsWait(CancellationToken cancellationToken)
+    {
+        var quorum = new ReplicaCommitQuorum(3);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var wait = quorum.WaitForProgressAsync(quorum.ProgressVersion, cancellation.Token);
+
+        await cancellation.CancelAsync();
+
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(wait, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+    }
+
     /// <summary>A wait on a version that already moved returns at once.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -47,52 +93,6 @@ public sealed class ReplicaQuorumProgressTests
 
         _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(2UL);
         _ = await Assert.That(quorum.HasBufferedThrough(2)).IsFalse();
-    }
-
-    /// <summary>A slot buffers at most the capped number of acknowledgements ahead of its missing prefix; the next one is not recorded.</summary>
-    [Test]
-    public async Task BufferedAcknowledgementsAreCapped()
-    {
-        var quorum = new ReplicaCommitQuorum(3);
-        for (var index = 2UL; index < 2UL + ReplicaCommitQuorum.MaxBufferedAcks; index++)
-            _ = await Assert.That(quorum.TryRecord(1, CreateAcknowledgement(Mutation(index)), Mutation(index))).IsTrue();
-
-        const ulong past = 2UL + ReplicaCommitQuorum.MaxBufferedAcks;
-        _ = await Assert.That(quorum.TryRecord(1, CreateAcknowledgement(Mutation(past)), Mutation(past))).IsFalse();
-
-        _ = await Assert.That(quorum.TryRecord(1, CreateAcknowledgement(Mutation(1)), Mutation(1))).IsTrue();
-        _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(past - 1UL);
-    }
-
-    /// <summary>Admitting a slot at a higher match index signals; admitting at a lower one does not.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AdmitRaisingMatchSignals(CancellationToken cancellationToken)
-    {
-        var quorum = new ReplicaCommitQuorum(3, 2);
-        var wait = quorum.WaitForProgressAsync(quorum.ProgressVersion, cancellationToken);
-
-        quorum.Admit(1, 1);
-        _ = await Assert.That(wait.IsCompleted).IsFalse();
-
-        quorum.Admit(1, 5);
-        await wait.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(quorum.MatchIndexFor(1)).IsEqualTo(5UL);
-    }
-
-    /// <summary>Canceling the token ends a pending wait as canceled.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CancellationEndsWait(CancellationToken cancellationToken)
-    {
-        var quorum = new ReplicaCommitQuorum(3);
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var wait = quorum.WaitForProgressAsync(quorum.ProgressVersion, cancellation.Token);
-
-        await cancellation.CancelAsync();
-
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(wait, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
     private static ReplicaDurableAcknowledgement CreateAcknowledgement(PreparedReplicaMutation mutation) => new(

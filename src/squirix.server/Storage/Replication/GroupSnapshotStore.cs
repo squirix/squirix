@@ -34,7 +34,12 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
     private readonly string _slot0Path;
     private readonly string _slot1Path;
 
-    internal GroupSnapshotStore(string persistenceRoot, string groupId, int maxSnapshotBytes = DefaultMaxSnapshotBytes, IFollowerLogFaultHooks? faults = null)
+    internal GroupSnapshotStore(
+        string persistenceRoot,
+        string groupId,
+        int maxSnapshotBytes = DefaultMaxSnapshotBytes,
+        IFollowerLogFaultHooks? faults = null,
+        Guid? rangeCluster = null)
     {
         if (maxSnapshotBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxSnapshotBytes), "Maximum snapshot size must be positive.");
@@ -45,7 +50,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         _slot1Path = GroupStoragePaths.GetSnapshotSlotPath(persistenceRoot, groupId, 1);
         _legacyPath = GroupStoragePaths.GetLegacySnapshotPath(persistenceRoot, groupId);
         _maxSnapshotBytes = maxSnapshotBytes;
-        _checkpoints = new GroupSnapshotCheckpointStore(GroupStoragePaths.GetGroupDirectory(persistenceRoot, groupId), groupId, maxSnapshotBytes, faults);
+        _checkpoints = new GroupSnapshotCheckpointStore(GroupStoragePaths.GetGroupDirectory(persistenceRoot, groupId), groupId, maxSnapshotBytes, faults, rangeCluster);
     }
 
     /// <inheritdoc />
@@ -127,8 +132,9 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
     {
         const int headerLen = GroupSnapshotCodec.SnapshotHeaderByteCount;
         var payloadLength = destination.Length - headerLen - GroupSnapshotCodec.Crc32ByteCount;
-        GroupSnapshotEncoder.WriteSnapshotFileHeader(destination[..headerLen], payloadLength);
-        GroupSnapshotEncoder.EncodeSnapshot(destination.Slice(headerLen, payloadLength), in snapshot);
+        var version = GroupSnapshotCodec.VersionFor(in snapshot);
+        GroupSnapshotEncoder.WriteSnapshotFileHeader(destination[..headerLen], payloadLength, version);
+        GroupSnapshotEncoder.EncodeSnapshot(destination.Slice(headerLen, payloadLength), in snapshot, version);
         var crc = Crc32C.Compute(destination.Slice(headerLen, payloadLength));
         BinaryPrimitives.WriteUInt32LittleEndian(destination[(headerLen + payloadLength)..], crc);
     }
@@ -138,13 +144,12 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
     /// <param name="operationId">The operation identifier.</param>
     /// <param name="fingerprintLength">The length of the operation fingerprint in bytes.</param>
     /// <param name="payloadLength">The length of the outcome payload in bytes.</param>
+    /// <param name="routingKeyLength">The length of the associated routing key, zero when absent.</param>
     /// <returns>The encoded length of the outcome, the same on every node for the same record contents.</returns>
     /// <remarks>Unlike the encoder it does not refuse an identity too long to encode, so a caller that only accounts for the size never throws.</remarks>
-    internal static long OutcomeEncodedLength(string scope, string operationId, int fingerprintLength, int payloadLength) => GroupSnapshotCodec.ComputeOutcomeEncodedLength(
-        Encoding.UTF8.GetByteCount(scope),
-        Encoding.UTF8.GetByteCount(operationId),
-        fingerprintLength,
-        payloadLength);
+    internal static long OutcomeEncodedLength(string scope, string operationId, int fingerprintLength, int payloadLength, int routingKeyLength = 0) =>
+        GroupSnapshotCodec.ComputeOutcomeEncodedLength(Encoding.UTF8.GetByteCount(scope), Encoding.UTF8.GetByteCount(operationId), fingerprintLength, payloadLength) +
+        GroupSnapshotRoutingKeys.Charge(routingKeyLength);
 
     /// <summary>Decodes complete snapshot file bytes without touching the published file.</summary>
     /// <param name="fileBytes">The entire snapshot file bytes.</param>
@@ -173,6 +178,9 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
     /// <returns>Whether the image is valid.</returns>
     internal static bool TryDecodePublished(ReadOnlySpan<byte> fileBytes, int maxSnapshotBytes, out GroupSnapshot snapshot, out byte observedVersion, out string? failure) =>
         GroupSnapshotCodec.TryValidateAndDecode(fileBytes, maxSnapshotBytes, out snapshot, out observedVersion, out failure);
+
+    internal static bool TryDecodeRange(ReadOnlySpan<byte> bytes, int maximum, Guid cluster, out GroupSnapshot snapshot, out byte version) =>
+        GroupSnapshotCodec.TryValidateAndDecode(bytes, maximum, out snapshot, out version, out _, true, cluster);
 
     /// <summary>Durably publishes a transferred snapshot in two independent generations.</summary>
     /// <param name="snapshot">The snapshot to persist.</param>
@@ -260,7 +268,11 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         // CommittedOutcomes is an IReadOnlyList a caller may keep mutating. Materialize it once so the sizing
         // pass and the encoding pass observe identical elements; otherwise a list that changes between the two
         // passes either writes past the sized span or publishes a payload length larger than the encoded bytes.
-        return snapshot with { CommittedOutcomes = MaterializeValidatedOutcomes(in snapshot) };
+        return snapshot with
+        {
+            CommittedOutcomes = MaterializeValidatedOutcomes(in snapshot),
+            RangeImage = snapshot.RangeImage.IsEmpty ? default : snapshot.RangeImage.ToArray(),
+        };
     }
 
     /// <summary>Rejects at write time every invariant the on-disk decoder and recovery refuse downstream.</summary>
@@ -334,6 +346,9 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
     /// <summary>Binary framing constants and length/validation orchestration for replica-group snapshot files.</summary>
     private static class GroupSnapshotCodec
     {
+        /// <summary>Format containing the durable metadata catalog at its Raft boundary.</summary>
+        internal const byte CatalogVersion = 11;
+
         /// <summary>CRC32C checksum byte count appended after the snapshot payload.</summary>
         internal const int Crc32ByteCount = 4;
 
@@ -379,6 +394,14 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <summary>Byte count of the outcome term field.</summary>
         internal const int OutcomeTermByteCount = 8;
 
+        internal const byte RangeVersion = 13;
+
+        /// <summary>The retired version 12 has no conversion path. Generic keyed logs use v2 retry frames.</summary>
+        internal const byte RetryVersion = 14;
+
+        /// <summary>Format binding retained outcomes to their routing keys.</summary>
+        internal const byte RoutingKeyVersion = 10;
+
         /// <summary>Fixed payload fields: generation(8) + lastIncludedTerm(8) + lastIncludedIndex(8) + commitIndex(8) + capturedUtc(8).</summary>
         internal const int SnapshotFixedByteCount = SnapshotFixedFieldByteCount * 5;
 
@@ -405,6 +428,9 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
         /// <summary>Length-prefix byte count for a 16-bit-prefixed UTF-8 string field.</summary>
         internal const int String16LengthPrefixByteCount = 2;
+
+        /// <summary>Snapshot version with a durable voting configuration following committed outcomes.</summary>
+        internal const byte VotingVersion = 7;
 
         /// <summary>Length-prefix byte count for the outcome operation-id string field.</summary>
         private const int OutcomeOperationIdLengthPrefixByteCount = 2;
@@ -450,11 +476,41 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             length += FingerprintLengthPrefixByteCount + snapshot.TopologyFingerprint.Length;
             length += OutcomeCountLengthPrefixByteCount;
 
+            if (snapshot.VotingConfiguration is { } voting)
+            {
+                if (!voting.IsAtOrBefore(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm))
+                    throw new InvalidDataException("Voting configuration is beyond or conflicts with the snapshot boundary.");
+                length += ReplicaVotingRecordCodec.Measure(voting);
+            }
+
             var outcomes = snapshot.CommittedOutcomes;
             for (var i = 0; i < outcomes.Count; i++)
             {
                 var outcome = outcomes[i];
                 length += ComputeOutcomeEncodedLength(in outcome);
+            }
+
+            var routingLength = GroupSnapshotRoutingKeys.Measure(outcomes);
+            length += routingLength;
+            length += MeasureFloors(in snapshot, routingLength);
+            if (!snapshot.RangeImage.IsEmpty)
+            {
+                if (outcomes.Count != 0 || !snapshot.CatalogImage.IsEmpty || !snapshot.RetryCheckpoint.IsEmpty || snapshot.VotingConfiguration is not { } rangeVoting ||
+                    !RangeGroupImage.Matches(snapshot.RangeImage.Span, snapshot.GroupId, rangeVoting.Index, snapshot.LastIncludedIndex, snapshot.LastIncludedTerm))
+                    throw new InvalidDataException("A range snapshot must cover its exact applied prefix without preview sections.");
+
+                length += sizeof(int) + snapshot.RangeImage.Length;
+            }
+            else if (!snapshot.CatalogImage.IsEmpty)
+            {
+                if (routingLength != 0)
+                    throw new InvalidDataException("A metadata snapshot cannot carry routing keys.");
+
+                length += sizeof(int) + snapshot.CatalogImage.Length;
+            }
+            else if (routingLength != 0 || !snapshot.RetryCheckpoint.IsEmpty)
+            {
+                length += 2 * sizeof(int);
             }
 
             return length > int.MaxValue
@@ -470,13 +526,15 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <param name="failure">The validation failure, or <see langword="null" /> on success.</param>
         /// <param name="materialize">Whether to copy the topology fingerprint and committed outcomes.</param>
         /// <returns><see langword="true" /> when the file is structurally valid, sized, and CRC-valid.</returns>
+        /// <param name="rangeCluster">Required range cluster identity, or null for the existing snapshot family.</param>
         internal static bool TryValidateAndDecode(
             ReadOnlySpan<byte> fileBytes,
             int maxSnapshotBytes,
             out GroupSnapshot snapshot,
             out byte observedVersion,
             out string? failure,
-            bool materialize = true)
+            bool materialize = true,
+            Guid? rangeCluster = null)
         {
             snapshot = default;
             observedVersion = 0;
@@ -510,16 +568,33 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
             observedVersion = fileBytes[SnapshotMagicByteCount];
             failure = "snapshot-version-unsupported";
-            if (observedVersion != SnapshotVersion)
+            if (observedVersion == RangeVersion != (rangeCluster != null))
+                return false;
+            if (observedVersion is not (SnapshotVersion or VotingVersion or RoutingKeyVersion or CatalogVersion or RetryVersion or RangeVersion))
                 return false;
 
             failure = "snapshot-payload-undecodable";
-            if (!GroupSnapshotDecoder.TryDecodeSnapshot(payload, materialize, out snapshot))
+            if (!GroupSnapshotDecoder.TryDecodeSnapshot(payload, materialize, observedVersion, out snapshot))
                 return false;
+            if (rangeCluster is { } cluster && RangeGroupImage.Unpack(snapshot.RangeImage.Span).Cluster != cluster)
+            {
+                snapshot = default;
+                return false;
+            }
 
             failure = null;
             return true;
         }
+
+        internal static byte VersionFor(in GroupSnapshot snapshot) => snapshot switch
+        {
+            { RangeImage.IsEmpty: false } => RangeVersion,
+            { CatalogImage.IsEmpty: false } => CatalogVersion,
+            { RetryCheckpoint.IsEmpty: false } => RetryVersion,
+            _ when GroupSnapshotRoutingKeys.Measure(snapshot.CommittedOutcomes) != 0 => RoutingKeyVersion,
+            { VotingConfiguration: not null } => VotingVersion,
+            _ => SnapshotVersion,
+        };
 
         /// <summary>Computes the exact encoded length of one committed idempotency outcome.</summary>
         /// <param name="record">The outcome to encode.</param>
@@ -535,6 +610,17 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 ? throw new InvalidDataException("Replica snapshot operation identity exceeds maximum encoded length.")
                 : ComputeOutcomeEncodedLength(scopeBytes, operationIdBytes, record.OperationFingerprint.Length, record.OutcomePayload.Length);
         }
+
+        private static long MeasureFloors(in GroupSnapshot snapshot, long routingLength)
+        {
+            if (snapshot.RetryCheckpoint.IsEmpty)
+                return 0;
+
+            var prefix = routingLength == 0 ? sizeof(int) : 0;
+            return !snapshot.CatalogImage.IsEmpty || !GroupRetryHistory.IsValid(snapshot.RetryCheckpoint.Span)
+                ? throw new InvalidDataException("Invalid operation floors in data snapshot.")
+                : sizeof(int) + snapshot.RetryCheckpoint.Length + prefix;
+        }
     }
 
     /// <summary>Higher-level snapshot payload decoding orchestration.</summary>
@@ -543,9 +629,10 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <summary>Decodes the payload fields and committed idempotency outcomes.</summary>
         /// <param name="buffer">The snapshot payload bytes without the trailing checksum.</param>
         /// <param name="materialize">Whether to copy the topology fingerprint and committed outcomes.</param>
+        /// <param name="version">The format specifying the fields retained after the outcomes.</param>
         /// <param name="snapshot">The decoded snapshot when the payload is valid.</param>
         /// <returns><see langword="true" /> when the payload is structurally valid; otherwise <see langword="false" />.</returns>
-        internal static bool TryDecodeSnapshot(ReadOnlySpan<byte> buffer, bool materialize, out GroupSnapshot snapshot)
+        internal static bool TryDecodeSnapshot(ReadOnlySpan<byte> buffer, bool materialize, byte version, out GroupSnapshot snapshot)
         {
             snapshot = default;
             if (!GroupSnapshotPrimitiveReader.TryReadSnapshotHeader(buffer, out var header))
@@ -568,11 +655,20 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 return false;
 
             var outcomeCount = BinaryPrimitives.ReadInt32LittleEndian(buffer[offset..]);
+            if (version == GroupSnapshotCodec.RangeVersion && outcomeCount != 0)
+                return false;
             offset += GroupSnapshotCodec.OutcomeCountLengthPrefixByteCount;
             if (!TryReadOutcomes(buffer, ref offset, outcomeCount, in header, materialize, out var outcomes))
                 return false;
 
-            if (offset != buffer.Length)
+            if (!TryReadRouting(buffer, ref offset, outcomeCount, outcomes, version))
+                return false;
+
+            ReadOnlySpan<byte> floors = default;
+            if (version == GroupSnapshotCodec.RetryVersion && !TryReadFloors(buffer, ref offset, out floors))
+                return false;
+
+            if (!TryDecodeTail(buffer[offset..], version, in header, groupId, out var tail))
                 return false;
 
             var ownedFingerprint = materialize ? BufferEx.CopyToOwned(fingerprint) : null;
@@ -584,8 +680,84 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 header.LastIncludedIndex,
                 header.CommitIndex,
                 outcomes ?? [],
-                header.CapturedUtc);
+                header.CapturedUtc)
+            {
+                RetryCheckpoint = CopySection(floors, materialize),
+                VotingConfiguration = tail.Voting,
+                CatalogImage = CopySection(tail.Catalog, materialize && version == GroupSnapshotCodec.CatalogVersion),
+                RangeImage = CopySection(tail.Catalog, materialize && version == GroupSnapshotCodec.RangeVersion),
+            };
             return true;
+        }
+
+        private static ReadOnlyMemory<byte> CopySection(ReadOnlySpan<byte> bytes, bool materialize) => materialize ? BufferEx.CopyToOwned(bytes) : default;
+
+        private static bool HasCurrentVoting(ReadOnlySpan<byte> bytes, in SnapshotHeader header, out ReplicaVotingRecord? voting) =>
+            ReplicaVotingRecordCodec.TryDecode(bytes, out voting) && voting.IsAtOrBefore(header.LastIncludedIndex, header.LastIncludedTerm);
+
+        private static bool MatchesRange(ReplicaVotingRecord? voting, ReadOnlySpan<byte> catalog, string group, in SnapshotHeader header) =>
+            voting != null && RangeGroupImage.Matches(catalog, group, voting.Index, header.LastIncludedIndex, header.LastIncludedTerm);
+
+        private static bool TryDecodeTail(ReadOnlySpan<byte> tail, byte version, in SnapshotHeader header, string group, out SnapshotTail decoded)
+        {
+            decoded = default;
+            ReadOnlySpan<byte> catalog = default;
+            if (version is GroupSnapshotCodec.CatalogVersion or GroupSnapshotCodec.RangeVersion)
+            {
+                if (!TryReadCatalog(tail, out catalog))
+                    return false;
+                if (version == GroupSnapshotCodec.CatalogVersion && catalog.StartsWith("SQR3"u8))
+                    return false;
+
+                tail = tail[..^(catalog.Length + sizeof(int))];
+            }
+            else if (version is GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.RetryVersion)
+            {
+                if (tail.Length < sizeof(long) || BinaryPrimitives.ReadInt64LittleEndian(tail[^sizeof(long)..]) != 0)
+                    return false;
+
+                tail = tail[..^sizeof(long)];
+            }
+
+            if (!TryReadVoting(tail, version, in header, out var voting))
+                return false;
+
+            if (version == GroupSnapshotCodec.RangeVersion && !MatchesRange(voting, catalog, group, in header))
+                return false;
+
+            decoded = new SnapshotTail(voting, catalog);
+            return true;
+        }
+
+        private static bool TryReadCatalog(ReadOnlySpan<byte> tail, out ReadOnlySpan<byte> catalog)
+        {
+            catalog = default;
+            var end = tail.Length - sizeof(int);
+            if (end <= 0)
+                return false;
+
+            var length = BinaryPrimitives.ReadInt32LittleEndian(tail[end..]);
+            if (length <= 0 || length > end)
+                return false;
+
+            catalog = tail.Slice(end - length, length);
+            return true;
+        }
+
+        private static bool TryReadFloors(ReadOnlySpan<byte> buffer, scoped ref int offset, out ReadOnlySpan<byte> floors)
+        {
+            floors = default;
+            if (buffer.Length - offset < sizeof(int))
+                return false;
+
+            var length = BinaryPrimitives.ReadInt32LittleEndian(buffer[offset..]);
+            offset += sizeof(int);
+            if (length <= 0 || length > buffer.Length - offset)
+                return false;
+
+            floors = buffer.Slice(offset, length);
+            offset += length;
+            return GroupRetryHistory.IsValid(floors);
         }
 
         /// <summary>Reads and validates one committed idempotency outcome from a snapshot payload.</summary>
@@ -668,7 +840,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             int outcomeCount,
             in SnapshotHeader header,
             bool materialize,
-            out IReadOnlyList<GroupIdempotencyRecord>? outcomes)
+            out List<GroupIdempotencyRecord>? outcomes)
         {
             outcomes = null;
             if (outcomeCount < 0)
@@ -689,6 +861,36 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             return true;
         }
 
+        private static bool TryReadRouting(ReadOnlySpan<byte> buffer, scoped ref int offset, int count, List<GroupIdempotencyRecord>? outcomes, byte version)
+        {
+            var hasFloors = version == GroupSnapshotCodec.RetryVersion;
+            return (!hasFloors && version != GroupSnapshotCodec.RoutingKeyVersion) || GroupSnapshotRoutingKeys.TryRead(buffer, ref offset, count, outcomes, hasFloors);
+        }
+
+        private static bool TryReadVoting(ReadOnlySpan<byte> bytes, byte version, in SnapshotHeader header, out ReplicaVotingRecord? voting)
+        {
+            voting = null;
+            return version switch
+            {
+                GroupSnapshotCodec.SnapshotVersion => bytes.IsEmpty,
+                GroupSnapshotCodec.VotingVersion => HasCurrentVoting(bytes, in header, out voting),
+                _ => bytes.IsEmpty || HasCurrentVoting(bytes, in header, out voting),
+            };
+        }
+
+        private readonly ref struct SnapshotTail
+        {
+            internal SnapshotTail(ReplicaVotingRecord? voting, ReadOnlySpan<byte> catalog)
+            {
+                Voting = voting;
+                Catalog = catalog;
+            }
+
+            internal ReadOnlySpan<byte> Catalog { get; }
+
+            internal ReplicaVotingRecord? Voting { get; }
+        }
+
         [Immutable]
         private readonly record struct OutcomeTimes(DateTime Created, DateTime? Resolved, ulong LogIndex, ulong Term);
     }
@@ -701,8 +903,9 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <summary>Encodes a snapshot into a caller-provided buffer of at least the computed payload length.</summary>
         /// <param name="buffer">The destination payload buffer.</param>
         /// <param name="snapshot">The snapshot to encode.</param>
+        /// <param name="version">The selected binary layout.</param>
         /// <exception cref="ArgumentNullException">Thrown when the snapshot group identifier or committed outcomes are null.</exception>
-        internal static void EncodeSnapshot(Span<byte> buffer, in GroupSnapshot snapshot)
+        internal static void EncodeSnapshot(Span<byte> buffer, in GroupSnapshot snapshot, byte version)
         {
             ArgumentNullException.ThrowIfNull(snapshot.GroupId);
             ArgumentNullException.ThrowIfNull(snapshot.CommittedOutcomes);
@@ -730,19 +933,50 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 var outcome = outcomes[i];
                 WriteOutcome(buffer, in outcome, ref offset);
             }
+
+            if (version is GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.RetryVersion)
+                GroupSnapshotRoutingKeys.Write(buffer, ref offset, outcomes);
+
+            if (version == GroupSnapshotCodec.RetryVersion)
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(buffer[offset..], snapshot.RetryCheckpoint.Length);
+                offset += sizeof(int);
+                snapshot.RetryCheckpoint.Span.CopyTo(buffer[offset..]);
+                offset += snapshot.RetryCheckpoint.Length;
+            }
+
+            if (snapshot.VotingConfiguration is { } voting)
+            {
+                var length = ReplicaVotingRecordCodec.Measure(voting);
+                ReplicaVotingRecordCodec.Write(voting, buffer.Slice(offset, length));
+                offset += length;
+            }
+
+            if (version is GroupSnapshotCodec.CatalogVersion or GroupSnapshotCodec.RangeVersion)
+            {
+                var image = version == GroupSnapshotCodec.RangeVersion ? snapshot.RangeImage : snapshot.CatalogImage;
+                image.Span.CopyTo(buffer[offset..]);
+                BinaryPrimitives.WriteInt32LittleEndian(buffer[^sizeof(int)..], image.Length);
+            }
+            else if (version is GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.RetryVersion)
+            {
+                // These formats reserve two zero length fields. Nonzero values are unsupported.
+                buffer[offset..].Clear();
+            }
         }
 
         /// <summary>Writes the snapshot file header: magic, version, and payload length.</summary>
         /// <param name="destination">The destination buffer.</param>
         /// <param name="payloadLength">The payload length in bytes.</param>
+        /// <param name="version">The image format version.</param>
         /// <exception cref="ArgumentException">Thrown when the destination is too small.</exception>
-        internal static void WriteSnapshotFileHeader(Span<byte> destination, int payloadLength)
+        internal static void WriteSnapshotFileHeader(Span<byte> destination, int payloadLength, byte version)
         {
             if (destination.Length < GroupSnapshotCodec.SnapshotHeaderByteCount)
                 throw new ArgumentException("Destination span is too small for the snapshot header.", nameof(destination));
 
             BinaryPrimitives.WriteUInt32LittleEndian(destination, GroupSnapshotCodec.SnapshotMagic);
-            destination[GroupSnapshotCodec.SnapshotMagicByteCount] = GroupSnapshotCodec.SnapshotVersion;
+            destination[GroupSnapshotCodec.SnapshotMagicByteCount] = version;
             BinaryPrimitives.WriteUInt32LittleEndian(destination[GroupSnapshotCodec.SnapshotPayloadLengthOffset..], uint.CreateTruncating(payloadLength));
         }
 

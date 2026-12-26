@@ -29,46 +29,28 @@ internal static class FollowerLogSnapshotRecovery
             if (snapshot == null)
                 return 0UL;
 
-            if (!string.Equals(snapshot.Value.GroupId, owner.GroupId, StringComparison.Ordinal))
-            {
-                owner.Readiness = FollowerLogReadiness.Failed;
-                throw new InvalidDataException($"Replica group '{owner.GroupId}' snapshot belongs to group '{snapshot.Value.GroupId}'.");
-            }
+            var value = snapshot.Value;
+            if (value.RangeImage.IsEmpty == (journal.RangeCluster != null))
+                throw new InvalidDataException("The replica checkpoint belongs to a different storage format.");
 
-            if (FollowerLogSnapshot.SnapshotTopologyMismatch(owner, snapshot.Value) != null)
-            {
-                owner.Readiness = FollowerLogReadiness.Failed;
-                throw new InvalidDataException($"Replica group '{owner.GroupId}' snapshot topology or configuration generation conflicts with durable metadata.");
-            }
+            var range = value.RangeImage.IsEmpty ? null : RangeGroupImage.Unpack(value.RangeImage.Span);
+            if (range != null && (range.Cluster != journal.RangeCluster || !string.Equals(range.Group.ToString("N"), owner.GroupId, StringComparison.Ordinal) ||
+                                  range.Configuration != value.VotingConfiguration?.Index || range.Applied.Index != value.LastIncludedIndex ||
+                                  range.Applied.Term != value.LastIncludedTerm))
+                throw new InvalidDataException("The replica checkpoint cannot authorize this range boundary.");
 
-            // A snapshot whose commit index falls below its included index is malformed: the committed prefix it
-            // claims to cover is internally inconsistent, and adopting its boundary would let LastAppliedIndex
-            // exceed CommitIndex. ReconcileSnapshotMetadataAsync assumes the decoder already rejected this; guard
-            // here so recovery fails readiness before persisting an incoherent watermark, matching
-            // ValidateInstallEligibility on the installation path.
-            if (snapshot.Value.CommitIndex < snapshot.Value.LastIncludedIndex)
-            {
-                owner.Readiness = FollowerLogReadiness.Failed;
-                throw new InvalidDataException(
-                    $"Replica group '{owner.GroupId}' snapshot commit index '{snapshot.Value.CommitIndex}' is below its included index '{snapshot.Value.LastIncludedIndex}'.");
-            }
-
-            // Terms start at 1. A zero-included term collides with the unverifiable-term sentinel used by
-            // TermAtApplied and would make DivergentBoundary discard the entire durable suffix.
-            if (snapshot.Value is { LastIncludedIndex: > 0UL, LastIncludedTerm: 0UL })
-            {
-                owner.Readiness = FollowerLogReadiness.Failed;
-                throw new InvalidDataException($"Replica group '{owner.GroupId}' snapshot included term is zero at index '{snapshot.Value.LastIncludedIndex}'.");
-            }
+            ValidateSnapshot(owner, in value);
 
             // Reconcile and durably persist the snapshot metadata BEFORE mutating in-memory recovery state. If the
             // persisting is canceled (OperationCanceledException, preserved as retryable by PersistMetaOrFailReadinessAsync)
             // or fails, the instance is left without partially restored idempotency/baseline, so a retry of OpenAsync on
             // the same instance cannot operate on inconsistent state. See F37.
             await ReconcileSnapshotMetadataAsync(journal, owner, snapshot.Value, cancellationToken).ConfigureAwait(false);
-            owner.Idempotency.RestoreFromSnapshot(snapshot.Value.CommittedOutcomes, snapshot.Value.CapturedUtc, []);
+            owner.Idempotency.RestoreFromSnapshot(range?.Receipts ?? value.CommittedOutcomes, value.CapturedUtc, []);
+            if (range == null)
+                owner.Idempotency.RetryHistory.Merge(value.RetryCheckpoint.Span);
 
-            owner.RestoreBaseline(new SnapshotBaseline(snapshot.Value.LastIncludedIndex, snapshot.Value.LastIncludedTerm));
+            owner.RestoreBaseline(SnapshotBaseline.From(snapshot.Value));
             journal.SnapshotWalPosition = snapshot.Value.WalPosition;
             return snapshot.Value.LastIncludedIndex;
         }
@@ -131,5 +113,40 @@ internal static class FollowerLogSnapshotRecovery
             : FollowerLogAppend.PersistMetaOrFailReadinessAsync(journal, owner, candidate, cancellationToken);
         await persist.ConfigureAwait(false);
         owner.Meta = candidate;
+    }
+
+    private static void ValidateSnapshot(IFollowerLogContext owner, in GroupSnapshot snapshot)
+    {
+        if (!string.Equals(snapshot.GroupId, owner.GroupId, StringComparison.Ordinal))
+        {
+            owner.Readiness = FollowerLogReadiness.Failed;
+            throw new InvalidDataException($"Replica group '{owner.GroupId}' snapshot belongs to group '{snapshot.GroupId}'.");
+        }
+
+        if (FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot) != null)
+        {
+            owner.Readiness = FollowerLogReadiness.Failed;
+            throw new InvalidDataException($"Replica group '{owner.GroupId}' snapshot topology or configuration generation conflicts with durable metadata.");
+        }
+
+        // A snapshot whose commit index falls below its included index is malformed: the committed prefix it
+        // claims to cover is internally inconsistent, and adopting its boundary would let LastAppliedIndex
+        // exceed CommitIndex. ReconcileSnapshotMetadataAsync assumes the decoder already rejected this; guard
+        // here so recovery fails readiness before persisting an incoherent watermark, matching
+        // ValidateInstallEligibility on the installation path.
+        if (snapshot.CommitIndex < snapshot.LastIncludedIndex)
+        {
+            owner.Readiness = FollowerLogReadiness.Failed;
+            throw new InvalidDataException(
+                $"Replica group '{owner.GroupId}' snapshot commit index '{snapshot.CommitIndex}' is below its included index '{snapshot.LastIncludedIndex}'.");
+        }
+
+        // Terms start at 1. A zero-included term collides with the unverifiable-term sentinel used by
+        // TermAtApplied and would make DivergentBoundary discard the entire durable suffix.
+        if (snapshot is { LastIncludedIndex: > 0UL, LastIncludedTerm: 0UL })
+        {
+            owner.Readiness = FollowerLogReadiness.Failed;
+            throw new InvalidDataException($"Replica group '{owner.GroupId}' snapshot included term is zero at index '{snapshot.LastIncludedIndex}'.");
+        }
     }
 }

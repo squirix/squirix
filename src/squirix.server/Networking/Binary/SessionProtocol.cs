@@ -27,7 +27,12 @@ internal static class SessionProtocol
         return connection => AcceptAsync(connection, auth, services, validator != null, accepted);
     }
 
-    private static async Task AcceptAsync(SessionConnection connection, ConnectionAuthenticationMiddleware authenticate, IServiceProvider services, bool requiresCredentials, byte accepted)
+    private static async Task AcceptAsync(
+        SessionConnection connection,
+        ConnectionAuthenticationMiddleware authenticate,
+        IServiceProvider services,
+        bool requiresCredentials,
+        byte accepted)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed, connection.CloseRequested);
         using var timeout = new TimedCancellation(TimeSpan.FromSeconds(5), TimeProvider.System, stop.Token);
@@ -39,7 +44,14 @@ internal static class SessionProtocol
         var writer = connection.Transport.Output;
         writer.GetSpan(1)[0] = allowed ? accepted : Frames.Rejected;
         writer.Advance(1);
+#if SQUIRIX_RPC_TRACE
+        var trace = AppContext.GetData("Squirix.RpcTrace") as Action<string, int, int, long>;
+        trace?.Invoke("accept", connection.RemoteEndPoint?.Port ?? 0, -1, connection.LocalEndPoint?.Port ?? 0);
+#endif
         _ = await writer.FlushAsync(timeout.Token).ConfigureAwait(false);
+#if SQUIRIX_RPC_TRACE
+        trace?.Invoke("flushed", connection.RemoteEndPoint?.Port ?? 0, -1, connection.LocalEndPoint?.Port ?? 0);
+#endif
         if (!allowed)
             return;
         connection.SupportsExtendedFrames = (mode & Frames.ExtendedMode) != 0;
@@ -47,6 +59,88 @@ internal static class SessionProtocol
             await authenticate.OnConnectionAsync(connection).ConfigureAwait(false);
         else
             await ServeAsync(connection, services, null).ConfigureAwait(false);
+    }
+
+    private static CacheRequestContext CreateRequestContext(
+        SessionConnection connection,
+        IServiceProvider? requestServices,
+        int operationId,
+        CancellationToken cancellationToken)
+    {
+        return new CacheRequestContext
+        {
+            Connection = connection,
+            RequestServices = requestServices,
+            RequestAborted = cancellationToken,
+            Path = CacheOperationPaths.Get(operationId),
+        };
+    }
+
+    private static byte? ParsePreface(ReadOnlySequence<byte> buffer)
+    {
+        Span<byte> preface = stackalloc byte[Frames.PrefaceBytes];
+        buffer.Slice(0, preface.Length).CopyTo(preface);
+        return BinaryPrimitives.ReadUInt32BigEndian(preface) == Frames.Preface ? preface[4] : null;
+    }
+
+    private static async ValueTask<BinaryResponse> ProcessAsync(CallState state, ConnectionPump.RequestFrame frame, ReadOnlyMemory<byte> body, TimeSpan elapsed, Task predecessor)
+    {
+        var timeout = TimeSpan.FromMilliseconds(Math.Min(frame.Control & 0xffff, RpcAttemptTimeout.OperationDeadline.TotalMilliseconds)) - elapsed;
+#if SQUIRIX_RPC_TRACE
+        var trace = AppContext.GetData("Squirix.RpcTrace") as Action<string, int, int, long>;
+        var port = state.Connection.RemoteEndPoint?.Port ?? 0;
+        trace?.Invoke("dispatch", port, frame.Id, timeout.Ticks / TimeSpan.TicksPerMillisecond);
+#endif
+        if (timeout <= TimeSpan.Zero)
+            return new BinaryResponse(FrameStatus.DeadlineExceeded);
+        var operationId = Frames.ReadOperationId(frame.Control);
+        var budget = new ServerDeadlineBudget(TimeProvider.System, timeout, TimeProvider.System.GetTimestamp());
+        using var deadline = state.Deadlines.Start(timeout);
+        var scope = state.Validator?.CreateRequestScope();
+        try
+        {
+            var call = CreateRequestContext(state.Connection, scope?.ServiceProvider, operationId, deadline.Token);
+            if (Unsafe.BitCast<int, BinaryOperation>(operationId) == BinaryOperation.ClusterCall && !TryUnwrapDirect(call, frame.Control, ref body, out operationId))
+                return new BinaryResponse(FrameStatus.InvalidArgument);
+
+            var failure = state.Validator == null ? FrameStatus.Ok : await state.Validator.AuthorizeAsync(state.Connection.Identity!, call, deadline.Token).ConfigureAwait(false);
+            deadline.Token.ThrowIfCancellationRequested();
+            if (failure != FrameStatus.Ok)
+                return new BinaryResponse(failure);
+
+            if (call.ClusterDirectHint == null && !TryReadTrace(call, frame.Control, ref body))
+                return new BinaryResponse(FrameStatus.InvalidArgument);
+
+            var callContext = new CacheRequestDispatcher.Request(call, budget, predecessor, ValueBytes: frame.ValueBytes, ReportUnknownMutationOutcome: call.ClusterDirectHint != null, Names: state.Connection.Names);
+#if SQUIRIX_RPC_TRACE
+            trace?.Invoke("execute", port, frame.Id, operationId);
+#endif
+            var response = await state.Operations.ExecuteAsync(Unsafe.BitCast<int, BinaryOperation>(operationId), body, in callContext).ConfigureAwait(false);
+#if SQUIRIX_RPC_TRACE
+            trace?.Invoke("result", port, frame.Id, Unsafe.BitCast<FrameStatus, int>(response.Status));
+#endif
+            return response;
+        }
+        catch (ServerCallException error)
+        {
+            return new BinaryResponse(error.StatusCode, error.Error);
+        }
+        catch (InvalidDataException)
+        {
+            return new BinaryResponse(FrameStatus.InvalidArgument);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !state.Connection.ConnectionClosed.IsCancellationRequested)
+        {
+            return new BinaryResponse(FrameStatus.DeadlineExceeded);
+        }
+        finally
+        {
+#if SQUIRIX_RPC_TRACE
+            trace?.Invoke("finished", port, frame.Id, deadline.IsCancellationRequested ? 1 : 0);
+#endif
+            if (scope is { } requestScope)
+                await requestScope.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private static async ValueTask<(bool HasPreface, byte Mode)> ReadPrefaceAsync(PipeReader reader, CancellationToken cancellationToken)
@@ -72,13 +166,6 @@ internal static class SessionProtocol
         }
     }
 
-    private static byte? ParsePreface(ReadOnlySequence<byte> buffer)
-    {
-        Span<byte> preface = stackalloc byte[Frames.PrefaceBytes];
-        buffer.Slice(0, preface.Length).CopyTo(preface);
-        return BinaryPrimitives.ReadUInt32BigEndian(preface) == Frames.Preface ? preface[4] : null;
-    }
-
     private static async Task ServeAsync(SessionConnection connection, IServiceProvider services, NativeConnectionAuthenticationValidator? validator)
     {
         if (validator != null && connection.Identity == null)
@@ -100,59 +187,11 @@ internal static class SessionProtocol
             TimeProvider.System,
             connection.ConnectionClosed,
             connection.SupportsExtendedFrames ? services.Require<LargeCacheRequests>() : null);
+#if SQUIRIX_RPC_TRACE
+        pump.TracePort = connection.RemoteEndPoint?.Port ?? 0;
+#endif
         await pump.RunAsync(lifetime.Token).ConfigureAwait(false);
     }
-
-    private static async ValueTask<BinaryResponse> ProcessAsync(CallState state, ConnectionPump.RequestFrame frame, ReadOnlyMemory<byte> body, TimeSpan elapsed, Task predecessor)
-    {
-        var timeout = TimeSpan.FromMilliseconds(Math.Min(frame.Control & 0xffff, RpcAttemptTimeout.OperationDeadline.TotalMilliseconds)) - elapsed;
-        if (timeout <= TimeSpan.Zero)
-            return new BinaryResponse(FrameStatus.DeadlineExceeded);
-        var operationId = Frames.ReadOperationId(frame.Control);
-        var budget = new ServerDeadlineBudget(TimeProvider.System, timeout, TimeProvider.System.GetTimestamp());
-        using var deadline = state.Deadlines.Start(timeout);
-        var scope = state.Validator?.CreateRequestScope();
-        try
-        {
-            var call = CreateRequestContext(state.Connection, scope?.ServiceProvider, operationId, deadline.Token);
-            var failure = state.Validator == null ? FrameStatus.Ok : await state.Validator.AuthorizeAsync(state.Connection.Identity!, call, deadline.Token).ConfigureAwait(false);
-            deadline.Token.ThrowIfCancellationRequested();
-            if (failure != FrameStatus.Ok)
-                return new BinaryResponse(failure);
-
-            if (!TryReadTrace(call, frame.Control, ref body))
-                return new BinaryResponse(FrameStatus.InvalidArgument);
-
-            var callContext = new CacheRequestDispatcher.Request(call, budget, predecessor, ValueBytes: frame.ValueBytes, Names: state.Connection.Names);
-            return await state.Operations.ExecuteAsync(Unsafe.BitCast<int, BinaryOperation>(operationId), body, in callContext).ConfigureAwait(false);
-        }
-        catch (ServerCallException error)
-        {
-            return new BinaryResponse(error.StatusCode, error.Error);
-        }
-        catch (InvalidDataException)
-        {
-            return new BinaryResponse(FrameStatus.InvalidArgument);
-        }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !state.Connection.ConnectionClosed.IsCancellationRequested)
-        {
-            return new BinaryResponse(FrameStatus.DeadlineExceeded);
-        }
-        finally
-        {
-            if (scope is { } requestScope)
-                await requestScope.DisposeAsync().ConfigureAwait(false);
-        }
-    }
-
-    private static CacheRequestContext CreateRequestContext(SessionConnection connection, IServiceProvider? requestServices, int operationId, CancellationToken cancellationToken) =>
-        new()
-        {
-            Connection = connection,
-            RequestServices = requestServices,
-            RequestAborted = cancellationToken,
-            Path = CacheOperationPaths.Get(operationId),
-        };
 
     private static bool TryReadTrace(CacheRequestContext call, int control, ref ReadOnlyMemory<byte> body)
     {
@@ -166,6 +205,20 @@ internal static class SessionProtocol
         call.TraceParent = traced.TraceParent;
         call.TraceState = traced.TraceState.Length == 0 ? null : traced.TraceState;
         body = traced.Payload;
+        return true;
+    }
+
+    private static bool TryUnwrapDirect(CacheRequestContext call, int control, ref ReadOnlyMemory<byte> body, out int operationId)
+    {
+        operationId = 0;
+        if (!TryReadTrace(call, control, ref body))
+            return false;
+
+        var direct = ClusterDirectCall.Parser.ParseBorrowed(body);
+        operationId = Unsafe.BitCast<BinaryOperation, int>(direct.Operation);
+        call.Path = CacheOperationPaths.Get(operationId);
+        call.DirectCall = direct;
+        body = direct.Body;
         return true;
     }
 

@@ -20,7 +20,5 @@ internal static class StaleTermClassifier
     /// <param name="detail">The gRPC status detail string.</param>
     /// <returns>The classification verdict for the status.</returns>
     internal static StaleTermVerdict Classify(FrameStatus statusCode, string? detail) =>
-        statusCode == FrameStatus.FailedPrecondition && string.Equals(detail, RefusalCodes.StaleTerm, StringComparison.Ordinal)
-            ? StaleTermVerdict.Stale
-            : StaleTermVerdict.Current;
+        statusCode == FrameStatus.FailedPrecondition && string.Equals(detail, RefusalCodes.StaleTerm, StringComparison.Ordinal) ? StaleTermVerdict.Stale : StaleTermVerdict.Current;
 }

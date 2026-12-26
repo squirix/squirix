@@ -7,6 +7,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Internal.Cluster.Reliability;
@@ -18,6 +19,33 @@ namespace Squirix.Internal.Cluster.Transport;
 
 internal static class BinaryClientProtocol
 {
+    internal static bool CanReadLargeLookupReply(IWireParser parser, int status) =>
+        status == 0 && (ReferenceEquals(parser, GetDistributedAsyncResponse.Parser) || ReferenceEquals(parser, GetValueAsyncResponse.Parser));
+
+    internal static BinaryClientRequest Capture(BinaryOperation operation, WireMessage request, bool supportsMutationReplay, ClusterDirectHint? direct = null)
+    {
+        // Freeze call-specific trace and mutation identity before handing the immutable request to the writer.
+        // A new gateway attempt reads the current value. A renewal receipt cannot replay the original bytes.
+        // Direct redirects and explicitly identified requests must retain their original identity.
+        var mutationOperationId = direct == null && supportsMutationReplay && request is GetDistributedAsyncRequest { OperationId.Length: 0 }
+            ? RpcOperationIdentity.New()
+            : PrepareMutationIdentity(request, supportsMutationReplay);
+        if (direct is { } hint)
+        {
+            request = new ClusterDirectCall { Operation = operation, Hint = hint, PayloadMessage = request };
+            operation = BinaryOperation.ClusterCall;
+        }
+
+        var control = Unsafe.BitCast<BinaryOperation, int>(operation) << 16;
+        if (Activity.Current is not { IdFormat: ActivityIdFormat.W3C } activity)
+            return new BinaryClientRequest(control, request, -1, mutationOperationId, 0, false);
+        var state = activity.TraceStateString;
+        var parent = activity.Context;
+        request = BinaryTracedRequest.Create(in parent, state is { Length: <= Frames.MaxTraceStateLength } ? state : string.Empty, request);
+        control |= Frames.TracedRequest;
+        return new BinaryClientRequest(control, request, -1, mutationOperationId, 0, false);
+    }
+
     internal static async Task<(TcpClient Socket, Stream Stream, bool Replay, bool Extended)> ConnectAsync(
         Uri endpoint,
         Func<CancellationToken, ValueTask<string>>? provider,
@@ -52,6 +80,27 @@ internal static class BinaryClientProtocol
         return request;
     }
 
+    internal static bool IsOutcomeUnconfirmed(SquirixTransportException? failure) => failure == null ||
+                                                                                     (failure.StatusCode is CacheTransportStatusCode.Unavailable
+                                                                                          or CacheTransportStatusCode.DeadlineExceeded or CacheTransportStatusCode.Cancelled
+                                                                                          or CacheTransportStatusCode.Internal &&
+                                                                                      !string.Equals(
+                                                                                          failure.Status.Detail,
+                                                                                          Frames.OwnerUnreachableDetail,
+                                                                                          StringComparison.Ordinal) &&
+                                                                                      failure.Status is { IsClockRefusal: false, IsAuthorityRefusal: false } &&
+                                                                                      !string.Equals(
+                                                                                          failure.Status.Detail,
+                                                                                          ClusterNativeRedirect.Retry,
+                                                                                          StringComparison.Ordinal) &&
+                                                                                      !string.Equals(
+                                                                                          failure.Status.Detail,
+                                                                                          ClusterNativeRedirect.RouteUnavailable,
+                                                                                          StringComparison.Ordinal));
+
+    internal static BinaryClientReply ParseReply(IWireParser parser, int status, ReadOnlySpan<byte> body) =>
+        status == 0 ? new BinaryClientReply(parser.ParseFrom(body), null) : new BinaryClientReply(null, ReadFailure(status, body));
+
     internal static string? PrepareMutationIdentity(WireMessage request, bool supportsMutationReplay)
     {
         if (request is not CacheMutationRequest mutation)
@@ -69,39 +118,12 @@ internal static class BinaryClientProtocol
         WireMessage request,
         bool supportsMutationReplay,
         bool supportsExtendedFrames = true,
-        byte[]? capture = null)
+        byte[]? capture = null,
+        ClusterDirectHint? direct = null)
     {
-        var captured = Capture(operation, request, supportsMutationReplay);
+        var captured = Capture(operation, request, supportsMutationReplay, direct);
         return captured.Measure(supportsExtendedFrames, capture, capture);
     }
-
-    internal static BinaryClientRequest Capture(BinaryOperation operation, WireMessage request, bool supportsMutationReplay)
-    {
-        // Freeze call-specific trace and mutation identity before handing the immutable request to the writer.
-        var mutationOperationId = PrepareMutationIdentity(request, supportsMutationReplay);
-        var control = Unsafe.BitCast<BinaryOperation, int>(operation) << 16;
-        if (Activity.Current is not { IdFormat: ActivityIdFormat.W3C } activity)
-            return new BinaryClientRequest(control, request, -1, mutationOperationId, 0, false);
-        var state = activity.TraceStateString;
-        var parent = activity.Context;
-        request = BinaryTracedRequest.Create(in parent, state is { Length: <= Frames.MaxTraceStateLength } ? state : string.Empty, request);
-        control |= Frames.TracedRequest;
-        return new BinaryClientRequest(control, request, -1, mutationOperationId, 0, false);
-    }
-
-    internal static bool IsOutcomeUnconfirmed(SquirixTransportException? failure) => failure == null ||
-                                                                                     ((failure.StatusCode is CacheTransportStatusCode.Unavailable
-                                                                                         or CacheTransportStatusCode.DeadlineExceeded or CacheTransportStatusCode.Cancelled
-                                                                                         or CacheTransportStatusCode.Internal) && !string.Equals(
-                                                                                         failure.Status.Detail,
-                                                                                         Frames.OwnerUnreachableDetail,
-                                                                                         StringComparison.Ordinal));
-
-    internal static SquirixTransportException UnknownOutcome(Exception? cause = null) =>
-        new(new CallStatus(CacheTransportStatusCode.Unavailable, CommitOutcomeUnknownDetail.Value, cause));
-
-    internal static BinaryClientReply ParseReply(IWireParser parser, int status, ReadOnlySpan<byte> body) =>
-        status == 0 ? new BinaryClientReply(parser.ParseFrom(body), null) : new BinaryClientReply(null, ReadFailure(status, body));
 
     internal static BinaryClientReply ReadBlockingReply(Stream stream, IWireParser? parser, int status, int size, byte[] scratch, ReadOnlySpan<byte> prefix = default)
     {
@@ -148,31 +170,6 @@ internal static class BinaryClientProtocol
         }
     }
 
-    internal static async ValueTask<BinaryClientReply> ReadPartialReplyAsync(
-        Stream stream,
-        IWireParser parser,
-        int status,
-        int size,
-        byte[] scratch,
-        ReadOnlyMemory<byte> prefix,
-        CancellationToken cancellationToken)
-    {
-        if (CanReadLargeLookupReply(parser, status))
-            return await ReadLargeLookupReplyAsync(stream, parser, size, scratch, cancellationToken, prefix).ConfigureAwait(false);
-
-        var body = ArrayPool<byte>.Shared.Rent(size);
-        try
-        {
-            prefix.CopyTo(body);
-            await stream.ReadExactlyAsync(body.AsMemory(prefix.Length, size - prefix.Length), cancellationToken).ConfigureAwait(false);
-            return ParseReply(parser, status, body.AsSpan(0, size));
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(body);
-        }
-    }
-
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     internal static async ValueTask<BinaryClientReply> ReadLargeLookupReplyAsync(
         Stream stream,
@@ -214,8 +211,42 @@ internal static class BinaryClientProtocol
         }
     }
 
-    internal static bool CanReadLargeLookupReply(IWireParser parser, int status) =>
-        status == 0 && (ReferenceEquals(parser, GetDistributedAsyncResponse.Parser) || ReferenceEquals(parser, GetValueAsyncResponse.Parser));
+    internal static async ValueTask<BinaryClientReply> ReadPartialReplyAsync(
+        Stream stream,
+        IWireParser parser,
+        int status,
+        int size,
+        byte[] scratch,
+        ReadOnlyMemory<byte> prefix,
+        CancellationToken cancellationToken)
+    {
+        if (CanReadLargeLookupReply(parser, status))
+            return await ReadLargeLookupReplyAsync(stream, parser, size, scratch, cancellationToken, prefix).ConfigureAwait(false);
+
+        var body = ArrayPool<byte>.Shared.Rent(size);
+        try
+        {
+            prefix.CopyTo(body);
+            await stream.ReadExactlyAsync(body.AsMemory(prefix.Length, size - prefix.Length), cancellationToken).ConfigureAwait(false);
+            return ParseReply(parser, status, body.AsSpan(0, size));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(body);
+        }
+    }
+
+    internal static bool RequiresConfirmedOutcome(BinaryOperation operation, bool supportsReplay, bool clusterDirect)
+    {
+        // A direct distributed read can commit a sliding renewal. Standalone reads keep their ordinary timeout.
+        return operation == BinaryOperation.GetDistributed
+            ? clusterDirect
+            : (!supportsReplay || clusterDirect) && operation is not (BinaryOperation.GetEntry or BinaryOperation.GetValue or BinaryOperation.GetExpiration
+                or BinaryOperation.ClusterTopology or BinaryOperation.ClusterScan);
+    }
+
+    internal static SquirixTransportException UnknownOutcome(Exception? cause = null) =>
+        new(new CallStatus(CacheTransportStatusCode.Unavailable, CommitOutcomeUnknownDetail.Value, cause));
 
     private static async Task<(TcpClient Socket, Stream Stream, bool Replay, bool Extended)> ConnectAsync(
         Uri endpoint,
@@ -249,20 +280,15 @@ internal static class BinaryClientProtocol
         }
     }
 
-    private static SquirixTransportException ReadFailure(int status, ReadOnlySpan<byte> body)
+    private static SslClientAuthenticationOptions CreateTlsOptions(Uri endpoint, SslClientAuthenticationOptions? tlsOptions)
     {
-        var error = BinaryCallError.Parser.ParseFrom(body);
-        var code = Unsafe.BitCast<int, CacheTransportStatusCode>(status);
-        foreach (var trailer in CollectionsMarshal.AsSpan(error.Trailers))
+        return new SslClientAuthenticationOptions
         {
-            if (string.Equals(trailer.Key, Frames.ErrorCodeTrailer, StringComparison.Ordinal) && string.Equals(trailer.Text, Frames.PayloadTooLargeCode, StringComparison.Ordinal))
-                return new SquirixTransportException(new CallStatus(code, error.Detail, PayloadTooLarge: true));
-        }
-
-        return new SquirixTransportException(new CallStatus(code, error.Detail));
+            TargetHost = endpoint.IdnHost,
+            RemoteCertificateValidationCallback = tlsOptions?.RemoteCertificateValidationCallback,
+            CertificateRevocationCheckMode = tlsOptions?.CertificateRevocationCheckMode ?? X509RevocationMode.NoCheck,
+        };
     }
-
-    private static bool HasOwnedDistributedPayload(IWireParser parser, int status) => status == 0 && ReferenceEquals(parser, GetDistributedAsyncResponse.Parser);
 
     private static bool DecodeDistributedFlag(byte flag) => flag switch
     {
@@ -271,23 +297,7 @@ internal static class BinaryClientProtocol
         _ => throw new InvalidDataException("Malformed binary message."),
     };
 
-    private static SslClientAuthenticationOptions CreateTlsOptions(Uri endpoint, SslClientAuthenticationOptions? tlsOptions)
-    {
-        return new SslClientAuthenticationOptions
-        {
-            TargetHost = endpoint.IdnHost,
-            RemoteCertificateValidationCallback = tlsOptions?.RemoteCertificateValidationCallback,
-            CertificateRevocationCheckMode = tlsOptions?.CertificateRevocationCheckMode ?? System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck,
-        };
-    }
-
-    private static bool SupportsMutationReplay(byte preface) => preface switch
-    {
-        Frames.Accepted => false,
-        Frames.AcceptedWithMutationReplay => true,
-        Frames.Rejected => throw new ConnectionRejectedException { PrefaceRejected = true },
-        _ => throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, "The endpoint does not speak the Squirix cache protocol.")),
-    };
+    private static bool HasOwnedDistributedPayload(IWireParser parser, int status) => status == 0 && ReferenceEquals(parser, GetDistributedAsyncResponse.Parser);
 
     private static async Task<bool> NegotiateAsync(Stream tls, Func<CancellationToken, ValueTask<string>>? provider, bool extended, CancellationToken token)
     {
@@ -313,4 +323,40 @@ internal static class BinaryClientProtocol
             ArrayPool<byte>.Shared.Return(preface);
         }
     }
+
+    private static SquirixTransportException ReadFailure(int status, ReadOnlySpan<byte> body)
+    {
+        var error = BinaryCallError.Parser.ParseFrom(body);
+        var code = Unsafe.BitCast<int, CacheTransportStatusCode>(status);
+        foreach (var trailer in CollectionsMarshal.AsSpan(error.Trailers))
+        {
+            if (string.Equals(trailer.Key, Frames.ErrorCodeTrailer, StringComparison.Ordinal) && string.Equals(trailer.Text, Frames.PayloadTooLargeCode, StringComparison.Ordinal))
+                return new SquirixTransportException(new CallStatus(code, error.Detail, PayloadTooLarge: true));
+
+            if (code == CacheTransportStatusCode.FailedPrecondition && trailer.ValueCase == BinaryCallError.Types.Trailer.ValueOneofCase.Binary &&
+                string.Equals(error.Detail, ClusterNativeRedirect.Detail, StringComparison.Ordinal) &&
+                string.Equals(trailer.Key, ClusterNativeRedirect.Trailer, StringComparison.Ordinal))
+            {
+                try
+                {
+                    var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary);
+                    return new SquirixTransportException(new CallStatus(code, error.Detail, Redirect: redirect));
+                }
+                catch (InvalidDataException)
+                {
+                    return new SquirixTransportException(new CallStatus(CacheTransportStatusCode.DataLoss, "Invalid native range redirect."));
+                }
+            }
+        }
+
+        return new SquirixTransportException(new CallStatus(code, error.Detail));
+    }
+
+    private static bool SupportsMutationReplay(byte preface) => preface switch
+    {
+        Frames.Accepted => false,
+        Frames.AcceptedWithMutationReplay => true,
+        Frames.Rejected => throw new ConnectionRejectedException { PrefaceRejected = true },
+        _ => throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, "The endpoint does not speak the Squirix cache protocol.")),
+    };
 }

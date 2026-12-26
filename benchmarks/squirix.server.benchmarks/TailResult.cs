@@ -46,7 +46,8 @@ internal sealed class TailResult
 
     /// <summary>Gets the leading table cells identifying the scenario.</summary>
     /// <returns>The cells text, with a trailing pipe.</returns>
-    internal string Key() => $"| {(Scenario.NoiseWriters == 0 ? "quiet" : $"{Scenario.NoiseWriters} noisy writers")} | {(Scenario.GroupCommit ? "on" : "off")} | {PayloadLabel()} | {Scenario.Writers} |";
+    internal string Key() =>
+        $"| {(Scenario.NoiseWriters == 0 ? "quiet" : $"{Scenario.NoiseWriters} noisy writers")} | {(Scenario.GroupCommit ? "on" : "off")} | {PayloadLabel()} | {Scenario.Writers} |";
 
     private string PayloadLabel() => Scenario.PayloadBytes >= 1024 ? $"{Scenario.PayloadBytes / 1024} KB" : $"{Scenario.PayloadBytes} B";
 }

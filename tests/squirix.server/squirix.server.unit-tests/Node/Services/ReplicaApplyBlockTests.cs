@@ -16,7 +16,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using TUnit.Mocks.Arguments;
 using TUnit.Mocks.Generated;
-using static Squirix.Server.UnitTests.Node.Services.ReplicaApplyServiceTests;
+using static Squirix.Server.UnitTests.Node.Services.ReplicaApplySetup;
 using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
 
 namespace Squirix.Server.UnitTests.Node.Services;

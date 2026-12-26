@@ -50,23 +50,19 @@ public sealed class Utf8CacheValueTests
         _ = await Assert.That(rejected).IsTrue();
     }
 
-    /// <summary>Durable bytes remain identical, including for an empty string.</summary>
-    /// <param name="input">Text to round-trip.</param>
+    /// <summary>Replacing a local value retains the supplied UTF-8 bytes.</summary>
     [Test]
-    [Arguments("")]
-    [Arguments("abcЖ漢😀")]
-    public async Task Utf8UsesOriginalJournalEncoding(string input)
+    public async Task ReplacementRetainsUtf8Bytes()
     {
-        var expected = new NodeCacheEntry<object?>(input, 13);
-        var stored = new NodeCacheEntry<StoredValue>(StoredValue.FromText(input), 13);
-        var original = new byte[CacheEntryCodec.ComputeEncodedLength(expected)];
-        var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(stored)];
-        CacheEntryCodec.Write(expected, original);
-        CacheEntryCodec.Write(stored, encoded);
-        _ = await Assert.That(encoded.AsSpan().SequenceEqual(original)).IsTrue();
-        _ = await Assert.That(CacheEntryCodec.TryRead<string>(encoded, out var restored, out var consumed)).IsTrue();
-        _ = await Assert.That(consumed).IsEqualTo(encoded.Length);
-        _ = await Assert.That(restored!.Value).IsEqualTo(input);
+        var cache = TestCache.CreateStoredValue(TimeProvider.System);
+        var key = CacheKey.Default("test");
+        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("first")), CancellationToken.None);
+        var value = StoredValue.FromText(new string('x', 4096));
+        cache.Set(key, new NodeCacheEntry<StoredValue>(value), CancellationToken.None);
+        var hit = cache.GetValue(key, CancellationToken.None);
+        _ = await Assert.That(hit.Found).IsTrue();
+        _ = await Assert.That(hit.Value.Bytes).IsSameReferenceAs(value.Bytes);
+        _ = await Assert.That(cache.GetEntry(key, CancellationToken.None)!.Value.Bytes).IsSameReferenceAs(value.Bytes);
     }
 
     /// <summary>Typed journal reads allocate the result string and entry without an intermediate UTF-8 copy.</summary>
@@ -89,21 +85,6 @@ public sealed class Utf8CacheValueTests
         _ = await Assert.That(allocated).IsLessThan((Convert.ToInt64(input.Length) * sizeof(char)) + 1024);
     }
 
-    /// <summary>Replacing a local value retains the supplied UTF-8 bytes.</summary>
-    [Test]
-    public async Task ReplacementRetainsUtf8Bytes()
-    {
-        var cache = TestCache.CreateStoredValue(TimeProvider.System);
-        var key = CacheKey.Default("test");
-        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("first")), CancellationToken.None);
-        var value = StoredValue.FromText(new string('x', 4096));
-        cache.Set(key, new NodeCacheEntry<StoredValue>(value), CancellationToken.None);
-        var hit = cache.GetValue(key, CancellationToken.None);
-        _ = await Assert.That(hit.Found).IsTrue();
-        _ = await Assert.That(hit.Value.Bytes).IsSameReferenceAs(value.Bytes);
-        _ = await Assert.That(cache.GetEntry(key, CancellationToken.None)!.Value.Bytes).IsSameReferenceAs(value.Bytes);
-    }
-
     /// <summary>Updating with encoded text preserves its identity and exposes the new logical string.</summary>
     [Test]
     public async Task UpdateReusesUtf8Bytes()
@@ -121,5 +102,24 @@ public sealed class Utf8CacheValueTests
         _ = await Assert.That(hit.Found).IsTrue();
         _ = await Assert.That(hit.Value.Bytes).IsSameReferenceAs(stored.Bytes);
         _ = await Assert.That(Encoding.UTF8.GetString(hit.Value.Bytes)).IsEqualTo(replacement);
+    }
+
+    /// <summary>Durable bytes remain identical, including for an empty string.</summary>
+    /// <param name="input">Text to round-trip.</param>
+    [Test]
+    [Arguments("")]
+    [Arguments("abcЖ漢😀")]
+    public async Task Utf8UsesOriginalJournalEncoding(string input)
+    {
+        var expected = new NodeCacheEntry<object?>(input, 13);
+        var stored = new NodeCacheEntry<StoredValue>(StoredValue.FromText(input), 13);
+        var original = new byte[CacheEntryCodec.ComputeEncodedLength(expected)];
+        var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(stored)];
+        CacheEntryCodec.Write(expected, original);
+        CacheEntryCodec.Write(stored, encoded);
+        _ = await Assert.That(encoded.AsSpan().SequenceEqual(original)).IsTrue();
+        _ = await Assert.That(CacheEntryCodec.TryRead<string>(encoded, out var restored, out var consumed)).IsTrue();
+        _ = await Assert.That(consumed).IsEqualTo(encoded.Length);
+        _ = await Assert.That(restored!.Value).IsEqualTo(input);
     }
 }

@@ -9,10 +9,10 @@ namespace Squirix.Networking.Scurry;
 
 internal ref struct WireWriter
 {
-    private readonly Span<byte> _destination;
-    private readonly IBufferWriter<byte>? _output;
-    private readonly bool _hasDestination;
     private readonly bool _bounded;
+    private readonly Span<byte> _destination;
+    private readonly bool _hasDestination;
+    private readonly IBufferWriter<byte>? _output;
 
     internal WireWriter(string? mutationOperationId)
     {
@@ -35,9 +35,9 @@ internal ref struct WireWriter
 
     internal bool HasBorrowedBytes { get; private set; }
 
-    internal int Written { get; private set; }
-
     internal string? MutationOperationId { get; }
+
+    internal int Written { get; private set; }
 
     internal static byte[] ToByteArray<T>(T body)
         where T : IWireBody
@@ -49,6 +49,8 @@ internal ref struct WireWriter
         body.Encode(ref writer);
         return bytes;
     }
+
+    internal void Boolean(bool value) => Byte(value ? byte.CreateTruncating(1) : byte.MinValue);
 
     internal void Byte(byte value)
     {
@@ -65,7 +67,108 @@ internal ref struct WireWriter
         Written = checked(Written + 1);
     }
 
-    internal void Boolean(bool value) => Byte(value ? byte.CreateTruncating(1) : byte.MinValue);
+    internal void Bytes(ReadOnlyMemory<byte> value)
+    {
+        Unsigned(ulong.CreateChecked(value.Length));
+        TailBytes(value);
+    }
+
+    internal void Double(double value)
+    {
+        Span<byte> buffer = stackalloc byte[sizeof(double)];
+        BinaryPrimitives.WriteDoubleLittleEndian(buffer, value);
+        Raw(buffer);
+    }
+
+    internal void Duration(TimeSpan value) => Signed(value.Ticks);
+
+    internal void ItemCount(int count, int maximum = WireReader.MaxItems)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(count, maximum);
+        Unsigned(ulong.CreateChecked(count));
+    }
+
+    internal void OperationId(string value)
+    {
+        if (!WireReader.IsCompactId(value))
+        {
+            Text(value, 1);
+            return;
+        }
+
+        Byte(0);
+        if (_hasDestination || _output != null)
+        {
+            Span<byte> bytes = stackalloc byte[16];
+            _ = Convert.FromHexString(value, bytes, out _, out _);
+            Raw(bytes);
+        }
+        else
+        {
+            Written = checked(Written + 16);
+        }
+    }
+
+    internal void Raw(scoped ReadOnlySpan<byte> value)
+    {
+        if (Fits(value.Length))
+        {
+            value.CopyTo(_destination[Written..]);
+        }
+        else if (_output != null)
+        {
+            var rest = value;
+            while (!rest.IsEmpty)
+            {
+                var destination = _output.GetSpan();
+                var length = Math.Min(destination.Length, rest.Length);
+                rest[..length].CopyTo(destination);
+                _output.Advance(length);
+                rest = rest[length..];
+            }
+        }
+
+        Written = checked(Written + value.Length);
+    }
+
+    internal void Signed(long value) => Unsigned(ulong.CreateTruncating((value << 1) ^ (value >> 63)));
+
+    internal void TailBytes(ReadOnlyMemory<byte> value)
+    {
+        if (_bounded || (!_hasDestination && _output == null))
+            HasBorrowedBytes |= !value.IsEmpty;
+        if (!_hasDestination && _output == null)
+        {
+            Written = checked(Written + value.Length);
+        }
+        else if (_output is WireSegments segments && !value.IsEmpty)
+        {
+            segments.Write(value);
+            Written = checked(Written + value.Length);
+        }
+        else
+        {
+            Raw(value.Span);
+        }
+    }
+
+    internal void Text(string value, bool tail = false) => Text(value, 0, tail);
+
+    internal void Timestamp(DateTime value) => Signed(value.Ticks);
+
+    internal void TraceParent(in ActivityContext parent)
+    {
+        if (Fits(WireTraceParent.ByteCount) || _output != null)
+        {
+            var bytes = _output == null ? _destination.Slice(Written, WireTraceParent.ByteCount) : _output.GetSpan(WireTraceParent.ByteCount);
+            WireTraceParent.Write(bytes, in parent);
+            _output?.Advance(WireTraceParent.ByteCount);
+        }
+
+        Written = checked(Written + WireTraceParent.ByteCount);
+    }
+
+    internal void UInt32(uint value) => Unsigned(value);
 
     internal void Unsigned(ulong value)
     {
@@ -91,109 +194,6 @@ internal ref struct WireWriter
         }
 
         Written = checked(Written + length);
-    }
-
-    internal void ItemCount(int count, int maximum = WireReader.MaxItems)
-    {
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(count, maximum);
-        Unsigned(ulong.CreateChecked(count));
-    }
-
-    internal void UInt32(uint value) => Unsigned(value);
-
-    internal void Signed(long value) => Unsigned(ulong.CreateTruncating((value << 1) ^ (value >> 63)));
-
-    internal void Double(double value)
-    {
-        Span<byte> buffer = stackalloc byte[sizeof(double)];
-        BinaryPrimitives.WriteDoubleLittleEndian(buffer, value);
-        Raw(buffer);
-    }
-
-    internal void Duration(TimeSpan value) => Signed(value.Ticks);
-
-    internal void Timestamp(DateTime value) => Signed(value.Ticks);
-
-    internal void Bytes(ReadOnlyMemory<byte> value)
-    {
-        Unsigned(ulong.CreateChecked(value.Length));
-        TailBytes(value);
-    }
-
-    internal void TailBytes(ReadOnlyMemory<byte> value)
-    {
-        if (_bounded || (!_hasDestination && _output == null))
-            HasBorrowedBytes |= !value.IsEmpty;
-        if (!_hasDestination && _output == null)
-        {
-            Written = checked(Written + value.Length);
-        }
-        else if (_output is WireSegments segments && !value.IsEmpty)
-        {
-            segments.Write(value);
-            Written = checked(Written + value.Length);
-        }
-        else
-        {
-            Raw(value.Span);
-        }
-    }
-
-    internal void OperationId(string value)
-    {
-        if (!WireReader.IsCompactId(value))
-        {
-            Text(value, 1);
-            return;
-        }
-
-        Byte(0);
-        if (_hasDestination || _output != null)
-        {
-            Span<byte> bytes = stackalloc byte[16];
-            _ = Convert.FromHexString(value, bytes, out _, out _);
-            Raw(bytes);
-        }
-        else
-        {
-            Written = checked(Written + 16);
-        }
-    }
-
-    internal void TraceParent(in ActivityContext parent)
-    {
-        if (Fits(WireTraceParent.ByteCount) || _output != null)
-        {
-            var bytes = _output == null ? _destination.Slice(Written, WireTraceParent.ByteCount) : _output.GetSpan(WireTraceParent.ByteCount);
-            WireTraceParent.Write(bytes, in parent);
-            _output?.Advance(WireTraceParent.ByteCount);
-        }
-
-        Written = checked(Written + WireTraceParent.ByteCount);
-    }
-
-    internal void Text(string value, bool tail = false) => Text(value, 0, tail);
-
-    internal void Raw(scoped ReadOnlySpan<byte> value)
-    {
-        if (Fits(value.Length))
-        {
-            value.CopyTo(_destination[Written..]);
-        }
-        else if (_output != null)
-        {
-            var rest = value;
-            while (!rest.IsEmpty)
-            {
-                var destination = _output.GetSpan();
-                var length = Math.Min(destination.Length, rest.Length);
-                rest[..length].CopyTo(destination);
-                _output.Advance(length);
-                rest = rest[length..];
-            }
-        }
-
-        Written = checked(Written + value.Length);
     }
 
     private readonly bool Fits(int bytes) => _hasDestination && (!_bounded || bytes <= _destination.Length - Written);

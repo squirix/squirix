@@ -20,6 +20,29 @@ internal static class Program
 {
     private const string IsolationSharedKey = "shared-key";
 
+    private static string ConfigureJwtAuthentication()
+    {
+        const string issuer = "external-package-smoke";
+        const string audience = "squirix-cache";
+        var key = RandomNumberGenerator.GetBytes(32);
+        Environment.SetEnvironmentVariable("SQUIRIX_JWT_AUTHORITY", null);
+        Environment.SetEnvironmentVariable("SQUIRIX_JWT_ISSUER", issuer);
+        Environment.SetEnvironmentVariable("SQUIRIX_JWT_AUDIENCE", audience);
+        Environment.SetEnvironmentVariable("SQUIRIX_JWT_SIGNING_KEY", Convert.ToBase64String(key));
+
+        var credentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha256);
+        var now = DateTime.UtcNow;
+        var token = new JwtSecurityToken(issuer, audience, notBefore: now, expires: now.AddMinutes(5), signingCredentials: credentials);
+        return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    private static async ValueTask<string> GetTokenAsync(string bearerToken, CancellationToken cancellationToken)
+    {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        cancellationToken.ThrowIfCancellationRequested();
+        return bearerToken;
+    }
+
     private static async Task<Uri> LoadConfiguredEndpointAsync(CancellationToken cancellationToken)
     {
         var json = await File.ReadAllTextAsync("appsettings.json", cancellationToken).ConfigureAwait(false);
@@ -98,48 +121,6 @@ internal static class Program
             throw new InvalidOperationException("A fresh HybridCache instance did not read the value from Squirix.");
     }
 
-    private static string ConfigureJwtAuthentication()
-    {
-        const string issuer = "external-package-smoke";
-        const string audience = "squirix-cache";
-        var key = RandomNumberGenerator.GetBytes(32);
-        Environment.SetEnvironmentVariable("SQUIRIX_JWT_AUTHORITY", null);
-        Environment.SetEnvironmentVariable("SQUIRIX_JWT_ISSUER", issuer);
-        Environment.SetEnvironmentVariable("SQUIRIX_JWT_AUDIENCE", audience);
-        Environment.SetEnvironmentVariable("SQUIRIX_JWT_SIGNING_KEY", Convert.ToBase64String(key));
-
-        var credentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha256);
-        var now = DateTime.UtcNow;
-        var token = new JwtSecurityToken(issuer, audience, notBefore: now, expires: now.AddMinutes(5), signingCredentials: credentials);
-        return new JwtSecurityTokenHandler().WriteToken(token);
-    }
-
-    private static async ValueTask<string> GetTokenAsync(string bearerToken, CancellationToken cancellationToken)
-    {
-        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding | ConfigureAwaitOptions.ContinueOnCapturedContext);
-        cancellationToken.ThrowIfCancellationRequested();
-        return bearerToken;
-    }
-
-    [SuppressMessage("Usage", "MA0045", Justification = "The smoke test exercises the synchronous IDistributedCache contract.")]
-    private static void RunSyncOperations(IDistributedCache distributed)
-    {
-        var previous = SynchronizationContext.Current;
-        SynchronizationContext.SetSynchronizationContext(new RejectPostingContext());
-        try
-        {
-            distributed.Set("sync", [42], new DistributedCacheEntryOptions());
-            if (!distributed.Get("sync").AsSpan().SequenceEqual(new byte[] { 42 }))
-                throw new InvalidOperationException("A synchronous warm Get changed the payload.");
-
-            distributed.Remove("sync");
-        }
-        finally
-        {
-            SynchronizationContext.SetSynchronizationContext(previous);
-        }
-    }
-
     private static async Task RunExpirationAsync(ISquirixClient client, CancellationToken ct)
     {
         var cache = await client.GetCacheAsync<string>("smoke-expiration", ct).ConfigureAwait(false);
@@ -160,6 +141,25 @@ internal static class Program
         var v2 = (await b.GetValueAsync(IsolationSharedKey, ct).ConfigureAwait(false)).Value;
         if (!string.Equals(v1, "from-a", StringComparison.Ordinal) || !string.Equals(v2, "from-b", StringComparison.Ordinal))
             throw new InvalidOperationException("Named cache isolation failed.");
+    }
+
+    [SuppressMessage("Usage", "MA0045", Justification = "The smoke test exercises the synchronous IDistributedCache contract.")]
+    private static void RunSyncOperations(IDistributedCache distributed)
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new RejectPostingContext());
+        try
+        {
+            distributed.Set("sync", [42], new DistributedCacheEntryOptions());
+            if (!distributed.Get("sync").AsSpan().SequenceEqual(new byte[] { 42 }))
+                throw new InvalidOperationException("A synchronous warm Get changed the payload.");
+
+            distributed.Remove("sync");
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

@@ -10,15 +10,15 @@ namespace Squirix.Server.Acorin.Layout;
 /// <typeparam name="T">The stored value type.</typeparam>
 internal sealed class PackedSlotPage<T>
 {
-    private const int SmallestPage = 256;
     private const int LargestRecord = 16384;
+    private const int SmallestPage = 256;
     private readonly string _namespace;
-    private PageLayout _layout;
-    private string?[]? _namespaces;
+    private int _end;
     private SlotPayload<T>[]? _fallback;
     private int _fallbackCount;
-    private int _end;
+    private PageLayout _layout;
     private int _live;
+    private string?[]? _namespaces;
 
     private PackedSlotPage(PageLayout layout, string primaryNamespace)
     {
@@ -48,6 +48,16 @@ internal sealed class PackedSlotPage<T>
         return packed;
     }
 
+    /// <summary>Reclaims sparse storage before unlinking so that removal itself needs no allocation.</summary>
+    /// <param name="slot">The occupant scheduled for removal.</param>
+    internal void PrepareRemove(int slot)
+    {
+        var remaining = _live - Size(_layout.Read(slot));
+        if (_layout.Bytes.Length > SmallestPage && remaining < _layout.Bytes.Length / 4 && _live < _layout.Bytes.Length / 2)
+            Rebuild(_live);
+        _layout.PrepareWrite(0);
+    }
+
     internal SlotPayload<T> Read(int slot)
     {
         // Buffer and range directory belong to the same generation across relocation.
@@ -58,6 +68,14 @@ internal sealed class PackedSlotPage<T>
         var ns = Volatile.Read(ref _namespaces)?[slot] ?? _namespace;
         var record = SlotValue.FromPage(SlotValueKind.Binary, layout.Bytes, Offset(range), Size(range), true);
         return new SlotPayload<T>(new SlotKey(ns, string.Empty), SlotPayload<T>.AsGeneric(record));
+    }
+
+    internal void Remove(int slot)
+    {
+        _live -= Size(_layout.Read(slot));
+        _layout.Set(slot, 0);
+        ClearFallback(slot);
+        _namespaces?[slot] = null;
     }
 
     internal void Write(int slot, SlotPayload<T> payload)
@@ -86,48 +104,6 @@ internal sealed class PackedSlotPage<T>
         ClearFallback(slot);
     }
 
-    internal void Remove(int slot)
-    {
-        _live -= Size(_layout.Read(slot));
-        _layout.Set(slot, 0);
-        ClearFallback(slot);
-        _namespaces?[slot] = null;
-    }
-
-    /// <summary>Reclaims sparse storage before unlinking so that removal itself needs no allocation.</summary>
-    /// <param name="slot">The occupant scheduled for removal.</param>
-    internal void PrepareRemove(int slot)
-    {
-        var remaining = _live - Size(_layout.Read(slot));
-        if (_layout.Bytes.Length > SmallestPage && remaining < _layout.Bytes.Length / 4 && _live < _layout.Bytes.Length / 2)
-            Rebuild(_live);
-        _layout.PrepareWrite(0);
-    }
-
-    private static long Range(int offset, int size) => (long.CreateChecked(offset) << 32) | uint.CreateChecked(size);
-
-    private static int Size(long range) => int.CreateTruncating(range);
-
-    private static int Offset(long range) => int.CreateChecked(range >> 32);
-
-    private static void MeasureRecords(SlotPayload<T>[] plain, int offset, SlotPayload<T> incoming, Span<int> sizes, Span<int> keyLengths)
-    {
-        for (var i = 0; i < plain.Length; i++)
-        {
-            var payload = i == offset ? incoming : plain[i];
-            sizes[i] = RecordSize(payload.Key.Key, SlotPayload<T>.AsStored(payload.Value), out keyLengths[i]);
-        }
-    }
-
-    private static int RecordSize(string key, in SlotValue original, out int keyLength)
-    {
-        keyLength = KeyLength(key);
-        if (keyLength < 0 || original.IsReference || original.EstimatedPayloadBytes > LargestRecord)
-            return 0;
-        var size = sizeof(ushort) + keyLength + PackedValue.EncodedLength(in original);
-        return size <= LargestRecord ? size : 0;
-    }
-
     private static int KeyLength(string key)
     {
         if (key.Length > LargestRecord)
@@ -143,6 +119,39 @@ internal sealed class PackedSlotPage<T>
         }
     }
 
+    private static void MeasureRecords(SlotPayload<T>[] plain, int offset, SlotPayload<T> incoming, Span<int> sizes, Span<int> keyLengths)
+    {
+        for (var i = 0; i < plain.Length; i++)
+        {
+            var payload = i == offset ? incoming : plain[i];
+            sizes[i] = RecordSize(payload.Key.Key, SlotPayload<T>.AsStored(payload.Value), out keyLengths[i]);
+        }
+    }
+
+    private static int Offset(long range) => int.CreateChecked(range >> 32);
+
+    private static long Range(int offset, int size) => (long.CreateChecked(offset) << 32) | uint.CreateChecked(size);
+
+    private static int RecordSize(string key, in SlotValue original, out int keyLength)
+    {
+        keyLength = KeyLength(key);
+        if (keyLength < 0 || original.IsReference || original.EstimatedPayloadBytes > LargestRecord)
+            return 0;
+        var size = sizeof(ushort) + keyLength + PackedValue.EncodedLength(in original);
+        return size <= LargestRecord ? size : 0;
+    }
+
+    private static int Size(long range) => int.CreateTruncating(range);
+
+    private void ClearFallback(int slot)
+    {
+        if (_fallback?[slot].Key.Key == null)
+            return;
+        _fallback[slot] = default;
+        if (--_fallbackCount == 0)
+            Volatile.Write(ref _fallback, null);
+    }
+
     private void Encode(int slot, SlotPayload<T> payload, int keyLength, Span<byte> record)
     {
         var primary = string.Equals(_namespace, payload.Key.Namespace, StringComparison.Ordinal);
@@ -154,29 +163,6 @@ internal sealed class PackedSlotPage<T>
         var value = SlotPayload<T>.AsStored(payload.Value);
         PackedValue.Write(record[(sizeof(ushort) + keyLength)..], in value);
         _namespaces?[slot] = primary ? null : payload.Key.Namespace;
-    }
-
-    private void StoreFallback(int slot, SlotPayload<T> payload)
-    {
-        var fallback = _fallback;
-        if (fallback == null)
-        {
-            fallback = new SlotPayload<T>[_layout.Slots];
-            Volatile.Write(ref _fallback, fallback);
-        }
-
-        if (fallback[slot].Key.Key == null)
-            _fallbackCount++;
-        fallback[slot] = payload;
-    }
-
-    private void ClearFallback(int slot)
-    {
-        if (_fallback?[slot].Key.Key == null)
-            return;
-        _fallback[slot] = default;
-        if (--_fallbackCount == 0)
-            Volatile.Write(ref _fallback, null);
     }
 
     private void Rebuild(int capacity)
@@ -199,12 +185,28 @@ internal sealed class PackedSlotPage<T>
         Volatile.Write(ref _layout, next);
     }
 
-    /// <summary>Sealed pages derive immutable ranges from record lengths. On mutation, equal-length records need only a position;
-    /// arbitrary replacements use atomic offset/length pairs. Readers may retain slices from any published buffer.</summary>
+    private void StoreFallback(int slot, SlotPayload<T> payload)
+    {
+        var fallback = _fallback;
+        if (fallback == null)
+        {
+            fallback = new SlotPayload<T>[_layout.Slots];
+            Volatile.Write(ref _fallback, fallback);
+        }
+
+        if (fallback[slot].Key.Key == null)
+            _fallbackCount++;
+        fallback[slot] = payload;
+    }
+
+    /// <summary>
+    /// Sealed pages derive immutable ranges from record lengths. On mutation, equal-length records need only a position;
+    /// arbitrary replacements use atomic offset/length pairs. Readers may retain slices from any published buffer.
+    /// </summary>
     private sealed class PageLayout
     {
-        private readonly int _stride;
         private readonly int[]? _ends;
+        private readonly int _stride;
         private ushort[]? _positions;
         private long[]? _ranges;
 
@@ -238,30 +240,11 @@ internal sealed class PackedSlotPage<T>
             Bytes = GC.AllocateUninitializedArray<byte>(Math.Max(SmallestPage, capacity + (capacity / 4)));
         }
 
-        internal int Slots { get; }
-
         internal byte[] Bytes { get; }
 
         internal int FixedSize => _ends == null && _ranges == null ? _stride : 0;
 
-        internal long Read(int slot)
-        {
-            if (Volatile.Read(ref _ranges) is { } ranges)
-                return Volatile.Read(ref ranges[slot]);
-            if (Volatile.Read(ref _positions) is not { } positions)
-                return InitialRange(slot);
-
-            var position = Volatile.Read(ref positions[slot]);
-            return position == 0 ? 0 : Range((position - 1) * _stride, _stride);
-        }
-
-        internal void Set(int slot, long range)
-        {
-            if (_ranges is { } ranges)
-                Volatile.Write(ref ranges[slot], range);
-            else
-                Volatile.Write(ref _positions![slot], ushort.CreateChecked(range == 0 ? 0 : (Offset(range) / _stride) + 1));
-        }
+        internal int Slots { get; }
 
         internal void PrepareWrite(int size)
         {
@@ -284,6 +267,25 @@ internal sealed class PackedSlotPage<T>
             for (var i = 0; i < ranges.Length; i++)
                 ranges[i] = Read(i);
             Volatile.Write(ref _ranges, ranges);
+        }
+
+        internal long Read(int slot)
+        {
+            if (Volatile.Read(ref _ranges) is { } ranges)
+                return Volatile.Read(ref ranges[slot]);
+            if (Volatile.Read(ref _positions) is not { } positions)
+                return InitialRange(slot);
+
+            var position = Volatile.Read(ref positions[slot]);
+            return position == 0 ? 0 : Range((position - 1) * _stride, _stride);
+        }
+
+        internal void Set(int slot, long range)
+        {
+            if (_ranges is { } ranges)
+                Volatile.Write(ref ranges[slot], range);
+            else
+                Volatile.Write(ref _positions![slot], ushort.CreateChecked(range == 0 ? 0 : (Offset(range) / _stride) + 1));
         }
 
         private long InitialRange(int slot)

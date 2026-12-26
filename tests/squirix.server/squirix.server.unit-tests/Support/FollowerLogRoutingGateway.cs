@@ -39,14 +39,14 @@ internal sealed class FollowerLogRoutingGateway : IReplicaRpcGateway
     /// <summary>Gets the requests without entries that reached the transport, as the node, predecessor index, and leader commit index, in arrival order.</summary>
     internal Channel<(string Node, ulong PrevLogIndex, ulong CommitIndex)> Heartbeats { get; } = Channel.CreateUnbounded<(string Node, ulong PrevLogIndex, ulong CommitIndex)>();
 
-    /// <summary>Gets the node and refusal code of every batch a follower log refused.</summary>
-    internal ConcurrentQueue<(string Node, string Refusal)> Refusals { get; } = new();
-
     /// <summary>Gets a task that completes when the parked call observed its cancellation.</summary>
     internal Task ParkCanceled => _parkCanceled.Task;
 
     /// <summary>Gets a task that completes when a call parked.</summary>
     internal Task Parked => _parked.Task;
+
+    /// <summary>Gets the node and refusal code of every batch a follower log refused.</summary>
+    internal ConcurrentQueue<(string Node, string Refusal)> Refusals { get; } = new();
 
     public async Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
     {
@@ -70,7 +70,13 @@ internal sealed class FollowerLogRoutingGateway : IReplicaRpcGateway
             }
         }
 
-        var request = new FollowerLogAppendRequest(batch.LeaderNodeId, batch.LeaderTerm, batch.PrevLogIndex, batch.PrevLogTerm, batch.LeaderCommitIndex, new ReadOnlyMemory<FollowerLogEntry>([.. records]));
+        var request = new FollowerLogAppendRequest(
+            batch.LeaderNodeId,
+            batch.LeaderTerm,
+            batch.PrevLogIndex,
+            batch.PrevLogTerm,
+            batch.LeaderCommitIndex,
+            new ReadOnlyMemory<FollowerLogEntry>([.. records]));
         var result = await _logs[nodeId].AppendAsync(request, cancellationToken).ConfigureAwait(false);
         if (result.Success)
             RecordAppended(nodeId, result.LastLogIndex);

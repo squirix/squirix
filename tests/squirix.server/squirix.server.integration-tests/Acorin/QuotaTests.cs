@@ -27,7 +27,10 @@ public sealed class QuotaTests : NodeIntegrationTestBase
         {
             UsePersistence = true,
             ServicesConfigure = static services => services.RemoveAll<PayloadStore>()
-                .AddSingleton(static _ => PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), 128L << 20, true)),
+                                                           .AddSingleton(static _ => PayloadStore.Create(
+                                                                new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance),
+                                                                128L << 20,
+                                                                true)),
         };
 
         await using var cluster = await StartClusterAsync(nodeId, options, cancellationToken);

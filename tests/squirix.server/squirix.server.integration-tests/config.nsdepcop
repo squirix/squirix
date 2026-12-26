@@ -18,6 +18,7 @@
   The design-time protocol model is reachable only from Cluster.Replication model-conformance tests.
 -->
 <NsDepCopConfig IsEnabled="true"
+                InheritanceDepth="2"
                 ChildCanDependOnParentImplicitly="true"
                 CheckAssemblyDependencies="true">
 

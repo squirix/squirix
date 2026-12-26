@@ -16,17 +16,17 @@ namespace Squirix.Server.Node.Services;
 
 /// <summary>The committers of the replica groups this node leads: fixed for the node lifetime, or handed over by the election.</summary>
 /// <remarks>
-/// <para>
-/// A write reaches the committer of the group that owns its key: the group named by the original owner of the key. A key of a group this
-/// node does not lead is refused as a stale owner, so nothing of it is appended. While the node leads only its own group statically, every
-/// key that reaches this set is owned by it (the ownership guard above refuses the others), so the owner is not looked up again.
-/// </para>
-/// <para>
-/// With automatic failover the set starts empty and is the leadership the election drivers hand won terms to. The committer of a group
-/// is created on its first promotion and kept for the node lifetime; a promotion adds it to the led groups and a retirement removes it,
-/// each as a new snapshot. A write is admitted only while the leader table reports local authority for its group, so a leader whose
-/// leader-term entry is not committed yet, or that a higher term deposed, refuses it like a stale owner.
-/// </para>
+///     <para>
+///     A write reaches the committer of the group that owns its key: the group named by the original owner of the key. A key of a group this
+///     node does not lead is refused as a stale owner, so nothing of it is appended. While the node leads only its own group statically, every
+///     key that reaches this set is owned by it (the ownership guard above refuses the others), so the owner is not looked up again.
+///     </para>
+///     <para>
+///     With automatic failover the set starts empty and is the leadership the election drivers hand won terms to. The committer of a group
+///     is created on its first promotion and kept for the node lifetime; a promotion adds it to the led groups and a retirement removes it,
+///     each as a new snapshot. A write is admitted only while the leader table reports local authority for its group, so a leader whose
+///     leader-term entry is not committed yet, or that a higher term deposed, refuses it like a stale owner.
+///     </para>
 /// </remarks>
 [ThreadSafe]
 internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposable
@@ -102,8 +102,17 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
     /// <summary>Gets the committers of the led groups: a snapshot, which a promotion or a retirement replaces.</summary>
     internal IReadOnlyList<ReplicaGroupCommitter> LedCommitters => Snapshot().Committers;
 
+    /// <summary>Gets a value indicating whether the fixed local group has already passed its one-time seed check.</summary>
+    internal bool OwnSeeded => Volatile.Read(ref _ownSeeded);
+
     /// <summary>Gets the leaderships the election starts, in order, for the readiness service; <see langword="null" /> when the led set is fixed.</summary>
     internal ChannelReader<ReplicaPromotion>? Promotions => _promotions?.Reader;
+
+    /// <inheritdoc />
+    public ReplicaAppendProgress AppendProgress(string groupId) => Created(groupId)?.AppendProgress() ?? default;
+
+    /// <inheritdoc />
+    public ReplicaApplyProgress ApplyProgress(string groupId) => Created(groupId)?.ApplyProgress() ?? default;
 
     /// <inheritdoc />
     /// <remarks>
@@ -129,6 +138,46 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
     }
 
     /// <inheritdoc />
+    public async Task<bool> FenceTransferAsync(
+        string groupId,
+        ulong term,
+        CancellationToken cancellationToken,
+        (ReplicaVotingRecord Voting, int Slot)? startup = null,
+        RangeVoluntaryTransfer? voluntary = null)
+    {
+        if (Created(groupId) is not { } committer)
+            return false;
+
+        using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
+        if (startup is not { } candidate)
+            return voluntary == null && committer.FenceTransfer(term);
+
+        if (committer.Election is not { } state || !committer.Registry.TryGetLog(groupId, out var log))
+            return false;
+
+        var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        if (voluntary == null)
+        {
+            if (await log.GetTermAtAsync(candidate.Voting.Index + 1, cancellationToken).ConfigureAwait(false) != term)
+                return false;
+        }
+        else if (voluntary.Term != term || !string.Equals(voluntary.Source, _selfId, StringComparison.Ordinal) ||
+                 !string.Equals(voluntary.GroupId, groupId, StringComparison.Ordinal) || candidate.Voting.IsJoint || candidate.Voting.Index != voluntary.Configuration ||
+                 candidate.Voting.Members.IndexOf(voluntary.Target) != candidate.Slot || !candidate.Voting.CanVote(voluntary.Target) ||
+                 status.CommitIndex < candidate.Voting.Index || state.ApplyBlock.IsBlocked || !voluntary.Authorized)
+        {
+            return false;
+        }
+
+        var leaderSlot = candidate.Voting.Members.IndexOf(_selfId);
+        var recent = state.Options.ElectionTimeout;
+        return state.HasAuthority && state.HighestObservedTerm == term && status.CurrentTerm == term && (voluntary != null || status.CommitIndex > candidate.Voting.Index) &&
+               ReplicaVotingRecord.Matches(candidate.Voting, status.VotingConfiguration) && leaderSlot >= 0 && state.HasQuorumContact(leaderSlot, recent) &&
+               state.ElectableContacts.CanStand(candidate.Slot, recent) && committer.ReadCoordinator()?.MatchIndexFor(candidate.Slot) >= status.LastLogIndex &&
+               committer.FenceTransfer(term);
+    }
+
+    /// <inheritdoc />
     public Task HeartbeatAsync(string groupId, CancellationToken cancellationToken)
     {
         Created(groupId)?.RunningPipeline?.Heartbeat();
@@ -136,23 +185,7 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
     }
 
     /// <inheritdoc />
-    public ReplicaApplyProgress ApplyProgress(string groupId) => Created(groupId)?.ApplyProgress() ?? default;
-
-    /// <inheritdoc />
-    public async Task<bool> FenceTransferAsync(string groupId, ulong term, CancellationToken cancellationToken)
-    {
-        if (Created(groupId) is not { } committer)
-            return false;
-
-        using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
-        return committer.FenceTransfer(term);
-    }
-
-    /// <inheritdoc />
     public ulong? MatchIndex(string groupId, int slot) => Created(groupId)?.ReadCoordinator()?.MatchIndexFor(slot);
-
-    /// <inheritdoc />
-    public ReplicaAppendProgress AppendProgress(string groupId) => Created(groupId)?.AppendProgress() ?? default;
 
     /// <inheritdoc />
     /// <exception cref="InvalidOperationException">The led set is fixed, or the group still leads another term.</exception>
@@ -190,6 +223,11 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
         return retired;
     }
 
+    /// <summary>Reads the running commit coordinator of a group, without the commit gate.</summary>
+    /// <param name="groupId">Replica group identifier.</param>
+    /// <returns>The coordinator, or <see langword="null" /> when this node has no committer for the group or none runs.</returns>
+    internal ReplicaCommitCoordinator? CoordinatorFor(string groupId) => Created(groupId)?.ReadCoordinator();
+
     /// <summary>Refuses a read of the group this node leads statically while its copy is not complete.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes once the read may be served; it completes at once when the led set is handed over by election, whose reads are fenced.</returns>
@@ -197,10 +235,11 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
     /// <remarks>A copy never becomes unseeded again, so the first complete status is remembered and later reads cost nothing.</remarks>
     internal async ValueTask EnsureSeededAsync(CancellationToken cancellationToken)
     {
-        if (_ownOnly == null || Volatile.Read(ref _ownSeeded))
+        if (_ownOnly == null || OwnSeeded)
             return;
 
-        var seeded = _ownOnly.Registry.TryGetLog(_ownOnly.GroupId, out var log) && (await log.GetStatusAsync(cancellationToken).ConfigureAwait(false)).MemberState == GroupMemberState.Complete;
+        var seeded = _ownOnly.Registry.TryGetLog(_ownOnly.GroupId, out var log) &&
+                     (await log.GetStatusAsync(cancellationToken).ConfigureAwait(false)).MemberState == GroupMemberState.Complete;
         if (!seeded)
             throw ServerOpContract.NoLeaderAuthority();
 
@@ -212,11 +251,6 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
     /// <returns>The committer, or <see langword="null" /> when this node does not lead the group or has no authority in it.</returns>
     internal ReplicaGroupCommitter? FindAuthorized(string groupId) =>
         Snapshot().ByGroup.GetValueOrDefault(groupId) is { } committer && _authority?.HasLocalAuthority(groupId, out _) != false ? committer : null;
-
-    /// <summary>Reads the running commit coordinator of a group, without the commit gate.</summary>
-    /// <param name="groupId">Replica group identifier.</param>
-    /// <returns>The coordinator, or <see langword="null" /> when this node has no committer for the group or none runs.</returns>
-    internal ReplicaCommitCoordinator? CoordinatorFor(string groupId) => Created(groupId)?.ReadCoordinator();
 
     /// <summary>Gets the committer of a led group.</summary>
     /// <param name="groupId">Replica group identifier.</param>
@@ -246,8 +280,7 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
     /// <param name="key">User key of the operation.</param>
     /// <returns><see langword="true" /> while a member of the group, led by this node, reports critical pressure; a key of a group this node may not write to has none.</returns>
     /// <remarks>Never throws: the refusal of a group this node may not write to is the commit's, not the admission's.</remarks>
-    internal bool HasMemberPressure(string cacheName, string key) =>
-        (_ownOnly ?? FindAuthorized(_owners.GetOwner(cacheName, key)))?.HasMemberPressure() == true;
+    internal bool HasMemberPressure(string cacheName, string key) => (_ownOnly ?? FindAuthorized(_owners.GetOwner(cacheName, key)))?.HasMemberPressure() == true;
 
     /// <summary>Tells whether this node leads a group.</summary>
     /// <param name="groupId">Replica group identifier.</param>

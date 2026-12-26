@@ -159,7 +159,8 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         await using (var harness = await Harness.CreateAsync(Dir, clock, cancellationToken))
         {
             var seeding = harness.CreateDecorator(harness.Real);
-            _ = await Assert.That(await seeding.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v"), cancellationToken)).IsTrue();
+            _ = await Assert.That(await seeding.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v"), cancellationToken))
+                            .IsTrue();
             var cache = harness.CreateDecorator(CreateDelayingInner(harness.Real, clock));
             _ = await Assert.That(await cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), Ttl, cancellationToken)).IsTrue();
             await AssertMemoryDeadlineAsync(harness.Physical, cancellationToken);
@@ -177,7 +178,8 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         await using (var harness = await Harness.CreateAsync(Dir, clock, cancellationToken))
         {
             var cache = harness.CreateDecorator(harness.Real);
-            _ = await Assert.That(await cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v"), cancellationToken)).IsTrue();
+            _ = await Assert.That(await cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v"), cancellationToken))
+                            .IsTrue();
             _ = await Assert.That(await cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), Ttl, cancellationToken)).IsTrue();
             await AssertMemoryDeadlineAsync(harness.Physical, cancellationToken);
         }
@@ -209,16 +211,14 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
 
     private static async Task AssertMemoryDeadlineAsync(ICacheOwner<string> physical, CancellationToken cancellationToken)
     {
-        var entry = physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.ExpiresUtc).IsEqualTo(Start.UtcDateTime.Add(Ttl));
+        var entry = await Assert.That(physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.ExpiresUtc).IsEqualTo(Start.UtcDateTime.Add(Ttl));
     }
 
     private static async Task AssertMemoryTaggedAsync(ICacheOwner<string> physical, CancellationToken cancellationToken)
     {
-        var memory = physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(memory).IsNotNull();
-        _ = await Assert.That(memory!.Version).IsEqualTo(3);
+        var memory = await Assert.That(physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(memory.Version).IsEqualTo(3);
         _ = await Assert.That(memory.Tags).IsNotNull();
         _ = await Assert.That(memory.Tags!["team"]).IsEqualTo("a");
     }

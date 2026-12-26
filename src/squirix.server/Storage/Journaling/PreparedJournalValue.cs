@@ -12,8 +12,8 @@ namespace Squirix.Server.Storage.Journaling;
 internal sealed class PreparedJournalValue : IDisposable
 {
     private readonly byte[]? _buffer;
-    private readonly StoredValue _stored;
     private readonly JsonUtf8Value? _json;
+    private readonly StoredValue _stored;
     private int _disposed;
 
     private PreparedJournalValue(byte[]? buffer, in StoredValue stored, int encodedLength, JsonUtf8Value? json = null)
@@ -36,8 +36,6 @@ internal sealed class PreparedJournalValue : IDisposable
             PayloadBuffer.Release(buffer);
     }
 
-    internal static PreparedJournalValue FromStored(in StoredValue value) => new(null, in value, CacheEntryCodec.ComputeValueLength(value));
-
     /// <summary>Retains immutable JSON or snapshots another normalized value into a pooled encoding.</summary>
     /// <param name="normalizedValue">The normalized value.</param>
     /// <returns>The prepared value.</returns>
@@ -59,6 +57,8 @@ internal sealed class PreparedJournalValue : IDisposable
             throw;
         }
     }
+
+    internal static PreparedJournalValue FromStored(in StoredValue value) => new(null, in value, CacheEntryCodec.ComputeValueLength(value));
 
     /// <summary>Writes the value directly into its final entry, without a temporary encoding for immutable JSON.</summary>
     /// <param name="destination">At least <see cref="EncodedLength" /> bytes reserved for the encoded value.</param>

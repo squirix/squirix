@@ -12,6 +12,7 @@
         <Project Path="src/squirix/Squirix.csproj"/>
     </Folder>
     <Folder Name="/tests/squirix/">
+        <Project Path="tests/squirix/squirix.register.testkit/Squirix.RegisterTestKit.csproj"/>
         <Project Path="tests/squirix/squirix.testkit/Squirix.TestKit.csproj"/>
         <Project Path="tests/squirix/squirix.integration-tests/Squirix.IntegrationTests.csproj"/>
         <Project Path="tests/squirix/squirix.unit-tests/Squirix.UnitTests.csproj"/>
@@ -29,6 +30,7 @@
     </Folder>
     <Folder Name="/tests/">
         <Project Path="tests/squirix.e2e.tests/Squirix.E2ETests.csproj"/>
+        <Project Path="tests/squirix.processwatch/Squirix.ProcessWatch.csproj"/>
     </Folder>
     <Folder Name="/tests/squirix.server/">
         <Project Path="tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj"/>

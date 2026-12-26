@@ -27,6 +27,26 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
 
     private static readonly string[] Groups = ["n1", "n2", "n3"];
 
+    /// <summary>A catch-up after the outcomes of the log are rebuilt records the outcome of every entry it applies.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ApplyAfterRebuildRecordsOutcomes(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-outcome-after");
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var log = LogOf(registry);
+        var records = new[] { Prepare("k1", 1UL), Prepare("k2", 2UL) };
+        log.Idempotency.MarkOutcomesRebuilt();
+        await AppendAsync(log, 0UL, 1UL, [Entry(in records[0]), Entry(in records[1])], 2UL, cancellationToken);
+        var applier = new ReplicaGroupApplier(new StubCache(), NullLogger.Instance, GroupId, "n1");
+
+        await applier.CatchUpAsync(log, 0UL, 2UL, cancellationToken);
+
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(2UL);
+        _ = await Assert.That(Lookup(log, in records[0])).IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(Lookup(log, in records[1])).IsEqualTo(GroupIdempotencyLookup.Found);
+    }
+
     /// <summary>
     /// A catch-up before the outcomes of the log are rebuilt applies every entry and records nothing; the rebuild then restores the
     /// outcome of each of them from the log.
@@ -51,26 +71,6 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
 
         _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, cancellationToken);
 
-        _ = await Assert.That(Lookup(log, in records[0])).IsEqualTo(GroupIdempotencyLookup.Found);
-        _ = await Assert.That(Lookup(log, in records[1])).IsEqualTo(GroupIdempotencyLookup.Found);
-    }
-
-    /// <summary>A catch-up after the outcomes of the log are rebuilt records the outcome of every entry it applies.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ApplyAfterRebuildRecordsOutcomes(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-outcome-after");
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var log = LogOf(registry);
-        var records = new[] { Prepare("k1", 1UL), Prepare("k2", 2UL) };
-        log.Idempotency.MarkOutcomesRebuilt();
-        await AppendAsync(log, 0UL, 1UL, [Entry(in records[0]), Entry(in records[1])], 2UL, cancellationToken);
-        var applier = new ReplicaGroupApplier(new StubCache(), NullLogger.Instance, GroupId, "n1");
-
-        await applier.CatchUpAsync(log, 0UL, 2UL, cancellationToken);
-
-        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(2UL);
         _ = await Assert.That(Lookup(log, in records[0])).IsEqualTo(GroupIdempotencyLookup.Found);
         _ = await Assert.That(Lookup(log, in records[1])).IsEqualTo(GroupIdempotencyLookup.Found);
     }
@@ -120,22 +120,6 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
         _ = await Assert.That(log.Idempotency.HasUnresolvedThrough(2UL)).IsFalse();
     }
 
-    /// <summary>The uncommitted entries a follower group log holds at open are pinned before the group is published.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RecoveredTailIsPinned(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-outcome-pinned");
-        var records = await SeedTailAsync(dir, cancellationToken, "k1", "k2");
-
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var log = LogOf(registry);
-
-        _ = await Assert.That(Lookup(log, in records[0])).IsEqualTo(GroupIdempotencyLookup.Unresolved);
-        _ = await Assert.That(Lookup(log, in records[1])).IsEqualTo(GroupIdempotencyLookup.Unresolved);
-        _ = await Assert.That(log.Idempotency.HasUnresolvedThrough(1UL)).IsTrue();
-    }
-
     /// <summary>A recovered large write keeps its original fingerprint for retry detection.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -153,6 +137,22 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
         var different = record.OperationFingerprint.ToArray();
         different[0] ^= 1;
         _ = await Assert.That(log.Idempotency.Lookup(record.OperationScope, record.OperationId, different, out _)).IsEqualTo(GroupIdempotencyLookup.Mismatch);
+    }
+
+    /// <summary>The uncommitted entries a follower group log holds at open are pinned before the group is published.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RecoveredTailIsPinned(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-outcome-pinned");
+        var records = await SeedTailAsync(dir, cancellationToken, "k1", "k2");
+
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var log = LogOf(registry);
+
+        _ = await Assert.That(Lookup(log, in records[0])).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+        _ = await Assert.That(Lookup(log, in records[1])).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+        _ = await Assert.That(log.Idempotency.HasUnresolvedThrough(1UL)).IsTrue();
     }
 
     /// <summary>A truncation of the recovered tail releases the pins of the entries it drops.</summary>
@@ -230,7 +230,8 @@ public sealed class ReplicaFollowerOutcomeTests : ServerUnitTestBase
     {
         var factory = new ReplicaMutationFactory(new StubCache(), "n1", 1UL, TimeProvider.System, NullLogger.Instance);
         var prepared = factory.PrepareSet(NewOperationId(), "cache", key, ReplicaOwnerTestKit.Entry(value ?? key), logIndex);
-        return ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record does not decode."));
+        return ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ??
+               ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record does not decode."));
     }
 
     /// <summary>Appends uncommitted records of the given keys to the follower group log, then closes it, as a follower that stopped before they committed.</summary>

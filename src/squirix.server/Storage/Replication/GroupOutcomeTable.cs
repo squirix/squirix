@@ -17,31 +17,45 @@ internal sealed class GroupOutcomeTable
 {
     private readonly Dictionary<GroupOperationKey, GroupStoredOutcome> _records = [];
 
-    /// <summary>Gets the number of records, unresolved ones included.</summary>
-    internal int Count => _records.Count;
-
-    /// <summary>Gets the records; the identity of each is <see cref="GroupOperationKey.Of" /> of its record.</summary>
-    internal Dictionary<GroupOperationKey, GroupStoredOutcome>.ValueCollection Values => _records.Values;
-
     /// <summary>Gets the bytes charged by every record.</summary>
     internal long Bytes { get; private set; }
 
-    /// <summary>Gets the bytes charged by the unresolved records.</summary>
-    internal long PendingBytes { get; private set; }
+    /// <summary>Gets the number of records, unresolved ones included.</summary>
+    internal int Count => _records.Count;
 
     /// <summary>Gets the number of unresolved records of a kind that answers no retry; they are held but not against the capacity.</summary>
     internal int ExemptPins { get; private set; }
 
+    /// <summary>Gets the bytes charged by the unresolved records.</summary>
+    internal long PendingBytes { get; private set; }
+
+    internal GroupRetryHistory? RetryHistory { get; init; }
+
+    /// <summary>Gets the records; the identity of each is <see cref="GroupOperationKey.Of" /> of its record.</summary>
+    internal Dictionary<GroupOperationKey, GroupStoredOutcome>.ValueCollection Values => _records.Values;
+
     /// <summary>Tells whether a record kind answers client retries: only those keep an outcome and count against the capacity and the byte bound.</summary>
     /// <param name="kind">The record kind.</param>
     /// <returns><see langword="false" /> for an expiration tombstone or a leader-term no-op; otherwise <see langword="true" />.</returns>
-    internal static bool AnswersRetries(GroupRecordKind kind) => kind is not (GroupRecordKind.Expiration or GroupRecordKind.LeaderTerm);
+    internal static bool AnswersRetries(GroupRecordKind kind) => kind is not (GroupRecordKind.Expiration or GroupRecordKind.LeaderTerm or GroupRecordKind.Control);
 
     /// <summary>Returns the snapshot bytes of a resolved record.</summary>
     /// <param name="record">The record.</param>
     /// <returns>Its encoded size in a snapshot.</returns>
-    internal static long SizeOf(in GroupIdempotencyRecord record) =>
-        GroupSnapshotStore.OutcomeEncodedLength(record.OperationScope, record.OperationId, record.OperationFingerprint.Length, record.OutcomePayload.Length);
+    internal static long SizeOf(in GroupIdempotencyRecord record) => GroupSnapshotStore.OutcomeEncodedLength(
+        record.OperationScope,
+        record.OperationId,
+        record.OperationFingerprint.Length,
+        record.OutcomePayload.Length,
+        record.RoutingKey.Length);
+
+    internal void Expire(GroupOutcomeOrder<GroupOperationKey> order)
+    {
+        while (order.TryTakeExpired(out var key))
+            _ = TryDrop(key, out _);
+
+        order.Compact(Count);
+    }
 
     /// <summary>Exports the resolved records for a snapshot.</summary>
     /// <param name="clock">The clock the anchors were read from.</param>
@@ -144,6 +158,8 @@ internal sealed class GroupOutcomeTable
             age = age > TimeSpan.Zero ? age : TimeSpan.Zero;
             if (limits.Retention == TimeSpan.MaxValue || age < limits.Retention)
                 Put(GroupOperationKey.Of(in record), new GroupStoredOutcome(record, anchor, age, order.NextSequence(), SizeOf(in record)));
+            else
+                RetryHistory?.Observe(in record);
         }
 
         for (var i = 0; i < retained.Count; i++)
@@ -162,6 +178,7 @@ internal sealed class GroupOutcomeTable
         if (!_records.Remove(key, out stored))
             return false;
 
+        RetryHistory?.Observe(stored.Record);
         Charge(in stored, -1);
         return true;
     }
@@ -172,13 +189,12 @@ internal sealed class GroupOutcomeTable
     /// <returns><see langword="true" /> when a record is held.</returns>
     internal bool TryGetValue(GroupOperationKey key, out GroupStoredOutcome stored) => _records.TryGetValue(key, out stored);
 
-    private IEnumerable<(GroupOperationKey Key, long Sequence, long Anchor, TimeSpan Age)> ResolvedAnchors()
+    private void Charge(in GroupStoredOutcome stored, int sign)
     {
-        foreach (var stored in _records.Values)
-        {
-            if (stored.Record.IsResolved)
-                yield return (GroupOperationKey.Of(stored.Record), stored.Sequence, stored.AnchorTimestamp, stored.AgeAtAnchor);
-        }
+        var unresolved = stored.Record.IsUnresolved;
+        Bytes += sign * stored.Bytes;
+        PendingBytes += unresolved ? sign * stored.Bytes : 0L;
+        ExemptPins += unresolved && !AnswersRetries(stored.Record.Kind) ? sign : 0;
     }
 
     /// <summary>Removes every record.</summary>
@@ -190,11 +206,12 @@ internal sealed class GroupOutcomeTable
         ExemptPins = 0;
     }
 
-    private void Charge(in GroupStoredOutcome stored, int sign)
+    private IEnumerable<(GroupOperationKey Key, long Sequence, long Anchor, TimeSpan Age)> ResolvedAnchors()
     {
-        var unresolved = stored.Record.IsUnresolved;
-        Bytes += sign * stored.Bytes;
-        PendingBytes += unresolved ? sign * stored.Bytes : 0L;
-        ExemptPins += unresolved && !AnswersRetries(stored.Record.Kind) ? sign : 0;
+        foreach (var stored in _records.Values)
+        {
+            if (stored.Record.IsResolved)
+                yield return (GroupOperationKey.Of(stored.Record), stored.Sequence, stored.AnchorTimestamp, stored.AgeAtAnchor);
+        }
     }
 }

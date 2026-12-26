@@ -37,6 +37,30 @@ public sealed class JournalDeadlineWaitLogTests : IsolatedStorageTestBase
         _ = await Assert.That(logger.Find(TimerUnavailableEventId)?.Level).IsEqualTo(ServerLogLevel.Information);
     }
 
+    /// <summary>An available high-resolution timer is not reported.</summary>
+    [Test]
+    public async Task NoLineWhenTimerAllowed()
+    {
+        var logger = new EventRecordingLogger();
+        using var setup = CreateLoop(logger, true, true);
+
+        setup.EventLoop.ReportDeadlineWaitFallbackOnce();
+
+        _ = await Assert.That(logger.Count(TimerUnavailableEventId)).IsEqualTo(0);
+    }
+
+    /// <summary>Without group commit there is no batch deadline, so nothing is logged.</summary>
+    [Test]
+    public async Task NoLineWithoutGroupCommit()
+    {
+        var logger = new EventRecordingLogger();
+        using var setup = CreateLoop(logger, false, false);
+
+        setup.EventLoop.ReportDeadlineWaitFallbackOnce();
+
+        _ = await Assert.That(logger.Count(TimerUnavailableEventId)).IsEqualTo(0);
+    }
+
     /// <summary>The journal thread loop reports the fallback after its first idle wait, once.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -62,37 +86,20 @@ public sealed class JournalDeadlineWaitLogTests : IsolatedStorageTestBase
         _ = await Assert.That(logger.Count(TimerUnavailableEventId)).IsEqualTo(1);
     }
 
-    /// <summary>Without group commit there is no batch deadline, so nothing is logged.</summary>
-    [Test]
-    public async Task NoLineWithoutGroupCommit()
-    {
-        var logger = new EventRecordingLogger();
-        using var setup = CreateLoop(logger, false, false);
-
-        setup.EventLoop.ReportDeadlineWaitFallbackOnce();
-
-        _ = await Assert.That(logger.Count(TimerUnavailableEventId)).IsEqualTo(0);
-    }
-
-    /// <summary>An available high-resolution timer is not reported.</summary>
-    [Test]
-    public async Task NoLineWhenTimerAllowed()
-    {
-        var logger = new EventRecordingLogger();
-        using var setup = CreateLoop(logger, true, true);
-
-        setup.EventLoop.ReportDeadlineWaitFallbackOnce();
-
-        _ = await Assert.That(logger.Count(TimerUnavailableEventId)).IsEqualTo(0);
-    }
-
     private LoopSetup CreateLoop(EventRecordingLogger logger, bool useHighResolutionTimer, bool groupCommit)
     {
         var options = new PersistenceOptions { DataDir = Dir, JournalGroupCommitMaxWait = TimeSpan.FromHours(1), JournalGroupCommitMaxBatch = 64 };
         var ring = new BoundedJournalRing(4, useHighResolutionTimer);
         var segmentWriter = new FlushSegmentWriter();
         var host = TestDoubles.CreateEventLoopHost();
-        var eventLoop = new JournalEventLoop(host.Host, ring, segmentWriter, options, new JournalEventLoopStartup(1, 1024L * 1024L, 1, JournalSegmentProbe.Probe(Dir, 1), new JournalCapacityResyncSignal()), logger, CancellationToken.None);
+        var eventLoop = new JournalEventLoop(
+            host.Host,
+            ring,
+            segmentWriter,
+            options,
+            new JournalEventLoopStartup(1, 1024L * 1024L, 1, JournalSegmentProbe.Probe(Dir, 1), new JournalCapacityResyncSignal()),
+            logger,
+            CancellationToken.None);
         if (groupCommit)
             eventLoop.AttachGroupCommit(new JournalDurabilityGroupCommit(static () => { }, static () => { }, static _ => { }, options, TimeProvider.System));
 

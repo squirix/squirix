@@ -23,17 +23,24 @@ internal sealed class RoutedCacheApi<T> : ICacheApi<T>
         _cacheName = cacheName;
     }
 
+    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(
+        string operationId,
+        string key,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? context = null) => _namespaced.AddOrGetAsync(operationId, new CacheKey(_cacheName, key), entry, cancellationToken, context);
+
     public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(string key, CancellationToken cancellationToken, ICacheRequestContext? context = null) =>
         _namespaced.GetEntryAsync(new CacheKey(_cacheName, key), cancellationToken, context);
-
-    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(string key, CancellationToken cancellationToken, ICacheRequestContext? context = null) =>
-        _namespaced.GetValueWithDeadlineAsync(new CacheKey(_cacheName, key), cancellationToken, context);
 
     public ValueTask<NodeCacheValueResult<T>> GetValueAsync(string key, CancellationToken cancellationToken, ICacheRequestContext? context = null) =>
         _namespaced.GetValueAsync(new CacheKey(_cacheName, key), cancellationToken, context);
 
     public ValueTask<NodeCacheValueResult<T>> GetValueUtf8Async(Utf8CacheKey key, CancellationToken cancellationToken, ICacheRequestContext? context = null) =>
         _namespaced.GetValueUtf8Async(_cacheName, key, cancellationToken, context);
+
+    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(string key, CancellationToken cancellationToken, ICacheRequestContext? context = null) =>
+        _namespaced.GetValueWithDeadlineAsync(new CacheKey(_cacheName, key), cancellationToken, context);
 
     public ValueTask<bool> RemoveAsync(string operationId, string key, CancellationToken cancellationToken, ICacheRequestContext? context = null) =>
         _namespaced.RemoveAsync(operationId, new CacheKey(_cacheName, key), cancellationToken, context);
@@ -50,12 +57,10 @@ internal sealed class RoutedCacheApi<T> : ICacheApi<T>
     public ValueTask<bool> TryAddEntryAsync(string operationId, string key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? context = null) =>
         _namespaced.TryAddEntryAsync(operationId, new CacheKey(_cacheName, key), entry, cancellationToken, context);
 
-    public ValueTask<bool> TryReplaceEntryAsync(string operationId, string key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? context = null) =>
+    public ValueTask<bool>
+        TryReplaceEntryAsync(string operationId, string key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? context = null) =>
         _namespaced.TryReplaceEntryAsync(operationId, new CacheKey(_cacheName, key), entry, cancellationToken, context);
 
     public ValueTask<bool> UpdateAsync(string operationId, string key, T? value, CancellationToken cancellationToken, ICacheRequestContext? context = null) =>
         _namespaced.UpdateAsync(operationId, new CacheKey(_cacheName, key), value, cancellationToken, context);
-
-    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, string key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? context = null) =>
-        _namespaced.AddOrGetAsync(operationId, new CacheKey(_cacheName, key), entry, cancellationToken, context);
 }

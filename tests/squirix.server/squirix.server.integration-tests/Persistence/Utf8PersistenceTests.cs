@@ -20,6 +20,45 @@ namespace Squirix.Server.IntegrationTests.Persistence;
 /// <summary>Checks UTF-8 ownership through a persistent node and typed restoration from snapshot files.</summary>
 public sealed class Utf8PersistenceTests : NodeIntegrationTestBase
 {
+    /// <summary>A routed text update preserves the parsed payload through journaling and storage.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RoutedUpdatePreservesUtf8Payload(CancellationToken cancellationToken)
+    {
+        const string nodeId = "node-a";
+        const string cacheName = "default";
+        const string key = "text";
+        const string replacement = "Ж漢😀";
+        await using var cluster = await StartClusterAsync(nodeId, new IntegrationStartOptions { UsePersistence = true }, cancellationToken);
+        var node = cluster[nodeId];
+        var mutations = node.GetRequiredService<RoutedCacheOperations<StoredValue>>().Mutations;
+        var initial = new SetEntryAsyncRequest
+        {
+            CacheName = cacheName,
+            Key = key,
+            OperationId = Guid.NewGuid().ToString("N"),
+            Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "first" } },
+        };
+        _ = await mutations.SetEntryAsync(initial, cancellationToken);
+        var request = new UpdateAsyncRequest
+        {
+            CacheName = cacheName,
+            Key = key,
+            OperationId = Guid.NewGuid().ToString("N"),
+            Entry = new CacheEntryWire { Value = new CacheValue { StringValue = replacement } },
+        };
+        var parsed = UpdateAsyncRequest.Parser.ParseFrom(request.ToByteArray());
+        var bytes = parsed.Entry!.Value.Value!.EncodedText;
+        var expectedBytes = await Assert.That<byte[]>(bytes).IsNotNull();
+
+        var response = await mutations.UpdateAsync(parsed, cancellationToken);
+
+        _ = await Assert.That(response.Updated).IsTrue();
+        var hit = node.GetRequiredService<ICacheOwner<StoredValue>>().GetValue(new CacheKey(cacheName, key), cancellationToken);
+        _ = await Assert.That(hit.Value.Memory.Span.SequenceEqual(expectedBytes)).IsTrue();
+        _ = await Assert.That(Encoding.UTF8.GetString(hit.Value.Bytes)).IsEqualTo(replacement);
+    }
+
     /// <summary>Loading text as a string allocates the decoded value without copying its UTF-8 payload.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -52,47 +91,10 @@ public sealed class Utf8PersistenceTests : NodeIntegrationTestBase
         using var directory = new TempDirectory("typed-snapshot");
         var path = await new SnapshotWriter(directory).WriteAsync(1, [(key, new NodeCacheEntry<object?>(42L))], [], cancellationToken);
 
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws((path, cancellationToken), static s => _ = StoreFactory.CreateReader().LoadStrictAsync<string>(s.path, null, s.cancellationToken).AsTask());
+        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (path, cancellationToken),
+            static s => _ = StoreFactory.CreateReader().LoadStrictAsync<string>(s.path, null, s.cancellationToken).AsTask());
 
         _ = await Assert.That(failure.Message).IsEqualTo("Binary snapshot entry payload could not be read.");
-    }
-
-    /// <summary>A routed text update preserves the parsed payload through journaling and storage.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RoutedUpdatePreservesUtf8Payload(CancellationToken cancellationToken)
-    {
-        const string nodeId = "node-a";
-        const string cacheName = "default";
-        const string key = "text";
-        const string replacement = "Ж漢😀";
-        await using var cluster = await StartClusterAsync(nodeId, new IntegrationStartOptions { UsePersistence = true }, cancellationToken);
-        var node = cluster[nodeId];
-        var mutations = node.GetRequiredService<RoutedCacheOperations<StoredValue>>().Mutations;
-        var initial = new SetEntryAsyncRequest
-        {
-            CacheName = cacheName,
-            Key = key,
-            OperationId = Guid.NewGuid().ToString("N"),
-            Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "first" } },
-        };
-        _ = await mutations.SetEntryAsync(initial, cancellationToken);
-        var request = new UpdateAsyncRequest
-        {
-            CacheName = cacheName,
-            Key = key,
-            OperationId = Guid.NewGuid().ToString("N"),
-            Entry = new CacheEntryWire { Value = new CacheValue { StringValue = replacement } },
-        };
-        var parsed = UpdateAsyncRequest.Parser.ParseFrom(request.ToByteArray());
-        var bytes = parsed.Entry!.Value.Value!.EncodedText;
-        _ = await Assert.That(bytes).IsNotNull();
-
-        var response = await mutations.UpdateAsync(parsed, cancellationToken);
-
-        _ = await Assert.That(response.Updated).IsTrue();
-        var hit = node.GetRequiredService<ICacheOwner<StoredValue>>().GetValue(new CacheKey(cacheName, key), cancellationToken);
-        _ = await Assert.That(hit.Value.Memory.Span.SequenceEqual(bytes)).IsTrue();
-        _ = await Assert.That(Encoding.UTF8.GetString(hit.Value.Bytes)).IsEqualTo(replacement);
     }
 }

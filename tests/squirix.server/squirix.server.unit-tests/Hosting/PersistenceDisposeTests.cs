@@ -33,21 +33,6 @@ public sealed class PersistenceDisposeTests : IsolatedStorageTestBase
 {
     private const int JournalDisposeFailedEventId = 3016;
 
-    /// <summary>A throwing journal dispose neither escapes the container nor skips the manifest ledger.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LedgerDisposedWhenJournalDisposeThrows(CancellationToken cancellationToken)
-    {
-        using var meter = new Meter("test-persistence-dispose");
-        var provider = await BuildProviderAsync(meter, null, cancellationToken);
-        var ledger = provider.GetRequiredService<Ledger>();
-        _ = AttachThrowingJournal(provider);
-
-        await provider.DisposeAsync();
-
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(ledger.ReadCurrentOrDefaultAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
     /// <summary>A throwing journal dispose is reported at error level with the journal failure as its cause.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -108,8 +93,31 @@ public sealed class PersistenceDisposeTests : IsolatedStorageTestBase
         await provider.DisposeAsync();
 
         _ = await Assert.That(openAtJournalDispose).IsTrue();
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(ledger.ReadCurrentOrDefaultAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+            ledger.ReadCurrentOrDefaultAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(CanLockExclusively(groupLog)).IsTrue();
+    }
+
+    /// <summary>A throwing journal dispose neither escapes the container nor skips the manifest ledger.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LedgerDisposedWhenJournalDisposeThrows(CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("test-persistence-dispose");
+        var provider = await BuildProviderAsync(meter, null, cancellationToken);
+        var ledger = provider.GetRequiredService<Ledger>();
+        _ = AttachThrowingJournal(provider);
+
+        await provider.DisposeAsync();
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+            ledger.ReadCurrentOrDefaultAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <summary>The ledger stays open while the journal is disposed even when the journal host is resolved before the ledger.</summary>
@@ -137,7 +145,26 @@ public sealed class PersistenceDisposeTests : IsolatedStorageTestBase
         await provider.DisposeAsync();
 
         _ = await Assert.That(readFailure).IsNull();
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(ledger.ReadCurrentOrDefaultAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+            ledger.ReadCurrentOrDefaultAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+    }
+
+    /// <summary>Opening storage a second time is refused.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OpeningStorageTwiceThrows(CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("test-persistence-open-twice");
+        await using var provider = await BuildProviderAsync(meter, null, cancellationToken);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            PersistenceServiceRegistration.OpenPersistenceAsync(provider, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <summary>Resolving the journal before storage is opened fails with an explicit error instead of a null journal.</summary>
@@ -150,33 +177,6 @@ public sealed class PersistenceDisposeTests : IsolatedStorageTestBase
         var thrown = NodeExceptionAssert.For<InvalidOperationException>().Throws(provider, static services => _ = services.GetRequiredService<IJournalCoordinator>());
 
         _ = await Assert.That(thrown.Message).Contains("MapSquirixServerAsync", StringComparison.Ordinal);
-    }
-
-    /// <summary>Opening storage a second time is refused.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OpeningStorageTwiceThrows(CancellationToken cancellationToken)
-    {
-        using var meter = new Meter("test-persistence-open-twice");
-        await using var provider = await BuildProviderAsync(meter, null, cancellationToken);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(PersistenceServiceRegistration.OpenPersistenceAsync(provider, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
-    /// <summary>Tells whether <paramref name="path" /> can be opened for exclusive access, which fails while a durability worker holds it open.</summary>
-    /// <param name="path">The file to probe.</param>
-    /// <returns><see langword="true" /> when no other handle keeps the file open.</returns>
-    private static bool CanLockExclusively(string path)
-    {
-        try
-        {
-            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            return true;
-        }
-        catch (IOException)
-        {
-            return false;
-        }
     }
 
     /// <summary>Hands the journal host a journal whose dispose fails over the real journal it owns.</summary>
@@ -203,6 +203,22 @@ public sealed class PersistenceDisposeTests : IsolatedStorageTestBase
             throw failure;
         });
         host.Attach(expectations.Object);
+    }
+
+    /// <summary>Tells whether <paramref name="path" /> can be opened for exclusive access, which fails while a durability worker holds it open.</summary>
+    /// <param name="path">The file to probe.</param>
+    /// <returns><see langword="true" /> when no other handle keeps the file open.</returns>
+    private static bool CanLockExclusively(string path)
+    {
+        try
+        {
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
     }
 
     private async Task<NodeProvider> BuildProviderAsync(Meter meter, EventRecordingLogger? log, CancellationToken cancellationToken)

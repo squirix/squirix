@@ -13,30 +13,17 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 [Immutable]
 public sealed class JournalCapacityResyncSignalTests
 {
-    /// <summary>Everything recorded since the last take is handed over once.</summary>
+    /// <summary>A record must name at least one segment and no negative length.</summary>
     [Test]
-    public async Task TakeReturnsRecordedTotalsOnce()
+    public async Task RecordRejectsInvalidTotals()
     {
         var signal = new JournalCapacityResyncSignal();
-        signal.RecordDeleted(2, 300L);
-        signal.RecordDeleted(1, 50L);
 
-        _ = await Assert.That(signal.TryTake(out var segments, out var bytes)).IsTrue();
-        _ = await Assert.That(segments).IsEqualTo(3);
-        _ = await Assert.That(bytes).IsEqualTo(350L);
-        _ = await Assert.That(signal.TryTake(out _, out _)).IsFalse();
-    }
+        var noSegments = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(signal, static s => s.RecordDeleted(0, 1L));
+        var negative = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(signal, static s => s.RecordDeleted(1, -1L));
 
-    /// <summary>A segment whose length could not be read still counts as freed, with zero bytes.</summary>
-    [Test]
-    public async Task UnknownLengthStillFreesSegment()
-    {
-        var signal = new JournalCapacityResyncSignal();
-        signal.RecordDeleted(1, 0L);
-
-        _ = await Assert.That(signal.TryTake(out var segments, out var bytes)).IsTrue();
-        _ = await Assert.That(segments).IsEqualTo(1);
-        _ = await Assert.That(bytes).IsEqualTo(0L);
+        _ = await Assert.That(noSegments).IsNotNull();
+        _ = await Assert.That(negative).IsNotNull();
     }
 
     /// <summary>A record wakes the journal thread after the totals are visible to it.</summary>
@@ -70,16 +57,29 @@ public sealed class JournalCapacityResyncSignalTests
         _ = await Assert.That(segments).IsEqualTo(1);
     }
 
-    /// <summary>A record must name at least one segment and no negative length.</summary>
+    /// <summary>Everything recorded since the last take is handed over once.</summary>
     [Test]
-    public async Task RecordRejectsInvalidTotals()
+    public async Task TakeReturnsRecordedTotalsOnce()
     {
         var signal = new JournalCapacityResyncSignal();
+        signal.RecordDeleted(2, 300L);
+        signal.RecordDeleted(1, 50L);
 
-        var noSegments = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(signal, static s => s.RecordDeleted(0, 1L));
-        var negative = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(signal, static s => s.RecordDeleted(1, -1L));
+        _ = await Assert.That(signal.TryTake(out var segments, out var bytes)).IsTrue();
+        _ = await Assert.That(segments).IsEqualTo(3);
+        _ = await Assert.That(bytes).IsEqualTo(350L);
+        _ = await Assert.That(signal.TryTake(out _, out _)).IsFalse();
+    }
 
-        _ = await Assert.That(noSegments).IsNotNull();
-        _ = await Assert.That(negative).IsNotNull();
+    /// <summary>A segment whose length could not be read still counts as freed, with zero bytes.</summary>
+    [Test]
+    public async Task UnknownLengthStillFreesSegment()
+    {
+        var signal = new JournalCapacityResyncSignal();
+        signal.RecordDeleted(1, 0L);
+
+        _ = await Assert.That(signal.TryTake(out var segments, out var bytes)).IsTrue();
+        _ = await Assert.That(segments).IsEqualTo(1);
+        _ = await Assert.That(bytes).IsEqualTo(0L);
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using Squirix.Server.Attributes;
+using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
 
@@ -16,8 +17,8 @@ internal sealed class ReplicaEligibility
     /// <param name="replicaCount">Fixed replica count.</param>
     internal ReplicaEligibility(int replicaCount)
     {
-        if (replicaCount is < 1 or > PolicyOptions.MaxReplicaCount)
-            throw new ArgumentOutOfRangeException(nameof(replicaCount), $"Replica count must be between 1 and {PolicyOptions.MaxReplicaCount}.");
+        if (replicaCount is < 1 or > PolicyOptions.MaxReplicaCount + 1)
+            throw new ArgumentOutOfRangeException(nameof(replicaCount), $"Replica count must be between 1 and {PolicyOptions.MaxReplicaCount + 1}.");
 
         ReplicaCount = replicaCount;
         _progress = new ReplicaProgress[replicaCount];
@@ -66,20 +67,6 @@ internal sealed class ReplicaEligibility
         return needed <= 0 ? int.MaxValue : needed;
     }
 
-    /// <summary>Returns whether a majority of the slots may count in the write quorum.</summary>
-    /// <returns><see langword="true" /> when more than half of the slots are verified ready.</returns>
-    internal bool HasWriteMajority()
-    {
-        var ready = 0;
-        for (var i = 0; i < ReplicaCount; i++)
-        {
-            if (CanCountInWriteQuorum(i))
-                ready++;
-        }
-
-        return ready >= (ReplicaCount / 2) + 1;
-    }
-
     /// <summary>Returns whether the participant may count toward a write quorum.</summary>
     /// <param name="replicaIndex">Zero-based replica slot.</param>
     /// <returns><see langword="true" /> only for a verified ready participant.</returns>
@@ -89,16 +76,6 @@ internal sealed class ReplicaEligibility
     /// <param name="replicaIndex">Zero-based replica slot.</param>
     /// <returns><see langword="true" /> only for a verified ready participant.</returns>
     internal bool CanVote(int replicaIndex) => IsReady(replicaIndex);
-
-    /// <summary>Returns the state and the last retained progress report of a participant, read together.</summary>
-    /// <param name="replicaIndex">Zero-based replica slot.</param>
-    /// <returns>The participant state and its retained progress report.</returns>
-    internal (ReplicaParticipantState State, ReplicaProgress Progress) ReadSlot(int replicaIndex)
-    {
-        ValidateIndex(replicaIndex);
-        lock (_sync)
-            return (_states[replicaIndex], _progress[replicaIndex]);
-    }
 
     /// <summary>Clears the retained progress of a participant, so the next report is not compared with an earlier one.</summary>
     /// <param name="replicaIndex">Zero-based replica slot.</param>
@@ -112,6 +89,38 @@ internal sealed class ReplicaEligibility
             if (_states[replicaIndex] == ReplicaParticipantState.Ready)
                 _states[replicaIndex] = ReplicaParticipantState.CatchingUp;
         }
+    }
+
+    /// <summary>Returns whether a majority of the slots may count in the write quorum.</summary>
+    /// <param name="configuration">The effective voting configuration, if it differs from a stable full table.</param>
+    /// <returns><see langword="true" /> when the configured write majorities are verified ready.</returns>
+    internal bool HasWriteMajority(ReplicaVotingConfiguration? configuration = null)
+    {
+        var voting = configuration ?? ReplicaVotingConfiguration.Stable(ReplicaCount);
+        if (voting.SlotCount != ReplicaCount)
+            return false;
+
+        lock (_sync)
+        {
+            ulong ready = 0;
+            for (var slot = 0; slot < _states.Length; slot++)
+            {
+                if (_states[slot] == ReplicaParticipantState.Ready)
+                    ready |= 1UL << slot;
+            }
+
+            return voting.HasQuorum(ready);
+        }
+    }
+
+    /// <summary>Returns the state and the last retained progress report of a participant, read together.</summary>
+    /// <param name="replicaIndex">Zero-based replica slot.</param>
+    /// <returns>The participant state and its retained progress report.</returns>
+    internal (ReplicaParticipantState State, ReplicaProgress Progress) ReadSlot(int replicaIndex)
+    {
+        ValidateIndex(replicaIndex);
+        lock (_sync)
+            return (_states[replicaIndex], _progress[replicaIndex]);
     }
 
     /// <summary>Returns the participant state.</summary>
@@ -168,8 +177,7 @@ internal sealed class ReplicaEligibility
             var previous = _progress[replicaIndex];
             _states[replicaIndex] = ReplicaParticipantState.CatchingUp;
             if (!previous.TopologyFingerprint.IsEmpty && (progress.NextIndex < previous.NextIndex || progress.MatchIndex < previous.MatchIndex ||
-                                                          progress.CommitIndex < previous.CommitIndex ||
-                                                          progress.LastTerm < previous.LastTerm))
+                                                          progress.CommitIndex < previous.CommitIndex || progress.LastTerm < previous.LastTerm))
                 return false;
 
             _progress[replicaIndex] = progress.WithOwnedFingerprint();

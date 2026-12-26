@@ -234,12 +234,18 @@ internal sealed class RecordCache : IDisposable
 
     [StructLayout(LayoutKind.Auto)]
     internal readonly record struct Statistics(
-        [property: JsonPropertyName("_hits")] long Hits,
-        [property: JsonPropertyName("_images")] long Images,
-        [property: JsonPropertyName("_compressed")] long Compressed,
-        [property: JsonPropertyName("_physical")] long Physical,
-        [property: JsonPropertyName("_capacity")] int Capacity,
-        [property: JsonPropertyName("_allocatedPoolBytes")] long AllocatedPoolBytes);
+        [property: JsonPropertyName("_hits")]
+        long Hits,
+        [property: JsonPropertyName("_images")]
+        long Images,
+        [property: JsonPropertyName("_compressed")]
+        long Compressed,
+        [property: JsonPropertyName("_physical")]
+        long Physical,
+        [property: JsonPropertyName("_capacity")]
+        int Capacity,
+        [property: JsonPropertyName("_allocatedPoolBytes")]
+        long AllocatedPoolBytes);
 
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct Entry(long Tag, long Start, int Count);

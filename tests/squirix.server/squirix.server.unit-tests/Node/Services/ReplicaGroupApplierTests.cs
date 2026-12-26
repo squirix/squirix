@@ -21,81 +21,11 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
 {
     private const string GroupId = "grp-applier";
+    private const ulong RegisteringThreads = 4;
     private const int ReseededEventId = 4027;
     private const ulong WaiterCount = 200;
-    private const ulong RegisteringThreads = 4;
 
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
-
-    /// <summary>A durable applied index above the in-memory one raises the applied index and logs the gap, without applying anything.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CatchUpReseedsUpwardWhenDurableMoves(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-applier-reseed");
-        await using var log = await SeedAsync(dir, 3, cancellationToken);
-        var cache = new StubCache();
-        var events = new EventRecordingLogger();
-        var applier = new ReplicaGroupApplier(cache, events, GroupId, "n1");
-
-        await applier.CatchUpAsync(log, 0UL, 2UL, cancellationToken);
-        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(2UL);
-        _ = await Assert.That(events.Count(ReseededEventId)).IsEqualTo(0);
-
-        await applier.CatchUpAsync(log, 3UL, 3UL, cancellationToken);
-
-        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(3UL);
-        _ = await Assert.That(events.Count(ReseededEventId)).IsEqualTo(1);
-        _ = await Assert.That(events.Find(ReseededEventId)?.Level).IsEqualTo(ServerLogLevel.Warning);
-        await SequenceAssert.EqualAsync(["k1", "k2"], cache.Applied.ToArray(), StringComparer.Ordinal);
-    }
-
-    /// <summary>A reader waiting for an unapplied index completes as soon as the applied index reaches it, and not on a smaller advance.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task WaitAppliedWakesOnAdvance(CancellationToken cancellationToken)
-    {
-        var applier = new ReplicaGroupApplier(new StubCache(), NullLogger.Instance, GroupId, "n1");
-        applier.ResetTo(2UL);
-        var wait = applier.WaitAppliedAsync(5UL, cancellationToken);
-
-        applier.ResetTo(4UL);
-        var belowIndex = wait.IsCompleted;
-        applier.ResetTo(5UL);
-        await wait.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(belowIndex).IsFalse();
-        _ = await Assert.That(applier.WaitAppliedAsync(5UL, cancellationToken).IsCompletedSuccessfully).IsTrue();
-    }
-
-    /// <summary>A canceled wait ends with the cancellation and leaves the applier usable for later waiters.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task WaitAppliedEndsOnCancellation(CancellationToken cancellationToken)
-    {
-        var applier = new ReplicaGroupApplier(new StubCache(), NullLogger.Instance, GroupId, "n1");
-        using var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var canceled = applier.WaitAppliedAsync(1UL, source.Token);
-        await source.CancelAsync();
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(canceled, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        var later = applier.WaitAppliedAsync(1UL, cancellationToken);
-        applier.ResetTo(1UL);
-        await later.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-    }
-
-    /// <summary>Readers registering from several threads while the applied index advances concurrently all complete, none lost.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ConcurrentWaitersAllWake(CancellationToken cancellationToken)
-    {
-        var race = new WaitRace(new ReplicaGroupApplier(new StubCache(), NullLogger.Instance, GroupId, "n1"), cancellationToken);
-        race.RunAll();
-
-        await Task.WhenAll(race.Waiters).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(race.Applier.AppliedIndex).IsEqualTo(WaiterCount);
-    }
 
     /// <summary>A durable applied index below the in-memory one never lowers it, and nothing is applied twice.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -148,10 +78,102 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
         var cache = new StubCache();
         var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, GroupId, "n1");
 
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(applier.CatchUpAsync(log, 0UL, 5UL, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            applier.CatchUpAsync(log, 0UL, 5UL, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(3UL);
         await SequenceAssert.EqualAsync(["k1", "k2", "k3"], cache.Applied.ToArray(), StringComparer.Ordinal);
+    }
+
+    /// <summary>A durable applied index above the in-memory one raises the applied index and logs the gap, without applying anything.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CatchUpReseedsUpwardWhenDurableMoves(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-applier-reseed");
+        await using var log = await SeedAsync(dir, 3, cancellationToken);
+        var cache = new StubCache();
+        var events = new EventRecordingLogger();
+        var applier = new ReplicaGroupApplier(cache, events, GroupId, "n1");
+
+        await applier.CatchUpAsync(log, 0UL, 2UL, cancellationToken);
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(2UL);
+        _ = await Assert.That(events.Count(ReseededEventId)).IsEqualTo(0);
+
+        await applier.CatchUpAsync(log, 3UL, 3UL, cancellationToken);
+
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(3UL);
+        _ = await Assert.That(events.Count(ReseededEventId)).IsEqualTo(1);
+        _ = await Assert.That(events.Find(ReseededEventId)?.Level).IsEqualTo(ServerLogLevel.Warning);
+        await SequenceAssert.EqualAsync(["k1", "k2"], cache.Applied.ToArray(), StringComparer.Ordinal);
+    }
+
+    /// <summary>Readers registering from several threads while the applied index advances concurrently all complete, none lost.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ConcurrentWaitersAllWake(CancellationToken cancellationToken)
+    {
+        var race = new WaitRace(new ReplicaGroupApplier(new StubCache(), NullLogger.Instance, GroupId, "n1"), cancellationToken);
+        race.RunAll();
+
+        await Task.WhenAll(race.Waiters).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(race.Applier.AppliedIndex).IsEqualTo(WaiterCount);
+    }
+
+    /// <summary>Applying a voting configuration advances the applied index without mutating the cache.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task VotingEntryHasNoCacheEffect(CancellationToken cancellationToken)
+    {
+        var cache = new StubCache();
+        var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, GroupId, "n1");
+        var voting = ReplicaVotingConfiguration.Stable(3);
+        var config = new ReplicaVotingRecord(1, 1, ["n1", "n2", "n3"], in voting);
+        var payload = new byte[ReplicaVotingRecordCodec.Measure(config)];
+        ReplicaVotingRecordCodec.Write(config, payload);
+
+        await applier.ApplyAsync(1, payload, cancellationToken);
+
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(1UL);
+        _ = await Assert.That([.. cache.Applied]).IsEmpty();
+    }
+
+    /// <summary>A canceled wait ends with the cancellation and leaves the applier usable for later waiters.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task WaitAppliedEndsOnCancellation(CancellationToken cancellationToken)
+    {
+        var applier = new ReplicaGroupApplier(new StubCache(), NullLogger.Instance, GroupId, "n1");
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var canceled = applier.WaitAppliedAsync(1UL, source.Token);
+        await source.CancelAsync();
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(canceled, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        var later = applier.WaitAppliedAsync(1UL, cancellationToken);
+        applier.ResetTo(1UL);
+        await later.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+    }
+
+    /// <summary>A reader waiting for an unapplied index completes as soon as the applied index reaches it, and not on a smaller advance.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task WaitAppliedWakesOnAdvance(CancellationToken cancellationToken)
+    {
+        var applier = new ReplicaGroupApplier(new StubCache(), NullLogger.Instance, GroupId, "n1");
+        applier.ResetTo(2UL);
+        var wait = applier.WaitAppliedAsync(5UL, cancellationToken);
+
+        applier.ResetTo(4UL);
+        var belowIndex = wait.IsCompleted;
+        applier.ResetTo(5UL);
+        await wait.WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(belowIndex).IsFalse();
+        _ = await Assert.That(applier.WaitAppliedAsync(5UL, cancellationToken).IsCompletedSuccessfully).IsTrue();
     }
 
     private static string Key(ulong logIndex) => $"k{logIndex.ToString(CultureInfo.InvariantCulture)}";
@@ -188,8 +210,8 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     /// <summary>Registers waiters for indexes 1..WaiterCount from several threads while one thread advances the applied index through them.</summary>
     private sealed class WaitRace
     {
-        private readonly Barrier _start = new(int.CreateChecked(RegisteringThreads) + 1);
         private readonly CancellationToken _cancellationToken;
+        private readonly Barrier _start = new(int.CreateChecked(RegisteringThreads) + 1);
         private ulong _slots;
 
         internal WaitRace(ReplicaGroupApplier applier, CancellationToken cancellationToken)

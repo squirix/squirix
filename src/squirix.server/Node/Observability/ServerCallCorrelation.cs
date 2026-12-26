@@ -33,8 +33,7 @@ internal sealed class ServerCallCorrelation
         return ActivitySourceHolder.StartServer(method, in parent);
     }
 
-    internal object? CreateLogScope(string method, Activity? activity) =>
-        _log.IsScopeEnabled ? Correlation.CreateScopeState(activity, _nodeId, method) : null;
+    internal object? CreateLogScope(string method, Activity? activity) => _log.IsScopeEnabled ? Correlation.CreateScopeState(activity, _nodeId, method) : null;
 
     internal void LogResult(object? scope, FrameStatus status)
     {

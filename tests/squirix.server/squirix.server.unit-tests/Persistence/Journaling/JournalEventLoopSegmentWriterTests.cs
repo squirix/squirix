@@ -453,9 +453,9 @@ public sealed class JournalEventLoopSegmentWriterTests : IsolatedStorageTestBase
         _ = await Assert.That(singleAppend).IsSameReferenceAs(second);
 
         _ = await Assert.That(setup.Registry.Untrack(second, out var staged)).IsTrue();
-        _ = await Assert.That(staged).IsNotNull();
+        var pendingEntry = await Assert.That(staged).IsNotNull();
         _ = Interlocked.Decrement(ref setup.Counter.Value);
-        ArrayPool<byte>.Shared.ReturnCleared(staged.FrameBytes);
+        ArrayPool<byte>.Shared.ReturnCleared(pendingEntry.FrameBytes);
         _ = await Assert.That(setup.Counter.Value).IsEqualTo(0);
     }
 

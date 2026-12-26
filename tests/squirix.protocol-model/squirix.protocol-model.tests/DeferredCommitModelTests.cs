@@ -10,20 +10,6 @@ public sealed class DeferredCommitModelTests
 {
     private static readonly ExploreProfile Profile = ExploreProfile.ForReplicaCount(3, 4, 4, 12, 1, true, false);
 
-    /// <summary>The first commit of an elected term and commits in term one remain synchronous.</summary>
-    /// <param name="term">The leader term.</param>
-    /// <param name="priorCommit">The index committed before the acknowledgement arrives.</param>
-    /// <param name="checkpoint">The expected checkpoint after the acknowledgement.</param>
-    [Test]
-    [Arguments(1, 1, 2)]
-    [Arguments(2, 0, 2)]
-    [Arguments(2, 1, 1)]
-    public async Task OnlyAuthorizedTermDefers(int term, int priorCommit, int checkpoint)
-    {
-        var committed = CommitSecond(term, priorCommit);
-        _ = await Assert.That(committed.Nodes[0].DurableCommitIndex).IsEqualTo(checkpoint);
-    }
-
     /// <summary>An acknowledged entry survives a crash before its checkpoint, and maintenance can persist the index.</summary>
     [Test]
     public async Task CrashKeepsWalAndCommitEvidence()
@@ -42,6 +28,20 @@ public sealed class DeferredCommitModelTests
         _ = await Assert.That(next.Exists(static s => s.Nodes[0] is { Role: NodeRole.Leader, CommitIndex: 2, DurableCommitIndex: 2 })).IsTrue();
     }
 
+    /// <summary>The first commit of an elected term and commits in term one remain synchronous.</summary>
+    /// <param name="term">The leader term.</param>
+    /// <param name="priorCommit">The index committed before the acknowledgement arrives.</param>
+    /// <param name="checkpoint">The expected checkpoint after the acknowledgement.</param>
+    [Test]
+    [Arguments(1, 1, 2)]
+    [Arguments(2, 0, 2)]
+    [Arguments(2, 1, 1)]
+    public async Task OnlyAuthorizedTermDefers(int term, int priorCommit, int checkpoint)
+    {
+        var committed = CommitSecond(term, priorCommit);
+        _ = await Assert.That(committed.Nodes[0].DurableCommitIndex).IsEqualTo(checkpoint);
+    }
+
     /// <summary>A newer leader cannot start a read until its own term commits through the retained tail.</summary>
     [Test]
     public async Task ReadWaitsForNewTermBarrier()
@@ -53,8 +53,7 @@ public sealed class DeferredCommitModelTests
         var elected = state.WithNodes([leader, follower, state.Nodes[2]]);
         _ = await Assert.That(ExploreRunner.NextStates(elected, Profile, BrokenMode.None).Exists(static s => s.Nodes[0].ReadIndex != 0)).IsFalse();
         var ack = MessagePayload.AppendResponse(1, 0, 3, 3, 3, true, 3);
-        var ready = ExploreRunner.NextStates(elected.WithMessages([new InFlightMessage(1, in ack)], 2), Profile, BrokenMode.None)
-                                 .Find(static s => s.Nodes[0].CommitIndex == 3)!;
+        var ready = ExploreRunner.NextStates(elected.WithMessages([new InFlightMessage(1, in ack)], 2), Profile, BrokenMode.None).Find(static s => s.Nodes[0].CommitIndex == 3)!;
         _ = await Assert.That(ready.Nodes[0].DurableCommitIndex).IsEqualTo(3);
         _ = await Assert.That(ExploreRunner.NextStates(ready, Profile, BrokenMode.None).Exists(static s => s.Nodes[0].ReadIndex == 3)).IsTrue();
     }

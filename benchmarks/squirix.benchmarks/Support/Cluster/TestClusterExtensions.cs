@@ -12,10 +12,6 @@ internal static class TestClusterExtensions
     /// <param name="cluster">The benchmark cluster.</param>
     extension(TestCluster<ClusterStartOptions> cluster)
     {
-        /// <summary>Gets the listen URI of the single benchmark node.</summary>
-        /// <returns>The node listen URI.</returns>
-        internal Uri Uri() => cluster.Topology[0].Uri;
-
         /// <summary>Gets the single benchmark node host.</summary>
         /// <returns>The node host.</returns>
         internal ITestNodeHost Host() => cluster[cluster.Topology[0].NodeId];
@@ -24,5 +20,9 @@ internal static class TestClusterExtensions
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>The connected client lease.</returns>
         internal Task<BenchmarkClientLease> OpenClientAsync(CancellationToken cancellationToken) => BenchmarkClientLease.ConnectAsync(cluster.Uri(), cancellationToken);
+
+        /// <summary>Gets the listen URI of the single benchmark node.</summary>
+        /// <returns>The node listen URI.</returns>
+        internal Uri Uri() => cluster.Topology[0].Uri;
     }
 }

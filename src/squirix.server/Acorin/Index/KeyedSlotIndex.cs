@@ -15,20 +15,20 @@ using Squirix.Server.Acorin.Primitives;
 namespace Squirix.Server.Acorin.Index;
 
 /// <summary>Acorin's key records carry the payload and the address of the current metadata slot.</summary>
-/// <typeparam name="T">The cache slot type. The hosted Acorin store uses <see cref="SlotValue"/>.</typeparam>
+/// <typeparam name="T">The cache slot type. The hosted Acorin store uses <see cref="SlotValue" />.</typeparam>
 internal sealed class KeyedSlotIndex<T> : IDisposable
 {
     private const int HeaderSize = sizeof(int) + (3 * sizeof(long));
-    private const int StackKeySize = 256;
     private const int RetryBatch = 16;
+    private const int StackKeySize = 256;
     private readonly PayloadStore _payloads;
     private readonly SlotDirectory<T> _slots;
-    private readonly Lock _writeLock;
     private readonly TimeProvider _timeProvider;
-    private ConcurrentDictionary<(string CacheName, string Key), CacheSlot<T>>? _resident;
-    private Queue<Retirement>? _retirements;
+    private readonly Lock _writeLock;
     private long _nextRevision;
     private long _placementVersion;
+    private ConcurrentDictionary<(string CacheName, string Key), CacheSlot<T>>? _resident;
+    private Queue<Retirement>? _retirements;
     private ITimer? _retryTimer;
 
     internal KeyedSlotIndex(PayloadStore payloads, SlotDirectory<T> slots, Lock writeLock, TimeProvider timeProvider, bool attachIndex = true)
@@ -41,6 +41,8 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
             payloads.AttachKeyedIndex(this);
     }
 
+    internal bool MeasureBacking { get; init; }
+
     public void Dispose()
     {
         lock (_writeLock)
@@ -49,6 +51,52 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
             _retryTimer = null;
             _retirements = null;
         }
+    }
+
+    internal void CompleteWrite(in CacheSlot<T> node, SlotKey key, T? value, long retiredRevision)
+    {
+        var backed = SlotPayload<T>.AsStored(value).IsReference;
+        if (backed && _resident == null)
+            return;
+
+        // The resident map and the backing index can disagree until the completed slot is published.
+        var publication = Interlocked.Increment(ref _placementVersion);
+        try
+        {
+            if (backed)
+                RemoveResident(key);
+            else
+                PublishResident(in node, key, retiredRevision);
+        }
+        finally
+        {
+            Volatile.Write(ref _placementVersion, publication + 1);
+        }
+    }
+
+    internal T? PrepareValue(in CacheSlot<T> node, SlotKey key, T? value, bool recovering, out long retiredRevision, scoped in PreparedAcorinKey prepared)
+    {
+        retiredRevision = 0;
+        var stored = SlotPayload<T>.AsStored(value);
+        var revision = Interlocked.Increment(ref _nextRevision);
+        if (revision <= 0)
+            throw new OverflowException("Acorin record revisions are exhausted.");
+        var lookup = new CacheLookupKey(key.Namespace, key.Key);
+        using var encoded = new EncodedKey(in lookup, prepared.Bytes.IsEmpty ? stackalloc byte[StackKeySize] : [], prepared.Bytes);
+
+        // Reserve the optional measurement column before publishing anything in the backing index.
+        var sizes = MeasureBacking ? _slots.PageFor(node.Slot).PrepareBackingSizes() : null;
+        if (WriteRecord(encoded.Bytes, in node, in stored, revision, recovering, prepared.Hash))
+        {
+            sizes?[SlotPageBase.OffsetOf(node.Slot)] = HeaderSize + encoded.Bytes.Length + stored.Memory.Length;
+
+            return SlotPayload<T>.AsGeneric(SlotValue.FromReference(revision, stored.Kind));
+        }
+
+        var previous = SlotPayload<T>.AsStored(node.Value);
+        if (previous.IsReference)
+            retiredRevision = previous.ReferenceValue;
+        return value;
     }
 
     internal CacheReadOutcome Read(in CacheLookupKey key, out CacheEntryRead<T> read, out CacheSlot<T> node, scoped in PreparedAcorinKey prepared = default)
@@ -83,56 +131,6 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         return CacheReadOutcome.Present;
     }
 
-    internal bool TryFind(in CacheLookupKey key, out CacheSlot<T> node, scoped in PreparedAcorinKey prepared = default)
-    {
-        if (TryFindResident(in key, out node))
-            return true;
-        using var encoded = new EncodedKey(in key, prepared.Bytes.IsEmpty ? stackalloc byte[StackKeySize] : [], prepared.Bytes);
-        Span<byte> header = stackalloc byte[HeaderSize];
-        if (_payloads.TryReadKeyedHeader(encoded.Bytes, header, prepared.Hash))
-            node = Resolve(header);
-        return node.Exists;
-    }
-
-    internal T? PrepareValue(in CacheSlot<T> node, SlotKey key, T? value, bool recovering, out long retiredRevision, scoped in PreparedAcorinKey prepared)
-    {
-        retiredRevision = 0;
-        var stored = SlotPayload<T>.AsStored(value);
-        var revision = Interlocked.Increment(ref _nextRevision);
-        if (revision <= 0)
-            throw new OverflowException("Acorin record revisions are exhausted.");
-        var lookup = new CacheLookupKey(key.Namespace, key.Key);
-        using var encoded = new EncodedKey(in lookup, prepared.Bytes.IsEmpty ? stackalloc byte[StackKeySize] : [], prepared.Bytes);
-        if (WriteRecord(encoded.Bytes, in node, in stored, revision, recovering, prepared.Hash))
-            return SlotPayload<T>.AsGeneric(SlotValue.FromReference(revision, stored.Kind));
-
-        var previous = SlotPayload<T>.AsStored(node.Value);
-        if (previous.IsReference)
-            retiredRevision = previous.ReferenceValue;
-        return value;
-    }
-
-    internal void CompleteWrite(in CacheSlot<T> node, SlotKey key, T? value, long retiredRevision)
-    {
-        var backed = SlotPayload<T>.AsStored(value).IsReference;
-        if (backed && _resident == null)
-            return;
-
-        // The resident map and the backing index can disagree until the completed slot is published.
-        var publication = Interlocked.Increment(ref _placementVersion);
-        try
-        {
-            if (backed)
-                RemoveResident(key);
-            else
-                PublishResident(in node, key, retiredRevision);
-        }
-        finally
-        {
-            Volatile.Write(ref _placementVersion, publication + 1);
-        }
-    }
-
     internal T? ReadValue(in CacheSlot<T> node, scoped in PreparedAcorinKey prepared = default)
     {
         var marker = SlotPayload<T>.AsStored(node.Value);
@@ -159,7 +157,16 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         RetireRecord(in node, encoded.Bytes, marker.ReferenceValue, prepared.Hash);
     }
 
-    private static long Revision(ReadOnlySpan<byte> record) => BinaryPrimitives.ReadInt64LittleEndian(record[(sizeof(int) + sizeof(long))..]);
+    internal bool TryFind(in CacheLookupKey key, out CacheSlot<T> node, scoped in PreparedAcorinKey prepared = default)
+    {
+        if (TryFindResident(in key, out node))
+            return true;
+        using var encoded = new EncodedKey(in key, prepared.Bytes.IsEmpty ? stackalloc byte[StackKeySize] : [], prepared.Bytes);
+        Span<byte> header = stackalloc byte[HeaderSize];
+        if (_payloads.TryReadKeyedHeader(encoded.Bytes, header, prepared.Hash))
+            node = Resolve(header);
+        return node.Exists;
+    }
 
     private static SlotValue Decode(ArraySegment<byte> record, SlotValueKind kind)
     {
@@ -180,6 +187,11 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         };
     }
 
+    private static long Revision(ReadOnlySpan<byte> record) => BinaryPrimitives.ReadInt64LittleEndian(record[(sizeof(int) + sizeof(long))..]);
+
+    private CacheReadOutcome CheckMiss(long placement) =>
+        (placement & 1) != 0 || placement != Volatile.Read(ref _placementVersion) ? CacheReadOutcome.Unsure : CacheReadOutcome.Absent;
+
     private void PublishResident(in CacheSlot<T> node, SlotKey key, long retiredRevision)
     {
         var resident = _resident;
@@ -198,8 +210,12 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         RetireRecord(in node, encoded.Bytes, retiredRevision);
     }
 
-    private CacheReadOutcome CheckMiss(long placement) =>
-        (placement & 1) != 0 || placement != Volatile.Read(ref _placementVersion) ? CacheReadOutcome.Unsure : CacheReadOutcome.Absent;
+    private void RemoveResident(SlotKey key)
+    {
+        var resident = _resident;
+        if (resident?.TryRemove((key.Namespace, key.Key), out _) == true && resident.IsEmpty)
+            Volatile.Write(ref _resident, null);
+    }
 
     private CacheSlot<T> Resolve(ReadOnlySpan<byte> record)
     {
@@ -210,30 +226,6 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         return new CacheSlot<T>(page, slot, identity);
     }
 
-    private bool TryFindResident(in CacheLookupKey key, out CacheSlot<T> node)
-    {
-        node = default;
-        var resident = Volatile.Read(ref _resident);
-        return resident != null && resident.TryGetValue((key.CacheName, key.Utf8.IsEmpty ? new string(key.Chars) : Encoding.UTF8.GetString(key.Utf8)), out node);
-    }
-
-    private void RemoveResident(SlotKey key)
-    {
-        var resident = _resident;
-        if (resident?.TryRemove((key.Namespace, key.Key), out _) == true && resident.IsEmpty)
-            Volatile.Write(ref _resident, null);
-    }
-
-    private bool WriteRecord(ReadOnlySpan<byte> key, in CacheSlot<T> node, in SlotValue value, long revision, bool recovering, ulong? hash)
-    {
-        Span<byte> record = stackalloc byte[HeaderSize];
-        BinaryPrimitives.WriteInt32LittleEndian(record, node.Slot);
-        BinaryPrimitives.WriteInt64LittleEndian(record[sizeof(int)..], node.Identity);
-        BinaryPrimitives.WriteInt64LittleEndian(record[(sizeof(int) + sizeof(long))..], revision);
-        BinaryPrimitives.WriteInt64LittleEndian(record[(sizeof(int) + (2 * sizeof(long)))..], value.Integer);
-        return _payloads.TryWriteKeyed(key, record, value.Memory.Span, recovering, hash);
-    }
-
     private void RetireRecord(in CacheSlot<T> node, ReadOnlySpan<byte> key, long revision, ulong? hash = null)
     {
         if (_payloads.TryRetireKeyed(key, hash: hash))
@@ -242,15 +234,6 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         pending.Enqueue(new Retirement(node.Key, node.Identity, node.Slot, revision));
         if (pending.Count == 1)
             ScheduleRetirements();
-    }
-
-    private void ScheduleRetirements()
-    {
-        var delay = TimeSpan.FromSeconds(1);
-        if (_retryTimer == null)
-            _retryTimer = _timeProvider.CreateTimer(static state => Unsafe.As<KeyedSlotIndex<T>>(state)!.RetryRetirements(), this, delay, Timeout.InfiniteTimeSpan);
-        else
-            _ = _retryTimer.Change(delay, Timeout.InfiniteTimeSpan);
     }
 
     private void RetryRetirements()
@@ -275,6 +258,22 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         }
     }
 
+    private void ScheduleRetirements()
+    {
+        var delay = TimeSpan.FromSeconds(1);
+        if (_retryTimer == null)
+            _retryTimer = _timeProvider.CreateTimer(static state => Unsafe.As<KeyedSlotIndex<T>>(state)!.RetryRetirements(), this, delay, Timeout.InfiniteTimeSpan);
+        else
+            _ = _retryTimer.Change(delay, Timeout.InfiniteTimeSpan);
+    }
+
+    private bool TryFindResident(in CacheLookupKey key, out CacheSlot<T> node)
+    {
+        node = default;
+        var resident = Volatile.Read(ref _resident);
+        return resident != null && resident.TryGetValue((key.CacheName, key.Utf8.IsEmpty ? new string(key.Chars) : Encoding.UTF8.GetString(key.Utf8)), out node);
+    }
+
     private bool TryRetire(in Retirement record)
     {
         var key = new CacheLookupKey(record.Key.Namespace, record.Key.Key);
@@ -287,8 +286,15 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         return _payloads.TryRetireKeyed(encoded.Bytes, expected);
     }
 
-    [StructLayout(LayoutKind.Auto)]
-    private readonly record struct Retirement(SlotKey Key, long Identity, int Slot, long ExpectedRevision);
+    private bool WriteRecord(ReadOnlySpan<byte> key, in CacheSlot<T> node, in SlotValue value, long revision, bool recovering, ulong? hash)
+    {
+        Span<byte> record = stackalloc byte[HeaderSize];
+        BinaryPrimitives.WriteInt32LittleEndian(record, node.Slot);
+        BinaryPrimitives.WriteInt64LittleEndian(record[sizeof(int)..], node.Identity);
+        BinaryPrimitives.WriteInt64LittleEndian(record[(sizeof(int) + sizeof(long))..], revision);
+        BinaryPrimitives.WriteInt64LittleEndian(record[(sizeof(int) + (2 * sizeof(long)))..], value.Integer);
+        return _payloads.TryWriteKeyed(key, record, value.Memory.Span, recovering, hash);
+    }
 
     internal readonly ref struct EncodedKey
     {
@@ -325,4 +331,7 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
                 ArrayPool<byte>.Shared.Return(_rental);
         }
     }
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct Retirement(SlotKey Key, long Identity, int Slot, long ExpectedRevision);
 }

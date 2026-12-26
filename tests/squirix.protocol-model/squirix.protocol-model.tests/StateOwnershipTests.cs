@@ -82,9 +82,9 @@ public sealed class StateOwnershipTests
         }
 
         _ = await Assert.That(matches).IsEqualTo(1);
-        _ = await Assert.That(restarted).IsNotNull();
-        _ = await Assert.That(restarted!.Nodes[0]).IsNotSameReferenceAs(node);
-        _ = await Assert.That(restarted.Nodes[0].LogEntries).IsSameReferenceAs(node.LogEntries);
+        var recoveredState = await Assert.That(restarted).IsNotNull();
+        _ = await Assert.That(recoveredState.Nodes[0]).IsNotSameReferenceAs(node);
+        _ = await Assert.That(recoveredState.Nodes[0].LogEntries).IsSameReferenceAs(node.LogEntries);
         _ = await Assert.That(state.Fingerprint(false)).IsEqualTo(before);
     }
 

@@ -13,25 +13,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Protects fixed-size mutation outcomes and rejects response-bearing older data.</summary>
 public sealed class ReplicaOutcomeCodecTests : ServerUnitTestBase
 {
-    /// <summary>A successful remove keeps no part of the deleted value.</summary>
-    /// <param name="length">Deleted payload size.</param>
-    [Test]
-    [Arguments(0)]
-    [Arguments(65536)]
-    [Arguments(4190208)]
-    public async Task RemoveRetainsOnlyBoolean(int length)
-    {
-        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[length]), 123, now.AddHours(1));
-
-        var decision = ReplicaMutationDecisions.DecideRemove(entry, now);
-
-        await SequenceAssert.EqualMemoryAsync(new byte[] { 1, 0, 0, 0, 0 }, decision.Outcome);
-        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(decision.Outcome)).IsTrue();
-        _ = await Assert.That(decision.Entry).IsNull();
-        _ = await Assert.That(decision.ExpiresUtcTicks).IsEqualTo(0L);
-    }
-
     /// <summary>Absent and expired entries report false without retaining a value.</summary>
     /// <param name="expired">Whether a stored entry has expired.</param>
     [Test]
@@ -69,5 +50,24 @@ public sealed class ReplicaOutcomeCodecTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaOutcomeCodec.TryDecode(payload, out _, out _)).IsFalse();
         var failure = NodeExceptionAssert.For<InvalidOperationException>().Throws(payload, static value => _ = ReplicaOutcomeCodec.DecodeApplied(value));
         _ = await Assert.That(failure.Message).IsEqualTo("Committed outcome payload is malformed.");
+    }
+
+    /// <summary>A successful remove keeps no part of the deleted value.</summary>
+    /// <param name="length">Deleted payload size.</param>
+    [Test]
+    [Arguments(0)]
+    [Arguments(65536)]
+    [Arguments(4190208)]
+    public async Task RemoveRetainsOnlyBoolean(int length)
+    {
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[length]), 123, now.AddHours(1));
+
+        var decision = ReplicaMutationDecisions.DecideRemove(entry, now);
+
+        await SequenceAssert.EqualMemoryAsync(new byte[] { 1, 0, 0, 0, 0 }, decision.Outcome);
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(decision.Outcome)).IsTrue();
+        _ = await Assert.That(decision.Entry).IsNull();
+        _ = await Assert.That(decision.ExpiresUtcTicks).IsEqualTo(0L);
     }
 }

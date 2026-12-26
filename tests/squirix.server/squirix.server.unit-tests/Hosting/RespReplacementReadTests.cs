@@ -36,7 +36,7 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
             await using var host = await StartWithGatedJournalAsync(gated, clock, enteredRead, cancellationToken);
             await using var writer = await host.ConnectAsync(cancellationToken);
             await using var reader = await host.ConnectAsync(cancellationToken);
-            await RespCacheTests.ExchangeAsync(writer, RespTestHost.Command("SET", "x", "old", "PX", "1000"), "+OK\r\n", cancellationToken);
+            await RespExchange.ExchangeAsync(writer, RespTestHost.Command("SET", "x", "old", "PX", "1000"), "+OK\r\n", cancellationToken);
             var native = host.Server.Services.GetRequiredService<RoutedCacheOperations<StoredValue>>();
             await RunReplacementAsync(gated, clock, native, enteredRead, (writer, reader), extendExpiration, cancellationToken);
             _ = await Assert.That(gated.Journal.AppendedOps).IsEqualTo(2);
@@ -50,6 +50,16 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
         await CheckRespValueAndTtlAsync(restored, extendExpiration, cancellationToken);
     }
 
+    private static async Task CheckRespValueAndTtlAsync(SslStream stream, bool extendExpiration, CancellationToken cancellationToken)
+    {
+        var commands = RespTestHost.Command("GET", "x") + RespTestHost.Command("PTTL", "x");
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(commands), cancellationToken);
+        using var reader = new StreamReader(stream, Encoding.ASCII, false, 128, true);
+        _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo("$3");
+        _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo("new");
+        _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo(extendExpiration ? ":4000" : ":-1");
+    }
+
     private static async Task RunReplacementAsync(
         StallableJournal gated,
         FakeTimeProvider clock,
@@ -61,7 +71,7 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
     {
         var replacement = extendExpiration ? RespTestHost.Command("SET", "x", "new", "XX", "PX", "5000") : RespTestHost.Command("SET", "x", "new", "XX");
         gated.Writer.Flush.Arm();
-        var writing = RespCacheTests.ExchangeAsync(connections.Writer, replacement, "+OK\r\n", cancellationToken);
+        var writing = RespExchange.ExchangeAsync(connections.Writer, replacement, "+OK\r\n", cancellationToken);
         try
         {
             await gated.Writer.Flush.Entered.WaitAsync(cancellationToken);
@@ -107,16 +117,6 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
             gated.Writer.Flush.Release();
             await writing;
         }
-    }
-
-    private static async Task CheckRespValueAndTtlAsync(SslStream stream, bool extendExpiration, CancellationToken cancellationToken)
-    {
-        var commands = RespTestHost.Command("GET", "x") + RespTestHost.Command("PTTL", "x");
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(commands), cancellationToken);
-        using var reader = new StreamReader(stream, Encoding.ASCII, false, 128, true);
-        _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo("$3");
-        _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo("new");
-        _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo(extendExpiration ? ":4000" : ":-1");
     }
 
     private ValueTask<RespTestHost> StartWithGatedJournalAsync(StallableJournal gated, TimeProvider clock, TaskCompletionSource enteredRead, CancellationToken cancellationToken) =>

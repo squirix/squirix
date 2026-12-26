@@ -11,13 +11,7 @@ public sealed class ContentionBenchmarkConfig : ManualConfig
     public ContentionBenchmarkConfig()
     {
         _ = AddJob(
-            Job.Default
-                .WithStrategy(RunStrategy.Throughput)
-                .WithLaunchCount(1)
-                .WithWarmupCount(2)
-                .WithIterationCount(5)
-                .WithInvocationCount(1)
-                .WithUnrollFactor(1)
-                .WithEnvironmentVariable("DOTNET_TieredCompilation", "0"));
+            Job.Default.WithStrategy(RunStrategy.Throughput).WithLaunchCount(1).WithWarmupCount(2).WithIterationCount(5).WithInvocationCount(1).WithUnrollFactor(1)
+               .WithEnvironmentVariable("DOTNET_TieredCompilation", "0"));
     }
 }

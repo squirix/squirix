@@ -43,7 +43,11 @@ public sealed class QuorumReadWiringTests : NodeIntegrationTestBase
 
         await fabric.IsolateAsync(Owner);
         await ledger.UntilAsync(() => !owner.GetRequiredService<IGroupLeaderTable>().HasLocalAuthority(Owner, out _), "the cut-off owner holds no authority", cancellationToken);
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(owner.GetCache<StoredValue>(Scope).GetEntryAsync(new CacheKey(Scope, key), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(
+            owner.GetCache<StoredValue>(Scope).GetEntryAsync(new CacheKey(Scope, key), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(refused.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition).IsTrue();
     }

@@ -16,38 +16,13 @@ public class PipelinedCacheFillBenchmarks
     private const int KeyCount = 32_768;
     private const int PipelineDepth = 128;
     private const string Value = "12345678";
+    private readonly Task<bool>[] _removals = new Task<bool>[PipelineDepth];
 
     private readonly Task[] _writes = new Task[PipelineDepth];
-    private readonly Task<bool>[] _removals = new Task<bool>[PipelineDepth];
-    private TestCluster<ClusterStartOptions>? _cluster;
-    private E2EBenchmarkClientLease? _client;
     private ICache<string>? _cache;
+    private E2EBenchmarkClientLease? _client;
+    private TestCluster<ClusterStartOptions>? _cluster;
     private int _nextKey;
-
-    /// <summary>Opens the SDK connection once for the entire run.</summary>
-    [GlobalSetup]
-    public async Task OpenAsync()
-    {
-        _cluster = await E2EBenchmarkNodeCluster.StartAsync(cancellationToken: CancellationToken.None).ConfigureAwait(false);
-        _client = await _cluster.OpenClientAsync(CancellationToken.None).ConfigureAwait(false);
-        _cache = await _client.Client.GetCacheAsync<string>("fill", CancellationToken.None).ConfigureAwait(false);
-    }
-
-    /// <summary>Writes eight-byte values to distinct eight-character keys, awaiting each window of acknowledgements.</summary>
-    /// <exception cref="InvalidOperationException">The cache has not been opened.</exception>
-    [Benchmark(OperationsPerInvoke = KeyCount)]
-    public async Task FillAsync()
-    {
-        var cache = _cache ?? ThrowCacheUnavailable();
-        var end = checked(_nextKey + KeyCount);
-        while (_nextKey < end)
-        {
-            for (var i = 0; i < PipelineDepth; i++)
-                _writes[i] = cache.SetAsync(Key(_nextKey++), Value, cancellationToken: CancellationToken.None);
-
-            await Task.WhenAll(_writes).ConfigureAwait(false);
-        }
-    }
 
     /// <summary>Verifies the writes and makes every key available for a fresh insert in the next iteration.</summary>
     /// <exception cref="InvalidOperationException">The cache is unavailable or an acknowledged key is missing.</exception>
@@ -78,7 +53,32 @@ public class PipelinedCacheFillBenchmarks
             await _cluster.DisposeAsync().ConfigureAwait(false);
     }
 
-    private static ICache<string> ThrowCacheUnavailable() => throw new InvalidOperationException("The benchmark cache is unavailable.");
+    /// <summary>Writes eight-byte values to distinct eight-character keys, awaiting each window of acknowledgements.</summary>
+    /// <exception cref="InvalidOperationException">The cache has not been opened.</exception>
+    [Benchmark(OperationsPerInvoke = KeyCount)]
+    public async Task FillAsync()
+    {
+        var cache = _cache ?? ThrowCacheUnavailable();
+        var end = checked(_nextKey + KeyCount);
+        while (_nextKey < end)
+        {
+            for (var i = 0; i < PipelineDepth; i++)
+                _writes[i] = cache.SetAsync(Key(_nextKey++), Value, cancellationToken: CancellationToken.None);
+
+            await Task.WhenAll(_writes).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Opens the SDK connection once for the entire run.</summary>
+    [GlobalSetup]
+    public async Task OpenAsync()
+    {
+        _cluster = await E2EBenchmarkNodeCluster.StartAsync(cancellationToken: CancellationToken.None).ConfigureAwait(false);
+        _client = await _cluster.OpenClientAsync(CancellationToken.None).ConfigureAwait(false);
+        _cache = await _client.Client.GetCacheAsync<string>("fill", CancellationToken.None).ConfigureAwait(false);
+    }
 
     private static string Key(int index) => index.ToString("X8", CultureInfo.InvariantCulture);
+
+    private static ICache<string> ThrowCacheUnavailable() => throw new InvalidOperationException("The benchmark cache is unavailable.");
 }

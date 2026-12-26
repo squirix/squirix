@@ -16,6 +16,7 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
 {
     internal const int CurrentVersion = 1;
     internal const int MetadataVoters = 3;
+    internal const int RangeVersion = 2;
 
     [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -24,12 +25,26 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
     [JsonIgnore]
     internal int DataReplicaCount => Voters.Length + (DataMembers.IsDefault ? 0 : DataMembers.Length);
 
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal int? InitialGroups { get; init; }
+
     [JsonIgnore]
     internal ImmutableArray<CatalogNodeIdentity> Members => DataMembers.IsDefaultOrEmpty ? Voters : Voters.AddRange(DataMembers);
 
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal int? NamespaceCapacity { get; init; }
+
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal RangePlacementBudget? PlacementBudget { get; init; }
+
     internal GenesisManifest Canonicalize()
     {
-        if (Version != CurrentVersion || ClusterId == Guid.Empty)
+        if (Version is not (CurrentVersion or RangeVersion) || ClusterId == Guid.Empty ||
+            (Version == CurrentVersion && (PlacementBudget != null || InitialGroups != null || NamespaceCapacity != null)) ||
+            (Version == RangeVersion && (PlacementBudget == null || NamespaceCapacity is <= 0 || InitialGroups is < 1 or > 256)))
             throw new InvalidDataException("Cluster genesis version or identity is invalid.");
         if (Voters.IsDefault || Voters.Length != MetadataVoters)
             throw new InvalidDataException("Cluster genesis requires three metadata voters.");
@@ -37,18 +52,9 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
         if (DataReplicaCount > TopologyConstraints.MaxReplicaCount)
             throw new InvalidDataException("Cluster genesis supports three through five data replicas.");
 
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        var incarnations = new HashSet<Guid>();
-        var addresses = new HashSet<(string Host, int Port)>();
-        foreach (var voter in Members)
-        {
-            if (voter == null)
-                throw new InvalidDataException("Cluster genesis contains a missing voter.");
+        ValidatePlacement();
 
-            voter.ValidateAddresses(addresses);
-            if (!ids.Add(voter.NodeId) || !incarnations.Add(voter.Incarnation))
-                throw new InvalidDataException("Cluster genesis repeats a voter identity or disk incarnation.");
-        }
+        ValidateIdentities();
 
         return this with
         {
@@ -97,5 +103,37 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
 
         if (count != DataReplicaCount)
             throw new InvalidDataException("Catalog checkpoint omitted a genesis member identity.");
+    }
+
+    private void ValidateIdentities()
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var incarnations = new HashSet<Guid>();
+        var addresses = new HashSet<(string Host, int Port)>();
+        foreach (var voter in Members)
+        {
+            if (voter == null)
+                throw new InvalidDataException("Cluster genesis contains a missing voter.");
+
+            voter.ValidateAddresses(addresses);
+            if (!ids.Add(voter.NodeId) || !incarnations.Add(voter.Incarnation))
+                throw new InvalidDataException("Cluster genesis repeats a voter identity or disk incarnation.");
+        }
+    }
+
+    private void ValidatePlacement()
+    {
+        PlacementBudget?.Validate();
+        if (PlacementBudget != null)
+        {
+            foreach (var host in PlacementBudget.Hosts)
+            {
+                if (host.EnrolledAt != 0)
+                    throw new InvalidDataException("A genesis host cannot claim a later placement decision.");
+            }
+        }
+
+        if (PlacementBudget != null && PlacementBudget.ReplicaCount != DataReplicaCount)
+            throw new InvalidDataException("Genesis data members do not match the placement replication factor.");
     }
 }

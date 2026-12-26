@@ -130,11 +130,22 @@ public sealed class BackpressureQueueWaitOutcomeTests
 
         for (var iteration = 0; iteration < RaceIterations; iteration++)
         {
-            var held = (await gate.AcquireAsync(Transport, Operation, "rest:client-0", cancellationToken).AsTask().WaitAsync(TestTimeout, TimeProvider.System, cancellationToken)).Lease;
+            var held = (await gate.AcquireAsync(Transport, Operation, "rest:client-0", cancellationToken).AsTask().WaitAsync(TestTimeout, TimeProvider.System, cancellationToken))
+               .Lease;
             var queued = StartAcquireAsync(gate, "rest:client-1", cancellationToken);
             var race = new RaceState(in held, clock);
-            var releasing = Task.Factory.StartNew(static state => (state as RaceState)?.Release(), race, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            var expiring = Task.Factory.StartNew(static state => (state as RaceState)?.Expire(), race, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var releasing = Task.Factory.StartNew(
+                static state => (state as RaceState)?.Release(),
+                race,
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
+            var expiring = Task.Factory.StartNew(
+                static state => (state as RaceState)?.Expire(),
+                race,
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
 
             race.Start.Set();
             await Task.WhenAll(releasing, expiring).WaitAsync(TestTimeout, TimeProvider.System, cancellationToken);
@@ -159,18 +170,17 @@ public sealed class BackpressureQueueWaitOutcomeTests
         _ = await Assert.That(gate.InFlight).IsEqualTo(0);
     }
 
-    private static AdmissionGate CreateGate(Meter meter, TimeProvider timeProvider) =>
-        new(
-            new AdmissionOptions
-            {
-                MaxInFlight = 1,
-                MaxQueue = 2,
-                SlowdownThreshold = 1,
-                MaxSlowdownDelay = TimeSpan.Zero,
-                MaxQueueWait = MaxQueueWait,
-            },
-            new BackpressureMetrics(meter),
-            timeProvider);
+    private static AdmissionGate CreateGate(Meter meter, TimeProvider timeProvider) => new(
+        new AdmissionOptions
+        {
+            MaxInFlight = 1,
+            MaxQueue = 2,
+            SlowdownThreshold = 1,
+            MaxSlowdownDelay = TimeSpan.Zero,
+            MaxQueueWait = MaxQueueWait,
+        },
+        new BackpressureMetrics(meter),
+        timeProvider);
 
     private static void DisposeGate(AdmissionGate gate) => gate.Dispose();
 

@@ -10,10 +10,6 @@ internal static class RingMismatchFailure
 
     private const string MismatchErrorCode = "ring-mismatch";
 
-    /// <summary>Creates the refusal of a forwarded call whose sender ring differs from the receiver ring.</summary>
-    /// <returns><see cref="FrameStatus.Unavailable" /> with the ring-mismatch trailer; nothing was executed.</returns>
-    internal static ServerCallException Mismatch() => Create(ServerOpContract.RingMismatchDetail, MismatchErrorCode);
-
     /// <summary>Creates the refusal of any cache operation on a node that detected a ring mismatch.</summary>
     /// <returns><see cref="FrameStatus.Unavailable" /> with the ring-fenced trailer; nothing was executed.</returns>
     internal static ServerCallException Fenced() => Create(ServerOpContract.RingFencedDetail, FencedErrorCode);
@@ -27,6 +23,10 @@ internal static class RingMismatchFailure
     /// <param name="exception">The RPC failure to classify.</param>
     /// <returns><see langword="true" /> for the ring-mismatch and ring-fenced refusals.</returns>
     internal static bool IsRefusal(ServerCallException exception) => HasErrorCode(exception, MismatchErrorCode) || HasErrorCode(exception, FencedErrorCode);
+
+    /// <summary>Creates the refusal of a forwarded call whose sender ring differs from the receiver ring.</summary>
+    /// <returns><see cref="FrameStatus.Unavailable" /> with the ring-mismatch trailer; nothing was executed.</returns>
+    internal static ServerCallException Mismatch() => Create(ServerOpContract.RingMismatchDetail, MismatchErrorCode);
 
     private static ServerCallException Create(string detail, string errorCode)
     {

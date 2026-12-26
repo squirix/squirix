@@ -10,7 +10,7 @@ using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Cluster.Replication.ReplicaSenderTestKit;
+using static Squirix.Server.UnitTests.Support.ReplicaSenderTestKit;
 
 namespace Squirix.Server.UnitTests.Cluster.Replication;
 
@@ -382,7 +382,11 @@ public sealed class ReplicaFollowerSenderCommitIndexTests : ServerUnitTestBase
     /// <param name="index">The zero-based arrival number of the call.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The call, once it arrived.</returns>
-    private static async Task<ParkingFollowerGateway.Call> AdvanceUntilCallAsync(FakeTimeProvider time, ParkingFollowerGateway gateway, int index, CancellationToken cancellationToken)
+    private static async Task<ParkingFollowerGateway.Call> AdvanceUntilCallAsync(
+        FakeTimeProvider time,
+        ParkingFollowerGateway gateway,
+        int index,
+        CancellationToken cancellationToken)
     {
         var arrival = gateway.CallAsync(index);
         for (var step = 0; step < MaxClockSteps && !arrival.IsCompleted; step++)

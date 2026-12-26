@@ -31,12 +31,11 @@ public class KeyedAsyncLockBenchmarks
             var count = (Operations / Workers) + (i < Operations % Workers ? 1 : 0);
             var run = new WorkerRun(_locks, i, Workers, count, ready, start);
             tasks[i] = Task.Factory.StartNew(
-                               static state => Unsafe.As<WorkerRun>(state)!.ExecuteAsync(),
-                               run,
-                               CancellationToken.None,
-                               TaskCreationOptions.LongRunning,
-                               TaskScheduler.Default)
-                           .Unwrap();
+                static state => Unsafe.As<WorkerRun>(state)!.ExecuteAsync(),
+                run,
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default).Unwrap();
         }
 
         ready.Wait(CancellationToken.None);

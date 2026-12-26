@@ -8,8 +8,8 @@ namespace Squirix.Server.Utils;
 /// <summary>Native method declarations for the server's low-level file and directory operations.</summary>
 internal static partial class NativeMethods
 {
-    private const string LibcLibraryName = "libc";
     private const string DarwinSystemLibraryName = "libSystem.B.dylib";
+    private const string LibcLibraryName = "libc";
     private const string RestartManagerLibraryName = "rstrtmgr.dll";
 
     static NativeMethods()
@@ -19,36 +19,23 @@ internal static partial class NativeMethods
 
     /// <summary>Opens a file descriptor through <c language="csharp">open(2)</c>.</summary>
     /// <param name="path">The NUL-terminated UTF-8 path bytes.</param>
-    /// <param name="flags">The <c language="csharp">open(2)</c> flags. Creation flags such as <c language="csharp">O_CREAT</c> are not supported, because this declaration omits the variadic <c language="csharp">mode</c> argument.</param>
+    /// <param name="flags">
+    /// The <c language="csharp">open(2)</c> flags. Creation flags such as <c language="csharp">O_CREAT</c> are not supported, because this declaration omits the
+    /// variadic <c language="csharp">mode</c> argument.
+    /// </param>
     /// <returns>The file descriptor, or a negative value on failure.</returns>
     /// <remarks>This import is valid on Unix platforms only.</remarks>
     [LibraryImport(LibcLibraryName, EntryPoint = "open", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     internal static partial int OpenDirectoryDescriptor([In] byte[] path, int flags);
 
-    /// <summary>Starts a Restart Manager session through <c language="csharp">RmStartSession</c>.</summary>
-    /// <param name="sessionHandle">Receives the session handle.</param>
-    /// <param name="sessionFlags">Reserved; zero.</param>
-    /// <param name="sessionKey">A buffer of at least 66 bytes (33 UTF-16 code units) that receives the session key.</param>
-    /// <returns>A Win32 error code; zero on success.</returns>
-    [SupportedOSPlatform("windows")]
-    [LibraryImport(RestartManagerLibraryName, EntryPoint = "RmStartSession")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    internal static partial int RestartManagerStartSession(out uint sessionHandle, uint sessionFlags, [Out] byte[] sessionKey);
-
-    /// <summary>Registers files with a Restart Manager session through <c language="csharp">RmRegisterResources</c>.</summary>
+    /// <summary>Ends a Restart Manager session through <c language="csharp">RmEndSession</c>.</summary>
     /// <param name="sessionHandle">The session handle.</param>
-    /// <param name="fileCount">The number of entries in <paramref name="fileNames" />.</param>
-    /// <param name="fileNames">The full file paths to register.</param>
-    /// <param name="applicationCount">Zero: no applications are registered.</param>
-    /// <param name="applications">Zero: no applications are registered.</param>
-    /// <param name="serviceCount">Zero: no services are registered.</param>
-    /// <param name="serviceNames">Zero: no services are registered.</param>
     /// <returns>A Win32 error code; zero on success.</returns>
     [SupportedOSPlatform("windows")]
-    [LibraryImport(RestartManagerLibraryName, EntryPoint = "RmRegisterResources", StringMarshalling = StringMarshalling.Utf16)]
+    [LibraryImport(RestartManagerLibraryName, EntryPoint = "RmEndSession")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    internal static partial int RestartManagerRegisterFiles(uint sessionHandle, uint fileCount, [In] string[] fileNames, uint applicationCount, nint applications, uint serviceCount, nint serviceNames);
+    internal static partial int RestartManagerEndSession(uint sessionHandle);
 
     /// <summary>Lists the applications that hold the registered resources through <c language="csharp">RmGetList</c>.</summary>
     /// <param name="sessionHandle">The session handle.</param>
@@ -62,13 +49,36 @@ internal static partial class NativeMethods
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     internal static partial int RestartManagerGetList(uint sessionHandle, out uint needed, ref uint count, [Out] byte[] processInfo, out uint rebootReasons);
 
-    /// <summary>Ends a Restart Manager session through <c language="csharp">RmEndSession</c>.</summary>
+    /// <summary>Registers files with a Restart Manager session through <c language="csharp">RmRegisterResources</c>.</summary>
     /// <param name="sessionHandle">The session handle.</param>
+    /// <param name="fileCount">The number of entries in <paramref name="fileNames" />.</param>
+    /// <param name="fileNames">The full file paths to register.</param>
+    /// <param name="applicationCount">Zero: no applications are registered.</param>
+    /// <param name="applications">Zero: no applications are registered.</param>
+    /// <param name="serviceCount">Zero: no services are registered.</param>
+    /// <param name="serviceNames">Zero: no services are registered.</param>
     /// <returns>A Win32 error code; zero on success.</returns>
     [SupportedOSPlatform("windows")]
-    [LibraryImport(RestartManagerLibraryName, EntryPoint = "RmEndSession")]
+    [LibraryImport(RestartManagerLibraryName, EntryPoint = "RmRegisterResources", StringMarshalling = StringMarshalling.Utf16)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    internal static partial int RestartManagerEndSession(uint sessionHandle);
+    internal static partial int RestartManagerRegisterFiles(
+        uint sessionHandle,
+        uint fileCount,
+        [In] string[] fileNames,
+        uint applicationCount,
+        nint applications,
+        uint serviceCount,
+        nint serviceNames);
+
+    /// <summary>Starts a Restart Manager session through <c language="csharp">RmStartSession</c>.</summary>
+    /// <param name="sessionHandle">Receives the session handle.</param>
+    /// <param name="sessionFlags">Reserved; zero.</param>
+    /// <param name="sessionKey">A buffer of at least 66 bytes (33 UTF-16 code units) that receives the session key.</param>
+    /// <returns>A Win32 error code; zero on success.</returns>
+    [SupportedOSPlatform("windows")]
+    [LibraryImport(RestartManagerLibraryName, EntryPoint = "RmStartSession")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    internal static partial int RestartManagerStartSession(out uint sessionHandle, uint sessionFlags, [Out] byte[] sessionKey);
 
     /// <summary>Resolves <c language="csharp">libc</c> imports on Apple platforms, where the BSD libc surface lives inside libSystem.</summary>
     /// <param name="libraryName">The library name requested by the P/Invoke declaration.</param>

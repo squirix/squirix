@@ -14,8 +14,8 @@ internal static class SlotFile
 {
     internal const FileShare CompatibleShare = FileShare.ReadWrite | FileShare.Delete;
 
-    private const UnixFileMode GroupAndOtherPermissions = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
-                                                           UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+    private const UnixFileMode GroupAndOtherPermissions = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute | UnixFileMode.OtherRead |
+                                                          UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
 
     private const UnixFileMode SearchPermission = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
 
@@ -61,7 +61,9 @@ internal static class SlotFile
         return SlotFormat.Select(first[..firstCount], second[..secondCount], length, path);
     }
 
-    private static SlotSelection NeverPublished() => new(new State(), 1, 0UL);
+    private static bool GrantsSearchToEveryClass(UnixFileMode mode) => (mode & SearchPermission) == SearchPermission ||
+                                                                       ((mode & UnixFileMode.UserExecute) != UnixFileMode.None &&
+                                                                        (mode & GroupAndOtherPermissions) == UnixFileMode.None);
 
     /// <summary>Tells whether the open can be skipped because the file is absent from an existing parent directory.</summary>
     /// <remarks>
@@ -98,9 +100,7 @@ internal static class SlotFile
         }
     }
 
-    private static bool GrantsSearchToEveryClass(UnixFileMode mode) =>
-        (mode & SearchPermission) == SearchPermission ||
-        ((mode & UnixFileMode.UserExecute) != UnixFileMode.None && (mode & GroupAndOtherPermissions) == UnixFileMode.None);
+    private static SlotSelection NeverPublished() => new(new State(), 1, 0UL);
 
     private static int ReadRecord(SafeFileHandle handle, long offset, long length, Span<byte> destination)
     {

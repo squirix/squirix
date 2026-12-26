@@ -184,18 +184,17 @@ internal sealed class GroupAuthorityLedger<TOptions>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task that completes once the condition holds.</returns>
     /// <exception cref="TimeoutException">The condition did not hold within <paramref name="bound" />; the message names the phase.</exception>
-    internal Task UntilAsync(Func<bool> condition, string phase, TimeSpan bound, CancellationToken cancellationToken) =>
-        PhaseAsync(
-            phase,
-            () => (Ledger: this, Condition: condition).WaitUntilAsync(
-                static wait =>
-                {
-                    _ = wait.Ledger.Observe();
-                    return wait.Condition();
-                },
-                bound,
-                TimeProvider.System,
-                cancellationToken));
+    internal Task UntilAsync(Func<bool> condition, string phase, TimeSpan bound, CancellationToken cancellationToken) => PhaseAsync(
+        phase,
+        () => (Ledger: this, Condition: condition).WaitUntilAsync(
+            static wait =>
+            {
+                _ = wait.Ledger.Observe();
+                return wait.Condition();
+            },
+            bound,
+            TimeProvider.System,
+            cancellationToken));
 
     /// <summary>Waits until an asynchronous condition holds, checking election safety over every node on every poll.</summary>
     /// <typeparam name="TState">The type of the state.</typeparam>

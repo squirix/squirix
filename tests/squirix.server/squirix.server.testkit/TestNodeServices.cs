@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Hosting;
@@ -48,13 +47,6 @@ internal static class TestNodeServices
         services.AddDefaultSingleton<INodeLifetime>(static sp => sp.GetRequiredService<ServerLifetime>());
     }
 
-    internal static async Task ConfigureBuilderAsync(TestServiceCollection services, TopologyOptions cluster, Action<CompositionArgs> configure, CancellationToken token)
-    {
-        var node = new NodeServices();
-        await ServerHostingComposition.ConfigureBuilderAsync(node, cluster, configure, token).ConfigureAwait(false);
-        Install(node, services);
-    }
-
     internal static async Task ConfigureNodeAsync(TestServiceCollection services, SquirixServerOptions options, Action<CompositionArgs>? configure, CancellationToken token)
     {
         var node = new NodeServices();
@@ -62,7 +54,7 @@ internal static class TestNodeServices
         Install(node, services);
     }
 
-    private static void Install(NodeServices node, TestServiceCollection services)
+    internal static void Install(NodeServices node, TestServiceCollection services)
     {
         AddLifetime(services);
         foreach (var registration in node.Registrations)

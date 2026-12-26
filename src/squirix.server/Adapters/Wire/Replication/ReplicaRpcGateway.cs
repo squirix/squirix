@@ -10,7 +10,7 @@ namespace Squirix.Server.Adapters.Wire.Replication;
 
 /// <summary>Owner-side replication RPCs and candidate-side election RPCs over pooled internode channels.</summary>
 [Immutable]
-internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGateway
+internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGateway, IReplicaTrafficSource
 {
     private readonly IServerClientPool _pool;
 
@@ -22,22 +22,28 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
         _pool = pool;
     }
 
+    public ReplicaTraffic Traffic { get; } = new();
+
     /// <inheritdoc />
     public async Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
         using var lease = _pool.LeaseChannel(nodeId, cancellationToken);
-        var response = await lease.Client.SendAsync(PeerOperation.AppendReplicaEntries, MapRequest(in header, in batch), AppendReplicaEntriesResponse.Parser, lease.Token).ConfigureAwait(false);
-        return MapAppendResponse(response);
+        var request = MapRequest(in header, in batch);
+        Traffic.Sending(header.GroupId, batch.Entries);
+        var sentTimestamp = TimeProvider.System.GetTimestamp();
+        var response = await lease.Client.SendAsync(PeerOperation.AppendReplicaEntries, request, AppendReplicaEntriesResponse.Parser, lease.Token).ConfigureAwait(false);
+        return MapAppendResponse(response, sentTimestamp);
     }
 
     /// <inheritdoc />
-    public async Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
-    {
-        using var lease = _pool.LeaseChannel(target, cancellationToken);
-        var request = new LeadershipTransferRequest { Header = MapHeader(in header), Target = target };
-        _ = await lease.Client.SendAsync(PeerOperation.TransferLeadership, request, ReplicaVoteResponse.Parser, lease.Token).ConfigureAwait(false);
-    }
+    public Task<FollowerLogVoteResult> AskVoteAsync(
+        bool preVote,
+        string nodeId,
+        ReplicaRpcHeader header,
+        (ulong Index, ulong Term) last,
+        (TimeSpan Timeout, TimeProvider Clock) replyBudget,
+        CancellationToken cancellationToken) => SendBallotAsync(preVote, nodeId, header, last, replyBudget, cancellationToken);
 
     /// <inheritdoc />
     public Task<FollowerLogVoteResult> PreVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken) =>
@@ -48,14 +54,24 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
         SendBallotAsync(false, nodeId, header, (lastLogIndex, lastLogTerm), null, cancellationToken);
 
     /// <inheritdoc />
-    public Task<FollowerLogVoteResult> AskVoteAsync(
-        bool preVote,
-        string nodeId,
-        ReplicaRpcHeader header,
-        (ulong Index, ulong Term) last,
-        (TimeSpan Timeout, TimeProvider Clock) replyBudget,
-        CancellationToken cancellationToken) =>
-        SendBallotAsync(preVote, nodeId, header, last, replyBudget, cancellationToken);
+    public Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken) => RequestTransferAsync(target, header, cancellationToken);
+
+    /// <summary>Maps the wire reply of an append to the outcome the leader works with.</summary>
+    /// <param name="response">The wire reply.</param>
+    /// <param name="sentTimestamp">The leader's local monotonic timestamp immediately before sending the request.</param>
+    /// <returns>The append outcome and an optional time sample from a successful responder.</returns>
+    internal static FollowerLogAppendResult MapAppendResponse(AppendReplicaEntriesResponse response, long sentTimestamp)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        var sampled = response.Success && sentTimestamp > 0 && response.ObservedUtcTicks > 0 && response.ObservedUtcTicks <= ulong.CreateChecked(DateTime.MaxValue.Ticks);
+        return new FollowerLogAppendResult(response.Success, response.RefusalCode, response.Term, response.LastLogIndex)
+        {
+            MemoryPressure = response.MemoryPressure,
+            CampaignDeferred = response.CampaignDeferred,
+            ObservedUtcTicks = sampled ? long.CreateChecked(response.ObservedUtcTicks) : 0,
+            SentTimestamp = sampled ? sentTimestamp : 0,
+        };
+    }
 
     /// <summary>Maps the replication envelope identity to its wire message.</summary>
     /// <param name="header">The envelope identity.</param>
@@ -71,15 +87,6 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
         SenderNodeId = header.SenderNodeId,
     };
 
-    /// <summary>Maps the wire reply of an append to the outcome the leader works with.</summary>
-    /// <param name="response">The wire reply.</param>
-    /// <returns>The outcome, which carries the memory pressure flag of the follower; an older node never sets it.</returns>
-    internal static FollowerLogAppendResult MapAppendResponse(AppendReplicaEntriesResponse response)
-    {
-        ArgumentNullException.ThrowIfNull(response);
-        return new FollowerLogAppendResult(response.Success, response.RefusalCode, response.Term, response.LastLogIndex) { MemoryPressure = response.MemoryPressure };
-    }
-
     /// <summary>Maps an append batch to its wire request; the entry payloads are wrapped, not copied.</summary>
     /// <param name="header">The replication header.</param>
     /// <param name="batch">The batch to send.</param>
@@ -87,11 +94,26 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
     internal static AppendReplicaEntriesRequest MapRequest(in ReplicaRpcHeader header, in FollowerBatch batch) => new()
     {
         Header = MapHeader(in header),
+        EffectiveVoting = header.EffectiveVotingBytes,
         PrevLogIndex = batch.PrevLogIndex,
         PrevLogTerm = batch.PrevLogTerm,
         LeaderCommitIndex = batch.LeaderCommitIndex,
         Entries = batch.Entries,
     };
+
+    internal async Task<bool> RequestTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
+    {
+        using var lease = _pool.LeaseChannel(target, cancellationToken);
+        var request = new LeadershipTransferRequest
+        {
+            Header = MapHeader(in header),
+            Target = target,
+            TransferIntent = header.TransferIntent == Guid.Empty ? default(ReadOnlyMemory<byte>?) : header.TransferIntent.ToByteArray(true),
+            EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : default,
+        };
+        var response = await lease.Client.SendAsync(PeerOperation.TransferLeadership, request, ReplicaVoteResponse.Parser, lease.Token).ConfigureAwait(false);
+        return response.Granted;
+    }
 
     private static ReplicaVoteRequest MapVoteRequest(in ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm)
     {
@@ -110,6 +132,8 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
             },
             LastLogIndex = lastLogIndex,
             LastLogTerm = lastLogTerm,
+            TransferIntent = header.TransferIntent == Guid.Empty ? default(ReadOnlyMemory<byte>?) : header.TransferIntent.ToByteArray(true),
+            EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : default,
         };
     }
 

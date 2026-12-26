@@ -52,11 +52,11 @@ public sealed record TestElectionTiming
     /// <summary>Gets the largest random delay added to <see cref="ElectionTimeout" /> each time a follower arms its election.</summary>
     public TimeSpan MaxJitter { get; init; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>Gets the longest wait for one pre-vote or vote reply.</summary>
-    public TimeSpan VoteRpcTimeout { get; init; } = TimeSpan.FromSeconds(1);
-
     /// <summary>Gets the longest time one election round can take to start: the election timeout plus the largest jitter.</summary>
     public TimeSpan Round => ElectionTimeout + MaxJitter;
+
+    /// <summary>Gets the longest wait for one pre-vote or vote reply.</summary>
+    public TimeSpan VoteRpcTimeout { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Builds the election options of one node.</summary>
     /// <param name="nodeId">The identifier of the node, mixed into a fixed jitter seed.</param>

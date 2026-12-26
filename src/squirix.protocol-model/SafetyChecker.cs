@@ -9,8 +9,7 @@ internal static class SafetyChecker
 {
     private const string ReadIndexInvariant = "ReadIndex";
 
-    internal static SafetyViolation? Check(ClusterState state) =>
-        CheckElectionSafety(state) ?? CheckCommittedSurvives(state) ?? CheckReadIndex(state);
+    internal static SafetyViolation? Check(ClusterState state) => CheckElectionSafety(state) ?? CheckCommittedSurvives(state) ?? CheckReadIndex(state);
 
     internal static string FormatCounterexampleJson(SafetyViolation violation, ClusterState state, IReadOnlyList<string>? counterexamplePath)
     {
@@ -67,8 +66,7 @@ internal static class SafetyChecker
         _ = sb.Append("]}");
     }
 
-    private static SafetyViolation? CheckCommittedSurvives(ClusterState state) =>
-        CheckStateMachineSafety(state) ?? CheckLeaderCompleteness(state);
+    private static SafetyViolation? CheckCommittedSurvives(ClusterState state) => CheckStateMachineSafety(state) ?? CheckLeaderCompleteness(state);
 
     /// <summary>Checks that no term has had two distinct leaders elected, whether or not both still hold the role.</summary>
     /// <param name="state">The state to check.</param>
@@ -94,35 +92,6 @@ internal static class SafetyChecker
         }
 
         return null;
-    }
-
-    private static SafetyViolation? CheckUnorderedElections(ClusterState state)
-    {
-        var elected = state.ElectedLeaders;
-        var leadersByTerm = new Dictionary<int, int>();
-        for (var i = 0; i < elected.Count; i++)
-        {
-            var election = elected[i];
-            if (!leadersByTerm.TryGetValue(election.Term, out var other))
-            {
-                leadersByTerm[election.Term] = election.NodeId;
-                continue;
-            }
-
-            if (other == election.NodeId)
-                continue;
-
-            return ElectionConflict(state, election.Term, other, election.NodeId);
-        }
-
-        return null;
-    }
-
-    private static SafetyViolation ElectionConflict(ClusterState state, int term, int first, int second)
-    {
-        var detail = "Two leaders in term " + term.ToString(CultureInfo.InvariantCulture) + ": " + first.ToString(CultureInfo.InvariantCulture) + " and " +
-                     second.ToString(CultureInfo.InvariantCulture);
-        return new SafetyViolation("ElectionSafety", detail, state.Fingerprint(false));
     }
 
     private static SafetyViolation? CheckLeaderCompleteness(ClusterState state)
@@ -193,6 +162,28 @@ internal static class SafetyChecker
         return null;
     }
 
+    private static SafetyViolation? CheckUnorderedElections(ClusterState state)
+    {
+        var elected = state.ElectedLeaders;
+        var leadersByTerm = new Dictionary<int, int>();
+        for (var i = 0; i < elected.Count; i++)
+        {
+            var election = elected[i];
+            if (!leadersByTerm.TryGetValue(election.Term, out var other))
+            {
+                leadersByTerm[election.Term] = election.NodeId;
+                continue;
+            }
+
+            if (other == election.NodeId)
+                continue;
+
+            return ElectionConflict(state, election.Term, other, election.NodeId);
+        }
+
+        return null;
+    }
+
     private static bool ContainsEntry(IReadOnlyList<LogEntry> log, int index, int term)
     {
         for (var i = 0; i < log.Count; i++)
@@ -202,6 +193,13 @@ internal static class SafetyChecker
         }
 
         return false;
+    }
+
+    private static SafetyViolation ElectionConflict(ClusterState state, int term, int first, int second)
+    {
+        var detail = "Two leaders in term " + term.ToString(CultureInfo.InvariantCulture) + ": " + first.ToString(CultureInfo.InvariantCulture) + " and " +
+                     second.ToString(CultureInfo.InvariantCulture);
+        return new SafetyViolation("ElectionSafety", detail, state.Fingerprint(false));
     }
 
     private static LogEntry? FindEntry(IReadOnlyList<LogEntry> log, int index)

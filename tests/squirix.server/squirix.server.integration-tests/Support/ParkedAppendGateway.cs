@@ -11,10 +11,10 @@ namespace Squirix.Server.IntegrationTests.Support;
 /// <summary>Holds nonempty append batches to selected followers until the test releases them. Empty probes and heartbeats still pass through.</summary>
 internal sealed class ParkedAppendGateway : IReplicaRpcGateway
 {
-    private readonly Predicate<string> _parkFollower;
     private readonly string _groupId;
     private readonly IReplicaRpcGateway _inner;
     private readonly Func<CancellationToken, Task> _park;
+    private readonly Predicate<string> _parkFollower;
 
     private ParkedAppendGateway(IReplicaRpcGateway inner, string groupId, Predicate<string> parkFollower, Func<CancellationToken, Task> park)
     {

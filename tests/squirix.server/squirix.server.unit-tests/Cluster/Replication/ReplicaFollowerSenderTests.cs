@@ -7,7 +7,7 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Cluster.Replication.ReplicaSenderTestKit;
+using static Squirix.Server.UnitTests.Support.ReplicaSenderTestKit;
 
 namespace Squirix.Server.UnitTests.Cluster.Replication;
 
@@ -74,6 +74,37 @@ public sealed class ReplicaFollowerSenderTests : ServerUnitTestBase
         }
     }
 
+    /// <summary>A request stops before the entry that would take its canonical payload past the byte cap.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ByteCapSplitsBatches(CancellationToken cancellationToken)
+    {
+        var gateway = new ParkingFollowerGateway();
+        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, HangGuard) { TimeProvider = TimeProvider.System, Limits = new ReplicaFollowerSenderLimits { MaxBatchBytes = 10 } };
+        try
+        {
+            _ = EnqueueAsync(sender, 1, payloadBytes: 4);
+            var head = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+            for (ulong index = 2; index <= 5; index++)
+                _ = EnqueueAsync(sender, index, payloadBytes: 4);
+
+            head.Accept();
+            var second = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
+            second.Accept();
+            var third = await BoundedAsync(gateway.CallAsync(2), cancellationToken);
+
+            _ = await Assert.That(second.FirstIndex).IsEqualTo(2UL);
+            _ = await Assert.That(second.Count).IsEqualTo(2);
+            _ = await Assert.That(third.FirstIndex).IsEqualTo(4UL);
+            _ = await Assert.That(third.Count).IsEqualTo(2);
+        }
+        finally
+        {
+            gateway.ReleaseAll();
+            await sender.DisposeAsync();
+        }
+    }
+
     /// <summary>A request carries at most the configured number of entries; the rest follow in later requests, in order.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -105,37 +136,6 @@ public sealed class ReplicaFollowerSenderTests : ServerUnitTestBase
         {
             capped.ReleaseAll();
             await small.DisposeAsync();
-        }
-    }
-
-    /// <summary>A request stops before the entry that would take its canonical payload past the byte cap.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ByteCapSplitsBatches(CancellationToken cancellationToken)
-    {
-        var gateway = new ParkingFollowerGateway();
-        var sender = new ReplicaFollowerSender(gateway, "n2", in Header, 0, 0, HangGuard) { TimeProvider = TimeProvider.System, Limits = new ReplicaFollowerSenderLimits { MaxBatchBytes = 10 } };
-        try
-        {
-            _ = EnqueueAsync(sender, 1, payloadBytes: 4);
-            var head = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            for (ulong index = 2; index <= 5; index++)
-                _ = EnqueueAsync(sender, index, payloadBytes: 4);
-
-            head.Accept();
-            var second = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
-            second.Accept();
-            var third = await BoundedAsync(gateway.CallAsync(2), cancellationToken);
-
-            _ = await Assert.That(second.FirstIndex).IsEqualTo(2UL);
-            _ = await Assert.That(second.Count).IsEqualTo(2);
-            _ = await Assert.That(third.FirstIndex).IsEqualTo(4UL);
-            _ = await Assert.That(third.Count).IsEqualTo(2);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
         }
     }
 

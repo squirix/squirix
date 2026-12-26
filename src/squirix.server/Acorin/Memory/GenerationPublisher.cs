@@ -8,14 +8,14 @@ namespace Squirix.Server.Acorin.Memory;
 
 internal static class GenerationPublisher
 {
-    internal static bool IsReservedStem(string stem) =>
-        stem.EndsWith(".generation", StringComparison.OrdinalIgnoreCase) ||
-        stem.EndsWith(".generation.pending", StringComparison.OrdinalIgnoreCase) ||
-        stem.EndsWith(".commit", StringComparison.OrdinalIgnoreCase) ||
-        stem.EndsWith(".commit.pending", StringComparison.OrdinalIgnoreCase) ||
-        stem.EndsWith(".values", StringComparison.OrdinalIgnoreCase) ||
-        stem.EndsWith(".lock", StringComparison.OrdinalIgnoreCase) ||
-        stem.EndsWith(".compactions", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsReservedStem(string stem) => stem.EndsWith(".generation", StringComparison.OrdinalIgnoreCase) ||
+                                                        stem.EndsWith(".generation.pending", StringComparison.OrdinalIgnoreCase) ||
+                                                        stem.EndsWith(".commit", StringComparison.OrdinalIgnoreCase) ||
+                                                        stem.EndsWith(".commit.pending", StringComparison.OrdinalIgnoreCase) ||
+                                                        stem.EndsWith(".values", StringComparison.OrdinalIgnoreCase) ||
+                                                        stem.EndsWith(".lock", StringComparison.OrdinalIgnoreCase) || stem.EndsWith(
+                                                            ".compactions",
+                                                            StringComparison.OrdinalIgnoreCase);
 
     internal static void Publish(string pending, string active)
     {

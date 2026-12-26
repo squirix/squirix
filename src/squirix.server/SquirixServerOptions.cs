@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
@@ -31,22 +33,11 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the cluster identifier.</summary>
     public string ClusterId { get; set; } = "cluster";
 
-    /// <summary>
-    /// Gets or sets the configuration generation of the cluster topology.
-    /// Default is <c language="csharp">1</c>; must be greater than zero.
-    /// </summary>
-    /// <remarks>
-    /// The generation is an input of the topology fingerprint. The first RF&gt;1 start with persistence records it in the
-    /// activated topology stamp of the data directory, and every later RF&gt;1 start on that directory refuses a different
-    /// value: changing the activated topology of an existing data directory is not supported.
-    /// </remarks>
-    public ulong ConfigurationGeneration { get; set; } = 1;
+    /// <summary>Gets or sets an optional persistence data directory override.</summary>
+    public string? DataDirectory { get; set; }
 
     /// <summary>Gets or sets the interval in milliseconds between background expiry passes. The default of -1 disables the worker.</summary>
     public int ExpirationSweepIntervalMilliseconds { get; set; } = -1;
-
-    /// <summary>Gets or sets an optional persistence data directory override.</summary>
-    public string? DataDirectory { get; set; }
 
     /// <summary>
     /// Gets or sets the longest time a client call forwarded to a cluster peer may wait for its connection to the peer to be established,
@@ -62,27 +53,33 @@ public sealed class SquirixServerOptions
     /// </remarks>
     public TimeSpan ForwardConnectTimeout { get; set; } = TopologyOptions.DefaultForwardConnectTimeout;
 
+    /// <summary>Gets or sets the file authorizing a fresh metadata voter. A returning voter can restore its manifest from disk.</summary>
+    public string? GenesisManifestPath { get; set; }
+
+    /// <summary>Gets or sets settings for joining an existing dynamic cluster. Fresh candidates require a cluster UUID and reachable seed.</summary>
+    public SquirixServerJoinOptions? Join { get; set; }
+
     /// <summary>Gets or sets the node journal options, including journal group commit.</summary>
     /// <remarks>Must not be <see langword="null" />. Requires persistence for group commit. Changes apply on the next host start.</remarks>
     public SquirixServerJournalOptions Journal { get; set; } = new();
-
-    /// <summary>Gets or sets the settings for the RESP listener.</summary>
-    [JsonIgnore]
-    public RespOptions Resp { get; set; } = new();
-
-    /// <summary>Gets or sets the local node identifier.</summary>
-    public string NodeId { get; set; } = "node";
-
-    /// <summary>Gets or sets the configured cluster peers. When empty, the local node is added automatically at runtime.</summary>
-    public IReadOnlyList<SquirixServerPeerOptions> Peers { get; set; } = Array.Empty<SquirixServerPeerOptions>();
 
     /// <summary>Gets or sets the memory accounting override. <see langword="null" /> uses startup configuration, which defaults to disabled.</summary>
     [JsonIgnore]
     public bool? MemoryAccountingEnabled { get; set; }
 
+    /// <summary>Gets or sets an optional metadata voter replacement for the elected coordinator to authorize.</summary>
+    /// <remarks>Apply the same request on eligible coordinators. A committed request resumes without this option.</remarks>
+    public SquirixServerMetadataReplacementOptions? MetadataReplacement { get; set; }
+
     /// <summary>Gets or sets a value indicating whether this host collects Squirix metrics. Defaults to disabled.</summary>
     [JsonIgnore]
     public bool MetricsEnabled { get; set; }
+
+    /// <summary>Gets or sets the local node identifier.</summary>
+    public string NodeId { get; set; } = "node";
+
+    /// <summary>Gets or sets a value indicating whether journal/snapshot persistence is enabled.</summary>
+    public bool PersistenceEnabled { get; set; }
 
     /// <summary>Gets or sets a value indicating whether the built-in Prometheus endpoint is enabled. Defaults to <see langword="false" />.</summary>
     [JsonIgnore]
@@ -91,9 +88,6 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the built-in Prometheus endpoint path. Defaults to <c language="csharp">/metrics</c>.</summary>
     [JsonIgnore]
     public string PrometheusMetricsPath { get; set; } = PrometheusMetricsEndpointOptions.DefaultPath;
-
-    /// <summary>Gets or sets a value indicating whether journal/snapshot persistence is enabled.</summary>
-    public bool PersistenceEnabled { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether a read of a replicated key is confirmed by a majority of its replica group before it is
@@ -107,9 +101,12 @@ public sealed class SquirixServerOptions
     /// </remarks>
     public bool QuorumReadsEnabled { get; set; }
 
+    /// <summary>Gets or sets the maximum number of simultaneous dynamic range transfers. Zero drains active intervals and pauses new work.</summary>
+    public int RebalanceConcurrency { get; set; } = 1;
+
     /// <summary>
-    /// Gets or sets the replica factor including the original owner.
-    /// Default is <c language="csharp">1</c>; must be between 1 and 5 and cannot exceed the number of configured peers.
+    /// Gets or sets the replica factor. The default <c language="csharp">1</c> is for standalone startup.
+    /// A dynamic cluster uses three to five data replicas and must match its genesis manifest.
     /// </summary>
     /// <remarks>
     /// A value greater than one activates replication. It requires persistence (see <see cref="UsePersistence" />), which
@@ -125,11 +122,12 @@ public sealed class SquirixServerOptions
     /// </summary>
     public bool ReplicationEnabled { get; set; }
 
+    /// <summary>Gets or sets the settings for the RESP listener.</summary>
+    [JsonIgnore]
+    public RespOptions Resp { get; set; } = new();
+
     /// <summary>Gets or sets the binary cache endpoint. Use tcp for plain TCP or https for TLS.</summary>
     public Uri Uri { get; set; } = new("tcp://localhost:5001");
-
-    /// <summary>Gets or sets the number of consistent-hash virtual nodes.</summary>
-    public int VirtualNodes { get; set; } = 128;
 
     /// <summary>Gets or sets a value indicating whether startup waits for journal recovery before serving traffic.</summary>
     public bool WaitForRecovery { get; set; } = true;
@@ -137,6 +135,10 @@ public sealed class SquirixServerOptions
     internal EvictionOptions? Eviction { get; set; }
 
     internal string? SettingsFilePath { get; set; }
+
+    /// <summary>Gets a value indicating whether startup requires the cluster catalog.</summary>
+    internal bool UsesClusterCatalog =>
+        GenesisManifestPath != null || Join != null || MetadataReplacement != null || ReplicaCount > 1 || ReplicationEnabled || AutomaticFailoverEnabled || QuorumReadsEnabled;
 
     /// <summary>Validates the current configuration without throwing.</summary>
     /// <param name="errors">Validation errors when the method returns <see langword="false" />.</param>
@@ -159,50 +161,66 @@ public sealed class SquirixServerOptions
     /// <summary>Maps the options to the cluster topology the node host runs with, without validating them.</summary>
     /// <param name="options">Server options.</param>
     /// <returns>The cluster topology.</returns>
-    /// <exception cref="ArgumentNullException">Thrown when <see cref="Peers" /> or <see cref="Uri" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentNullException">Thrown when <see cref="Uri" /> is <see langword="null" />.</exception>
     internal static TopologyOptions BuildTopology(SquirixServerOptions options)
     {
-        var peerOptions = options.Peers;
+        ArgumentNullException.ThrowIfNull(options.Uri);
         var uri = options.Uri;
-        if (peerOptions == null)
-            throw new ArgumentNullException(nameof(options), "Peers cannot be null.");
 
-        if (uri == null)
-            throw new ArgumentNullException(nameof(options), "Uri cannot be null.");
-
-        var peers = new ServerPeer[peerOptions.Count == 0 ? 1 : peerOptions.Count];
-        if (peerOptions.Count == 0)
-        {
-            peers[0] = new ServerPeer { NodeId = options.NodeId, Uri = uri };
-        }
-        else
-        {
-            for (var i = 0; i < peerOptions.Count; i++)
-                peers[i] = new ServerPeer { NodeId = peerOptions[i].NodeId, Uri = peerOptions[i].Uri };
-        }
-
-        return new TopologyOptions(peers)
+        return new TopologyOptions(new ServerPeer { NodeId = options.NodeId, Uri = uri })
         {
             ClusterId = options.ClusterId,
             NodeId = options.NodeId,
             Uri = uri,
-            VirtualNodes = options.VirtualNodes,
             ReplicaCount = options.ReplicaCount,
             ReplicationEnabled = options.ReplicationEnabled,
-            ConfigurationGeneration = options.ConfigurationGeneration,
             AutomaticFailoverEnabled = options.AutomaticFailoverEnabled,
             QuorumReadsEnabled = options.QuorumReadsEnabled,
+            RebalanceConcurrency = options.RebalanceConcurrency,
             ForwardConnectTimeout = options.ForwardConnectTimeout,
         };
     }
+
+    internal static bool ContainsStaticTopology(JsonElement cluster)
+    {
+        foreach (var property in cluster.EnumerateObject())
+        {
+            if (string.Equals(property.Name, "Peers", StringComparison.OrdinalIgnoreCase) || string.Equals(property.Name, "VirtualNodes", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(property.Name, "ConfigurationGeneration", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static TopologyOptions LocalTopology(TopologyOptions topology) => new(new ServerPeer { NodeId = topology.NodeId, Uri = topology.Uri })
+    {
+        ClusterId = topology.ClusterId,
+        NodeId = topology.NodeId,
+        Uri = topology.Uri,
+        ForwardConnectTimeout = topology.ForwardConnectTimeout,
+    };
 
     private static bool TryValidateOptions(SquirixServerOptions options, out IReadOnlyList<string> errors)
     {
         ArgumentNullException.ThrowIfNull(options);
 
         var topology = BuildTopology(options);
+        if (options.RebalanceConcurrency is < 0 or > 16)
+        {
+            errors = ["RebalanceConcurrency must be between 0 and 16."];
+            return false;
+        }
 
-        if (!TopologyValidator.TryValidate(topology, options.PersistenceEnabled, options.DataDirectory, out errors))
+        var dynamicFailure = ValidateDynamicOptions(options);
+        if (dynamicFailure != null)
+        {
+            errors = [dynamicFailure];
+            return false;
+        }
+
+        var validated = options.UsesClusterCatalog ? LocalTopology(topology) : topology;
+        if (!TopologyValidator.TryValidate(validated, options.PersistenceEnabled, options.DataDirectory, out errors))
             return false;
 
         var groupIdFailures = new List<string>();
@@ -231,27 +249,28 @@ public sealed class SquirixServerOptions
         return false;
     }
 
-    private static string? ValidateSections(SquirixServerOptions options)
+    private static void Validate(SquirixServerOptions options)
     {
-        if (options.ExpirationSweepIntervalMilliseconds is 0 or < -1)
-            return "ExpirationSweepIntervalMilliseconds must be -1 or a positive interval in milliseconds.";
-
-        if (options.Backpressure == null)
-            return "Backpressure cannot be null.";
-
-        try
-        {
-            options.Backpressure.ToAdmissionOptions().Validate();
-        }
-        catch (InvalidOperationException ex)
-        {
-            return ex.Message;
-        }
-
-        return ValidateJournal(options.Journal) ??
-               ForwardingCallPolicyDefaults.ValidateConnectTimeout(options.ForwardConnectTimeout) ??
-               PrometheusEndpointOptionsValidator.ValidatePath(options.PrometheusMetricsEnabled, options.PrometheusMetricsPath);
+        if (!options.TryValidate(out var errors))
+            throw new ArgumentException(errors[0], nameof(options));
     }
+
+    private static string? ValidateDynamicOptions(SquirixServerOptions options) => options switch
+    {
+        { UsesClusterCatalog: false } => null,
+        { PersistenceEnabled: false } => "Dynamic clustering requires persistence on a fresh or previously admitted volume.",
+        { AutomaticFailoverEnabled: true, QuorumReadsEnabled: false } => TopologyValidator.AutomaticFailoverRequiresQuorumReads,
+        { AutomaticFailoverEnabled: false, QuorumReadsEnabled: true } => TopologyValidator.QuorumReadsRequireAutomaticFailover,
+        { ReplicationEnabled: false } or { AutomaticFailoverEnabled: false } or { QuorumReadsEnabled: false } =>
+            "Dynamic clustering requires replication, automatic failover and quorum reads.",
+        { ReplicaCount: < GenesisManifest.MetadataVoters or > TopologyConstraints.MaxReplicaCount } => "Dynamic data replicas require ReplicaCount between 3 and 5.",
+        { GenesisManifestPath: not null, Join: not null } => "Choose explicit genesis or an existing cluster to join.",
+        { Join: not null } when !Guid.TryParse(options.ClusterId, out var clusterId) || clusterId == Guid.Empty =>
+            "Joining an existing cluster requires its nonempty ClusterId UUID.",
+        { GenesisManifestPath.Length: 0 } => "GenesisManifestPath must identify the explicit genesis file when supplied.",
+        { MetadataReplacement: { } replacement } when !replacement.IsValid() => "MetadataReplacement requires an operation ID and distinct node IDs.",
+        _ => null,
+    };
 
     private static string? ValidateJournal(SquirixServerJournalOptions? journal)
     {
@@ -270,9 +289,24 @@ public sealed class SquirixServerOptions
         return null;
     }
 
-    private static void Validate(SquirixServerOptions options)
+    private static string? ValidateSections(SquirixServerOptions options)
     {
-        if (!options.TryValidate(out var errors))
-            throw new ArgumentException(errors[0], nameof(options));
+        if (options.ExpirationSweepIntervalMilliseconds is 0 or < -1)
+            return "ExpirationSweepIntervalMilliseconds must be -1 or a positive interval in milliseconds.";
+
+        if (options.Backpressure == null)
+            return "Backpressure cannot be null.";
+
+        try
+        {
+            options.Backpressure.ToAdmissionOptions().Validate();
+        }
+        catch (InvalidOperationException ex)
+        {
+            return ex.Message;
+        }
+
+        return ValidateJournal(options.Journal) ?? ForwardingCallPolicyDefaults.ValidateConnectTimeout(options.ForwardConnectTimeout) ??
+            PrometheusEndpointOptionsValidator.ValidatePath(options.PrometheusMetricsEnabled, options.PrometheusMetricsPath);
     }
 }

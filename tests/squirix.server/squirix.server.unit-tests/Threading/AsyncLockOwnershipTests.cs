@@ -147,7 +147,10 @@ public sealed class AsyncLockOwnershipTests : ServerUnitTestBase
         var holder = await asyncLock.LockAsync(cancellationToken);
 
         holder.Ownership.ThrowIfNotHeld(asyncLock, RefusalMessage);
-        var refused = NodeExceptionAssert.For<InvalidOperationException>().Throws(stale, asyncLock, static (ownership, candidate) => ownership.ThrowIfNotHeld(candidate, RefusalMessage));
+        var refused = NodeExceptionAssert.For<InvalidOperationException>().Throws(
+            stale,
+            asyncLock,
+            static (ownership, candidate) => ownership.ThrowIfNotHeld(candidate, RefusalMessage));
         _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(asyncLock, static candidate => default(AsyncLockOwnership).ThrowIfNotHeld(candidate, RefusalMessage));
 
         _ = await Assert.That(refused.Message).IsEqualTo(RefusalMessage);

@@ -24,11 +24,11 @@ namespace Squirix.UnitTests;
 [Immutable]
 public sealed class OperationDeadlineTests
 {
-    private static readonly TimeSpan ShortDeadline = TimeSpan.FromMilliseconds(400);
-    private static readonly TimeSpan LongPerAttempt = TimeSpan.FromHours(1);
-    private static readonly TimeSpan LongDeadline = TimeSpan.FromSeconds(30);
     private static readonly DateTimeOffset ClockStart = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan CompletionBound = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LongDeadline = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan LongPerAttempt = TimeSpan.FromHours(1);
+    private static readonly TimeSpan ShortDeadline = TimeSpan.FromMilliseconds(400);
 
     private enum TransportMode
     {
@@ -36,6 +36,47 @@ public sealed class OperationDeadlineTests
         Unavailable = 1,
         Succeed = 2,
         WireDeadline = 3,
+    }
+
+    /// <summary>Caller cancellation is still reported as cancellation, not as a deadline failure.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CallerCancelSurfacesOperationCanceled(CancellationToken cancellationToken)
+    {
+        using var callerSource = new CancellationTokenSource();
+        await using var harness = new Harness("deadline-cancel", LongDeadline, TransportMode.Hang, TransportMode.Hang);
+
+        var operation = GetAsync(harness.Cache, callerSource.Token);
+        _ = await Assert.That(await harness.FirstTransport.WaitForCallAsync()).IsTrue();
+        await callerSource.CancelAsync();
+
+        _ = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, bool>(operation, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+    }
+
+    /// <summary>A caller token cancelled while queued on the peer semaphore is cancellation, not a deadline failure.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CallerCancelWhileQueuedIsCancellation(CancellationToken cancellationToken)
+    {
+        var peer = $"deadline-queued-cancel-{Guid.NewGuid():N}";
+        using var sink = new MeasurementSink("Squirix");
+        using var holderSource = new CancellationTokenSource();
+        using var queuedSource = new CancellationTokenSource();
+        await using var harness = new Harness(peer, LongDeadline, TransportMode.Hang, TransportMode.Hang, 1, true);
+
+        var holder = GetAsync(harness.Cache, holderSource.Token);
+        _ = await Assert.That(await harness.FirstTransport.WaitForCallAsync()).IsTrue();
+        var callsBeforeQueued = harness.FirstTransport.GetCalls().Count;
+
+        var queued = GetAsync(harness.Cache, queuedSource.Token);
+        await queuedSource.CancelAsync();
+        _ = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, bool>(queued, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        await holderSource.CancelAsync();
+        _ = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, bool>(holder, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(harness.FirstTransport.GetCalls().Count).IsEqualTo(callsBeforeQueued);
+        _ = await Assert.That(sink.HasEvent("squirix_rpc_timeouts_total", ("peer", peer), ("kind", "deadline_budget"))).IsFalse();
     }
 
     /// <summary>A caller token that is never cancelled does not lift the deadline.</summary>
@@ -54,6 +95,42 @@ public sealed class OperationDeadlineTests
 
         _ = await Assert.That(pending).IsTrue();
         _ = await Assert.That(error.StatusCode).IsEqualTo(CacheTransportStatusCode.DeadlineExceeded);
+    }
+
+    /// <summary>The deadline budget metric is recorded when the deadline ends a call.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DeadlineBudgetMetricIsRecorded(CancellationToken cancellationToken)
+    {
+        var peer = $"deadline-metric-{Guid.NewGuid():N}";
+        using var sink = new MeasurementSink("Squirix");
+        await using var harness = new Harness(peer, ShortDeadline, TransportMode.Hang, TransportMode.Hang);
+
+        var operation = GetAsync(harness.Cache, CancellationToken.None);
+        _ = await Assert.That(await harness.FirstTransport.WaitForCallAsync()).IsTrue();
+        harness.Clock.Advance(ShortDeadline);
+        _ = await AsyncAssert.ThrowsAsync<SquirixTransportException, bool>(operation, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(sink.HasEvent("squirix_rpc_timeouts_total", ("peer", peer), ("kind", "deadline_budget"))).IsTrue();
+    }
+
+    /// <summary>The same absolute UTC deadline is sent on every attempt and endpoint.</summary>
+    [Test]
+    public async Task DeadlineReachesCallOptionsAsUtc()
+    {
+        await using var harness = new Harness("deadline-options", ShortDeadline, TransportMode.Unavailable, TransportMode.Succeed);
+
+        var expectedDeadline = harness.Clock.GetUtcNow().UtcDateTime + ShortDeadline;
+        _ = await GetAsync(harness.Cache, CancellationToken.None);
+
+        var captured = harness.AllCalls();
+        _ = await Assert.That(captured.Count).IsGreaterThan(1);
+        var first = await Assert.That(captured[0].Deadline).IsNotNull();
+        _ = await Assert.That(first.Kind).IsEqualTo(DateTimeKind.Utc);
+
+        // Each attempt rebuilds the gRPC deadline from the shared budget; on a frozen clock every attempt sends exactly the operation deadline.
+        foreach (var call in captured)
+            _ = await Assert.That(call.Deadline).IsEqualTo(expectedDeadline);
     }
 
     /// <summary>Every exported cache operation sends the operation deadline as an absolute UTC call deadline.</summary>
@@ -93,80 +170,10 @@ public sealed class OperationDeadlineTests
             _ = await Assert.That(captured.Count).IsGreaterThan(0);
             foreach (var call in captured)
             {
-                _ = await Assert.That(call.Deadline).IsNotNull();
-                _ = await Assert.That(call.Deadline!.Value.Kind).IsEqualTo(DateTimeKind.Utc);
+                var deadline = await Assert.That(call.Deadline).IsNotNull();
+                _ = await Assert.That(deadline.Kind).IsEqualTo(DateTimeKind.Utc);
             }
         }
-    }
-
-    /// <summary>Caller cancellation is still reported as cancellation, not as a deadline failure.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CallerCancelSurfacesOperationCanceled(CancellationToken cancellationToken)
-    {
-        using var callerSource = new CancellationTokenSource();
-        await using var harness = new Harness("deadline-cancel", LongDeadline, TransportMode.Hang, TransportMode.Hang);
-
-        var operation = GetAsync(harness.Cache, callerSource.Token);
-        _ = await Assert.That(await harness.FirstTransport.WaitForCallAsync()).IsTrue();
-        await callerSource.CancelAsync();
-
-        _ = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, bool>(operation, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
-    /// <summary>The deadline budget metric is recorded when the deadline ends a call.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DeadlineBudgetMetricIsRecorded(CancellationToken cancellationToken)
-    {
-        var peer = $"deadline-metric-{Guid.NewGuid():N}";
-        using var sink = new MeasurementSink("Squirix");
-        await using var harness = new Harness(peer, ShortDeadline, TransportMode.Hang, TransportMode.Hang);
-
-        var operation = GetAsync(harness.Cache, CancellationToken.None);
-        _ = await Assert.That(await harness.FirstTransport.WaitForCallAsync()).IsTrue();
-        harness.Clock.Advance(ShortDeadline);
-        _ = await AsyncAssert.ThrowsAsync<SquirixTransportException, bool>(operation, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(sink.HasEvent("squirix_rpc_timeouts_total", ("peer", peer), ("kind", "deadline_budget"))).IsTrue();
-    }
-
-    /// <summary>A gRPC deadline expiry that coincides with the budget is reported as budget expiry, not retried.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task WireDeadlineFirstRecordsBudgetMetric(CancellationToken cancellationToken)
-    {
-        var peer = $"deadline-grpc-{Guid.NewGuid():N}";
-        using var sink = new MeasurementSink("Squirix");
-        await using var harness = new Harness(peer, ShortDeadline, TransportMode.WireDeadline, TransportMode.WireDeadline, 64, true);
-
-        var error = await AsyncAssert.ThrowsAsync<SquirixTransportException, bool>(GetAsync(harness.Cache, CancellationToken.None), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(error.StatusCode).IsEqualTo(CacheTransportStatusCode.DeadlineExceeded);
-        _ = await Assert.That(error.Status.Detail).IsEqualTo("Request deadline exceeded.");
-        _ = await Assert.That(harness.FirstTransport.GetCalls().Count).IsEqualTo(1);
-        _ = await Assert.That(sink.HasEvent("squirix_rpc_timeouts_total", ("peer", peer), ("kind", "deadline_budget"))).IsTrue();
-        _ = await Assert.That(sink.HasEvent("squirix_rpc_timeouts_total", ("peer", peer), ("kind", "deadline_exceeded"))).IsFalse();
-    }
-
-    /// <summary>The same absolute UTC deadline is sent on every attempt and endpoint.</summary>
-    [Test]
-    public async Task DeadlineReachesCallOptionsAsUtc()
-    {
-        await using var harness = new Harness("deadline-options", ShortDeadline, TransportMode.Unavailable, TransportMode.Succeed);
-
-        var expectedDeadline = harness.Clock.GetUtcNow().UtcDateTime + ShortDeadline;
-        _ = await GetAsync(harness.Cache, CancellationToken.None);
-
-        var captured = harness.AllCalls();
-        _ = await Assert.That(captured.Count).IsGreaterThan(1);
-        var first = captured[0].Deadline;
-        _ = await Assert.That(first).IsNotNull();
-        _ = await Assert.That(first!.Value.Kind).IsEqualTo(DateTimeKind.Utc);
-
-        // Each attempt rebuilds the gRPC deadline from the shared budget; on a frozen clock every attempt sends exactly the operation deadline.
-        foreach (var call in captured)
-            _ = await Assert.That(call.Deadline).IsEqualTo(expectedDeadline);
     }
 
     /// <summary>Two hung endpoints end with a deadline failure far below the per-attempt timeout.</summary>
@@ -231,30 +238,26 @@ public sealed class OperationDeadlineTests
         _ = await Assert.That(harness.FirstTransport.GetCalls().Count).IsEqualTo(callsBeforeQueued);
     }
 
-    /// <summary>A caller token cancelled while queued on the peer semaphore is cancellation, not a deadline failure.</summary>
+    /// <summary>A gRPC deadline expiry that coincides with the budget is reported as budget expiry, not retried.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task CallerCancelWhileQueuedIsCancellation(CancellationToken cancellationToken)
+    public async Task WireDeadlineFirstRecordsBudgetMetric(CancellationToken cancellationToken)
     {
-        var peer = $"deadline-queued-cancel-{Guid.NewGuid():N}";
+        var peer = $"deadline-grpc-{Guid.NewGuid():N}";
         using var sink = new MeasurementSink("Squirix");
-        using var holderSource = new CancellationTokenSource();
-        using var queuedSource = new CancellationTokenSource();
-        await using var harness = new Harness(peer, LongDeadline, TransportMode.Hang, TransportMode.Hang, 1, true);
+        await using var harness = new Harness(peer, ShortDeadline, TransportMode.WireDeadline, TransportMode.WireDeadline, 64, true);
 
-        var holder = GetAsync(harness.Cache, holderSource.Token);
-        _ = await Assert.That(await harness.FirstTransport.WaitForCallAsync()).IsTrue();
-        var callsBeforeQueued = harness.FirstTransport.GetCalls().Count;
+        var error = await AsyncAssert.ThrowsAsync<SquirixTransportException, bool>(
+            GetAsync(harness.Cache, CancellationToken.None),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
-        var queued = GetAsync(harness.Cache, queuedSource.Token);
-        await queuedSource.CancelAsync();
-        _ = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, bool>(queued, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        await holderSource.CancelAsync();
-        _ = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, bool>(holder, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(harness.FirstTransport.GetCalls().Count).IsEqualTo(callsBeforeQueued);
-        _ = await Assert.That(sink.HasEvent("squirix_rpc_timeouts_total", ("peer", peer), ("kind", "deadline_budget"))).IsFalse();
+        _ = await Assert.That(error.StatusCode).IsEqualTo(CacheTransportStatusCode.DeadlineExceeded);
+        _ = await Assert.That(error.Status.Detail).IsEqualTo("Request deadline exceeded.");
+        _ = await Assert.That(harness.FirstTransport.GetCalls().Count).IsEqualTo(1);
+        _ = await Assert.That(sink.HasEvent("squirix_rpc_timeouts_total", ("peer", peer), ("kind", "deadline_budget"))).IsTrue();
+        _ = await Assert.That(sink.HasEvent("squirix_rpc_timeouts_total", ("peer", peer), ("kind", "deadline_exceeded"))).IsFalse();
     }
 
     private static async ValueTask<bool> GetAsync(RemoteCache<string> cache, CancellationToken cancellationToken)
@@ -267,9 +270,9 @@ public sealed class OperationDeadlineTests
 
     private sealed class Harness : IAsyncDisposable
     {
-        private readonly IClientPool _pool;
-        private readonly CallPolicy _policy;
         private readonly BinaryCacheClient _firstClient;
+        private readonly CallPolicy _policy;
+        private readonly IClientPool _pool;
         private readonly BinaryCacheClient _secondClient;
 
         internal Harness(string peer, TimeSpan deadline, TransportMode first, TransportMode second, int maxConcurrentPerPeer = 64, bool singleEndpoint = false)
@@ -282,7 +285,9 @@ public sealed class OperationDeadlineTests
             _firstClient = new BinaryCacheClient(new Uri("https://localhost"), null, null, FirstTransport.InvokeAsync);
             _secondClient = new BinaryCacheClient(new Uri("https://localhost"), null, null, SecondTransport.InvokeAsync);
             var expectations = IClientPool.Mock(MockBehavior.Strict);
-            _ = expectations.ForNode(Arg.Any<string>()).Returns(nodeId => new NodeClient(string.Equals(nodeId, "node-0", StringComparison.Ordinal) ? _firstClient : _secondClient, _policy));
+            _ = expectations.ForNode(Arg.Any<string>()).Returns(nodeId => new NodeClient(
+                string.Equals(nodeId, "node-0", StringComparison.Ordinal) ? _firstClient : _secondClient,
+                _policy));
             _ = expectations.BeginDrain();
             _ = expectations.DisposeAsync().ReturnsAsync(ValueTask.CompletedTask);
             _pool = expectations.Object;
@@ -295,9 +300,9 @@ public sealed class OperationDeadlineTests
 
         internal ScriptedTransport FirstTransport { get; }
 
-        private bool SingleEndpoint { get; }
-
         private ScriptedTransport SecondTransport { get; }
+
+        private bool SingleEndpoint { get; }
 
         public async ValueTask DisposeAsync()
         {
@@ -323,8 +328,8 @@ public sealed class OperationDeadlineTests
     {
         private readonly ConcurrentQueue<CapturedCall> _calls = new();
         private readonly FakeTimeProvider _clock;
-        private readonly TransportMode _mode;
         private readonly SemaphoreSlim _firstCall = new(0);
+        private readonly TransportMode _mode;
 
         internal ScriptedTransport(TransportMode mode, FakeTimeProvider clock)
         {
@@ -345,6 +350,16 @@ public sealed class OperationDeadlineTests
             SetEntryAsyncRequest set => set.OperationId,
             _ => string.Empty,
         };
+
+        private void FailAtDeadline<TResponse>(TaskCompletionSource<TResponse> completion, DateTime deadlineUtc)
+        {
+            // Fail only once the wall clock reached the deadline: move the fake clock there first.
+            var remaining = deadlineUtc - _clock.GetUtcNow().UtcDateTime;
+            if (remaining > TimeSpan.Zero)
+                _clock.Advance(remaining);
+
+            _ = completion.TrySetException(new SquirixTransportException(new CallStatus(CacheTransportStatusCode.DeadlineExceeded, "Deadline Exceeded")));
+        }
 
         private Task<WireMessage> HandleAsync(BinaryOperation operation, WireMessage request, IWireParser parser, BinaryCallOptions options)
         {
@@ -371,16 +386,6 @@ public sealed class OperationDeadlineTests
             }
 
             return completion.Task;
-        }
-
-        private void FailAtDeadline<TResponse>(TaskCompletionSource<TResponse> completion, DateTime deadlineUtc)
-        {
-            // Fail only once the wall clock reached the deadline: move the fake clock there first.
-            var remaining = deadlineUtc - _clock.GetUtcNow().UtcDateTime;
-            if (remaining > TimeSpan.Zero)
-                _clock.Advance(remaining);
-
-            _ = completion.TrySetException(new SquirixTransportException(new CallStatus(CacheTransportStatusCode.DeadlineExceeded, "Deadline Exceeded")));
         }
     }
 }

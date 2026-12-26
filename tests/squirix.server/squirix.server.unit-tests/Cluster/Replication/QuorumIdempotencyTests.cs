@@ -24,12 +24,29 @@ public sealed class QuorumIdempotencyTests : ServerUnitTestBase
     public async Task CapacityRejectsBeforeAppend(CancellationToken cancellationToken)
     {
         var state = new GroupIdempotencyState(1, TimeSpan.MaxValue, TimeProvider.System);
-        _ = await Assert.That(state.Reserve("client", "already-reserved", [9], GroupRecordKind.UserMutation, 1, 1, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(state.Reserve("client", "already-reserved", [9], GroupRecordKind.UserMutation, 1, 1, GroupReserveKit.Unlogged))
+                        .IsEqualTo(GroupIdempotencyReserveResult.Success);
         var pipeline = new ReplicaCommitTestKit.Pipeline();
         await using var coordinator = ReplicaCommitTestKit.CreateCoordinator(pipeline, state);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(coordinator.CommitAsync(ReplicaMutationTestKit.CreateMutation(), TimeSpan.FromSeconds(1), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+            coordinator.CommitAsync(ReplicaMutationTestKit.CreateMutation(), TimeSpan.FromSeconds(1), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(pipeline.LocalAppendCount).IsEqualTo(0);
+    }
+
+    /// <summary>A resolved retry returns exact bytes and mismatched reuse is rejected.</summary>
+    [Test]
+    public async Task CommitUnknownRetryReturnsOriginalOutcome()
+    {
+        var state = new GroupIdempotencyState(2, TimeSpan.MaxValue, TimeProvider.System);
+        _ = await Assert.That(state.Reserve("client", "op-a", [1], GroupRecordKind.UserMutation, 1, 1, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(state.TryResolve("client", "op-a", new byte[] { 7, 8 }, 1, 1)).IsTrue();
+        _ = await Assert.That(state.Lookup("client", "op-a", [1], out var record)).IsEqualTo(GroupIdempotencyLookup.Found);
+        await SequenceAssert.EqualAsync<byte>([7, 8], record.OutcomePayload.ToArray());
+        _ = await Assert.That(state.Lookup("client", "op-a", [9], out _)).IsEqualTo(GroupIdempotencyLookup.Mismatch);
     }
 
     /// <summary>
@@ -50,7 +67,11 @@ public sealed class QuorumIdempotencyTests : ServerUnitTestBase
         _ = await coordinator.CommitAsync(CreateMutation("op-2", 2), timeout, cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(59));
 
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(coordinator.CommitAsync(CreateMutation("op-3", 3), timeout, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+            coordinator.CommitAsync(CreateMutation("op-3", 3), timeout, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(pipeline.LocalAppendCount).IsEqualTo(2);
 
         _ = await coordinator.CommitAsync(CreateMutation("op-1", 1), timeout, cancellationToken);
@@ -63,18 +84,6 @@ public sealed class QuorumIdempotencyTests : ServerUnitTestBase
         _ = await Assert.That(state.Lookup("client", "op-1", [1], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
         _ = await Assert.That(state.Lookup("client", "op-2", [1], out _)).IsEqualTo(GroupIdempotencyLookup.Found);
         _ = await Assert.That(state.Lookup("client", "op-3", [1], out _)).IsEqualTo(GroupIdempotencyLookup.Found);
-    }
-
-    /// <summary>A resolved retry returns exact bytes and mismatched reuse is rejected.</summary>
-    [Test]
-    public async Task CommitUnknownRetryReturnsOriginalOutcome()
-    {
-        var state = new GroupIdempotencyState(2, TimeSpan.MaxValue, TimeProvider.System);
-        _ = await Assert.That(state.Reserve("client", "op-a", [1], GroupRecordKind.UserMutation, 1, 1, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
-        _ = await Assert.That(state.TryResolve("client", "op-a", new byte[] { 7, 8 }, 1, 1)).IsTrue();
-        _ = await Assert.That(state.Lookup("client", "op-a", [1], out var record)).IsEqualTo(GroupIdempotencyLookup.Found);
-        await SequenceAssert.EqualAsync<byte>([7, 8], record.OutcomePayload.ToArray());
-        _ = await Assert.That(state.Lookup("client", "op-a", [9], out _)).IsEqualTo(GroupIdempotencyLookup.Mismatch);
     }
 
     /// <summary>A full store refuses a new operation but still pins an entry the log already holds.</summary>
@@ -102,7 +111,8 @@ public sealed class QuorumIdempotencyTests : ServerUnitTestBase
 
         state.Expire();
 
-        _ = await Assert.That(state.Reserve("client", "op-b", [2], GroupRecordKind.UserMutation, 2, 1, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.CapacityExceeded);
+        _ = await Assert.That(state.Reserve("client", "op-b", [2], GroupRecordKind.UserMutation, 2, 1, GroupReserveKit.Unlogged))
+                        .IsEqualTo(GroupIdempotencyReserveResult.CapacityExceeded);
         _ = await Assert.That(state.Lookup("client", "op-a", [1], out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
         _ = await Assert.That(state.Lookup("client", "op-a", [1], out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
 

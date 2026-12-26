@@ -39,6 +39,44 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
 
     private static readonly TimeSpan StallBudget = TimeSpan.FromMilliseconds(JournalSlowOperationReporter.WarningThresholdMs + 150);
 
+    /// <summary>A durability wait canceled while a segment write has been stuck for less than the threshold reports nothing.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BriefStallCancelDoesNotReport(CancellationToken cancellationToken)
+    {
+        var logger = new RecordingLogger();
+        using var loggerFactory = new FixedLoggerFactory(logger);
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var options = CreateOptions();
+        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        using var writer = new SleepingFsyncSegmentWriter(TimeSpan.Zero, holdWrite: true);
+        await using var journal = new JournalCoordinator(
+            options,
+            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
+            manifestStore,
+            new AsyncManualResetEvent(true),
+            writer,
+            loggerFactory,
+            clock);
+        try
+        {
+            await journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), new byte[] { 1 }, cancellationToken);
+            await writer.WriteEntered.Task.WaitAsync(EntryTimeout, TimeProvider.System, cancellationToken);
+            using var waitBudget = new CancellationTokenSource();
+            var wait = journal.AwaitDurabilityCommitAsync(waitBudget.Token).AsTask();
+            clock.Advance(TimeSpan.FromMilliseconds(JournalSlowOperationReporter.WarningThresholdMs - 1));
+            await waitBudget.CancelAsync();
+
+            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(wait, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            writer.Release();
+        }
+
+        _ = await Assert.That(logger.Count(WaitCanceledEventId)).IsEqualTo(0);
+    }
+
     /// <summary>A durability wait canceled while an fsync is stalled reports the stall at the moment of cancellation.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -80,44 +118,6 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
         }
 
         await AssertIoStallReportedAsync(logger, "durability commit", nameof(IJournalSegmentWriter.FlushToDisk));
-    }
-
-    /// <summary>A durability wait canceled while a segment write has been stuck for less than the threshold reports nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task BriefStallCancelDoesNotReport(CancellationToken cancellationToken)
-    {
-        var logger = new RecordingLogger();
-        using var loggerFactory = new FixedLoggerFactory(logger);
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
-        var options = CreateOptions();
-        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        using var writer = new SleepingFsyncSegmentWriter(TimeSpan.Zero, holdWrite: true);
-        await using var journal = new JournalCoordinator(
-            options,
-            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
-            manifestStore,
-            new AsyncManualResetEvent(true),
-            writer,
-            loggerFactory,
-            clock);
-        try
-        {
-            await journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), new byte[] { 1 }, cancellationToken);
-            await writer.WriteEntered.Task.WaitAsync(EntryTimeout, TimeProvider.System, cancellationToken);
-            using var waitBudget = new CancellationTokenSource();
-            var wait = journal.AwaitDurabilityCommitAsync(waitBudget.Token).AsTask();
-            clock.Advance(TimeSpan.FromMilliseconds(JournalSlowOperationReporter.WarningThresholdMs - 1));
-            await waitBudget.CancelAsync();
-
-            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(wait, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            writer.Release();
-        }
-
-        _ = await Assert.That(logger.Count(WaitCanceledEventId)).IsEqualTo(0);
     }
 
     /// <summary>A durability wait canceled while the journal thread is stuck in a segment write reports the stall.</summary>
@@ -415,7 +415,10 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
     }
 
     private static Task HoldGateAsync(JournalCoordinator journal, CancellationToken cancellationToken) => journal
-       .ExecuteUnderSnapshotBarrierAsync(0, static (_, _, _) => ValueTask.CompletedTask, cancellationToken).AsTask();
+                                                                                                         .ExecuteUnderSnapshotBarrierAsync(
+                                                                                                              0,
+                                                                                                              static (_, _, _) => ValueTask.CompletedTask,
+                                                                                                              cancellationToken).AsTask();
 
     private static Task HoldGateUntilReleasedAsync(JournalCoordinator journal, GateHold gate, CancellationToken cancellationToken) => journal.ExecuteUnderSnapshotBarrierAsync(
         gate,
@@ -542,12 +545,12 @@ public sealed class JournalSlowOperationReporterTests : IsolatedStorageTestBase
     private sealed class SleepingFsyncSegmentWriter : IJournalSegmentWriter
     {
         private static readonly TimeSpan HoldLimit = TimeSpan.FromSeconds(60);
+        private readonly ManualResetEventSlim _delayGate = new();
 
         private readonly bool _failAfterDelay;
         private readonly TimeSpan _fsyncDelay;
         private readonly bool _holdFsync;
         private readonly bool _holdWrite;
-        private readonly ManualResetEventSlim _delayGate = new();
         private readonly ManualResetEventSlim _release = new();
         private int _fsyncCount;
 

@@ -15,6 +15,10 @@ internal sealed record SignedConnectionToken(string Issuer, JwtVerificationKey S
 
     private static readonly SearchValues<char> CompactCharacters = SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.");
 
+    internal static DateTime Offset(DateTime value, TimeSpan offset) => new(
+        Math.Clamp(value.Ticks + offset.Ticks, DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks),
+        DateTimeKind.Utc);
+
     internal static SignedConnectionToken? Verify(string raw, JwtValidationOptions options, JwtMetadata? metadata, DateTime now, out bool refresh)
     {
         refresh = false;
@@ -39,130 +43,37 @@ internal sealed record SignedConnectionToken(string Issuer, JwtVerificationKey S
         }
     }
 
-    internal static DateTime Offset(DateTime value, TimeSpan offset) =>
-        new(Math.Clamp(value.Ticks + offset.Ticks, DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks), DateTimeKind.Utc);
-
-    private static JwtVerificationKey? VerifySignature(string raw, int first, int last, JwtValidationOptions options, JwtMetadata? metadata, out bool refresh)
+    private static void AddClaim(ClaimsIdentity identity, string name, JsonElement value, string issuer)
     {
-        refresh = false;
-        var (algorithm, kid, thumbprint) = ReadHeader(raw.AsSpan(0, first));
-        if (algorithm == null)
-            return null;
-
-        var key = ResolveKey(options.SigningKey, metadata, kid, thumbprint);
-        var input = GC.AllocateUninitializedArray<byte>(last);
-        _ = Encoding.ASCII.GetBytes(raw.AsSpan(0, last), input);
-        var signature = Base64Url.DecodeFromChars(raw.AsSpan(last + 1));
-        var verifiedKey = key ?? VerifyCandidates(input, signature, algorithm, options, metadata);
-        if (key?.Verify(input, signature, algorithm) == false)
-            verifiedKey = null;
-        refresh = verifiedKey == null;
-        return verifiedKey;
-    }
-
-    private static (string? Algorithm, string? KeyId, string? Thumbprint) ReadHeader(ReadOnlySpan<char> raw)
-    {
-        using var header = JsonDocument.Parse(Base64Url.DecodeFromChars(raw));
-        var root = header.RootElement;
-        if (!IsUniqueObject(root) || root.TryGetProperty("crit", out _) || root.TryGetProperty("b64", out _))
-            return default;
-        if (root.GetProperty("alg").GetString() is not { } algorithm)
-            return default;
-
-        var kid = root.TryGetProperty("kid", out var identifier) ? identifier.GetString() : null;
-        var thumbprint = root.TryGetProperty("x5t", out var thumb) ? thumb.GetString() : null;
-        return (algorithm, kid, thumbprint);
-    }
-
-    private static JwtVerificationKey? ResolveKey(JwtVerificationKey? configured, JwtMetadata? metadata, string? kid, string? thumbprint)
-    {
-        if (kid == null && thumbprint == null)
-            return null;
-        if (configured?.Matches(kid, thumbprint) == true)
-            return configured;
-        if (metadata == null)
-            return null;
-
-        for (var index = 0; index < metadata.SigningKeys.Count; index++)
+        if (string.Equals(name, "exp", StringComparison.Ordinal) || string.Equals(name, "iat", StringComparison.Ordinal) || string.Equals(name, "nbf", StringComparison.Ordinal))
         {
-            var candidate = metadata.SigningKeys[index];
-            if (candidate.Matches(kid, thumbprint))
-                return candidate;
+            identity.AddClaim(new Claim(name, ReadSeconds(value).ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64, issuer, issuer, identity));
+            return;
         }
 
-        return null;
-    }
-
-    private static JwtVerificationKey? VerifyCandidates(ReadOnlySpan<byte> input, ReadOnlySpan<byte> signature, string algorithm, JwtValidationOptions options, JwtMetadata? metadata)
-    {
-        if (options.SigningKey is { } configured && configured.Verify(input, signature, algorithm))
-            return configured;
-        if (metadata == null)
-            return null;
-
-        for (var index = 0; index < metadata.SigningKeys.Count; index++)
+        var mapped = ConnectionClaimTypes.Map(name);
+        var type = value.ValueKind switch
         {
-            var candidate = metadata.SigningKeys[index];
-            if (candidate.Verify(input, signature, algorithm))
-                return candidate;
-        }
-
-        return null;
-    }
-
-    private static SignedConnectionToken? ValidateClaims(byte[] verified, JwtVerificationKey key, JwtValidationOptions options, JwtMetadata? metadata, DateTime now, out bool refresh)
-    {
-        refresh = false;
-        using var payload = JsonDocument.Parse(verified);
-        var root = payload.RootElement;
-        if (!IsUniqueObject(root))
-            return null;
-        var issuer = root.GetProperty("iss").GetString();
-        if (issuer == null || !MatchesAudience(root.GetProperty("aud"), options.Audience))
-            return null;
-        if (options.AcceptsIssuer(issuer, metadata))
-        {
-            return ReadValidity(root, key) is { } validity && now >= validity.Lower && now < validity.Upper
-                ? new SignedConnectionToken(issuer, key, CreatePrincipal(root, issuer), validity.Lower, validity.Upper)
-                : null;
-        }
-
-        refresh = true;
-        return null;
-    }
-
-    private static (DateTime Lower, DateTime Upper)? ReadValidity(JsonElement root, JwtVerificationKey key)
-    {
-        var upper = ReadDate(root.GetProperty("exp"));
-        var lower = root.TryGetProperty("nbf", out var nbf) ? ReadDate(nbf) : DateTime.MinValue;
-        if (upper < lower)
-            return null;
-        if (key.NotAfter is { } keyUpper && keyUpper < upper)
-            upper = keyUpper;
-        if (key.NotBefore is { } keyLower && keyLower > lower)
-            lower = keyLower;
-
-        upper = Offset(upper, ClockSkew);
-        lower = Offset(lower, -ClockSkew);
-        return (lower, upper);
-    }
-
-    private static DateTime ReadDate(JsonElement value)
-    {
-        var seconds = Math.Max(0, ReadSeconds(value));
-        return seconds > DateTimeOffset.MaxValue.ToUnixTimeSeconds()
-            ? DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc)
-            : DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
-    }
-
-    private static long ReadSeconds(JsonElement value) =>
-        value.ValueKind switch
-        {
-            JsonValueKind.String => long.Parse(value.GetString()!, NumberStyles.Integer, CultureInfo.InvariantCulture),
-            JsonValueKind.Number when value.TryGetInt64(out var seconds) => seconds,
-            JsonValueKind.Number => Convert.ToInt64(value.GetDouble()),
-            _ => throw new FormatException("JWT NumericDate must contain seconds."),
+            JsonValueKind.String => ClaimValueTypes.String,
+            JsonValueKind.Number when value.TryGetInt32(out _) => ClaimValueTypes.Integer32,
+            JsonValueKind.Number when value.TryGetInt64(out _) => ClaimValueTypes.Integer64,
+            JsonValueKind.Number => ClaimValueTypes.Double,
+            JsonValueKind.True or JsonValueKind.False => ClaimValueTypes.Boolean,
+            JsonValueKind.Array => "JSON_ARRAY",
+            JsonValueKind.Object => "JSON",
+            _ => "JSON_NULL",
         };
+        var text = value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString()!,
+            JsonValueKind.Null => string.Empty,
+            _ => value.GetRawText(),
+        };
+        var claim = new Claim(mapped, text, type, issuer, issuer, identity);
+        if (!string.Equals(mapped, name, StringComparison.Ordinal))
+            claim.Properties.Add("http://schemas.xmlsoap.org/ws/2005/05/identity/claimproperties/ShortTypeName", name);
+        identity.AddClaim(claim);
+    }
 
     private static ClaimsPrincipal CreatePrincipal(JsonElement root, string issuer)
     {
@@ -211,40 +122,139 @@ internal sealed record SignedConnectionToken(string Issuer, JwtVerificationKey S
         return match;
     }
 
-    private static bool SameAudience(string? actual, string expected) =>
-        string.Equals(actual, expected, StringComparison.Ordinal) ||
-        (actual != null && ((actual.Length == expected.Length + 1 && actual[^1] == '/' && actual.AsSpan(0, expected.Length).SequenceEqual(expected)) ||
-        (expected.Length == actual.Length + 1 && expected[^1] == '/' && expected.AsSpan(0, actual.Length).SequenceEqual(actual))));
-
-    private static void AddClaim(ClaimsIdentity identity, string name, JsonElement value, string issuer)
+    private static DateTime ReadDate(JsonElement value)
     {
-        if (string.Equals(name, "exp", StringComparison.Ordinal) || string.Equals(name, "iat", StringComparison.Ordinal) || string.Equals(name, "nbf", StringComparison.Ordinal))
+        var seconds = Math.Max(0, ReadSeconds(value));
+        return seconds > DateTimeOffset.MaxValue.ToUnixTimeSeconds()
+            ? DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc)
+            : DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
+    }
+
+    private static (string? Algorithm, string? KeyId, string? Thumbprint) ReadHeader(ReadOnlySpan<char> raw)
+    {
+        using var header = JsonDocument.Parse(Base64Url.DecodeFromChars(raw));
+        var root = header.RootElement;
+        if (!IsUniqueObject(root) || root.TryGetProperty("crit", out _) || root.TryGetProperty("b64", out _))
+            return default;
+        if (root.GetProperty("alg").GetString() is not { } algorithm)
+            return default;
+
+        var kid = root.TryGetProperty("kid", out var identifier) ? identifier.GetString() : null;
+        var thumbprint = root.TryGetProperty("x5t", out var thumb) ? thumb.GetString() : null;
+        return (algorithm, kid, thumbprint);
+    }
+
+    private static long ReadSeconds(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => long.Parse(value.GetString()!, NumberStyles.Integer, CultureInfo.InvariantCulture),
+        JsonValueKind.Number when value.TryGetInt64(out var seconds) => seconds,
+        JsonValueKind.Number => Convert.ToInt64(value.GetDouble()),
+        _ => throw new FormatException("JWT NumericDate must contain seconds."),
+    };
+
+    private static (DateTime Lower, DateTime Upper)? ReadValidity(JsonElement root, JwtVerificationKey key)
+    {
+        var upper = ReadDate(root.GetProperty("exp"));
+        var lower = root.TryGetProperty("nbf", out var nbf) ? ReadDate(nbf) : DateTime.MinValue;
+        if (upper < lower)
+            return null;
+        if (key.NotAfter is { } keyUpper && keyUpper < upper)
+            upper = keyUpper;
+        if (key.NotBefore is { } keyLower && keyLower > lower)
+            lower = keyLower;
+
+        upper = Offset(upper, ClockSkew);
+        lower = Offset(lower, -ClockSkew);
+        return (lower, upper);
+    }
+
+    private static JwtVerificationKey? ResolveKey(JwtVerificationKey? configured, JwtMetadata? metadata, string? kid, string? thumbprint)
+    {
+        if (kid == null && thumbprint == null)
+            return null;
+        if (configured?.Matches(kid, thumbprint) == true)
+            return configured;
+        if (metadata == null)
+            return null;
+
+        for (var index = 0; index < metadata.SigningKeys.Count; index++)
         {
-            identity.AddClaim(new Claim(name, ReadSeconds(value).ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64, issuer, issuer, identity));
-            return;
+            var candidate = metadata.SigningKeys[index];
+            if (candidate.Matches(kid, thumbprint))
+                return candidate;
         }
 
-        var mapped = ConnectionClaimTypes.Map(name);
-        var type = value.ValueKind switch
+        return null;
+    }
+
+    private static bool SameAudience(string? actual, string expected) => string.Equals(actual, expected, StringComparison.Ordinal) || (actual != null &&
+        ((actual.Length == expected.Length + 1 && actual[^1] == '/' && actual.AsSpan(0, expected.Length).SequenceEqual(expected)) ||
+         (expected.Length == actual.Length + 1 && expected[^1] == '/' && expected.AsSpan(0, actual.Length).SequenceEqual(actual))));
+
+    private static SignedConnectionToken? ValidateClaims(
+        byte[] verified,
+        JwtVerificationKey key,
+        JwtValidationOptions options,
+        JwtMetadata? metadata,
+        DateTime now,
+        out bool refresh)
+    {
+        refresh = false;
+        using var payload = JsonDocument.Parse(verified);
+        var root = payload.RootElement;
+        if (!IsUniqueObject(root))
+            return null;
+        var issuer = root.GetProperty("iss").GetString();
+        if (issuer == null || !MatchesAudience(root.GetProperty("aud"), options.Audience))
+            return null;
+        if (options.AcceptsIssuer(issuer, metadata))
         {
-            JsonValueKind.String => ClaimValueTypes.String,
-            JsonValueKind.Number when value.TryGetInt32(out _) => ClaimValueTypes.Integer32,
-            JsonValueKind.Number when value.TryGetInt64(out _) => ClaimValueTypes.Integer64,
-            JsonValueKind.Number => ClaimValueTypes.Double,
-            JsonValueKind.True or JsonValueKind.False => ClaimValueTypes.Boolean,
-            JsonValueKind.Array => "JSON_ARRAY",
-            JsonValueKind.Object => "JSON",
-            _ => "JSON_NULL",
-        };
-        var text = value.ValueKind switch
+            return ReadValidity(root, key) is { } validity && now >= validity.Lower && now < validity.Upper
+                ? new SignedConnectionToken(issuer, key, CreatePrincipal(root, issuer), validity.Lower, validity.Upper)
+                : null;
+        }
+
+        refresh = true;
+        return null;
+    }
+
+    private static JwtVerificationKey? VerifyCandidates(
+        ReadOnlySpan<byte> input,
+        ReadOnlySpan<byte> signature,
+        string algorithm,
+        JwtValidationOptions options,
+        JwtMetadata? metadata)
+    {
+        if (options.SigningKey is { } configured && configured.Verify(input, signature, algorithm))
+            return configured;
+        if (metadata == null)
+            return null;
+
+        for (var index = 0; index < metadata.SigningKeys.Count; index++)
         {
-            JsonValueKind.String => value.GetString()!,
-            JsonValueKind.Null => string.Empty,
-            _ => value.GetRawText(),
-        };
-        var claim = new Claim(mapped, text, type, issuer, issuer, identity);
-        if (!string.Equals(mapped, name, StringComparison.Ordinal))
-            claim.Properties.Add("http://schemas.xmlsoap.org/ws/2005/05/identity/claimproperties/ShortTypeName", name);
-        identity.AddClaim(claim);
+            var candidate = metadata.SigningKeys[index];
+            if (candidate.Verify(input, signature, algorithm))
+                return candidate;
+        }
+
+        return null;
+    }
+
+    private static JwtVerificationKey? VerifySignature(string raw, int first, int last, JwtValidationOptions options, JwtMetadata? metadata, out bool refresh)
+    {
+        refresh = false;
+        var (algorithm, kid, thumbprint) = ReadHeader(raw.AsSpan(0, first));
+        if (algorithm == null)
+            return null;
+
+        var key = ResolveKey(options.SigningKey, metadata, kid, thumbprint);
+        var input = GC.AllocateUninitializedArray<byte>(last);
+        _ = Encoding.ASCII.GetBytes(raw.AsSpan(0, last), input);
+        var signature = Base64Url.DecodeFromChars(raw.AsSpan(last + 1));
+        var verifiedKey = key ?? VerifyCandidates(input, signature, algorithm, options, metadata);
+        if (key?.Verify(input, signature, algorithm) == false)
+            verifiedKey = null;
+        refresh = verifiedKey == null;
+        return verifiedKey;
     }
 }

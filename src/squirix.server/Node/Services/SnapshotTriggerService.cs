@@ -92,8 +92,8 @@ internal sealed class SnapshotTriggerService : NodeWorkerBase, ISnapshotReadines
         return TimeSpan.FromMilliseconds(Math.Max(MinBackoffMilliseconds, jitter));
     }
 
-    private static bool IsRetriable(Exception ex) =>
-        ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ObjectDisposedException or OperationCanceledException;
+    private static bool IsRetriable(Exception ex) => ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException
+        or ObjectDisposedException or OperationCanceledException;
 
     private void OnJournalAppended(object? sender, EventArgs e)
     {
@@ -131,18 +131,12 @@ internal sealed class SnapshotTriggerService : NodeWorkerBase, ISnapshotReadines
         // The tick is one more snapshot request from a single one-shot timer, re-armed after every round so it fires a period after the
         // last one, as a fresh delay per round would; a journal append, which wakes the loop on every mutation, then costs no timer.
         var period = TimeSpan.FromSeconds(TickPeriodSeconds);
-        var tick = _timeProvider.CreateTimer(
-            static state => _ = Unsafe.As<ChannelWriter<bool>>(state)!.TryWrite(true),
-            _snapshotRequests.Writer,
-            period,
-            Timeout.InfiniteTimeSpan);
+        var tick = _timeProvider.CreateTimer(static state => _ = Unsafe.As<ChannelWriter<bool>>(state)!.TryWrite(true), _snapshotRequests.Writer, period, Timeout.InfiniteTimeSpan);
         await using var tickDisposal = tick.ConfigureAwait(false);
 
         // A wait on a token that can cancel allocates an operation per wake, while one on no token reuses the single reader's. The stop
         // therefore completes the request channel, which ends the wait with false instead of throwing.
-        var stopRegistration = stoppingToken.UnsafeRegister(
-            static state => _ = Unsafe.As<ChannelWriter<bool>>(state)!.TryComplete(),
-            _snapshotRequests.Writer);
+        var stopRegistration = stoppingToken.UnsafeRegister(static state => _ = Unsafe.As<ChannelWriter<bool>>(state)!.TryComplete(), _snapshotRequests.Writer);
         await using var stopDisposal = stopRegistration.ConfigureAwait(false);
         while (await _snapshotRequests.Reader.WaitToReadAsync(CancellationToken.None).ConfigureAwait(false))
         {

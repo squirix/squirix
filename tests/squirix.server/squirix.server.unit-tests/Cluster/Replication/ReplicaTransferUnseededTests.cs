@@ -23,8 +23,27 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class ReplicaTransferUnseededTests : ServerUnitTestBase
 {
-    private const string Transfer = "transfer-unseeded";
     private const ulong LeaderTerm = 2UL;
+    private const string Transfer = "transfer-unseeded";
+
+    /// <summary>A begin without the ceiling flag is refused as unseeded and writes nothing.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BeginWithoutCeilingIsRefused(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-transfer-unseeded-refused");
+        await PlantUnseededAsync(dir, cancellationToken);
+        await using var harness = await OpenAsync(dir, cancellationToken);
+        var path = GroupStoragePaths.GetMetadataPath(dir, GroupId);
+        var before = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
+
+        var reply = await harness.Receiver.BeginAsync(HeaderOf(Transfer, LeaderTerm), BaselineOf(TransferFixtures.Image()), cancellationToken);
+
+        _ = await Assert.That((reply.Success, reply.RefusalCode)).IsEqualTo((false, RefusalCodes.Unseeded));
+        var after = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
+        await SequenceAssert.EqualAsync(before, after);
+        _ = await Assert.That(harness.Sink.GetCalls().Count).IsEqualTo(0);
+    }
 
     /// <summary>
     /// The whole transfer runs with the copy unseeded in both metadata slots, through the wipe and the journal barrier; the end makes it complete at
@@ -61,25 +80,6 @@ public sealed class ReplicaTransferUnseededTests : ServerUnitTestBase
         var status = await log!.GetStatusAsync(cancellationToken);
         _ = await Assert.That((status.MemberState, status.CurrentTerm, status.VotedFor, status.CommitIndex))
                         .IsEqualTo((GroupMemberState.Complete, LeaderTerm, LeaderId, TransferFixtures.SnapshotIndex));
-    }
-
-    /// <summary>A begin without the ceiling flag is refused as unseeded and writes nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task BeginWithoutCeilingIsRefused(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-transfer-unseeded-refused");
-        await PlantUnseededAsync(dir, cancellationToken);
-        await using var harness = await OpenAsync(dir, cancellationToken);
-        var path = GroupStoragePaths.GetMetadataPath(dir, GroupId);
-        var before = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
-
-        var reply = await harness.Receiver.BeginAsync(HeaderOf(Transfer, LeaderTerm), BaselineOf(TransferFixtures.Image()), cancellationToken);
-
-        _ = await Assert.That((reply.Success, reply.RefusalCode)).IsEqualTo((false, RefusalCodes.Unseeded));
-        var after = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
-        await SequenceAssert.EqualAsync(before, after);
-        _ = await Assert.That(harness.Sink.GetCalls().Count).IsEqualTo(0);
     }
 
     private static Task PlantUnseededAsync(TempDirectory dir, CancellationToken cancellationToken)

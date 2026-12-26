@@ -16,19 +16,6 @@ namespace Squirix.Server.UnitTests;
 [Immutable]
 public sealed class JournalDiskQuotaErrorContractTests : ServerUnitTestBase
 {
-    /// <summary>Verifies logical cache metrics/tracing classify journal quota as resource exhausted.</summary>
-    [Test]
-    public async Task ClassifierMapsJournalCapacityToExhausted() => _ = await Assert.That(CacheOperationClassifier.ClassifyException(new JournalCapacityExceededException()))
-                                                                                    .IsEqualTo(CacheOperationResults.ResourceExhausted);
-
-    /// <summary>Verifies stable codes across REST and gRPC projections for journal disk quota.</summary>
-    [Test]
-    public Task DiskQuotaMapsToHttp429AndGrpcExhausted() => ErrorContractTestKit.AssertResourceExhaustedGrpcMappingAsync(
-        ServerOpContract.JournalDiskQuota(),
-        SquirixErrorCode.JournalDiskQuota,
-        "JOURNAL_DISK_QUOTA",
-        JournalCapacityExceededException.StableDetail);
-
     /// <summary>Checks the status, error code trailer and detail received by a binary client.</summary>
     [Test]
     public async Task BinaryPayloadUsesStableFields()
@@ -42,6 +29,19 @@ public sealed class JournalDiskQuotaErrorContractTests : ServerUnitTestBase
         _ = await Assert.That(error.Trailers[0].Key).IsEqualTo(StaleOwnerMarkers.ErrorCodeMetadataKey);
         _ = await Assert.That(error.Trailers[0].Text).IsEqualTo("JOURNAL_DISK_QUOTA");
     }
+
+    /// <summary>Verifies logical cache metrics/tracing classify journal quota as resource exhausted.</summary>
+    [Test]
+    public async Task ClassifierMapsJournalCapacityToExhausted() => _ = await Assert.That(CacheOperationClassifier.ClassifyException(new JournalCapacityExceededException()))
+                                                                                    .IsEqualTo(CacheOperationResults.ResourceExhausted);
+
+    /// <summary>Verifies stable codes across REST and gRPC projections for journal disk quota.</summary>
+    [Test]
+    public Task DiskQuotaMapsToHttp429AndGrpcExhausted() => ErrorContractTestKit.AssertResourceExhaustedGrpcMappingAsync(
+        ServerOpContract.JournalDiskQuota(),
+        SquirixErrorCode.JournalDiskQuota,
+        "JOURNAL_DISK_QUOTA",
+        JournalCapacityExceededException.StableDetail);
 
     /// <summary>Verifies message and message+inner constructor overloads keep the provided detail text.</summary>
     [Test]

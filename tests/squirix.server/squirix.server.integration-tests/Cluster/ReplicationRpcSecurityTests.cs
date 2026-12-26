@@ -36,9 +36,7 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
         var client = new PeerSocketProbe(interNodeUri, tlsOptions);
 
         // Certificate identity is node-b; claim sender_node_id node-b for matching identity.
-        var response = await client.GetReplicaStatusAsync(CreateStatusRequest("node-b"), cancellationToken: cancellationToken);
-
-        _ = await Assert.That(response).IsNotNull();
+        var response = await Assert.That(await client.GetReplicaStatusAsync(CreateStatusRequest("node-b"), cancellationToken: cancellationToken)).IsNotNull();
         _ = await Assert.That(response.RefusalCode).IsEqualTo("not-ready");
     }
 
@@ -56,7 +54,11 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
         var client = new PeerSocketProbe(interNodeUri, tlsOptions);
 
         // Certificate identity is node-b; claim sender_node_id node-a to force mismatch after TLS succeeds.
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.GetReplicaStatusAsync(CreateStatusRequest("node-a"), cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            client.GetReplicaStatusAsync(CreateStatusRequest("node-a"), cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.Unauthenticated);
     }
@@ -88,7 +90,11 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
         using var handler = LoopbackHttp.CreateHandler();
         using var channel = new HttpClient(handler, false) { BaseAddress = cluster["node-a"].Uri };
         var client = channel;
-        var ex = await NodeAsyncAssert.ThrowsAsync<HttpRequestException>(client.GetReplicaStatusAsync(CreateStatusRequest("node-b"), cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<HttpRequestException>(
+            client.GetReplicaStatusAsync(CreateStatusRequest("node-b"), cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsNull();
     }
@@ -103,8 +109,16 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
         using var channel = new HttpClient(handler, false) { BaseAddress = cluster["node-a"].Uri };
         var client = channel;
 
-        var preVote = await NodeAsyncAssert.ThrowsAsync<HttpRequestException>(client.PreVoteAsync(CreateVoteRequest("node-b", "node-b"), cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var vote = await NodeAsyncAssert.ThrowsAsync<HttpRequestException>(client.RequestVoteAsync(CreateVoteRequest("node-b", "node-b"), cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var preVote = await NodeAsyncAssert.ThrowsAsync<HttpRequestException>(
+            client.PreVoteAsync(CreateVoteRequest("node-b", "node-b"), cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var vote = await NodeAsyncAssert.ThrowsAsync<HttpRequestException>(
+            client.RequestVoteAsync(CreateVoteRequest("node-b", "node-b"), cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(preVote.StatusCode).IsNull();
         _ = await Assert.That(vote.StatusCode).IsNull();
@@ -125,7 +139,11 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
 
         // Certificate identity is node-b; claim leader_node_id node-a to force a leader identity mismatch.
         var request = CreateAppendRequest("node-b", "node-a");
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.AppendReplicaEntriesAsync(request, cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            client.AppendReplicaEntriesAsync(request, cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
     }
@@ -146,7 +164,11 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
         using var channel = new HttpClient(handler, false) { BaseAddress = nodeA.Uri };
         var client = channel;
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<HttpRequestException>(client.GetReplicaStatusAsync(CreateStatusRequest("node-b"), cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<HttpRequestException>(
+            client.GetReplicaStatusAsync(CreateStatusRequest("node-b"), cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsNull();
     }
@@ -191,9 +213,9 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
         _ = await Assert.That(span.ParentSpanId).IsEqualTo(parentSpanId);
         _ = await Assert.That(span.TraceStateString).IsEqualTo(traceState);
 
-        _ = await Assert.That(response).IsNotNull();
-        _ = await Assert.That(response.Success).IsFalse();
-        _ = await Assert.That(response.RefusalCode).IsEqualTo("not-ready");
+        var verifiedResponse = await Assert.That(response).IsNotNull();
+        _ = await Assert.That(verifiedResponse.Success).IsFalse();
+        _ = await Assert.That(verifiedResponse.RefusalCode).IsEqualTo("not-ready");
     }
 
     /// <summary>Vote RPCs require the claimed sender_node_id to match the peer certificate NodeId.</summary>
@@ -210,8 +232,16 @@ public sealed class ReplicationRpcSecurityTests : NodeIntegrationTestBase
         var client = new PeerSocketProbe(interNodeUri, tlsOptions);
 
         // Certificate identity is node-b; a candidate claiming node-a must not collect a vote for node-a.
-        var preVote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.PreVoteAsync(CreateVoteRequest("node-a", "node-a"), cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var vote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.RequestVoteAsync(CreateVoteRequest("node-a", "node-a"), cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var preVote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            client.PreVoteAsync(CreateVoteRequest("node-a", "node-a"), cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var vote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            client.RequestVoteAsync(CreateVoteRequest("node-a", "node-a"), cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(preVote.StatusCode).IsEqualTo(FrameStatus.Unauthenticated);
         _ = await Assert.That(vote.StatusCode).IsEqualTo(FrameStatus.Unauthenticated);

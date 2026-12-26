@@ -48,41 +48,6 @@ public sealed class AsyncLockRaceTests : ServerUnitTestBase
         (await second).Dispose();
     }
 
-    /// <summary>A handoff may win after the token is canceled but before its queued cancellation callback executes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task HandoffWinsBeforeCancelCallback(CancellationToken cancellationToken)
-    {
-        using var asyncLock = new AsyncLock();
-        var holder = await asyncLock.LockAsync(cancellationToken);
-        using var canceled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var first = asyncLock.LockAsync(canceled.Token);
-        var second = asyncLock.LockAsync(CancellationToken.None);
-
-        // Cancellation callbacks run last-in-first-out: hand off before the lock's own callback can cancel this waiter.
-        await using var release = canceled.Token.UnsafeRegister(
-            static state =>
-            {
-                if (state is AsyncLockHolder current)
-                    _ = current.TryRelease();
-            },
-            holder);
-
-        await canceled.CancelAsync();
-
-        _ = await Assert.That(canceled.IsCancellationRequested).IsTrue();
-        _ = await Assert.That(first.IsCompletedSuccessfully).IsTrue();
-        var firstHolder = await first;
-        _ = await Assert.That(firstHolder.Ownership.Holds(asyncLock)).IsTrue();
-        _ = await Assert.That(holder.Ownership.Holds(asyncLock)).IsFalse();
-        holder.Dispose();
-        _ = await Assert.That(firstHolder.Ownership.Holds(asyncLock)).IsTrue();
-        _ = await Assert.That(second.IsCompleted).IsFalse();
-        firstHolder.Dispose();
-        _ = await Assert.That(second.IsCompletedSuccessfully).IsTrue();
-        (await second).Dispose();
-    }
-
     /// <summary>Every order of handoff, cancellation and disposal preserves the winning result and releases all waiters.</summary>
     /// <param name="caseIndex">The action order: release, cancel and dispose in each of their six permutations.</param>
     /// <param name="firstOutcome">The first waiter's expected result.</param>
@@ -126,6 +91,41 @@ public sealed class AsyncLockRaceTests : ServerUnitTestBase
         _ = await Assert.That(holder.Ownership.Holds(asyncLock)).IsFalse();
         await AssertOutcomeAsync(asyncLock, first, firstOutcome, cancellationToken);
         await AssertOutcomeAsync(asyncLock, second, secondOutcome, cancellationToken);
+    }
+
+    /// <summary>A handoff may win after the token is canceled but before its queued cancellation callback executes.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task HandoffWinsBeforeCancelCallback(CancellationToken cancellationToken)
+    {
+        using var asyncLock = new AsyncLock();
+        var holder = await asyncLock.LockAsync(cancellationToken);
+        using var canceled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var first = asyncLock.LockAsync(canceled.Token);
+        var second = asyncLock.LockAsync(CancellationToken.None);
+
+        // Cancellation callbacks run last-in-first-out: hand off before the lock's own callback can cancel this waiter.
+        await using var release = canceled.Token.UnsafeRegister(
+            static state =>
+            {
+                if (state is AsyncLockHolder current)
+                    _ = current.TryRelease();
+            },
+            holder);
+
+        await canceled.CancelAsync();
+
+        _ = await Assert.That(canceled.IsCancellationRequested).IsTrue();
+        _ = await Assert.That(first.IsCompletedSuccessfully).IsTrue();
+        var firstHolder = await first;
+        _ = await Assert.That(firstHolder.Ownership.Holds(asyncLock)).IsTrue();
+        _ = await Assert.That(holder.Ownership.Holds(asyncLock)).IsFalse();
+        holder.Dispose();
+        _ = await Assert.That(firstHolder.Ownership.Holds(asyncLock)).IsTrue();
+        _ = await Assert.That(second.IsCompleted).IsFalse();
+        firstHolder.Dispose();
+        _ = await Assert.That(second.IsCompletedSuccessfully).IsTrue();
+        (await second).Dispose();
     }
 
     /// <summary>Canceling a shared token concurrently with handoff settles all queued waiters without revoking the winner.</summary>

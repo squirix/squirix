@@ -12,6 +12,7 @@ using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Manifest;
@@ -48,7 +49,10 @@ public sealed class ServerClockTests : NodeIntegrationTestBase
             NodeRateLimitPerSecond = 1,
             NodeRateLimitBurst = 1,
         };
-        await using var cluster = await StartClusterAsync("node_clock_rate", new IntegrationStartOptions { BackpressureOptions = admission, TimeProvider = clock }, cancellationToken);
+        await using var cluster = await StartClusterAsync(
+            "node_clock_rate",
+            new IntegrationStartOptions { BackpressureOptions = admission, TimeProvider = clock },
+            cancellationToken);
         var gate = cluster["node_clock_rate"].GetRequiredService<IBackpressureGate>();
 
         var (first, firstLease) = await gate.AcquireAsync("grpc", "get", "grpc:client-a", cancellationToken);
@@ -143,7 +147,7 @@ public sealed class ServerClockTests : NodeIntegrationTestBase
         try
         {
             fresh = await GetReadyAsync(node.ManagementUri, cancellationToken);
-            clock.Advance(new Storage.PersistenceOptions().JournalStallDegradedThreshold);
+            clock.Advance(new PersistenceOptions().JournalStallDegradedThreshold);
             stalled = await GetReadyAsync(node.ManagementUri, cancellationToken);
         }
         finally
@@ -155,26 +159,17 @@ public sealed class ServerClockTests : NodeIntegrationTestBase
         _ = await Assert.That(stalled).IsEqualTo((HttpStatusCode.OK, nameof(ReadinessStatus.Degraded)));
     }
 
-    private async Task<double> GetSnapshotAgeSecondsAsync(Uri uri, CancellationToken cancellationToken)
-    {
-        var text = await HttpClient.GetStringAsync(new Uri(uri, "/health/ready/details"), cancellationToken);
-        using var document = JsonDocument.Parse(text);
-        return document.RootElement.GetProperty("snapshotAgeSeconds").GetDouble();
-    }
-
     private async Task<(HttpStatusCode Status, string Body)> GetReadyAsync(Uri uri, CancellationToken cancellationToken)
     {
         using var response = await HttpClient.GetAsync(new Uri(uri, "/health/ready"), cancellationToken);
         return (response.StatusCode, await response.Content.ReadAsStringAsync(cancellationToken));
     }
 
-    private sealed class InvocationCounter
+    private async Task<double> GetSnapshotAgeSecondsAsync(Uri uri, CancellationToken cancellationToken)
     {
-        private int _count;
-
-        internal int Count => Volatile.Read(ref _count);
-
-        internal int Increment() => Interlocked.Increment(ref _count);
+        var text = await HttpClient.GetStringAsync(new Uri(uri, "/health/ready/details"), cancellationToken);
+        using var document = JsonDocument.Parse(text);
+        return document.RootElement.GetProperty("snapshotAgeSeconds").GetDouble();
     }
 
     /// <summary>
@@ -203,5 +198,14 @@ public sealed class ServerClockTests : NodeIntegrationTestBase
 
             return base.CreateTimer(callback, state, dueTime, period);
         }
+    }
+
+    private sealed class InvocationCounter
+    {
+        private int _count;
+
+        internal int Count => Volatile.Read(ref _count);
+
+        internal int Increment() => Interlocked.Increment(ref _count);
     }
 }

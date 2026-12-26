@@ -24,34 +24,6 @@ internal static class ReplicaLogCompactionStep
     /// <remarks>A commit returns after a majority; the remaining followers acknowledge right after it, while the gate is already free.</remarks>
     private static readonly TimeSpan FollowerWait = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>Waits, bounded, until every follower slot is ready and has durably acknowledged <paramref name="commit" />.</summary>
-    /// <param name="coordinator">The running commit coordinator recording the follower acknowledgements.</param>
-    /// <param name="eligibility">The participation state of the owned group slots.</param>
-    /// <param name="pastLimit">Whether the log reached its retention limit, past which a slot that is not ready no longer holds it.</param>
-    /// <param name="commit">The commit index every follower must hold.</param>
-    /// <param name="clock">Time source bounding the wait.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns><see langword="null" /> when every follower that counts holds <paramref name="commit" />; otherwise why the step may not go on.</returns>
-    internal static async Task<ReplicaLogCompactionOutcome?> AwaitFollowersAsync(
-        ReplicaCommitCoordinator coordinator,
-        ReplicaEligibility eligibility,
-        bool pastLimit,
-        ulong commit,
-        TimeProvider clock,
-        CancellationToken cancellationToken)
-    {
-        var refusal = FollowerRefusal(coordinator, eligibility, pastLimit, commit);
-
-        // Only an acknowledgement in flight is worth waiting for: a slot that is not ready is verified by the readiness service.
-        for (var waited = TimeSpan.Zero; refusal == ReplicaLogCompactionOutcome.FollowerBehind && waited < FollowerWait; waited += FollowerPoll)
-        {
-            await Task.Delay(FollowerPoll, clock, cancellationToken).ConfigureAwait(false);
-            refusal = FollowerRefusal(coordinator, eligibility, pastLimit, commit);
-        }
-
-        return refusal;
-    }
-
     /// <summary>
     /// Waits as <see cref="AwaitFollowersAsync" /> does and, past the retention limit, names the ready followers that stayed behind when
     /// leaving them behind keeps a write majority.
@@ -80,6 +52,60 @@ internal static class ReplicaLogCompactionStep
 
         var behind = BehindFollowers(coordinator, eligibility, commit);
         return KeepsWriteMajority(eligibility, behind) ? (null, behind) : (ReplicaLogCompactionOutcome.FollowerBehind, NoSlots);
+    }
+
+    /// <summary>Waits, bounded, until every follower slot is ready and has durably acknowledged <paramref name="commit" />.</summary>
+    /// <param name="coordinator">The running commit coordinator recording the follower acknowledgements.</param>
+    /// <param name="eligibility">The participation state of the owned group slots.</param>
+    /// <param name="pastLimit">Whether the log reached its retention limit, past which a slot that is not ready no longer holds it.</param>
+    /// <param name="commit">The commit index every follower must hold.</param>
+    /// <param name="clock">Time source bounding the wait.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns><see langword="null" /> when every follower that counts holds <paramref name="commit" />; otherwise why the step may not go on.</returns>
+    internal static async Task<ReplicaLogCompactionOutcome?> AwaitFollowersAsync(
+        ReplicaCommitCoordinator coordinator,
+        ReplicaEligibility eligibility,
+        bool pastLimit,
+        ulong commit,
+        TimeProvider clock,
+        CancellationToken cancellationToken)
+    {
+        var refusal = FollowerRefusal(coordinator, eligibility, pastLimit, commit);
+
+        // Only an acknowledgement in flight is worth waiting for: a slot that is not ready is verified by the readiness service.
+        for (var waited = TimeSpan.Zero; refusal == ReplicaLogCompactionOutcome.FollowerBehind && waited < FollowerWait; waited += FollowerPoll)
+        {
+            await Task.Delay(FollowerPoll, clock, cancellationToken).ConfigureAwait(false);
+            refusal = FollowerRefusal(coordinator, eligibility, pastLimit, commit);
+        }
+
+        return refusal;
+    }
+
+    /// <summary>Rechecks follower retention at the captured boundary before publishing a prepared compaction.</summary>
+    /// <param name="log">The owning group log.</param>
+    /// <param name="coordinator">The running commit coordinator.</param>
+    /// <param name="eligibility">The current replica slot eligibility.</param>
+    /// <param name="pastLimit">Whether the log exceeded its retention limit.</param>
+    /// <param name="capture">The captured durable boundary.</param>
+    /// <param name="prepared">The verified generation for that boundary.</param>
+    /// <param name="cancellationToken">The cancellation token before publication.</param>
+    /// <returns>The compaction outcome.</returns>
+    internal static async Task<ReplicaLogCompactionOutcome> FinishAsync(
+        IFollowerLog log,
+        ReplicaCommitCoordinator coordinator,
+        ReplicaEligibility eligibility,
+        bool pastLimit,
+        GroupSnapshotCompaction capture,
+        GroupSnapshotCheckpointStore.PreparedSnapshot prepared,
+        CancellationToken cancellationToken)
+    {
+        if (FollowerRefusal(coordinator, eligibility, pastLimit, capture.Snapshot.LastIncludedIndex) is { } refusal)
+            return refusal;
+
+        var leavesFollowerBehind = HasFollowerNotReady(coordinator, eligibility);
+        var outcome = Map(await log.CompactPreparedAsync(capture, prepared, cancellationToken).ConfigureAwait(false));
+        return outcome == ReplicaLogCompactionOutcome.Compacted && leavesFollowerBehind ? ReplicaLogCompactionOutcome.CompactedPastFollower : outcome;
     }
 
     /// <summary>Makes the owned log's applied boundary durable and runs the supplied compaction action at that boundary.</summary>
@@ -128,8 +154,10 @@ internal static class ReplicaLogCompactionStep
             (true, true, false) => ReplicaLogCompactionOutcome.PendingApply,
             (true, true, true) => FollowerRefusal(coordinator, slots.Eligibility, slots.PastLimit, commit),
         };
-        var demotes = refusal == ReplicaLogCompactionOutcome.FollowerBehind && slots.PastLimit && slots.LeaveBehind != NoSlots &&
-                      CanLeaveBehind(slots.Eligibility, slots.LeaveBehind, BehindFollowers(coordinator, slots.Eligibility, commit));
+        var demotes = refusal == ReplicaLogCompactionOutcome.FollowerBehind && slots.PastLimit && slots.LeaveBehind != NoSlots && CanLeaveBehind(
+            slots.Eligibility,
+            slots.LeaveBehind,
+            BehindFollowers(coordinator, slots.Eligibility, commit));
         if (refusal is { } refused && !demotes)
             return refused;
 
@@ -145,32 +173,6 @@ internal static class ReplicaLogCompactionStep
 
         var leavesFollowerBehind = HasFollowerNotReady(coordinator, slots.Eligibility);
         var outcome = Map(await compact(commit, cancellationToken).ConfigureAwait(false));
-        return outcome == ReplicaLogCompactionOutcome.Compacted && leavesFollowerBehind ? ReplicaLogCompactionOutcome.CompactedPastFollower : outcome;
-    }
-
-    /// <summary>Rechecks follower retention at the captured boundary before publishing a prepared compaction.</summary>
-    /// <param name="log">The owning group log.</param>
-    /// <param name="coordinator">The running commit coordinator.</param>
-    /// <param name="eligibility">The current replica slot eligibility.</param>
-    /// <param name="pastLimit">Whether the log exceeded its retention limit.</param>
-    /// <param name="capture">The captured durable boundary.</param>
-    /// <param name="prepared">The verified generation for that boundary.</param>
-    /// <param name="cancellationToken">The cancellation token before publication.</param>
-    /// <returns>The compaction outcome.</returns>
-    internal static async Task<ReplicaLogCompactionOutcome> FinishAsync(
-        IFollowerLog log,
-        ReplicaCommitCoordinator coordinator,
-        ReplicaEligibility eligibility,
-        bool pastLimit,
-        GroupSnapshotCompaction capture,
-        GroupSnapshotCheckpointStore.PreparedSnapshot prepared,
-        CancellationToken cancellationToken)
-    {
-        if (FollowerRefusal(coordinator, eligibility, pastLimit, capture.Snapshot.LastIncludedIndex) is { } refusal)
-            return refusal;
-
-        var leavesFollowerBehind = HasFollowerNotReady(coordinator, eligibility);
-        var outcome = Map(await log.CompactPreparedAsync(capture, prepared, cancellationToken).ConfigureAwait(false));
         return outcome == ReplicaLogCompactionOutcome.Compacted && leavesFollowerBehind ? ReplicaLogCompactionOutcome.CompactedPastFollower : outcome;
     }
 
@@ -207,43 +209,13 @@ internal static class ReplicaLogCompactionStep
         try
         {
             using var prepared = await log.PrepareCompactionAsync(capture, cancellationToken).ConfigureAwait(false);
-            return prepared == null
-                ? ReplicaLogCompactionOutcome.NotReady
-                : Map(await log.CompactPreparedAsync(capture, prepared, cancellationToken).ConfigureAwait(false));
+            return prepared == null ? ReplicaLogCompactionOutcome.NotReady : Map(await log.CompactPreparedAsync(capture, prepared, cancellationToken).ConfigureAwait(false));
         }
         catch (GroupSnapshotTooLargeException)
         {
             return ReplicaLogCompactionOutcome.SnapshotTooLarge;
         }
     }
-
-    /// <summary>Demotes the ready followers that stayed behind <paramref name="commit" /> when that is safe, and decides again.</summary>
-    /// <param name="coordinator">The running commit coordinator.</param>
-    /// <param name="eligibility">The participation state of the owned group slots.</param>
-    /// <param name="advised">The follower slots the advisory check named.</param>
-    /// <param name="commit">The commit index every remaining ready follower must hold.</param>
-    /// <returns>
-    /// <see cref="ReplicaLogCompactionOutcome.FollowerBehind" /> without a demotion when a slot is behind that the advisory check did not name or
-    /// the remaining slots would lose the write majority; otherwise the refusal after the demotion, which is <see langword="null" /> only when
-    /// every follower still ready holds <paramref name="commit" />.
-    /// </returns>
-    private static ReplicaLogCompactionOutcome? LeaveBehind(ReplicaCommitCoordinator coordinator, ReplicaEligibility eligibility, int advised, ulong commit)
-    {
-        var behind = BehindFollowers(coordinator, eligibility, commit);
-        if (!CanLeaveBehind(eligibility, advised, behind))
-            return ReplicaLogCompactionOutcome.FollowerBehind;
-
-        for (var i = 0; i < eligibility.ReplicaCount; i++)
-        {
-            if ((behind & (1 << i)) != NoSlots)
-                coordinator.Pipeline.RecordLaggingReplica(i, commit);
-        }
-
-        return FollowerRefusal(coordinator, eligibility, true, commit);
-    }
-
-    private static bool CanLeaveBehind(ReplicaEligibility eligibility, int advised, int behind) =>
-        (behind & ~advised) == NoSlots && KeepsWriteMajority(eligibility, behind);
 
     /// <summary>Returns the ready follower slots that have not durably acknowledged <paramref name="commit" />.</summary>
     /// <param name="coordinator">The running commit coordinator recording the follower acknowledgements.</param>
@@ -263,21 +235,7 @@ internal static class ReplicaLogCompactionStep
         return behind;
     }
 
-    /// <summary>Tells whether the slots that count in the write quorum, without <paramref name="excluded" />, still form a write majority.</summary>
-    /// <param name="eligibility">The participation state of the owned group slots.</param>
-    /// <param name="excluded">The bit mask of slots to leave out.</param>
-    /// <returns><see langword="true" /> when more than half of the slots remain.</returns>
-    private static bool KeepsWriteMajority(ReplicaEligibility eligibility, int excluded)
-    {
-        var remaining = 0;
-        for (var i = 0; i < eligibility.ReplicaCount; i++)
-        {
-            if (eligibility.CanCountInWriteQuorum(i) && (excluded & (1 << i)) == NoSlots)
-                remaining++;
-        }
-
-        return remaining >= (eligibility.ReplicaCount / 2) + 1;
-    }
+    private static bool CanLeaveBehind(ReplicaEligibility eligibility, int advised, int behind) => (behind & ~advised) == NoSlots && KeepsWriteMajority(eligibility, behind);
 
     /// <summary>Returns why a follower slot cannot let the step go on, or <see langword="null" /> when it holds <paramref name="commit" />.</summary>
     /// <param name="coordinator">The running commit coordinator recording the follower acknowledgements.</param>
@@ -328,6 +286,47 @@ internal static class ReplicaLogCompactionStep
     /// <param name="status">The durable log status.</param>
     /// <returns><see langword="true" /> when the log is ready and the copy is complete.</returns>
     private static bool IsReadyAndComplete(in FollowerLogStatus status) => status is { Readiness: FollowerLogReadiness.Ready, MemberState: GroupMemberState.Complete };
+
+    /// <summary>Tells whether the slots that count in the write quorum, without <paramref name="excluded" />, still form a write majority.</summary>
+    /// <param name="eligibility">The participation state of the owned group slots.</param>
+    /// <param name="excluded">The bit mask of slots to leave out.</param>
+    /// <returns><see langword="true" /> when more than half of the slots remain.</returns>
+    private static bool KeepsWriteMajority(ReplicaEligibility eligibility, int excluded)
+    {
+        var remaining = 0;
+        for (var i = 0; i < eligibility.ReplicaCount; i++)
+        {
+            if (eligibility.CanCountInWriteQuorum(i) && (excluded & (1 << i)) == NoSlots)
+                remaining++;
+        }
+
+        return remaining >= (eligibility.ReplicaCount / 2) + 1;
+    }
+
+    /// <summary>Demotes the ready followers that stayed behind <paramref name="commit" /> when that is safe, and decides again.</summary>
+    /// <param name="coordinator">The running commit coordinator.</param>
+    /// <param name="eligibility">The participation state of the owned group slots.</param>
+    /// <param name="advised">The follower slots the advisory check named.</param>
+    /// <param name="commit">The commit index every remaining ready follower must hold.</param>
+    /// <returns>
+    /// <see cref="ReplicaLogCompactionOutcome.FollowerBehind" /> without a demotion when a slot is behind that the advisory check did not name or
+    /// the remaining slots would lose the write majority; otherwise the refusal after the demotion, which is <see langword="null" /> only when
+    /// every follower still ready holds <paramref name="commit" />.
+    /// </returns>
+    private static ReplicaLogCompactionOutcome? LeaveBehind(ReplicaCommitCoordinator coordinator, ReplicaEligibility eligibility, int advised, ulong commit)
+    {
+        var behind = BehindFollowers(coordinator, eligibility, commit);
+        if (!CanLeaveBehind(eligibility, advised, behind))
+            return ReplicaLogCompactionOutcome.FollowerBehind;
+
+        for (var i = 0; i < eligibility.ReplicaCount; i++)
+        {
+            if ((behind & (1 << i)) != NoSlots)
+                coordinator.Pipeline.RecordLaggingReplica(i, commit);
+        }
+
+        return FollowerRefusal(coordinator, eligibility, true, commit);
+    }
 
     /// <summary>Maps the storage compaction outcome to the step outcome.</summary>
     /// <param name="outcome">The storage compaction outcome.</param>

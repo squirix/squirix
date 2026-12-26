@@ -9,11 +9,11 @@ namespace Squirix.Server.Storage.Replication;
 /// </remarks>
 internal static class FollowerLogLifecycle
 {
-    /// <summary>The log has been disposed of.</summary>
-    internal const int Disposed = 1;
-
     /// <summary>The copy is complete; a state transfer clears it when it marks the copy incomplete, and its completion sets it again.</summary>
     internal const int Complete = 2;
+
+    /// <summary>The log has been disposed of.</summary>
+    internal const int Disposed = 1;
 
     /// <summary>Makes metadata the metadata of the log, and publishes whether the copy is complete to readers outside the gate.</summary>
     /// <param name="slot">The metadata of the log.</param>

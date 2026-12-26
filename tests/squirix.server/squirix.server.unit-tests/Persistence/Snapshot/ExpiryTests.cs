@@ -86,8 +86,12 @@ public sealed class ExpiryTests : IsolatedStorageTestBase
         BinaryPrimitives.WriteInt64LittleEndian(body.AsSpan(entryStart + sizeof(byte) + sizeof(long) + sizeof(byte)), 0);
         var path = await WriteBodyAsync(body, cancellationToken);
 
-        var expected = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws((path, cancellationToken), static s => _ = new LegacyReader().LoadStrictAsync<object?>(s.path, LoadSupport.FixedUtc, s.cancellationToken).AsTask());
-        var actual = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws((path, cancellationToken), static s => _ = StoreFactory.CreateReader(16).LoadStrictAsync<object?>(s.path, LoadSupport.FixedUtc, s.cancellationToken).AsTask());
+        var expected = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
+            (path, cancellationToken),
+            static s => _ = new LegacyReader().LoadStrictAsync<object?>(s.path, LoadSupport.FixedUtc, s.cancellationToken).AsTask());
+        var actual = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
+            (path, cancellationToken),
+            static s => _ = StoreFactory.CreateReader(16).LoadStrictAsync<object?>(s.path, LoadSupport.FixedUtc, s.cancellationToken).AsTask());
 
         _ = await Assert.That(actual.Message).IsEqualTo(expected.Message);
     }
@@ -129,9 +133,9 @@ public sealed class ExpiryTests : IsolatedStorageTestBase
 
         _ = await Assert.That((valid, consumed, retained, loadedLength)).IsEqualTo((true, bytes.Length, true, bytes.Length));
         _ = await Assert.That(skipped).IsNull();
-        _ = await Assert.That(loaded).IsNotNull();
-        _ = await Assert.That(loaded!.Value).IsNotNull();
-        _ = await Assert.That(loaded.Tags!["tag"]).IsEqualTo("retained");
+        var loadedEntry = await Assert.That(loaded).IsNotNull();
+        _ = await Assert.That(loadedEntry.Value).IsNotNull();
+        _ = await Assert.That(loadedEntry.Tags!["tag"]).IsEqualTo("retained");
     }
 
     private static byte[] EncodeExpiredBody(out int entryStart)

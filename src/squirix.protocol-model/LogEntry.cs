@@ -15,9 +15,9 @@ internal readonly struct LogEntry : IEquatable<LogEntry>
         Index = index;
     }
 
-    internal int Term { get; }
-
     internal int Index { get; }
+
+    internal int Term { get; }
 
     public static bool operator ==(LogEntry left, LogEntry right)
     {
@@ -29,9 +29,9 @@ internal readonly struct LogEntry : IEquatable<LogEntry>
         return !left.Equals(right);
     }
 
-    public bool Equals(LogEntry other) => Term == other.Term && Index == other.Index;
-
     public override bool Equals([NotNullWhen(true)] object? obj) => obj is LogEntry other && Equals(other);
 
     public override int GetHashCode() => HashCode.Combine(Term, Index);
+
+    public bool Equals(LogEntry other) => Term == other.Term && Index == other.Index;
 }

@@ -45,13 +45,15 @@ public sealed class NodeCacheUpdateFootprintTests : ServerUnitTestBase
         var tags = withTags ? new Dictionary<string, string>(StringComparer.Ordinal) { ["color"] = "blue", ["tier"] = "gold" }.ToFrozenDictionary(StringComparer.Ordinal) : null;
         cache.Set(Key, new SlotEntry<SlotValue>(SlotValue.FromText("initial"), 1, expiresUtc, tags: tags), cancellationToken);
 
-        var updated = jsonValue ? SlotValue.FromJson(Encoding.UTF8.GetBytes("""{"name":"value","items":[1,2,3],"nested":{"flag":true}}""")) : SlotValue.FromText("a different value");
+        var updated = jsonValue
+            ? SlotValue.FromJson(Encoding.UTF8.GetBytes("""{"name":"value","items":[1,2,3],"nested":{"flag":true}}"""))
+            : SlotValue.FromText("a different value");
         var updatedHere = cache.Update(Key, updated, cancellationToken);
 
         var stored = cache.GetEntryRaw(Key, cancellationToken);
         _ = await Assert.That(updatedHere).IsTrue();
-        _ = await Assert.That(stored).IsNotNull();
-        _ = await Assert.That(BytesOf(cache)).IsEqualTo(Estimator.EstimateBytes(Key, new SlotEntry<SlotValue>(updated, stored!.Version, expiresUtc, tags: tags), false));
+        var storedEntry = await Assert.That(stored).IsNotNull();
+        _ = await Assert.That(BytesOf(cache)).IsEqualTo(Estimator.EstimateBytes(Key, new SlotEntry<SlotValue>(updated, storedEntry.Version, expiresUtc, tags: tags), false));
     }
 
     private static long BytesOf(NodeCache<SlotValue> stats) => stats.EstimatedBytes;

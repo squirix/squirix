@@ -21,6 +21,20 @@ public sealed class WriteAheadMutationCodecTests
     private const string Fingerprint = "try-add-entry-async|default|k|abc123";
     private const string OpId = "0123456789abcdef0123456789abcdef";
 
+    /// <summary>An unassigned opcode wire value is rejected during decoding, never skipped.</summary>
+    /// <param name="opcodeWire">The raw opcode byte.</param>
+    [Test]
+    [Arguments(0)]
+    [Arguments(9)]
+    [Arguments(10)]
+    [Arguments(255)]
+    public void DecodeRejectsUnassignedOpcode(int opcodeWire)
+    {
+        var body = FrameBody(Convert.ToByte(opcodeWire), [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(body, static buffer => _ = BinaryJournalCodec.Decode(buffer, buffer.Length));
+    }
+
     /// <summary>Write-ahead started intent frames round-trip operation id and fingerprint.</summary>
     [Test]
     public async Task IdempotencyStartedRoundTrips()
@@ -40,6 +54,30 @@ public sealed class WriteAheadMutationCodecTests
         _ = await Assert.That(decoded.Operation).IsEqualTo(JournalOperationKind.IdempotencyStarted);
         _ = await Assert.That(decoded.IdempotencyOperationId).IsEqualTo(OpId);
         _ = await Assert.That(decoded.IdempotencyFingerprint).IsEqualTo("try-add-entry-async|default|k|abc123");
+    }
+
+    /// <summary>Both mutation opcodes reject malformed fingerprint bytes after a valid operation id.</summary>
+    /// <param name="opcodeWire">The mutation opcode wire value.</param>
+    [Test]
+    [Arguments(4)]
+    [Arguments(5)]
+    public async Task MalformedFingerprintUtf8Throws(int opcodeWire)
+    {
+        var body = FrameBody(Convert.ToByte(opcodeWire), [0x01, 0x00, 0x61, 0x02, 0x00, 0xFF, 0xFF]);
+
+        var error = NodeExceptionAssert.For<InvalidDataException>().Throws(body, static buffer => _ = BinaryJournalCodec.Decode(buffer, buffer.Length));
+
+        _ = await Assert.That(error.Message).IsEqualTo("mutation fingerprint is not valid UTF-8.");
+        _ = await Assert.That(error.InnerException).IsTypeOf<DecoderFallbackException>();
+    }
+
+    /// <summary>A mutation prefix whose fingerprint is cut short is rejected.</summary>
+    [Test]
+    public void MutationFingerprintTruncatedThrows()
+    {
+        var body = FrameBody(5, [0x01, 0x00, 0x61, 0x05, 0x00, 0x62]);
+
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(body, static buffer => _ = BinaryJournalCodec.Decode(buffer, buffer.Length));
     }
 
     /// <summary>A mutation prefix shorter than the length field is rejected.</summary>
@@ -100,35 +138,6 @@ public sealed class WriteAheadMutationCodecTests
         var body = FrameBody(4, [0x02, 0x00, 0xFF, 0xFF, 0x01, 0x02, 0x03, 0x04]);
 
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(body, static buffer => _ = BinaryJournalCodec.Decode(buffer, buffer.Length));
-    }
-
-    /// <summary>Both mutation opcodes reject malformed fingerprint bytes after a valid operation id.</summary>
-    /// <param name="opcodeWire">The mutation opcode wire value.</param>
-    [Test]
-    [Arguments(4)]
-    [Arguments(5)]
-    public async Task MalformedFingerprintUtf8Throws(int opcodeWire)
-    {
-        var body = FrameBody(Convert.ToByte(opcodeWire), [0x01, 0x00, 0x61, 0x02, 0x00, 0xFF, 0xFF]);
-
-        var error = NodeExceptionAssert.For<InvalidDataException>().Throws(body, static buffer => _ = BinaryJournalCodec.Decode(buffer, buffer.Length));
-
-        _ = await Assert.That(error.Message).IsEqualTo("mutation fingerprint is not valid UTF-8.");
-        _ = await Assert.That(error.InnerException).IsTypeOf<DecoderFallbackException>();
-    }
-
-    /// <summary>A Unicode prefix ends exactly where the put entry bytes begin.</summary>
-    [Test]
-    public async Task UnicodePrefixKeepsExactPutPayload()
-    {
-        var body = FrameBody(4, [0x05, 0x00, 0x6F, 0x70, 0x2D, 0xC3, 0xA9, 0x07, 0x00, 0x66, 0x70, 0x2D, 0xF0, 0x9F, 0x98, 0x80, 0x01, 0x02, 0x03]);
-
-        var decoded = BinaryJournalCodec.Decode(body, body.Length);
-
-        _ = await Assert.That(decoded.Operation).IsEqualTo(JournalOperationKind.Put);
-        _ = await Assert.That(decoded.MutationOperationId).IsEqualTo("op-é");
-        _ = await Assert.That(decoded.MutationFingerprint).IsEqualTo("fp-😀");
-        _ = await Assert.That(Convert.ToHexString(decoded.PutEntryBytes.Span)).IsEqualTo("010203");
     }
 
     /// <summary>A put payload shorter than its operation-id prefix is rejected.</summary>
@@ -197,15 +206,6 @@ public sealed class WriteAheadMutationCodecTests
         _ = await Assert.That(decoded.PutEntryBytes.Length).IsEqualTo(1);
     }
 
-    /// <summary>A mutation prefix whose fingerprint is cut short is rejected.</summary>
-    [Test]
-    public void MutationFingerprintTruncatedThrows()
-    {
-        var body = FrameBody(5, [0x01, 0x00, 0x61, 0x05, 0x00, 0x62]);
-
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(body, static buffer => _ = BinaryJournalCodec.Decode(buffer, buffer.Length));
-    }
-
     /// <summary>A started frame with a truncated fingerprint is rejected.</summary>
     [Test]
     public void StartedFingerprintTruncatedThrows()
@@ -269,18 +269,18 @@ public sealed class WriteAheadMutationCodecTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((Buffer: padded, valid.Length), static state => _ = BinaryJournalCodec.Decode(state.Buffer, state.Length));
     }
 
-    /// <summary>An unassigned opcode wire value is rejected during decoding, never skipped.</summary>
-    /// <param name="opcodeWire">The raw opcode byte.</param>
+    /// <summary>A Unicode prefix ends exactly where the put entry bytes begin.</summary>
     [Test]
-    [Arguments(0)]
-    [Arguments(9)]
-    [Arguments(10)]
-    [Arguments(255)]
-    public void DecodeRejectsUnassignedOpcode(int opcodeWire)
+    public async Task UnicodePrefixKeepsExactPutPayload()
     {
-        var body = FrameBody(Convert.ToByte(opcodeWire), [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        var body = FrameBody(4, [0x05, 0x00, 0x6F, 0x70, 0x2D, 0xC3, 0xA9, 0x07, 0x00, 0x66, 0x70, 0x2D, 0xF0, 0x9F, 0x98, 0x80, 0x01, 0x02, 0x03]);
 
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(body, static buffer => _ = BinaryJournalCodec.Decode(buffer, buffer.Length));
+        var decoded = BinaryJournalCodec.Decode(body, body.Length);
+
+        _ = await Assert.That(decoded.Operation).IsEqualTo(JournalOperationKind.Put);
+        _ = await Assert.That(decoded.MutationOperationId).IsEqualTo("op-é");
+        _ = await Assert.That(decoded.MutationFingerprint).IsEqualTo("fp-😀");
+        _ = await Assert.That(Convert.ToHexString(decoded.PutEntryBytes.Span)).IsEqualTo("010203");
     }
 
     /// <summary>An unknown opcode wire value is rejected during decoding.</summary>

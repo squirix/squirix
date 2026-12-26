@@ -22,6 +22,49 @@ public sealed class JournalPreparedValueEncodingTests : ServerUnitTestBase
 {
     private static readonly DateTime Deadline = new(2030, 1, 2, 3, 4, 5, 6, DateTimeKind.Utc);
 
+    /// <summary>Mutable binary input is snapshotted during preparation before the caller can change it.</summary>
+    [Test]
+    public async Task BinaryPreparationRetainsOriginalBytes()
+    {
+        byte[] bytes = [1, 2, 3, 4];
+        using var value = JournalEntryPayload.PrepareValue(bytes);
+        Array.Fill<byte>(bytes, 9);
+        var entry = new NodeCacheEntry<object?>(bytes, 7, Deadline);
+        using var encoded = JournalEntryPayload.EncodeWithPreparedValue(entry, value);
+        var expected = JournalEntryPayload.PrepareEncode(new NodeCacheEntry<object?>(new byte[] { 1, 2, 3, 4 }, 7, Deadline));
+        using var whole = JournalEntryPayload.Encode(in expected);
+
+        _ = await Assert.That(SameBytes(whole, encoded)).IsTrue();
+    }
+
+    /// <summary>Preparing immutable JSON does not read or copy its payload; encoding reads it once per final entry.</summary>
+    [Test]
+    public async Task JsonPayloadIsReadOnlyDuringFinalEncoding()
+    {
+        var text = "\"" + new string('x', 65536) + "\"";
+        var bytes = Encoding.UTF8.GetBytes(text);
+        using var memory = new ReadCountingMemory(bytes);
+        var json = JsonUtf8Value.FromOwned(memory.Bytes);
+        var readsBefore = memory.SpanReads;
+        using var value = JournalEntryPayload.PrepareValue(json);
+        _ = await Assert.That(memory.SpanReads - readsBefore).IsEqualTo(0);
+        _ = await Assert.That(value.EncodedLength).IsEqualTo(bytes.Length + 5);
+
+        var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["team"] = "json" }.ToFrozenDictionary(StringComparer.Ordinal);
+        var entry = new NodeCacheEntry<object?>(json, 7, Deadline, tags: tags);
+        using var encoded = JournalEntryPayload.EncodeWithPreparedValue(entry, value);
+        _ = await Assert.That(memory.SpanReads - readsBefore).IsEqualTo(1);
+        using var repeated = JournalEntryPayload.EncodeWithPreparedValue(entry, value);
+        _ = await Assert.That(memory.SpanReads - readsBefore).IsEqualTo(2);
+        var prepared = JournalEntryPayload.PrepareEncode(entry);
+        using var whole = JournalEntryPayload.Encode(in prepared);
+        _ = await Assert.That(SameBytes(whole, encoded)).IsTrue();
+        _ = await Assert.That(SameBytes(whole, repeated)).IsTrue();
+        value.Dispose();
+        value.Dispose();
+        _ = await Assert.That(Encoding.UTF8.GetString(bytes)).IsEqualTo(text);
+    }
+
     /// <summary>Every value kind, with tags and an absolute deadline, encodes identically through both paths.</summary>
     [Test]
     public async Task PreparedValueMatchesWholeEntryEncoding()
@@ -72,49 +115,6 @@ public sealed class JournalPreparedValueEncodingTests : ServerUnitTestBase
             });
     }
 
-    /// <summary>Preparing immutable JSON does not read or copy its payload; encoding reads it once per final entry.</summary>
-    [Test]
-    public async Task JsonPayloadIsReadOnlyDuringFinalEncoding()
-    {
-        var text = "\"" + new string('x', 65536) + "\"";
-        var bytes = Encoding.UTF8.GetBytes(text);
-        using var memory = new ReadCountingMemory(bytes);
-        var json = JsonUtf8Value.FromOwned(memory.Bytes);
-        var readsBefore = memory.SpanReads;
-        using var value = JournalEntryPayload.PrepareValue(json);
-        _ = await Assert.That(memory.SpanReads - readsBefore).IsEqualTo(0);
-        _ = await Assert.That(value.EncodedLength).IsEqualTo(bytes.Length + 5);
-
-        var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["team"] = "json" }.ToFrozenDictionary(StringComparer.Ordinal);
-        var entry = new NodeCacheEntry<object?>(json, 7, Deadline, tags: tags);
-        using var encoded = JournalEntryPayload.EncodeWithPreparedValue(entry, value);
-        _ = await Assert.That(memory.SpanReads - readsBefore).IsEqualTo(1);
-        using var repeated = JournalEntryPayload.EncodeWithPreparedValue(entry, value);
-        _ = await Assert.That(memory.SpanReads - readsBefore).IsEqualTo(2);
-        var prepared = JournalEntryPayload.PrepareEncode(entry);
-        using var whole = JournalEntryPayload.Encode(in prepared);
-        _ = await Assert.That(SameBytes(whole, encoded)).IsTrue();
-        _ = await Assert.That(SameBytes(whole, repeated)).IsTrue();
-        value.Dispose();
-        value.Dispose();
-        _ = await Assert.That(Encoding.UTF8.GetString(bytes)).IsEqualTo(text);
-    }
-
-    /// <summary>Mutable binary input is snapshotted during preparation before the caller can change it.</summary>
-    [Test]
-    public async Task BinaryPreparationRetainsOriginalBytes()
-    {
-        byte[] bytes = [1, 2, 3, 4];
-        using var value = JournalEntryPayload.PrepareValue(bytes);
-        Array.Fill<byte>(bytes, 9);
-        var entry = new NodeCacheEntry<object?>(bytes, 7, Deadline);
-        using var encoded = JournalEntryPayload.EncodeWithPreparedValue(entry, value);
-        var expected = JournalEntryPayload.PrepareEncode(new NodeCacheEntry<object?>(new byte[] { 1, 2, 3, 4 }, 7, Deadline));
-        using var whole = JournalEntryPayload.Encode(in expected);
-
-        _ = await Assert.That(SameBytes(whole, encoded)).IsTrue();
-    }
-
     private static bool SameBytes(PooledJournalPayload left, PooledJournalPayload right) => left.Memory.Span.SequenceEqual(right.Memory.Span);
 
     [Mutable]
@@ -127,9 +127,9 @@ public sealed class JournalPreparedValueEncodingTests : ServerUnitTestBase
             _bytes = bytes;
         }
 
-        internal int SpanReads { get; private set; }
-
         internal ReadOnlyMemory<byte> Bytes => CreateMemory(_bytes.Length);
+
+        internal int SpanReads { get; private set; }
 
         public override Span<byte> GetSpan()
         {

@@ -21,21 +21,6 @@ public sealed partial class TestAreaPolicyTests : ServerUnitTestBase
     [GeneratedRegex(@"^\s*namespace\s+(?<namespace>Squirix\.Server\.UnitTests(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*[;{]", RegexOptions.Multiline | RegexOptions.CultureInvariant, 1000)]
     private static partial Regex NamespacePattern { get; }
 
-    /// <summary>Unknown areas and names resembling approved areas are rejected by the fallback policy.</summary>
-    /// <param name="testNamespace">The namespace without an explicit area policy.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments("Squirix.Server.UnitTests.Unmapped")]
-    [Arguments("Squirix.Server.UnitTests.Unmapped.Nested")]
-    [Arguments("Squirix.Server.UnitTests.PersistenceExtra")]
-    public async Task UnknownAreasAreRejected(string? testNamespace, CancellationToken cancellationToken)
-    {
-        var value = await Assert.That(testNamespace).IsNotNull();
-        var policy = await LoadPolicyAsync(cancellationToken);
-        var guard = await Assert.That(policy.SelectSingleNode("/NsDepCopConfig/Disallowed[@To='*']") as XmlElement).IsNotNull();
-        _ = await Assert.That(Matches(guard.GetAttribute("From"), value)).IsTrue();
-    }
-
     /// <summary>Each declared test namespace belongs to a registered area with a specific dependency restriction.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -55,8 +40,9 @@ public sealed partial class TestAreaPolicyTests : ServerUnitTestBase
         var checkedNamespaces = new HashSet<string>(StringComparer.Ordinal);
         foreach (var path in Directory.GetFiles(root, "*.cs", SearchOption.AllDirectories))
         {
-            if (path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
-                path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            if (path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal) || path.Contains(
+                    $"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}",
+                    StringComparison.Ordinal))
                 continue;
 
             var source = CsharpSourceMasker.Mask(await File.ReadAllTextAsync(path, cancellationToken));
@@ -72,6 +58,21 @@ public sealed partial class TestAreaPolicyTests : ServerUnitTestBase
         }
 
         _ = await Assert.That(checkedNamespaces.Count).IsGreaterThan(0);
+    }
+
+    /// <summary>Unknown areas and names resembling approved areas are rejected by the fallback policy.</summary>
+    /// <param name="testNamespace">The namespace without an explicit area policy.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments("Squirix.Server.UnitTests.Unmapped")]
+    [Arguments("Squirix.Server.UnitTests.Unmapped.Nested")]
+    [Arguments("Squirix.Server.UnitTests.PersistenceExtra")]
+    public async Task UnknownAreasAreRejected(string? testNamespace, CancellationToken cancellationToken)
+    {
+        var value = await Assert.That(testNamespace).IsNotNull();
+        var policy = await LoadPolicyAsync(cancellationToken);
+        var guard = await Assert.That(policy.SelectSingleNode("/NsDepCopConfig/Disallowed[@To='*']") as XmlElement).IsNotNull();
+        _ = await Assert.That(Matches(guard.GetAttribute("From"), value)).IsTrue();
     }
 
     private static bool HasSpecificPolicy(List<string> domains, string testNamespace)
@@ -98,7 +99,8 @@ public sealed partial class TestAreaPolicyTests : ServerUnitTestBase
         return domain switch
         {
             ['/', ..] => Regex.IsMatch(testNamespace, domain[1..^1], RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)),
-            _ when domain.EndsWith(".*", StringComparison.Ordinal) => testNamespace.Equals(domain[..^2], StringComparison.Ordinal) || testNamespace.StartsWith(domain[..^1], StringComparison.Ordinal),
+            _ when domain.EndsWith(".*", StringComparison.Ordinal) => testNamespace.Equals(domain[..^2], StringComparison.Ordinal) ||
+                                                                      testNamespace.StartsWith(domain[..^1], StringComparison.Ordinal),
             _ => domain.Equals("*", StringComparison.Ordinal) || testNamespace.Equals(domain, StringComparison.Ordinal),
         };
     }

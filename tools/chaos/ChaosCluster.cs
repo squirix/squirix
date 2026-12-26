@@ -42,6 +42,13 @@ internal sealed class ChaosCluster
         try
         {
             await this.setup.StartAsync().ConfigureAwait(false);
+            await this.WaitForControlAsync("target-group").ConfigureAwait(false);
+            var group = await File.ReadAllTextAsync(Path.Join(this.session.ControlDirectory, "target-group"), this.session.Cancellation).ConfigureAwait(false);
+            if (!Guid.TryParseExact(group, "N", out var groupId) || groupId == Guid.Empty)
+                throw new IOException("The client did not report a valid data group.");
+
+            this.session.TargetGroup = group;
+            await this.session.RecordAsync("target-group", new JsonObject { ["group"] = group }).ConfigureAwait(false);
             if (this.session.DiskRecovery)
                 await this.RunDiskRecoveryAsync().ConfigureAwait(false);
             else
@@ -75,7 +82,72 @@ internal sealed class ChaosCluster
         await this.FinishCleanupAsync(false).ConfigureAwait(false);
     }
 
+    /// <summary>Capture replicated SET effects while all server processes are stopped.</summary>
+    /// <param name="recovered">Whether every register has been read through the restored quorum.</param>
+    /// <returns>A task that completes once the audit has produced register evidence.</returns>
+    /// <exception cref="IOException">A voter volume is missing or the audit produced no evidence.</exception>
+    internal async Task ReadCommittedEffectsAsync(bool recovered)
+    {
+        var audit = this.session.Name + (recovered ? "-audit" : "-checkpoint");
+        var evidence = recovered ? "register-effects.json" : "register-checkpoint.json";
+
+        // This offline reader has no certificate mount. Only networked containers need start.sh to install the CA.
+        var args = new List<string>
+        {
+            "run", "--name", audit, "--network", "none", "--entrypoint", "dotnet",
+            "--mount", $"type=bind,src={this.session.ControlDirectory},dst=/control",
+            "-e", "SQUIRIX_CHAOS_CONTROL=/control",
+            "-e", recovered ? "SQUIRIX_AUDIT_PHASE=recovered" : "SQUIRIX_AUDIT_PHASE=checkpoint",
+            "-e", $"SQUIRIX_AUDIT_REPLICAS={this.session.Nodes.Length}",
+        };
+        for (var i = 0; i < this.session.Nodes.Length; i++)
+        {
+            string source;
+            if (this.session.LeaderExit)
+            {
+                const string format = """{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}""";
+                var volume = (await this.session.DockerAsync(["inspect", "-f", format, this.session.Nodes[i]]).ConfigureAwait(false)).Trim();
+                if (!IsVolumeName(volume))
+                    throw new IOException($"Missing anonymous data volume for {this.session.Nodes[i]}.");
+
+                source = $"type=volume,src={volume},volume-nocopy";
+            }
+            else
+            {
+                source = $"type=bind,src={Path.Join(this.session.NodeDirectory(i), "data")}";
+            }
+
+            args.AddRange(["--mount", $"{source},dst=/voter{i},readonly"]);
+        }
+
+        args.AddRange([
+            this.session.Options.Image, "/app/client/Squirix.E2ETests.dll",
+            "--treenode-filter", "/*/*/ProcessChaosTests/ReadStoppedVoters", "--minimum-expected-tests", "1",
+            "--zero-tests-policy", "strict", "--report-trx", "--results-directory", recovered ? "/control/audit" : "/control/checkpoint",
+        ]);
+        this.session.Created.Add(audit);
+        _ = await this.session.DockerAsync([.. args]).ConfigureAwait(false);
+        if (!File.Exists(Path.Join(this.session.ControlDirectory, evidence)))
+            throw new IOException("Stopped voters produced no committed register evidence.");
+
+        await this.session.RecordAsync(recovered ? "register-effects-captured" : "register-checkpoint-captured").ConfigureAwait(false);
+    }
+
     private static Task ReportAsync(string message) => Console.Error.WriteLineAsync(message.AsMemory(), CancellationToken.None);
+
+    private static bool IsVolumeName(string volume)
+    {
+        if (volume.Length != 64)
+            return false;
+
+        foreach (var character in volume)
+        {
+            if (!char.IsAsciiHexDigit(character))
+                return false;
+        }
+
+        return true;
+    }
 
     private async Task FinishCleanupAsync(bool scenarioFailed)
     {
@@ -107,6 +179,9 @@ internal sealed class ChaosCluster
             await this.faults.FaultAsync(kind, nodes).ConfigureAwait(false);
             await this.session.RecordAsync("fault-active", record).ConfigureAwait(false);
             var active = Stopwatch.GetTimestamp();
+            if (string.Equals(kind, "partition", StringComparison.Ordinal))
+                await this.session.SignalAsync($"{index}.partition", record["nodes"]!.ToJsonString()).ConfigureAwait(false);
+            await this.session.SignalAsync($"{index}.active", "active").ConfigureAwait(false);
             if (this.session.DnsLoss)
                 await this.faults.RequireWithdrawnAsync(nodes[0]).ConfigureAwait(false);
 
@@ -140,6 +215,13 @@ internal sealed class ChaosCluster
             if (remaining > TimeSpan.Zero)
                 await this.session.SleepAsync(remaining).ConfigureAwait(false);
 
+            await this.session.SignalAsync($"{index}.closing", "closing").ConfigureAwait(false);
+            await this.WaitForControlAsync($"{index}.overlap").ConfigureAwait(false);
+            var path = Path.Join(this.session.ControlDirectory, $"{index}.overlap");
+            var observation = await File.ReadAllTextAsync(path, this.session.Cancellation).ConfigureAwait(false);
+            var witness = record.DeepClone().AsObject();
+            witness["window"] = JsonNode.Parse(observation);
+            await this.session.RecordAsync("fault-window", witness).ConfigureAwait(false);
             await this.faults.HealAsync(kind, nodes[0]).ConfigureAwait(false);
             await this.session.RecordAsync("healed", record).ConfigureAwait(false);
             await this.session.SleepAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
@@ -151,14 +233,29 @@ internal sealed class ChaosCluster
         await this.WaitForControlAsync("register-writers-stopped").ConfigureAwait(false);
         await this.session.RecordAsync("register-writers-stopped").ConfigureAwait(false);
         await this.RestartClusterAsync().ConfigureAwait(false);
+        await this.WaitForControlAsync("register-readback-complete").ConfigureAwait(false);
+        await this.session.RecordAsync("register-readback-complete").ConfigureAwait(false);
+        await this.RestartClusterAsync(true).ConfigureAwait(false);
     }
 
-    private async Task RestartClusterAsync()
+    private async Task RestartClusterAsync(bool recovered = false)
     {
-        _ = await this.session.DockerAsync(["restart", .. this.session.Nodes]).ConfigureAwait(false);
-        await this.session.RecordAsync("full-cluster-restart").ConfigureAwait(false);
+        // Establish an actual all-down interval. A multi-container restart can overlap stop and start.
+        _ = await this.session.DockerAsync(["stop", "--timeout", "20", .. this.session.Nodes]).ConfigureAwait(false);
+        foreach (var node in this.session.Nodes)
+        {
+            var state = (await this.session.InspectStateAsync(node, "Status").ConfigureAwait(false)).Trim();
+            if (!string.Equals(state, "exited", StringComparison.Ordinal))
+                throw new IOException($"Expected all range hosts to stop before recovery. {node} reported {state}.");
+        }
+
+        await this.session.RecordAsync(recovered ? "recovered-nodes-stopped" : "all-nodes-stopped").ConfigureAwait(false);
+        if (!this.session.DiskRecovery)
+            await this.ReadCommittedEffectsAsync(recovered).ConfigureAwait(false);
+        _ = await this.session.DockerAsync(["start", .. this.session.Nodes]).ConfigureAwait(false);
+        await this.session.RecordAsync(recovered ? "audit-restart" : "full-cluster-restart").ConfigureAwait(false);
         await this.AwaitReadyAsync().ConfigureAwait(false);
-        await this.session.SignalAsync("cluster-restarted", "restarted").ConfigureAwait(false);
+        await this.session.SignalAsync(recovered ? "register-audit-ready" : "cluster-restarted", "restarted").ConfigureAwait(false);
     }
 
     private async Task WaitForControlAsync(string signal)
@@ -323,9 +420,10 @@ internal sealed class ChaosCluster
     {
         await this.WaitForControlAsync("disk-ready").ConfigureAwait(false);
         await this.session.RecordAsync("confirmed-values-written").ConfigureAwait(false);
-        var (kind, nodes) = this.session.Plan[0];
+        var (kind, planned) = this.session.Plan[0];
+        var (nodes, leader) = await this.faults.TargetLeaderAsync(kind, planned).ConfigureAwait(false);
         await this.faults.FaultAsync(kind, nodes).ConfigureAwait(false);
-        var step = ChaosEvidence.Step(kind, nodes);
+        var step = ChaosEvidence.Step(kind, nodes, leader);
         await this.session.RecordAsync("fault-active", step).ConfigureAwait(false);
         var since = (TimeProvider.System.GetUtcNow() - DateTimeOffset.UnixEpoch).TotalSeconds.ToString("F7", CultureInfo.InvariantCulture);
         await this.session.SignalAsync("disk-full", "full").ConfigureAwait(false);
@@ -333,6 +431,7 @@ internal sealed class ChaosCluster
         var failure = await File.ReadAllTextAsync(Path.Join(this.session.ControlDirectory, "write-refused"), this.session.Cancellation).ConfigureAwait(false);
         await this.session.RecordAsync("write-refused", new JsonObject { ["failure"] = failure }).ConfigureAwait(false);
         await this.faults.ConfirmDiskWriteFailureAsync(nodes[0], since).ConfigureAwait(false);
+        await this.faults.ReplaceWhileFullAsync(nodes, leader).ConfigureAwait(false);
         await this.faults.HealAsync(kind, nodes[0]).ConfigureAwait(false);
         await this.session.RecordAsync("healed", step).ConfigureAwait(false);
         await this.AwaitReadyAsync().ConfigureAwait(false);

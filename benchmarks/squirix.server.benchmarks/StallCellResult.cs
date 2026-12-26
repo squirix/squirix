@@ -24,17 +24,17 @@ internal sealed class StallCellResult
     /// <summary>Gets or sets the milliseconds from the stall end until the orphan backlog drained.</summary>
     internal double DrainMs { get; set; } = double.NaN;
 
+    /// <summary>Gets the fail-fast comparisons.</summary>
+    internal List<StallFailFast> FailFast { get; } = [];
+
+    /// <summary>Gets or sets the longest wait of a failed request, in milliseconds.</summary>
+    internal double FailureWaitMaxMs { get; set; }
+
     /// <summary>Gets or sets the p50 wait of a failed request, in milliseconds.</summary>
     internal double FailureWaitP50Ms { get; set; }
 
     /// <summary>Gets or sets the p99 wait of a failed request, in milliseconds.</summary>
     internal double FailureWaitP99Ms { get; set; }
-
-    /// <summary>Gets or sets the longest wait of a failed request, in milliseconds.</summary>
-    internal double FailureWaitMaxMs { get; set; }
-
-    /// <summary>Gets the fail-fast comparisons.</summary>
-    internal List<StallFailFast> FailFast { get; } = [];
 
     /// <summary>Gets or sets the number of gate holds longer than one second.</summary>
     internal int HoldsOverSecond { get; set; }
@@ -42,11 +42,11 @@ internal sealed class StallCellResult
     /// <summary>Gets or sets the number of timed-out requests that committed afterwards.</summary>
     internal int LaterCommitted { get; set; }
 
-    /// <summary>Gets or sets the longest gate hold in milliseconds.</summary>
-    internal double MaxHoldMs { get; set; }
-
     /// <summary>Gets or sets the peak managed heap growth over the baseline, in megabytes.</summary>
     internal double ManagedGrowthMb { get; set; }
+
+    /// <summary>Gets or sets the longest gate hold in milliseconds.</summary>
+    internal double MaxHoldMs { get; set; }
 
     /// <summary>Gets or sets the error descriptions other than cancellations.</summary>
     internal string[] OtherErrors { get; set; } = [];
@@ -54,11 +54,11 @@ internal sealed class StallCellResult
     /// <summary>Gets or sets the peak number of requests appended and waiting for durability.</summary>
     internal int PeakAppended { get; set; }
 
-    /// <summary>Gets or sets the peak journal I/O age the stall probe reported, in milliseconds.</summary>
-    internal double PeakIoAgeMs { get; set; }
-
     /// <summary>Gets or sets the peak number of requests the server ran.</summary>
     internal int PeakInflight { get; set; }
+
+    /// <summary>Gets or sets the peak journal I/O age the stall probe reported, in milliseconds.</summary>
+    internal double PeakIoAgeMs { get; set; }
 
     /// <summary>Gets or sets the peak number of requests the client gave up on that the server still ran.</summary>
     internal int PeakOrphans { get; set; }

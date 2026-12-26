@@ -88,13 +88,13 @@ public sealed class ReplicaCommitBatchRecoveryTests : ServerUnitTestBase
         return FollowerLogTestKit.GetLogLength(GroupLogFile.ActivePath(dir, GroupId));
     }
 
-    private static FollowerLog OpenLog(TempDirectory dir) => new(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
-
     private static PreparedReplicaMutation Mutation(ulong logIndex, ulong term) => new(
         new ReplicaOperationIdentity("group-a", "client", logIndex.ToString("x32", CultureInfo.InvariantCulture), new byte[] { 1 }),
         term,
         logIndex,
         new ReplicaMutationPayload(new byte[] { 2 }, new[] { byte.CreateChecked(10 + logIndex) }, 4));
+
+    private static FollowerLog OpenLog(TempDirectory dir) => new(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
 
     /// <summary>Rebuilds the prepared form of a recovered entry from its index and term alone.</summary>
     [Immutable]

@@ -17,38 +17,92 @@ public sealed class PartitionFabricTests
 {
     private static readonly byte[] Payload = [42, 43, 44, 45];
 
-    /// <summary>Isolating a node resets both orientations of every link it has and leaves the other links forwarding.</summary>
+    /// <summary>
+    /// A black-holed node is never dialed: its bridged connections are reset and a dial towards it ends only by the connect timeout of the
+    /// dialing handler, without reaching its proxy; healing lifts the black hole, so the next dial reaches the proxy again.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token; bounds the waits only.</param>
     [Test]
-    public async Task IsolateAsyncPartitionsEveryLinkOfTheNode(CancellationToken cancellationToken)
+    public async Task BlackHoleHangsDialsUntilTimeout(CancellationToken cancellationToken)
     {
         await using var echo = EchoUpstream.Start();
         await using var fabric = await CreateTriangleAsync(echo.EndPoint, cancellationToken);
         using var live = await ProxyTestSockets.ConnectAsync(fabric["a", "c"].ListenEndPoint, cancellationToken);
-        _ = await live.SendAsync(Payload, SocketFlags.None, cancellationToken);
-        _ = await ProxyTestSockets.ReceiveExactlyAsync(live, Payload.Length, cancellationToken);
+        await fabric["a", "c"].WaitForConnectionAsync(1, cancellationToken);
 
-        await fabric.IsolateAsync("c");
+        await fabric.BlackHoleAsync("c");
 
-        _ = await Assert.That(fabric["a", "c"].IsPartitioned).IsTrue();
-        _ = await Assert.That(fabric["c", "a"].IsPartitioned).IsTrue();
-        _ = await Assert.That(fabric["b", "c"].IsPartitioned).IsTrue();
-        _ = await Assert.That(fabric["c", "b"].IsPartitioned).IsTrue();
-        _ = await Assert.That(fabric["a", "b"].IsPartitioned).IsFalse();
-        _ = await Assert.That(fabric["b", "a"].IsPartitioned).IsFalse();
         _ = await Assert.That(fabric["a", "c"].ActiveConnections).IsEqualTo(0);
         _ = await Assert.That(await ProxyTestSockets.IsClosedAsync(live, cancellationToken)).IsTrue();
-
-        _ = await Assert.That(await ProxyTestSockets.ConnectIsRefusedAsync(fabric["c", "a"].ListenEndPoint, cancellationToken)).IsTrue();
-
-        using var served = await ProxyTestSockets.ConnectAsync(fabric["a", "b"].ListenEndPoint, cancellationToken);
-        _ = await served.SendAsync(Payload, SocketFlags.None, cancellationToken);
-        var echoed = await ProxyTestSockets.ReceiveExactlyAsync(served, Payload.Length, cancellationToken);
-        await SequenceAssert.EqualAsync(Payload, echoed);
+        await AssertDialTimesOutAsync(fabric, "a", "c", cancellationToken);
+        _ = await Assert.That(fabric["a", "c"].AcceptedConnections).IsEqualTo(1);
 
         fabric.HealAll();
-        _ = await Assert.That(fabric["a", "c"].IsPartitioned).IsFalse();
-        _ = await Assert.That(fabric["c", "b"].IsPartitioned).IsFalse();
+
+        var endpoint = await fabric.ResolveEndpointAsync("a", "c", cancellationToken);
+        var proxyEndpoint = fabric["a", "c"].ListenEndPoint;
+        _ = await Assert.That(endpoint).IsEqualTo(proxyEndpoint);
+        using var healed = await ProxyTestSockets.ConnectAsync(proxyEndpoint, cancellationToken);
+        _ = await healed.SendAsync(Payload, SocketFlags.None, cancellationToken);
+        var echoed = await ProxyTestSockets.ReceiveExactlyAsync(healed, Payload.Length, cancellationToken);
+        await SequenceAssert.EqualAsync(Payload, echoed);
+        _ = await Assert.That(fabric["a", "c"].AcceptedConnections).IsEqualTo(2);
+    }
+
+    /// <summary>Disposing the fabric disposes every proxy, so a link that was started is closed afterwards.</summary>
+    /// <param name="cancellationToken">The test cancellation token; bounds the waits only.</param>
+    [Test]
+    public async Task DisposeAsyncDisposesEveryProxy(CancellationToken cancellationToken)
+    {
+        await using var echo = EchoUpstream.Start();
+        var fabric = await CreateTriangleAsync(echo.EndPoint, cancellationToken);
+        var first = fabric["a", "b"];
+        var last = fabric["c", "b"];
+        using var live = await ProxyTestSockets.ConnectAsync(last.ListenEndPoint, cancellationToken);
+        await last.WaitForConnectionAsync(1, cancellationToken);
+
+        await fabric.DisposeAsync();
+
+        _ = await Assert.That(first.ActiveConnections).IsEqualTo(0);
+        _ = await Assert.That(last.ActiveConnections).IsEqualTo(0);
+        _ = await Assert.That(await ProxyTestSockets.IsClosedAsync(live, cancellationToken)).IsTrue();
+    }
+
+    /// <summary>A pair keeps one proxy across repeated starts, refuses a different upstream, and unknown pairs fail loudly.</summary>
+    /// <param name="cancellationToken">The test cancellation token; bounds the waits only.</param>
+    [Test]
+    public async Task EnsureProxyAsyncIsIdempotentPerPair(CancellationToken cancellationToken)
+    {
+        await using var echo = EchoUpstream.Start();
+        await using var fabric = new PartitionFabric();
+        var first = await fabric.EnsureProxyAsync("a", "b", echo.EndPoint, cancellationToken);
+        var second = await fabric.EnsureProxyAsync("a", "b", echo.EndPoint, cancellationToken);
+
+        _ = await Assert.That(second).IsSameReferenceAs(first);
+        _ = await Assert.That(fabric["a", "b"]).IsSameReferenceAs(first);
+
+        var other = new IPEndPoint(IPAddress.Loopback, echo.EndPoint.Port == 1 ? 2 : 1);
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(fabric, other, cancellationToken, static (f, o, ct) => _ = f.EnsureProxyAsync("a", "b", o, ct).AsTask());
+        _ = NodeExceptionAssert.For<KeyNotFoundException>().Throws(fabric, static f => _ = f["b", "a"]);
+    }
+
+    /// <summary>Healing ends a dial that hangs towards a black-holed node as a failed connect, without waiting for the native dial timeout.</summary>
+    /// <param name="cancellationToken">The test cancellation token; bounds the waits only.</param>
+    [Test]
+    public async Task HealAllFailsAHungDial(CancellationToken cancellationToken)
+    {
+        await using var echo = EchoUpstream.Start();
+        await using var fabric = await CreateTriangleAsync(echo.EndPoint, cancellationToken);
+        await fabric.BlackHoleAsync("c");
+        using var dialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        dialDeadline.CancelAfter(TimeSpan.FromMinutes(5));
+        var dial = fabric.ResolveEndpointAsync("a", "c", dialDeadline.Token).AsTask();
+        _ = await Assert.That(dial.IsCompleted).IsFalse();
+
+        fabric.HealAll();
+
+        var refused = await NodeAsyncAssert.ThrowsAnyAsync<SocketException>(dial, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(refused.SocketErrorCode).IsEqualTo(SocketError.ConnectionRefused);
     }
 
     /// <summary>Holding one direction between two nodes holds exactly the two gates that carry it, whichever side dialed.</summary>
@@ -101,55 +155,38 @@ public sealed class PartitionFabricTests
         }
     }
 
-    /// <summary>
-    /// A black-holed node is never dialed: its bridged connections are reset and a dial towards it ends only by the connect timeout of the
-    /// dialing handler, without reaching its proxy; healing lifts the black hole, so the next dial reaches the proxy again.
-    /// </summary>
+    /// <summary>Isolating a node resets both orientations of every link it has and leaves the other links forwarding.</summary>
     /// <param name="cancellationToken">The test cancellation token; bounds the waits only.</param>
     [Test]
-    public async Task BlackHoleHangsDialsUntilTimeout(CancellationToken cancellationToken)
+    public async Task IsolateAsyncPartitionsEveryLinkOfTheNode(CancellationToken cancellationToken)
     {
         await using var echo = EchoUpstream.Start();
         await using var fabric = await CreateTriangleAsync(echo.EndPoint, cancellationToken);
         using var live = await ProxyTestSockets.ConnectAsync(fabric["a", "c"].ListenEndPoint, cancellationToken);
-        await fabric["a", "c"].WaitForConnectionAsync(1, cancellationToken);
+        _ = await live.SendAsync(Payload, SocketFlags.None, cancellationToken);
+        _ = await ProxyTestSockets.ReceiveExactlyAsync(live, Payload.Length, cancellationToken);
 
-        await fabric.BlackHoleAsync("c");
+        await fabric.IsolateAsync("c");
 
+        _ = await Assert.That(fabric["a", "c"].IsPartitioned).IsTrue();
+        _ = await Assert.That(fabric["c", "a"].IsPartitioned).IsTrue();
+        _ = await Assert.That(fabric["b", "c"].IsPartitioned).IsTrue();
+        _ = await Assert.That(fabric["c", "b"].IsPartitioned).IsTrue();
+        _ = await Assert.That(fabric["a", "b"].IsPartitioned).IsFalse();
+        _ = await Assert.That(fabric["b", "a"].IsPartitioned).IsFalse();
         _ = await Assert.That(fabric["a", "c"].ActiveConnections).IsEqualTo(0);
         _ = await Assert.That(await ProxyTestSockets.IsClosedAsync(live, cancellationToken)).IsTrue();
-        await AssertDialTimesOutAsync(fabric, "a", "c", cancellationToken);
-        _ = await Assert.That(fabric["a", "c"].AcceptedConnections).IsEqualTo(1);
 
-        fabric.HealAll();
+        _ = await Assert.That(await ProxyTestSockets.ConnectIsRefusedAsync(fabric["c", "a"].ListenEndPoint, cancellationToken)).IsTrue();
 
-        var endpoint = await fabric.ResolveEndpointAsync("a", "c", cancellationToken);
-        var proxyEndpoint = fabric["a", "c"].ListenEndPoint;
-        _ = await Assert.That(endpoint).IsEqualTo(proxyEndpoint);
-        using var healed = await ProxyTestSockets.ConnectAsync(proxyEndpoint, cancellationToken);
-        _ = await healed.SendAsync(Payload, SocketFlags.None, cancellationToken);
-        var echoed = await ProxyTestSockets.ReceiveExactlyAsync(healed, Payload.Length, cancellationToken);
+        using var served = await ProxyTestSockets.ConnectAsync(fabric["a", "b"].ListenEndPoint, cancellationToken);
+        _ = await served.SendAsync(Payload, SocketFlags.None, cancellationToken);
+        var echoed = await ProxyTestSockets.ReceiveExactlyAsync(served, Payload.Length, cancellationToken);
         await SequenceAssert.EqualAsync(Payload, echoed);
-        _ = await Assert.That(fabric["a", "c"].AcceptedConnections).IsEqualTo(2);
-    }
-
-    /// <summary>Healing ends a dial that hangs towards a black-holed node as a failed connect, without waiting for the native dial timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token; bounds the waits only.</param>
-    [Test]
-    public async Task HealAllFailsAHungDial(CancellationToken cancellationToken)
-    {
-        await using var echo = EchoUpstream.Start();
-        await using var fabric = await CreateTriangleAsync(echo.EndPoint, cancellationToken);
-        await fabric.BlackHoleAsync("c");
-        using var dialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        dialDeadline.CancelAfter(TimeSpan.FromMinutes(5));
-        var dial = fabric.ResolveEndpointAsync("a", "c", dialDeadline.Token).AsTask();
-        _ = await Assert.That(dial.IsCompleted).IsFalse();
 
         fabric.HealAll();
-
-        var refused = await NodeAsyncAssert.ThrowsAnyAsync<SocketException>(dial, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(refused.SocketErrorCode).IsEqualTo(SocketError.ConnectionRefused);
+        _ = await Assert.That(fabric["a", "c"].IsPartitioned).IsFalse();
+        _ = await Assert.That(fabric["c", "b"].IsPartitioned).IsFalse();
     }
 
     /// <summary>
@@ -177,43 +214,6 @@ public sealed class PartitionFabricTests
 
         _ = await Assert.That(fabric["a", "c"].IsHeld(ProxyDirection.ClientToUpstream)).IsFalse();
         _ = await Assert.That(fabric["a", "c"].IsHeld(ProxyDirection.UpstreamToClient)).IsFalse();
-    }
-
-    /// <summary>Disposing the fabric disposes every proxy, so a link that was started is closed afterwards.</summary>
-    /// <param name="cancellationToken">The test cancellation token; bounds the waits only.</param>
-    [Test]
-    public async Task DisposeAsyncDisposesEveryProxy(CancellationToken cancellationToken)
-    {
-        await using var echo = EchoUpstream.Start();
-        var fabric = await CreateTriangleAsync(echo.EndPoint, cancellationToken);
-        var first = fabric["a", "b"];
-        var last = fabric["c", "b"];
-        using var live = await ProxyTestSockets.ConnectAsync(last.ListenEndPoint, cancellationToken);
-        await last.WaitForConnectionAsync(1, cancellationToken);
-
-        await fabric.DisposeAsync();
-
-        _ = await Assert.That(first.ActiveConnections).IsEqualTo(0);
-        _ = await Assert.That(last.ActiveConnections).IsEqualTo(0);
-        _ = await Assert.That(await ProxyTestSockets.IsClosedAsync(live, cancellationToken)).IsTrue();
-    }
-
-    /// <summary>A pair keeps one proxy across repeated starts, refuses a different upstream, and unknown pairs fail loudly.</summary>
-    /// <param name="cancellationToken">The test cancellation token; bounds the waits only.</param>
-    [Test]
-    public async Task EnsureProxyAsyncIsIdempotentPerPair(CancellationToken cancellationToken)
-    {
-        await using var echo = EchoUpstream.Start();
-        await using var fabric = new PartitionFabric();
-        var first = await fabric.EnsureProxyAsync("a", "b", echo.EndPoint, cancellationToken);
-        var second = await fabric.EnsureProxyAsync("a", "b", echo.EndPoint, cancellationToken);
-
-        _ = await Assert.That(second).IsSameReferenceAs(first);
-        _ = await Assert.That(fabric["a", "b"]).IsSameReferenceAs(first);
-
-        var other = new IPEndPoint(IPAddress.Loopback, echo.EndPoint.Port == 1 ? 2 : 1);
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(fabric, other, cancellationToken, static (f, o, ct) => _ = f.EnsureProxyAsync("a", "b", o, ct).AsTask());
-        _ = NodeExceptionAssert.For<KeyNotFoundException>().Throws(fabric, static f => _ = f["b", "a"]);
     }
 
     private static async Task AssertDialTimesOutAsync(PartitionFabric fabric, string from, string to, CancellationToken cancellationToken)

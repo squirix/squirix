@@ -21,6 +21,23 @@ public sealed class DurableMutationPhasesTests : IsolatedStorageTestBase
 {
     private static readonly CacheKey Key = CacheKey.Default("a");
 
+    /// <summary>A failed apply never runs the after-apply phase.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FailedApplySkipsAfterApply(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
+        var log = new List<string>();
+
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            ExecuteAsync(journal, log, DurableMutationCondition<int>.Apply(), cancellationToken, true),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(string.Join(',', log)).IsEqualTo("append,apply");
+    }
+
     /// <summary>A successful durable mutation runs after-apply.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -34,20 +51,12 @@ public sealed class DurableMutationPhasesTests : IsolatedStorageTestBase
         _ = await Assert.That(string.Join(',', log)).IsEqualTo("append,apply,afterApply");
     }
 
-    /// <summary>A failed apply never runs the after-apply phase.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FailedApplySkipsAfterApply(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        var log = new List<string>();
-
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(ExecuteAsync(journal, log, DurableMutationCondition<int>.Apply(), cancellationToken, true), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(string.Join(',', log)).IsEqualTo("append,apply");
-    }
-
-    private static Task<int> ExecuteAsync(StallableJournal journal, List<string> log, DurableMutationCondition<int> condition, CancellationToken cancellationToken, bool fail = false)
+    private static Task<int> ExecuteAsync(
+        StallableJournal journal,
+        List<string> log,
+        DurableMutationCondition<int> condition,
+        CancellationToken cancellationToken,
+        bool fail = false)
     {
         var executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
         return executor.ExecuteAsync(

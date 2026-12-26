@@ -4,9 +4,11 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Transport;
 
 namespace Squirix.E2ETests.Fixtures;
@@ -14,17 +16,30 @@ namespace Squirix.E2ETests.Fixtures;
 /// <summary>Steps the leader stop and restart tests share: their cluster options, the members of a group, the recovery probe and the final reads.</summary>
 internal static class FailoverSteps
 {
-    /// <summary>The nodes of the three-node cluster; with three replicas each of them is a member of every group.</summary>
-    internal static readonly string[] ThreeNodes = ["nodeA", "nodeB", "nodeC"];
-
-    /// <summary>The nodes of the five-node cluster, in the order that defines the members of a group: an owner and the nodes after it, wrapping around.</summary>
-    internal static readonly string[] FiveNodes = ["nodeA", "nodeB", "nodeC", "nodeD", "nodeE"];
-
     /// <summary>The longest wait of a step the test does not measure: a stable leader before the fault, convergence and a quiet group after it.</summary>
     internal static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
 
+    /// <summary>The nodes of the five-node failover fixture.</summary>
+    internal static readonly string[] FiveNodes = ["nodeA", "nodeB", "nodeC", "nodeD", "nodeE"];
+
     /// <summary>The longest time from the start of a fault until a write and a read through a surviving member succeed on a CI agent.</summary>
     internal static readonly TimeSpan RecoveryBound = TimeSpan.FromSeconds(30);
+
+    /// <summary>The nodes of the three-node cluster; with three replicas each of them is a member of every group.</summary>
+    internal static readonly string[] ThreeNodes = ["nodeA", "nodeB", "nodeC"];
+
+    /// <summary>Names the register key prefix of one attempt of a repeatable step, so an attempt never meets the registers an earlier attempt left in the cache.</summary>
+    /// <param name="prefix">The key prefix of the step.</param>
+    /// <param name="attempt">The attempt, from one.</param>
+    /// <returns>The prefix of the attempt; the step prefix itself for the first attempt.</returns>
+    internal static string AttemptPrefix(string prefix, int attempt) => attempt <= 1 ? prefix : string.Create(CultureInfo.InvariantCulture, $"{prefix}-retry{attempt}");
+
+    internal static string DescribeRefusal(Exception exception) => exception switch
+    {
+        SquirixTransportException transport => $"{nameof(SquirixTransportException)} {transport.StatusCode} '{transport.Message}'",
+        WireCallException rpc => $"{nameof(WireCallException)} {rpc.StatusCode} '{rpc.Message}'",
+        _ => exception.GetType().Name,
+    };
 
     /// <summary>Gets the members of a group other than one node.</summary>
     /// <param name="members">The members.</param>
@@ -32,26 +47,12 @@ internal static class FailoverSteps
     /// <returns>The other members, in order.</returns>
     internal static string[] Except(string[] members, string nodeId) => Array.FindAll(members, id => !string.Equals(id, nodeId, StringComparison.Ordinal));
 
-    /// <summary>Gets the members of the group an owner heads: the owner and the next nodes of the ring, wrapping around.</summary>
-    /// <param name="nodes">The nodes of the cluster, in ring order.</param>
-    /// <param name="ownerId">The owner, which names the group.</param>
-    /// <param name="replicaCount">The replica factor, which is the size of the group.</param>
-    /// <returns>The members, the owner first.</returns>
-    internal static string[] MembersOf(string[] nodes, string ownerId, int replicaCount)
-    {
-        var members = new string[replicaCount];
-        var start = Array.IndexOf(nodes, ownerId);
-        for (var i = 0; i < replicaCount; i++)
-            members[i] = nodes[(start + i) % nodes.Length];
-
-        return members;
-    }
-
-    /// <summary>Names the register key prefix of one attempt of a repeatable step, so an attempt never meets the registers an earlier attempt left in the cache.</summary>
-    /// <param name="prefix">The key prefix of the step.</param>
-    /// <param name="attempt">The attempt, from one.</param>
-    /// <returns>The prefix of the attempt; the step prefix itself for the first attempt.</returns>
-    internal static string AttemptPrefix(string prefix, int attempt) => attempt <= 1 ? prefix : string.Create(CultureInfo.InvariantCulture, $"{prefix}-retry{attempt}");
+    /// <summary>Tells whether a failure is a refusal the client can act on: an unavailable, timed out or shed call, or a commit with an unknown outcome.</summary>
+    /// <param name="exception">The failure.</param>
+    /// <returns><see langword="true" /> for a refusal; otherwise <see langword="false" />.</returns>
+    internal static bool IsPartitionRefusal(Exception exception) => exception is CommitOutcomeUnknownException
+        or SquirixTransportException { StatusCode: CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded or CacheTransportStatusCode.ResourceExhausted }
+        or WireCallException { StatusCode: WireStatus.Unavailable or WireStatus.DeadlineExceeded or WireStatus.ResourceExhausted };
 
     /// <summary>Finds register keys of one group: keys whose owner, and so whose group, is the given node.</summary>
     /// <param name="cacheName">The cache name.</param>
@@ -75,6 +76,18 @@ internal static class FailoverSteps
             keys[i] = ring.FindKeyOwnedBy(cacheName, groupId, string.Create(CultureInfo.InvariantCulture, $"{prefix}-{i}-"));
 
         return keys;
+    }
+
+    /// <summary>Resolves the complete group using the same assignment policy as the transport fixture.</summary>
+    /// <param name="nodes">The configured nodes of the cluster.</param>
+    /// <param name="ownerId">The owner, which names the group.</param>
+    /// <param name="replicaCount">The replica factor, which is the size of the group.</param>
+    /// <returns>The members, the owner first.</returns>
+    internal static string[] MembersOf(string[] nodes, string ownerId, int replicaCount)
+    {
+        var members = new string[replicaCount];
+        new ReplicaAssignments(nodes).WriteReplicaGroup(ownerId, replicaCount, members);
+        return members;
     }
 
     /// <summary>The cluster options of a failover test: the given number of replicas, automatic failover with quorum reads, and the pull request tier timing.</summary>
@@ -108,6 +121,22 @@ internal static class FailoverSteps
         };
     }
 
+    /// <summary>Tells whether a register reached a value; a call the cluster cannot serve yet counts as not reached, so a wait for progress does not fail on a transient refusal.</summary>
+    /// <param name="state">The cache to read through, the register key and the value to reach.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns><see langword="true" /> when the register holds at least the value.</returns>
+    internal static async ValueTask<bool> ReachedAsync((ICache<long> Reader, string Key, long Value) state, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await state.Reader.GetValueAsync(state.Key, cancellationToken)).Value >= state.Value;
+        }
+        catch (SquirixTransportException exception) when (exception.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Reads every register once more after the workload, so an acknowledged write lost by the fault fails the history check.</summary>
     /// <param name="history">The history of the workload.</param>
     /// <param name="reader">The cache to read through; its node must have run through the fault.</param>
@@ -122,22 +151,6 @@ internal static class FailoverSteps
             var start = Stopwatch.GetTimestamp();
             var read = await Eventually.SucceedsAsync((Cache: reader, Key: key), static (s, token) => s.Cache.GetValueAsync(s.Key, token), Bound, attempts, cancellationToken);
             history.RecordRead(new RegisterRead(key, start, Stopwatch.GetTimestamp(), read.Found ? read.Value : 0L));
-        }
-    }
-
-    /// <summary>Tells whether a register reached a value; a call the cluster cannot serve yet counts as not reached, so a wait for progress does not fail on a transient refusal.</summary>
-    /// <param name="state">The cache to read through, the register key and the value to reach.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns><see langword="true" /> when the register holds at least the value.</returns>
-    internal static async ValueTask<bool> ReachedAsync((ICache<long> Reader, string Key, long Value) state, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return (await state.Reader.GetValueAsync(state.Key, cancellationToken)).Value >= state.Value;
-        }
-        catch (SquirixTransportException exception) when (exception.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded)
-        {
-            return false;
         }
     }
 
@@ -173,12 +186,13 @@ internal static class FailoverSteps
                 }
                 catch (CommitOutcomeUnknownException exception)
                 {
-                    throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "The commit outcome of the probe write is unknown; writing it again is idempotent.", exception));
+                    throw new SquirixTransportException(
+                        new CallStatus(CacheTransportStatusCode.Unavailable, "The commit outcome of the probe write is unknown; writing it again is idempotent.", exception));
                 }
-                catch (SquirixTransportException exception) when (
-                    s.RetryPendingReplicaApply &&
-                    exception.StatusCode == CacheTransportStatusCode.ResourceExhausted &&
-                    string.Equals(exception.Message, "Server is overloaded (replica_apply_pending).", StringComparison.Ordinal))
+                catch (SquirixTransportException exception) when (s.RetryPendingReplicaApply && exception.StatusCode == CacheTransportStatusCode.ResourceExhausted && string.Equals(
+                                                                      exception.Message,
+                                                                      "Server is overloaded (replica_apply_pending).",
+                                                                      StringComparison.Ordinal))
                 {
                     throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, exception.Message, exception));
                 }
@@ -190,19 +204,4 @@ internal static class FailoverSteps
             cancellationToken);
         return (read, Stopwatch.GetElapsedTime(faultStarted));
     }
-
-    internal static string DescribeRefusal(Exception exception) => exception switch
-    {
-        SquirixTransportException transport => $"{nameof(SquirixTransportException)} {transport.StatusCode} '{transport.Message}'",
-        WireCallException rpc => $"{nameof(WireCallException)} {rpc.StatusCode} '{rpc.Message}'",
-        _ => exception.GetType().Name,
-    };
-
-    /// <summary>Tells whether a failure is a refusal the client can act on: an unavailable, timed out or shed call, or a commit with an unknown outcome.</summary>
-    /// <param name="exception">The failure.</param>
-    /// <returns><see langword="true" /> for a refusal; otherwise <see langword="false" />.</returns>
-    internal static bool IsPartitionRefusal(Exception exception) =>
-        exception is CommitOutcomeUnknownException
-            or SquirixTransportException { StatusCode: CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded or CacheTransportStatusCode.ResourceExhausted }
-            or WireCallException { StatusCode: WireStatus.Unavailable or WireStatus.DeadlineExceeded or WireStatus.ResourceExhausted };
 }

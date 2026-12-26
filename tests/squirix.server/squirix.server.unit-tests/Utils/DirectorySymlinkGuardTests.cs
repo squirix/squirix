@@ -9,6 +9,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using TUnit.Core.Exceptions;
+using static Squirix.Server.UnitTests.Utils.DirectoryLinkProbe;
 
 namespace Squirix.Server.UnitTests.Utils;
 
@@ -16,6 +17,28 @@ namespace Squirix.Server.UnitTests.Utils;
 [Immutable]
 public sealed class DirectorySymlinkGuardTests : IsolatedStorageTestBase
 {
+    /// <summary>Unreadable attributes reported as IOException fail closed.</summary>
+    [Test]
+    public async Task AttributesIoFailsClosed()
+    {
+        var info = new DirectoryInfo(Dir);
+        var ex = NodeExceptionAssert.For<IOException>().Throws(
+            info,
+            static entry => DirectorySymlinkGuard.IsSymlink(entry, static _ => null, static _ => throw new IOException("probe")));
+        _ = await Assert.That(ex.Message).Contains(info.FullName, StringComparison.Ordinal);
+    }
+
+    /// <summary>Unreadable attributes reported as UnauthorizedAccessException fail closed.</summary>
+    [Test]
+    public async Task AttributesUnauthorizedFailsClosed()
+    {
+        var info = new DirectoryInfo(Dir);
+        var ex = NodeExceptionAssert.For<IOException>().Throws(
+            info,
+            static entry => DirectorySymlinkGuard.IsSymlink(entry, static _ => throw new IOException("probe"), static _ => throw new UnauthorizedAccessException("probe")));
+        _ = await Assert.That(ex.Message).Contains(info.FullName, StringComparison.Ordinal);
+    }
+
     /// <summary>Ordinary directories pass the regular-directory check.</summary>
     [Test]
     public async Task EnsureRegularAcceptsOrdinaryDir()
@@ -88,48 +111,6 @@ public sealed class DirectorySymlinkGuardTests : IsolatedStorageTestBase
         _ = NodeExceptionAssert.For<IOException>().Throws(target, basePath, static (path, rootPath) => DirectorySymlinkGuard.EnsureNoSymlinksInChain(path, rootPath));
     }
 
-    /// <summary>IsSymlink returns false for ordinary directories.</summary>
-    [Test]
-    public async Task IsSymlinkFalseForOrdinaryDir() => _ = await Assert.That(DirectorySymlinkGuard.IsSymlink(new DirectoryInfo(Dir))).IsFalse();
-
-    /// <summary>An unreadable link target with readable attributes lets the attributes decide.</summary>
-    [Test]
-    public async Task LinkTargetIoFallsBackToAttributes()
-    {
-        var info = new DirectoryInfo(Dir);
-        _ = await Assert.That(DirectorySymlinkGuard.IsSymlink(info, static _ => throw new IOException("probe"), static _ => FileAttributes.Directory)).IsFalse();
-        _ = await Assert.That(DirectorySymlinkGuard.IsSymlink(info, static _ => throw new IOException("probe"), static _ => FileAttributes.Directory | FileAttributes.ReparsePoint)).IsTrue();
-    }
-
-    /// <summary>An unsupported link target with readable attributes lets the attributes decide.</summary>
-    [Test]
-    public async Task LinkTargetUnsupportedUsesAttributes()
-    {
-        var info = new DirectoryInfo(Dir);
-        _ = await Assert.That(DirectorySymlinkGuard.IsSymlink(info, static _ => throw new NotSupportedException("probe"), static _ => FileAttributes.Directory)).IsFalse();
-        _ = await Assert.That(DirectorySymlinkGuard.IsSymlink(info, static _ => throw new NotSupportedException("probe"), static _ => FileAttributes.ReparsePoint)).IsTrue();
-    }
-
-    /// <summary>Unreadable attributes reported as IOException fail closed.</summary>
-    [Test]
-    public async Task AttributesIoFailsClosed()
-    {
-        var info = new DirectoryInfo(Dir);
-        var ex = NodeExceptionAssert.For<IOException>().Throws(info, static entry => DirectorySymlinkGuard.IsSymlink(entry, static _ => null, static _ => throw new IOException("probe")));
-        _ = await Assert.That(ex.Message).Contains(info.FullName, StringComparison.Ordinal);
-    }
-
-    /// <summary>Unreadable attributes reported as UnauthorizedAccessException fail closed.</summary>
-    [Test]
-    public async Task AttributesUnauthorizedFailsClosed()
-    {
-        var info = new DirectoryInfo(Dir);
-        var ex = NodeExceptionAssert.For<IOException>().Throws(
-            info,
-            static entry => DirectorySymlinkGuard.IsSymlink(entry, static _ => throw new IOException("probe"), static _ => throw new UnauthorizedAccessException("probe")));
-        _ = await Assert.That(ex.Message).Contains(info.FullName, StringComparison.Ordinal);
-    }
-
     /// <summary>The chain walk rejects when the link status of an existing segment cannot be determined.</summary>
     [Test]
     public void GuardRejectsUndeterminableSegment()
@@ -143,17 +124,26 @@ public sealed class DirectorySymlinkGuardTests : IsolatedStorageTestBase
             static (path, rootPath) => DirectorySymlinkGuard.EnsureNoSymlinksInChain(path, rootPath, static _ => throw new IOException("undeterminable")));
     }
 
-    internal static bool TryCreateDirectoryLink(string linkPath, string targetPath)
+    /// <summary>IsSymlink returns false for ordinary directories.</summary>
+    [Test]
+    public async Task IsSymlinkFalseForOrdinaryDir() => _ = await Assert.That(DirectorySymlinkGuard.IsSymlink(new DirectoryInfo(Dir))).IsFalse();
+
+    /// <summary>An unreadable link target with readable attributes lets the attributes decide.</summary>
+    [Test]
+    public async Task LinkTargetIoFallsBackToAttributes()
     {
-        try
-        {
-            _ = Directory.CreateSymbolicLink(linkPath, targetPath);
-            return Directory.Exists(linkPath);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
-        {
-            // Symlink privilege may be missing; treat as unavailable.
-            return false;
-        }
+        var info = new DirectoryInfo(Dir);
+        _ = await Assert.That(DirectorySymlinkGuard.IsSymlink(info, static _ => throw new IOException("probe"), static _ => FileAttributes.Directory)).IsFalse();
+        _ = await Assert.That(DirectorySymlinkGuard.IsSymlink(info, static _ => throw new IOException("probe"), static _ => FileAttributes.Directory | FileAttributes.ReparsePoint))
+                        .IsTrue();
+    }
+
+    /// <summary>An unsupported link target with readable attributes lets the attributes decide.</summary>
+    [Test]
+    public async Task LinkTargetUnsupportedUsesAttributes()
+    {
+        var info = new DirectoryInfo(Dir);
+        _ = await Assert.That(DirectorySymlinkGuard.IsSymlink(info, static _ => throw new NotSupportedException("probe"), static _ => FileAttributes.Directory)).IsFalse();
+        _ = await Assert.That(DirectorySymlinkGuard.IsSymlink(info, static _ => throw new NotSupportedException("probe"), static _ => FileAttributes.ReparsePoint)).IsTrue();
     }
 }

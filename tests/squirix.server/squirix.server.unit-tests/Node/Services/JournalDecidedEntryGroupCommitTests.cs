@@ -29,11 +29,11 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
     private static readonly TimeSpan OriginalTtl = TimeSpan.FromHours(1);
     private static readonly TimeSpan PastStart = TimeSpan.FromHours(-2);
 
-    private static readonly Func<JournalLoggingCacheDecorator<string>, CancellationToken, ValueTask> PersistTail =
-        static async (cache, ct) => _ = await cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), ct);
+    private static readonly Func<JournalLoggingCacheDecorator<string>, CancellationToken, ValueTask> PersistTail = static async (cache, ct) =>
+        _ = await cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), ct);
 
-    private static readonly Func<JournalLoggingCacheDecorator<string>, CancellationToken, ValueTask> TouchTail =
-        static async (cache, ct) => _ = await cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), ExtendedTtl, ct);
+    private static readonly Func<JournalLoggingCacheDecorator<string>, CancellationToken, ValueTask> TouchTail = static async (cache, ct) =>
+        _ = await cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), ExtendedTtl, ct);
 
     private readonly Meter _testMeter = new("test");
 
@@ -77,17 +77,12 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
     [Arguments(true)]
     public async Task SnapshotCutBetweenFramesMatchesReplay(bool persist, CancellationToken cancellationToken)
     {
-        var start = await Kit.WriteSnapshotThenTailAsync(
-            PastStart,
-            OriginalTtl,
-            persist ? PersistTail : TouchTail,
-            cancellationToken);
+        var start = await Kit.WriteSnapshotThenTailAsync(PastStart, OriginalTtl, persist ? PersistTail : TouchTail, cancellationToken);
 
         var recovered = await Kit.RecoverAsync(JournalReplayKit.CreateRestartClock(), cancellationToken);
 
-        var entry = recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
-        _ = await Assert.That(entry).IsNotNull();
-        _ = await Assert.That(entry!.ExpiresUtc).IsEqualTo(persist ? null : start.Add(ExtendedTtl));
+        var entry = await Assert.That(recovered.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNotNull();
+        _ = await Assert.That(entry.ExpiresUtc).IsEqualTo(persist ? null : start.Add(ExtendedTtl));
     }
 
     /// <summary>The touch applies the journaled entry.</summary>
@@ -120,9 +115,7 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
     [Test]
     public async Task UpdateAppliesJournaledEntry(CancellationToken cancellationToken)
     {
-        var memory = await MutateAndReadMemoryAsync(
-            static (cache, ct) => cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), "v2", ct),
-            cancellationToken);
+        var memory = await MutateAndReadMemoryAsync(static (cache, ct) => cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), "v2", ct), cancellationToken);
 
         await AssertEqualsLastJournaledPutAsync(memory, cancellationToken);
         _ = await Assert.That(memory.Value).IsEqualTo("v2");
@@ -142,8 +135,9 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
         _ = await Assert.That(journaled.Value).IsEqualTo(memory.Value);
         _ = await Assert.That(journaled.Version).IsEqualTo(memory.Version);
         _ = await Assert.That(journaled.ExpiresUtc).IsEqualTo(memory.ExpiresUtc);
-        _ = await Assert.That(journaled.Tags).IsNotNull();
-        _ = await Assert.That(journaled.Tags!["team"]).IsEqualTo(memory.Tags!["team"]);
+        var journalTags = await Assert.That<FrozenDictionary<string, string>>(journaled.Tags).IsNotNull();
+        var memoryTags = await Assert.That<FrozenDictionary<string, string>>(memory.Tags).IsNotNull();
+        _ = await Assert.That(journalTags["team"]).IsEqualTo(memoryTags["team"]);
     }
 
     private async Task<NodeCacheEntry<string>> MutateAndReadMemoryAsync(
@@ -161,7 +155,6 @@ public sealed class JournalDecidedEntryGroupCommitTests : IsolatedStorageTestBas
             memory = session.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
         }
 
-        _ = await Assert.That(memory).IsNotNull();
-        return memory!;
+        return await Assert.That(memory).IsNotNull();
     }
 }

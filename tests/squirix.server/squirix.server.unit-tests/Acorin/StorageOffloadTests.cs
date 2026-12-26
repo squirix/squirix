@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Logging;
+using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -21,70 +22,40 @@ public sealed class StorageOffloadTests
     [Arguments(65536)]
     public async Task ColdReadsDoNotSpillDirtyEntries(int bufferSize)
     {
-        var folder = Directory.CreateTempSubdirectory();
+        using var folder = new TempDirectory("acorin");
+        var path = Path.Join(folder, "cache");
+        using (var initial = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1))
+        {
+            initial.Set("cold"u8, "value"u8);
+            _ = initial.CreateRecoveryPoint();
+        }
+
+        using var store = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
+        FillResidentSet(store);
+
+        var buffer = new byte[bufferSize];
+        store.BeforeHeadPublication = static () => throw new IOException("Unexpected writeback from a read.");
         try
         {
-            var path = Path.Join(folder.FullName, "cache");
-            using (var initial = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1))
+            for (var i = 0; i < 2; i++)
             {
-                initial.Set("cold"u8, "value"u8);
-                _ = initial.CreateRecoveryPoint();
-            }
-
-            using var store = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
-            FillResidentSet(store);
-
-            var buffer = new byte[bufferSize];
-            store.BeforeHeadPublication = static () => throw new IOException("Unexpected writeback from a read.");
-            try
-            {
-                for (var i = 0; i < 2; i++)
-                {
-                    var size = store.Get("cold"u8, buffer, 0, out var fromRam);
-                    _ = await Assert.That(size).IsEqualTo(5);
-                    _ = await Assert.That(buffer.AsSpan(0, size).SequenceEqual("value"u8)).IsTrue();
-                    _ = await Assert.That(fromRam).IsFalse();
-                }
-            }
-            finally
-            {
-                store.BeforeHeadPublication = null;
-            }
-
-            for (var i = 0; i < 32; i++)
-            {
-                var size = store.Get([byte.CreateChecked(i)], buffer, 0, out var fromRam);
+                var size = store.Get("cold"u8, buffer, 0, out var fromRam);
                 _ = await Assert.That(size).IsEqualTo(5);
-                _ = await Assert.That(buffer.AsSpan(0, size).SequenceEqual("dirty"u8)).IsTrue();
-                _ = await Assert.That(fromRam).IsTrue();
+                _ = await Assert.That(buffer.AsSpan(0, size).SequenceEqual("value"u8)).IsTrue();
+                _ = await Assert.That(fromRam).IsFalse();
             }
         }
         finally
         {
-            folder.Delete(true);
+            store.BeforeHeadPublication = null;
         }
-    }
 
-    /// <summary>A staged cold read rechecks the resident value after a concurrent write.</summary>
-    [Test]
-    public async Task StagedReadRechecksConcurrentWrite()
-    {
-        var folder = Directory.CreateTempSubdirectory();
-        try
+        for (var i = 0; i < 32; i++)
         {
-            var path = Path.Join(folder.FullName, "cache");
-            using (var initial = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1))
-            {
-                initial.Set("key"u8, "before"u8);
-                _ = initial.CreateRecoveryPoint();
-            }
-
-            using var store = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
-            await CheckConcurrentWriteAsync(store);
-        }
-        finally
-        {
-            folder.Delete(true);
+            var size = store.Get([byte.CreateChecked(i)], buffer, 0, out var fromRam);
+            _ = await Assert.That(size).IsEqualTo(5);
+            _ = await Assert.That(buffer.AsSpan(0, size).SequenceEqual("dirty"u8)).IsTrue();
+            _ = await Assert.That(fromRam).IsTrue();
         }
     }
 
@@ -92,43 +63,50 @@ public sealed class StorageOffloadTests
     [Test]
     public async Task CompactionKeepsDistinctCollisions()
     {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            const ulong hash = 5000;
-            using var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), Path.Join(folder.FullName, "cache"), new DiskStore.Options(8192, 0, false, false, 0, 0, 317), null);
-            store.Set(7, "first"u8, "one"u8, 0);
-            store.Set(hash, "blue"u8, "old"u8, 0);
-            store.Set(hash, "cyan"u8, "two"u8, 0);
-            store.Set(hash, "gone"u8, "old"u8, 0);
-            store.Set(hash, "oldx"u8, "old"u8, 0);
-            store.Set(hash, "blue"u8, "new"u8, 0);
-            store.Set(hash, "oldx"u8, "exp"u8, 75);
-            store.Remove(hash, "gone"u8);
+        using var folder = new TempDirectory("acorin");
+        const ulong hash = 5000;
+        using var store = new DiskStore(
+            new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance),
+            Path.Join(folder, "cache"),
+            new DiskStore.Options(8192, 0, false, false, 0, 0, 317),
+            null);
+        store.Set(7, "first"u8, "one"u8, 0);
+        store.Set(hash, "blue"u8, "old"u8, 0);
+        store.Set(hash, "cyan"u8, "two"u8, 0);
+        store.Set(hash, "gone"u8, "old"u8, 0);
+        store.Set(hash, "oldx"u8, "old"u8, 0);
+        store.Set(hash, "blue"u8, "new"u8, 0);
+        store.Set(hash, "oldx"u8, "exp"u8, 75);
+        store.Remove(hash, "gone"u8);
 
-            var result = store.Compact(100);
-            _ = await Assert.That(result.Examined).IsEqualTo(8L);
-            _ = await Assert.That(result.Kept).IsEqualTo(3L);
-            var buffer = new byte["one"u8.Length];
-            _ = await Assert.That(store.GetUnderResidentStripe(7, "first"u8, buffer, 100, out _)).IsEqualTo(3);
-            _ = await Assert.That(buffer.AsSpan().SequenceEqual("one"u8)).IsTrue();
-            _ = await Assert.That(store.GetUnderResidentStripe(hash, "blue"u8, buffer, 100, out _)).IsEqualTo(3);
-            _ = await Assert.That(buffer.AsSpan().SequenceEqual("new"u8)).IsTrue();
-            _ = await Assert.That(store.GetUnderResidentStripe(hash, "cyan"u8, buffer, 100, out _)).IsEqualTo(3);
-            _ = await Assert.That(buffer.AsSpan().SequenceEqual("two"u8)).IsTrue();
-            _ = await Assert.That(store.GetUnderResidentStripe(hash, "gone"u8, buffer, 100, out _)).IsEqualTo(-1);
-            _ = await Assert.That(store.GetUnderResidentStripe(hash, "oldx"u8, buffer, 100, out _)).IsEqualTo(-1);
-        }
-        finally
-        {
-            folder.Delete(true);
-        }
+        var result = store.Compact(100);
+        _ = await Assert.That(result.Examined).IsEqualTo(8L);
+        _ = await Assert.That(result.Kept).IsEqualTo(3L);
+        var buffer = new byte["one"u8.Length];
+        _ = await Assert.That(store.GetUnderResidentStripe(7, "first"u8, buffer, 100, out _)).IsEqualTo(3);
+        _ = await Assert.That(buffer.AsSpan().SequenceEqual("one"u8)).IsTrue();
+        _ = await Assert.That(store.GetUnderResidentStripe(hash, "blue"u8, buffer, 100, out _)).IsEqualTo(3);
+        _ = await Assert.That(buffer.AsSpan().SequenceEqual("new"u8)).IsTrue();
+        _ = await Assert.That(store.GetUnderResidentStripe(hash, "cyan"u8, buffer, 100, out _)).IsEqualTo(3);
+        _ = await Assert.That(buffer.AsSpan().SequenceEqual("two"u8)).IsTrue();
+        _ = await Assert.That(store.GetUnderResidentStripe(hash, "gone"u8, buffer, 100, out _)).IsEqualTo(-1);
+        _ = await Assert.That(store.GetUnderResidentStripe(hash, "oldx"u8, buffer, 100, out _)).IsEqualTo(-1);
     }
 
-    private static void FillResidentSet(MemoryStore store)
+    /// <summary>A staged cold read rechecks the resident value after a concurrent write.</summary>
+    [Test]
+    public async Task StagedReadRechecksConcurrentWrite()
     {
-        for (var i = 0; i < 32; i++)
-            store.Set([byte.CreateChecked(i)], "dirty"u8);
+        using var folder = new TempDirectory("acorin");
+        var path = Path.Join(folder, "cache");
+        using (var initial = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1))
+        {
+            initial.Set("key"u8, "before"u8);
+            _ = initial.CreateRecoveryPoint();
+        }
+
+        using var store = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
+        await CheckConcurrentWriteAsync(store);
     }
 
     private static async Task CheckConcurrentWriteAsync(MemoryStore store)
@@ -168,5 +146,11 @@ public sealed class StorageOffloadTests
         _ = await Assert.That(result.Length).IsEqualTo(5);
         _ = await Assert.That(result.FromRam).IsTrue();
         _ = await Assert.That(buffer.AsSpan(0, result.Length).SequenceEqual("after"u8)).IsTrue();
+    }
+
+    private static void FillResidentSet(MemoryStore store)
+    {
+        for (var i = 0; i < 32; i++)
+            store.Set([byte.CreateChecked(i)], "dirty"u8);
     }
 }

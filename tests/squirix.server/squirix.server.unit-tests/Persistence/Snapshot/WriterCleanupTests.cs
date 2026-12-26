@@ -54,7 +54,11 @@ public sealed class WriterCleanupTests : IsolatedStorageTestBase
         var fileOperations = IStorageFileOperations.Mock(MockBehavior.Strict);
         _ = fileOperations.PublishSnapshot(Arg.Any<string>(), Arg.Any<string>()).Throws<IOException>();
         var failingWriter = new SnapshotWriter(Dir, fileOperations.Object);
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException, string>(failingWriter.WriteSingleAsync(1, CacheKey.Default("replacement"), BuildEntry("new"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException, string>(
+            failingWriter.WriteSingleAsync(1, CacheKey.Default("replacement"), BuildEntry("new"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(File.Exists(path)).IsTrue();
         var singleKey = await Assert.That(await ReadSnapshotKeysAsync(path)).HasSingleItem();
@@ -69,23 +73,12 @@ public sealed class WriterCleanupTests : IsolatedStorageTestBase
     {
         var writer = new SnapshotWriter(Dir);
         var items = FailingItems();
-        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, string>(writer.WriteAsync(1, items, [], cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, string>(
+            writer.WriteAsync(1, items, [], cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(ex.Message).Contains("serialization", StringComparison.OrdinalIgnoreCase);
-        _ = await Assert.That(Directory.GetFiles(Dir, "*.tmp", SearchOption.TopDirectoryOnly)).IsEmpty();
-    }
-
-    /// <summary>Verifies a snapshot writer refuses an existing final snapshot, keeps its content, and leaves no temporary file.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task WriteRefusesExistingIndex(CancellationToken cancellationToken)
-    {
-        var writer = new SnapshotWriter(Dir);
-        var path = await writer.WriteSingleAsync(1, CacheKey.Default("first"), BuildEntry("old"), cancellationToken);
-
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException, string>(writer.WriteSingleAsync(1, CacheKey.Default("second"), BuildEntry("new"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        var singleKey = await Assert.That(await ReadSnapshotKeysAsync(path)).HasSingleItem();
-        _ = await Assert.That(singleKey).IsEqualTo("first");
         _ = await Assert.That(Directory.GetFiles(Dir, "*.tmp", SearchOption.TopDirectoryOnly)).IsEmpty();
     }
 
@@ -102,6 +95,25 @@ public sealed class WriterCleanupTests : IsolatedStorageTestBase
         _ = await Assert.That(path).EndsWith(".bsqx", StringComparison.Ordinal);
         var singleKey = await Assert.That(await ReadSnapshotKeysAsync(path)).HasSingleItem();
         _ = await Assert.That(singleKey).IsEqualTo("a");
+        _ = await Assert.That(Directory.GetFiles(Dir, "*.tmp", SearchOption.TopDirectoryOnly)).IsEmpty();
+    }
+
+    /// <summary>Verifies a snapshot writer refuses an existing final snapshot, keeps its content, and leaves no temporary file.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task WriteRefusesExistingIndex(CancellationToken cancellationToken)
+    {
+        var writer = new SnapshotWriter(Dir);
+        var path = await writer.WriteSingleAsync(1, CacheKey.Default("first"), BuildEntry("old"), cancellationToken);
+
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException, string>(
+            writer.WriteSingleAsync(1, CacheKey.Default("second"), BuildEntry("new"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        var singleKey = await Assert.That(await ReadSnapshotKeysAsync(path)).HasSingleItem();
+        _ = await Assert.That(singleKey).IsEqualTo("first");
         _ = await Assert.That(Directory.GetFiles(Dir, "*.tmp", SearchOption.TopDirectoryOnly)).IsEmpty();
     }
 

@@ -43,18 +43,24 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before);
     }
 
-    /// <summary>JournalPayloadPrepareCacheDecorator.UpdateAsync delegates to the journal decorator for an existing key.</summary>
+    /// <summary>With a raw reader the decision read never goes through the inner cache read path, so only the memory apply counts as an access.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task PayloadPrepareUpdateDelegatesToJournal(CancellationToken cancellationToken)
+    public async Task DecisionReadBypassesInnerRead(CancellationToken cancellationToken)
     {
         await using var harness = await CreateHarnessAsync(cancellationToken);
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v1"), cancellationToken)).IsTrue();
-        var prepare = new JournalPayloadPrepareCacheDecorator<string>(harness.Cache);
-        var before = harness.Journal.AppendedOps;
+        var withDeadline = new NodeCacheEntry<string>("v", expiresUtc: DateTime.UtcNow.AddHours(1));
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), withDeadline, cancellationToken)).IsTrue();
 
-        _ = await Assert.That(await prepare.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), "v2", cancellationToken)).IsTrue();
-        _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before + 1);
+        _ = await Assert.That(await harness.Cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), TimeSpan.FromHours(2), cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), "w", cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), cancellationToken)).IsTrue();
+
+        var callsBeforeRead = harness.Calls.GetEntry;
+        var entry = await harness.Inner.GetEntryAsync(new CacheKey(CacheName, "k"), cancellationToken);
+        _ = await Assert.That(callsBeforeRead).IsEqualTo(0);
+        _ = await Assert.That(entry!.Value).IsEqualTo("w");
+        _ = await Assert.That(entry.ExpiresUtc).IsNull();
     }
 
     /// <summary>Local-owner remove appends a journal record then applies memory.</summary>
@@ -100,55 +106,24 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
 
         var (operation, journaled) = ReadLastRecord(harness.Dir, cancellationToken);
         _ = await Assert.That(operation).IsEqualTo(JournalOperationKind.Put);
-        _ = await Assert.That(journaled).IsNotNull();
-        _ = await Assert.That(journaled!.Value).IsEqualTo("v");
-        _ = await Assert.That(journaled.Version).IsEqualTo(1);
-        _ = await Assert.That(journaled.ExpiresUtc > DateTime.UtcNow).IsTrue();
+        var journaledEntry = await Assert.That(journaled).IsNotNull();
+        _ = await Assert.That(journaledEntry.Value).IsEqualTo("v");
+        _ = await Assert.That(journaledEntry.Version).IsEqualTo(1);
+        _ = await Assert.That(journaledEntry.ExpiresUtc > DateTime.UtcNow).IsTrue();
     }
 
-    /// <summary>With a raw reader the decision read never goes through the inner cache read path, so only the memory apply counts as an access.</summary>
+    /// <summary>JournalPayloadPrepareCacheDecorator.UpdateAsync delegates to the journal decorator for an existing key.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task DecisionReadBypassesInnerRead(CancellationToken cancellationToken)
+    public async Task PayloadPrepareUpdateDelegatesToJournal(CancellationToken cancellationToken)
     {
         await using var harness = await CreateHarnessAsync(cancellationToken);
-        var withDeadline = new NodeCacheEntry<string>("v", expiresUtc: DateTime.UtcNow.AddHours(1));
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), withDeadline, cancellationToken)).IsTrue();
-
-        _ = await Assert.That(await harness.Cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), TimeSpan.FromHours(2), cancellationToken)).IsTrue();
-        _ = await Assert.That(await harness.Cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), "w", cancellationToken)).IsTrue();
-        _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), cancellationToken)).IsTrue();
-
-        var callsBeforeRead = harness.Calls.GetEntry;
-        var entry = await harness.Inner.GetEntryAsync(new CacheKey(CacheName, "k"), cancellationToken);
-        _ = await Assert.That(callsBeforeRead).IsEqualTo(0);
-        _ = await Assert.That(entry!.Value).IsEqualTo("w");
-        _ = await Assert.That(entry.ExpiresUtc).IsNull();
-    }
-
-    /// <summary>Touch returns false without journaling when the key is missing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task TouchMissingKeyAppendsNoJournal(CancellationToken cancellationToken)
-    {
-        await using var harness = await CreateHarnessAsync(cancellationToken);
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v1"), cancellationToken)).IsTrue();
+        var prepare = new JournalPayloadPrepareCacheDecorator<string>(harness.Cache);
         var before = harness.Journal.AppendedOps;
 
-        _ = await Assert.That(await harness.Cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "missing"), TimeSpan.FromMinutes(1), cancellationToken)).IsFalse();
-        _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before);
-    }
-
-    /// <summary>Removing the expiration of an entry that has none returns false without journaling.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PersistWithoutDeadlineAppendsNoJournal(CancellationToken cancellationToken)
-    {
-        await using var harness = await CreateHarnessAsync(cancellationToken);
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v"), cancellationToken)).IsTrue();
-        var before = harness.Journal.AppendedOps;
-
-        _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), cancellationToken)).IsFalse();
-        _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before);
+        _ = await Assert.That(await prepare.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), "v2", cancellationToken)).IsTrue();
+        _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before + 1);
     }
 
     /// <summary>Removing the expiration of a missing key returns false without journaling.</summary>
@@ -176,6 +151,31 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
         _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), cancellationToken)).IsTrue();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before + 1);
         _ = await Assert.That((await harness.Inner.GetEntryAsync(new CacheKey(CacheName, "k"), cancellationToken))!.ExpiresUtc).IsNull();
+    }
+
+    /// <summary>Removing the expiration of an entry that has none returns false without journaling.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PersistWithoutDeadlineAppendsNoJournal(CancellationToken cancellationToken)
+    {
+        await using var harness = await CreateHarnessAsync(cancellationToken);
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v"), cancellationToken)).IsTrue();
+        var before = harness.Journal.AppendedOps;
+
+        _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), cancellationToken)).IsFalse();
+        _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before);
+    }
+
+    /// <summary>Touch returns false without journaling when the key is missing.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task TouchMissingKeyAppendsNoJournal(CancellationToken cancellationToken)
+    {
+        await using var harness = await CreateHarnessAsync(cancellationToken);
+        var before = harness.Journal.AppendedOps;
+
+        _ = await Assert.That(await harness.Cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "missing"), TimeSpan.FromMinutes(1), cancellationToken)).IsFalse();
+        _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before);
     }
 
     /// <summary>Update on an existing local-owner key appends a put journal record and applies the memory update.</summary>
@@ -219,21 +219,6 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
 
         _ = await Assert.That(await harness.Cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), "v2", cancellationToken)).IsFalse();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before);
-    }
-
-    private static (JournalOperationKind Operation, NodeCacheEntry<string>? Entry) ReadLastRecord(string dir, CancellationToken cancellationToken)
-    {
-        NodeCacheEntry<string>? none = null;
-        var last = (Operation: JournalOperationKind.WaitForStartup, Entry: none);
-        using var records = JournalReadPath.ReadAll(dir, 1, cancellationToken);
-        while (records.MoveNext())
-        {
-            // The reader reuses its frame buffer, so the entry is decoded before the next record is read.
-            _ = JournalEntryPayload.TryDecode<string>(records.Current.PutEntryBytes.Span, out var entry, out _);
-            last = (records.Current.Operation, entry);
-        }
-
-        return last;
     }
 
     private static NodeCacheEntry<string> CreateEntry(string value) => new() { Value = value, Version = 1 };
@@ -288,10 +273,28 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
         _ = inner.TryAddEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync(client.TryAddEntryAsync);
         _ = inner.RemoveAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(client.RemoveAsync);
-        _ = inner.RemoveExpirationAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(client.RemoveExpirationAsync);
-        _ = inner.TouchAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(client.TouchAsync);
-        _ = inner.UpdateAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(client.UpdateAsync);
+        _ = inner.RemoveExpirationAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(client.RemoveExpirationAsync);
+        _ = inner.TouchAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(client.TouchAsync);
+        _ = inner.UpdateAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(client.UpdateAsync);
         return inner.Object;
+    }
+
+    private static (JournalOperationKind Operation, NodeCacheEntry<string>? Entry) ReadLastRecord(string dir, CancellationToken cancellationToken)
+    {
+        NodeCacheEntry<string>? none = null;
+        var last = (Operation: JournalOperationKind.WaitForStartup, Entry: none);
+        using var records = JournalReadPath.ReadAll(dir, 1, cancellationToken);
+        while (records.MoveNext())
+        {
+            // The reader reuses its frame buffer, so the entry is decoded before the next record is read.
+            _ = JournalEntryPayload.TryDecode<string>(records.Current.PutEntryBytes.Span, out var entry, out _);
+            last = (records.Current.Operation, entry);
+        }
+
+        return last;
     }
 
     [Immutable]

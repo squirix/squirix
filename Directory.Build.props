@@ -7,6 +7,7 @@
     </PropertyGroup>
 
     <PropertyGroup Label="Build">
+        <DefineConstants Condition="'$(SquirixRpcTrace)' == 'true' and '$(Configuration)' == 'Debug'">$(DefineConstants);SQUIRIX_RPC_TRACE</DefineConstants>
         <SquirixTargetFramework Condition="'$(SquirixTargetFramework)' == ''">net10.0</SquirixTargetFramework>
         <Nullable>enable</Nullable>
         <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -131,7 +132,7 @@
     <!-- Namespace dependency rules for production packages under src/**, analyzers, protocol-model,
          all client-bucket tests/benchmarks, e2e harnesses, protocol-model tests, samples, and server
          tests under tests/squirix.server/**. -->
-    <ItemGroup Label="NsDepCop" Condition="'$(SquirixSonarAnalysis)' != 'true' And (('$(IsSquirixProductionProject)' == 'true' And !$(_NormalizedProjectDir.Contains('/src/squirix.attributes'))) Or '$(IsSquirixProtocolModelProject)' == 'true' Or $(_NormalizedProjectDir.Contains('/tests/squirix/')) Or $(_NormalizedProjectDir.Contains('/tests/squirix.e2e.tests')) Or $(_NormalizedProjectDir.Contains('/tests/squirix.protocol-model')) Or $(_NormalizedProjectDir.Contains('/benchmarks/')) Or $(_NormalizedProjectDir.Contains('/samples/')) Or $(_NormalizedProjectDir.Contains('/tests/squirix.server/')))">
+    <ItemGroup Label="NsDepCop" Condition="'$(SquirixSonarAnalysis)' != 'true' And (('$(IsSquirixProductionProject)' == 'true' And !$(_NormalizedProjectDir.Contains('/src/squirix.attributes'))) Or '$(IsSquirixProtocolModelProject)' == 'true' Or '$(IsSquirixTestProject)' == 'true' Or $(_NormalizedProjectDir.Contains('/benchmarks/')) Or $(_NormalizedProjectDir.Contains('/samples/')))">
         <PackageReference Include="NsDepCop" PrivateAssets="all"/>
     </ItemGroup>
 

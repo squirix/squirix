@@ -2,6 +2,7 @@
     <PropertyGroup>
         <RootNamespace>Squirix.E2ETests</RootNamespace>
         <AssemblyName>Squirix.E2ETests</AssemblyName>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     </PropertyGroup>
 
     <ItemGroup>
@@ -17,6 +18,12 @@
         <ProjectReference Include="..\..\src\squirix\Squirix.csproj"/>
         <ProjectReference Include="..\..\src\squirix.extensions.caching\Squirix.Extensions.Caching.csproj"/>
         <ProjectReference Include="..\..\src\squirix.server.host\Squirix.Server.Host.csproj" ReferenceOutputAssembly="false"/>
+        <ProjectReference Include="..\squirix.processwatch\Squirix.ProcessWatch.csproj"/>
         <ProjectReference Include="..\squirix.server\squirix.server.testkit\Squirix.Server.TestKit.csproj"/>
+        <ProjectReference Include="..\squirix\squirix.register.testkit\Squirix.RegisterTestKit.csproj"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <Compile Include="../shared/RegisterReplay/*.cs" Link="Fixtures/%(Filename)%(Extension)"/>
     </ItemGroup>
 </Project>

@@ -34,9 +34,357 @@ internal sealed class RoutedCacheOperations<T>
         Mutations = new MutationOperations(cacheOperations, router, forwarder, replicated, journal);
     }
 
+    internal MutationOperations Mutations { get; }
+
     internal ReadOperations Reads { get; }
 
-    internal MutationOperations Mutations { get; }
+    [Immutable]
+    internal sealed class MutationOperations
+    {
+        private readonly OwnerRpcForwarder _forwarder;
+        private readonly MutationHandlers _handlers;
+        private readonly OwnerRouter _router;
+
+        internal MutationOperations(
+            IInboundEndpointCacheOperations<T> cacheOperations,
+            OwnerRouter router,
+            OwnerRpcForwarder forwarder,
+            bool replicated,
+            IJournalCoordinator? journal)
+        {
+            _router = router;
+            _forwarder = forwarder;
+            _handlers = new MutationHandlers(cacheOperations, replicated, journal, router.KeyContext);
+        }
+
+        internal ValueTask<TryAddAsyncResponse> AddEntryIfAbsentAsync(
+            TryAddEntryAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
+            request.CacheName,
+            request.Key,
+            (Adapter: this, Request: request, Context: context),
+            static (s, owner, budget, ct) => s.Adapter._forwarder.AddEntryIfAbsentAsync(owner, s.Request, ct, budget, s.Context),
+            static (s, ct) => s.Adapter._handlers.AddEntryAsyncCoreAsync(s.Request, ct, s.Context),
+            cancellationToken,
+            (deadlineBudget, context));
+
+        internal ValueTask<GetOrAddAsyncResponse> GetOrAddAsync(
+            GetOrAddAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
+            request.CacheName,
+            request.Key,
+            (Adapter: this, Request: request, Context: context),
+            static (s, owner, budget, ct) => s.Adapter._forwarder.GetOrAddAsync(owner, s.Request, ct, budget, s.Context),
+            static (s, ct) => s.Adapter._handlers.GetOrAddAsyncCoreAsync(s.Request, ct, s.Context),
+            cancellationToken,
+            (deadlineBudget, context));
+
+        internal ValueTask<RemoveAsyncResponse> RemoveAsync(
+            RemoveAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
+            request.CacheName,
+            request.Key,
+            (Adapter: this, Request: request, Context: context),
+            static (s, owner, budget, ct) => s.Adapter._forwarder.RemoveAsync(owner, s.Request, ct, budget, s.Context),
+            static (s, ct) => s.Adapter._handlers.RemoveAsyncCoreAsync(s.Request, ct, s.Context),
+            cancellationToken,
+            (deadlineBudget, context));
+
+        internal ValueTask<RemoveExpirationAsyncResponse> RemoveExpirationAsync(
+            RemoveExpirationAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
+            request.CacheName,
+            request.Key,
+            (Adapter: this, Request: request, Context: context),
+            static (s, owner, budget, ct) => s.Adapter._forwarder.RemoveExpirationAsync(owner, s.Request, ct, budget, s.Context),
+            static (s, ct) => s.Adapter._handlers.RemoveExpirationAsyncCoreAsync(s.Request, ct, s.Context),
+            cancellationToken,
+            (deadlineBudget, context));
+
+        internal ValueTask<UpdateAsyncResponse> ReplaceEntryIfPresentAsync(
+            SetEntryAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
+            request.CacheName,
+            request.Key,
+            (Adapter: this, Request: request, Context: context),
+            static (s, owner, budget, ct) => s.Adapter._forwarder.ReplaceEntryIfPresentAsync(owner, s.Request, ct, budget, s.Context),
+            static (s, ct) => s.Adapter._handlers.ReplaceEntryIfPresentAsync(s.Request, ct, s.Context),
+            cancellationToken,
+            (deadlineBudget, context));
+
+        internal ValueTask<SetAsyncResponse> SetDistributedAsync(
+            SetDistributedAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
+            request.CacheName,
+            request.Key,
+            (Adapter: this, Request: request, Context: context, OriginalValue: request.Value),
+            static (s, owner, budget, ct) =>
+            {
+                // The first forward takes ownership. A reroute reuses the same owned bytes.
+                if (!s.OriginalValue.IsEmpty && s.Request.Value.Equals(s.OriginalValue))
+                    s.Request.Value = s.OriginalValue.ToArray();
+
+                return s.Adapter._forwarder.SetDistributedAsync(owner, s.Request, ct, budget, s.Context);
+            },
+            static (s, ct) => s.Adapter._handlers.SetDistributedAsyncCoreAsync(s.Request, s.Request.Value, ct, s.Context),
+            cancellationToken,
+            (deadlineBudget, context));
+
+        internal ValueTask<SetAsyncResponse> SetEntryAsync(
+            SetEntryAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
+            request.CacheName,
+            request.Key,
+            (Adapter: this, Request: request, Context: context),
+            static (s, owner, budget, ct) => s.Adapter._forwarder.SetEntryAsync(owner, s.Request, ct, budget, s.Context),
+            static (s, ct) => s.Adapter._handlers.SetEntryAsyncCoreAsync(s.Request, ct, s.Context),
+            cancellationToken,
+            (deadlineBudget, context));
+
+        internal ValueTask<TouchAsyncResponse> TouchAsync(
+            TouchAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
+            request.CacheName,
+            request.Key,
+            (Adapter: this, Request: request, Context: context),
+            static (s, owner, budget, ct) => s.Adapter._forwarder.TouchAsync(owner, s.Request, ct, budget, s.Context),
+            static (s, ct) => s.Adapter._handlers.TouchAsyncCoreAsync(s.Request, ct, s.Context),
+            cancellationToken,
+            (deadlineBudget, context));
+
+        internal ValueTask<UpdateAsyncResponse> UpdateAsync(
+            UpdateAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
+            request.CacheName,
+            request.Key,
+            (Adapter: this, Request: request, Context: context),
+            static (s, owner, budget, ct) => s.Adapter._forwarder.UpdateAsync(owner, s.Request, ct, budget, s.Context),
+            static (s, ct) => s.Adapter._handlers.UpdateAsyncCoreAsync(s.Request, ct, s.Context),
+            cancellationToken,
+            (deadlineBudget, context));
+
+        [Immutable]
+        private sealed class MutationHandlers
+        {
+            private readonly IInboundEndpointCacheOperations<T> _cacheOperations;
+            private readonly IJournalCoordinator? _journal;
+            private readonly IRoutedKeyContext? _keyValidation;
+
+            private readonly bool _replicated;
+
+            internal MutationHandlers(IInboundEndpointCacheOperations<T> cacheOperations, bool replicated, IJournalCoordinator? journal, IRoutedKeyContext? keyValidation)
+            {
+                _cacheOperations = cacheOperations;
+                _replicated = replicated;
+                _journal = journal;
+                _keyValidation = keyValidation;
+            }
+
+            internal async ValueTask<TryAddAsyncResponse> AddEntryAsyncCoreAsync(
+                TryAddEntryAsyncRequest request,
+                CancellationToken cancellationToken,
+                ICacheRequestContext? context = null)
+            {
+                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
+                if (_journal != null)
+                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
+
+                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
+                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
+
+                var added = await _cacheOperations.ForCache(cacheName).TryAddEntryAsync(operationId, request.Key, request.Entry.MapFromWire<T>(), cancellationToken, context)
+                                                  .ConfigureAwait(false);
+                return TryAddAsyncResponse.FromResult(added);
+            }
+
+            internal async ValueTask<GetOrAddAsyncResponse> GetOrAddAsyncCoreAsync(
+                GetOrAddAsyncRequest request,
+                CancellationToken cancellationToken,
+                ICacheRequestContext? context = null)
+            {
+                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
+                if (_journal != null)
+                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
+
+                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
+                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
+                var api = _cacheOperations.ForCache(cacheName);
+
+                // The add runs first, with the operation id: a retry whose RPC record is gone replays the recorded outcome of the add instead
+                // of reading the value its first attempt added and answering that nothing was added. An add over a present key without a
+                // recorded outcome is refused before it reaches the journal or the replica group.
+                var entry = request.Entry.MapFromWire<T>();
+
+                // The response of an add that took effect carries no value and is known before the add is applied.
+                var (added, existing) = await api.AddOrGetAsync(operationId, request.Key, entry, cancellationToken, context).ConfigureAwait(false);
+                return added
+                    ? AddedResponse()
+                    : existing.Found switch
+                    {
+                        false => new GetOrAddAsyncResponse { Added = false, Found = false },
+                        _ => new GetOrAddAsyncResponse { Added = false, Found = true, Value = ServerWireMapping.CacheValueToWire(existing.Value) },
+                    };
+            }
+
+            internal async ValueTask<RemoveAsyncResponse> RemoveAsyncCoreAsync(
+                RemoveAsyncRequest request,
+                CancellationToken cancellationToken,
+                ICacheRequestContext? context = null)
+            {
+                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
+                if (_journal != null)
+                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
+
+                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
+                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
+
+                var result = await _cacheOperations.ForCache(cacheName).RemoveAsync(operationId, request.Key, cancellationToken, context).ConfigureAwait(false);
+                return RemoveResponse(result);
+            }
+
+            internal async ValueTask<RemoveExpirationAsyncResponse> RemoveExpirationAsyncCoreAsync(
+                RemoveExpirationAsyncRequest request,
+                CancellationToken cancellationToken,
+                ICacheRequestContext? context = null)
+            {
+                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
+                if (_journal != null)
+                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
+
+                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
+                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
+
+                var found = await _cacheOperations.ForCache(cacheName).RemoveExpirationAsync(operationId, request.Key, cancellationToken, context).ConfigureAwait(false);
+                return RemoveExpirationAsyncResponse.FromResult(found);
+            }
+
+            internal async ValueTask<UpdateAsyncResponse> ReplaceEntryIfPresentAsync(
+                SetEntryAsyncRequest request,
+                CancellationToken cancellationToken,
+                ICacheRequestContext? context = null)
+            {
+                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
+                if (_journal != null)
+                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
+
+                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
+                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
+                var replaced = await _cacheOperations.ForCache(cacheName).TryReplaceEntryAsync(operationId, request.Key, request.Entry.MapFromWire<T>(), cancellationToken, context)
+                                                     .ConfigureAwait(false);
+                return new UpdateAsyncResponse { Updated = replaced };
+            }
+
+            internal async ValueTask<SetAsyncResponse> SetDistributedAsyncCoreAsync(
+                SetDistributedAsyncRequest request,
+                ReadOnlyMemory<byte> payload,
+                CancellationToken cancellationToken,
+                ICacheRequestContext? context = null)
+            {
+                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
+                if (_journal != null)
+                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
+
+                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
+                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
+                var policy = new DistributedCachePolicy(request.HasExpiresAtUnixMs ? request.ExpiresAtUnixMs : null, request.HasSlidingTicks ? request.SlidingTicks : null);
+                long? ttl = request.HasTtlTicks ? request.TtlTicks : null;
+                if (!policy.IsValid() || ttl is <= 0)
+                    throw new ServerCallException(FrameStatus.InvalidArgument, "The distributed cache expiration policy is invalid.");
+
+                var write = new DistributedCacheWrite(in policy, payload.Span, ttl);
+                if (!DistributedCacheWrite.TryGetEnvelope(write.Envelope, out T? value))
+                    throw new ServerCallException(FrameStatus.Internal, "The node cannot store distributed cache values.");
+
+                await _cacheOperations.ForCache(cacheName).SetEntryAsync(operationId, request.Key, new NodeCacheEntry<T>(value, write), cancellationToken, context)
+                                      .ConfigureAwait(false);
+                return SetAsyncResponse.Instance;
+            }
+
+            internal async ValueTask<SetAsyncResponse> SetEntryAsyncCoreAsync(
+                SetEntryAsyncRequest request,
+                CancellationToken cancellationToken,
+                ICacheRequestContext? context = null)
+            {
+                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
+                if (_journal != null)
+                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
+
+                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
+                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
+
+                await _cacheOperations.ForCache(cacheName).SetEntryAsync(operationId, request.Key, request.Entry.MapFromWire<T>(), cancellationToken, context)
+                                      .ConfigureAwait(false);
+                return SetAsyncResponse.Instance;
+            }
+
+            internal async ValueTask<TouchAsyncResponse> TouchAsyncCoreAsync(TouchAsyncRequest request, CancellationToken cancellationToken, ICacheRequestContext? context = null)
+            {
+                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
+                if (_journal != null)
+                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
+
+                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
+                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
+
+                var found = await _cacheOperations.ForCache(cacheName).TouchAsync(operationId, request.Key, request.Expiration ?? MissingExpiration(), cancellationToken, context)
+                                                  .ConfigureAwait(false);
+                return TouchAsyncResponse.FromResult(found);
+            }
+
+            internal async ValueTask<UpdateAsyncResponse> UpdateAsyncCoreAsync(
+                UpdateAsyncRequest request,
+                CancellationToken cancellationToken,
+                ICacheRequestContext? context = null)
+            {
+                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
+                if (_journal != null)
+                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
+
+                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
+                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
+
+                var cache = _cacheOperations.ForCache(cacheName);
+                if (request.ExpectedVersion is not { } expected)
+                {
+                    var updated = await cache.UpdateAsync(operationId, request.Key, request.Entry.MapFromWire<T>().Value, cancellationToken, context).ConfigureAwait(false);
+                    return UpdateAsyncResponse.FromResult(updated);
+                }
+
+                if (!_replicated)
+                    throw new ServerCallException(FrameStatus.Unimplemented, "Versioned updates require a dynamic replica group.");
+
+                var version = ServerCacheVersion.Decode(expected.Span) ??
+                              ThrowHelper.Throw<ReplicaEntryVersion>(new ServerCallException(FrameStatus.InvalidArgument, "Invalid cache entry version."));
+                var changed = await cache.TryReplaceEntryAsync(operationId, request.Key, request.Entry.GetValueOrDefault().MapFromWire<T>(version), cancellationToken, context)
+                                         .ConfigureAwait(false);
+                return UpdateAsyncResponse.FromResult(changed);
+            }
+
+            private static GetOrAddAsyncResponse AddedResponse() => new() { Added = true, Found = true };
+
+            private static TimeSpan MissingExpiration() => throw new ServerCallException(FrameStatus.InvalidArgument, "Missing expiration.");
+
+            private static RemoveAsyncResponse RemoveResponse(bool result) => RemoveAsyncResponse.FromResult(result);
+        }
+    }
 
     [Immutable]
     internal sealed class ReadOperations
@@ -44,11 +392,16 @@ internal sealed class RoutedCacheOperations<T>
         private readonly IInboundEndpointCacheOperations<T> _cacheOperations;
         private readonly IDistributedCacheAccess? _distributedAccess;
         private readonly OwnerRpcForwarder _forwarder;
+        private readonly IRoutedKeyContext? _keyValidation;
         private readonly OwnerRouter _router;
         private readonly TimeProvider _timeProvider;
-        private readonly IRoutedKeyContext? _keyValidation;
 
-        internal ReadOperations(IInboundEndpointCacheOperations<T> cacheOperations, OwnerRouter router, OwnerRpcForwarder forwarder, TimeProvider timeProvider, IDistributedCacheAccess? distributedAccess)
+        internal ReadOperations(
+            IInboundEndpointCacheOperations<T> cacheOperations,
+            OwnerRouter router,
+            OwnerRpcForwarder forwarder,
+            TimeProvider timeProvider,
+            IDistributedCacheAccess? distributedAccess)
         {
             _cacheOperations = cacheOperations;
             _router = router;
@@ -60,27 +413,28 @@ internal sealed class RoutedCacheOperations<T>
 
         internal bool HasSoleOwner => _router.HasSoleOwner;
 
-        internal async ValueTask<GetValueAsyncResponse> GetRespValueUtf8Async(string cacheName, Utf8CacheKey key, ICacheRequestContext? context, CancellationToken cancellationToken)
-        {
-            _router.EnsureNotFenced();
-            var result = await ApiForRequest(cacheName).GetValueUtf8Async(key, cancellationToken, context).ConfigureAwait(false);
-            return ToRespValue(result);
-        }
-
-        internal ValueTask<GetDistributedAsyncResponse> GetDistributedAsync(GetDistributedAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => _router.ExecuteAsync(
+        internal ValueTask<GetDistributedAsyncResponse> GetDistributedAsync(
+            GetDistributedAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
             request.CacheName,
             request.Key,
             (Adapter: this, Request: request, Context: context),
             static (s, owner, budget, ct) => s.Adapter._forwarder.GetDistributedAsync(owner, s.Request, ct, budget, s.Context),
             static async (s, ct) =>
             {
-                var payload = await s.Adapter.AccessDistributedLocalAsync(string.Empty, s.Request.CacheName, s.Request.Key, false, ct, s.Context).ConfigureAwait(false);
+                var payload = await s.Adapter.AccessDistributedLocalAsync(s.Request.OperationId, s.Request.CacheName, s.Request.Key, false, ct, s.Context).ConfigureAwait(false);
                 return payload is { } bytes ? new GetDistributedAsyncResponse { Found = true, Value = bytes } : new GetDistributedAsyncResponse();
             },
             cancellationToken,
             (deadlineBudget, context));
 
-        internal ValueTask<GetEntryAsyncResponse> GetEntryAsync(GetEntryAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => _router.ExecuteAsync(
+        internal ValueTask<GetEntryAsyncResponse> GetEntryAsync(
+            GetEntryAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
             request.CacheName,
             request.Key,
             (Adapter: this, Request: request, Context: context),
@@ -89,7 +443,11 @@ internal sealed class RoutedCacheOperations<T>
             cancellationToken,
             (deadlineBudget, context));
 
-        internal ValueTask<GetExpirationAsyncResponse> GetExpirationAsync(GetExpirationAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => _router.ExecuteAsync(
+        internal ValueTask<GetExpirationAsyncResponse> GetExpirationAsync(
+            GetExpirationAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
             request.CacheName,
             request.Key,
             (Adapter: this, Request: request, Context: context),
@@ -98,11 +456,34 @@ internal sealed class RoutedCacheOperations<T>
             cancellationToken,
             (deadlineBudget, context));
 
-        internal ValueTask<GetValueAsyncResponse> GetValueAsync(GetValueAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => GetValueAsync(request, false, deadlineBudget, context, cancellationToken);
+        internal ValueTask<GetValueAsyncResponse> GetRespValueAsync(
+            GetValueAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => GetValueAsync(request, true, deadlineBudget, context, cancellationToken);
 
-        internal ValueTask<GetValueAsyncResponse> GetRespValueAsync(GetValueAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => GetValueAsync(request, true, deadlineBudget, context, cancellationToken);
+        internal async ValueTask<GetValueAsyncResponse> GetRespValueUtf8Async(
+            string cacheName,
+            Utf8CacheKey key,
+            ICacheRequestContext? context,
+            CancellationToken cancellationToken)
+        {
+            _router.EnsureNotFenced();
+            var result = await ApiForRequest(cacheName).GetValueUtf8Async(key, cancellationToken, context).ConfigureAwait(false);
+            return ToRespValue(result);
+        }
 
-        internal ValueTask<RefreshDistributedAsyncResponse> RefreshDistributedAsync(RefreshDistributedAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => _router.ExecuteAsync(
+        internal ValueTask<GetValueAsyncResponse> GetValueAsync(
+            GetValueAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => GetValueAsync(request, false, deadlineBudget, context, cancellationToken);
+
+        internal ValueTask<RefreshDistributedAsyncResponse> RefreshDistributedAsync(
+            RefreshDistributedAsyncRequest request,
+            CancellationToken cancellationToken,
+            ServerDeadlineBudget? deadlineBudget = null,
+            ICacheRequestContext? context = null) => _router.ExecuteAsync(
             request.CacheName,
             request.Key,
             (Adapter: this, Request: request, Context: context),
@@ -131,16 +512,13 @@ internal sealed class RoutedCacheOperations<T>
                 : new GetValueAsyncResponse { Found = true, Value = new CacheValue { BinaryValue = bytes } };
         }
 
-        private ValueTask<GetValueAsyncResponse> GetValueAsync(GetValueAsyncRequest request, bool resp, ServerDeadlineBudget? deadlineBudget, ICacheRequestContext? context, CancellationToken cancellationToken) => _router.ExecuteAsync(
-            request.CacheName,
-            request.Key,
-            (Adapter: this, Request: request, Context: context, Resp: resp),
-            static (s, owner, budget, ct) => s.Adapter._forwarder.GetValueAsync(owner, s.Request, ct, s.Resp, budget, s.Context),
-            static (s, ct) => s.Adapter.GetValueLocalAsync(s.Request, s.Resp, ct, s.Context),
-            cancellationToken,
-            (deadlineBudget, context));
-
-        private ValueTask<ReadOnlyMemory<byte>?> AccessDistributedLocalAsync(string operationId, string cacheName, string key, bool refresh, CancellationToken cancellationToken, ICacheRequestContext? context = null)
+        private ValueTask<ReadOnlyMemory<byte>?> AccessDistributedLocalAsync(
+            string operationId,
+            string cacheName,
+            string key,
+            bool refresh,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? context = null)
         {
             var cache = SquirixServiceAdapterValidation.RequireCacheName(cacheName);
             SquirixServiceAdapterValidation.RequireValidCacheKey(key, context ?? _keyValidation);
@@ -158,14 +536,22 @@ internal sealed class RoutedCacheOperations<T>
             if (entry == null)
                 return new GetEntryAsyncResponse { Found = false };
 
-            var response = new GetEntryAsyncResponse { Found = true, Entry = entry.MapToWire(false) };
+            var response = new GetEntryAsyncResponse
+            {
+                Found = true,
+                Entry = entry.MapToWire(false),
+                EntryVersion = ServerCacheVersion.Encode(entry.CurrentVersion),
+            };
             if (entry.ExpiresUtc is { } expiresUtc)
                 response.Remaining = RemainingUntil(expiresUtc);
 
             return response;
         }
 
-        private async ValueTask<GetExpirationAsyncResponse> GetExpirationLocalAsync(GetExpirationAsyncRequest request, CancellationToken cancellationToken, ICacheRequestContext? context = null)
+        private async ValueTask<GetExpirationAsyncResponse> GetExpirationLocalAsync(
+            GetExpirationAsyncRequest request,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? context = null)
         {
             SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
             var read = await ApiForRequest(request.CacheName).GetValueWithDeadlineAsync(request.Key, cancellationToken, context).ConfigureAwait(false);
@@ -181,7 +567,25 @@ internal sealed class RoutedCacheOperations<T>
             return response;
         }
 
-        private async ValueTask<GetValueAsyncResponse> GetValueLocalAsync(GetValueAsyncRequest request, bool resp, CancellationToken cancellationToken, ICacheRequestContext? context = null)
+        private ValueTask<GetValueAsyncResponse> GetValueAsync(
+            GetValueAsyncRequest request,
+            bool resp,
+            ServerDeadlineBudget? deadlineBudget,
+            ICacheRequestContext? context,
+            CancellationToken cancellationToken) => _router.ExecuteAsync(
+            request.CacheName,
+            request.Key,
+            (Adapter: this, Request: request, Context: context, Resp: resp),
+            static (s, owner, budget, ct) => s.Adapter._forwarder.GetValueAsync(owner, s.Request, ct, s.Resp, budget, s.Context),
+            static (s, ct) => s.Adapter.GetValueLocalAsync(s.Request, s.Resp, ct, s.Context),
+            cancellationToken,
+            (deadlineBudget, context));
+
+        private async ValueTask<GetValueAsyncResponse> GetValueLocalAsync(
+            GetValueAsyncRequest request,
+            bool resp,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? context = null)
         {
             SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
             var result = await ApiForRequest(request.CacheName).GetValueAsync(request.Key, cancellationToken, context).ConfigureAwait(false);
@@ -202,301 +606,6 @@ internal sealed class RoutedCacheOperations<T>
         {
             var remaining = expiresUtc - _timeProvider.GetUtcNow().UtcDateTime;
             return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
-        }
-    }
-
-    [Immutable]
-    internal sealed class MutationOperations
-    {
-        private readonly OwnerRpcForwarder _forwarder;
-        private readonly MutationHandlers _handlers;
-        private readonly OwnerRouter _router;
-
-        internal MutationOperations(IInboundEndpointCacheOperations<T> cacheOperations, OwnerRouter router, OwnerRpcForwarder forwarder, bool replicated, IJournalCoordinator? journal)
-        {
-            _router = router;
-            _forwarder = forwarder;
-            _handlers = new MutationHandlers(cacheOperations, replicated, journal, router.KeyContext);
-        }
-
-        internal ValueTask<GetOrAddAsyncResponse> GetOrAddAsync(GetOrAddAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => _router.ExecuteAsync(
-            request.CacheName,
-            request.Key,
-            (Adapter: this, Request: request, Context: context),
-            static (s, owner, budget, ct) => s.Adapter._forwarder.GetOrAddAsync(owner, s.Request, ct, budget, s.Context),
-            static (s, ct) => s.Adapter._handlers.GetOrAddAsyncCoreAsync(s.Request, ct, s.Context),
-            cancellationToken,
-            (deadlineBudget, context));
-
-        internal ValueTask<RemoveAsyncResponse> RemoveAsync(RemoveAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => _router.ExecuteAsync(
-            request.CacheName,
-            request.Key,
-            (Adapter: this, Request: request, Context: context),
-            static (s, owner, budget, ct) => s.Adapter._forwarder.RemoveAsync(owner, s.Request, ct, budget, s.Context),
-            static (s, ct) => s.Adapter._handlers.RemoveAsyncCoreAsync(s.Request, ct, s.Context),
-            cancellationToken,
-            (deadlineBudget, context));
-
-        internal ValueTask<RemoveExpirationAsyncResponse> RemoveExpirationAsync(RemoveExpirationAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => _router.ExecuteAsync(
-            request.CacheName,
-            request.Key,
-            (Adapter: this, Request: request, Context: context),
-            static (s, owner, budget, ct) => s.Adapter._forwarder.RemoveExpirationAsync(owner, s.Request, ct, budget, s.Context),
-            static (s, ct) => s.Adapter._handlers.RemoveExpirationAsyncCoreAsync(s.Request, ct, s.Context),
-            cancellationToken,
-            (deadlineBudget, context));
-
-        internal ValueTask<SetAsyncResponse> SetDistributedAsync(SetDistributedAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) =>
-            _router.ExecuteAsync(
-                request.CacheName,
-                request.Key,
-                (Adapter: this, Request: request, Context: context, OriginalValue: request.Value),
-                static (s, owner, budget, ct) =>
-                {
-                    // The first forward takes ownership. A reroute reuses the same owned bytes.
-                    if (!s.OriginalValue.IsEmpty && s.Request.Value.Equals(s.OriginalValue))
-                        s.Request.Value = s.OriginalValue.ToArray();
-
-                    return s.Adapter._forwarder.SetDistributedAsync(owner, s.Request, ct, budget, s.Context);
-                },
-                static (s, ct) => s.Adapter._handlers.SetDistributedAsyncCoreAsync(s.Request, s.Request.Value, ct, s.Context),
-                cancellationToken,
-                (deadlineBudget, context));
-
-        internal ValueTask<SetAsyncResponse> SetEntryAsync(SetEntryAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => _router.ExecuteAsync(
-            request.CacheName,
-            request.Key,
-            (Adapter: this, Request: request, Context: context),
-            static (s, owner, budget, ct) => s.Adapter._forwarder.SetEntryAsync(owner, s.Request, ct, budget, s.Context),
-            static (s, ct) => s.Adapter._handlers.SetEntryAsyncCoreAsync(s.Request, ct, s.Context),
-            cancellationToken,
-            (deadlineBudget, context));
-
-        internal ValueTask<TouchAsyncResponse> TouchAsync(TouchAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => _router.ExecuteAsync(
-            request.CacheName,
-            request.Key,
-            (Adapter: this, Request: request, Context: context),
-            static (s, owner, budget, ct) => s.Adapter._forwarder.TouchAsync(owner, s.Request, ct, budget, s.Context),
-            static (s, ct) => s.Adapter._handlers.TouchAsyncCoreAsync(s.Request, ct, s.Context),
-            cancellationToken,
-            (deadlineBudget, context));
-
-        internal ValueTask<TryAddAsyncResponse> AddEntryIfAbsentAsync(TryAddEntryAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => _router.ExecuteAsync(
-            request.CacheName,
-            request.Key,
-            (Adapter: this, Request: request, Context: context),
-            static (s, owner, budget, ct) => s.Adapter._forwarder.AddEntryIfAbsentAsync(owner, s.Request, ct, budget, s.Context),
-            static (s, ct) => s.Adapter._handlers.AddEntryAsyncCoreAsync(s.Request, ct, s.Context),
-            cancellationToken,
-            (deadlineBudget, context));
-
-        internal ValueTask<UpdateAsyncResponse> ReplaceEntryIfPresentAsync(SetEntryAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => _router.ExecuteAsync(
-            request.CacheName,
-            request.Key,
-            (Adapter: this, Request: request, Context: context),
-            static (s, owner, budget, ct) => s.Adapter._forwarder.ReplaceEntryIfPresentAsync(owner, s.Request, ct, budget, s.Context),
-            static (s, ct) => s.Adapter._handlers.ReplaceEntryIfPresentAsync(s.Request, ct, s.Context),
-            cancellationToken,
-            (deadlineBudget, context));
-
-        internal ValueTask<UpdateAsyncResponse> UpdateAsync(UpdateAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => _router.ExecuteAsync(
-            request.CacheName,
-            request.Key,
-            (Adapter: this, Request: request, Context: context),
-            static (s, owner, budget, ct) => s.Adapter._forwarder.UpdateAsync(owner, s.Request, ct, budget, s.Context),
-            static (s, ct) => s.Adapter._handlers.UpdateAsyncCoreAsync(s.Request, ct, s.Context),
-            cancellationToken,
-            (deadlineBudget, context));
-
-        [Immutable]
-        private sealed class MutationHandlers
-        {
-            private readonly IInboundEndpointCacheOperations<T> _cacheOperations;
-
-            private readonly bool _replicated;
-            private readonly IJournalCoordinator? _journal;
-            private readonly IRoutedKeyContext? _keyValidation;
-
-            internal MutationHandlers(IInboundEndpointCacheOperations<T> cacheOperations, bool replicated, IJournalCoordinator? journal, IRoutedKeyContext? keyValidation)
-            {
-                _cacheOperations = cacheOperations;
-                _replicated = replicated;
-                _journal = journal;
-                _keyValidation = keyValidation;
-            }
-
-            internal async ValueTask<TryAddAsyncResponse> AddEntryAsyncCoreAsync(TryAddEntryAsyncRequest request, CancellationToken cancellationToken, ICacheRequestContext? context = null)
-            {
-                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
-                if (_journal != null)
-                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
-
-                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
-                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
-
-                var added = await _cacheOperations.ForCache(cacheName).TryAddEntryAsync(
-                    operationId,
-                    request.Key,
-                    request.Entry.MapFromWire<T>(),
-                    cancellationToken,
-                    context).ConfigureAwait(false);
-                return TryAddAsyncResponse.FromResult(added);
-            }
-
-            internal async ValueTask<GetOrAddAsyncResponse> GetOrAddAsyncCoreAsync(GetOrAddAsyncRequest request, CancellationToken cancellationToken, ICacheRequestContext? context = null)
-            {
-                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
-                if (_journal != null)
-                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
-
-                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
-                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
-                var api = _cacheOperations.ForCache(cacheName);
-
-                // The add runs first, with the operation id: a retry whose RPC record is gone replays the recorded outcome of the add instead
-                // of reading the value its first attempt added and answering that nothing was added. An add over a present key without a
-                // recorded outcome is refused before it reaches the journal or the replica group.
-                var entry = request.Entry.MapFromWire<T>();
-
-                // The response of an add that took effect carries no value and is known before the add is applied.
-                var (added, existing) = await api.AddOrGetAsync(operationId, request.Key, entry, cancellationToken, context)
-                                                 .ConfigureAwait(false);
-                return added
-                    ? AddedResponse()
-                    : existing.Found switch
-                    {
-                        false => new GetOrAddAsyncResponse { Added = false, Found = false },
-                        _ => new GetOrAddAsyncResponse { Added = false, Found = true, Value = ServerWireMapping.CacheValueToWire(existing.Value) },
-                    };
-            }
-
-            internal async ValueTask<RemoveAsyncResponse> RemoveAsyncCoreAsync(RemoveAsyncRequest request, CancellationToken cancellationToken, ICacheRequestContext? context = null)
-            {
-                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
-                if (_journal != null)
-                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
-
-                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
-                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
-
-                var result = await _cacheOperations.ForCache(cacheName).RemoveAsync(operationId, request.Key, cancellationToken, context)
-                                                   .ConfigureAwait(false);
-                return RemoveResponse(result);
-            }
-
-            internal async ValueTask<RemoveExpirationAsyncResponse> RemoveExpirationAsyncCoreAsync(RemoveExpirationAsyncRequest request, CancellationToken cancellationToken, ICacheRequestContext? context = null)
-            {
-                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
-                if (_journal != null)
-                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
-
-                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
-                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
-
-                var found = await _cacheOperations.ForCache(cacheName)
-                                                  .RemoveExpirationAsync(operationId, request.Key, cancellationToken, context)
-                                                  .ConfigureAwait(false);
-                return RemoveExpirationAsyncResponse.FromResult(found);
-            }
-
-            internal async ValueTask<SetAsyncResponse> SetDistributedAsyncCoreAsync(SetDistributedAsyncRequest request, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken, ICacheRequestContext? context = null)
-            {
-                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
-                if (_journal != null)
-                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
-
-                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
-                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
-                var policy = new DistributedCachePolicy(request.HasExpiresAtUnixMs ? request.ExpiresAtUnixMs : null, request.HasSlidingTicks ? request.SlidingTicks : null);
-                long? ttl = request.HasTtlTicks ? request.TtlTicks : null;
-                if (!policy.IsValid() || ttl is <= 0)
-                    throw new ServerCallException(FrameStatus.InvalidArgument, "The distributed cache expiration policy is invalid.");
-
-                var write = new DistributedCacheWrite(in policy, payload.Span, ttl);
-                if (!DistributedCacheWrite.TryGetEnvelope(write.Envelope, out T? value))
-                    throw new ServerCallException(FrameStatus.Internal, "The node cannot store distributed cache values.");
-
-                await _cacheOperations.ForCache(cacheName).SetEntryAsync(
-                    operationId,
-                    request.Key,
-                    new NodeCacheEntry<T>(value, write),
-                    cancellationToken,
-                    context).ConfigureAwait(false);
-                return SetAsyncResponse.Instance;
-            }
-
-            internal async ValueTask<SetAsyncResponse> SetEntryAsyncCoreAsync(SetEntryAsyncRequest request, CancellationToken cancellationToken, ICacheRequestContext? context = null)
-            {
-                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
-                if (_journal != null)
-                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
-
-                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
-                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
-
-                await _cacheOperations.ForCache(cacheName).SetEntryAsync(
-                    operationId,
-                    request.Key,
-                    request.Entry.MapFromWire<T>(),
-                    cancellationToken,
-                    context).ConfigureAwait(false);
-                return SetAsyncResponse.Instance;
-            }
-
-            internal async ValueTask<TouchAsyncResponse> TouchAsyncCoreAsync(TouchAsyncRequest request, CancellationToken cancellationToken, ICacheRequestContext? context = null)
-            {
-                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
-                if (_journal != null)
-                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
-
-                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
-                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
-
-                var found = await _cacheOperations.ForCache(cacheName).TouchAsync(
-                    operationId,
-                    request.Key,
-                    request.Expiration ?? MissingExpiration(),
-                    cancellationToken,
-                    context).ConfigureAwait(false);
-                return TouchAsyncResponse.FromResult(found);
-            }
-
-            internal async ValueTask<UpdateAsyncResponse> ReplaceEntryIfPresentAsync(SetEntryAsyncRequest request, CancellationToken cancellationToken, ICacheRequestContext? context = null)
-            {
-                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
-                if (_journal != null)
-                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
-
-                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
-                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
-                var replaced = await _cacheOperations.ForCache(cacheName)
-                    .TryReplaceEntryAsync(operationId, request.Key, request.Entry.MapFromWire<T>(), cancellationToken, context).ConfigureAwait(false);
-                return new UpdateAsyncResponse { Updated = replaced };
-            }
-
-            internal async ValueTask<UpdateAsyncResponse> UpdateAsyncCoreAsync(UpdateAsyncRequest request, CancellationToken cancellationToken, ICacheRequestContext? context = null)
-            {
-                var operationId = _replicated ? RpcMutationContracts.RequireOperationId(request.OperationId) : string.Empty;
-                if (_journal != null)
-                    await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
-
-                var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
-                SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
-
-                var updated = await _cacheOperations.ForCache(cacheName).UpdateAsync(
-                    operationId,
-                    request.Key,
-                    request.Entry.MapFromWire<T>().Value,
-                    cancellationToken,
-                    context).ConfigureAwait(false);
-                return UpdateAsyncResponse.FromResult(updated);
-            }
-
-            private static GetOrAddAsyncResponse AddedResponse() => new() { Added = true, Found = true };
-
-            private static RemoveAsyncResponse RemoveResponse(bool result) => RemoveAsyncResponse.FromResult(result);
-
-            private static TimeSpan MissingExpiration() => throw new ServerCallException(FrameStatus.InvalidArgument, "Missing expiration.");
         }
     }
 }

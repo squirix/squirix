@@ -6,9 +6,9 @@ namespace Squirix.Server.Adapters.Authentication;
 
 internal interface IJwtMetadataSource
 {
-    bool UseLastKnownGoodConfiguration { get; }
-
     TimeSpan LastKnownGoodLifetime { get; }
+
+    bool UseLastKnownGoodConfiguration { get; }
 
     Task<JwtMetadata> GetConfigurationAsync(CancellationToken cancellationToken);
 

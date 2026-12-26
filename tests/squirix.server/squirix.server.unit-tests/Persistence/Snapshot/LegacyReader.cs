@@ -34,11 +34,7 @@ internal sealed class LegacyReader : ISnapshotReader
         return new ValueTask<LoadResult<T>>(new LoadResult<T>(entries, idempotencyRecords, lengths));
     }
 
-    private static void AppendRecord<T>(
-        object record,
-        List<(CacheKey Key, NodeCacheEntry<T> Entry)> entries,
-        List<int?> lengths,
-        List<PersistedIdempotencyRecord> records)
+    private static void AppendRecord<T>(object record, List<(CacheKey Key, NodeCacheEntry<T> Entry)> entries, List<int?> lengths, List<PersistedIdempotencyRecord> records)
     {
         switch (record)
         {

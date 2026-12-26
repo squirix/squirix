@@ -26,6 +26,94 @@ public sealed class CallPolicyTests
 {
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
+    /// <summary>The per-attempt timeout runs on the policy clock, with no real delay.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AttemptTimeoutRunsOnPolicyClock(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var policy = new CallPolicy(clock, TimeSpan.FromHours(1), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "c-attempt-clock");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var call = policy.ExecuteAsync(static (signal, ct) => BlockUntilCanceledAsync(signal, ct), entered, CancellationToken.None).AsTask();
+        await entered.Task.WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
+        var pending = !call.IsCompleted;
+        clock.Advance(TimeSpan.FromHours(1));
+        _ = await AsyncAssert.ThrowsAnyAsync<SquirixTransportException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(pending).IsTrue();
+    }
+
+    /// <summary>Rejects new calls after BeginDrain.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BeginDrainRejectsNewCallsAsync(CancellationToken cancellationToken)
+    {
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(1), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "c-drain");
+        policy.BeginDrain();
+
+        var ex = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(
+            policy.ExecuteAsync(static (_, _) => ValueTask.FromResult(1), 0, CancellationToken.None),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await Assert.That(ex.StatusCode).IsEqualTo(CacheTransportStatusCode.Unavailable);
+    }
+
+    /// <summary>The operation budget expires on its own clock, with no real delay.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BudgetExpiresOnBudgetClock(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var policy = new CallPolicy(clock, TimeSpan.FromHours(2), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "c-budget-clock");
+        var budget = DeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + TimeSpan.FromHours(1), clock);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var call = policy.ExecuteAsync(static (signal, ct) => BlockUntilCanceledAsync(signal, ct), entered, CancellationToken.None, budget).AsTask();
+        await entered.Task.WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
+        var pending = !call.IsCompleted;
+        clock.Advance(TimeSpan.FromHours(1));
+        var ex = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(pending).IsTrue();
+        _ = await Assert.That(ex.StatusCode).IsEqualTo(CacheTransportStatusCode.DeadlineExceeded);
+    }
+
+    /// <summary>Concurrent calls on one policy expire on their own operation clocks.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ConcurrentBudgetsExpireIndependently(CancellationToken cancellationToken)
+    {
+        var initial = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var firstClock = new FakeTimeProvider(initial);
+        var secondClock = new FakeTimeProvider(initial);
+        await using var policy = new CallPolicy(new FakeTimeProvider(initial), TimeSpan.FromHours(3), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "c-concurrent-budgets");
+        var firstBudget = DeadlineBudget.Start(initial.UtcDateTime.AddHours(1), firstClock);
+        var secondBudget = DeadlineBudget.Start(initial.UtcDateTime.AddHours(2), secondClock);
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = StartBudgetCallAsync(policy, firstEntered, in firstBudget);
+        var second = StartBudgetCallAsync(policy, secondEntered, in secondBudget);
+        await Task.WhenAll(firstEntered.Task, secondEntered.Task).WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
+
+        firstClock.Advance(TimeSpan.FromHours(1));
+        var firstError = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(new ValueTask<int>(first), Bound, TimeProvider.System, cancellationToken);
+        var secondPending = !second.IsCompleted;
+        secondClock.Advance(TimeSpan.FromHours(2));
+        var secondError = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(new ValueTask<int>(second), Bound, TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(firstError.Status.Detail).IsEqualTo("Request deadline exceeded.");
+        _ = await Assert.That(secondPending).IsTrue();
+        _ = await Assert.That(secondError.Status.Detail).IsEqualTo("Request deadline exceeded.");
+        return;
+
+        static Task<int> StartBudgetCallAsync(CallPolicy policy, TaskCompletionSource entered, in DeadlineBudget budget)
+        {
+            return policy.ExecuteAsync(static (signal, ct) => BlockUntilCanceledAsync(signal, ct), entered, CancellationToken.None, budget).AsTask();
+        }
+    }
+
     /// <summary>Distinguishes an expired connect attempt from an expired operation even before the budget clock catches up.</summary>
     /// <exception cref="InvalidOperationException">The loopback listener did not expose an IP endpoint.</exception>
     /// <param name="boundedByOperation">Whether the overall operation supplies the tighter deadline.</param>
@@ -49,7 +137,9 @@ public sealed class CallPolicyTests
 
         // Deliver the connection timer first while leaving the policy's monotonic budget unspent.
         var call = policy.ExecuteTransportAsync(
-            static (state, token, _) => state.Client.GetValueAsync(new GetValueAsyncRequest(), new BinaryCallOptions(state.Deadline, token, token, BinaryCallAlarm.DueAfter(TimeSpan.Zero))),
+            static (state, token, _) => state.Client.GetValueAsync(
+                new GetValueAsyncRequest(),
+                new BinaryCallOptions(state.Deadline, token, token, BinaryCallAlarm.DueAfter(TimeSpan.Zero))),
             (Client: client, Deadline: deadline),
             budget,
             null,
@@ -58,16 +148,46 @@ public sealed class CallPolicyTests
         _ = await Assert.That(failure.StatusCode).IsEqualTo(boundedByOperation ? CacheTransportStatusCode.DeadlineExceeded : CacheTransportStatusCode.Unavailable);
     }
 
-    /// <summary>Rejects new calls after BeginDrain.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>Disposal completes whether it starts before or after the final active call exits.</summary>
+    /// <param name="disposeWhileActive">Whether disposal starts while the call is suspended.</param>
     [Test]
-    public async Task BeginDrainRejectsNewCallsAsync(CancellationToken cancellationToken)
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DisposalCompletesAroundFinalExit(bool disposeWhileActive)
     {
-        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(1), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "c-drain");
-        policy.BeginDrain();
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromMinutes(1), peer: "c-dispose-final-exit");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var call = StartCallAsync(policy, entered, release);
+        await entered.Task.WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
 
-        var ex = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(policy.ExecuteAsync(static (_, _) => ValueTask.FromResult(1), 0, CancellationToken.None), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(ex.StatusCode).IsEqualTo(CacheTransportStatusCode.Unavailable);
+        if (!disposeWhileActive)
+        {
+            _ = release.TrySetResult();
+            _ = await call.WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
+        }
+
+        var disposal = policy.DisposeAsync().AsTask();
+        var waitedForCall = !disposal.IsCompleted;
+        _ = release.TrySetResult();
+        var result = await call.WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
+        await disposal.WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
+        _ = await Assert.That(result).IsEqualTo(7);
+        _ = await Assert.That(waitedForCall).IsEqualTo(disposeWhileActive);
+        return;
+
+        static Task<int> StartCallAsync(CallPolicy policy, TaskCompletionSource entered, TaskCompletionSource release)
+        {
+            return policy.ExecuteAsync(
+                static async (gates, ct) =>
+                {
+                    _ = gates.Entered.TrySetResult();
+                    await gates.Release.Task.WaitAsync(ct).ConfigureAwait(false);
+                    return 7;
+                },
+                (Entered: entered, Release: release),
+                CancellationToken.None).AsTask();
+        }
     }
 
     /// <summary>
@@ -115,79 +235,28 @@ public sealed class CallPolicyTests
         }
     }
 
-    /// <summary>Disposal completes whether it starts before or after the final active call exits.</summary>
-    /// <param name="disposeWhileActive">Whether disposal starts while the call is suspended.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task DisposalCompletesAroundFinalExit(bool disposeWhileActive)
-    {
-        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromMinutes(1), peer: "c-dispose-final-exit");
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var call = StartCallAsync(policy, entered, release);
-        await entered.Task.WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
-
-        if (!disposeWhileActive)
-        {
-            _ = release.TrySetResult();
-            _ = await call.WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
-        }
-
-        var disposal = policy.DisposeAsync().AsTask();
-        var waitedForCall = !disposal.IsCompleted;
-        _ = release.TrySetResult();
-        var result = await call.WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
-        await disposal.WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
-        _ = await Assert.That(result).IsEqualTo(7);
-        _ = await Assert.That(waitedForCall).IsEqualTo(disposeWhileActive);
-        return;
-
-        static Task<int> StartCallAsync(CallPolicy policy, TaskCompletionSource entered, TaskCompletionSource release)
-        {
-            return policy.ExecuteAsync(
-                static async (gates, ct) =>
-                {
-                    _ = gates.Entered.TrySetResult();
-                    await gates.Release.Task.WaitAsync(ct).ConfigureAwait(false);
-                    return 7;
-                },
-                (Entered: entered, Release: release),
-                CancellationToken.None).AsTask();
-        }
-    }
-
-    /// <summary>The operation budget expires on its own clock, with no real delay.</summary>
+    /// <summary>Stops on non-retryable Rpc status.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task BudgetExpiresOnBudgetClock(CancellationToken cancellationToken)
+    public async Task ExecuteAsyncStopsNonRetryableRpcAsync(CancellationToken cancellationToken)
     {
-        var clock = new FakeTimeProvider(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        await using var policy = new CallPolicy(clock, TimeSpan.FromHours(2), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "c-budget-clock");
-        var budget = DeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + TimeSpan.FromHours(1), clock);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var call = policy.ExecuteAsync(static (signal, ct) => BlockUntilCanceledAsync(signal, ct), entered, CancellationToken.None, budget).AsTask();
-        await entered.Task.WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
-        var pending = !call.IsCompleted;
-        clock.Advance(TimeSpan.FromHours(1));
-        var ex = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(pending).IsTrue();
-        _ = await Assert.That(ex.StatusCode).IsEqualTo(CacheTransportStatusCode.DeadlineExceeded);
-    }
-
-    /// <summary>The deadline handed to gRPC is the remaining budget from the current time of the budget clock.</summary>
-    [Test]
-    public async Task ForwardDeadlineFollowsBudget()
-    {
-        var clock = new FakeTimeProvider(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        var budget = DeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + TimeSpan.FromHours(1), clock);
-        clock.Advance(TimeSpan.FromMinutes(10));
-
-        var expected = clock.GetUtcNow().UtcDateTime + TimeSpan.FromMinutes(50);
-
-        _ = await Assert.That(budget.ForwardDeadlineUtc).IsEqualTo(expected);
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(1), 3, TimeSpan.Zero, TimeSpan.Zero, peer: "c-rpc-stop");
+        var box = new IntBox();
+        var ex = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(
+            policy.ExecuteAsync(
+                static (counter, cancellationToken) =>
+                {
+                    _ = cancellationToken;
+                    _ = counter.Increment();
+                    return ValueTask.FromException<int>(new SquirixTransportException(new CallStatus(CacheTransportStatusCode.InvalidArgument, "bad")));
+                },
+                box,
+                CancellationToken.None),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await Assert.That(ex.StatusCode).IsEqualTo(CacheTransportStatusCode.InvalidArgument);
+        _ = await Assert.That(box.Count).IsEqualTo(1);
     }
 
     /// <summary>The forwarded deadline never lies in the past: once the budget is spent it is the current time of the clock.</summary>
@@ -201,22 +270,17 @@ public sealed class CallPolicyTests
         _ = await Assert.That(budget.ForwardDeadlineUtc).IsEqualTo(clock.GetUtcNow().UtcDateTime);
     }
 
-    /// <summary>The per-attempt timeout runs on the policy clock, with no real delay.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>The deadline handed to gRPC is the remaining budget from the current time of the budget clock.</summary>
     [Test]
-    public async Task AttemptTimeoutRunsOnPolicyClock(CancellationToken cancellationToken)
+    public async Task ForwardDeadlineFollowsBudget()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        await using var policy = new CallPolicy(clock, TimeSpan.FromHours(1), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "c-attempt-clock");
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var budget = DeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + TimeSpan.FromHours(1), clock);
+        clock.Advance(TimeSpan.FromMinutes(10));
 
-        var call = policy.ExecuteAsync(static (signal, ct) => BlockUntilCanceledAsync(signal, ct), entered, CancellationToken.None).AsTask();
-        await entered.Task.WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
-        var pending = !call.IsCompleted;
-        clock.Advance(TimeSpan.FromHours(1));
-        _ = await AsyncAssert.ThrowsAnyAsync<SquirixTransportException, int>(new ValueTask<int>(call), Bound, TimeProvider.System, cancellationToken);
+        var expected = clock.GetUtcNow().UtcDateTime + TimeSpan.FromMinutes(50);
 
-        _ = await Assert.That(pending).IsTrue();
+        _ = await Assert.That(budget.ForwardDeadlineUtc).IsEqualTo(expected);
     }
 
     /// <summary>The operation budget and attempt timeout keep their own clocks and failure causes across suspension.</summary>
@@ -248,91 +312,6 @@ public sealed class CallPolicyTests
         _ = await Assert.That(error.Status.Detail).IsEqualTo(expireBudget ? "Request deadline exceeded." : "All attempts timed out.");
     }
 
-    /// <summary>Concurrent calls on one policy expire on their own operation clocks.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ConcurrentBudgetsExpireIndependently(CancellationToken cancellationToken)
-    {
-        var initial = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        var firstClock = new FakeTimeProvider(initial);
-        var secondClock = new FakeTimeProvider(initial);
-        await using var policy = new CallPolicy(new FakeTimeProvider(initial), TimeSpan.FromHours(3), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "c-concurrent-budgets");
-        var firstBudget = DeadlineBudget.Start(initial.UtcDateTime.AddHours(1), firstClock);
-        var secondBudget = DeadlineBudget.Start(initial.UtcDateTime.AddHours(2), secondClock);
-        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var first = StartBudgetCallAsync(policy, firstEntered, in firstBudget);
-        var second = StartBudgetCallAsync(policy, secondEntered, in secondBudget);
-        await Task.WhenAll(firstEntered.Task, secondEntered.Task).WaitAsync(Bound, TimeProvider.System, CancellationToken.None);
-
-        firstClock.Advance(TimeSpan.FromHours(1));
-        var firstError = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(new ValueTask<int>(first), Bound, TimeProvider.System, cancellationToken);
-        var secondPending = !second.IsCompleted;
-        secondClock.Advance(TimeSpan.FromHours(2));
-        var secondError = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(new ValueTask<int>(second), Bound, TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(firstError.Status.Detail).IsEqualTo("Request deadline exceeded.");
-        _ = await Assert.That(secondPending).IsTrue();
-        _ = await Assert.That(secondError.Status.Detail).IsEqualTo("Request deadline exceeded.");
-        return;
-
-        static Task<int> StartBudgetCallAsync(CallPolicy policy, TaskCompletionSource entered, in DeadlineBudget budget)
-        {
-            return policy.ExecuteAsync(static (signal, ct) => BlockUntilCanceledAsync(signal, ct), entered, CancellationToken.None, budget).AsTask();
-        }
-    }
-
-    /// <summary>Stops on non-retryable Rpc status.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ExecuteAsyncStopsNonRetryableRpcAsync(CancellationToken cancellationToken)
-    {
-        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(1), 3, TimeSpan.Zero, TimeSpan.Zero, peer: "c-rpc-stop");
-        var box = new IntBox();
-        var ex = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(
-            policy.ExecuteAsync(
-                static (counter, cancellationToken) =>
-                {
-                    _ = cancellationToken;
-                    _ = counter.Increment();
-                    return ValueTask.FromException<int>(new SquirixTransportException(new CallStatus(CacheTransportStatusCode.InvalidArgument, "bad")));
-                },
-                box,
-                CancellationToken.None),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-        _ = await Assert.That(ex.StatusCode).IsEqualTo(CacheTransportStatusCode.InvalidArgument);
-        _ = await Assert.That(box.Count).IsEqualTo(1);
-    }
-
-    /// <summary>Retries a transient failure and returns the second attempt's result.</summary>
-    /// <param name="status">The gRPC status, or null to inject an HTTP transport error.</param>
-    /// <param name="reason">The expected retry metric label.</param>
-    [Test]
-    [Arguments(CacheTransportStatusCode.Unavailable, "unavailable")]
-    [Arguments(CacheTransportStatusCode.Internal, "internal")]
-    [Arguments(CacheTransportStatusCode.ResourceExhausted, "resource_exhausted")]
-    [Arguments(CacheTransportStatusCode.Cancelled, "canceled")]
-    [Arguments(CacheTransportStatusCode.DeadlineExceeded, "deadline_exceeded")]
-    [Arguments(null, "http_request")]
-    public async Task RetriesTransientFailureAsync(CacheTransportStatusCode? status, string reason)
-    {
-        using var sink = new MeasurementSink(MeterRegistry.Meter);
-        var peer = $"c-transient-{Guid.NewGuid():N}";
-        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(1), 2, TimeSpan.Zero, TimeSpan.Zero, peer: peer);
-        var box = new IntBox();
-        Exception error = status is { } code ? new SquirixTransportException(new CallStatus(code, "transient")) : new HttpRequestException("down");
-        var value = await policy.ExecuteAsync(
-            static (state, _) => state.Counter.Increment() == 1 ? ValueTask.FromException<int>(state.Error) : new ValueTask<int>(8),
-            (Counter: box, Error: error),
-            CancellationToken.None);
-
-        _ = await Assert.That(value).IsEqualTo(8);
-        _ = await Assert.That(box.Count).IsEqualTo(2);
-        _ = await Assert.That(sink.HasEvent("squirix_call_policy_retries_total", ("peer", peer), ("reason", reason))).IsTrue();
-    }
-
     /// <summary>A payload limit rejection remains terminal even though temporary resource exhaustion is retryable.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -340,7 +319,10 @@ public sealed class CallPolicyTests
     {
         var error = new BinaryCallError { Detail = "Payload size limit is 33554432 bytes." };
         error.Trailers.Add(new BinaryCallError.Types.Trailer { Key = Frames.ErrorCodeTrailer, Text = Frames.PayloadTooLargeCode });
-        var rpc = BinaryClientProtocol.ParseReply(SetAsyncResponse.Parser, Unsafe.BitCast<CacheTransportStatusCode, int>(CacheTransportStatusCode.ResourceExhausted), error.ToByteArray());
+        var rpc = BinaryClientProtocol.ParseReply(
+            SetAsyncResponse.Parser,
+            Unsafe.BitCast<CacheTransportStatusCode, int>(CacheTransportStatusCode.ResourceExhausted),
+            error.ToByteArray());
         var box = new IntBox();
         await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(1), 3, TimeSpan.Zero, TimeSpan.Zero);
         var call = policy.ExecuteAsync(
@@ -390,13 +372,51 @@ public sealed class CallPolicyTests
         _ = await Assert.That(ex.StatusCode).IsEqualTo(CacheTransportStatusCode.Unavailable);
     }
 
+    /// <summary>Retries a transient failure and returns the second attempt's result.</summary>
+    /// <param name="status">The gRPC status, or null to inject an HTTP transport error.</param>
+    /// <param name="reason">The expected retry metric label.</param>
+    [Test]
+    [Arguments(CacheTransportStatusCode.Unavailable, "unavailable")]
+    [Arguments(CacheTransportStatusCode.Internal, "internal")]
+    [Arguments(CacheTransportStatusCode.ResourceExhausted, "resource_exhausted")]
+    [Arguments(CacheTransportStatusCode.Cancelled, "canceled")]
+    [Arguments(CacheTransportStatusCode.DeadlineExceeded, "deadline_exceeded")]
+    [Arguments(null, "http_request")]
+    public async Task RetriesTransientFailureAsync(CacheTransportStatusCode? status, string reason)
+    {
+        using var sink = new MeasurementSink(MeterRegistry.Meter);
+        var peer = $"c-transient-{Guid.NewGuid():N}";
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(1), 2, TimeSpan.Zero, TimeSpan.Zero, peer: peer);
+        var box = new IntBox();
+        Exception error = status is { } code ? new SquirixTransportException(new CallStatus(code, "transient")) : new HttpRequestException("down");
+        var value = await policy.ExecuteAsync(
+            static (state, _) => state.Counter.Increment() == 1 ? ValueTask.FromException<int>(state.Error) : new ValueTask<int>(8),
+            (Counter: box, Error: error),
+            CancellationToken.None);
+
+        _ = await Assert.That(value).IsEqualTo(8);
+        _ = await Assert.That(box.Count).IsEqualTo(2);
+        _ = await Assert.That(sink.HasEvent("squirix_call_policy_retries_total", ("peer", peer), ("reason", reason))).IsTrue();
+    }
+
     /// <summary>Stops on HttpRequestException when maxAttempts is 1.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task StopsHttpWhenMaxAttemptsIsOneAsync(CancellationToken cancellationToken)
     {
         await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(1), 1, TimeSpan.Zero, TimeSpan.Zero, peer: "c-http-stop");
-        _ = await AsyncAssert.ThrowsAsync<HttpRequestException, int>(policy.ExecuteAsync(static (_, _) => ValueTask.FromException<int>(new HttpRequestException("boom")), 0, CancellationToken.None), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await AsyncAssert.ThrowsAsync<HttpRequestException, int>(
+            policy.ExecuteAsync(static (_, _) => ValueTask.FromException<int>(new HttpRequestException("boom")), 0, CancellationToken.None),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+    }
+
+    private static async ValueTask<int> BlockUntilCanceledAsync(TaskCompletionSource entered, CancellationToken cancellationToken)
+    {
+        _ = entered.TrySetResult();
+        await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, cancellationToken).ConfigureAwait(false);
+        return 0;
     }
 
     private static async Task HammerExecuteUntilDisposedAsync(
@@ -440,13 +460,7 @@ public sealed class CallPolicyTests
         }
     }
 
-    private static Task[] StartHammerCallers(
-        CallPolicy policy,
-        ManualResetEventSlim drained,
-        ConcurrentQueue<string> faults,
-        Task startGate,
-        int count,
-        out Task[] callers)
+    private static Task[] StartHammerCallers(CallPolicy policy, ManualResetEventSlim drained, ConcurrentQueue<string> faults, Task startGate, int count, out Task[] callers)
     {
         var started = new Task[count];
         callers = new Task[count];
@@ -467,13 +481,6 @@ public sealed class CallPolicyTests
                 TaskCreationOptions.LongRunning,
                 TaskScheduler.Default).Unwrap();
         }
-    }
-
-    private static async ValueTask<int> BlockUntilCanceledAsync(TaskCompletionSource entered, CancellationToken cancellationToken)
-    {
-        _ = entered.TrySetResult();
-        await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, cancellationToken).ConfigureAwait(false);
-        return 0;
     }
 
     [Immutable]

@@ -13,6 +13,12 @@ internal static class CallPolicyMetrics
     private static readonly Histogram1Label QueueWaitSeconds = new(MeterRegistry.Meter.CreateHistogram<double>("squirix_call_policy_queue_wait_seconds"), "peer");
     private static readonly Counter2Labels RetriesTotal = new(MeterRegistry.Meter.CreateCounter<long>("squirix_call_policy_retries_total"), "peer", "reason");
 
+    internal static void FinishQueueWait(string peer, long started)
+    {
+        if (QueueWaitSeconds.Histogram.Enabled)
+            QueueWaitSeconds.Observe(peer, Stopwatch.GetElapsedTime(started));
+    }
+
     internal static void IncrementBackoffLabel(string peer, int increment) => BackoffsTotal.Add(peer, increment);
 
     internal static void IncrementDrainRejectsTotal(string peer, int increment) => DrainRejectsTotal.Add(peer, increment);
@@ -22,12 +28,6 @@ internal static class CallPolicyMetrics
     internal static void ObserveBackoffSeconds(string peer, TimeSpan value) => BackoffSeconds.Observe(peer, value);
 
     internal static long StartQueueWait() => Stopwatch.GetTimestamp();
-
-    internal static void FinishQueueWait(string peer, long started)
-    {
-        if (QueueWaitSeconds.Histogram.Enabled)
-            QueueWaitSeconds.Observe(peer, Stopwatch.GetElapsedTime(started));
-    }
 
     [Immutable]
     private sealed record Counter1Label(Counter<long> Counter, string Key1)

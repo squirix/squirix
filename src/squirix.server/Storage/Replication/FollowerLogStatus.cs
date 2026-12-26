@@ -36,6 +36,9 @@ internal readonly record struct FollowerLogStatus(
     /// <summary>Gets the highest commit index this copy knows: the durable one, or the announced one when it is higher.</summary>
     internal ulong EffectiveCommitIndex => Math.Max(CommitIndex, CommitHint);
 
+    /// <summary>Gets the latest durable voting entry, including the uncommitted suffix.</summary>
+    internal ReplicaVotingRecord? VotingConfiguration { get; init; }
+
     /// <summary>Checks whether a candidate may not cast its own vote in a term over this log.</summary>
     /// <param name="term">The candidate term.</param>
     /// <returns><see langword="true" /> when the log reached the term, is not ready, or its copy is not complete.</returns>

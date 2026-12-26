@@ -99,6 +99,10 @@ public sealed class LoadEquivalenceTests : IsolatedStorageTestBase
     private async Task<string> WriteMixedAsync(CancellationToken cancellationToken)
     {
         var writer = new SnapshotWriter(Dir);
-        return await writer.WriteAsync(writer.AllocateIndex(0), LoadSupport.BuildItems(SmallEntryCount, LoadSupport.LargeValueLength), LoadSupport.BuildIdempotency(), cancellationToken);
+        return await writer.WriteAsync(
+            writer.AllocateIndex(0),
+            LoadSupport.BuildItems(SmallEntryCount, LoadSupport.LargeValueLength),
+            LoadSupport.BuildIdempotency(),
+            cancellationToken);
     }
 }

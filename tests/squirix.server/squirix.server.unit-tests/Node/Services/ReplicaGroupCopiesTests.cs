@@ -26,87 +26,6 @@ public sealed class ReplicaGroupCopiesTests : ServerUnitTestBase
     /// <summary>The entries in the leader's log, all committed, when the unverified copy is listed.</summary>
     private const ulong LogLength = 5UL;
 
-    /// <summary>
-    /// Verifies the leader reads each other copy's lag from the acknowledgements of the running coordinator, so a follower that acknowledged the
-    /// writes is not behind, and that its quorum follows the copies that count.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LeaderListsCopiesWithLag(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-copies-lag");
-        await SeededLogs.SeedGroupsAsync(dir, ["node-a"], cancellationToken);
-        await using var registry = CreateRegistry(dir, CreateTopology(3));
-        await registry.OpenAsync(cancellationToken);
-        _ = registry.TryGetLog("node-a", out var log);
-        var entry = new FollowerLogEntry(1, 1, ReadOnlyMemory<byte>.Of(1, 2, 3));
-        _ = await log!.AppendAsync(new FollowerLogAppendRequest("node-a", 1, 0, 0, 0, ReadOnlyMemory<FollowerLogEntry>.Of(entry)), cancellationToken);
-        var eligibility = registry.EligibilityFor("node-a");
-        var idempotency = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
-
-        // Node-b acknowledges the entry at once; node-c is held back, so the commit completes on the majority of the leader and node-b.
-        var pipeline = new FirstFollowerPipeline();
-        await using var coordinator = new ReplicaCommitCoordinator(new ReplicaCommitCoordinatorOptions(3, 0, 0, 2), pipeline, ReplicaFaultHooks.CreateNoOp(), idempotency, eligibility)
-        {
-            ObserveTimeProvider = TimeProvider.System,
-            BudgetTimeProvider = TimeProvider.System,
-        };
-        var source = new ReplicaGroupStatusSource(registry, CreateTopology(3), new MtlsOptions(), new ThreeNodeGroupLocator(), _ => coordinator, "node-a");
-        var before = (await source.GetSnapshotsAsync(cancellationToken))[0];
-
-        _ = await coordinator.CommitAsync(Mutation(), TimeSpan.FromSeconds(5), cancellationToken);
-        var committed = (await source.GetSnapshotsAsync(cancellationToken))[0];
-        eligibility.Forget(2);
-        var mixed = (await source.GetSnapshotsAsync(cancellationToken))[0];
-        eligibility.Forget(1);
-        var lost = (await source.GetSnapshotsAsync(cancellationToken))[0];
-        pipeline.Release();
-
-        _ = await Assert.That((committed.ReportsCopies, committed.HasAuthority, committed.WriteQuorumAvailable)).IsEqualTo((true, true, true));
-        await SequenceAssert.EqualAsync(
-            [new ReplicaPeerStatus("node-b", "ready", 1), new ReplicaPeerStatus("node-c", "ready", 1)],
-            before.Peers);
-        await SequenceAssert.EqualAsync(
-            [new ReplicaPeerStatus("node-b", "ready", 0), new ReplicaPeerStatus("node-c", "ready", 1)],
-            committed.Peers);
-        await SequenceAssert.EqualAsync(
-            [new ReplicaPeerStatus("node-b", "ready", 0), new ReplicaPeerStatus("node-c", "catching-up", 1)],
-            mixed.Peers);
-        _ = await Assert.That(mixed.WriteQuorumAvailable).IsTrue();
-        _ = await Assert.That(lost.WriteQuorumAvailable).IsFalse();
-    }
-
-    /// <summary>Verifies a copy that is not ready counts its lag from its verified report, not from the commit index the coordinator started at.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task UnverifiedCopyLagsByWholeLog(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-copies-unverified");
-        await SeededLogs.SeedGroupsAsync(dir, ["node-a"], cancellationToken);
-        await using var registry = CreateRegistry(dir, CreateTopology(3));
-        await registry.OpenAsync(cancellationToken);
-        _ = registry.TryGetLog("node-a", out var log);
-        var entries = new FollowerLogEntry[LogLength];
-        for (var index = 1UL; index <= LogLength; index++)
-            entries[index - 1] = new FollowerLogEntry(index, 1, ReadOnlyMemory<byte>.Of(1, 2, 3));
-        _ = await log!.AppendAsync(new FollowerLogAppendRequest("node-a", 1, 0, 0, 0, ReadOnlyMemory<FollowerLogEntry>.Of(entries)), cancellationToken);
-        var eligibility = registry.EligibilityFor("node-a");
-        eligibility.Forget(2);
-        var idempotency = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
-        await using var coordinator = new ReplicaCommitCoordinator(new ReplicaCommitCoordinatorOptions(3, LogLength, LogLength, 2), new FirstFollowerPipeline(), ReplicaFaultHooks.CreateNoOp(), idempotency, eligibility)
-        {
-            ObserveTimeProvider = TimeProvider.System,
-            BudgetTimeProvider = TimeProvider.System,
-        };
-        var source = new ReplicaGroupStatusSource(registry, CreateTopology(3), new MtlsOptions(), new ThreeNodeGroupLocator(), _ => coordinator, "node-a");
-
-        var snapshot = (await source.GetSnapshotsAsync(cancellationToken))[0];
-
-        await SequenceAssert.EqualAsync(
-            [new ReplicaPeerStatus("node-b", "ready", 0), new ReplicaPeerStatus("node-c", "catching-up", LogLength)],
-            snapshot.Peers);
-    }
-
     /// <summary>Verifies a follower lists no copies, and a leader lists them only once its coordinator runs.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -116,7 +35,11 @@ public sealed class ReplicaGroupCopiesTests : ServerUnitTestBase
         await using var registry = CreateRegistry(dir, CreateTopology(3));
         await registry.OpenAsync(cancellationToken);
         var idempotency = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
-        await using var coordinator = new ReplicaCommitCoordinator(new ReplicaCommitCoordinatorOptions(3, 0, 0, 2), new FirstFollowerPipeline(), ReplicaFaultHooks.CreateNoOp(), idempotency)
+        await using var coordinator = new ReplicaCommitCoordinator(
+            new ReplicaCommitCoordinatorOptions(3, 0, 0, 2),
+            new FirstFollowerPipeline(),
+            ReplicaFaultHooks.CreateNoOp(),
+            idempotency)
         {
             ObserveTimeProvider = TimeProvider.System,
             BudgetTimeProvider = TimeProvider.System,
@@ -142,11 +65,126 @@ public sealed class ReplicaGroupCopiesTests : ServerUnitTestBase
         _ = await Assert.That((leading.Peers.Count, leading.HasAuthority)).IsEqualTo((2, true));
     }
 
-    private static PreparedReplicaMutation Mutation() => new(
-        new ReplicaOperationIdentity("node-a", "client", "123456789abcdef0123456789abcdef0", new byte[] { 1 }),
-        1,
-        1,
-        new ReplicaMutationPayload(new byte[] { 2 }, new byte[] { 3 }, 1));
+    /// <summary>Reports the in-flight union and both ready majorities even while the catalog still names the old voters.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task JointLeaderReportsItsDurableReplicaTable(CancellationToken token)
+    {
+        using var dir = new TempDirectory("squirix-copies-joint");
+        await SeededLogs.SeedGroupsAsync(dir, ["node-a"], token);
+        var topology = CreateTopology(3);
+        await using var registry = CreateRegistry(dir, topology);
+        await registry.OpenAsync(token);
+        var voting = new ReplicaVotingConfiguration(4, 0b0111, 0b1011);
+        var record = new ReplicaVotingRecord(1, 1, ["node-a", "node-b", "node-c", "node-d"], in voting);
+        var eligibility = registry.ConfigureEligibility("node-a", record);
+        var progress = new ReplicaProgress(1, 0, 0, 0, registry.TopologyFingerprint, topology.ConfigurationGeneration);
+        _ = eligibility.TryMarkReady(0, in progress);
+        _ = eligibility.TryMarkReady(1, in progress);
+        var idempotency = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
+        await using var coordinator = new ReplicaCommitCoordinator(
+            new ReplicaCommitCoordinatorOptions(4, 0, 0, 2) { Voting = voting },
+            new FirstFollowerPipeline(),
+            ReplicaFaultHooks.CreateNoOp(),
+            idempotency,
+            eligibility)
+        {
+            ObserveTimeProvider = TimeProvider.System,
+            BudgetTimeProvider = TimeProvider.System,
+            VotingRecord = record,
+        };
+        var source = new ReplicaGroupStatusSource(registry, topology, new MtlsOptions(), new ThreeNodeGroupLocator(), _ => coordinator, "node-a");
+
+        var snapshot = (await source.GetSnapshotsAsync(token))[0];
+
+        await SequenceAssert.EqualAsync(
+            [new ReplicaPeerStatus("node-b", "ready", 0), new ReplicaPeerStatus("node-c", "recovering", 0), new ReplicaPeerStatus("node-d", "recovering", 0)],
+            snapshot.Peers);
+        _ = await Assert.That(snapshot.WriteQuorumAvailable).IsTrue();
+    }
+
+    /// <summary>
+    /// Verifies the leader reads each other copy's lag from the acknowledgements of the running coordinator, so a follower that acknowledged the
+    /// writes is not behind, and that its quorum follows the copies that count.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LeaderListsCopiesWithLag(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-copies-lag");
+        await SeededLogs.SeedGroupsAsync(dir, ["node-a"], cancellationToken);
+        await using var registry = CreateRegistry(dir, CreateTopology(3));
+        await registry.OpenAsync(cancellationToken);
+        _ = registry.TryGetLog("node-a", out var log);
+        var entry = new FollowerLogEntry(1, 1, ReadOnlyMemory<byte>.Of(1, 2, 3));
+        _ = await log!.AppendAsync(new FollowerLogAppendRequest("node-a", 1, 0, 0, 0, ReadOnlyMemory<FollowerLogEntry>.Of(entry)), cancellationToken);
+        var eligibility = registry.EligibilityFor("node-a");
+        var idempotency = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
+
+        // Node-b acknowledges the entry at once; node-c is held back, so the commit completes on the majority of the leader and node-b.
+        var pipeline = new FirstFollowerPipeline();
+        await using var coordinator = new ReplicaCommitCoordinator(
+            new ReplicaCommitCoordinatorOptions(3, 0, 0, 2),
+            pipeline,
+            ReplicaFaultHooks.CreateNoOp(),
+            idempotency,
+            eligibility)
+        {
+            ObserveTimeProvider = TimeProvider.System,
+            BudgetTimeProvider = TimeProvider.System,
+        };
+        var source = new ReplicaGroupStatusSource(registry, CreateTopology(3), new MtlsOptions(), new ThreeNodeGroupLocator(), _ => coordinator, "node-a");
+        var before = (await source.GetSnapshotsAsync(cancellationToken))[0];
+
+        _ = await coordinator.CommitAsync(Mutation(), TimeSpan.FromSeconds(5), cancellationToken);
+        var committed = (await source.GetSnapshotsAsync(cancellationToken))[0];
+        eligibility.Forget(2);
+        var mixed = (await source.GetSnapshotsAsync(cancellationToken))[0];
+        eligibility.Forget(1);
+        var lost = (await source.GetSnapshotsAsync(cancellationToken))[0];
+        pipeline.Release();
+
+        _ = await Assert.That((committed.ReportsCopies, committed.HasAuthority, committed.WriteQuorumAvailable)).IsEqualTo((true, true, true));
+        await SequenceAssert.EqualAsync([new ReplicaPeerStatus("node-b", "ready", 1), new ReplicaPeerStatus("node-c", "ready", 1)], before.Peers);
+        await SequenceAssert.EqualAsync([new ReplicaPeerStatus("node-b", "ready", 0), new ReplicaPeerStatus("node-c", "ready", 1)], committed.Peers);
+        await SequenceAssert.EqualAsync([new ReplicaPeerStatus("node-b", "ready", 0), new ReplicaPeerStatus("node-c", "catching-up", 1)], mixed.Peers);
+        _ = await Assert.That(mixed.WriteQuorumAvailable).IsTrue();
+        _ = await Assert.That(lost.WriteQuorumAvailable).IsFalse();
+    }
+
+    /// <summary>Verifies a copy that is not ready counts its lag from its verified report, not from the commit index the coordinator started at.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UnverifiedCopyLagsByWholeLog(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-copies-unverified");
+        await SeededLogs.SeedGroupsAsync(dir, ["node-a"], cancellationToken);
+        await using var registry = CreateRegistry(dir, CreateTopology(3));
+        await registry.OpenAsync(cancellationToken);
+        _ = registry.TryGetLog("node-a", out var log);
+        var entries = new FollowerLogEntry[LogLength];
+        for (var index = 1UL; index <= LogLength; index++)
+            entries[index - 1] = new FollowerLogEntry(index, 1, ReadOnlyMemory<byte>.Of(1, 2, 3));
+        _ = await log!.AppendAsync(new FollowerLogAppendRequest("node-a", 1, 0, 0, 0, ReadOnlyMemory<FollowerLogEntry>.Of(entries)), cancellationToken);
+        var eligibility = registry.EligibilityFor("node-a");
+        eligibility.Forget(2);
+        var idempotency = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
+        await using var coordinator = new ReplicaCommitCoordinator(
+            new ReplicaCommitCoordinatorOptions(3, LogLength, LogLength, 2),
+            new FirstFollowerPipeline(),
+            ReplicaFaultHooks.CreateNoOp(),
+            idempotency,
+            eligibility)
+        {
+            ObserveTimeProvider = TimeProvider.System,
+            BudgetTimeProvider = TimeProvider.System,
+        };
+        var source = new ReplicaGroupStatusSource(registry, CreateTopology(3), new MtlsOptions(), new ThreeNodeGroupLocator(), _ => coordinator, "node-a");
+
+        var snapshot = (await source.GetSnapshotsAsync(cancellationToken))[0];
+
+        await SequenceAssert.EqualAsync([new ReplicaPeerStatus("node-b", "ready", 0), new ReplicaPeerStatus("node-c", "catching-up", LogLength)], snapshot.Peers);
+    }
 
     private static ReplicaGroupRegistry CreateRegistry(string dir, TopologyOptions topology)
     {
@@ -164,14 +202,21 @@ public sealed class ReplicaGroupCopiesTests : ServerUnitTestBase
         };
     }
 
-    private static TopologyOptions CreateTopology(int replicaCount, bool automaticFailover = false) => new([new ServerPeer { NodeId = "node-a", Uri = new Uri("https://localhost:6131") }])
-    {
-        ClusterId = "copies-c",
-        NodeId = "node-a",
-        Uri = new Uri("https://localhost:6131"),
-        ReplicaCount = replicaCount,
-        AutomaticFailoverEnabled = automaticFailover,
-    };
+    private static TopologyOptions CreateTopology(int replicaCount, bool automaticFailover = false) =>
+        new([new ServerPeer { NodeId = "node-a", Uri = new Uri("https://localhost:6131") }])
+        {
+            ClusterId = "copies-c",
+            NodeId = "node-a",
+            Uri = new Uri("https://localhost:6131"),
+            ReplicaCount = replicaCount,
+            AutomaticFailoverEnabled = automaticFailover,
+        };
+
+    private static PreparedReplicaMutation Mutation() => new(
+        new ReplicaOperationIdentity("node-a", "client", "123456789abcdef0123456789abcdef0", new byte[] { 1 }),
+        1,
+        1,
+        new ReplicaMutationPayload(new byte[] { 2 }, new byte[] { 3 }, 1));
 
     /// <summary>Commit pipeline whose second slot acknowledges every entry at once and whose other followers answer only once released.</summary>
     private sealed class FirstFollowerPipeline : IReplicaCommitPipeline

@@ -41,21 +41,16 @@ internal static class StallAnalysis
         return result;
     }
 
-    private static void MeasureThroughput(StallCellResult result, double[] okTimes, double stallStartMs, double stallEndMs)
+    private static int CountBetween(double[] sorted, double fromMs, double toMs)
     {
-        var baselineSeconds = Math.Max((stallStartMs - BaselineFromMs) / 1000.0, 0.001);
-        result.BaselineOps = CountBetween(okTimes, BaselineFromMs, stallStartMs) / baselineSeconds;
-        var lastStart = stallEndMs + (result.Cell.PostSeconds * 1000.0) - 1000;
-        for (var t = stallEndMs; t < lastStart; t += 50)
+        var count = 0;
+        foreach (var value in sorted)
         {
-            var first = CountBetween(okTimes, t, t + 500) / 0.5;
-            var second = CountBetween(okTimes, t + 500, t + 1000) / 0.5;
-            if (first < 0.8 * result.BaselineOps || second < 0.8 * result.BaselineOps)
-                continue;
-
-            result.RecoveryMs = t - stallEndMs;
-            return;
+            if (value >= fromMs && value < toMs)
+                count++;
         }
+
+        return count;
     }
 
     private static void MeasureDrain(StallCellResult result, List<StallSample> timeline, double stallEndMs)
@@ -67,6 +62,16 @@ internal static class StallAnalysis
 
             result.DrainMs = sample.TimeMs - stallEndMs;
             return;
+        }
+    }
+
+    private static void MeasureGateHolds(StallCellResult result, double[] holds)
+    {
+        foreach (var hold in holds)
+        {
+            result.MaxHoldMs = Math.Max(result.MaxHoldMs, hold);
+            if (hold > 1000)
+                result.HoldsOverSecond++;
         }
     }
 
@@ -108,26 +113,21 @@ internal static class StallAnalysis
         result.WorkingSetGrowthMb = Math.Max(0, peakWorkingSet - baselineWorkingSet) / BytesPerMegabyte;
     }
 
-    private static void MeasureGateHolds(StallCellResult result, double[] holds)
+    private static void MeasureThroughput(StallCellResult result, double[] okTimes, double stallStartMs, double stallEndMs)
     {
-        foreach (var hold in holds)
+        var baselineSeconds = Math.Max((stallStartMs - BaselineFromMs) / 1000.0, 0.001);
+        result.BaselineOps = CountBetween(okTimes, BaselineFromMs, stallStartMs) / baselineSeconds;
+        var lastStart = stallEndMs + (result.Cell.PostSeconds * 1000.0) - 1000;
+        for (var t = stallEndMs; t < lastStart; t += 50)
         {
-            result.MaxHoldMs = Math.Max(result.MaxHoldMs, hold);
-            if (hold > 1000)
-                result.HoldsOverSecond++;
-        }
-    }
+            var first = CountBetween(okTimes, t, t + 500) / 0.5;
+            var second = CountBetween(okTimes, t + 500, t + 1000) / 0.5;
+            if (first < 0.8 * result.BaselineOps || second < 0.8 * result.BaselineOps)
+                continue;
 
-    private static List<StallRequest> SelectWindow(StallRequest[] requests, double stallStartMs, double stallEndMs)
-    {
-        var window = new List<StallRequest>();
-        foreach (var request in requests)
-        {
-            if (request.IssueMs <= stallEndMs && request.ClientEndMs >= stallStartMs)
-                window.Add(request);
+            result.RecoveryMs = t - stallEndMs;
+            return;
         }
-
-        return window;
     }
 
     private static void MeasureWindow(StallCellResult result, List<StallRequest> window)
@@ -148,6 +148,53 @@ internal static class StallAnalysis
         result.FailureWaitP50Ms = Percentile(failureWaits, 0.5);
         result.FailureWaitP99Ms = Percentile(failureWaits, 0.99);
         result.FailureWaitMaxMs = Percentile(failureWaits, 1.0);
+    }
+
+    private static int PeakInflightWithout(StallRequest[] requests, HashSet<StallRequest> refused)
+    {
+        var events = new List<(double Time, int Delta)>();
+        foreach (var request in requests)
+        {
+            if (refused.Contains(request))
+                continue;
+
+            events.Add((request.IssueMs, 1));
+            events.Add((request.ServerEndMs, -1));
+        }
+
+        events.Sort(static (a, b) => a.Time.CompareTo(b.Time) is var byTime and not 0 ? byTime : a.Delta.CompareTo(b.Delta));
+        var current = 0;
+        var peak = 0;
+        foreach (var (_, delta) in CollectionsMarshal.AsSpan(events))
+        {
+            current += delta;
+            peak = Math.Max(peak, current);
+        }
+
+        return peak;
+    }
+
+    private static double Percentile(List<double> values, double fraction)
+    {
+        if (values.Count == 0)
+            return 0;
+
+        double[] sorted = [.. values];
+        Array.Sort(sorted);
+        var rank = Convert.ToInt32(Math.Ceiling(fraction * sorted.Length));
+        return sorted[Math.Clamp(rank - 1, 0, sorted.Length - 1)];
+    }
+
+    private static List<StallRequest> SelectWindow(StallRequest[] requests, double stallStartMs, double stallEndMs)
+    {
+        var window = new List<StallRequest>();
+        foreach (var request in requests)
+        {
+            if (request.IssueMs <= stallEndMs && request.ClientEndMs >= stallStartMs)
+                window.Add(request);
+        }
+
+        return window;
     }
 
     private static StallFailFast SimulateFailFast(StallRequest[] requests, List<StallRequest> window, double stallStartMs, double thresholdSeconds)
@@ -185,53 +232,15 @@ internal static class StallAnalysis
 
         var peak = PeakInflightWithout(requests, refusedRequests);
         var observedPeak = PeakInflightWithout(requests, []);
-        return new StallFailFast(thresholdSeconds, refusedRequests.Count, collateral, savedSeconds, Percentile(failFastWaits, 0.99), Percentile(observedWaits, 0.99), unknownAvoided, peak, observedPeak);
-    }
-
-    private static int PeakInflightWithout(StallRequest[] requests, HashSet<StallRequest> refused)
-    {
-        var events = new List<(double Time, int Delta)>();
-        foreach (var request in requests)
-        {
-            if (refused.Contains(request))
-                continue;
-
-            events.Add((request.IssueMs, 1));
-            events.Add((request.ServerEndMs, -1));
-        }
-
-        events.Sort(static (a, b) => a.Time.CompareTo(b.Time) is var byTime and not 0 ? byTime : a.Delta.CompareTo(b.Delta));
-        var current = 0;
-        var peak = 0;
-        foreach (var (_, delta) in CollectionsMarshal.AsSpan(events))
-        {
-            current += delta;
-            peak = Math.Max(peak, current);
-        }
-
-        return peak;
-    }
-
-    private static int CountBetween(double[] sorted, double fromMs, double toMs)
-    {
-        var count = 0;
-        foreach (var value in sorted)
-        {
-            if (value >= fromMs && value < toMs)
-                count++;
-        }
-
-        return count;
-    }
-
-    private static double Percentile(List<double> values, double fraction)
-    {
-        if (values.Count == 0)
-            return 0;
-
-        double[] sorted = [.. values];
-        Array.Sort(sorted);
-        var rank = Convert.ToInt32(Math.Ceiling(fraction * sorted.Length));
-        return sorted[Math.Clamp(rank - 1, 0, sorted.Length - 1)];
+        return new StallFailFast(
+            thresholdSeconds,
+            refusedRequests.Count,
+            collateral,
+            savedSeconds,
+            Percentile(failFastWaits, 0.99),
+            Percentile(observedWaits, 0.99),
+            unknownAvoided,
+            peak,
+            observedPeak);
     }
 }

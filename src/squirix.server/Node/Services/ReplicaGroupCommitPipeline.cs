@@ -30,17 +30,18 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     private readonly ReplicaGroupApplier _applier;
     private readonly ReplicaLaggingFollowers _lagging;
     private readonly IFollowerLog _log;
-    private readonly string _selfId;
     private readonly Action _onAppendScheduled;
+    private readonly string _selfId;
     private readonly ReplicaFollowerSender[] _senders;
     private readonly ReplicaSlots _slots;
     private ulong _commitIndex;
     private Task<ReplicaDurableAcknowledgement>[] _enqueued = [];
     private int _enqueuedCount;
     private ulong _enqueuedFirstIndex;
+    private (IReadOnlyList<PreparedReplicaMutation>? Run, ulong CommitIndex, bool Started) _pendingAppend;
+    private PlacementAppend? _placement;
     private ulong _prevLogIndex;
     private ulong _prevLogTerm;
-    private (IReadOnlyList<PreparedReplicaMutation>? Run, ulong CommitIndex, bool Started) _pendingAppend;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupCommitPipeline" /> class.</summary>
     /// <param name="applier">The committer's applier, which applies committed entries to memory in log order.</param>
@@ -72,30 +73,55 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         _senders = senders;
         _lagging = lagging;
         Term = term;
+        VotingConfiguration = status.VotingConfiguration;
         _prevLogIndex = status.LastLogIndex;
         _prevLogTerm = status.LastLogTerm;
         _commitIndex = status.CommitIndex;
     }
 
+    /// <summary>Initializes a value indicating whether an elected tenure prevents reuse of a lost local index in the same term after restart.</summary>
+    internal bool AllowEarlyReplication { private get; init; }
+
+    internal ReplicaEntryPolicy EntryPolicy { private get; init; }
+
+    internal ReplicaExpiryQuorum? ExpiryQuorum { get; init; }
+
+    /// <summary>Gets a value indicating whether a follower sender has built up a large pending queue.</summary>
+    internal bool HasFollowerBacklog
+    {
+        get
+        {
+            foreach (var sender in _senders)
+            {
+                if (sender.HasBacklogPressure)
+                    return true;
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>Gets a value indicating whether the read index is delaying a foreground read.</summary>
+    internal bool HasSlowRead => ReadIndex?.HasSlowRead == true;
+
+    /// <summary>Initializes the record of the local appends, which the committer owns so it outlives this pipeline; a pipeline of its own records for itself.</summary>
+    internal ReplicaLocalAppends LocalAppends { private get; init; } = new();
+
     /// <summary>Gets the group log index after the last entry this pipeline appended locally, or after the seeded status.</summary>
     /// <remarks>Read by the committer under its gate, between commits, once the commit that last appended has completed.</remarks>
     internal ulong NextLogIndex => _prevLogIndex + 1;
-
-    /// <summary>Gets the leader term the pipeline appends and replicates in.</summary>
-    internal ulong Term { get; }
 
     /// <summary>Initializes the read-index rounds of an elected leader, which observe every follower reply; none for a static leader.</summary>
     /// <remarks>The pipeline closes them together with its senders.</remarks>
     internal ReplicaReadIndexRound? ReadIndex { private get; init; }
 
-    /// <summary>Initializes a value indicating whether an elected tenure prevents reuse of a lost local index in the same term after restart.</summary>
-    internal bool AllowEarlyReplication { private get; init; }
-
     /// <summary>Initializes the election tenure whose authorized writes may defer the commit checkpoint.</summary>
     internal ReplicaLeaderTenure? Tenure { private get; init; }
 
-    /// <summary>Initializes the record of the local appends, which the committer owns so it outlives this pipeline; a pipeline of its own records for itself.</summary>
-    internal ReplicaLocalAppends LocalAppends { private get; init; } = new();
+    /// <summary>Gets the leader term the pipeline appends and replicates in.</summary>
+    internal ulong Term { get; }
+
+    internal ReplicaVotingRecord? VotingConfiguration { get; }
 
     /// <summary>Gets the index published to concurrent reads and heartbeats.</summary>
     private ulong CurrentCommitIndex => Volatile.Read(ref _commitIndex);
@@ -116,6 +142,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
             return true;
         }
 
+        await _applier.ActivationRecovery.CheckpointAsync(_applier.GroupId, _applier.AppliedIndex, cancellationToken).ConfigureAwait(false);
         var result = await log.AdvanceCommitInMemoryAsync(commitIndex, tenure.Term, cancellationToken).ConfigureAwait(false);
         PublishCommitIndex(in result);
         return false;
@@ -167,20 +194,25 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
 
         var count = mutations.Count;
         var first = mutations[0];
+        var groupId = EntryPolicy.IsDynamic ? _log.GroupId : string.Empty;
         var entries = new FollowerLogEntry[count];
         for (var i = 0; i < count; i++)
         {
             var mutation = mutations[i];
             if (mutation.Term != first.Term || mutation.LogIndex != _prevLogIndex + 1 + ulong.CreateChecked(i))
                 throw new InvalidOperationException("Prepared mutations must be a dense run of one term that follows the last appended entry.");
-            if (!ReplicaLogCodec.IsWellFormed(mutation.CanonicalPayload.Span, mutation.LogIndex, mutation.Term))
-                throw new InvalidOperationException("Prepared mutation carries an undecodable canonical payload.");
+            var entry = new FollowerLogEntry(mutation.LogIndex, mutation.Term, mutation.CanonicalPayload);
+            if (!EntryPolicy.IsWellFormed(groupId, in entry))
+                throw new InvalidOperationException("Prepared mutation is not permitted by the group's record format.");
 
-            entries[i] = new FollowerLogEntry(mutation.LogIndex, mutation.Term, mutation.CanonicalPayload);
+            entries[i] = entry;
         }
 
         var commitIndex = _commitIndex;
         var request = new FollowerLogAppendRequest(_selfId, first.Term, _prevLogIndex, _prevLogTerm, commitIndex, new ReadOnlyMemory<FollowerLogEntry>(entries));
+        if (_placement is { } pending && (count != 1 || !ReferenceEquals(first, pending.Mutation) || !pending.Fence.Current(Tenure, _applier.Catalog?.Current)))
+            throw new RangePlacementExpiredException();
+
         _pendingAppend = (mutations, commitIndex, false);
         try
         {
@@ -197,7 +229,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         catch
         {
             if (_pendingAppend.Started)
-                _ = ObserveFailedRunAsync(_enqueued);
+                _ = FailedRun.ObserveFailedRunAsync(_enqueued);
 
             throw;
         }
@@ -209,49 +241,36 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
 
     /// <inheritdoc />
     /// <remarks>Every entry the coordinator applies, its own and those a late majority commits, advances the committer's applied index.</remarks>
-    public ValueTask ApplyMemoryAsync(PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
-        _applier.ApplyAsync(mutation.LogIndex, mutation.CanonicalPayload, cancellationToken);
+    public ValueTask ApplyMemoryAsync(PreparedReplicaMutation mutation, CancellationToken cancellationToken) => _applier.ApplyAsync(
+        mutation.LogIndex,
+        mutation.CanonicalPayload,
+        cancellationToken,
+        _log,
+        mutation.Term);
 
     /// <inheritdoc />
     /// <remarks>Called under the commit gate and from background follower observation; it never waits and never throws.</remarks>
     public void RecordLaggingReplica(int replicaIndex, ulong logIndex) => _lagging.Record(replicaIndex, logIndex, _senders[_slots.SenderOf(replicaIndex)].NodeId);
 
-    /// <summary>Sends one heartbeat, carrying the commit index, to every follower whose sender is idle.</summary>
-    /// <param name="deferWhileBusy">Whether a busy sender sends the heartbeat once it runs out of entries, as a read-index round needs.</param>
-    /// <remarks>Called outside the commit gate; it never waits and never throws, and a closed sender sends nothing.</remarks>
-    internal void Heartbeat(bool deferWhileBusy = false)
+    /// <summary>
+    /// The catalog committer holds its gate until the coordinator completes. Keep admission
+    /// local to one new intent, never on a recovered entry or a hot-path mutation.
+    /// </summary>
+    /// <param name="mutation">The prepared mutation.</param>
+    /// <param name="fence">The source freeze record.</param>
+    /// <returns>A scope that holds the placement binding.</returns>
+    /// <exception cref="RangePlacementExpiredException">The current tenure or catalog no longer admits this mutation.</exception>
+    internal IDisposable BindPlacement(PreparedReplicaMutation mutation, in RangePlacementFence fence)
     {
-        var commitIndex = CurrentCommitIndex;
-        for (var i = 0; i < _senders.Length; i++)
-            _ = _senders[i].TryEnqueueHeartbeat(commitIndex, deferWhileBusy);
+        var valid = _placement == null && mutation.IsControlRecord && mutation.Term == Term && EntryPolicy.IsCatalogGroup(mutation.GroupId) &&
+                    fence.Current(Tenure, _applier.Catalog?.Current);
+        return valid ? PlacementAppend.Bind(this, mutation, in fence) : throw new RangePlacementExpiredException();
     }
-
-    /// <summary>Confirms a read index for a leader read: the commit index, once a majority answered this leader in its term after it was taken.</summary>
-    /// <param name="cancellationToken">Cancellation token; it ends the wait of this read only.</param>
-    /// <returns>The confirmed read index.</returns>
-    /// <exception cref="ServerCallException">A follower answered in a higher term (stale-term), or the pipeline closed (Unavailable); nothing was read.</exception>
-    /// <exception cref="InvalidOperationException">The pipeline leads statically and confirms no read index.</exception>
-    /// <remarks>Called outside the commit gate; readers that arrive while a round is in flight share the next round.</remarks>
-    internal ValueTask<ulong> ConfirmReadIndexAsync(CancellationToken cancellationToken) =>
-        ReadIndex?.ConfirmAsync(this, static pipeline => pipeline.CurrentCommitIndex, static pipeline => pipeline.Heartbeat(true), cancellationToken) ??
-        ValueTask.FromException<ulong>(new InvalidOperationException("A pipeline of a static leader confirms no read index."));
 
     /// <summary>Gets what a catch-up of a follower slot runs against: this pipeline, the slot's sender, the leader log and term.</summary>
     /// <param name="replicaIndex">Zero-based follower slot, never the leader slot.</param>
     /// <returns>The target.</returns>
     internal ReplicaCatchUpTarget CatchUpTargetFor(int replicaIndex) => new(replicaIndex, this, _senders[_slots.SenderOf(replicaIndex)], _log, Term);
-
-    /// <summary>Stops admitting entries to every follower sender and waits for the queued ones to be answered.</summary>
-    /// <param name="budget">The longest wait, shared by all senders.</param>
-    /// <returns>A task that completes when every sender is idle or the budget elapsed.</returns>
-    internal async ValueTask DrainAsync(TimeSpan budget)
-    {
-        var draining = new Task[_senders.Length];
-        for (var i = 0; i < draining.Length; i++)
-            draining[i] = _senders[i].DrainAsync(budget).AsTask();
-
-        await Task.WhenAll(draining).ConfigureAwait(false);
-    }
 
     /// <summary>Closes every follower sender: waiting entries fail and the requests in flight are canceled.</summary>
     /// <returns>The first failure of a sender close, or <see langword="null" />; this call never throws.</returns>
@@ -273,123 +292,45 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         return null;
     }
 
-    private static async Task ObserveFailedRunAsync(Task<ReplicaDurableAcknowledgement>[] acknowledgements)
+    /// <summary>Confirms a read index for a leader read: the commit index, once a majority answered this leader in its term after it was taken.</summary>
+    /// <param name="cancellationToken">Cancellation token; it ends the wait of this read only.</param>
+    /// <returns>The confirmed read index.</returns>
+    /// <exception cref="ServerCallException">A follower answered in a higher term (stale-term), or the pipeline closed (Unavailable); nothing was read.</exception>
+    /// <exception cref="InvalidOperationException">The pipeline leads statically and confirms no read index.</exception>
+    /// <remarks>Called outside the commit gate; readers that arrive while a round is in flight share the next round.</remarks>
+    internal ValueTask<ulong> ConfirmReadIndexAsync(CancellationToken cancellationToken) =>
+        ReadIndex?.ConfirmAsync(this, static pipeline => pipeline.CurrentCommitIndex, static pipeline => pipeline.Heartbeat(true), cancellationToken) ??
+        ValueTask.FromException<ulong>(new InvalidOperationException("A pipeline of a static leader confirms no read index."));
+
+    /// <summary>Stops admitting entries to every follower sender and waits for the queued ones to be answered.</summary>
+    /// <param name="budget">The longest wait, shared by all senders.</param>
+    /// <returns>A task that completes when every sender is idle or the budget elapsed.</returns>
+    internal async ValueTask DrainAsync(TimeSpan budget)
     {
-        for (var index = 0; index < acknowledgements.Length; index++)
-        {
-            Task acknowledgement = acknowledgements[index];
-            await acknowledgement.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
+        var draining = new Task[_senders.Length];
+        for (var i = 0; i < draining.Length; i++)
+            draining[i] = _senders[i].DrainAsync(budget).AsTask();
+
+        await Task.WhenAll(draining).ConfigureAwait(false);
     }
 
-    private static void FailRemaining(Task<ReplicaDurableAcknowledgement>[] enqueued, int position, int senderCount, Task<ReplicaDurableAcknowledgement> refused)
+    /// <summary>Sends one heartbeat, carrying the commit index, to every follower whose sender is idle.</summary>
+    /// <param name="deferWhileBusy">Whether a busy sender sends the heartbeat once it runs out of entries, as a read-index round needs.</param>
+    /// <remarks>Called outside the commit gate; it never waits and never throws, and a closed sender sends nothing.</remarks>
+    internal void Heartbeat(bool deferWhileBusy = false)
     {
-        var failure = Task.FromException<ReplicaDurableAcknowledgement>(refused.Exception?.InnerException ?? new InvalidOperationException("Follower append was refused."));
-        for (var i = position; i < enqueued.Length; i += senderCount)
-            enqueued[i] = failure;
-    }
-
-    private static ReplicaLocalAppends.Outcome Classify(in FollowerLogAppendResult result) =>
-        true switch
-        {
-            _ when result.Success => ReplicaLocalAppends.Outcome.Appended,
-            _ when string.Equals(result.RefusalCode, FollowerLogRefusal.StaleTerm, StringComparison.Ordinal) => ReplicaLocalAppends.Outcome.Ignored,
-            _ when string.Equals(result.RefusalCode, FollowerLogRefusal.NotReady, StringComparison.Ordinal) => ReplicaLocalAppends.Outcome.Refused,
-            _ => ReplicaLocalAppends.Outcome.Failed,
-        };
-
-    /// <summary>Hands a static leader's new commit index to every follower, which would otherwise see it only with the next write.</summary>
-    /// <param name="result">The result of advancing the local index.</param>
-    /// <exception cref="InvalidOperationException">The log refused the advance.</exception>
-    /// <remarks>
-    /// An elected leader heartbeats on its own schedule and sends nothing here. Each sender arms a debounce and sends one empty append
-    /// only if no append carried the index by then; it never waits and never throws.
-    /// </remarks>
-    private void PublishCommitIndex(in FollowerLogCommitResult result)
-    {
-        if (!result.Success)
-            throw new InvalidOperationException($"Local group commit advance was refused: {result.RefusalCode}.");
-
-        Volatile.Write(ref _commitIndex, result.CommitIndex);
-        if (ReadIndex != null)
-            return;
-
+        var commitIndex = CurrentCommitIndex;
         for (var i = 0; i < _senders.Length; i++)
-            _senders[i].ScheduleCommitIndex(result.CommitIndex);
+            _ = _senders[i].TryEnqueueHeartbeat(commitIndex, deferWhileBusy);
     }
 
-    private void ThrowIfRefused(in FollowerLogAppendResult result, ulong term)
+    private static ReplicaLocalAppends.Outcome Classify(in FollowerLogAppendResult result) => true switch
     {
-        if (result.Success)
-            return;
-        if (string.Equals(result.RefusalCode, FollowerLogRefusal.StaleTerm, StringComparison.Ordinal))
-            throw new ReplicaTermSupersededException($"Local group append was refused: the log holds a term above the entry term {term}.");
-        if (string.Equals(result.RefusalCode, FollowerLogRefusal.NotReady, StringComparison.Ordinal) && _log.IsDisposed)
-            throw new ReplicaShutdownRefusedException(nameof(ReplicaGroupCommitPipeline));
-
-        throw new InvalidOperationException($"Local group append was refused: {result.RefusalCode}.");
-    }
-
-    /// <summary>Queues every entry of an appended run on every sender in log order and records the run; never waits and never throws.</summary>
-    /// <param name="mutations">The run.</param>
-    /// <param name="commitIndex">The commit index the run carries.</param>
-    private void EnqueueRun(IReadOnlyList<PreparedReplicaMutation> mutations, ulong commitIndex)
-    {
-        // The fan-out of an entry carries that very entry, so it names the predecessor, not the entry itself.
-        var count = mutations.Count;
-        var enqueued = new Task<ReplicaDurableAcknowledgement>[count * _senders.Length];
-        var prevLogIndex = _prevLogIndex;
-        var prevLogTerm = _prevLogTerm;
-        for (var i = 0; i < count; i++)
-        {
-            EnqueueEntry(mutations, enqueued, i, (prevLogIndex, prevLogTerm), commitIndex);
-
-            prevLogIndex = mutations[i].LogIndex;
-            prevLogTerm = mutations[i].Term;
-        }
-
-        // A run is sent only once all of it is queued, so an idle sender batches it instead of sending its first entry alone.
-        if (count > 1)
-        {
-            for (var sender = 0; sender < _senders.Length; sender++)
-                _senders[sender].StartPending();
-        }
-
-        _enqueued = enqueued;
-        _enqueuedFirstIndex = mutations[0].LogIndex;
-        _enqueuedCount = count;
-    }
-
-    private void EnqueueEntry(
-        IReadOnlyList<PreparedReplicaMutation> mutations,
-        Task<ReplicaDurableAcknowledgement>[] enqueued,
-        int i,
-        (ulong Index, ulong Term) previous,
-        ulong commitIndex)
-    {
-        for (var sender = 0; sender < _senders.Length; sender++)
-        {
-            var position = (i * _senders.Length) + sender;
-            if (enqueued[position] != null)
-                continue;
-
-            // A sender that already refused an earlier entry never got the predecessor of this one.
-            if (i > 0 && enqueued[position - _senders.Length] is { IsFaulted: true } refused)
-            {
-                FailRemaining(enqueued, position, _senders.Length, refused);
-                continue;
-            }
-
-            enqueued[position] = _senders[sender].EnqueueAsync(mutations[i], previous.Index, previous.Term, commitIndex, mutations.Count == 1);
-        }
-    }
-
-    private void StartPendingReplication()
-    {
-        var run = ThrowHelper.Required(_pendingAppend.Run, "No leader append is being scheduled.");
-        EnqueueRun(run, _pendingAppend.CommitIndex);
-        _pendingAppend.Started = true;
-    }
+        _ when result.Success => ReplicaLocalAppends.Outcome.Appended,
+        _ when string.Equals(result.RefusalCode, FollowerLogRefusal.StaleTerm, StringComparison.Ordinal) => ReplicaLocalAppends.Outcome.Ignored,
+        _ when string.Equals(result.RefusalCode, FollowerLogRefusal.NotReady, StringComparison.Ordinal) => ReplicaLocalAppends.Outcome.Refused,
+        _ => ReplicaLocalAppends.Outcome.Failed,
+    };
 
     /// <summary>Appends to the owned group log and records how the append ended.</summary>
     /// <param name="request">The append request.</param>
@@ -423,5 +364,142 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         {
             LocalAppends.End(outcome);
         }
+    }
+
+    private void EnqueueEntry(
+        IReadOnlyList<PreparedReplicaMutation> mutations,
+        Task<ReplicaDurableAcknowledgement>[] enqueued,
+        int i,
+        (ulong Index, ulong Term) previous,
+        ulong commitIndex)
+    {
+        for (var sender = 0; sender < _senders.Length; sender++)
+        {
+            var position = (i * _senders.Length) + sender;
+            if (enqueued[position] != null)
+                continue;
+
+            // A sender that already refused an earlier entry never got the predecessor of this one.
+            if (i > 0 && enqueued[position - _senders.Length] is { IsFaulted: true } refused)
+            {
+                FailedRun.FailRemaining(enqueued, position, _senders.Length, refused);
+                continue;
+            }
+
+            enqueued[position] = _senders[sender].EnqueueAsync(mutations[i], previous.Index, previous.Term, commitIndex, mutations.Count == 1);
+        }
+    }
+
+    /// <summary>Queues every entry of an appended run on every sender in log order and records the run; never waits and never throws.</summary>
+    /// <param name="mutations">The run.</param>
+    /// <param name="commitIndex">The commit index the run carries.</param>
+    private void EnqueueRun(IReadOnlyList<PreparedReplicaMutation> mutations, ulong commitIndex)
+    {
+        // The fan-out of an entry carries that very entry, so it names the predecessor, not the entry itself.
+        var count = mutations.Count;
+        var enqueued = new Task<ReplicaDurableAcknowledgement>[count * _senders.Length];
+        var prevLogIndex = _prevLogIndex;
+        var prevLogTerm = _prevLogTerm;
+        for (var i = 0; i < count; i++)
+        {
+            EnqueueEntry(mutations, enqueued, i, (prevLogIndex, prevLogTerm), commitIndex);
+
+            prevLogIndex = mutations[i].LogIndex;
+            prevLogTerm = mutations[i].Term;
+        }
+
+        // A run is sent only once all of it is queued, so an idle sender batches it instead of sending its first entry alone.
+        if (count > 1)
+        {
+            for (var sender = 0; sender < _senders.Length; sender++)
+                _senders[sender].StartPending();
+        }
+
+        _enqueued = enqueued;
+        _enqueuedFirstIndex = mutations[0].LogIndex;
+        _enqueuedCount = count;
+    }
+
+    /// <summary>Hands a static leader's new commit index to every follower, which would otherwise see it only with the next write.</summary>
+    /// <param name="result">The result of advancing the local index.</param>
+    /// <exception cref="InvalidOperationException">The log refused the advance.</exception>
+    /// <remarks>
+    /// An elected leader heartbeats on its own schedule and sends nothing here. Each sender arms a debounce and sends one empty append
+    /// only if no append carried the index by then; it never waits and never throws.
+    /// </remarks>
+    private void PublishCommitIndex(in FollowerLogCommitResult result)
+    {
+        if (!result.Success)
+            throw new InvalidOperationException($"Local group commit advance was refused: {result.RefusalCode}.");
+
+        Volatile.Write(ref _commitIndex, result.CommitIndex);
+        if (ReadIndex != null)
+            return;
+
+        for (var i = 0; i < _senders.Length; i++)
+            _senders[i].ScheduleCommitIndex(result.CommitIndex);
+    }
+
+    private void StartPendingReplication()
+    {
+        var run = ThrowHelper.Required(_pendingAppend.Run, "No leader append is being scheduled.");
+        EnqueueRun(run, _pendingAppend.CommitIndex);
+        _pendingAppend.Started = true;
+    }
+
+    private void ThrowIfRefused(in FollowerLogAppendResult result, ulong term)
+    {
+        if (result.Success)
+            return;
+        if (string.Equals(result.RefusalCode, FollowerLogRefusal.StaleTerm, StringComparison.Ordinal))
+            throw new ReplicaTermSupersededException($"Local group append was refused: the log holds a term above the entry term {term}.");
+        if (string.Equals(result.RefusalCode, FollowerLogRefusal.NotReady, StringComparison.Ordinal) && _log.IsDisposed)
+            throw new ReplicaShutdownRefusedException(nameof(ReplicaGroupCommitPipeline));
+
+        throw new InvalidOperationException($"Local group append was refused: {result.RefusalCode}.");
+    }
+
+    private static class FailedRun
+    {
+        internal static void FailRemaining(Task<ReplicaDurableAcknowledgement>[] enqueued, int position, int senderCount, Task<ReplicaDurableAcknowledgement> refused)
+        {
+            var failure = Task.FromException<ReplicaDurableAcknowledgement>(refused.Exception?.InnerException ?? new InvalidOperationException("Follower append was refused."));
+            for (var i = position; i < enqueued.Length; i += senderCount)
+                enqueued[i] = failure;
+        }
+
+        internal static async Task ObserveFailedRunAsync(Task<ReplicaDurableAcknowledgement>[] acknowledgements)
+        {
+            for (var index = 0; index < acknowledgements.Length; index++)
+            {
+                Task acknowledgement = acknowledgements[index];
+                await acknowledgement.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+    }
+
+    private sealed class PlacementAppend : IDisposable
+    {
+        private readonly ReplicaGroupCommitPipeline _pipeline;
+
+        private PlacementAppend(ReplicaGroupCommitPipeline pipeline, PreparedReplicaMutation mutation, in RangePlacementFence fence)
+        {
+            _pipeline = pipeline;
+            Mutation = mutation;
+            Fence = fence;
+        }
+
+        internal RangePlacementFence Fence { get; }
+
+        internal PreparedReplicaMutation Mutation { get; }
+
+        public void Dispose()
+        {
+            if (ReferenceEquals(_pipeline._placement, this))
+                _pipeline._placement = null;
+        }
+
+        internal static IDisposable Bind(ReplicaGroupCommitPipeline pipeline, PreparedReplicaMutation mutation, in RangePlacementFence fence) =>
+            pipeline._placement = new PlacementAppend(pipeline, mutation, in fence);
     }
 }

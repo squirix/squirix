@@ -9,7 +9,7 @@ using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Cluster.Replication.ReplicaSenderTestKit;
+using static Squirix.Server.UnitTests.Support.ReplicaSenderTestKit;
 
 namespace Squirix.Server.UnitTests.Cluster.Replication;
 
@@ -18,6 +18,36 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 public sealed class ReplicaFollowerSenderTimeoutSourceTests : ServerUnitTestBase
 {
     private static readonly TimeSpan AppendTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>Closing the sender cancels an append that runs on a reused source.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CloseCancelsAppendOnReusedSource(CancellationToken cancellationToken)
+    {
+        var gateway = new ParkingFollowerGateway { ObservesCancellation = true };
+        var sender = CreateSender(gateway, HangGuard);
+        try
+        {
+            var first = EnqueueAsync(sender, 1);
+            var firstCall = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
+            firstCall.Accept();
+            _ = await BoundedAsync(first, cancellationToken);
+
+            var second = EnqueueAsync(sender, 2);
+            var secondCall = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
+            _ = await Assert.That(secondCall.Token.Equals(firstCall.Token)).IsTrue();
+
+            await sender.DisposeAsync().AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+
+            _ = await Assert.That(secondCall.Token.IsCancellationRequested).IsTrue();
+            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(second, HangGuard, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            gateway.ReleaseAll();
+            await sender.DisposeAsync();
+        }
+    }
 
     /// <summary>Consecutive appends that did not time out share one source.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -75,36 +105,6 @@ public sealed class ReplicaFollowerSenderTimeoutSourceTests : ServerUnitTestBase
 
             secondCall.Accept();
             _ = await BoundedAsync(second, cancellationToken);
-        }
-        finally
-        {
-            gateway.ReleaseAll();
-            await sender.DisposeAsync();
-        }
-    }
-
-    /// <summary>Closing the sender cancels an append that runs on a reused source.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CloseCancelsAppendOnReusedSource(CancellationToken cancellationToken)
-    {
-        var gateway = new ParkingFollowerGateway { ObservesCancellation = true };
-        var sender = CreateSender(gateway, HangGuard);
-        try
-        {
-            var first = EnqueueAsync(sender, 1);
-            var firstCall = await BoundedAsync(gateway.CallAsync(0), cancellationToken);
-            firstCall.Accept();
-            _ = await BoundedAsync(first, cancellationToken);
-
-            var second = EnqueueAsync(sender, 2);
-            var secondCall = await BoundedAsync(gateway.CallAsync(1), cancellationToken);
-            _ = await Assert.That(secondCall.Token.Equals(firstCall.Token)).IsTrue();
-
-            await sender.DisposeAsync().AsTask().WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-
-            _ = await Assert.That(secondCall.Token.IsCancellationRequested).IsTrue();
-            _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(second, HangGuard, TimeProvider.System, cancellationToken);
         }
         finally
         {

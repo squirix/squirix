@@ -9,6 +9,7 @@
   Squirix.ProtocolModel.Tests itself.
 -->
 <NsDepCopConfig IsEnabled="true"
+                InheritanceDepth="2"
                 ChildCanDependOnParentImplicitly="true"
                 CheckAssemblyDependencies="true">
 

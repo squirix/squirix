@@ -23,26 +23,41 @@ public sealed class ReplicaEffectResolutionTests : ServerUnitTestBase
     private static readonly byte[] EntryBytes = ReplicaCacheApplier.EncodeEntry(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v")));
     private static readonly byte[] KeyBytes = [107];
 
-    /// <summary>An outcome that does not decode is refused.</summary>
+    /// <summary>Validation at the recovery boundary does not copy an upsert value.</summary>
     [Test]
-    public async Task UndecodableOutcomeIsRefused()
+    public async Task EffectValidationDoesNotAllocate()
     {
-        var record = Record(ReplicaMutationKinds.Set, true, true, 0, false) with { OutcomePayload = new byte[] { 1, 2 } };
-
-        var error = NodeExceptionAssert.For<InvalidDataException>().Throws(record, static candidate => _ = ReplicaCacheApplier.ResolveEffect(in candidate));
-
-        _ = await Assert.That(error.Message).Contains("undecodable", StringComparison.Ordinal);
+        var payload = JsonValueKit.EncodeEntryAround("[1,2,3]"u8);
+        var record = Record(ReplicaMutationKinds.Set, true, true, 100, false) with { MutationPayload = payload };
+        _ = ReplicaCacheApplier.ResolveEffect(in record);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var effect = ReplicaCacheApplier.ResolveEffect(in record);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        _ = await Assert.That(effect).IsEqualTo(ReplicaEffectKind.Upsert);
+        _ = await Assert.That(allocated).IsEqualTo(0L);
     }
 
-    /// <summary>An upsert whose entry payload does not decode is refused.</summary>
+    /// <summary>An inconsistent record is never applied: memory is left untouched.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task UndecodablePayloadIsRefused()
+    public async Task InconsistentRecordNeverReachesMemory(CancellationToken cancellationToken)
     {
-        var record = Record(ReplicaMutationKinds.Set, true, true, 0, false) with { MutationPayload = new byte[] { 1 } };
+        var cache = new ReplicaOwnerTestKit.StubCache();
+        var record = Record(ReplicaMutationKinds.Set, false, true, 0, false);
 
-        var error = NodeExceptionAssert.For<InvalidDataException>().Throws(record, static candidate => _ = ReplicaCacheApplier.ResolveEffect(in candidate));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (cache, record, cancellationToken),
+            static state => _ = ReplicaCacheApplier.ApplyAsync(state.cache, in state.record, state.cancellationToken));
 
-        _ = await Assert.That(error.Message).Contains("undecodable", StringComparison.Ordinal);
+        _ = await Assert.That(cache.Applied.IsEmpty).IsTrue();
+    }
+
+    /// <summary>Malformed JSON inside a complete entry envelope is opaque and resolves as an upsert.</summary>
+    [Test]
+    public async Task InvalidJsonEffectIsUpsert()
+    {
+        var record = Record(ReplicaMutationKinds.Set, true, true, 0, false) with { MutationPayload = JsonValueKit.EncodeEntryAround("[1,]"u8) };
+        _ = await Assert.That(ReplicaCacheApplier.ResolveEffect(in record)).IsEqualTo(ReplicaEffectKind.Upsert);
     }
 
     /// <summary>A deadline beyond the largest representable time is refused as inconsistent instead of overflowing.</summary>
@@ -54,17 +69,6 @@ public sealed class ReplicaEffectResolutionTests : ServerUnitTestBase
         var error = NodeExceptionAssert.For<InvalidDataException>().Throws(record, static candidate => _ = ReplicaCacheApplier.ResolveEffect(in candidate));
 
         _ = await Assert.That(error.Message).Contains("out of range", StringComparison.Ordinal);
-    }
-
-    /// <summary>The shape check refuses contradictions but leaves decoding the entry to the full check.</summary>
-    [Test]
-    public async Task ShapeCheckSkipsEntryDecode()
-    {
-        var undecodable = Record(ReplicaMutationKinds.Set, true, true, 0, false) with { MutationPayload = new byte[] { 1 } };
-        var contradictory = Record(ReplicaMutationKinds.Set, false, false, 0, false);
-
-        _ = await Assert.That(ReplicaCacheApplier.ResolveShape(in undecodable)).IsEqualTo(ReplicaEffectKind.Upsert);
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(contradictory, static candidate => _ = ReplicaCacheApplier.ResolveShape(in candidate));
     }
 
     /// <summary>A refusal names the log index, the kind and the applied flag of the record.</summary>
@@ -143,19 +147,15 @@ public sealed class ReplicaEffectResolutionTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaCacheApplier.ResolveEffect(in record)).IsEqualTo(Enum.Parse<ReplicaEffectKind>(expected));
     }
 
-    /// <summary>An inconsistent record is never applied: memory is left untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>The shape check refuses contradictions but leaves decoding the entry to the full check.</summary>
     [Test]
-    public async Task InconsistentRecordNeverReachesMemory(CancellationToken cancellationToken)
+    public async Task ShapeCheckSkipsEntryDecode()
     {
-        var cache = new ReplicaOwnerTestKit.StubCache();
-        var record = Record(ReplicaMutationKinds.Set, false, true, 0, false);
+        var undecodable = Record(ReplicaMutationKinds.Set, true, true, 0, false) with { MutationPayload = new byte[] { 1 } };
+        var contradictory = Record(ReplicaMutationKinds.Set, false, false, 0, false);
 
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            (cache, record, cancellationToken),
-            static state => _ = ReplicaCacheApplier.ApplyAsync(state.cache, in state.record, state.cancellationToken));
-
-        _ = await Assert.That(cache.Applied.IsEmpty).IsTrue();
+        _ = await Assert.That(ReplicaCacheApplier.ResolveShape(in undecodable)).IsEqualTo(ReplicaEffectKind.Upsert);
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(contradictory, static candidate => _ = ReplicaCacheApplier.ResolveShape(in candidate));
     }
 
     /// <summary>An unsuccessful conditional operation never reads or changes the local cache.</summary>
@@ -177,26 +177,26 @@ public sealed class ReplicaEffectResolutionTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(record.OutcomePayload)).IsFalse();
     }
 
-    /// <summary>Validation at the recovery boundary does not copy an upsert value.</summary>
+    /// <summary>An outcome that does not decode is refused.</summary>
     [Test]
-    public async Task EffectValidationDoesNotAllocate()
+    public async Task UndecodableOutcomeIsRefused()
     {
-        var payload = JsonValueKit.EncodeEntryAround("[1,2,3]"u8);
-        var record = Record(ReplicaMutationKinds.Set, true, true, 100, false) with { MutationPayload = payload };
-        _ = ReplicaCacheApplier.ResolveEffect(in record);
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var effect = ReplicaCacheApplier.ResolveEffect(in record);
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        _ = await Assert.That(effect).IsEqualTo(ReplicaEffectKind.Upsert);
-        _ = await Assert.That(allocated).IsEqualTo(0L);
+        var record = Record(ReplicaMutationKinds.Set, true, true, 0, false) with { OutcomePayload = new byte[] { 1, 2 } };
+
+        var error = NodeExceptionAssert.For<InvalidDataException>().Throws(record, static candidate => _ = ReplicaCacheApplier.ResolveEffect(in candidate));
+
+        _ = await Assert.That(error.Message).Contains("undecodable", StringComparison.Ordinal);
     }
 
-    /// <summary>Malformed JSON inside a complete entry envelope is opaque and resolves as an upsert.</summary>
+    /// <summary>An upsert whose entry payload does not decode is refused.</summary>
     [Test]
-    public async Task InvalidJsonEffectIsUpsert()
+    public async Task UndecodablePayloadIsRefused()
     {
-        var record = Record(ReplicaMutationKinds.Set, true, true, 0, false) with { MutationPayload = JsonValueKit.EncodeEntryAround("[1,]"u8) };
-        _ = await Assert.That(ReplicaCacheApplier.ResolveEffect(in record)).IsEqualTo(ReplicaEffectKind.Upsert);
+        var record = Record(ReplicaMutationKinds.Set, true, true, 0, false) with { MutationPayload = new byte[] { 1 } };
+
+        var error = NodeExceptionAssert.For<InvalidDataException>().Throws(record, static candidate => _ = ReplicaCacheApplier.ResolveEffect(in candidate));
+
+        _ = await Assert.That(error.Message).Contains("undecodable", StringComparison.Ordinal);
     }
 
     private static ReplicaLogRecord Record(string kind, bool applied, bool hasPayload, long ticks, bool hasPrevious) => new(

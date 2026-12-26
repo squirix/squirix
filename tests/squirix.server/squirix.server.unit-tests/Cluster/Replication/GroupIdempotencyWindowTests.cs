@@ -17,66 +17,40 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class GroupIdempotencyWindowTests
 {
+    private const double LoadShare = 0.9;
     private const string Scope = "client";
-
-    private const int WindowsRun = 3;
 
     private const int SmallCapacity = 200;
 
     private const int SmallOutcomeLength = 128;
 
-    private const double LoadShare = 0.9;
-
-    private static readonly TimeSpan Window = PolicyOptions.RfIdempotencyRetryWindow;
-
-    private static readonly TimeSpan Epsilon = TimeSpan.FromMilliseconds(1);
+    private const int WindowsRun = 3;
 
     private static readonly DateTimeOffset Epoch = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-    /// <summary>The window covers the SDK operation deadline plus the clock skew allowance, and both retentions of the policy are the window.</summary>
+    private static readonly TimeSpan Epsilon = TimeSpan.FromMilliseconds(1);
+
+    private static readonly TimeSpan Window = PolicyOptions.RfIdempotencyRetryWindow;
+
+    /// <summary>A flow below the byte limit of the store per window, with outcomes small enough that the bytes are what limits, runs for many windows without a refusal or an eviction.</summary>
     [Test]
-    public async Task WindowCoversOperationDeadlineAndSkew()
+    public Task FlowBelowByteLimitIsNeverRefused()
     {
-        _ = await Assert.That(RpcAttemptTimeout.OperationDeadline + PolicyOptions.RfIdempotencyClockSkewAllowance <= Window).IsTrue();
-        _ = await Assert.That(PolicyOptions.RfIdempotencyRetentionTicks).IsEqualTo(Window.Ticks);
-        _ = await Assert.That(PolicyOptions.RfIdempotencyMinRetentionTicks).IsEqualTo(Window.Ticks);
+        var charge = GroupIdempotencyState.ReservationCharge(GroupRecordKind.UserMutation, Scope, "op-0000000", 1, SmallOutcomeLength);
+        var clock = new FakeTimeProvider(Epoch);
+        var state = new GroupIdempotencyState(PolicyOptions.RfIdempotencyMaxInFlightRecords, Window, clock, Window, SmallCapacity * charge);
+
+        return AssertFlowNeverRefusedAsync(state, clock, SmallOutcomeLength);
     }
 
-    /// <summary>The headroom the snapshot keeps above the byte bound covers at least the skew allowance at a full steady flow of the default bound per window, before the snapshot header.</summary>
+    /// <summary>A flow below the count limit of the store per window runs for many windows without a refusal or an eviction.</summary>
     [Test]
-    public async Task SnapshotHeadroomCoversSkewAllowance()
-    {
-        var headroomCoversSkew = GroupIdempotencyState.OutcomeHeadroomBytes * Window.Ticks >= GroupIdempotencyState.DefaultMaxOutcomeBytes * PolicyOptions.RfIdempotencyClockSkewAllowance.Ticks;
-
-        _ = await Assert.That(headroomCoversSkew).IsTrue();
-    }
-
-    /// <summary>The replication policy bounds a group store by its production count and byte limits.</summary>
-    [Test]
-    public async Task ProductionStoreUsesPolicyLimits()
-    {
-        var state = NewState(new FakeTimeProvider(Epoch));
-
-        _ = await Assert.That(state.Capacity).IsEqualTo(PolicyOptions.RfIdempotencyMaxInFlightRecords);
-        _ = await Assert.That(state.MaxOutcomeBytes).IsEqualTo(PolicyOptions.RfIdempotencyMaxOutcomeBytes);
-    }
-
-    /// <summary>A leader outcome replays just inside the window and is gone just past it.</summary>
-    [Test]
-    public async Task LeaderOutcomeLivesForWindow()
+    public Task FlowBelowCountLimitIsNeverRefused()
     {
         var clock = new FakeTimeProvider(Epoch);
-        var state = NewState(clock);
-        _ = state.Reserve(Scope, "op", [1], GroupRecordKind.UserMutation, 1UL, 1UL, GroupReserveKit.Unlogged);
-        _ = state.TryResolve(Scope, "op", new byte[] { 2 }, 1UL, 1UL);
+        var state = new GroupIdempotencyState(SmallCapacity, Window, clock, Window);
 
-        clock.Advance(Window - Epsilon);
-        var inside = state.Lookup(Scope, "op", [1], out _);
-        clock.Advance(Epsilon + Epsilon);
-        var past = state.Lookup(Scope, "op", [1], out _);
-
-        _ = await Assert.That(inside).IsEqualTo(GroupIdempotencyLookup.Found);
-        _ = await Assert.That(past).IsEqualTo(GroupIdempotencyLookup.Miss);
+        return AssertFlowNeverRefusedAsync(state, clock, 1);
     }
 
     /// <summary>A follower ages an applied outcome from the leader decision time: it replays just inside the window and is gone just past it.</summary>
@@ -99,25 +73,32 @@ public sealed class GroupIdempotencyWindowTests
         _ = await Assert.That(past).IsEqualTo(GroupIdempotencyLookup.Miss);
     }
 
-    /// <summary>A follower whose clock runs ahead by the skew allowance replays an outcome past the operation deadline and loses it once the window less the allowance has passed.</summary>
+    /// <summary>A leader outcome replays just inside the window and is gone just past it.</summary>
     [Test]
-    public async Task SkewedFollowerKeepsTwentySeconds()
+    public async Task LeaderOutcomeLivesForWindow()
     {
-        var skew = PolicyOptions.RfIdempotencyClockSkewAllowance;
-        var clock = new FakeTimeProvider(Epoch + skew);
+        var clock = new FakeTimeProvider(Epoch);
         var state = NewState(clock);
-        state.MarkOutcomesRebuilt();
-        var decidedUtc = Epoch.UtcDateTime;
-        var record = new GroupIdempotencyRecord(Scope, "op", new byte[] { 1 }, new byte[] { 2 }, GroupRecordKind.UserMutation, decidedUtc, decidedUtc, 1UL, 1UL);
-        state.RecordCommittedOutcome(in record);
+        _ = state.Reserve(Scope, "op", [1], GroupRecordKind.UserMutation, 1UL, 1UL, GroupReserveKit.Unlogged);
+        _ = state.TryResolve(Scope, "op", new byte[] { 2 }, 1UL, 1UL);
 
-        clock.Advance(RpcAttemptTimeout.OperationDeadline);
-        var atDeadline = state.Lookup(Scope, "op", [1], out _);
-        clock.Advance(Window - skew + Epsilon - RpcAttemptTimeout.OperationDeadline);
+        clock.Advance(Window - Epsilon);
+        var inside = state.Lookup(Scope, "op", [1], out _);
+        clock.Advance(Epsilon + Epsilon);
         var past = state.Lookup(Scope, "op", [1], out _);
 
-        _ = await Assert.That(atDeadline).IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(inside).IsEqualTo(GroupIdempotencyLookup.Found);
         _ = await Assert.That(past).IsEqualTo(GroupIdempotencyLookup.Miss);
+    }
+
+    /// <summary>The replication policy bounds a group store by its production count and byte limits.</summary>
+    [Test]
+    public async Task ProductionStoreUsesPolicyLimits()
+    {
+        var state = NewState(new FakeTimeProvider(Epoch));
+
+        _ = await Assert.That(state.Capacity).IsEqualTo(PolicyOptions.RfIdempotencyMaxInFlightRecords);
+        _ = await Assert.That(state.MaxOutcomeBytes).IsEqualTo(PolicyOptions.RfIdempotencyMaxOutcomeBytes);
     }
 
     /// <summary>An outcome restored from a snapshot keeps the rest of its window from the capture age: replayable just inside, gone just past.</summary>
@@ -144,25 +125,44 @@ public sealed class GroupIdempotencyWindowTests
         _ = await Assert.That(past).IsEqualTo(GroupIdempotencyLookup.Miss);
     }
 
-    /// <summary>A flow below the count limit of the store per window runs for many windows without a refusal or an eviction.</summary>
+    /// <summary>A follower whose clock runs ahead by the skew allowance replays an outcome past the operation deadline and loses it once the window less the allowance has passed.</summary>
     [Test]
-    public Task FlowBelowCountLimitIsNeverRefused()
+    public async Task SkewedFollowerKeepsTwentySeconds()
     {
-        var clock = new FakeTimeProvider(Epoch);
-        var state = new GroupIdempotencyState(SmallCapacity, Window, clock, Window);
+        var skew = PolicyOptions.RfIdempotencyClockSkewAllowance;
+        var clock = new FakeTimeProvider(Epoch + skew);
+        var state = NewState(clock);
+        state.MarkOutcomesRebuilt();
+        var decidedUtc = Epoch.UtcDateTime;
+        var record = new GroupIdempotencyRecord(Scope, "op", new byte[] { 1 }, new byte[] { 2 }, GroupRecordKind.UserMutation, decidedUtc, decidedUtc, 1UL, 1UL);
+        state.RecordCommittedOutcome(in record);
 
-        return AssertFlowNeverRefusedAsync(state, clock, 1);
+        clock.Advance(RpcAttemptTimeout.OperationDeadline);
+        var atDeadline = state.Lookup(Scope, "op", [1], out _);
+        clock.Advance(Window - skew + Epsilon - RpcAttemptTimeout.OperationDeadline);
+        var past = state.Lookup(Scope, "op", [1], out _);
+
+        _ = await Assert.That(atDeadline).IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(past).IsEqualTo(GroupIdempotencyLookup.Miss);
     }
 
-    /// <summary>A flow below the byte limit of the store per window, with outcomes small enough that the bytes are what limits, runs for many windows without a refusal or an eviction.</summary>
+    /// <summary>The headroom the snapshot keeps above the byte bound covers at least the skew allowance at a full steady flow of the default bound per window, before the snapshot header.</summary>
     [Test]
-    public Task FlowBelowByteLimitIsNeverRefused()
+    public async Task SnapshotHeadroomCoversSkewAllowance()
     {
-        var charge = GroupIdempotencyState.ReservationCharge(GroupRecordKind.UserMutation, Scope, "op-0000000", 1, SmallOutcomeLength);
-        var clock = new FakeTimeProvider(Epoch);
-        var state = new GroupIdempotencyState(PolicyOptions.RfIdempotencyMaxInFlightRecords, Window, clock, Window, SmallCapacity * charge);
+        var headroomCoversSkew = GroupIdempotencyState.OutcomeHeadroomBytes * Window.Ticks >=
+                                 GroupIdempotencyState.DefaultMaxOutcomeBytes * PolicyOptions.RfIdempotencyClockSkewAllowance.Ticks;
 
-        return AssertFlowNeverRefusedAsync(state, clock, SmallOutcomeLength);
+        _ = await Assert.That(headroomCoversSkew).IsTrue();
+    }
+
+    /// <summary>The window covers the SDK operation deadline plus the clock skew allowance, and both retentions of the policy are the window.</summary>
+    [Test]
+    public async Task WindowCoversOperationDeadlineAndSkew()
+    {
+        _ = await Assert.That(RpcAttemptTimeout.OperationDeadline + PolicyOptions.RfIdempotencyClockSkewAllowance <= Window).IsTrue();
+        _ = await Assert.That(PolicyOptions.RfIdempotencyRetentionTicks).IsEqualTo(Window.Ticks);
+        _ = await Assert.That(PolicyOptions.RfIdempotencyMinRetentionTicks).IsEqualTo(Window.Ticks);
     }
 
     private static async Task AssertFlowNeverRefusedAsync(GroupIdempotencyState state, FakeTimeProvider clock, int outcomeLength)
@@ -182,7 +182,7 @@ public sealed class GroupIdempotencyWindowTests
             {
                 index++;
                 var id = "op-" + index.ToString("D7", CultureInfo.InvariantCulture);
-                if (state.Reserve(Scope, id, [1], GroupRecordKind.UserMutation, index, 1UL, options) != GroupIdempotencyReserveResult.Success)
+                if (state.Reserve(Scope, id, [1], GroupRecordKind.UserMutation, index, 1UL, in options) != GroupIdempotencyReserveResult.Success)
                     refused++;
                 else
                     _ = state.TryResolve(Scope, id, outcome, index, 1UL);
@@ -196,6 +196,9 @@ public sealed class GroupIdempotencyWindowTests
         _ = await Assert.That(state.CapacityEvictions).IsEqualTo(0L);
     }
 
-    private static GroupIdempotencyState NewState(FakeTimeProvider clock) =>
-        new(PolicyOptions.RfIdempotencyMaxInFlightRecords, TimeSpan.FromTicks(PolicyOptions.RfIdempotencyRetentionTicks), clock, TimeSpan.FromTicks(PolicyOptions.RfIdempotencyMinRetentionTicks));
+    private static GroupIdempotencyState NewState(FakeTimeProvider clock) => new(
+        PolicyOptions.RfIdempotencyMaxInFlightRecords,
+        TimeSpan.FromTicks(PolicyOptions.RfIdempotencyRetentionTicks),
+        clock,
+        TimeSpan.FromTicks(PolicyOptions.RfIdempotencyMinRetentionTicks));
 }

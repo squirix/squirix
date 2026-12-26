@@ -128,43 +128,92 @@ internal static class DiagnosticsLog
 
     private static class Events
     {
-        internal static readonly LogEvent HighResolutionTimerUnavailableEvent = new(3028, nameof(JournalHighResolutionTimerUnavailable), "Journal group commit batch deadline uses the system clock tick: the high-resolution timer is unavailable on this Windows version, so a short MaxWait may be rounded up to about 15.6 ms");
+        internal static readonly LogEvent HighResolutionTimerUnavailableEvent = new(
+            3028,
+            nameof(JournalHighResolutionTimerUnavailable),
+            "Journal group commit batch deadline uses the system clock tick: the high-resolution timer is unavailable on this Windows version, so a short MaxWait may be rounded up to about 15.6 ms");
 
-        internal static readonly LogEvent HostDisposeFailedAfterStartFailureEvent = new(3018, nameof(HostDisposeFailedAfterStartFailure), "Releasing the server application after a failed startup failed; the startup failure is reported instead");
+        internal static readonly LogEvent HostDisposeFailedAfterStartFailureEvent = new(
+            3018,
+            nameof(HostDisposeFailedAfterStartFailure),
+            "Releasing the server application after a failed startup failed; the startup failure is reported instead");
 
-        internal static readonly LogEvent HostStopFailedOnDisposeEvent = new(3017, nameof(HostStopFailedOnDispose), "Host stop failed during server disposal; the host is disposed regardless");
+        internal static readonly LogEvent HostStopFailedOnDisposeEvent = new(
+            3017,
+            nameof(HostStopFailedOnDispose),
+            "Host stop failed during server disposal; the host is disposed regardless");
 
-        internal static readonly LogEvent IdempotencySweepStoppedEvent = new(3026, nameof(IdempotencySweepStopped), "Idempotency store expiry sweep stopped because the host is shutting down");
+        internal static readonly LogEvent IdempotencySweepStoppedEvent = new(
+            3026,
+            nameof(IdempotencySweepStopped),
+            "Idempotency store expiry sweep stopped because the host is shutting down");
 
-        internal static readonly LogEvent JournalDisposeFailedOnHostShutdownEvent = new(3016, nameof(JournalDisposeFailedOnHostShutdown), "Journal dispose failed during host shutdown; host disposal continues with the manifest ledger and the remaining services");
+        internal static readonly LogEvent JournalDisposeFailedOnHostShutdownEvent = new(
+            3016,
+            nameof(JournalDisposeFailedOnHostShutdown),
+            "Journal dispose failed during host shutdown; host disposal continues with the manifest ledger and the remaining services");
 
-        internal static readonly LogEvent JournalFailureSurfacedOnStopEvent = new(3020, nameof(JournalFailureSurfacedOnStop), "Journal I/O failure surfaced while stopping; frames acknowledged before it may not be durable (latched before shutdown: {LatchedBeforeShutdown})");
+        internal static readonly LogEvent JournalFailureSurfacedOnStopEvent = new(
+            3020,
+            nameof(JournalFailureSurfacedOnStop),
+            "Journal I/O failure surfaced while stopping; frames acknowledged before it may not be durable (latched before shutdown: {LatchedBeforeShutdown})");
 
-        internal static readonly LogEvent JournalInFlightApplyWaitTimedOutEvent = new(3015, nameof(JournalInFlightApplyWaitTimedOut), "In-flight memory applies did not finish within the shutdown budget; their callers may fail although their journal frames may be durable");
+        internal static readonly LogEvent JournalInFlightApplyWaitTimedOutEvent = new(
+            3015,
+            nameof(JournalInFlightApplyWaitTimedOut),
+            "In-flight memory applies did not finish within the shutdown budget; their callers may fail although their journal frames may be durable");
 
         internal static readonly LogEvent JournalMetricFileProbeFailedEvent = new(3027, nameof(JournalMetricFileProbeFailed), "Journal segment metric probe failed for {File}");
 
-        internal static readonly LogEvent JournalProducerQuiescenceTimedOutEvent = new(3011, nameof(JournalProducerQuiescenceTimedOut), "Journal producers did not quiesce within the shutdown budget");
+        internal static readonly LogEvent JournalProducerQuiescenceTimedOutEvent = new(
+            3011,
+            nameof(JournalProducerQuiescenceTimedOut),
+            "Journal producers did not quiesce within the shutdown budget");
 
-        internal static readonly LogEvent JournalShutdownMarkerTimedOutEvent = new(3012, nameof(JournalShutdownMarkerTimedOut), "Shutdown marker did not enter the journal ring within the shutdown budget");
+        internal static readonly LogEvent JournalShutdownMarkerTimedOutEvent = new(
+            3012,
+            nameof(JournalShutdownMarkerTimedOut),
+            "Shutdown marker did not enter the journal ring within the shutdown budget");
 
-        internal static readonly LogEvent JournalStopFailedOnDisposeEvent = new(3019, nameof(JournalStopFailedOnDispose), "Journal stop failed during dispose; acknowledged frames may not be durable, or the journal thread may remain open");
+        internal static readonly LogEvent JournalStopFailedOnDisposeEvent = new(
+            3019,
+            nameof(JournalStopFailedOnDispose),
+            "Journal stop failed during dispose; acknowledged frames may not be durable, or the journal thread may remain open");
 
         internal static readonly LogEvent JournalThreadExitOnCancelEvent = new(3024, nameof(JournalThreadExitOnCancel), "Journal I/O thread exited on background cancellation");
 
-        internal static readonly LogEvent JournalThreadJoinTimedOutEvent = new(3013, nameof(JournalThreadJoinTimedOut), "Journal I/O thread join timed out during stop; {FaultedInFlightWaiters} in-flight durability waiters faulted; {QueuedAcceptedAppends} accepted appends still queued");
+        internal static readonly LogEvent JournalThreadJoinTimedOutEvent = new(
+            3013,
+            nameof(JournalThreadJoinTimedOut),
+            "Journal I/O thread join timed out during stop; {FaultedInFlightWaiters} in-flight durability waiters faulted; {QueuedAcceptedAppends} accepted appends still queued");
+
         internal static readonly LogEvent LifetimeNotificationFailedEvent = new(3091, nameof(LifetimeNotificationFailed), "A server lifetime notification callback failed");
 
-        internal static readonly LogEvent LocalExpirationSweepStoppedEvent = new(3030, nameof(LocalExpirationSweepStopped), "Local expiration sweep stopped because the host is shutting down");
+        internal static readonly LogEvent LocalExpirationSweepStoppedEvent = new(
+            3030,
+            nameof(LocalExpirationSweepStopped),
+            "Local expiration sweep stopped because the host is shutting down");
 
-        internal static readonly LogEvent RecoveryReplayInterruptedEvent = new(3025, nameof(RecoveryReplayInterrupted), "Journal recovery replay stopped before it finished because the host is shutting down; the next start replays the journal again");
+        internal static readonly LogEvent RecoveryReplayInterruptedEvent = new(
+            3025,
+            nameof(RecoveryReplayInterrupted),
+            "Journal recovery replay stopped before it finished because the host is shutting down; the next start replays the journal again");
 
-        internal static readonly LogEvent RecoveryReplayStopTimedOutEvent = new(3029, nameof(RecoveryReplayStopTimedOut), "Host stop budget expired while journal recovery replay was still running; shutdown continues without waiting for it");
+        internal static readonly LogEvent RecoveryReplayStopTimedOutEvent = new(
+            3029,
+            nameof(RecoveryReplayStopTimedOut),
+            "Host stop budget expired while journal recovery replay was still running; shutdown continues without waiting for it");
 
         internal static readonly LogEvent ServerWorkerFailedEvent = new(3090, nameof(ServerWorkerFailed), "Background service {Service} failed; stopping the node");
 
-        internal static readonly LogEvent ShutdownInducedFailureIgnoredEvent = new(3021, nameof(JournalShutdownInducedFailureIgnored), "Journal pipeline was failed by the shutdown itself (a refused maintenance step); not a data failure");
+        internal static readonly LogEvent ShutdownInducedFailureIgnoredEvent = new(
+            3021,
+            nameof(JournalShutdownInducedFailureIgnored),
+            "Journal pipeline was failed by the shutdown itself (a refused maintenance step); not a data failure");
 
-        internal static readonly LogEvent ThreadLeakedOnShutdownTimeoutEvent = new(3014, nameof(JournalThreadLeakedOnShutdownTimeout), "Journal I/O thread still alive after the stop deadline; writer, ring, and gates stay open until a later stop; {FaultedInFlightWaiters} in-flight durability waiters faulted; {QueuedAcceptedAppends} accepted appends still queued");
+        internal static readonly LogEvent ThreadLeakedOnShutdownTimeoutEvent = new(
+            3014,
+            nameof(JournalThreadLeakedOnShutdownTimeout),
+            "Journal I/O thread still alive after the stop deadline; writer, ring, and gates stay open until a later stop; {FaultedInFlightWaiters} in-flight durability waiters faulted; {QueuedAcceptedAppends} accepted appends still queued");
     }
 }

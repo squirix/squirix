@@ -6,10 +6,6 @@ namespace Squirix.Server.Storage;
 /// <summary>Stable journal segment path helpers shared by journaling and retention.</summary>
 internal static class JournalPaths
 {
-    internal static string BuildSegmentPath(string dataDir, int segmentIndex) => PathEx.Combine(
-        dataDir,
-        $"{FilePrefixes.Journal}{InvariantDigitStrings.FormatD6(segmentIndex)}{FileExtensions.Journal}");
-
     /// <summary>
     /// Builds the temp path used to stage a segment file header before atomic publication. The
     /// <c language="csharp">.tmp</c> suffix keeps it invisible to segment enumeration
@@ -22,4 +18,8 @@ internal static class JournalPaths
     internal static string BuildRollTempPath(string dataDir, int segmentIndex) => PathEx.Combine(
         dataDir,
         $"{FilePrefixes.Journal}{InvariantDigitStrings.FormatD6(segmentIndex)}.tmp");
+
+    internal static string BuildSegmentPath(string dataDir, int segmentIndex) => PathEx.Combine(
+        dataDir,
+        $"{FilePrefixes.Journal}{InvariantDigitStrings.FormatD6(segmentIndex)}{FileExtensions.Journal}");
 }

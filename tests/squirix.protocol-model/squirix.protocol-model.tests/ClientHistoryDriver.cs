@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using Squirix.E2ETests.Fixtures;
+using Squirix.RegisterTestKit;
 
 namespace Squirix.ProtocolModel.Tests;
 
@@ -16,10 +16,10 @@ internal abstract class ClientHistoryDriver
     private readonly BrokenMode _broken;
     private readonly ExploreProfile _profile = ExploreProfile.ForClientHistory();
     private readonly List<RegisterRead> _reads = [];
-    private LogEntry? _write;
-    private long _started;
     private long _acked;
     private long _clock;
+    private long _started;
+    private LogEntry? _write;
 
     protected ClientHistoryDriver(BrokenMode broken)
     {
@@ -40,15 +40,6 @@ internal abstract class ClientHistoryDriver
         return history;
     }
 
-    protected void Bootstrap()
-    {
-        Require(Elect(0, 1), "bootstrap election");
-        Replicate(0, 1, 1);
-        Replicate(0, 2, 1);
-        Apply(0);
-        DropAll();
-    }
-
     protected bool Acknowledge(int node)
     {
         var entry = _write.GetValueOrDefault();
@@ -60,23 +51,56 @@ internal abstract class ClientHistoryDriver
         return true;
     }
 
-    protected void Write(int node)
+    protected void Apply(int node)
     {
-        _started = ++_clock;
-        Propose(node);
-        _write = State.Nodes[node].LogEntries[^1];
+        while (State.Nodes[node].AppliedIndex < State.Nodes[node].CommitIndex)
+            ApplyOne(node);
+    }
+
+    protected void Bootstrap()
+    {
+        Require(Elect(0, 1), "bootstrap election");
+        Replicate(0, 1, 1);
+        Replicate(0, 2, 1);
+        Apply(0);
+        DropAll();
+    }
+
+    protected void Campaign(int node)
+    {
+        var term = State.Nodes[node].CurrentTerm;
+        Step("campaign", next => next.Nodes[node].Role == NodeRole.Candidate && next.Nodes[node].CurrentTerm == term + 1);
+    }
+
+    protected void Crash(int node) => Step("crash", next => next.Nodes[node].Role == NodeRole.Follower && next.Nodes[node].VotedFor == State.Nodes[node].VotedFor);
+
+    protected void Deliver(MsgKind kind, int from, int to)
+    {
+        var message = ClientHistoryQueries.Message(State, kind, from, to);
+        Require(State.CanCommunicate(from, to), "message route is connected");
+
+        // Deliveries precede drops in NextStates. The first successor consuming this message is its delivery.
+        Step("deliver message", next => !ClientHistoryQueries.HasMessage(next, message.Id));
+    }
+
+    protected void DropAll()
+    {
+        while (State.Messages.Count != 0)
+            DropOne();
+    }
+
+    protected bool Elect(int node, int voter)
+    {
+        Campaign(node);
+        Deliver(MsgKind.RequestVote, node, voter);
+        Deliver(MsgKind.VoteResponse, voter, node);
+        return State.Nodes[node].Role == NodeRole.Leader;
     }
 
     protected void Propose(int node)
     {
         var last = State.Nodes[node].LastLogIndex;
         Step("client proposal", next => next.Nodes[node].Role == NodeRole.Leader && next.Nodes[node].LastLogIndex == last + 1);
-    }
-
-    protected void Apply(int node)
-    {
-        while (State.Nodes[node].AppliedIndex < State.Nodes[node].CommitIndex)
-            ApplyOne(node);
     }
 
     protected bool Read(int node, int confirmer)
@@ -99,22 +123,6 @@ internal abstract class ClientHistoryDriver
         return true;
     }
 
-    protected bool Elect(int node, int voter)
-    {
-        Campaign(node);
-        Deliver(MsgKind.RequestVote, node, voter);
-        Deliver(MsgKind.VoteResponse, voter, node);
-        return State.Nodes[node].Role == NodeRole.Leader;
-    }
-
-    protected void Campaign(int node)
-    {
-        var term = State.Nodes[node].CurrentTerm;
-        Step("campaign", next => next.Nodes[node].Role == NodeRole.Candidate && next.Nodes[node].CurrentTerm == term + 1);
-    }
-
-    protected void Crash(int node) => Step("crash", next => next.Nodes[node].Role == NodeRole.Follower && next.Nodes[node].VotedFor == State.Nodes[node].VotedFor);
-
     protected void Replicate(int leader, int follower, int through)
     {
         DropAll();
@@ -126,23 +134,13 @@ internal abstract class ClientHistoryDriver
         }
     }
 
-    protected void Deliver(MsgKind kind, int from, int to)
+    protected void Require(bool condition, string label)
     {
-        var message = ClientHistoryQueries.Message(State, kind, from, to);
-        Require(State.CanCommunicate(from, to), "message route is connected");
-
-        // Deliveries precede drops in NextStates. The first successor consuming this message is its delivery.
-        Step("deliver message", next => !ClientHistoryQueries.HasMessage(next, message.Id));
+        if (!condition)
+            throw new InvalidOperationException(label + " unavailable after " + string.Join(Environment.NewLine, Trace));
     }
 
-    protected void DropAll()
-    {
-        while (State.Messages.Count != 0)
-            DropOne();
-    }
-
-    protected void Step(string label, Func<ClusterState, bool> matches, ExploreProfile? profile = null) =>
-        Require(TryStep(label, matches, profile), label);
+    protected void Step(string label, Func<ClusterState, bool> matches, ExploreProfile? profile = null) => Require(TryStep(label, matches, profile), label);
 
     protected bool TryStep(string label, Func<ClusterState, bool> matches, ExploreProfile? profile = null)
     {
@@ -159,10 +157,11 @@ internal abstract class ClientHistoryDriver
         return false;
     }
 
-    protected void Require(bool condition, string label)
+    protected void Write(int node)
     {
-        if (!condition)
-            throw new InvalidOperationException(label + " unavailable after " + string.Join(Environment.NewLine, Trace));
+        _started = ++_clock;
+        Propose(node);
+        _write = State.Nodes[node].LogEntries[^1];
     }
 
     private void ApplyOne(int node)
@@ -181,6 +180,8 @@ internal abstract class ClientHistoryDriver
     /// <param name="leader">The sender.</param>
     /// <param name="follower">The receiver.</param>
     /// <param name="index">The entry index.</param>
-    private void Resend(int leader, int follower, int index) =>
-        Step("resend log entry", next => ClientHistoryQueries.HasAppend(next, leader, follower, index), ExploreProfile.ForLogRules(6, 8, 32, 10_000));
+    private void Resend(int leader, int follower, int index) => Step(
+        "resend log entry",
+        next => ClientHistoryQueries.HasAppend(next, leader, follower, index),
+        ExploreProfile.ForLogRules(6, 8, 32, 10_000));
 }

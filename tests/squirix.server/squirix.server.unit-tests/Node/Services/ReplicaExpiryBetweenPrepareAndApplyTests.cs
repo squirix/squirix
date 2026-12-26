@@ -32,30 +32,25 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
     private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan Wait = TimeSpan.FromMinutes(5);
 
-    /// <summary>A restart after the deadline re-applies a committed rejected try-add without inserting the rejected entry.</summary>
+    /// <summary>A try-add rejected while the key was live reports false, keeps the earlier entry in memory, and reports false again on a retry.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task RestartAfterDeadlineKeepsCommittedFalse(CancellationToken cancellationToken)
+    public async Task AddExpiringBeforeApplyAgrees(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-owner-expiry-restart");
+        using var dir = new TempDirectory("squirix-owner-expiry-tryadd");
         var clock = new FakeTimeProvider();
-        await using (var firstRegistry = await OpenRegistryAsync(dir, cancellationToken))
-        await using (var first = new Owner(firstRegistry, clock))
-        {
-            await first.Committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("a"), 1, clock.GetUtcNow().UtcDateTime.Add(Ttl)), cancellationToken);
-            var added = await first.Committer.CommitTryAddAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("b")), cancellationToken);
-            _ = await Assert.That(added).IsFalse();
-        }
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var owner = new Owner(registry, clock);
+        await owner.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("a"), 1, clock.GetUtcNow().UtcDateTime.Add(Ttl)), cancellationToken);
+        owner.ExpireOnNextAppend(Wait);
+        var id = NewOperationId();
 
-        clock.Advance(Wait);
-        await using var restartedRegistry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var restarted = new Owner(restartedRegistry, clock);
-        _ = await restarted.Committer.VerifyReplicasAsync(cancellationToken);
+        var added = await owner.Committer.CommitTryAddAsync(id, CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("b")), cancellationToken);
+        var raw = owner.Raw(cancellationToken);
+        var retried = await owner.Committer.CommitTryAddAsync(id, CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("b")), cancellationToken);
 
-        _ = await Assert.That(StoredValueProbe.Text(restarted.Raw(cancellationToken)?.Value)).IsEqualTo("a");
-        await restarted.Committer.FlushAppliedAsync(Durable(), cancellationToken);
-        var status = await StatusAsync(restartedRegistry, cancellationToken);
-        _ = await Assert.That((status.CommitIndex, status.LastAppliedIndex)).IsEqualTo((2UL, 2UL));
+        _ = await Assert.That((added, retried)).IsEqualTo((false, false));
+        _ = await Assert.That(StoredValueProbe.Text(raw?.Value)).IsEqualTo("a");
     }
 
     /// <summary>A remove-expiration that expires before the apply reports true, clears the deadline in memory, and reports true again on a retry.</summary>
@@ -80,6 +75,37 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
         _ = await Assert.That(raw?.ExpiresUtc).IsNull();
     }
 
+    /// <summary>A restart after the deadline re-applies a committed rejected try-add without inserting the rejected entry.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RestartAfterDeadlineKeepsCommittedFalse(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-owner-expiry-restart");
+        var clock = new FakeTimeProvider();
+        await using (var firstRegistry = await OpenRegistryAsync(dir, cancellationToken))
+        await using (var first = new Owner(firstRegistry, clock))
+        {
+            await first.Committer.CommitSetAsync(
+                NewOperationId(),
+                CacheName,
+                Key,
+                new NodeCacheEntry<StoredValue>(StoredValue.FromText("a"), 1, clock.GetUtcNow().UtcDateTime.Add(Ttl)),
+                cancellationToken);
+            var added = await first.Committer.CommitTryAddAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("b")), cancellationToken);
+            _ = await Assert.That(added).IsFalse();
+        }
+
+        clock.Advance(Wait);
+        await using var restartedRegistry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var restarted = new Owner(restartedRegistry, clock);
+        _ = await restarted.Committer.VerifyReplicasAsync(cancellationToken);
+
+        _ = await Assert.That(StoredValueProbe.Text(restarted.Raw(cancellationToken)?.Value)).IsEqualTo("a");
+        await restarted.Committer.FlushAppliedAsync(Durable(), cancellationToken);
+        var status = await StatusAsync(restartedRegistry, cancellationToken);
+        _ = await Assert.That((status.CommitIndex, status.LastAppliedIndex)).IsEqualTo((2UL, 2UL));
+    }
+
     /// <summary>A touch that finds its key expired before the apply reports true, writes the decided deadline, and reports true again on a retry.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -101,27 +127,6 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
         _ = await Assert.That((touched, retried)).IsEqualTo((true, true));
         _ = await Assert.That(StoredValueProbe.Text(raw?.Value)).IsEqualTo("a");
         _ = await Assert.That(raw?.ExpiresUtc).IsEqualTo(decided);
-    }
-
-    /// <summary>A try-add rejected while the key was live reports false, keeps the earlier entry in memory, and reports false again on a retry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AddExpiringBeforeApplyAgrees(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-owner-expiry-tryadd");
-        var clock = new FakeTimeProvider();
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var owner = new Owner(registry, clock);
-        await owner.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("a"), 1, clock.GetUtcNow().UtcDateTime.Add(Ttl)), cancellationToken);
-        owner.ExpireOnNextAppend(Wait);
-        var id = NewOperationId();
-
-        var added = await owner.Committer.CommitTryAddAsync(id, CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("b")), cancellationToken);
-        var raw = owner.Raw(cancellationToken);
-        var retried = await owner.Committer.CommitTryAddAsync(id, CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("b")), cancellationToken);
-
-        _ = await Assert.That((added, retried)).IsEqualTo((false, false));
-        _ = await Assert.That(StoredValueProbe.Text(raw?.Value)).IsEqualTo("a");
     }
 
     /// <summary>An update that finds its key expired before the apply reports true, writes the new value under the decided deadline, and reports true again on a retry.</summary>
@@ -186,6 +191,7 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
 
         internal NodeCacheEntry<StoredValue>? Raw(CancellationToken cancellationToken) => _physical.RawReader.GetEntryRaw(new CacheKey(CacheName, Key), cancellationToken);
 
-        internal Task SeedAsync(NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken) => Committer.CommitSetAsync(NewOperationId(), CacheName, Key, entry, cancellationToken);
+        internal Task SeedAsync(NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken) =>
+            Committer.CommitSetAsync(NewOperationId(), CacheName, Key, entry, cancellationToken);
     }
 }

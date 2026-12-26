@@ -32,16 +32,6 @@ public class JournalRingDeadlineWaitBenchmarks
     [GlobalSetup]
     public void Setup() => _ring = new BoundedJournalRing(4, UseHighResolutionTimer);
 
-    /// <summary>Waits one millisecond with no work queued.</summary>
-    /// <exception cref="System.InvalidOperationException">Thrown when the ring was not initialized.</exception>
-    [Benchmark(OperationsPerInvoke = WaitsPerInvoke)]
-    public void WaitOneMillisecond()
-    {
-        var ring = ThrowHelper.Required(_ring, "Ring was not initialized.");
-        for (var i = 0; i < WaitsPerInvoke; i++)
-            ring.WaitForWork(1, CancellationToken.None);
-    }
-
     /// <summary>Waits five milliseconds with no work queued.</summary>
     /// <exception cref="System.InvalidOperationException">Thrown when the ring was not initialized.</exception>
     [Benchmark(OperationsPerInvoke = WaitsPerInvoke)]
@@ -50,5 +40,15 @@ public class JournalRingDeadlineWaitBenchmarks
         var ring = ThrowHelper.Required(_ring, "Ring was not initialized.");
         for (var i = 0; i < WaitsPerInvoke; i++)
             ring.WaitForWork(5, CancellationToken.None);
+    }
+
+    /// <summary>Waits one millisecond with no work queued.</summary>
+    /// <exception cref="System.InvalidOperationException">Thrown when the ring was not initialized.</exception>
+    [Benchmark(OperationsPerInvoke = WaitsPerInvoke)]
+    public void WaitOneMillisecond()
+    {
+        var ring = ThrowHelper.Required(_ring, "Ring was not initialized.");
+        for (var i = 0; i < WaitsPerInvoke; i++)
+            ring.WaitForWork(1, CancellationToken.None);
     }
 }

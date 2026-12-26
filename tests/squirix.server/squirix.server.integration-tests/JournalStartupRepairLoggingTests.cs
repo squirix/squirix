@@ -30,6 +30,34 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
     private const int HeaderRestoredEventId = 1016;
     private const int TornTailTruncatedEventId = 1018;
 
+    /// <summary>A damaged header together with a damaged first frame followed by data fails the node start and leaves the segment untouched.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RestartFailsOnUnrepairableSegment(CancellationToken cancellationToken)
+    {
+        const string scope = "journal-repair-fail";
+        await using var cluster = await StartClusterAsync("node-a", Options(scope, true, null), cancellationToken);
+        var node = cluster["node-a"];
+        await WriteEntriesAsync(node, cancellationToken);
+        await cluster.StopNodeAsync("node-a");
+        var path = await ActiveSegmentPathAsync(node.DataDir, cancellationToken);
+        var damaged = await File.ReadAllBytesAsync(path, cancellationToken);
+        damaged[0] = 0x42;
+        damaged[JournalFraming.FileHeaderSize + JournalFraming.FrameHeaderSize] ^= 0xFF;
+        await File.WriteAllBytesAsync(path, damaged, cancellationToken);
+
+        var failure = await NodeAsyncAssert.ThrowsAnyAsync<InvalidDataException, ITestNodeHost>(
+            cluster.StartNodeAsync("node-a", Options(scope, false, null), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(failure.Message).Contains(path, StringComparison.Ordinal);
+        await JournalSegmentLeaseWait.WaitForReleasedAsync(node.DataDir, cancellationToken);
+        var after = await File.ReadAllBytesAsync(path, cancellationToken);
+        _ = await Assert.That(after.AsSpan().SequenceEqual(damaged)).IsTrue();
+    }
+
     /// <summary>A damaged magic in front of intact frames is restored on startup, the restored header is logged, and no entry is lost.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -87,30 +115,6 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
         _ = await Assert.That(new FileInfo(path).Length).IsEqualTo(intact.Length);
     }
 
-    /// <summary>A damaged header together with a damaged first frame followed by data fails the node start and leaves the segment untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RestartFailsOnUnrepairableSegment(CancellationToken cancellationToken)
-    {
-        const string scope = "journal-repair-fail";
-        await using var cluster = await StartClusterAsync("node-a", Options(scope, true, null), cancellationToken);
-        var node = cluster["node-a"];
-        await WriteEntriesAsync(node, cancellationToken);
-        await cluster.StopNodeAsync("node-a");
-        var path = await ActiveSegmentPathAsync(node.DataDir, cancellationToken);
-        var damaged = await File.ReadAllBytesAsync(path, cancellationToken);
-        damaged[0] = 0x42;
-        damaged[JournalFraming.FileHeaderSize + JournalFraming.FrameHeaderSize] ^= 0xFF;
-        await File.WriteAllBytesAsync(path, damaged, cancellationToken);
-
-        var failure = await NodeAsyncAssert.ThrowsAnyAsync<InvalidDataException, ITestNodeHost>(cluster.StartNodeAsync("node-a", Options(scope, false, null), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure.Message).Contains(path, StringComparison.Ordinal);
-        await JournalSegmentLeaseWait.WaitForReleasedAsync(node.DataDir, cancellationToken);
-        var after = await File.ReadAllBytesAsync(path, cancellationToken);
-        _ = await Assert.That(after.AsSpan().SequenceEqual(damaged)).IsTrue();
-    }
-
     private static async Task<string> ActiveSegmentPathAsync(string dataDir, CancellationToken cancellationToken)
     {
         await JournalSegmentLeaseWait.WaitForReleasedAsync(dataDir, cancellationToken);
@@ -129,6 +133,13 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
         _ = await Assert.That((second.Found, StoredValueProbe.Text(second.Value))).IsEqualTo((true, "value-2"));
     }
 
+    private static bool HasValidHeader(byte[] segment)
+    {
+        Span<byte> header = stackalloc byte[JournalFraming.FileHeaderSize];
+        JournalFraming.WriteFileHeader(header);
+        return segment.AsSpan(0, header.Length).SequenceEqual(header);
+    }
+
     private static IntegrationStartOptions Options(string scope, bool clean, RecordingLoggerProvider? recorder) => new()
     {
         UsePersistence = true,
@@ -136,13 +147,6 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
         ExtraScope = scope,
         ServicesConfigure = recorder == null ? null : recorder.Register,
     };
-
-    private static bool HasValidHeader(byte[] segment)
-    {
-        Span<byte> header = stackalloc byte[JournalFraming.FileHeaderSize];
-        JournalFraming.WriteFileHeader(header);
-        return segment.AsSpan(0, header.Length).SequenceEqual(header);
-    }
 
     private static async Task WriteEntriesAsync(ITestNodeHost node, CancellationToken cancellationToken)
     {

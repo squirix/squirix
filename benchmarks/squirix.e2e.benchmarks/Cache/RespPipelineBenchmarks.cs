@@ -16,14 +16,14 @@ namespace Squirix.E2EBenchmarks.Cache;
 public class RespPipelineBenchmarks
 {
     private const int Depth = 16;
-    private TestCluster<ClusterStartOptions>? _cluster;
     private TcpClient? _client;
-    private NetworkStream? _stream;
-    private byte[] _single = [];
+    private TestCluster<ClusterStartOptions>? _cluster;
     private byte[] _pipeline = [];
-    private byte[] _reply = [];
-    private byte[] _replies = [];
     private byte[] _received = [];
+    private byte[] _replies = [];
+    private byte[] _reply = [];
+    private byte[] _single = [];
+    private NetworkStream? _stream;
 
     /// <summary>Gets or sets the command.</summary>
     [Params("ECHO", "GET", "SET")]
@@ -32,6 +32,19 @@ public class RespPipelineBenchmarks
     /// <summary>Gets or sets the value size in bytes.</summary>
     [Params(1024, 4096)]
     public int ValueBytes { get; set; }
+
+    /// <summary>Closes the client and stops the node.</summary>
+    [GlobalCleanup]
+    public async Task CleanupAsync()
+    {
+        _client?.Dispose();
+        if (_cluster != null)
+            await _cluster.DisposeAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Measures per-command time for a pipeline of sixteen.</summary>
+    [Benchmark(OperationsPerInvoke = Depth)]
+    public Task PipelineAsync() => ExchangeAsync(_pipeline, _replies);
 
     /// <summary>Starts a node and seeds its key before timing.</summary>
     [GlobalSetup]
@@ -75,21 +88,6 @@ public class RespPipelineBenchmarks
     [Benchmark]
     public Task SingleAsync() => ExchangeAsync(_single, _reply);
 
-    /// <summary>Measures per-command time for a pipeline of sixteen.</summary>
-    [Benchmark(OperationsPerInvoke = Depth)]
-    public Task PipelineAsync() => ExchangeAsync(_pipeline, _replies);
-
-    /// <summary>Closes the client and stops the node.</summary>
-    [GlobalCleanup]
-    public async Task CleanupAsync()
-    {
-        _client?.Dispose();
-        if (_cluster != null)
-            await _cluster.DisposeAsync().ConfigureAwait(false);
-    }
-
-    private static T ThrowConnectionUnavailable<T>() => throw new InvalidOperationException("RESP connection unavailable.");
-
     private static byte[] RepeatFrame(byte[] frame)
     {
         var bytes = new byte[Depth * frame.Length];
@@ -97,6 +95,8 @@ public class RespPipelineBenchmarks
             frame.CopyTo(bytes, offset);
         return bytes;
     }
+
+    private static T ThrowConnectionUnavailable<T>() => throw new InvalidOperationException("RESP connection unavailable.");
 
     private async Task ExchangeAsync(byte[] request, byte[] expected)
     {

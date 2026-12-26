@@ -23,25 +23,6 @@ namespace Squirix.UnitTests.Cluster;
 [Immutable]
 public sealed class ConnectionAuthenticationTests
 {
-    /// <summary>Checks strict version, size and reserved fields before accepting credentials.</summary>
-    /// <param name="index">The header byte to corrupt.</param>
-    /// <param name="value">The invalid byte.</param>
-    /// <param name="expected">The resulting rejection status.</param>
-    [Test]
-    [Arguments(0, 0, 1)]
-    [Arguments(4, 2, 3)]
-    [Arguments(5, 1, 1)]
-    [Arguments(6, 255, 1)]
-    [Arguments(7, 0, 1)]
-    public async Task RejectsMalformedRequest(int index, int value, int expected)
-    {
-        var header = GC.AllocateUninitializedArray<byte>(8);
-        ConnectionAuthenticationProtocol.WriteRequestHeader(header, 1);
-        header[index] = byte.CreateChecked(value);
-        var actual = ConnectionAuthenticationProtocol.ReadRequestHeader(header, out _);
-        _ = await Assert.That(actual).IsEqualTo(byte.CreateChecked(expected));
-    }
-
     /// <summary>Preserves the exact bounded UTF-8 credential and calls its provider once.</summary>
     [Test]
     public async Task AcceptedTransportUsesOneCredential()
@@ -65,6 +46,43 @@ public sealed class ConnectionAuthenticationTests
         _ = await Assert.That(credential).IsEqualTo("credential");
     }
 
+    /// <summary>Capacity rejections remain retryable transport failures.</summary>
+    [Test]
+    public async Task BusyRemainsTransient()
+    {
+        await using var stream = new ExchangeStream(2);
+        var exception = await AsyncAssert.ThrowsAsync<IOException, Stream>(
+            ConnectionAuthentication.AuthenticateAsync(stream, static _ => ValueTask.FromResult("credential"), CancellationToken.None),
+            TimeSpan.FromSeconds(10),
+            TimeProvider.System,
+            CancellationToken.None);
+        _ = await Assert.That(ConnectionRejectedException.Map(exception)).IsNull();
+    }
+
+    /// <summary>A wrapped explicit handshake denial stops the configured three-attempt RPC policy immediately.</summary>
+    [Test]
+    public async Task ExplicitDenialDoesNotRetry()
+    {
+        await using var policy = new CallPolicy(TimeProvider.System);
+        var attempts = new StrongBox<int>();
+        var exception = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(
+            policy.ExecuteAsync(
+                static (state, _) =>
+                {
+                    state.Value++;
+                    return ValueTask.FromException<int>(
+                        new SquirixTransportException(
+                            new CallStatus(CacheTransportStatusCode.Unavailable, "transport", new HttpRequestException("request", new ConnectionRejectedException()))));
+                },
+                attempts,
+                CancellationToken.None),
+            TimeSpan.FromSeconds(10),
+            TimeProvider.System,
+            CancellationToken.None);
+        _ = await Assert.That(exception.StatusCode).IsEqualTo(CacheTransportStatusCode.Unauthenticated);
+        _ = await Assert.That(attempts.Value).IsEqualTo(1);
+    }
+
     /// <summary>Explicit credential and protocol rejections are terminal and sanitized.</summary>
     /// <param name="status">The explicit acknowledgement status.</param>
     [Test]
@@ -82,49 +100,6 @@ public sealed class ConnectionAuthenticationTests
         var mapped = ConnectionRejectedException.Map(wrapped);
         _ = await Assert.That(mapped!.StatusCode).IsEqualTo(CacheTransportStatusCode.Unauthenticated);
         _ = await Assert.That(mapped.Status.Detail.Contains("secret", StringComparison.Ordinal)).IsFalse();
-    }
-
-    /// <summary>Capacity rejections remain retryable transport failures.</summary>
-    [Test]
-    public async Task BusyRemainsTransient()
-    {
-        await using var stream = new ExchangeStream(2);
-        var exception = await AsyncAssert.ThrowsAsync<IOException, Stream>(
-            ConnectionAuthentication.AuthenticateAsync(stream, static _ => ValueTask.FromResult("credential"), CancellationToken.None),
-            TimeSpan.FromSeconds(10),
-            TimeProvider.System,
-            CancellationToken.None);
-        _ = await Assert.That(ConnectionRejectedException.Map(exception)).IsNull();
-    }
-
-    /// <summary>Invalid acknowledgement fields cannot be mistaken for a credential denial or success.</summary>
-    /// <param name="index">The corrupted field offset.</param>
-    /// <param name="value">The invalid field value.</param>
-    [Test]
-    [Arguments(0, 0)]
-    [Arguments(4, 2)]
-    [Arguments(5, 4)]
-    [Arguments(6, 1)]
-    [Arguments(7, 1)]
-    public async Task RejectsMalformedAcknowledgement(int index, int value)
-    {
-        var header = GC.AllocateUninitializedArray<byte>(8);
-        ConnectionAuthenticationProtocol.WriteAcknowledgement(header, 0);
-        header[index] = byte.CreateChecked(value);
-        _ = await Assert.That(ConnectionAuthenticationProtocol.TryReadAcknowledgement(header, out _)).IsFalse();
-    }
-
-    /// <summary>Oversized credentials are rejected locally before any transport bytes are written.</summary>
-    [Test]
-    public async Task OversizedCredentialNeverWrites()
-    {
-        await using var stream = new ExchangeStream(0);
-        _ = await AsyncAssert.ThrowsAsync<ConnectionRejectedException, Stream>(
-            ConnectionAuthentication.AuthenticateAsync(stream, static _ => ValueTask.FromResult(new string('x', 8193)), CancellationToken.None),
-            TimeSpan.FromSeconds(10),
-            TimeProvider.System,
-            CancellationToken.None);
-        _ = await Assert.That(stream.Written.Count).IsEqualTo(0);
     }
 
     /// <summary>A credential at the UTF-8 byte limit preserves its full payload and byte-count header.</summary>
@@ -152,43 +127,66 @@ public sealed class ConnectionAuthenticationTests
         _ = await Assert.That(token.Length).IsLessThan(ConnectionAuthenticationProtocol.MaximumTokenBytes);
         _ = await Assert.That(Encoding.UTF8.GetByteCount(token)).IsEqualTo(8194);
         var operation = ConnectionAuthentication.AuthenticateAsync(stream, _ => ValueTask.FromResult(token), CancellationToken.None);
+        _ = await AsyncAssert.ThrowsAsync<ConnectionRejectedException, Stream>(operation, TimeSpan.FromSeconds(10), TimeProvider.System, CancellationToken.None);
+        _ = await Assert.That(stream.Written.Count).IsEqualTo(0);
+    }
+
+    /// <summary>Oversized credentials are rejected locally before any transport bytes are written.</summary>
+    [Test]
+    public async Task OversizedCredentialNeverWrites()
+    {
+        await using var stream = new ExchangeStream(0);
         _ = await AsyncAssert.ThrowsAsync<ConnectionRejectedException, Stream>(
-            operation,
+            ConnectionAuthentication.AuthenticateAsync(stream, static _ => ValueTask.FromResult(new string('x', 8193)), CancellationToken.None),
             TimeSpan.FromSeconds(10),
             TimeProvider.System,
             CancellationToken.None);
         _ = await Assert.That(stream.Written.Count).IsEqualTo(0);
     }
 
-    /// <summary>A wrapped explicit handshake denial stops the configured three-attempt RPC policy immediately.</summary>
+    /// <summary>Invalid acknowledgement fields cannot be mistaken for a credential denial or success.</summary>
+    /// <param name="index">The corrupted field offset.</param>
+    /// <param name="value">The invalid field value.</param>
     [Test]
-    public async Task ExplicitDenialDoesNotRetry()
+    [Arguments(0, 0)]
+    [Arguments(4, 2)]
+    [Arguments(5, 4)]
+    [Arguments(6, 1)]
+    [Arguments(7, 1)]
+    public async Task RejectsMalformedAcknowledgement(int index, int value)
     {
-        await using var policy = new CallPolicy(TimeProvider.System);
-        var attempts = new StrongBox<int>();
-        var exception = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(
-            policy.ExecuteAsync(
-                static (state, _) =>
-                {
-                    state.Value++;
-                    return ValueTask.FromException<int>(new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "transport", new HttpRequestException("request", new ConnectionRejectedException()))));
-                },
-                attempts,
-                CancellationToken.None),
-            TimeSpan.FromSeconds(10),
-            TimeProvider.System,
-            CancellationToken.None);
-        _ = await Assert.That(exception.StatusCode).IsEqualTo(CacheTransportStatusCode.Unauthenticated);
-        _ = await Assert.That(attempts.Value).IsEqualTo(1);
+        var header = GC.AllocateUninitializedArray<byte>(8);
+        ConnectionAuthenticationProtocol.WriteAcknowledgement(header, 0);
+        header[index] = byte.CreateChecked(value);
+        _ = await Assert.That(ConnectionAuthenticationProtocol.TryReadAcknowledgement(header, out _)).IsFalse();
     }
+
+    /// <summary>Checks strict version, size and reserved fields before accepting credentials.</summary>
+    /// <param name="index">The header byte to corrupt.</param>
+    /// <param name="value">The invalid byte.</param>
+    /// <param name="expected">The resulting rejection status.</param>
+    [Test]
+    [Arguments(0, 0, 1)]
+    [Arguments(4, 2, 3)]
+    [Arguments(5, 1, 1)]
+    [Arguments(6, 255, 1)]
+    [Arguments(7, 0, 1)]
+    public async Task RejectsMalformedRequest(int index, int value, int expected)
+    {
+        var header = GC.AllocateUninitializedArray<byte>(8);
+        ConnectionAuthenticationProtocol.WriteRequestHeader(header, 1);
+        header[index] = byte.CreateChecked(value);
+        var actual = ConnectionAuthenticationProtocol.ReadRequestHeader(header, out _);
+        _ = await Assert.That(actual).IsEqualTo(byte.CreateChecked(expected));
+    }
+
+    private static string ReadCredential(List<byte> written, int length) => Encoding.UTF8.GetString(CollectionsMarshal.AsSpan(written).Slice(8, length));
 
     private static int ReadLength(List<byte> written, out byte status)
     {
         status = ConnectionAuthenticationProtocol.ReadRequestHeader(CollectionsMarshal.AsSpan(written)[..8], out var length);
         return length;
     }
-
-    private static string ReadCredential(List<byte> written, int length) => Encoding.UTF8.GetString(CollectionsMarshal.AsSpan(written).Slice(8, length));
 
     private sealed class ExchangeStream : MemoryStream
     {

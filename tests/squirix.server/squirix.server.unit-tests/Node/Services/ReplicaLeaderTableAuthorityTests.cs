@@ -20,31 +20,13 @@ public sealed class ReplicaLeaderTableAuthorityTests : ServerUnitTestBase
 
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(2);
 
-    /// <summary>A leader waiting for its authority gets it as soon as its leader-term entry is committed, long before the timeout.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task WaitEndsWithAuthority(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-authority-wait-granted");
-        await using var registry = await ReplicaLeaderTableTests.OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", Ring);
-        var state = Leading(registry, 4UL);
-        var wait = table.WaitForAuthorityAsync("n1", Wait, cancellationToken).AsTask();
-        var pending = wait.IsCompleted;
-
-        _ = state.GrantAuthority(4UL);
-
-        _ = await Assert.That(pending).IsFalse();
-        _ = await Assert.That(await wait.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsTrue();
-    }
-
     /// <summary>A higher term seen while waiting ends the wait at once without authority: this node will not get it in its term.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task HigherTermEndsWait(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-authority-wait-higher");
-        await using var registry = await ReplicaLeaderTableTests.OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
+        await using var registry = await ReplicaLeaderSetup.OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
         var table = new ReplicaLeaderTable(registry, "n1", Ring);
         var state = Leading(registry, 4UL);
         var wait = table.WaitForAuthorityAsync("n1", Wait, cancellationToken).AsTask();
@@ -56,6 +38,24 @@ public sealed class ReplicaLeaderTableAuthorityTests : ServerUnitTestBase
         _ = await Assert.That(await wait.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsFalse();
     }
 
+    /// <summary>A leader waiting for its authority gets it as soon as its leader-term entry is committed, long before the timeout.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task WaitEndsWithAuthority(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-authority-wait-granted");
+        await using var registry = await ReplicaLeaderSetup.OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
+        var table = new ReplicaLeaderTable(registry, "n1", Ring);
+        var state = Leading(registry, 4UL);
+        var wait = table.WaitForAuthorityAsync("n1", Wait, cancellationToken).AsTask();
+        var pending = wait.IsCompleted;
+
+        _ = state.GrantAuthority(4UL);
+
+        _ = await Assert.That(pending).IsFalse();
+        _ = await Assert.That(await wait.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsTrue();
+    }
+
     /// <summary>Without authority, a wait ends as a timeout on the election clock, not earlier; a node that does not lead does not wait at all.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -63,7 +63,7 @@ public sealed class ReplicaLeaderTableAuthorityTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-authority-wait-timeout");
         var time = new FakeTimeProvider();
-        await using var registry = await ReplicaLeaderTableTests.OpenTimedRegistryAsync(dir, time, cancellationToken);
+        await using var registry = await ReplicaLeaderSetup.OpenTimedRegistryAsync(dir, time, cancellationToken);
         var table = new ReplicaLeaderTable(registry, "n1", Ring);
         _ = Leading(registry, 4UL);
         var follower = await table.WaitForAuthorityAsync("n2", Wait, cancellationToken);

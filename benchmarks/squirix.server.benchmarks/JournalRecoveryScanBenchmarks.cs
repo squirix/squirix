@@ -24,6 +24,15 @@ public class JournalRecoveryScanBenchmarks
     private State _manifest = new();
     private PersistenceOptions _options = new();
 
+    /// <summary>Deletes the scratch directory.</summary>
+    [GlobalCleanup]
+    public void Cleanup() => Directory.Delete(_dataDir, true);
+
+    /// <summary>Scans the whole journal for the next sequence.</summary>
+    /// <returns>The next journal sequence.</returns>
+    [Benchmark]
+    public ulong DetermineNextSequence() => JournalRecoveryScan.DetermineNextSequence(_manifest, _options);
+
     /// <summary>Writes the journal segment with the codec and framing the production writer uses.</summary>
     [GlobalSetup]
     public void Setup()
@@ -55,13 +64,4 @@ public class JournalRecoveryScanBenchmarks
 
         File.WriteAllBytes(JournalReadPath.BuildSegmentPath(_dataDir, SegmentIndex), bytes);
     }
-
-    /// <summary>Deletes the scratch directory.</summary>
-    [GlobalCleanup]
-    public void Cleanup() => Directory.Delete(_dataDir, true);
-
-    /// <summary>Scans the whole journal for the next sequence.</summary>
-    /// <returns>The next journal sequence.</returns>
-    [Benchmark]
-    public ulong DetermineNextSequence() => JournalRecoveryScan.DetermineNextSequence(_manifest, _options);
 }

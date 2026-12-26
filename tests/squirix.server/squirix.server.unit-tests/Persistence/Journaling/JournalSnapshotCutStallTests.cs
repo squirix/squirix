@@ -18,36 +18,6 @@ public sealed class JournalSnapshotCutStallTests : IsolatedStorageTestBase
 {
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
-    /// <summary>While the snapshot cut's checkpoint flush is stalled, another mutation enters the barrier.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SnapshotCutDoesNotHoldGateAcrossFlush(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        journal.Writer.Flush.Arm();
-
-        // An unflushed frame makes the cut's checkpoint issue a real fsync, which is what the stall blocks.
-        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
-        var cut = journal.Journal.ExecuteSnapshotCutAsync(
-            0,
-            static (_, sequence, _) => ValueTask.FromResult(sequence),
-            static (_, _, sequence, _) => ValueTask.FromResult(sequence),
-            cancellationToken).AsTask();
-        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var mutation = journal.Journal.ExecuteUnderSnapshotBarrierAsync(
-            entered,
-            static (signal, _, _) => ValueTask.FromResult(signal.TrySetResult()),
-            cancellationToken).AsTask();
-        await AwaitDuringStallAsync(entered, "mutation did not enter during the stalled flush", cancellationToken);
-        var enteredDuringStall = !cut.IsCompleted;
-        journal.Writer.Flush.Release();
-        _ = await cut;
-        _ = await mutation;
-
-        _ = await Assert.That(enteredDuringStall).IsTrue();
-    }
-
     /// <summary>A frame appended while the cut waits for its checkpoint ack gets a sequence above the cut's watermark.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -83,6 +53,33 @@ public sealed class JournalSnapshotCutStallTests : IsolatedStorageTestBase
 
         _ = await Assert.That(appendedDuringStall).IsTrue();
         _ = await Assert.That(sequence.Value).IsGreaterThan(watermark);
+    }
+
+    /// <summary>While the snapshot cut's checkpoint flush is stalled, another mutation enters the barrier.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SnapshotCutDoesNotHoldGateAcrossFlush(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
+        journal.Writer.Flush.Arm();
+
+        // An unflushed frame makes the cut's checkpoint issue a real fsync, which is what the stall blocks.
+        await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("a"), JournalEntryPayloadKit.EncodePut("a"), cancellationToken);
+        var cut = journal.Journal.ExecuteSnapshotCutAsync(
+            0,
+            static (_, sequence, _) => ValueTask.FromResult(sequence),
+            static (_, _, sequence, _) => ValueTask.FromResult(sequence),
+            cancellationToken).AsTask();
+        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var mutation = journal.Journal.ExecuteUnderSnapshotBarrierAsync(entered, static (signal, _, _) => ValueTask.FromResult(signal.TrySetResult()), cancellationToken).AsTask();
+        await AwaitDuringStallAsync(entered, "mutation did not enter during the stalled flush", cancellationToken);
+        var enteredDuringStall = !cut.IsCompleted;
+        journal.Writer.Flush.Release();
+        _ = await cut;
+        _ = await mutation;
+
+        _ = await Assert.That(enteredDuringStall).IsTrue();
     }
 
     private static async Task AwaitDuringStallAsync(TaskCompletionSource signal, string failure, CancellationToken cancellationToken)

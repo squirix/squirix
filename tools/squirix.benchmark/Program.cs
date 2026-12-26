@@ -17,6 +17,29 @@ internal static class Program
                                  "Output: --format text (default) or --format json.\n" + "        --output <path> writes the report to a new file instead of stdout.\n" +
                                  "Native SDK: tcp:// or https://. RESP: redis:// or rediss:// with an explicit port.";
 
+    private static string FormatJson(Options options, long operations, TimeSpan elapsed, double throughput, double p50, double p99)
+    {
+        var timed = options.Duration > TimeSpan.Zero;
+        var scheme = options.Endpoint.Scheme;
+        var tls = string.Equals(scheme, "https", StringComparison.Ordinal) || string.Equals(scheme, "rediss", StringComparison.Ordinal);
+        var protocol = options.Resp ? "resp" : "sdk";
+        var report = new Report(
+            1,
+            protocol,
+            tls,
+            options.Workload,
+            options.WorkerCount,
+            options.Warmup.TotalSeconds,
+            timed ? options.Duration.TotalSeconds : null,
+            timed ? null : options.Operations,
+            elapsed.TotalSeconds,
+            operations,
+            throughput,
+            p50,
+            p99);
+        return JsonSerializer.Serialize(report, ReportJsonContext.Default.Report);
+    }
+
     private static async Task<int> Main(string[] args)
     {
         if (args is ["--help"])
@@ -71,52 +94,6 @@ internal static class Program
         {
             Console.CancelKeyPress -= Interrupt;
         }
-    }
-
-    private static async Task WriteReportAsync(string path, string output, CancellationToken cancellationToken)
-    {
-        var destination = Path.GetFullPath(path);
-        if (Path.GetDirectoryName(destination) is not { Length: > 0 } directory)
-            throw new IOException("The output path must name a file.");
-
-        var temporary = Path.Join(directory, $".squirix-bench-{Guid.NewGuid():N}.tmp");
-        try
-        {
-            await File.WriteAllTextAsync(temporary, output + Environment.NewLine, cancellationToken).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporary, destination);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            throw new IOException($"Could not write the benchmark report to '{destination}'.", exception);
-        }
-        finally
-        {
-            File.Delete(temporary);
-        }
-    }
-
-    private static string FormatJson(Options options, long operations, TimeSpan elapsed, double throughput, double p50, double p99)
-    {
-        var timed = options.Duration > TimeSpan.Zero;
-        var scheme = options.Endpoint.Scheme;
-        var tls = string.Equals(scheme, "https", StringComparison.Ordinal) || string.Equals(scheme, "rediss", StringComparison.Ordinal);
-        var protocol = options.Resp ? "resp" : "sdk";
-        var report = new Report(
-            1,
-            protocol,
-            tls,
-            options.Workload,
-            options.WorkerCount,
-            options.Warmup.TotalSeconds,
-            timed ? options.Duration.TotalSeconds : null,
-            timed ? null : options.Operations,
-            elapsed.TotalSeconds,
-            operations,
-            throughput,
-            p50,
-            p99);
-        return JsonSerializer.Serialize(report, ReportJsonContext.Default.Report);
     }
 
     private static async Task<(long Operations, TimeSpan Elapsed, double P50, double P99)> MeasureNativeAsync(Options options, string? token, CancellationToken cancellationToken)
@@ -179,6 +156,29 @@ internal static class Program
             var result = await database.StringGetAsync(key).ConfigureAwait(false);
             if (result != (RedisValue)Run.Payload)
                 throw new InvalidOperationException("GET did not return the seeded benchmark value.");
+        }
+    }
+
+    private static async Task WriteReportAsync(string path, string output, CancellationToken cancellationToken)
+    {
+        var destination = Path.GetFullPath(path);
+        if (Path.GetDirectoryName(destination) is not { Length: > 0 } directory)
+            throw new IOException("The output path must name a file.");
+
+        var temporary = Path.Join(directory, $".squirix-bench-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await File.WriteAllTextAsync(temporary, output + Environment.NewLine, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporary, destination);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException($"Could not write the benchmark report to '{destination}'.", exception);
+        }
+        finally
+        {
+            File.Delete(temporary);
         }
     }
 }

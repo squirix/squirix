@@ -29,10 +29,10 @@ public sealed class ReplicaMemoryPressureTests : NodeIntegrationTestBase
     /// <summary>The most growing writes tried before the leader is expected to have learned of the pressure; each one waits for a reply of the pressured node.</summary>
     private const int MaxGrowingAttempts = 20;
 
-    private const string PressuredNode = "node-c";
-
     /// <summary>The limit of the pressured node, which one large entry exceeds.</summary>
     private const long PressuredLimitBytes = 64 * 1024;
+
+    private const string PressuredNode = "node-c";
 
     /// <summary>
     /// A follower at critical memory pressure makes the leader refuse growing writes for its group with RESOURCE_EXHAUSTED, without storing
@@ -68,8 +68,16 @@ public sealed class ReplicaMemoryPressureTests : NodeIntegrationTestBase
 
         // A static leader sends the commit index of an entry with the next append only, so the pressured node applies the large entry, and
         // becomes critical, once a second write reaches it.
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, keys[0]), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('x', LargeValueChars)), Version = 1 }, cancellationToken);
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, keys[1]), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("carry"), Version = 1 }, cancellationToken);
+        await cache.SetEntryAsync(
+            Guid.NewGuid().ToString("N"),
+            new CacheKey(CacheName, keys[0]),
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('x', LargeValueChars)), Version = 1 },
+            cancellationToken);
+        await cache.SetEntryAsync(
+            Guid.NewGuid().ToString("N"),
+            new CacheKey(CacheName, keys[1]),
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("carry"), Version = 1 },
+            cancellationToken);
         await reader.WaitUntilAsync(static r => r.IsCritical(), cancellationToken);
         var refusedKey = await GrowUntilRefusedAsync(cache, committer, keys, cancellationToken);
         var stored = refusedKey == null ? default : await cache.GetValueAsync(new CacheKey(CacheName, refusedKey), cancellationToken);
@@ -81,6 +89,64 @@ public sealed class ReplicaMemoryPressureTests : NodeIntegrationTestBase
         _ = await Assert.That(stored.Found).IsFalse().Because("A refused write appends nothing.");
         _ = await Assert.That(removed).IsTrue();
         _ = await Assert.That(resumed).IsTrue().Because("Growth resumes once the follower is below critical and its report lapsed or cleared.");
+    }
+
+    /// <summary>Writes growing entries until one is accepted, waiting for the report of the pressured node to clear or lapse after each refusal.</summary>
+    /// <param name="cache">The cache of the leader.</param>
+    /// <param name="committer">The committer of the group the keys belong to.</param>
+    /// <param name="keys">The keys to write.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns><see langword="true" /> when a growing write was accepted.</returns>
+    private static async Task<bool> GrowUntilAcceptedAsync(IRequestCache<StoredValue> cache, ReplicaGroupCommitter committer, string[] keys, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < MaxGrowingAttempts; attempt++)
+        {
+            try
+            {
+                await cache.SetEntryAsync(
+                    Guid.NewGuid().ToString("N"),
+                    new CacheKey(CacheName, keys[^1]),
+                    new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("resumed"), Version = 1 },
+                    cancellationToken);
+                return true;
+            }
+            catch (ResourceExhaustedException)
+            {
+                await committer.WaitUntilAsync(static c => !c.MemberPressure!.IsAnyFresh(), cancellationToken);
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Writes growing entries, each after the leader heard from the pressured node, until one is refused.</summary>
+    /// <param name="cache">The cache of the leader.</param>
+    /// <param name="committer">The committer of the group the keys belong to.</param>
+    /// <param name="keys">The keys to write, the first two of which are skipped.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>The refused key, or <see langword="null" /> when every write was accepted.</returns>
+    private static async Task<string?> GrowUntilRefusedAsync(IRequestCache<StoredValue> cache, ReplicaGroupCommitter committer, string[] keys, CancellationToken cancellationToken)
+    {
+        for (var i = 2; i < keys.Length; i++)
+        {
+            try
+            {
+                await cache.SetEntryAsync(
+                    Guid.NewGuid().ToString("N"),
+                    new CacheKey(CacheName, keys[i]),
+                    new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("grow"), Version = 1 },
+                    cancellationToken);
+            }
+            catch (ResourceExhaustedException)
+            {
+                return keys[i];
+            }
+
+            // The reply of the pressured node to this write is what the next write is judged by: wait for the leader to hold it.
+            await committer.WaitUntilAsync(static c => c.MemberPressure!.IsAnyFresh(), cancellationToken);
+        }
+
+        return null;
     }
 
     private static string[] OwnedKeys(ITestNodeHost host, string owner, int count)
@@ -96,55 +162,5 @@ public sealed class ReplicaMemoryPressureTests : NodeIntegrationTestBase
         }
 
         return found == count ? keys : throw new InvalidOperationException($"Only {found} keys owned by '{owner}' were found.");
-    }
-
-    /// <summary>Writes growing entries, each after the leader heard from the pressured node, until one is refused.</summary>
-    /// <param name="cache">The cache of the leader.</param>
-    /// <param name="committer">The committer of the group the keys belong to.</param>
-    /// <param name="keys">The keys to write, the first two of which are skipped.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The refused key, or <see langword="null" /> when every write was accepted.</returns>
-    private static async Task<string?> GrowUntilRefusedAsync(IRequestCache<StoredValue> cache, ReplicaGroupCommitter committer, string[] keys, CancellationToken cancellationToken)
-    {
-        for (var i = 2; i < keys.Length; i++)
-        {
-            try
-            {
-                await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, keys[i]), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("grow"), Version = 1 }, cancellationToken);
-            }
-            catch (ResourceExhaustedException)
-            {
-                return keys[i];
-            }
-
-            // The reply of the pressured node to this write is what the next write is judged by: wait for the leader to hold it.
-            await committer.WaitUntilAsync(static c => c.MemberPressure!.IsAnyFresh(), cancellationToken);
-        }
-
-        return null;
-    }
-
-    /// <summary>Writes growing entries until one is accepted, waiting for the report of the pressured node to clear or lapse after each refusal.</summary>
-    /// <param name="cache">The cache of the leader.</param>
-    /// <param name="committer">The committer of the group the keys belong to.</param>
-    /// <param name="keys">The keys to write.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns><see langword="true" /> when a growing write was accepted.</returns>
-    private static async Task<bool> GrowUntilAcceptedAsync(IRequestCache<StoredValue> cache, ReplicaGroupCommitter committer, string[] keys, CancellationToken cancellationToken)
-    {
-        for (var attempt = 0; attempt < MaxGrowingAttempts; attempt++)
-        {
-            try
-            {
-                await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, keys[^1]), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("resumed"), Version = 1 }, cancellationToken);
-                return true;
-            }
-            catch (ResourceExhaustedException)
-            {
-                await committer.WaitUntilAsync(static c => !c.MemberPressure!.IsAnyFresh(), cancellationToken);
-            }
-        }
-
-        return false;
     }
 }

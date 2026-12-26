@@ -54,13 +54,13 @@ internal sealed class TestNodeHost : ITestNodeHost
 
     NodeStopPhases? ITestNodeHost.LastStop => Volatile.Read(ref _lastStop);
 
+    Uri ITestNodeHost.ManagementUri => _app.Services.GetRequiredService<NativeClientService>().ManagementUri!;
+
     bool ITestNodeHost.PersistenceEnabled => _persistenceEnabled;
 
     IServiceProvider ITestNodeHost.Services => _app.Services;
 
     Uri ITestNodeHost.Uri => _uri;
-
-    Uri ITestNodeHost.ManagementUri => _app.Services.GetRequiredService<NativeClientService>().ManagementUri!;
 
     /// <summary>Simulates an unclean process termination (for example SIGKILL) by disposing the host without graceful shutdown.</summary>
     async ValueTask ITestNodeHost.AbruptShutdownAsync()
@@ -121,6 +121,24 @@ internal sealed class TestNodeHost : ITestNodeHost
         }
     }
 
+    /// <summary>Stops the server without draining: a cancelled token makes it abort every open connection at once.</summary>
+    private ValueTask AbortServerAsync()
+    {
+        var abort = new CancellationToken(true);
+        var native = _app.Services.GetService<NativeClientService>();
+        return native == null ? ValueTask.CompletedTask : new ValueTask(native.StopAsync(abort));
+    }
+
+    private void Publish(long started, double hostStopMs, double disposeMs, double releaseMs)
+    {
+        int? inFlight = null;
+        double? lastFinishedMs = null;
+        if (_tracker != null)
+            (inFlight, lastFinishedMs) = _tracker.Snapshot();
+
+        Volatile.Write(ref _lastStop, new NodeStopPhases(hostStopMs, disposeMs, releaseMs, Stopwatch.GetElapsedTime(started).TotalMilliseconds, inFlight, lastFinishedMs));
+    }
+
     private async ValueTask ShutdownCoreAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1)
@@ -160,24 +178,6 @@ internal sealed class TestNodeHost : ITestNodeHost
                 Publish(started, hostStopMs, disposeMs, releaseMs);
             }
         }
-    }
-
-    private void Publish(long started, double hostStopMs, double disposeMs, double releaseMs)
-    {
-        int? inFlight = null;
-        double? lastFinishedMs = null;
-        if (_tracker != null)
-            (inFlight, lastFinishedMs) = _tracker.Snapshot();
-
-        Volatile.Write(ref _lastStop, new NodeStopPhases(hostStopMs, disposeMs, releaseMs, Stopwatch.GetElapsedTime(started).TotalMilliseconds, inFlight, lastFinishedMs));
-    }
-
-    /// <summary>Stops the server without draining: a cancelled token makes it abort every open connection at once.</summary>
-    private ValueTask AbortServerAsync()
-    {
-        var abort = new CancellationToken(true);
-        var native = _app.Services.GetService<NativeClientService>();
-        return native == null ? ValueTask.CompletedTask : new ValueTask(native.StopAsync(abort));
     }
 
     private async ValueTask StopAppAsync()

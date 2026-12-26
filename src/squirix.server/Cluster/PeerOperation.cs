@@ -74,4 +74,25 @@ internal enum PeerOperation : byte
 
     /// <summary>Requests a pre-vote on behalf of a retired leader.</summary>
     TransferPreVote = 23,
+
+    /// <summary>Executes one authorized action of an immutable catalog handoff interval.</summary>
+    RangeHandoff = 24,
+
+    /// <summary>Advances one catalog-authorized geometry step on the elected range owner.</summary>
+    RangeGeometry = 25,
+
+    /// <summary>Requests a fresh zero-reference barrier from the leader of a draining group.</summary>
+    RangeRetirement = 26,
+
+    /// <summary>Delegates one already authenticated RESP data command to its range leader.</summary>
+    RespForward = 27,
+
+    /// <summary>Transfers unused capacity between groups.</summary>
+    RangeGrant = 28,
+
+    /// <summary>Reads a bounded, already sampled placement window from an admitted host.</summary>
+    RangeObservation = 29,
+
+    /// <summary>Probes a pending voluntary election at a quorum-confirmed data leader.</summary>
+    RangeLeadership = 30,
 }

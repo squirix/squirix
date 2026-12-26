@@ -35,11 +35,11 @@ public sealed class OperationDeadlineE2ETests
 
         var atEntry = probes["nodeA"].LastBudget;
         var atOwner = probes["nodeB"].LastBudget;
-        _ = await Assert.That(atEntry).IsNotNull();
-        _ = await Assert.That(atOwner).IsNotNull();
-        _ = await Assert.That(atOwner.GetValueOrDefault() > TimeSpan.Zero).IsTrue();
-        _ = await Assert.That(atOwner.GetValueOrDefault() <= WireTimeoutCeiling(atEntry.GetValueOrDefault())).IsTrue();
-        _ = await Assert.That(atEntry.GetValueOrDefault() <= OperationDeadline).IsTrue();
+        var entryBudget = await Assert.That(atEntry).IsNotNull();
+        var ownerBudget = await Assert.That(atOwner).IsNotNull();
+        _ = await Assert.That(ownerBudget > TimeSpan.Zero).IsTrue();
+        _ = await Assert.That(ownerBudget <= WireTimeoutCeiling(entryBudget)).IsTrue();
+        _ = await Assert.That(entryBudget <= OperationDeadline).IsTrue();
     }
 
     /// <summary>The server observes a positive remaining budget bounded by the client operation deadline.</summary>
@@ -57,10 +57,9 @@ public sealed class OperationDeadlineE2ETests
         var cache = await cluster.GetCacheAsync<string>("default", "nodeA", cancellationToken);
         await cache.SetAsync("deadline-key", "value", cancellationToken: cancellationToken);
 
-        var budget = probes["nodeA"].LastBudget;
-        _ = await Assert.That(budget).IsNotNull();
-        _ = await Assert.That(budget.GetValueOrDefault() > TimeSpan.Zero).IsTrue();
-        _ = await Assert.That(budget.GetValueOrDefault() <= OperationDeadline).IsTrue();
+        var budget = await Assert.That(probes["nodeA"].LastBudget).IsNotNull();
+        _ = await Assert.That(budget > TimeSpan.Zero).IsTrue();
+        _ = await Assert.That(budget <= OperationDeadline).IsTrue();
     }
 
     /// <summary>Returns <paramref name="budget" /> as the gRPC client sends it: whole milliseconds rounded up to three significant figures.</summary>

@@ -24,8 +24,7 @@ internal static class MemoryAdmissionJournalExtensions
         long? measuredProposedBytes = null)
     {
         ArgumentNullException.ThrowIfNull(proposed);
-        magnitudeUnknown = estimator.HasUnknownPayloadMagnitude(proposed, false) ||
-                           (existing != null && estimator.HasUnknownPayloadMagnitude(existing, false));
+        magnitudeUnknown = estimator.HasUnknownPayloadMagnitude(proposed, false) || (existing != null && estimator.HasUnknownPayloadMagnitude(existing, false));
 
         var nextBytes = measuredProposedBytes ?? estimator.EstimateBytes(key, proposed, false);
         if (existing == null)

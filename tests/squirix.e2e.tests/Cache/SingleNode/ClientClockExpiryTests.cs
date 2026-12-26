@@ -20,6 +20,63 @@ public sealed class ClientClockExpiryTests : ClockTestBase
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromHours(1);
 
+    /// <summary>A read reports the entry deadline on the client clock, not on the server clock.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task EntryDeadlineReadsOnClientClock(CancellationToken cancellationToken)
+    {
+        var cache = await Client.GetCacheAsync<string>("client-clock-read", cancellationToken);
+        await cache.SetAsync("k", "v", Expiry.In(TimeSpan.FromMinutes(10)), cancellationToken);
+
+        var before = DateTime.UtcNow;
+        var entry = await cache.GetEntryAsync("k", cancellationToken);
+        var after = DateTime.UtcNow;
+
+        var expiresUtc = await Assert.That(entry.ExpiresUtc).IsNotNull();
+        _ = await Assert.That(expiresUtc).IsGreaterThan(before + TimeSpan.FromMinutes(9));
+        _ = await Assert.That(expiresUtc).IsLessThanOrEqualTo(after + TimeSpan.FromMinutes(10));
+    }
+
+    /// <summary>Verifies Set, Touch, and GetOrAdd reject an absolute expiration in the past.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OperationsRejectPastAbsoluteExpiry(CancellationToken cancellationToken)
+    {
+        var cache = await Client.GetCacheAsync<string>("client-clock-past", cancellationToken);
+
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<ArgumentOutOfRangeException>(
+            cache.SetAsync("k", "v", Expiry.At(DateTimeOffset.UtcNow.AddSeconds(-1)), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That((await cache.GetValueAsync("k", cancellationToken)).Found).IsFalse();
+
+        await cache.SetAsync("touch", "v", cancellationToken: cancellationToken);
+
+        // The instant is checked when the call is made, so the refusal is synchronous.
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
+            cache,
+            static c => _ = c.TouchAsync("touch", DateTimeOffset.UtcNow.AddSeconds(-1), CancellationToken.None));
+
+        var calls = new StrongBox<int>(0);
+
+        // The options are checked when the call is made, like the key, so the refusal is synchronous.
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
+            (Cache: cache, Calls: calls),
+            static state => _ = state.Cache.GetOrAddAsync(
+                "get-or-add",
+                (_, _) =>
+                {
+                    _ = Interlocked.Increment(ref state.Calls.Value);
+                    return Task.FromResult<string?>("v");
+                },
+                Expiry.At(DateTimeOffset.UtcNow.AddSeconds(-1)),
+                CancellationToken.None));
+
+        _ = await Assert.That(Volatile.Read(ref calls.Value)).IsEqualTo(0);
+    }
+
     /// <summary>The same absolute instant passed to <c language="csharp">SetAsync</c> and to <c language="csharp">TouchAsync</c> gives the same lifetime.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -43,40 +100,6 @@ public sealed class ClientClockExpiryTests : ClockTestBase
         _ = await Assert.That(setGone && touchGone).IsTrue();
     }
 
-    /// <summary>Verifies Set, Touch, and GetOrAdd reject an absolute expiration in the past.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task OperationsRejectPastAbsoluteExpiry(CancellationToken cancellationToken)
-    {
-        var cache = await Client.GetCacheAsync<string>("client-clock-past", cancellationToken);
-
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<ArgumentOutOfRangeException>(cache.SetAsync("k", "v", Expiry.At(DateTimeOffset.UtcNow.AddSeconds(-1)), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That((await cache.GetValueAsync("k", cancellationToken)).Found).IsFalse();
-
-        await cache.SetAsync("touch", "v", cancellationToken: cancellationToken);
-
-        // The instant is checked when the call is made, so the refusal is synchronous.
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(cache, static c => _ = c.TouchAsync("touch", DateTimeOffset.UtcNow.AddSeconds(-1), CancellationToken.None));
-
-        var calls = new StrongBox<int>(0);
-
-        // The options are checked when the call is made, like the key, so the refusal is synchronous.
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
-            (Cache: cache, Calls: calls),
-            static state => _ = state.Cache.GetOrAddAsync(
-                "get-or-add",
-                (_, _) =>
-                {
-                    _ = Interlocked.Increment(ref state.Calls.Value);
-                    return Task.FromResult<string?>("v");
-                },
-                Expiry.At(DateTimeOffset.UtcNow.AddSeconds(-1)),
-                CancellationToken.None));
-
-        _ = await Assert.That(Volatile.Read(ref calls.Value)).IsEqualTo(0);
-    }
-
     /// <summary>An entry that never expires reads back with the largest deadline instead of overflowing on the client clock.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -88,22 +111,5 @@ public sealed class ClientClockExpiryTests : ClockTestBase
         var entry = await cache.GetEntryAsync("k", cancellationToken);
 
         _ = await Assert.That(entry.ExpiresUtc).IsEqualTo(DateTime.MaxValue);
-    }
-
-    /// <summary>A read reports the entry deadline on the client clock, not on the server clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task EntryDeadlineReadsOnClientClock(CancellationToken cancellationToken)
-    {
-        var cache = await Client.GetCacheAsync<string>("client-clock-read", cancellationToken);
-        await cache.SetAsync("k", "v", Expiry.In(TimeSpan.FromMinutes(10)), cancellationToken);
-
-        var before = DateTime.UtcNow;
-        var entry = await cache.GetEntryAsync("k", cancellationToken);
-        var after = DateTime.UtcNow;
-
-        _ = await Assert.That(entry.ExpiresUtc).IsNotNull();
-        _ = await Assert.That(entry.ExpiresUtc!.Value).IsGreaterThan(before + TimeSpan.FromMinutes(9));
-        _ = await Assert.That(entry.ExpiresUtc.Value).IsLessThanOrEqualTo(after + TimeSpan.FromMinutes(10));
     }
 }

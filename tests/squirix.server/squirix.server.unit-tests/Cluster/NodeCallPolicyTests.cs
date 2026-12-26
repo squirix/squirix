@@ -26,34 +26,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
 
     private readonly Meter _testMeter = new("test");
 
-    /// <summary>Ensures the ambient request deadline caps the overall retry budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RequestDeadlineCapsOverallRetryBudget(CancellationToken cancellationToken)
-    {
-        var timeouts = new CallPolicyTimeouts(TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(5));
-        var clock = new FakeTimeProvider();
-        await using var policy = CreatePolicy(clock, timeouts, 5, peer: "peer-a");
-        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddMilliseconds(50), clock);
-
-        var pending = policy.ExecuteAsync(
-            clock,
-            static async (c, token) =>
-            {
-                await Task.Delay(TimeSpan.FromSeconds(1), c, token);
-                return 1;
-            },
-            cancellationToken,
-            deadline);
-        clock.Advance(TimeSpan.FromMilliseconds(49));
-        var stillPending = !pending.IsCompleted;
-        clock.Advance(TimeSpan.FromMilliseconds(1));
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(pending, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(stillPending).IsTrue();
-        _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
-    }
-
     /// <summary>Ensures draining a policy rejects new peer RPC execution immediately.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -64,7 +36,11 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
         await using var policy = CreatePolicy(TimeProvider.System, peer: "peer-c", meter: meter);
         policy.BeginDrain();
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(policy.ExecuteAsync(0, static (_, _) => ValueTask.FromResult(1), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(
+            policy.ExecuteAsync(0, static (_, _) => ValueTask.FromResult(1), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         _ = await Assert.That(sink.HasEvent("squirix_call_policy_drain_rejects_total", ("peer", "peer-c"), ("scope", "policy"))).IsTrue();
@@ -75,10 +51,7 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     [Test]
     public async Task CallerCancellationPreventsRetries(CancellationToken cancellationToken)
     {
-        await using var policy = CreatePolicy(
-            new FakeTimeProvider(),
-            new CallPolicyTimeouts(TimeSpan.FromMilliseconds(50), TimeSpan.Zero, TimeSpan.Zero),
-            peer: "peer-h");
+        await using var policy = CreatePolicy(new FakeTimeProvider(), new CallPolicyTimeouts(TimeSpan.FromMilliseconds(50), TimeSpan.Zero, TimeSpan.Zero), peer: "peer-h");
         using var cts = new CancellationTokenSource();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var attempts = new InvocationCounter();
@@ -176,40 +149,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
         _ = await Assert.That(third).IsEqualTo(3);
     }
 
-    /// <summary>Ensures a draining policy refuses with Unavailable before the permit check, not with peer_busy.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DrainingPolicyRefusesBeforePermitCheck(CancellationToken cancellationToken)
-    {
-        var timeout = TimeSpan.FromSeconds(5);
-        using var meter = new Meter("Squirix");
-        using var sink = new MeasurementSink(meter);
-        await using var policy = CreatePolicy(TimeProvider.System, new CallPolicyTimeouts(timeout), maxConcurrentPerPeer: 1, peer: "peer-f", meter: meter);
-        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var gate = new EnterReleaseGate(firstEntered, releaseFirst);
-
-        var first = policy.ExecuteAsync(
-            gate,
-            static async (g, ct) =>
-            {
-                g.Entered.SetResult();
-                await g.Release.Task.WaitAsync(Timeout.InfiniteTimeSpan, TimeProvider.System, ct);
-                return 1;
-            },
-            cancellationToken);
-        await firstEntered.Task.WaitAsync(timeout, TimeProvider.System, cancellationToken);
-
-        policy.BeginDrain();
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(policy.ExecuteAsync(0, static (_, _) => ValueTask.FromResult(2), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        releaseFirst.SetResult();
-
-        _ = await Assert.That(await first).IsEqualTo(1);
-        _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-        _ = await Assert.That(sink.HasEvent("squirix_call_policy_drain_rejects_total", ("peer", "peer-f"), ("scope", "policy"))).IsTrue();
-        _ = await Assert.That(sink.HasEvent("squirix_call_policy_busy_rejects_total", ("peer", "peer-f"), ("scope", "policy"))).IsFalse();
-    }
-
     /// <summary>Ensures disposing the policy during an active execution does not fail the in-flight operation.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -239,7 +178,11 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
             await policy.DisposeAsync();
 
             _ = await Assert.That(await inFlight).IsEqualTo(7);
-            _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, int>(policy.ExecuteAsync(0, static (_, _) => ValueTask.FromResult(1), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, int>(
+                policy.ExecuteAsync(0, static (_, _) => ValueTask.FromResult(1), cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
         }
         finally
         {
@@ -296,17 +239,55 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
         }
     }
 
+    /// <summary>Ensures a draining policy refuses with Unavailable before the permit check, not with peer_busy.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DrainingPolicyRefusesBeforePermitCheck(CancellationToken cancellationToken)
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        using var meter = new Meter("Squirix");
+        using var sink = new MeasurementSink(meter);
+        await using var policy = CreatePolicy(TimeProvider.System, new CallPolicyTimeouts(timeout), maxConcurrentPerPeer: 1, peer: "peer-f", meter: meter);
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new EnterReleaseGate(firstEntered, releaseFirst);
+
+        var first = policy.ExecuteAsync(
+            gate,
+            static async (g, ct) =>
+            {
+                g.Entered.SetResult();
+                await g.Release.Task.WaitAsync(Timeout.InfiniteTimeSpan, TimeProvider.System, ct);
+                return 1;
+            },
+            cancellationToken);
+        await firstEntered.Task.WaitAsync(timeout, TimeProvider.System, cancellationToken);
+
+        policy.BeginDrain();
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(
+            policy.ExecuteAsync(0, static (_, _) => ValueTask.FromResult(2), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        releaseFirst.SetResult();
+
+        _ = await Assert.That(await first).IsEqualTo(1);
+        _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(sink.HasEvent("squirix_call_policy_drain_rejects_total", ("peer", "peer-f"), ("scope", "policy"))).IsTrue();
+        _ = await Assert.That(sink.HasEvent("squirix_call_policy_busy_rejects_total", ("peer", "peer-f"), ("scope", "policy"))).IsFalse();
+    }
+
     /// <summary>Ensures transient Http retries stop when maxAttempts is 1.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task NoHttpRetryWhenMaxAttemptsIsOne(CancellationToken cancellationToken)
     {
-        await using var policy = CreatePolicy(
+        await using var policy = CreatePolicy(TimeProvider.System, new CallPolicyTimeouts(TimeSpan.FromSeconds(1), TimeSpan.Zero, TimeSpan.Zero), 1, peer: "peer-http-stop");
+        var ex = await NodeAsyncAssert.ThrowsAsync<HttpRequestException, int>(
+            policy.ExecuteAsync(0, static (_, _) => ValueTask.FromException<int>(new HttpRequestException("boom")), cancellationToken),
+            TimeSpan.FromSeconds(30),
             TimeProvider.System,
-            new CallPolicyTimeouts(TimeSpan.FromSeconds(1), TimeSpan.Zero, TimeSpan.Zero),
-            1,
-            peer: "peer-http-stop");
-        var ex = await NodeAsyncAssert.ThrowsAsync<HttpRequestException, int>(policy.ExecuteAsync(0, static (_, _) => ValueTask.FromException<int>(new HttpRequestException("boom")), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            cancellationToken);
         _ = await Assert.That(ex.Message).Contains("boom", StringComparison.Ordinal);
     }
 
@@ -315,10 +296,7 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     [Test]
     public async Task NoRetryForNonRetryableRpcStatus(CancellationToken cancellationToken)
     {
-        await using var policy = CreatePolicy(
-            TimeProvider.System,
-            new CallPolicyTimeouts(TimeSpan.FromSeconds(1), TimeSpan.Zero, TimeSpan.Zero),
-            peer: "peer-rpc-stop");
+        await using var policy = CreatePolicy(TimeProvider.System, new CallPolicyTimeouts(TimeSpan.FromSeconds(1), TimeSpan.Zero, TimeSpan.Zero), peer: "peer-rpc-stop");
         var attempts = new InvocationCounter();
         var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(
             policy.ExecuteAsync(
@@ -337,46 +315,13 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
         _ = await Assert.That(attempts.Count).IsEqualTo(1);
     }
 
-    /// <summary>Ensures an admission refusal by the peer passes through without a retry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ResourceExhaustedIsNotRetried(CancellationToken cancellationToken)
-    {
-        await using var policy = CreatePolicy(
-            TimeProvider.System,
-            new CallPolicyTimeouts(TimeSpan.FromSeconds(1), TimeSpan.Zero, TimeSpan.Zero),
-            peer: "peer-refusal");
-        var attempts = new InvocationCounter();
-
-        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(
-            policy.ExecuteAsync(
-                attempts,
-                static (counter, cancellationToken) =>
-                {
-                    _ = cancellationToken;
-                    _ = counter.Increment();
-                    return ValueTask.FromException<int>(new ServerCallException(FrameStatus.ResourceExhausted, "Server is overloaded."));
-                },
-                cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-
-        _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.ResourceExhausted);
-        _ = await Assert.That(attempts.Count).IsEqualTo(1);
-    }
-
     /// <summary>Ensures per-attempt timeout keeps existing retry behavior and can recover on a subsequent attempt.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task PerAttemptTimeoutRetrySucceedsNextTry(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider();
-        await using var policy = CreatePolicy(
-            clock,
-            new CallPolicyTimeouts(TimeSpan.FromMilliseconds(25), TimeSpan.Zero, TimeSpan.Zero),
-            2,
-            peer: "peer-i");
+        await using var policy = CreatePolicy(clock, new CallPolicyTimeouts(TimeSpan.FromMilliseconds(25), TimeSpan.Zero, TimeSpan.Zero), 2, peer: "peer-i");
         var attempts = new InvocationCounter();
 
         var pending = policy.ExecuteAsync(
@@ -398,6 +343,60 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
         _ = await Assert.That(stillPending).IsTrue();
         _ = await Assert.That(value).IsEqualTo(42);
         _ = await Assert.That(attempts.Count).IsEqualTo(2);
+    }
+
+    /// <summary>Ensures the ambient request deadline caps the overall retry budget.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RequestDeadlineCapsOverallRetryBudget(CancellationToken cancellationToken)
+    {
+        var timeouts = new CallPolicyTimeouts(TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(5));
+        var clock = new FakeTimeProvider();
+        await using var policy = CreatePolicy(clock, timeouts, 5, peer: "peer-a");
+        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddMilliseconds(50), clock);
+
+        var pending = policy.ExecuteAsync(
+            clock,
+            static async (c, token) =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), c, token);
+                return 1;
+            },
+            cancellationToken,
+            deadline);
+        clock.Advance(TimeSpan.FromMilliseconds(49));
+        var stillPending = !pending.IsCompleted;
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(pending, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(stillPending).IsTrue();
+        _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
+    }
+
+    /// <summary>Ensures an admission refusal by the peer passes through without a retry.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ResourceExhaustedIsNotRetried(CancellationToken cancellationToken)
+    {
+        await using var policy = CreatePolicy(TimeProvider.System, new CallPolicyTimeouts(TimeSpan.FromSeconds(1), TimeSpan.Zero, TimeSpan.Zero), peer: "peer-refusal");
+        var attempts = new InvocationCounter();
+
+        var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException, int>(
+            policy.ExecuteAsync(
+                attempts,
+                static (counter, cancellationToken) =>
+                {
+                    _ = cancellationToken;
+                    _ = counter.Increment();
+                    return ValueTask.FromException<int>(new ServerCallException(FrameStatus.ResourceExhausted, "Server is overloaded."));
+                },
+                cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.ResourceExhausted);
+        _ = await Assert.That(attempts.Count).IsEqualTo(1);
     }
 
     /// <summary>Ensures transient retries emit retry and backoff metrics.</summary>
@@ -454,12 +453,7 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
         var clock = new FakeTimeProvider();
         using var meter = new Meter("Squirix");
         using var sink = new MeasurementSink(meter);
-        await using var policy = CreatePolicy(
-            clock,
-            new CallPolicyTimeouts(TimeSpan.FromMilliseconds(100), TimeSpan.Zero, TimeSpan.Zero),
-            2,
-            peer: "peer-b",
-            meter: meter);
+        await using var policy = CreatePolicy(clock, new CallPolicyTimeouts(TimeSpan.FromMilliseconds(100), TimeSpan.Zero, TimeSpan.Zero), 2, peer: "peer-b", meter: meter);
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddMilliseconds(35), clock);
 
         var pending = policy.ExecuteAsync(
@@ -558,13 +552,7 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
         }
     }
 
-    private static Task[] StartHammerCallers(
-        ServerCallPolicy policy,
-        ManualResetEventSlim drained,
-        ConcurrentQueue<string> faults,
-        Task startGate,
-        int count,
-        out Task[] callers)
+    private static Task[] StartHammerCallers(ServerCallPolicy policy, ManualResetEventSlim drained, ConcurrentQueue<string> faults, Task startGate, int count, out Task[] callers)
     {
         var started = new Task[count];
         callers = new Task[count];
@@ -616,20 +604,6 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
     }
 
     [Immutable]
-    private sealed class RetryDelayState
-    {
-        internal RetryDelayState(InvocationCounter attempts, FakeTimeProvider clock)
-        {
-            Attempts = attempts;
-            Clock = clock;
-        }
-
-        internal InvocationCounter Attempts { get; }
-
-        internal FakeTimeProvider Clock { get; }
-    }
-
-    [Immutable]
     private sealed class EnterReleaseGate
     {
         internal EnterReleaseGate(TaskCompletionSource entered, TaskCompletionSource release)
@@ -650,5 +624,19 @@ public sealed class NodeCallPolicyTests : DisposableServerUnitTestBase
         internal int Count => Volatile.Read(ref _count);
 
         internal int Increment() => Interlocked.Increment(ref _count);
+    }
+
+    [Immutable]
+    private sealed class RetryDelayState
+    {
+        internal RetryDelayState(InvocationCounter attempts, FakeTimeProvider clock)
+        {
+            Attempts = attempts;
+            Clock = clock;
+        }
+
+        internal InvocationCounter Attempts { get; }
+
+        internal FakeTimeProvider Clock { get; }
     }
 }

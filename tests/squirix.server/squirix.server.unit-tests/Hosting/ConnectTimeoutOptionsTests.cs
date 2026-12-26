@@ -21,16 +21,22 @@ public sealed class ConnectTimeoutOptionsTests : IsolatedStorageTestBase
     private const long NegativeOffsetTicks = TimeSpan.TicksPerMillisecond * 20;
     private const string SettingsTemplate = """{"Squirix":{"Cluster":{"NodeId":"node-a","Uri":"https://localhost:5001","ForwardConnectTimeout":TIMEOUT}}}""";
 
-    /// <summary>The default connect timeout is valid and equals the maximum, half of the leader refusal margin.</summary>
+    /// <summary>The dial minimum is accepted; anything below it, zero and negative values included, is refused.</summary>
+    /// <param name="ticksFromMinimum">The configured timeout as an offset from the dial minimum in ticks; zero is the minimum.</param>
+    /// <param name="valid">Whether the value is accepted.</param>
     [Test]
-    public async Task DefaultIsTheMaximum()
+    [Arguments(0L, true)]
+    [Arguments(-1L, false)]
+    [Arguments(-NegativeOffsetTicks, false)]
+    public async Task ConnectTimeoutLowerBoundIsEnforced(long ticksFromMinimum, bool valid)
     {
-        var options = new SquirixServerOptions();
+        var options = new SquirixServerOptions { ForwardConnectTimeout = ForwardingCallPolicyDefaults.MinConnectTimeout + TimeSpan.FromTicks(ticksFromMinimum) };
 
-        _ = await Assert.That(options.ForwardConnectTimeout).IsEqualTo(TimeSpan.FromMilliseconds(DefaultMilliseconds));
-        _ = await Assert.That(options.ForwardConnectTimeout).IsEqualTo(ForwardingCallPolicyDefaults.MaxConnectTimeout);
-        _ = await Assert.That(options.ForwardConnectTimeout).IsEqualTo(ElectionTimerOptions.LeaderRefusalMargin / 2);
-        _ = await Assert.That(options.TryValidate(out _)).IsTrue();
+        var result = options.TryValidate(out var errors);
+
+        _ = await Assert.That(result).IsEqualTo(valid);
+        if (!valid)
+            _ = await Assert.That(errors[0]).Contains("ForwardConnectTimeout", StringComparison.Ordinal);
     }
 
     /// <summary>The connect timeout is accepted up to half of the leader refusal margin, and refused above it.</summary>
@@ -51,6 +57,18 @@ public sealed class ConnectTimeoutOptionsTests : IsolatedStorageTestBase
             _ = await Assert.That(errors[0]).Contains("ForwardConnectTimeout", StringComparison.Ordinal);
     }
 
+    /// <summary>The default connect timeout is valid and equals the maximum, half of the leader refusal margin.</summary>
+    [Test]
+    public async Task DefaultIsTheMaximum()
+    {
+        var options = new SquirixServerOptions();
+
+        _ = await Assert.That(options.ForwardConnectTimeout).IsEqualTo(TimeSpan.FromMilliseconds(DefaultMilliseconds));
+        _ = await Assert.That(options.ForwardConnectTimeout).IsEqualTo(ForwardingCallPolicyDefaults.MaxConnectTimeout);
+        _ = await Assert.That(options.ForwardConnectTimeout).IsEqualTo(ElectionTimerOptions.LeaderRefusalMargin / 2);
+        _ = await Assert.That(options.TryValidate(out _)).IsTrue();
+    }
+
     /// <summary>The leader refusal margin itself is refused: half of it is kept for the admission gate and the reply.</summary>
     [Test]
     public async Task LeaderRefusalMarginIsRejected()
@@ -58,37 +76,6 @@ public sealed class ConnectTimeoutOptionsTests : IsolatedStorageTestBase
         var options = new SquirixServerOptions { ForwardConnectTimeout = ElectionTimerOptions.LeaderRefusalMargin };
 
         _ = await Assert.That(options.TryValidate(out _)).IsFalse();
-    }
-
-    /// <summary>The dial minimum is accepted; anything below it, zero and negative values included, is refused.</summary>
-    /// <param name="ticksFromMinimum">The configured timeout as an offset from the dial minimum in ticks; zero is the minimum.</param>
-    /// <param name="valid">Whether the value is accepted.</param>
-    [Test]
-    [Arguments(0L, true)]
-    [Arguments(-1L, false)]
-    [Arguments(-NegativeOffsetTicks, false)]
-    public async Task ConnectTimeoutLowerBoundIsEnforced(long ticksFromMinimum, bool valid)
-    {
-        var options = new SquirixServerOptions { ForwardConnectTimeout = ForwardingCallPolicyDefaults.MinConnectTimeout + TimeSpan.FromTicks(ticksFromMinimum) };
-
-        var result = options.TryValidate(out var errors);
-
-        _ = await Assert.That(result).IsEqualTo(valid);
-        if (!valid)
-            _ = await Assert.That(errors[0]).Contains("ForwardConnectTimeout", StringComparison.Ordinal);
-    }
-
-    /// <summary>The configured timeout reaches the cluster configuration of the host and survives a copy of the options.</summary>
-    [Test]
-    public async Task TimeoutReachesClusterConfig()
-    {
-        var source = new SquirixServerOptions { ForwardConnectTimeout = TimeSpan.FromMilliseconds(150) };
-        var copy = new SquirixServerOptions();
-
-        Configurator.CopyOptions(source, copy);
-
-        _ = await Assert.That(copy.ForwardConnectTimeout).IsEqualTo(TimeSpan.FromMilliseconds(150));
-        _ = await Assert.That(Configurator.ToClusterConfig(source).ForwardConnectTimeout).IsEqualTo(TimeSpan.FromMilliseconds(150));
     }
 
     /// <summary>A settings file binds the timeout as a TimeSpan string.</summary>
@@ -114,6 +101,19 @@ public sealed class ConnectTimeoutOptionsTests : IsolatedStorageTestBase
 
         _ = await Assert.That(success).IsFalse();
         _ = await Assert.That(error).Contains("ForwardConnectTimeout", StringComparison.Ordinal);
+    }
+
+    /// <summary>The configured timeout reaches the cluster configuration of the host and survives a copy of the options.</summary>
+    [Test]
+    public async Task TimeoutReachesClusterConfig()
+    {
+        var source = new SquirixServerOptions { ForwardConnectTimeout = TimeSpan.FromMilliseconds(150) };
+        var copy = new SquirixServerOptions();
+
+        Configurator.CopyOptions(source, copy);
+
+        _ = await Assert.That(copy.ForwardConnectTimeout).IsEqualTo(TimeSpan.FromMilliseconds(150));
+        _ = await Assert.That(Configurator.ToClusterConfig(source).ForwardConnectTimeout).IsEqualTo(TimeSpan.FromMilliseconds(150));
     }
 
     private async Task<string> WriteSettingsAsync(string timeout, CancellationToken cancellationToken)

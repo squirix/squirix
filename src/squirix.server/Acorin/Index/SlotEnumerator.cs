@@ -6,11 +6,11 @@ namespace Squirix.Server.Acorin.Index;
 /// <typeparam name="T">The stored value type.</typeparam>
 internal sealed class SlotEnumerator<T>
 {
-    private readonly SlotPage<T>?[] _pages;
     private readonly int _pageCount;
+    private readonly SlotPage<T>?[] _pages;
+    private int _offset;
     private SlotPage<T>? _page;
     private int _pageIndex = -1;
-    private int _offset;
 
     internal SlotEnumerator(SlotPage<T>?[] pages, int pageCount)
     {

@@ -24,29 +24,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
 {
     private const string GroupId = "grp-1";
 
-    /// <summary>The readiness predicate uses only the uncommitted tail and stays paired with its status.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CommitReadinessTracksTailAndTerm(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-commit-readiness");
-        await using var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await Assert.That((await log.GetCommitReadinessAsync(1UL, cancellationToken)).CanCommit).IsTrue();
-        _ = await log.AppendAsync(Append(1UL, 1UL, "old"), cancellationToken);
-        var (oldStatus, oldCanCommit) = await log.GetCommitReadinessAsync(2UL, cancellationToken);
-        _ = await Assert.That((oldStatus.LastLogIndex, oldStatus.CommitIndex, oldCanCommit)).IsEqualTo((1UL, 0UL, false));
-        _ = await Assert.That((await log.GetCommitReadinessAsync(1UL, cancellationToken)).CanCommit).IsTrue();
-
-        var next = new FollowerLogAppendRequest("leader-1", 2UL, 1UL, 1UL, 0UL, new[] { new FollowerLogEntry(2UL, 2UL, new byte[] { 2 }) });
-        _ = await Assert.That((await log.AppendAsync(next, cancellationToken)).Success).IsTrue();
-        _ = await Assert.That((await log.GetCommitReadinessAsync(2UL, cancellationToken)).CanCommit).IsTrue();
-        _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
-        var (emptyStatus, emptyCanCommit) = await log.GetCommitReadinessAsync(3UL, cancellationToken);
-        _ = await Assert.That((emptyStatus.LastLogIndex, emptyStatus.CommitIndex, emptyCanCommit)).IsEqualTo((2UL, 2UL, true));
-        _ = await Assert.That((await log.GetCommitReadinessAsync(1UL, cancellationToken)).CanCommit).IsFalse();
-    }
-
     /// <summary>Replaying an identical entry acknowledges idempotently without a second journal effect.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -91,29 +68,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = await Assert.That((await log.GetUncommittedTailAsync(cancellationToken)).Count).IsEqualTo(3);
     }
 
-    /// <summary>An acknowledged append flushes the log file once and a commit advance flushes the metadata file once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CountsTheFlushesOfAppendAndCommit(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-log-flush-count");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-
-        // The first append raises the term, which publishes the metadata as well; the second one flushes the frame alone.
-        _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-        var beforeAppend = log.FlushCount;
-        _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
-        var afterAppend = log.FlushCount;
-        _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
-        var afterCommit = log.FlushCount;
-
-        _ = await Assert.That(afterAppend - beforeAppend).IsEqualTo(1L);
-        _ = await Assert.That(afterCommit - afterAppend).IsEqualTo(1L);
-    }
-
     /// <summary>The applied index advances monotonically and never beyond the committed index.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -139,192 +93,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = await Assert.That(beyond.Success).IsFalse();
         _ = await Assert.That(beyond.RefusalCode).IsEqualTo(FollowerLogRefusal.NotReady);
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastAppliedIndex).IsEqualTo(1UL);
-    }
-
-    /// <summary>The newest committed entries read back from disk, applied or not and newest first, up to the requested count.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReadsRecentCommittedFromDisk(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-log-recent-committed");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-        _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
-        _ = await log.AppendAsync(Append(3UL, 1UL, "c"), cancellationToken);
-        _ = await log.AppendAsync(Append(4UL, 1UL, "uncommitted"), cancellationToken);
-        _ = await log.AdvanceCommitAsync(3UL, cancellationToken);
-        _ = await log.AdvanceAppliedAsync(3UL, cancellationToken);
-
-        var recent = new List<FollowerLogEntry>();
-        var read = await log.VisitRecentCommittedAsync(
-            2,
-            (logIndex, term, payload) =>
-            {
-                recent.Add(new FollowerLogEntry(logIndex, term, payload.ToArray()));
-                return true;
-            },
-            cancellationToken);
-
-        _ = await Assert.That(read).IsEqualTo(2);
-        _ = await Assert.That(recent.Count).IsEqualTo(2);
-        _ = await Assert.That((recent[0].LogIndex, Encoding.UTF8.GetString(recent[0].Payload.Span))).IsEqualTo((3UL, "c"));
-        _ = await Assert.That((recent[1].LogIndex, Encoding.UTF8.GetString(recent[1].Payload.Span))).IsEqualTo((2UL, "b"));
-    }
-
-    /// <summary>The read of the newest committed entries stops as soon as the visitor declines the next one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RecentCommittedReadStopsEarly(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-log-recent-stop");
-        var composition = GroupComposition.Create(GroupId);
-
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
-        _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
-        _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
-
-        var read = await log.VisitRecentCommittedAsync(2, static (_, _, _) => false, cancellationToken);
-
-        _ = await Assert.That(read).IsEqualTo(1);
-    }
-
-    /// <summary>A range read returns applied entries whose payloads were released from memory, read back from their frames, with the position before them and the log bounds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReadsReleasedPayloadsFromDisk(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-log-read-released");
-        await using var log = await SeedReadLogAsync(dir, cancellationToken);
-
-        var read = await log.ReadEntriesAsync(2UL, 2, cancellationToken);
-
-        _ = await Assert.That((read.Retained, read.PrevLogIndex, read.PrevLogTerm, read.LastLogIndex, read.CommitIndex)).IsEqualTo((true, 1UL, 1UL, 4UL, 3UL));
-        _ = await Assert.That(read.Entries.Count).IsEqualTo(2);
-        _ = await Assert.That((read.Entries[0].LogIndex, read.Entries[0].Term, Encoding.UTF8.GetString(read.Entries[0].Payload.Span))).IsEqualTo((2UL, 1UL, "b"));
-        _ = await Assert.That((read.Entries[1].LogIndex, read.Entries[1].Term, Encoding.UTF8.GetString(read.Entries[1].Payload.Span))).IsEqualTo((3UL, 1UL, "c"));
-    }
-
-    /// <summary>A bounded read skips the damaged body beyond its exact payload budget until that entry is requested.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ByteBudgetDefersCorruptFrame(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-log-bounded-read");
-        await using var log = await SeedReadLogAsync(dir, cancellationToken);
-        var path = GroupLogFile.ActivePath(dir, GroupId);
-
-        // Release the write handle so the test can inject disk corruption on Windows.
-        IFollowerLogDurability storage = log;
-        storage.Durability.Dispose();
-        await FollowerLogTestKit.CorruptTailAsync(path, cancellationToken);
-
-        var read = await log.ReadEntriesAsync(2UL, 3, cancellationToken, 2);
-
-        _ = await Assert.That(read.Entries.Count).IsEqualTo(2);
-        _ = await Assert.That((read.Entries[0].LogIndex, read.Entries[1].LogIndex)).IsEqualTo((2UL, 3UL));
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(log.ReadEntriesAsync(4UL, 1, cancellationToken, 2), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
-    /// <summary>A range read runs through the last log index, uncommitted tail included, and stops there when the count exceeds it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReadsThroughUncommittedTail(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-log-read-tail");
-        await using var log = await SeedReadLogAsync(dir, cancellationToken);
-
-        var read = await log.ReadEntriesAsync(3UL, 10, cancellationToken);
-
-        _ = await Assert.That((read.Retained, read.PrevLogIndex, read.PrevLogTerm)).IsEqualTo((true, 2UL, 1UL));
-        _ = await Assert.That(read.Entries.Count).IsEqualTo(2);
-        _ = await Assert.That((read.Entries[0].LogIndex, Encoding.UTF8.GetString(read.Entries[0].Payload.Span))).IsEqualTo((3UL, "c"));
-        _ = await Assert.That((read.Entries[1].LogIndex, Encoding.UTF8.GetString(read.Entries[1].Payload.Span))).IsEqualTo((4UL, "uncommitted"));
-    }
-
-    /// <summary>A read starting right after the last index verifies the last entry and returns nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReadAtTailIsEmptyAndRetained(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-log-read-at-tail");
-        await using var log = await SeedReadLogAsync(dir, cancellationToken);
-
-        var read = await log.ReadEntriesAsync(5UL, 1, cancellationToken);
-
-        _ = await Assert.That((read.Retained, read.PrevLogIndex, read.PrevLogTerm, read.LastLogIndex)).IsEqualTo((true, 4UL, 1UL, 4UL));
-        _ = await Assert.That(read.Entries).IsEmpty();
-    }
-
-    /// <summary>A read whose preceding position lies beyond the last index cannot be verified and is reported as not retained.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReadAheadOfLogIsNotRetained(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-log-read-ahead");
-        await using var log = await SeedReadLogAsync(dir, cancellationToken);
-
-        var read = await log.ReadEntriesAsync(7UL, 1, cancellationToken);
-
-        _ = await Assert.That((read.Retained, read.PrevLogIndex, read.PrevLogTerm, read.LastLogIndex)).IsEqualTo((false, 6UL, 0UL, 4UL));
-        _ = await Assert.That(read.Entries).IsEmpty();
-    }
-
-    /// <summary>After a restart, recovery keeps only the frame offsets of applied entries, and a range read still returns their payloads from disk.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReadAfterRestartReadsReleasedFrames(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-log-read-restart");
-        await using (var log = await SeedReadLogAsync(dir, cancellationToken))
-            _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Ready);
-
-        await using var reopened = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await reopened.OpenAsync(cancellationToken);
-
-        var read = await reopened.ReadEntriesAsync(1UL, 3, cancellationToken);
-
-        _ = await Assert.That((read.Retained, read.PrevLogIndex, read.PrevLogTerm, read.LastLogIndex, read.CommitIndex)).IsEqualTo((true, 0UL, 0UL, 4UL, 3UL));
-        _ = await Assert.That(FollowerLogTestKit.Payload(read.Entries)).IsEqualTo("abc");
-    }
-
-    /// <summary>A range read refuses a log that is not open yet or already disposed instead of reading stale offsets.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReadRefusesWhenNotReady(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-log-read-not-ready");
-        var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await using (log)
-        {
-            _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(log.ReadEntriesAsync(1UL, 1, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-            await log.OpenSeededAsync(cancellationToken);
-        }
-
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(log.ReadEntriesAsync(1UL, 1, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
-    /// <summary>An append whose frames reached the disk completes although its cancellation fires before the metadata write behind them.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DurableFramesOutliveLateCancellation(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-log-late-cancel");
-        using var late = new CancellationTokenSource();
-        var hooks = new CancelOnFlush(late);
-        await using var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, hooks, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-        hooks.Arm();
-
-        var result = await log.AppendAsync(Append(1UL, 1UL, "a"), late.Token);
-
-        _ = await Assert.That(late.IsCancellationRequested).IsTrue();
-        _ = await Assert.That(result.Success).IsTrue();
-        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(1UL);
     }
 
     /// <summary>Advancing the applied index releases applied entry payloads from memory.</summary>
@@ -354,35 +122,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         var only = await Assert.That(remaining).HasSingleItem();
         _ = await Assert.That(only.LogIndex).IsEqualTo(3UL);
         _ = await Assert.That(Encoding.UTF8.GetString(only.Payload.Span)).IsEqualTo("c");
-    }
-
-    /// <summary>Applied and snapshot boundaries prune sparse indexes in key order even when the highest entry was inserted first.</summary>
-    [Test]
-    public async Task JournalPrunesSparsePrefixesInKeyOrder()
-    {
-        using var dir = new TempDirectory("squirix-journal-sparse-prefix");
-        var paths = FollowerLogPaths.Create(dir, GroupId);
-        using var metadata = new GroupMetadataStore(paths.MetadataPath, paths.MetadataTempPath, GroupId, new CountingFollowerLogFaultHooks(), NullLogger.Instance);
-        using var journal = new FollowerLogJournal(paths, new GroupSnapshotStore(dir, GroupId), metadata);
-        foreach (var index in new ulong[] { 12, 3, 9, 6 })
-            journal.AddEntry(new FollowerLogEntry(index, 1, ReadOnlyMemory<byte>.Empty), long.CreateChecked(index), 1);
-
-        journal.ReleaseAppliedEntries(6);
-        _ = await Assert.That(journal.TryGetEntry(3, out _)).IsFalse();
-        _ = await Assert.That(journal.TryGetEntry(6, out _)).IsFalse();
-        _ = await Assert.That(journal.TryGetEntry(9, out _)).IsTrue();
-        _ = await Assert.That(journal.TryGetEntry(12, out _)).IsTrue();
-        _ = await Assert.That(journal.TryGetEntryOffset(3, out _)).IsTrue();
-        _ = await Assert.That(journal.TryGetEntryOffset(6, out _)).IsTrue();
-
-        journal.AdvanceBaseline(new SnapshotBaseline(9, 1));
-        _ = await Assert.That(journal.TryGetEntryOffset(3, out _)).IsFalse();
-        _ = await Assert.That(journal.TryGetEntryOffset(6, out _)).IsFalse();
-        _ = await Assert.That(journal.TryGetEntryOffset(9, out _)).IsFalse();
-        _ = await Assert.That(journal.TryGetEntry(9, out _)).IsFalse();
-        _ = await Assert.That(journal.TryGetEntryOffset(12, out var retained)).IsTrue();
-        _ = await Assert.That(retained.Offset).IsEqualTo(12L);
-        _ = await Assert.That(journal.TryGetEntry(12, out _)).IsTrue();
     }
 
     /// <summary>The applied watermark survives a restart and suppresses re-application of the applied prefix.</summary>
@@ -570,25 +309,29 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(3UL);
     }
 
-    /// <summary>An entry of a term above the request's is refused with its whole batch: a leader never sends one, and the copy keeps its last log term at or below its current term.</summary>
+    /// <summary>A bounded read skips the damaged body beyond its exact payload budget until that entry is requested.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task EntryAboveRequestTermIsRefused(CancellationToken cancellationToken)
+    public async Task ByteBudgetDefersCorruptFrame(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-follower-log-entry-term");
-        var composition = GroupComposition.Create(GroupId);
+        using var dir = new TempDirectory("squirix-follower-log-bounded-read");
+        await using var log = await SeedReadLogAsync(dir, cancellationToken);
+        var path = GroupLogFile.ActivePath(dir, GroupId);
 
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
+        // Release the write handle so the test can inject disk corruption on Windows.
+        IFollowerLogDurability storage = log;
+        storage.Durability.Dispose();
+        await FollowerLogTestKit.CorruptTailAsync(path, cancellationToken);
 
-        var memory = ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 1UL, Encoding.UTF8.GetBytes("b")), new FollowerLogEntry(3UL, 2UL, Encoding.UTF8.GetBytes("c")));
-        var ahead = new FollowerLogAppendRequest("leader-1", 1UL, 1UL, 1UL, 0UL, memory);
-        var result = await log.AppendAsync(ahead, cancellationToken);
+        var read = await log.ReadEntriesAsync(2UL, 3, cancellationToken, 2);
 
-        var status = await log.GetStatusAsync(cancellationToken);
-        _ = await Assert.That((result.Success, result.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.LogMismatch));
-        _ = await Assert.That((status.CurrentTerm, status.LastLogIndex, status.LastLogTerm)).IsEqualTo((1UL, 1UL, 1UL));
+        _ = await Assert.That(read.Entries.Count).IsEqualTo(2);
+        _ = await Assert.That((read.Entries[0].LogIndex, read.Entries[1].LogIndex)).IsEqualTo((2UL, 3UL));
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            log.ReadEntriesAsync(4UL, 1, cancellationToken, 2),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <summary>The commit index never moves backward even when a lower request arrives.</summary>
@@ -608,6 +351,29 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = await Assert.That(back.Success).IsTrue();
         _ = await Assert.That(back.CommitIndex).IsEqualTo(1UL);
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).CommitIndex).IsEqualTo(1UL);
+    }
+
+    /// <summary>The readiness predicate uses only the uncommitted tail and stays paired with its status.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CommitReadinessTracksTailAndTerm(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-commit-readiness");
+        await using var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await log.OpenSeededAsync(cancellationToken);
+        _ = await Assert.That((await log.GetCommitReadinessAsync(1UL, cancellationToken)).CanCommit).IsTrue();
+        _ = await log.AppendAsync(Append(1UL, 1UL, "old"), cancellationToken);
+        var (oldStatus, oldCanCommit) = await log.GetCommitReadinessAsync(2UL, cancellationToken);
+        _ = await Assert.That((oldStatus.LastLogIndex, oldStatus.CommitIndex, oldCanCommit)).IsEqualTo((1UL, 0UL, false));
+        _ = await Assert.That((await log.GetCommitReadinessAsync(1UL, cancellationToken)).CanCommit).IsTrue();
+
+        var next = new FollowerLogAppendRequest("leader-1", 2UL, 1UL, 1UL, 0UL, new[] { new FollowerLogEntry(2UL, 2UL, new byte[] { 2 }) });
+        _ = await Assert.That((await log.AppendAsync(next, cancellationToken)).Success).IsTrue();
+        _ = await Assert.That((await log.GetCommitReadinessAsync(2UL, cancellationToken)).CanCommit).IsTrue();
+        _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
+        var (emptyStatus, emptyCanCommit) = await log.GetCommitReadinessAsync(3UL, cancellationToken);
+        _ = await Assert.That((emptyStatus.LastLogIndex, emptyStatus.CommitIndex, emptyCanCommit)).IsEqualTo((2UL, 2UL, true));
+        _ = await Assert.That((await log.GetCommitReadinessAsync(1UL, cancellationToken)).CanCommit).IsFalse();
     }
 
     /// <summary>A term conflict at the committed boundary also fails readiness.</summary>
@@ -653,6 +419,64 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = await Assert.That(result.RefusalCode).IsEqualTo(FollowerLogRefusal.LogMismatch);
         _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(2UL);
+    }
+
+    /// <summary>An acknowledged append flushes the log file once and a commit advance flushes the metadata file once.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CountsTheFlushesOfAppendAndCommit(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-log-flush-count");
+        var composition = GroupComposition.Create(GroupId);
+
+        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await log.OpenSeededAsync(cancellationToken);
+
+        // The first append raises the term, which publishes the metadata as well; the second one flushes the frame alone.
+        _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
+        var beforeAppend = log.FlushCount;
+        _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
+        var afterAppend = log.FlushCount;
+        _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
+        var afterCommit = log.FlushCount;
+
+        _ = await Assert.That(afterAppend - beforeAppend).IsEqualTo(1L);
+        _ = await Assert.That(afterCommit - afterAppend).IsEqualTo(1L);
+    }
+
+    /// <summary>
+    /// A heartbeat whose commit index covers a divergent uncommitted entry is refused as a log mismatch and leaves the commit index unchanged;
+    /// once the leader append replaced the entry, the commit index advances.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DivergentEntryCommitsAfterReplacement(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-log-heartbeat-replaced");
+        var composition = GroupComposition.Create(GroupId);
+
+        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await log.OpenSeededAsync(cancellationToken);
+        _ = await Assert.That((await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken)).Success).IsTrue();
+        _ = await Assert.That((await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken)).Success).IsTrue();
+        _ = await Assert.That((await log.AppendAsync(Append(3UL, 2UL, "c", 1UL), cancellationToken)).Success).IsTrue();
+        _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
+
+        // The term-3 leader holds a different entry at index 3 and claims it committed; the term-2 entry here must not become committed.
+        var heartbeat = new FollowerLogAppendRequest("leader-3", 3UL, 3UL, 3UL, 3UL, ReadOnlyMemory<FollowerLogEntry>.Empty);
+        var refused = await log.AppendAsync(heartbeat, cancellationToken);
+
+        _ = await Assert.That(refused.Success).IsFalse();
+        _ = await Assert.That(refused.RefusalCode).IsEqualTo(FollowerLogRefusal.LogMismatch);
+        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).CommitIndex).IsEqualTo(1UL);
+
+        FollowerLogEntry[] replacement = [new(3UL, 3UL, Encoding.UTF8.GetBytes("c3"))];
+        var replaced = await log.AppendAsync(new FollowerLogAppendRequest("leader-3", 3UL, 2UL, 1UL, 3UL, replacement), cancellationToken);
+
+        _ = await Assert.That(replaced.Success).IsTrue();
+        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).EffectiveCommitIndex).IsEqualTo(3UL);
+        await FollowerLogTestKit.MakeCommitDurableAsync(log, cancellationToken);
+        _ = await Assert.That((await log.GetCommittedEntriesAsync(cancellationToken)).Count).IsEqualTo(3);
     }
 
     /// <summary>A commit index beyond the durable last index is refused.</summary>
@@ -725,6 +549,46 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).EffectiveCommitIndex).IsEqualTo(3UL);
         await FollowerLogTestKit.MakeCommitDurableAsync(log, cancellationToken);
         _ = await Assert.That((await log.GetCommittedEntriesAsync(cancellationToken)).Count).IsEqualTo(3);
+    }
+
+    /// <summary>An append whose frames reached the disk completes although its cancellation fires before the metadata write behind them.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DurableFramesOutliveLateCancellation(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-log-late-cancel");
+        using var late = new CancellationTokenSource();
+        var hooks = new CancelOnFlush(late);
+        await using var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, hooks, TimeProvider.System);
+        await log.OpenSeededAsync(cancellationToken);
+        hooks.Arm();
+
+        var result = await log.AppendAsync(Append(1UL, 1UL, "a"), late.Token);
+
+        _ = await Assert.That(late.IsCancellationRequested).IsTrue();
+        _ = await Assert.That(result.Success).IsTrue();
+        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(1UL);
+    }
+
+    /// <summary>An entry of a term above the request's is refused with its whole batch: a leader never sends one, and the copy keeps its last log term at or below its current term.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task EntryAboveRequestTermIsRefused(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-log-entry-term");
+        var composition = GroupComposition.Create(GroupId);
+
+        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await log.OpenSeededAsync(cancellationToken);
+        _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
+
+        var memory = ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(2UL, 1UL, Encoding.UTF8.GetBytes("b")), new FollowerLogEntry(3UL, 2UL, Encoding.UTF8.GetBytes("c")));
+        var ahead = new FollowerLogAppendRequest("leader-1", 1UL, 1UL, 1UL, 0UL, memory);
+        var result = await log.AppendAsync(ahead, cancellationToken);
+
+        var status = await log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((result.Success, result.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.LogMismatch));
+        _ = await Assert.That((status.CurrentTerm, status.LastLogIndex, status.LastLogTerm)).IsEqualTo((1UL, 1UL, 1UL));
     }
 
     /// <summary>A crafted group identifier cannot escape the storage root because segments are hex-encoded.</summary>
@@ -837,39 +701,33 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = await Assert.That((await log.GetCommittedEntriesAsync(cancellationToken)).Count).IsEqualTo(2);
     }
 
-    /// <summary>
-    /// A heartbeat whose commit index covers a divergent uncommitted entry is refused as a log mismatch and leaves the commit index unchanged;
-    /// once the leader append replaced the entry, the commit index advances.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>Applied and snapshot boundaries prune sparse indexes in key order even when the highest entry was inserted first.</summary>
     [Test]
-    public async Task DivergentEntryCommitsAfterReplacement(CancellationToken cancellationToken)
+    public async Task JournalPrunesSparsePrefixesInKeyOrder()
     {
-        using var dir = new TempDirectory("squirix-follower-log-heartbeat-replaced");
-        var composition = GroupComposition.Create(GroupId);
+        using var dir = new TempDirectory("squirix-journal-sparse-prefix");
+        var paths = FollowerLogPaths.Create(dir, GroupId);
+        using var metadata = new GroupMetadataStore(paths.MetadataPath, paths.MetadataTempPath, GroupId, new CountingFollowerLogFaultHooks(), NullLogger.Instance);
+        using var journal = new FollowerLogJournal(paths, new GroupSnapshotStore(dir, GroupId), metadata);
+        foreach (var index in new ulong[] { 12, 3, 9, 6 })
+            journal.AddEntry(new FollowerLogEntry(index, 1, ReadOnlyMemory<byte>.Empty), long.CreateChecked(index), 1);
 
-        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
-        await log.OpenSeededAsync(cancellationToken);
-        _ = await Assert.That((await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken)).Success).IsTrue();
-        _ = await Assert.That((await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken)).Success).IsTrue();
-        _ = await Assert.That((await log.AppendAsync(Append(3UL, 2UL, "c", 1UL), cancellationToken)).Success).IsTrue();
-        _ = await log.AdvanceCommitAsync(1UL, cancellationToken);
+        journal.ReleaseAppliedEntries(6);
+        _ = await Assert.That(journal.TryGetEntry(3, out _)).IsFalse();
+        _ = await Assert.That(journal.TryGetEntry(6, out _)).IsFalse();
+        _ = await Assert.That(journal.TryGetEntry(9, out _)).IsTrue();
+        _ = await Assert.That(journal.TryGetEntry(12, out _)).IsTrue();
+        _ = await Assert.That(journal.TryGetEntryOffset(3, out _)).IsTrue();
+        _ = await Assert.That(journal.TryGetEntryOffset(6, out _)).IsTrue();
 
-        // The term-3 leader holds a different entry at index 3 and claims it committed; the term-2 entry here must not become committed.
-        var heartbeat = new FollowerLogAppendRequest("leader-3", 3UL, 3UL, 3UL, 3UL, ReadOnlyMemory<FollowerLogEntry>.Empty);
-        var refused = await log.AppendAsync(heartbeat, cancellationToken);
-
-        _ = await Assert.That(refused.Success).IsFalse();
-        _ = await Assert.That(refused.RefusalCode).IsEqualTo(FollowerLogRefusal.LogMismatch);
-        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).CommitIndex).IsEqualTo(1UL);
-
-        FollowerLogEntry[] replacement = [new(3UL, 3UL, Encoding.UTF8.GetBytes("c3"))];
-        var replaced = await log.AppendAsync(new FollowerLogAppendRequest("leader-3", 3UL, 2UL, 1UL, 3UL, replacement), cancellationToken);
-
-        _ = await Assert.That(replaced.Success).IsTrue();
-        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).EffectiveCommitIndex).IsEqualTo(3UL);
-        await FollowerLogTestKit.MakeCommitDurableAsync(log, cancellationToken);
-        _ = await Assert.That((await log.GetCommittedEntriesAsync(cancellationToken)).Count).IsEqualTo(3);
+        journal.AdvanceBaseline(new SnapshotBaseline(9, 1));
+        _ = await Assert.That(journal.TryGetEntryOffset(3, out _)).IsFalse();
+        _ = await Assert.That(journal.TryGetEntryOffset(6, out _)).IsFalse();
+        _ = await Assert.That(journal.TryGetEntryOffset(9, out _)).IsFalse();
+        _ = await Assert.That(journal.TryGetEntry(9, out _)).IsFalse();
+        _ = await Assert.That(journal.TryGetEntryOffset(12, out var retained)).IsTrue();
+        _ = await Assert.That(retained.Offset).IsEqualTo(12L);
+        _ = await Assert.That(journal.TryGetEntry(12, out _)).IsTrue();
     }
 
     /// <summary>
@@ -901,6 +759,141 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(2UL);
     }
 
+    /// <summary>After a restart, recovery keeps only the frame offsets of applied entries, and a range read still returns their payloads from disk.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReadAfterRestartReadsReleasedFrames(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-log-read-restart");
+        await using (var log = await SeedReadLogAsync(dir, cancellationToken))
+            _ = await Assert.That(log.Readiness).IsEqualTo(FollowerLogReadiness.Ready);
+
+        await using var reopened = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await reopened.OpenAsync(cancellationToken);
+
+        var read = await reopened.ReadEntriesAsync(1UL, 3, cancellationToken);
+
+        _ = await Assert.That((read.Retained, read.PrevLogIndex, read.PrevLogTerm, read.LastLogIndex, read.CommitIndex)).IsEqualTo((true, 0UL, 0UL, 4UL, 3UL));
+        _ = await Assert.That(FollowerLogTestKit.Payload(read.Entries)).IsEqualTo("abc");
+    }
+
+    /// <summary>A read whose preceding position lies beyond the last index cannot be verified and is reported as not retained.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReadAheadOfLogIsNotRetained(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-log-read-ahead");
+        await using var log = await SeedReadLogAsync(dir, cancellationToken);
+
+        var read = await log.ReadEntriesAsync(7UL, 1, cancellationToken);
+
+        _ = await Assert.That((read.Retained, read.PrevLogIndex, read.PrevLogTerm, read.LastLogIndex)).IsEqualTo((false, 6UL, 0UL, 4UL));
+        _ = await Assert.That(read.Entries).IsEmpty();
+    }
+
+    /// <summary>A read starting right after the last index verifies the last entry and returns nothing.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReadAtTailIsEmptyAndRetained(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-log-read-at-tail");
+        await using var log = await SeedReadLogAsync(dir, cancellationToken);
+
+        var read = await log.ReadEntriesAsync(5UL, 1, cancellationToken);
+
+        _ = await Assert.That((read.Retained, read.PrevLogIndex, read.PrevLogTerm, read.LastLogIndex)).IsEqualTo((true, 4UL, 1UL, 4UL));
+        _ = await Assert.That(read.Entries).IsEmpty();
+    }
+
+    /// <summary>A range read refuses a log that is not open yet or already disposed instead of reading stale offsets.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReadRefusesWhenNotReady(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-log-read-not-ready");
+        var log = new FollowerLog(dir, GroupId, GroupComposition.Create(GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await using (log)
+        {
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+                log.ReadEntriesAsync(1UL, 1, cancellationToken),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
+            await log.OpenSeededAsync(cancellationToken);
+        }
+
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            log.ReadEntriesAsync(1UL, 1, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+    }
+
+    /// <summary>The newest committed entries read back from disk, applied or not and newest first, up to the requested count.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReadsRecentCommittedFromDisk(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-log-recent-committed");
+        var composition = GroupComposition.Create(GroupId);
+
+        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await log.OpenSeededAsync(cancellationToken);
+        _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
+        _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
+        _ = await log.AppendAsync(Append(3UL, 1UL, "c"), cancellationToken);
+        _ = await log.AppendAsync(Append(4UL, 1UL, "uncommitted"), cancellationToken);
+        _ = await log.AdvanceCommitAsync(3UL, cancellationToken);
+        _ = await log.AdvanceAppliedAsync(3UL, cancellationToken);
+
+        var recent = new List<FollowerLogEntry>();
+        var read = await log.VisitRecentCommittedAsync(
+            2,
+            (logIndex, term, payload) =>
+            {
+                recent.Add(new FollowerLogEntry(logIndex, term, payload.ToArray()));
+                return true;
+            },
+            cancellationToken);
+
+        _ = await Assert.That(read).IsEqualTo(2);
+        _ = await Assert.That(recent.Count).IsEqualTo(2);
+        _ = await Assert.That((recent[0].LogIndex, Encoding.UTF8.GetString(recent[0].Payload.Span))).IsEqualTo((3UL, "c"));
+        _ = await Assert.That((recent[1].LogIndex, Encoding.UTF8.GetString(recent[1].Payload.Span))).IsEqualTo((2UL, "b"));
+    }
+
+    /// <summary>A range read returns applied entries whose payloads were released from memory, read back from their frames, with the position before them and the log bounds.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReadsReleasedPayloadsFromDisk(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-log-read-released");
+        await using var log = await SeedReadLogAsync(dir, cancellationToken);
+
+        var read = await log.ReadEntriesAsync(2UL, 2, cancellationToken);
+
+        _ = await Assert.That((read.Retained, read.PrevLogIndex, read.PrevLogTerm, read.LastLogIndex, read.CommitIndex)).IsEqualTo((true, 1UL, 1UL, 4UL, 3UL));
+        _ = await Assert.That(read.Entries.Count).IsEqualTo(2);
+        _ = await Assert.That((read.Entries[0].LogIndex, read.Entries[0].Term, Encoding.UTF8.GetString(read.Entries[0].Payload.Span))).IsEqualTo((2UL, 1UL, "b"));
+        _ = await Assert.That((read.Entries[1].LogIndex, read.Entries[1].Term, Encoding.UTF8.GetString(read.Entries[1].Payload.Span))).IsEqualTo((3UL, 1UL, "c"));
+    }
+
+    /// <summary>A range read runs through the last log index, uncommitted tail included, and stops there when the count exceeds it.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReadsThroughUncommittedTail(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-log-read-tail");
+        await using var log = await SeedReadLogAsync(dir, cancellationToken);
+
+        var read = await log.ReadEntriesAsync(3UL, 10, cancellationToken);
+
+        _ = await Assert.That((read.Retained, read.PrevLogIndex, read.PrevLogTerm)).IsEqualTo((true, 2UL, 1UL));
+        _ = await Assert.That(read.Entries.Count).IsEqualTo(2);
+        _ = await Assert.That((read.Entries[0].LogIndex, Encoding.UTF8.GetString(read.Entries[0].Payload.Span))).IsEqualTo((3UL, "c"));
+        _ = await Assert.That((read.Entries[1].LogIndex, Encoding.UTF8.GetString(read.Entries[1].Payload.Span))).IsEqualTo((4UL, "uncommitted"));
+    }
+
     /// <summary>Re-appending an already-applied entry is acknowledged idempotently without failing readiness.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -920,6 +913,25 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = await Assert.That(result.Success).IsTrue();
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(1UL);
         _ = await Assert.That(await log.GetCommittedEntriesAsync(cancellationToken)).IsEmpty();
+    }
+
+    /// <summary>The read of the newest committed entries stops as soon as the visitor declines the next one.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RecentCommittedReadStopsEarly(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-follower-log-recent-stop");
+        var composition = GroupComposition.Create(GroupId);
+
+        await using var log = new FollowerLog(dir, GroupId, composition, NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await log.OpenSeededAsync(cancellationToken);
+        _ = await log.AppendAsync(Append(1UL, 1UL, "a"), cancellationToken);
+        _ = await log.AppendAsync(Append(2UL, 1UL, "b"), cancellationToken);
+        _ = await log.AdvanceCommitAsync(2UL, cancellationToken);
+
+        var read = await log.VisitRecentCommittedAsync(2, static (_, _, _) => false, cancellationToken);
+
+        _ = await Assert.That(read).IsEqualTo(1);
     }
 
     /// <summary>A gap in the batch is rejected without any appending.</summary>
@@ -1080,7 +1092,11 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = await Assert.That(await log.GetTermAtAsync(0UL, cancellationToken)).IsEqualTo(0UL);
         _ = await Assert.That(await log.GetTermAtAsync(1UL, cancellationToken)).IsEqualTo(1UL);
         _ = await Assert.That(await log.GetTermAtAsync(2UL, cancellationToken)).IsEqualTo(2UL);
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException, ulong>(log.GetTermAtAsync(3UL, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException, ulong>(
+            log.GetTermAtAsync(3UL, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <summary>An uncommitted entry conflicting with the leader's batch is truncated and rewritten.</summary>
@@ -1152,6 +1168,12 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         _ = await Assert.That(Directory.Exists(root)).IsFalse();
     }
 
+    private static FollowerLogAppendRequest Append(ulong index, ulong term, string payload, ulong? prevLogTerm = null)
+    {
+        var memory = ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(index, term, Encoding.UTF8.GetBytes(payload)));
+        return new FollowerLogAppendRequest("leader-1", term, index - 1, prevLogTerm ?? (index == 1UL ? 0UL : term), 0UL, memory);
+    }
+
     /// <summary>Opens a log holding entries 1 to 4 in term 1, committed and applied through 3, so the first three payloads are released from memory.</summary>
     /// <param name="dir">The node data directory.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -1177,12 +1199,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         }
     }
 
-    private static FollowerLogAppendRequest Append(ulong index, ulong term, string payload, ulong? prevLogTerm = null)
-    {
-        var memory = ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(index, term, Encoding.UTF8.GetBytes(payload)));
-        return new FollowerLogAppendRequest("leader-1", term, index - 1, prevLogTerm ?? (index == 1UL ? 0UL : term), 0UL, memory);
-    }
-
     /// <summary>Cancels a token on the first durable flush after it is armed: the frames of an append are on disk, its metadata is not.</summary>
     [ThreadSafe]
     private sealed class CancelOnFlush : IFollowerLogFaultHooks
@@ -1193,6 +1209,20 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         internal CancelOnFlush(CancellationTokenSource source)
         {
             _source = source;
+        }
+
+        public void OnBeforeMemoryApply()
+        {
+        }
+
+        public void OnCommitAdvanced()
+        {
+        }
+
+        public void OnFlushed()
+        {
+            if (Interlocked.Exchange(ref _armed, 0) == 1)
+                _source.Cancel();
         }
 
         public void OnFrameWritten()
@@ -1209,20 +1239,6 @@ public sealed class FollowerLogTests : ServerUnitTestBase
         }
 
         public void OnSnapshotPublishing()
-        {
-        }
-
-        public void OnFlushed()
-        {
-            if (Interlocked.Exchange(ref _armed, 0) == 1)
-                _source.Cancel();
-        }
-
-        public void OnCommitAdvanced()
-        {
-        }
-
-        public void OnBeforeMemoryApply()
         {
         }
 

@@ -106,6 +106,25 @@ public sealed class JournalSegmentRollCapacityTests
         _ = await Assert.That(thrown.Message).Contains(reason, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A roll into a pre-created target the journal already counted adds no segment, so at the segment count limit the frame that rolls
+    /// into it is admitted; a backlog that may roll past that target needs a new segment and is refused.
+    /// </summary>
+    [Test]
+    public async Task AdmissionReusesCountedRollTarget()
+    {
+        var policy = CreateAdmissionPolicy();
+        var intoTarget = new JournalAdmissionSnapshot(0L, 0, false, true, 1000L, Segment - 999L, AdmissionSegmentCountLimit);
+        var pastTarget = new JournalAdmissionSnapshot(Usable, 1, false, true, 1000L, 5L, AdmissionSegmentCountLimit);
+
+        policy.EnsureAdmissionOrThrow(in intoTarget, 1000);
+        var thrown = NodeExceptionAssert.For<JournalCapacityExceededException>().Throws(
+            (Policy: policy, Snapshot: pastTarget),
+            static s => s.Policy.EnsureAdmissionOrThrow(in s.Snapshot, 1000));
+
+        _ = await Assert.That(thrown.Message).Contains("segment count", StringComparison.Ordinal);
+    }
+
     /// <summary>The non-throwing decision and the throwing wrapper agree: an admitted state passes both, a refused one throws the message the decision reports.</summary>
     /// <param name="totalBytes">Journal total bytes.</param>
     /// <param name="activeBytes">Active segment length.</param>
@@ -135,25 +154,6 @@ public sealed class JournalSegmentRollCapacityTests
             (Policy: policy, Snapshot: snapshot, Frame: frameBytes),
             static s => s.Policy.EnsureAdmissionOrThrow(in s.Snapshot, s.Frame));
         _ = await Assert.That(thrown.Message).IsEqualTo(refusal);
-    }
-
-    /// <summary>
-    /// A roll into a pre-created target the journal already counted adds no segment, so at the segment count limit the frame that rolls
-    /// into it is admitted; a backlog that may roll past that target needs a new segment and is refused.
-    /// </summary>
-    [Test]
-    public async Task AdmissionReusesCountedRollTarget()
-    {
-        var policy = CreateAdmissionPolicy();
-        var intoTarget = new JournalAdmissionSnapshot(0L, 0, false, true, 1000L, Segment - 999L, AdmissionSegmentCountLimit);
-        var pastTarget = new JournalAdmissionSnapshot(Usable, 1, false, true, 1000L, 5L, AdmissionSegmentCountLimit);
-
-        policy.EnsureAdmissionOrThrow(in intoTarget, 1000);
-        var thrown = NodeExceptionAssert.For<JournalCapacityExceededException>().Throws(
-            (Policy: policy, Snapshot: pastTarget),
-            static s => s.Policy.EnsureAdmissionOrThrow(in s.Snapshot, 1000));
-
-        _ = await Assert.That(thrown.Message).Contains("segment count", StringComparison.Ordinal);
     }
 
     /// <summary>Total byte cap rejects an append that would exceed configured journal size.</summary>

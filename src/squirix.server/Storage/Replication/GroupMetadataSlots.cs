@@ -22,32 +22,32 @@ namespace Squirix.Server.Storage.Replication;
 /// </remarks>
 internal static class GroupMetadataSlots
 {
-    /// <summary>The size of one slot in bytes.</summary>
-    internal const int SlotSize = 4096;
-
     /// <summary>The size of the metadata file in bytes, for its whole life.</summary>
     internal const int FileSize = SlotSize * 2;
 
     /// <summary>The largest encoded metadata payload a slot holds.</summary>
     internal const int PayloadCapacity = SlotSize - HeaderSize - CrcSize;
 
+    /// <summary>The size of one slot in bytes.</summary>
+    internal const int SlotSize = 4096;
+
+    private const int CrcSize = sizeof(uint);
+
+    /// <summary>Magic bytes of the single-record metadata file written by earlier builds, <c language="csharp">"SQRM"</c>.</summary>
+    private const uint EarlierMagic = 0x4D525153u;
+
     /// <summary>Header size: magic(4) + version(1) + sequence(8) + payloadLength(4).</summary>
     private const int HeaderSize = sizeof(uint) + sizeof(byte) + sizeof(ulong) + sizeof(int);
 
-    private const int CrcSize = sizeof(uint);
+    private const int LengthOffset = SequenceOffset + sizeof(ulong);
+
+    private const int SequenceOffset = sizeof(uint) + sizeof(byte);
 
     /// <summary>Slot magic bytes, <c language="csharp">"SQMS"</c>.</summary>
     private const uint SlotMagic = 0x534D5153u;
 
     /// <summary>The slot format version.</summary>
     private const byte SlotVersion = 1;
-
-    /// <summary>Magic bytes of the single-record metadata file written by earlier builds, <c language="csharp">"SQRM"</c>.</summary>
-    private const uint EarlierMagic = 0x4D525153u;
-
-    private const int SequenceOffset = sizeof(uint) + sizeof(byte);
-
-    private const int LengthOffset = SequenceOffset + sizeof(ulong);
 
     /// <summary>Encodes a record into a slot, zeroing the rest of it.</summary>
     /// <param name="slot">The destination of exactly <see cref="SlotSize" /> bytes.</param>
@@ -58,10 +58,7 @@ internal static class GroupMetadataSlots
     {
         var length = GroupLogCodec.ComputeMetaEncodedLength(in meta);
         if (length > PayloadCapacity)
-        {
-            throw new InvalidOperationException(
-                $"Replica group '{meta.GroupId}' metadata needs {length} bytes, which exceeds the {PayloadCapacity} bytes a metadata slot holds.");
-        }
+            throw new InvalidOperationException($"Replica group '{meta.GroupId}' metadata needs {length} bytes, which exceeds the {PayloadCapacity} bytes a metadata slot holds.");
 
         slot.Clear();
         BinaryPrimitives.WriteUInt32LittleEndian(slot, SlotMagic);

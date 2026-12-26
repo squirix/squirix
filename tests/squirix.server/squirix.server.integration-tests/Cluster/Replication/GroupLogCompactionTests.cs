@@ -39,11 +39,34 @@ public sealed class GroupLogCompactionTests : NodeIntegrationTestBase
     /// <summary>The group log maintenance interval of the test nodes that rely on the timer, far below the production default so the bound above holds.</summary>
     private static readonly TimeSpan MaintenanceInterval = TimeSpan.FromMilliseconds(100);
 
+    /// <summary>The poll interval used while waiting for the owner maintenance service.</summary>
+    private static readonly TimeSpan MaintenancePollInterval = TimeSpan.FromMilliseconds(50);
+
     /// <summary>The maintenance interval of the test nodes that compact by hand; no timer pass fires within a test.</summary>
     private static readonly TimeSpan ManualMaintenanceInterval = TimeSpan.FromDays(1);
 
-    /// <summary>The poll interval used while waiting for the owner maintenance service.</summary>
-    private static readonly TimeSpan MaintenancePollInterval = TimeSpan.FromMilliseconds(50);
+    /// <summary>Below the retention limit a follower that misses committed entries blocks the compaction: the owner keeps every entry it may still need.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DownFollowerBlocksCompaction(CancellationToken cancellationToken)
+    {
+        await using var cluster = await StartClusterAsync("node-a", "node-b", "node-c", Options("group-log-follower-down", true, ManualMaintenanceInterval), cancellationToken);
+        var owner = cluster[OwnerId];
+        await ReplicaGroupFollowers.AwaitVerifiedAsync(owner, cancellationToken);
+        await cluster.StopNodeAsync("node-c");
+        _ = await OverwriteAsync(owner, [], Threshold * 3, cancellationToken);
+
+        var outcome = await ReplicaNodeCommitters.OwnCommitter(owner).CompactOwnedLogAsync(
+            new ReplicaLogCompactionPolicy(long.MaxValue, Threshold),
+            owner.GetRequiredService<IJournalCoordinator>(),
+            cancellationToken);
+        var retention = await OwnerLog(owner).GetRetentionAsync(cancellationToken);
+
+        _ = await Assert.That(outcome == ReplicaLogCompactionOutcome.FollowerBehind || outcome == ReplicaLogCompactionOutcome.FollowerNotReady).IsTrue()
+                        .Because($"A follower that misses entries must block the compaction; outcome: {outcome}.");
+        _ = await Assert.That(retention.SnapshotIndex).IsEqualTo(0UL);
+        _ = await Assert.That(retention.RetainedEntries >= Threshold * 3).IsTrue();
+    }
 
     /// <summary>After many overwrites the owner's group log holds a published snapshot and a bounded number of entries, compacted by the production maintenance timer.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -72,6 +95,88 @@ public sealed class GroupLogCompactionTests : NodeIntegrationTestBase
         _ = await Assert.That(reported.GetProperty("logBytes").GetInt64()).IsEqualTo(retention.LogBytes);
         var metrics = await HttpClient.GetStringAsync(new Uri(owner.ManagementUri, "/metrics"), cancellationToken);
         _ = await Assert.That(metrics).Contains("squirix_replication_log_compactions_total{", StringComparison.Ordinal);
+    }
+
+    /// <summary>A follower cut off from the owner by a network partition is caught up and admitted again once the partition heals, and the compaction resumes.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task IsolatedFollowerRejoinsAndCompacts(CancellationToken cancellationToken)
+    {
+        await using var fabric = new PartitionFabric();
+        await using var cluster = await StartClusterAsync(
+            "node-a",
+            "node-b",
+            "node-c",
+            Options("group-log-follower-isolated", true, ManualMaintenanceInterval, fabric),
+            cancellationToken);
+        var owner = cluster[OwnerId];
+        await ReplicaGroupFollowers.AwaitVerifiedAsync(owner, cancellationToken);
+        await fabric.IsolateAsync("node-c");
+        _ = await OverwriteAsync(owner, [], Threshold * 3, cancellationToken);
+
+        var log = OwnerLog(owner);
+        var refused = await CompactOnceAsync(owner, cancellationToken);
+        _ = await Assert.That(refused is ReplicaLogCompactionOutcome.FollowerBehind or ReplicaLogCompactionOutcome.FollowerNotReady).IsTrue();
+        _ = await Assert.That((await log.GetRetentionAsync(cancellationToken)).SnapshotIndex).IsEqualTo(0UL);
+        var before = (await log.GetStatusAsync(cancellationToken)).CommitIndex;
+        _ = await OverwriteAsync(owner, [], Threshold, cancellationToken);
+        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).CommitIndex).IsEqualTo(before + Threshold);
+
+        fabric.HealAll();
+        var writing = OverwriteAsync(owner, [], Threshold * 12, cancellationToken);
+        await Task.WhenAll(writing, CompactAsync(owner, cancellationToken));
+
+        await ReplicaGroupFollowers.AwaitCaughtUpAsync(owner, OwnerId, [("node-c", cluster["node-c"])], cancellationToken);
+        _ = await Assert.That((await OwnerLog(owner).GetRetentionAsync(cancellationToken)).SnapshotIndex > 0).IsTrue();
+    }
+
+    /// <summary>
+    /// A restarted owner recovers from its log compacted by the production maintenance step: the last value is readable, the next write lands right after the log, and a
+    /// retry of an operation the snapshot covers replays its outcome without appending.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LeaderRecoversAfterProductionCompaction(CancellationToken cancellationToken)
+    {
+        const string scope = "group-log-recovery";
+        const int overwrites = 40;
+        await using var cluster = await StartClusterAsync("node-a", "node-b", "node-c", Options(scope, true, ManualMaintenanceInterval), cancellationToken);
+        await ReplicaGroupFollowers.AwaitVerifiedAsync(cluster[OwnerId], cancellationToken);
+        var operations = await OverwriteAsync(cluster[OwnerId], Followers(cluster), overwrites, cancellationToken);
+        var owner = cluster[OwnerId];
+        await CompactAsync(owner, cancellationToken);
+        var ownerLog = OwnerLog(owner);
+        var compacted = await ownerLog.GetStatusAsync(cancellationToken);
+        var compactedRetention = await ownerLog.GetRetentionAsync(cancellationToken);
+        var fileBytes = new FileInfo(GroupLogFile.ActivePath(owner.DataDir, OwnerId)).Length;
+        _ = await Assert.That(fileBytes).IsEqualTo(compactedRetention.LogBytes);
+
+        var ownerKey = owner.FindKeyOwnedBy(CacheName, OwnerId);
+        await owner.GetCache<StoredValue>(CacheName).SetEntryAsync(operations[1], new CacheKey(CacheName, ownerKey), Entry(2), cancellationToken);
+        _ = await Assert.That((await ownerLog.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(compacted.LastLogIndex);
+
+        await cluster.StopNodeAsync(OwnerId);
+        var restarted = await cluster.StartNodeAsync(OwnerId, Options(scope, false, ManualMaintenanceInterval), cancellationToken);
+        var log = OwnerLog(restarted);
+        var key = restarted.FindKeyOwnedBy(CacheName, OwnerId);
+        await VerifyAsync(cluster, restarted, cancellationToken);
+        var read = await restarted.GetCache<StoredValue>(CacheName).GetValueAsync(new CacheKey(CacheName, key), cancellationToken);
+        var before = await log.GetStatusAsync(cancellationToken);
+        var retention = await log.GetRetentionAsync(cancellationToken);
+
+        // The retry takes the path of the original write, which reaches the group idempotency state the snapshot restored. The first
+        // write found the key absent and went through as a conditional add, so the retried write is the second, a plain set.
+        var cache = restarted.GetCache<StoredValue>(CacheName);
+        await cache.SetEntryAsync(operations[1], new CacheKey(CacheName, key), Entry(2), cancellationToken);
+        var retried = await log.GetStatusAsync(cancellationToken);
+        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), Entry(overwrites + 1), cancellationToken);
+        var next = await log.GetStatusAsync(cancellationToken);
+
+        _ = await Assert.That(read.Found).IsTrue();
+        _ = await Assert.That(StoredValueProbe.Text(read.Value)).IsEqualTo($"value-{overwrites}");
+        _ = await Assert.That(retention.SnapshotIndex > 0).IsTrue().Because("The restarted owner must recover from the compacted log.");
+        _ = await Assert.That(retried.LastLogIndex).IsEqualTo(before.LastLogIndex).Because("A retry the snapshot covers must replay its outcome without appending.");
+        _ = await Assert.That((next.LastLogIndex, next.CommitIndex)).IsEqualTo((before.LastLogIndex + 1, before.LastLogIndex + 1));
     }
 
     /// <summary>
@@ -150,78 +255,6 @@ public sealed class GroupLogCompactionTests : NodeIntegrationTestBase
     }
 
     /// <summary>
-    /// A restarted owner recovers from its log compacted by the production maintenance step: the last value is readable, the next write lands right after the log, and a
-    /// retry of an operation the snapshot covers replays its outcome without appending.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LeaderRecoversAfterProductionCompaction(CancellationToken cancellationToken)
-    {
-        const string scope = "group-log-recovery";
-        const int overwrites = 40;
-        await using var cluster = await StartClusterAsync("node-a", "node-b", "node-c", Options(scope, true, ManualMaintenanceInterval), cancellationToken);
-        await ReplicaGroupFollowers.AwaitVerifiedAsync(cluster[OwnerId], cancellationToken);
-        var operations = await OverwriteAsync(cluster[OwnerId], Followers(cluster), overwrites, cancellationToken);
-        var owner = cluster[OwnerId];
-        await CompactAsync(owner, cancellationToken);
-        var ownerLog = OwnerLog(owner);
-        var compacted = await ownerLog.GetStatusAsync(cancellationToken);
-        var compactedRetention = await ownerLog.GetRetentionAsync(cancellationToken);
-        var fileBytes = new FileInfo(GroupLogFile.ActivePath(owner.DataDir, OwnerId)).Length;
-        _ = await Assert.That(fileBytes).IsEqualTo(compactedRetention.LogBytes);
-
-        var ownerKey = owner.FindKeyOwnedBy(CacheName, OwnerId);
-        await owner.GetCache<StoredValue>(CacheName).SetEntryAsync(operations[1], new CacheKey(CacheName, ownerKey), Entry(2), cancellationToken);
-        _ = await Assert.That((await ownerLog.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(compacted.LastLogIndex);
-
-        await cluster.StopNodeAsync(OwnerId);
-        var restarted = await cluster.StartNodeAsync(OwnerId, Options(scope, false, ManualMaintenanceInterval), cancellationToken);
-        var log = OwnerLog(restarted);
-        var key = restarted.FindKeyOwnedBy(CacheName, OwnerId);
-        await VerifyAsync(cluster, restarted, cancellationToken);
-        var read = await restarted.GetCache<StoredValue>(CacheName).GetValueAsync(new CacheKey(CacheName, key), cancellationToken);
-        var before = await log.GetStatusAsync(cancellationToken);
-        var retention = await log.GetRetentionAsync(cancellationToken);
-
-        // The retry takes the path of the original write, which reaches the group idempotency state the snapshot restored. The first
-        // write found the key absent and went through as a conditional add, so the retried write is the second, a plain set.
-        var cache = restarted.GetCache<StoredValue>(CacheName);
-        await cache.SetEntryAsync(operations[1], new CacheKey(CacheName, key), Entry(2), cancellationToken);
-        var retried = await log.GetStatusAsync(cancellationToken);
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), Entry(overwrites + 1), cancellationToken);
-        var next = await log.GetStatusAsync(cancellationToken);
-
-        _ = await Assert.That(read.Found).IsTrue();
-        _ = await Assert.That(StoredValueProbe.Text(read.Value)).IsEqualTo($"value-{overwrites}");
-        _ = await Assert.That(retention.SnapshotIndex > 0).IsTrue().Because("The restarted owner must recover from the compacted log.");
-        _ = await Assert.That(retried.LastLogIndex).IsEqualTo(before.LastLogIndex).Because("A retry the snapshot covers must replay its outcome without appending.");
-        _ = await Assert.That((next.LastLogIndex, next.CommitIndex)).IsEqualTo((before.LastLogIndex + 1, before.LastLogIndex + 1));
-    }
-
-    /// <summary>Below the retention limit a follower that misses committed entries blocks the compaction: the owner keeps every entry it may still need.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DownFollowerBlocksCompaction(CancellationToken cancellationToken)
-    {
-        await using var cluster = await StartClusterAsync("node-a", "node-b", "node-c", Options("group-log-follower-down", true, ManualMaintenanceInterval), cancellationToken);
-        var owner = cluster[OwnerId];
-        await ReplicaGroupFollowers.AwaitVerifiedAsync(owner, cancellationToken);
-        await cluster.StopNodeAsync("node-c");
-        _ = await OverwriteAsync(owner, [], Threshold * 3, cancellationToken);
-
-        var outcome = await ReplicaNodeCommitters.OwnCommitter(owner).CompactOwnedLogAsync(
-            new ReplicaLogCompactionPolicy(long.MaxValue, Threshold),
-            owner.GetRequiredService<IJournalCoordinator>(),
-            cancellationToken);
-        var retention = await OwnerLog(owner).GetRetentionAsync(cancellationToken);
-
-        _ = await Assert.That(outcome == ReplicaLogCompactionOutcome.FollowerBehind || outcome == ReplicaLogCompactionOutcome.FollowerNotReady).IsTrue()
-                        .Because($"A follower that misses entries must block the compaction; outcome: {outcome}.");
-        _ = await Assert.That(retention.SnapshotIndex).IsEqualTo(0UL);
-        _ = await Assert.That(retention.RetainedEntries >= Threshold * 3).IsTrue();
-    }
-
-    /// <summary>
     /// A follower stopped while the owner keeps writing is taken out of the quorum; once it is back it is caught up from the owner log
     /// and admitted again, and the compaction it blocked resumes, without a restart of the owner.
     /// </summary>
@@ -241,111 +274,6 @@ public sealed class GroupLogCompactionTests : NodeIntegrationTestBase
 
         await ReplicaGroupFollowers.AwaitCaughtUpAsync(owner, OwnerId, [("node-c", restarted)], cancellationToken);
         _ = await Assert.That((await OwnerLog(owner).GetRetentionAsync(cancellationToken)).SnapshotIndex > 0).IsTrue();
-    }
-
-    /// <summary>A follower cut off from the owner by a network partition is caught up and admitted again once the partition heals, and the compaction resumes.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task IsolatedFollowerRejoinsAndCompacts(CancellationToken cancellationToken)
-    {
-        await using var fabric = new PartitionFabric();
-        await using var cluster = await StartClusterAsync(
-            "node-a",
-            "node-b",
-            "node-c",
-            Options("group-log-follower-isolated", true, ManualMaintenanceInterval, fabric),
-            cancellationToken);
-        var owner = cluster[OwnerId];
-        await ReplicaGroupFollowers.AwaitVerifiedAsync(owner, cancellationToken);
-        await fabric.IsolateAsync("node-c");
-        _ = await OverwriteAsync(owner, [], Threshold * 3, cancellationToken);
-
-        var log = OwnerLog(owner);
-        var refused = await CompactOnceAsync(owner, cancellationToken);
-        _ = await Assert.That(refused is ReplicaLogCompactionOutcome.FollowerBehind or ReplicaLogCompactionOutcome.FollowerNotReady).IsTrue();
-        _ = await Assert.That((await log.GetRetentionAsync(cancellationToken)).SnapshotIndex).IsEqualTo(0UL);
-        var before = (await log.GetStatusAsync(cancellationToken)).CommitIndex;
-        _ = await OverwriteAsync(owner, [], Threshold, cancellationToken);
-        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).CommitIndex).IsEqualTo(before + Threshold);
-
-        fabric.HealAll();
-        var writing = OverwriteAsync(owner, [], Threshold * 12, cancellationToken);
-        await Task.WhenAll(writing, CompactAsync(owner, cancellationToken));
-
-        await ReplicaGroupFollowers.AwaitCaughtUpAsync(owner, OwnerId, [("node-c", cluster["node-c"])], cancellationToken);
-        _ = await Assert.That((await OwnerLog(owner).GetRetentionAsync(cancellationToken)).SnapshotIndex > 0).IsTrue();
-    }
-
-    /// <summary>Describes the last log index each node holds of the owned group log, for failure messages.</summary>
-    /// <param name="cluster">The running cluster.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The owner's and each follower's last log index of the owned group.</returns>
-    private static async Task<string> DescribeLogsAsync(TestCluster<IntegrationStartOptions> cluster, CancellationToken cancellationToken)
-    {
-        var owner = await OwnerLog(cluster[OwnerId]).GetStatusAsync(cancellationToken);
-        _ = cluster["node-b"].GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var first);
-        _ = cluster["node-c"].GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var second);
-        var b = await first!.GetStatusAsync(cancellationToken);
-        var c = await second!.GetStatusAsync(cancellationToken);
-        return $"owner last {owner.LastLogIndex} commit {owner.CommitIndex}, node-b last {b.LastLogIndex}, node-c last {c.LastLogIndex}";
-    }
-
-    private static (string Id, ITestNodeHost Host)[] Followers(TestCluster<IntegrationStartOptions> cluster) => [("node-b", cluster["node-b"]), ("node-c", cluster["node-c"])];
-
-    private static NodeCacheEntry<StoredValue> Entry(int version) => new() { Value = StoredValue.FromText($"value-{version}"), Version = version };
-
-    private static IntegrationStartOptions Options(string scope, bool clean, TimeSpan maintenanceInterval, PartitionFabric? fabric = null) => new()
-    {
-        ReplicaCount = 3,
-        UsePersistence = true,
-        CleanTestDir = clean,
-        ExtraScope = scope,
-        PartitionFabric = fabric,
-        PersistenceOptions = new PersistenceOptions { JournalMaxSegmentMb = 64, ReplicaLogCompactionEntries = Threshold },
-        MetricsEnabled = true,
-        PrometheusMetricsEnabled = true,
-        ServicesConfigure = services => SetMaintenanceInterval(services, maintenanceInterval),
-    };
-
-    private static IFollowerLog OwnerLog(ITestNodeHost owner)
-    {
-        _ = owner.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var log);
-        return log!;
-    }
-
-    /// <summary>Replaces the group log maintenance schedule.</summary>
-    /// <param name="services">The node service collection.</param>
-    /// <param name="interval">The delay between two maintenance passes.</param>
-    private static void SetMaintenanceInterval(TestServiceCollection services, TimeSpan interval)
-    {
-        for (var i = services.Count - 1; i >= 0; i--)
-        {
-            if (services[i].ServiceType == typeof(ReplicaLogCompactionOptions))
-                services.RemoveAt(i);
-        }
-
-        _ = services.AddSingleton(new ReplicaLogCompactionOptions { Interval = interval });
-    }
-
-    /// <summary>Overwrites one key owned by node-a, each write with a fresh operation identifier, and waits after the last write until the followers hold it.</summary>
-    /// <param name="owner">The group owner.</param>
-    /// <param name="followers">The followers that must hold every write before the method returns; none when they need not keep up.</param>
-    /// <param name="count">The number of overwrites.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The operation identifiers, in write order; write number i stores value-i at version i.</returns>
-    private static async Task<string[]> OverwriteAsync(ITestNodeHost owner, (string Id, ITestNodeHost Host)[] followers, int count, CancellationToken cancellationToken)
-    {
-        var key = owner.FindKeyOwnedBy(CacheName, OwnerId);
-        var cache = owner.GetCache<StoredValue>(CacheName);
-        var operations = new string[count];
-        for (var i = 1; i <= count; i++)
-        {
-            operations[i - 1] = Guid.NewGuid().ToString("N");
-            await cache.SetEntryAsync(operations[i - 1], new CacheKey(CacheName, key), Entry(i), cancellationToken);
-        }
-
-        await ReplicaGroupFollowers.AwaitCaughtUpAsync(owner, OwnerId, followers, cancellationToken);
-        return operations;
     }
 
     /// <summary>Polls the owner's log until a snapshot is published and at most <paramref name="retained" /> entries remain.</summary>
@@ -372,6 +300,44 @@ public sealed class GroupLogCompactionTests : NodeIntegrationTestBase
         {
             throw new TimeoutException($"The owner group log was not compacted within {Bound}; last retention {retention}.", exception);
         }
+    }
+
+    /// <summary>Runs the maintenance step of the owner by hand until it compacts the log.</summary>
+    /// <param name="owner">The group owner, whose followers already hold its log.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>An asynchronous operation.</returns>
+    /// <exception cref="TimeoutException">The step did not compact the log within the bound.</exception>
+    private static async Task CompactAsync(ITestNodeHost owner, CancellationToken cancellationToken)
+    {
+        var outcome = ReplicaLogCompactionOutcome.FollowerBehind;
+        try
+        {
+            await owner.WaitUntilValueAsync(
+                async (host, token) =>
+                {
+                    outcome = await CompactOnceAsync(host, token);
+                    return outcome == ReplicaLogCompactionOutcome.Compacted;
+                },
+                Bound,
+                cancellationToken);
+        }
+        catch (TimeoutException exception)
+        {
+            throw new TimeoutException($"The compaction step did not compact the owner group log within {Bound}; last outcome {outcome}.", exception);
+        }
+    }
+
+    /// <summary>Runs the maintenance step of the owner once by hand: flushes the applied index, then compacts through the commit index.</summary>
+    /// <param name="owner">The group owner.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>The outcome of the compaction step.</returns>
+    private static async Task<ReplicaLogCompactionOutcome> CompactOnceAsync(ITestNodeHost owner, CancellationToken cancellationToken)
+    {
+        var committer = ReplicaNodeCommitters.OwnCommitter(owner);
+        var journal = owner.GetRequiredService<IJournalCoordinator>();
+        var policy = ReplicaLogCompactionPolicy.From(owner.GetRequiredService<PersistenceOptions>());
+        await committer.FlushAppliedAsync(journal, cancellationToken);
+        return await committer.CompactOwnedLogAsync(policy, journal, cancellationToken);
     }
 
     /// <summary>Runs the maintenance step of the owner repeatedly until told to stop, counting the passes that compacted.</summary>
@@ -402,42 +368,76 @@ public sealed class GroupLogCompactionTests : NodeIntegrationTestBase
         }
     }
 
-    /// <summary>Runs the maintenance step of the owner once by hand: flushes the applied index, then compacts through the commit index.</summary>
-    /// <param name="owner">The group owner.</param>
+    /// <summary>Describes the last log index each node holds of the owned group log, for failure messages.</summary>
+    /// <param name="cluster">The running cluster.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>The outcome of the compaction step.</returns>
-    private static async Task<ReplicaLogCompactionOutcome> CompactOnceAsync(ITestNodeHost owner, CancellationToken cancellationToken)
+    /// <returns>The owner's and each follower's last log index of the owned group.</returns>
+    private static async Task<string> DescribeLogsAsync(TestCluster<IntegrationStartOptions> cluster, CancellationToken cancellationToken)
     {
-        var committer = ReplicaNodeCommitters.OwnCommitter(owner);
-        var journal = owner.GetRequiredService<IJournalCoordinator>();
-        var policy = ReplicaLogCompactionPolicy.From(owner.GetRequiredService<PersistenceOptions>());
-        await committer.FlushAppliedAsync(journal, cancellationToken);
-        return await committer.CompactOwnedLogAsync(policy, journal, cancellationToken);
+        var owner = await OwnerLog(cluster[OwnerId]).GetStatusAsync(cancellationToken);
+        _ = cluster["node-b"].GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var first);
+        _ = cluster["node-c"].GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var second);
+        var b = await first!.GetStatusAsync(cancellationToken);
+        var c = await second!.GetStatusAsync(cancellationToken);
+        return $"owner last {owner.LastLogIndex} commit {owner.CommitIndex}, node-b last {b.LastLogIndex}, node-c last {c.LastLogIndex}";
     }
 
-    /// <summary>Runs the maintenance step of the owner by hand until it compacts the log.</summary>
-    /// <param name="owner">The group owner, whose followers already hold its log.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    /// <returns>An asynchronous operation.</returns>
-    /// <exception cref="TimeoutException">The step did not compact the log within the bound.</exception>
-    private static async Task CompactAsync(ITestNodeHost owner, CancellationToken cancellationToken)
+    private static NodeCacheEntry<StoredValue> Entry(int version) => new() { Value = StoredValue.FromText($"value-{version}"), Version = version };
+
+    private static (string Id, ITestNodeHost Host)[] Followers(TestCluster<IntegrationStartOptions> cluster) => [("node-b", cluster["node-b"]), ("node-c", cluster["node-c"])];
+
+    private static IntegrationStartOptions Options(string scope, bool clean, TimeSpan maintenanceInterval, PartitionFabric? fabric = null) => new()
     {
-        var outcome = ReplicaLogCompactionOutcome.FollowerBehind;
-        try
+        ReplicaCount = 3,
+        UsePersistence = true,
+        CleanTestDir = clean,
+        ExtraScope = scope,
+        PartitionFabric = fabric,
+        PersistenceOptions = new PersistenceOptions { JournalMaxSegmentMb = 64, ReplicaLogCompactionEntries = Threshold },
+        MetricsEnabled = true,
+        PrometheusMetricsEnabled = true,
+        ServicesConfigure = services => SetMaintenanceInterval(services, maintenanceInterval),
+    };
+
+    /// <summary>Overwrites one key owned by node-a, each write with a fresh operation identifier, and waits after the last write until the followers hold it.</summary>
+    /// <param name="owner">The group owner.</param>
+    /// <param name="followers">The followers that must hold every write before the method returns; none when they need not keep up.</param>
+    /// <param name="count">The number of overwrites.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <returns>The operation identifiers, in write order; write number i stores value-i at version i.</returns>
+    private static async Task<string[]> OverwriteAsync(ITestNodeHost owner, (string Id, ITestNodeHost Host)[] followers, int count, CancellationToken cancellationToken)
+    {
+        var key = owner.FindKeyOwnedBy(CacheName, OwnerId);
+        var cache = owner.GetCache<StoredValue>(CacheName);
+        var operations = new string[count];
+        for (var i = 1; i <= count; i++)
         {
-            await owner.WaitUntilValueAsync(
-                async (host, token) =>
-                {
-                    outcome = await CompactOnceAsync(host, token);
-                    return outcome == ReplicaLogCompactionOutcome.Compacted;
-                },
-                Bound,
-                cancellationToken);
+            operations[i - 1] = Guid.NewGuid().ToString("N");
+            await cache.SetEntryAsync(operations[i - 1], new CacheKey(CacheName, key), Entry(i), cancellationToken);
         }
-        catch (TimeoutException exception)
+
+        await ReplicaGroupFollowers.AwaitCaughtUpAsync(owner, OwnerId, followers, cancellationToken);
+        return operations;
+    }
+
+    private static IFollowerLog OwnerLog(ITestNodeHost owner)
+    {
+        _ = owner.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var log);
+        return log!;
+    }
+
+    /// <summary>Replaces the group log maintenance schedule.</summary>
+    /// <param name="services">The node service collection.</param>
+    /// <param name="interval">The delay between two maintenance passes.</param>
+    private static void SetMaintenanceInterval(TestServiceCollection services, TimeSpan interval)
+    {
+        for (var i = services.Count - 1; i >= 0; i--)
         {
-            throw new TimeoutException($"The compaction step did not compact the owner group log within {Bound}; last outcome {outcome}.", exception);
+            if (services[i].ServiceType == typeof(ReplicaLogCompactionOptions))
+                services.RemoveAt(i);
         }
+
+        _ = services.AddSingleton(new ReplicaLogCompactionOptions { Interval = interval });
     }
 
     /// <summary>Verifies the restarted owner's replica slots, as its readiness service does, until every slot counts again.</summary>
@@ -468,10 +468,7 @@ public sealed class GroupLogCompactionTests : NodeIntegrationTestBase
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The retention and the reported group, read while the retention did not change.</returns>
     /// <exception cref="TimeoutException">The log kept changing for the whole bound.</exception>
-    private async Task<(FollowerLogRetention Retention, JsonElement Reported)> ReadStableStateAsync(
-        ITestNodeHost owner,
-        IFollowerLog log,
-        CancellationToken cancellationToken)
+    private async Task<(FollowerLogRetention Retention, JsonElement Reported)> ReadStableStateAsync(ITestNodeHost owner, IFollowerLog log, CancellationToken cancellationToken)
     {
         var started = Stopwatch.GetTimestamp();
         while (true)

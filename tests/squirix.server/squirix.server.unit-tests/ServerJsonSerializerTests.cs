@@ -20,9 +20,7 @@ public sealed class ServerJsonSerializerTests : ServerUnitTestBase
     [Test]
     public async Task ReflectionFallbackForUnknownTypes()
     {
-        var roundTrip = ServerJsonSerializer.Deserialize<Dictionary<string, int>>("""{"value":42}"""u8);
-
-        _ = await Assert.That(roundTrip).IsNotNull();
+        var roundTrip = await Assert.That<Dictionary<string, int>>(ServerJsonSerializer.Deserialize<Dictionary<string, int>>("""{"value":42}"""u8)).IsNotNull();
         _ = await Assert.That(roundTrip["value"]).IsEqualTo(42);
     }
 
@@ -53,7 +51,10 @@ public sealed class ServerJsonSerializerTests : ServerUnitTestBase
                 new HealthMemoryPressureDetails("normal", 1024, 128, 3, 0, false),
                 new HealthRetentionCleanupDetails(false, 0, 0, null),
                 journalDiskDetails,
-                [new HealthReplicaGroupDetails("node-a", 4096, 12, 18, [new HealthReplicaCopyDetails("node-b", "catching-up", 3)]), new HealthReplicaGroupDetails("node-b", 1, 0, 0, [])]));
+                [
+                    new HealthReplicaGroupDetails("node-a", 4096, 12, 18, [new HealthReplicaCopyDetails("node-b", "catching-up", 3)]),
+                    new HealthReplicaGroupDetails("node-b", 1, 0, 0, []),
+                ]));
         var healthElement = JsonSerializer.SerializeToElement(health, RestJsonSerializerContext.Default.HealthReadyDetailsResponse);
 
         _ = await Assert.That(healthElement.TryGetProperty("journalBacklogOps", out var backlog)).IsTrue();
@@ -100,9 +101,7 @@ public sealed class ServerJsonSerializerTests : ServerUnitTestBase
         var payload = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["value"] = 42 };
 
         var element = ServerJsonSerializer.SerializeToElement(payload);
-        var roundTrip = ServerJsonSerializer.Deserialize<Dictionary<string, int>>(element.GetRawText());
-
-        _ = await Assert.That(roundTrip).IsNotNull();
+        var roundTrip = await Assert.That<Dictionary<string, int>>(ServerJsonSerializer.Deserialize<Dictionary<string, int>>(element.GetRawText())).IsNotNull();
         _ = await Assert.That(roundTrip["value"]).IsEqualTo(42);
     }
 }

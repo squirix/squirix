@@ -18,6 +18,33 @@ namespace Squirix.Server.IntegrationTests.Surfaces;
 /// <summary>Exercises the private peer protocol over a real mTLS connection.</summary>
 public sealed class PeerProtocolTests : ServerSurfaceTestBase
 {
+    /// <summary>The internal listener refuses an unknown version and an invalid timeout before dispatch.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RejectsUnknownVersionAndInvalidBudget(CancellationToken cancellationToken)
+    {
+        await using var cluster = await StartClusterAsync("A", "B", static _ => new BlackBoxStartOptions(), cancellationToken);
+        var identity = cluster["B"].GetRequiredService<MtlsCertificate>();
+        var peer = cluster.Peers[0];
+        var tlsOptions = TestCertificates.CreatePeerTlsOptions([identity.NodeCertificate!], identity.TrustAnchor!, peer.NodeId);
+        var client = new PeerSocketProbe(peer.InterNodeUri!, tlsOptions);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(
+            client.SendRawAsync(PeerOperation.Ping, [], null, -1, true, cancellationToken),
+            TimeSpan.FromSeconds(10),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(
+            client.SendRawAsync(PeerOperation.Ping, [], null, -2, false, cancellationToken),
+            TimeSpan.FromSeconds(10),
+            TimeProvider.System,
+            cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(
+            client.SendRawAsync(PeerOperation.Ping, [], null, long.MaxValue, false, cancellationToken),
+            TimeSpan.FromSeconds(10),
+            TimeProvider.System,
+            cancellationToken);
+    }
+
     /// <summary>A verified node reads a versioned response from the internal listener.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -32,20 +59,5 @@ public sealed class PeerProtocolTests : ServerSurfaceTestBase
         var result = await client.SendAsync(PeerOperation.Ping, new SetAsyncResponse(), SetAsyncResponse.Parser, null, cancellationToken);
 
         _ = await Assert.That(result.CalculateSize()).IsEqualTo(0);
-    }
-
-    /// <summary>The internal listener refuses an unknown version and an invalid timeout before dispatch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RejectsUnknownVersionAndInvalidBudget(CancellationToken cancellationToken)
-    {
-        await using var cluster = await StartClusterAsync("A", "B", static _ => new BlackBoxStartOptions(), cancellationToken);
-        var identity = cluster["B"].GetRequiredService<MtlsCertificate>();
-        var peer = cluster.Peers[0];
-        var tlsOptions = TestCertificates.CreatePeerTlsOptions([identity.NodeCertificate!], identity.TrustAnchor!, peer.NodeId);
-        var client = new PeerSocketProbe(peer.InterNodeUri!, tlsOptions);
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(client.SendRawAsync(PeerOperation.Ping, [], null, -1, true, cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(client.SendRawAsync(PeerOperation.Ping, [], null, -2, false, cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(client.SendRawAsync(PeerOperation.Ping, [], null, long.MaxValue, false, cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
     }
 }

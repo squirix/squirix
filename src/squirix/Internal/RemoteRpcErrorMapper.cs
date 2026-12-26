@@ -35,7 +35,6 @@ internal static class RemoteRpcErrorMapper
     {
         internal static bool IsOperationIdRequiredMessage(string? message) => string.Equals(message, OperationIdRequiredException.StableDetail, StringComparison.Ordinal);
 
-        internal static bool IsOperationIdReuseMismatchMessage(string? message) =>
-            string.Equals(message, OperationIdReuseMismatchException.StableDetail, StringComparison.Ordinal);
+        internal static bool IsOperationIdReuseMismatchMessage(string? message) => string.Equals(message, OperationIdReuseMismatchException.StableDetail, StringComparison.Ordinal);
     }
 }

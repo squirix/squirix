@@ -59,7 +59,14 @@ public sealed class ReplicaIncompleteFollowerTests : ServerUnitTestBase
         _ = await Assert.That(eligibility.TryMarkCatchingUp(2, in progress)).IsTrue();
         var counted = eligibility.CanCountInWriteQuorum(1);
 
-        ReplicaReadinessProbe.ApplyAll(eligibility, 0, [default, new ReplicaProbeResult(ReplicaProbeKind.Incomplete, 0), new ReplicaProbeResult(ReplicaProbeKind.Incomplete, 0)], in leader, Fingerprint, 1, null);
+        ReplicaReadinessProbe.ApplyAll(
+            eligibility,
+            0,
+            [default, new ReplicaProbeResult(ReplicaProbeKind.Incomplete, 0), new ReplicaProbeResult(ReplicaProbeKind.Incomplete, 0)],
+            in leader,
+            Fingerprint,
+            1,
+            null);
 
         _ = await Assert.That(counted).IsTrue();
         _ = await Assert.That((eligibility.StateFor(1), eligibility.StateFor(2))).IsEqualTo((ReplicaParticipantState.CatchingUp, ReplicaParticipantState.CatchingUp));
@@ -80,7 +87,8 @@ public sealed class ReplicaIncompleteFollowerTests : ServerUnitTestBase
         await committer.CommitSetAsync(NewOperationId(), "cache", "k1", new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1"), Version = 1 }, cancellationToken);
 
         var eligibility = registry.EligibilityFor("n1");
-        _ = await Assert.That((eligibility.StateFor(1), eligibility.CanCountInWriteQuorum(1), eligibility.CanCountInWriteQuorum(2))).IsEqualTo((ReplicaParticipantState.CatchingUp, false, true));
+        _ = await Assert.That((eligibility.StateFor(1), eligibility.CanCountInWriteQuorum(1), eligibility.CanCountInWriteQuorum(2)))
+                        .IsEqualTo((ReplicaParticipantState.CatchingUp, false, true));
         _ = registry.TryGetLog("n1", out var log);
         _ = await Assert.That((await log!.GetStatusAsync(cancellationToken)).CommitIndex).IsGreaterThan(0UL);
     }

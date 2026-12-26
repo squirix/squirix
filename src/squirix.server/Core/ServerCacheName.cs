@@ -50,15 +50,12 @@ internal sealed record ServerCacheName
 
     private static class ServerCacheNameValidator
     {
-        private const int MaxLength = 128;
-
         private const string AllowedCharactersText = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-";
+        private const int MaxLength = 128;
 
         private const string TooLongMessage = "Cache name exceeds the maximum length of 128 characters.";
 
         private static readonly SearchValues<char> AllowedCharacters = SearchValues.Create(AllowedCharactersText);
-
-        internal static string Validate(string? cacheName, string p) => TryValidate(cacheName, out var error) ? cacheName : throw new ArgumentException(GetMessage(error), p);
 
         internal static bool TryValidate([NotNullWhen(true)] string? cacheName, out ServerCacheNameValidationError error)
         {
@@ -89,6 +86,8 @@ internal sealed record ServerCacheName
             error = default;
             return true;
         }
+
+        internal static string Validate(string? cacheName, string p) => TryValidate(cacheName, out var error) ? cacheName : throw new ArgumentException(GetMessage(error), p);
 
         private static string GetMessage(ServerCacheNameValidationError error) => error switch
         {

@@ -28,6 +28,7 @@ internal static class FollowerLogRead
             meta.MemberState)
         {
             CommitHint = owner.CommitHint,
+            VotingConfiguration = journal.Voting.At(lastLogIndex),
         };
     }
 
@@ -120,14 +121,14 @@ internal static class FollowerLogRead
             frames[selected++] = (logIndex, offset);
         }
 
-        var entries = await GroupLogFrameReader.ReadAllAsync(journal.LogPath, new ArraySegment<(ulong LogIndex, long Offset)>(frames, 0, selected), cancellationToken).ConfigureAwait(false);
+        var entries = await GroupLogFrameReader.ReadAllAsync(journal.LogPath, new ArraySegment<(ulong LogIndex, long Offset)>(frames, 0, selected), cancellationToken)
+                                               .ConfigureAwait(false);
         return new FollowerLogEntriesRead(true, prev, prevTerm, lastLogIndex, commitIndex, entries);
     }
 
-    private static long GetOffset(FollowerLogJournal journal, IFollowerLogContext owner, ulong logIndex) =>
-        journal.TryGetEntryOffset(logIndex, out var location)
-            ? location.Offset
-            : throw new InvalidDataException($"Replica group '{owner.GroupId}' retains no frame for log index '{logIndex}' inside its retained range.");
+    private static long GetOffset(FollowerLogJournal journal, IFollowerLogContext owner, ulong logIndex) => journal.TryGetEntryOffset(logIndex, out var location)
+        ? location.Offset
+        : throw new InvalidDataException($"Replica group '{owner.GroupId}' retains no frame for log index '{logIndex}' inside its retained range.");
 
     /// <summary>Resolves the term the log retains for <paramref name="logIndex" /> without throwing for an unretained index.</summary>
     /// <param name="journal">The paired in-memory journal state.</param>

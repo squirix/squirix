@@ -15,11 +15,6 @@ internal sealed record CatalogGroupPlan(Guid OperationId, Guid GroupId, string P
 {
     internal string StorageId => GroupId.ToString("N");
 
-    internal bool Matches(CatalogGroupPlan other) =>
-        OperationId == other.OperationId && GroupId == other.GroupId &&
-        string.Equals(PreferredLeader, other.PreferredLeader, StringComparison.Ordinal) &&
-        Voters.AsSpan().SequenceEqual(other.Voters.AsSpan());
-
     internal bool IsValid(CatalogMembership membership)
     {
         if (OperationId == Guid.Empty || GroupId == Guid.Empty || Voters.IsDefault || Voters.Length is < 3 or > TopologyConstraints.MaxReplicaCount)
@@ -34,4 +29,8 @@ internal sealed record CatalogGroupPlan(Guid OperationId, Guid GroupId, string P
 
         return seen.Contains(PreferredLeader);
     }
+
+    internal bool Matches(CatalogGroupPlan other) => OperationId == other.OperationId && GroupId == other.GroupId &&
+                                                     string.Equals(PreferredLeader, other.PreferredLeader, StringComparison.Ordinal) &&
+                                                     Voters.AsSpan().SequenceEqual(other.Voters.AsSpan());
 }

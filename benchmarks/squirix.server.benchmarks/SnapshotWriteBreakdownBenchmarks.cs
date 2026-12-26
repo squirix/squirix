@@ -75,8 +75,8 @@ public class SnapshotWriteBreakdownBenchmarks
     /// <summary>Hosts warmed binary snapshot items for write-path breakdown benchmarks.</summary>
     private sealed class Session : IDisposable
     {
-        private readonly TempDirectory _dir;
         private readonly int[] _bodyLengths;
+        private readonly TempDirectory _dir;
         private readonly List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)> _items;
         private readonly Ledger _manifestStore;
         private readonly SnapshotWriter _writer;

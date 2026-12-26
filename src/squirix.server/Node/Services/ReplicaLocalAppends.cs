@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
@@ -16,9 +17,12 @@ namespace Squirix.Server.Node.Services;
 [ThreadSafe]
 internal sealed class ReplicaLocalAppends
 {
+    private long _appendStarted;
     private ulong _appended;
     private ulong _failed;
     private int _inFlight;
+    private long _lastSlowAppend;
+    private double _lastSlowLatencyMs;
     private int _refused;
     private (Type Type, ulong Appended)? _reportedFault;
     private ulong _started;
@@ -42,19 +46,15 @@ internal sealed class ReplicaLocalAppends
         Refused = 3,
     }
 
+    /// <summary>Gets a value indicating whether a recent or current local log append is waiting on durable storage.</summary>
+    internal bool HasSlowDurability => SlowDurability(out _, out _) != null;
+
     /// <summary>Records the start of an append.</summary>
     internal void Begin()
     {
+        Volatile.Write(ref _appendStarted, Stopwatch.GetTimestamp());
         _ = Interlocked.Increment(ref _started);
         _ = Interlocked.Increment(ref _inFlight);
-    }
-
-    /// <summary>Records a write that was refused before any append because the log of the group is not ready.</summary>
-    /// <remarks>It counts as a refused append, so a log that latched its failure stays visible to the election driver while no write reaches it.</remarks>
-    internal void Refuse()
-    {
-        Begin();
-        End(Outcome.Refused);
     }
 
     /// <summary>Records the end of an append.</summary>
@@ -81,11 +81,24 @@ internal sealed class ReplicaLocalAppends
                 throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "Unsupported append outcome.");
         }
 
+        var started = Interlocked.Exchange(ref _appendStarted, 0);
+        var elapsed = started == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(started);
+        if (elapsed >= TimeSpan.FromMilliseconds(10))
+        {
+            Volatile.Write(ref _lastSlowLatencyMs, elapsed.TotalMilliseconds);
+            Volatile.Write(ref _lastSlowAppend, Stopwatch.GetTimestamp());
+        }
+
         _ = Interlocked.Decrement(ref _inFlight);
     }
 
-    /// <summary>Clears fault deduplication when the committer ends its run, under the commit gate.</summary>
-    internal void ResetFaultReport() => _reportedFault = null;
+    /// <summary>Records a write that was refused before any append because the log of the group is not ready.</summary>
+    /// <remarks>It counts as a refused append, so a log that latched its failure stays visible to the election driver while no write reaches it.</remarks>
+    internal void Refuse()
+    {
+        Begin();
+        End(Outcome.Refused);
+    }
 
     /// <summary>Reports a newly failed append under the commit gate, once per fault type and successful append count.</summary>
     /// <param name="error">The error returned by the commit.</param>
@@ -103,6 +116,39 @@ internal sealed class ReplicaLocalAppends
             ReplicaCommitLog.ReplicaLocalAppendFailed(log, error, groupId);
 
         _reportedFault = fault;
+    }
+
+    /// <summary>Clears fault deduplication when the committer ends its run, under the commit gate.</summary>
+    internal void ResetFaultReport() => _reportedFault = null;
+
+    internal string? SlowDurability(out double milliseconds, out double latencyMs)
+    {
+        latencyMs = 0;
+        var started = Volatile.Read(ref _appendStarted);
+        var slow = Volatile.Read(ref _lastSlowAppend);
+        if (started != 0)
+        {
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            if (elapsed >= TimeSpan.FromMilliseconds(10))
+            {
+                milliseconds = elapsed.TotalMilliseconds;
+                return "append-in-flight";
+            }
+        }
+
+        if (slow != 0)
+        {
+            var age = Stopwatch.GetElapsedTime(slow);
+            if (age < TimeSpan.FromSeconds(1))
+            {
+                milliseconds = age.TotalMilliseconds;
+                latencyMs = Volatile.Read(ref _lastSlowLatencyMs);
+                return "recent-slow-append";
+            }
+        }
+
+        milliseconds = 0;
+        return null;
     }
 
     /// <summary>Reads the progress without any gate.</summary>

@@ -34,6 +34,155 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
 
     private readonly Meter _testMeter = new("test-forward-attempts");
 
+    /// <summary>Both native roles carry an explicit ping and only forwarding supplies the ring fingerprint.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BothChannelsAnswerExplicitPeerPing(CancellationToken cancellationToken)
+    {
+        using var peer = new NativePeerFixture();
+        await using var pool = peer.CreatePool();
+        using var lease = pool.LeaseChannel(Owner, cancellationToken);
+
+        var forward = await peer.ExchangePingAsync(pool.ForNode(Owner), cancellationToken);
+        var replica = await peer.ExchangePingAsync(lease.Client, lease.Token);
+
+        _ = await Assert.That(forward).IsEqualTo((PeerOperation.Ping, NativePeerFixture.Fingerprint, 0));
+        _ = await Assert.That(replica).IsEqualTo((PeerOperation.Ping, string.Empty, 0));
+    }
+
+    /// <summary>A forward whose attempt was canceled, as by its per-attempt timeout, reaches the caller as a timeout and never as unreachable.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CanceledAttemptIsATimeout(CancellationToken cancellationToken)
+    {
+        var forwarder = CreateForwarder(new CapturingCallInvoker(failure: static () => new OperationCanceledException("attempt canceled")));
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
+        _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsFalse();
+    }
+
+    /// <summary>The short forward dial bound does not cancel a pending replication dial.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ChannelsUseSeparateDialBounds(CancellationToken cancellationToken)
+    {
+        using var peer = new NativePeerFixture();
+        await using var pool = peer.CreatePool(TimeSpan.FromMilliseconds(25), static ct => NeverConnectsAsync(ct));
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var lease = pool.LeaseChannel(Owner, caller.Token);
+        var replication = NativePeerFixture.PingAsync(lease.Client, lease.Token);
+        var forward = NativePeerFixture.PingAsync(pool.ForNode(Owner), cancellationToken);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forward, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(HasTimeoutCause(failure)).IsTrue();
+        _ = await Assert.That(replication.IsCompleted).IsFalse();
+        await caller.CancelAsync();
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(replication, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+    }
+
+    /// <summary>
+    /// Concurrent forwards to an owner whose host drops connection attempts all fail as unreachable well within their per-attempt timeout: they
+    /// wait for one pending connection, and once its dial timed out, the next dials fail at once instead of each waiting a full dial bound.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ConcurrentForwardsAreUnreachable(CancellationToken cancellationToken)
+    {
+        const int forwards = 20;
+        using var peer = new NativePeerFixture();
+        await using var pool = peer.CreatePool(TimeSpan.FromMilliseconds(200), static ct => NeverConnectsAsync(ct));
+        var forwarder = CreateForwarder(pool, CreatePolicy(TimeSpan.FromSeconds(3), TimeProvider.System, 1));
+
+        var calls = new Task<GetValueAsyncResponse>[forwards];
+        for (var i = 0; i < forwards; i++)
+            calls[i] = forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken);
+
+        for (var i = 0; i < forwards; i++)
+        {
+            var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(calls[i], TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue()
+                            .Because($"forward {i} must fail as unreachable, not as {failure.StatusCode}: {failure.Message}");
+        }
+    }
+
+    /// <summary>
+    /// A forward that starts with only the leader refusal margin left, towards a host that drops connection attempts, ends as unreachable at the
+    /// default connect timeout, before its deadline, and never as a deadline. The deadline and attempt timeout both exceed the dial bound.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ConnectFailureLandsBeforeMarginDeadline(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider();
+        var dialStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var peer = new NativePeerFixture();
+        await using var pool = peer.CreateTimedPool(clock, TopologyOptions.DefaultForwardConnectTimeout, ct => NeverConnectsAsync(ct, dialStarted));
+        var forwarder = CreateForwarder(pool, CreatePolicy(ForwardingCallPolicyDefaults.TimeoutPerAttempt, clock));
+
+        var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ElectionTimerOptions.LeaderRefusalMargin, clock);
+        var forward = forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken, false, budget);
+        var dial = await dialStarted.Task.WaitAsync(cancellationToken);
+        var step = TimeSpan.FromMilliseconds(1);
+        clock.Advance(TopologyOptions.DefaultForwardConnectTimeout - step);
+        _ = await Assert.That(dial.IsCancellationRequested).IsFalse();
+        _ = await Assert.That(forward.IsCompleted).IsFalse();
+        clock.Advance(step);
+        _ = await Assert.That(dial.IsCancellationRequested).IsTrue();
+        _ = await Assert.That(budget.Remaining).IsGreaterThan(TimeSpan.Zero);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forward, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue();
+        _ = await Assert.That(failure.StatusCode).IsNotEqualTo(FrameStatus.DeadlineExceeded);
+        _ = await Assert.That(HasTimeoutCause(failure.InnerException)).IsTrue();
+    }
+
+    /// <summary>
+    /// A forward whose every connect to the owner timed out, as towards a host that drops connection attempts, is reported as unreachable:
+    /// the connect timeout of the pool ends each attempt before its per-attempt timeout, and no attempt sent anything.
+    /// </summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ConnectTimeoutIsUnreachable(CancellationToken cancellationToken)
+    {
+        using var peer = new NativePeerFixture();
+        await using var pool = peer.CreatePool(TimeSpan.FromMilliseconds(50), static ct => NeverConnectsAsync(ct));
+        var forwarder = CreateForwarder(pool, CreatePolicy(TimeSpan.FromSeconds(30), TimeProvider.System));
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue();
+        _ = await Assert.That(HasTimeoutCause(failure.InnerException)).IsTrue();
+    }
+
+    /// <summary>A peer closing after receipt leaves the result ambiguous before the attempt deadline.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DisconnectAfterSentRequestStaysAmbiguous(CancellationToken cancellationToken)
+    {
+        using var peer = new NativePeerFixture();
+        await using var pool = peer.CreatePool();
+        var forwarder = CreateForwarder(pool, CreatePolicy(TimeSpan.FromSeconds(30), TimeProvider.System, 1));
+        var call = forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken);
+        await using var stream = await peer.AcceptTlsAsync(cancellationToken);
+        var (operation, _, length) = await NativePeerFixture.ReadAsync(stream, cancellationToken);
+        _ = await Assert.That(operation).IsEqualTo(PeerOperation.GetValue);
+        _ = await Assert.That(length).IsGreaterThan(0);
+        await stream.DisposeAsync();
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(failure.StatusCode).IsNotEqualTo(FrameStatus.DeadlineExceeded);
+        _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsFalse();
+    }
+
     /// <summary>
     /// An attempt that may have reached the owner, followed by attempts that failed to connect, leaves the forward ambiguous: the last failure is
     /// a failed connect, yet the forward is not reported as unreachable.
@@ -148,93 +297,6 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
             _ = await Assert.That(invoker.Requests.Count).IsEqualTo(1);
     }
 
-    /// <summary>A forward whose attempt was canceled, as by its per-attempt timeout, reaches the caller as a timeout and never as unreachable.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task CanceledAttemptIsATimeout(CancellationToken cancellationToken)
-    {
-        var forwarder = CreateForwarder(new CapturingCallInvoker(failure: static () => new OperationCanceledException("attempt canceled")));
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-
-        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
-        _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsFalse();
-    }
-
-    /// <summary>
-    /// A forward whose every connect to the owner timed out, as towards a host that drops connection attempts, is reported as unreachable:
-    /// the connect timeout of the pool ends each attempt before its per-attempt timeout, and no attempt sent anything.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ConnectTimeoutIsUnreachable(CancellationToken cancellationToken)
-    {
-        using var peer = new NativePeerFixture();
-        await using var pool = peer.CreatePool(TimeSpan.FromMilliseconds(50), static ct => NeverConnectsAsync(ct));
-        var forwarder = CreateForwarder(pool, CreatePolicy(TimeSpan.FromSeconds(30), TimeProvider.System));
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken),
-            TimeSpan.FromSeconds(30),
-            TimeProvider.System,
-            cancellationToken);
-
-        _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue();
-        _ = await Assert.That(HasTimeoutCause(failure.InnerException)).IsTrue();
-    }
-
-    /// <summary>
-    /// A forward that starts with only the leader refusal margin left, towards a host that drops connection attempts, ends as unreachable at the
-    /// default connect timeout, before its deadline, and never as a deadline. The deadline and attempt timeout both exceed the dial bound.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ConnectFailureLandsBeforeMarginDeadline(CancellationToken cancellationToken)
-    {
-        var clock = TimeProvider.System;
-        var dialStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var peer = new NativePeerFixture();
-        await using var pool = peer.CreatePool(TopologyOptions.DefaultForwardConnectTimeout, ct => NeverConnectsAsync(ct, dialStarted));
-        var forwarder = CreateForwarder(pool, CreatePolicy(ForwardingCallPolicyDefaults.TimeoutPerAttempt, clock));
-
-        var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ElectionTimerOptions.LeaderRefusalMargin, clock);
-        var forward = forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken, false, budget);
-        await dialStarted.Task.WaitAsync(cancellationToken);
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forward, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue();
-        _ = await Assert.That(failure.StatusCode).IsNotEqualTo(FrameStatus.DeadlineExceeded);
-    }
-
-    /// <summary>
-    /// Concurrent forwards to an owner whose host drops connection attempts all fail as unreachable well within their per-attempt timeout: they
-    /// wait for one pending connection, and once its dial timed out, the next dials fail at once instead of each waiting a full dial bound.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ConcurrentForwardsAreUnreachable(CancellationToken cancellationToken)
-    {
-        const int forwards = 20;
-        using var peer = new NativePeerFixture();
-        await using var pool = peer.CreatePool(TimeSpan.FromMilliseconds(200), static ct => NeverConnectsAsync(ct));
-        var forwarder = CreateForwarder(pool, CreatePolicy(TimeSpan.FromSeconds(3), TimeProvider.System, 1));
-
-        var calls = new Task<GetValueAsyncResponse>[forwards];
-        for (var i = 0; i < forwards; i++)
-            calls[i] = forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken);
-
-        for (var i = 0; i < forwards; i++)
-        {
-            var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(calls[i], TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-            _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue()
-                            .Because($"forward {i} must fail as unreachable, not as {failure.StatusCode}: {failure.Message}");
-        }
-    }
-
     /// <summary>
     /// A forward that connected and then hit its per-attempt timeout may have reached the owner, so it ends as a timeout and never as unreachable,
     /// even though the attempt was canceled like a slow connect would be.
@@ -259,92 +321,8 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
         _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsFalse();
     }
 
-    /// <summary>A peer closing after receipt leaves the result ambiguous before the attempt deadline.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DisconnectAfterSentRequestStaysAmbiguous(CancellationToken cancellationToken)
-    {
-        using var peer = new NativePeerFixture();
-        await using var pool = peer.CreatePool();
-        var forwarder = CreateForwarder(pool, CreatePolicy(TimeSpan.FromSeconds(30), TimeProvider.System, 1));
-        var call = forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken);
-        await using var stream = await peer.AcceptTlsAsync(cancellationToken);
-        var (operation, _, length) = await NativePeerFixture.ReadAsync(stream, cancellationToken);
-        _ = await Assert.That(operation).IsEqualTo(PeerOperation.GetValue);
-        _ = await Assert.That(length).IsGreaterThan(0);
-        await stream.DisposeAsync();
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(failure.StatusCode).IsNotEqualTo(FrameStatus.DeadlineExceeded);
-        _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsFalse();
-    }
-
-    /// <summary>The short forward dial bound does not cancel a pending replication dial.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ChannelsUseSeparateDialBounds(CancellationToken cancellationToken)
-    {
-        using var peer = new NativePeerFixture();
-        await using var pool = peer.CreatePool(TimeSpan.FromMilliseconds(25), static ct => NeverConnectsAsync(ct));
-        using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        using var lease = pool.LeaseChannel(Owner, caller.Token);
-        var replication = NativePeerFixture.PingAsync(lease.Client, lease.Token);
-        var forward = NativePeerFixture.PingAsync(pool.ForNode(Owner), cancellationToken);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forward, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(HasTimeoutCause(failure)).IsTrue();
-        _ = await Assert.That(replication.IsCompleted).IsFalse();
-        await caller.CancelAsync();
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(replication, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-    }
-
-    /// <summary>Both native roles carry an explicit ping and only forwarding supplies the ring fingerprint.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task BothChannelsAnswerExplicitPeerPing(CancellationToken cancellationToken)
-    {
-        using var peer = new NativePeerFixture();
-        await using var pool = peer.CreatePool();
-        using var lease = pool.LeaseChannel(Owner, cancellationToken);
-
-        var forward = await peer.ExchangePingAsync(pool.ForNode(Owner), cancellationToken);
-        var replica = await peer.ExchangePingAsync(lease.Client, lease.Token);
-
-        _ = await Assert.That(forward).IsEqualTo((PeerOperation.Ping, NativePeerFixture.Fingerprint, 0));
-        _ = await Assert.That(replica).IsEqualTo((PeerOperation.Ping, string.Empty, 0));
-    }
-
     /// <inheritdoc />
     protected override void DisposeManaged() => _testMeter.Dispose();
-
-    private static bool HasTimeoutCause(Exception? failure)
-    {
-        for (var current = failure; current != null; current = current.InnerException)
-        {
-            if (current is SocketException { SocketErrorCode: SocketError.TimedOut })
-                return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>Waits for a connect that never completes, as towards a host that drops connection attempts.</summary>
-    /// <param name="cancellationToken">The connect token; the connect timeout cancels it.</param>
-    /// <param name="dialStarted">Completed once the dial started, so its timeout is armed; <see langword="null" /> when no test waits for it.</param>
-    /// <returns>A task that only ever fails with the cancellation.</returns>
-    private static async ValueTask<EndPoint> NeverConnectsAsync(CancellationToken cancellationToken, TaskCompletionSource? dialStarted = null)
-    {
-        _ = dialStarted?.TrySetResult();
-        var never = new TaskCompletionSource<EndPoint>(TaskCreationOptions.RunContinuationsAsynchronously);
-        return await never.Task.WaitAsync(cancellationToken);
-    }
-
-    private static IBackpressureGate CreateGate()
-    {
-        var expectations = IBackpressureGate.Mock(MockBehavior.Strict);
-        _ = expectations.AcquireAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-                        .ReturnsAsync(ValueTask.FromResult((Decision.Accepted(), Lease.Empty)));
-        return expectations.Object;
-    }
 
     private static IBackpressureClientIdResolver CreateClientIdResolver()
     {
@@ -363,6 +341,36 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
         _ = routed.ForNode(Arg.Any<string>()).Returns(pool.ForNode(Owner));
         _ = routed.PolicyFor(Arg.Any<string>()).Returns(policy);
         return new OwnerRpcForwarder(routed.Object, CreateGate(), CreateClientIdResolver(), RingAgreements.Create());
+    }
+
+    private static IBackpressureGate CreateGate()
+    {
+        var expectations = IBackpressureGate.Mock(MockBehavior.Strict);
+        _ = expectations.AcquireAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+                        .ReturnsAsync(ValueTask.FromResult((Decision.Accepted(), Lease.Empty)));
+        return expectations.Object;
+    }
+
+    private static bool HasTimeoutCause(Exception? failure)
+    {
+        for (var current = failure; current != null; current = current.InnerException)
+        {
+            if (current is SocketException { SocketErrorCode: SocketError.TimedOut })
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Waits for a connect that never completes, as towards a host that drops connection attempts.</summary>
+    /// <param name="cancellationToken">The connect token; the connect timeout cancels it.</param>
+    /// <param name="dialStarted">Completed once the dial started, so its timeout is armed; <see langword="null" /> when no test waits for it.</param>
+    /// <returns>A task that only ever fails with the cancellation.</returns>
+    private static async ValueTask<EndPoint> NeverConnectsAsync(CancellationToken cancellationToken, TaskCompletionSource<CancellationToken>? dialStarted = null)
+    {
+        _ = dialStarted?.TrySetResult(cancellationToken);
+        var never = new TaskCompletionSource<EndPoint>(TaskCreationOptions.RunContinuationsAsynchronously);
+        return await never.Task.WaitAsync(cancellationToken);
     }
 
     /// <summary>Creates a forwarder whose call policy makes up to three attempts without backoff.</summary>

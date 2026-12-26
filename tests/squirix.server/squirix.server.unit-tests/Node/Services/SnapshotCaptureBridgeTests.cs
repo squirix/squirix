@@ -35,7 +35,10 @@ public sealed class SnapshotCaptureBridgeTests : ServerUnitTestBase
         var time = new FakeTimeProvider();
         var cache = TestCache.CreateStoredValue(time);
         cache.Set(new CacheKey("ns", "tagged"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), tags: Tags), cancellationToken);
-        cache.Set(new CacheKey("ns", "expiring"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("e"), 1, time.GetUtcNow().UtcDateTime.AddSeconds(1), tags: Tags), cancellationToken);
+        cache.Set(
+            new CacheKey("ns", "expiring"),
+            new NodeCacheEntry<StoredValue>(StoredValue.FromText("e"), 1, time.GetUtcNow().UtcDateTime.AddSeconds(1), tags: Tags),
+            cancellationToken);
 
         time.Advance(TimeSpan.FromSeconds(2));
 
@@ -68,9 +71,12 @@ public sealed class SnapshotCaptureBridgeTests : ServerUnitTestBase
 
     private static async Task AssertTagsEqualAsync(FrozenDictionary<string, string> expected, FrozenDictionary<string, string>? actual)
     {
-        _ = await Assert.That(actual).IsNotNull();
-        _ = await Assert.That(actual.Count).IsEqualTo(expected.Count);
+        var tags = await Assert.That<FrozenDictionary<string, string>>(actual).IsNotNull();
+        _ = await Assert.That(tags.Count).IsEqualTo(expected.Count);
         foreach (var pair in expected)
-            _ = await Assert.That(actual.TryGetValue(pair.Key, out var value) && string.Equals(value, pair.Value, StringComparison.Ordinal)).IsTrue().Because($"tag '{pair.Key}' missing or mismatched");
+        {
+            _ = await Assert.That(tags.TryGetValue(pair.Key, out var value) && string.Equals(value, pair.Value, StringComparison.Ordinal)).IsTrue()
+                            .Because($"tag '{pair.Key}' missing or mismatched");
+        }
     }
 }

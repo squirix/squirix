@@ -66,47 +66,75 @@ public sealed class BackpressureAdmissionQueueTests : DisposableServerUnitTestBa
         _ = await Assert.That(decision3.IsAccepted).IsTrue();
     }
 
-    /// <summary>A one-place queue rejects the second request before slowdown and releases the first reservation on cancellation.</summary>
+    /// <summary>Verifies a queued request counts against the per-client limit, so the client cannot exceed it by queueing.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task SlowdownRejectsBeforeDelayTest(CancellationToken cancellationToken)
+    public async Task QueuedRequestCountsAgainstClientLimit(CancellationToken cancellationToken)
+    {
+        using var gate = new AdmissionGate(
+            new AdmissionOptions
+            {
+                MaxInFlight = 2,
+                MaxQueue = 4,
+                SlowdownThreshold = 2,
+                MaxSlowdownDelay = TimeSpan.Zero,
+                MaxQueueWait = TimeSpan.FromMinutes(1),
+                PerClientMaxInFlight = 1,
+            },
+            new BackpressureMetrics(_testMeter),
+            new FakeTimeProvider());
+        var heldB = (await gate.AcquireAsync("rest", "get", "rest:client-b", cancellationToken)).Lease;
+        var heldC = (await gate.AcquireAsync("rest", "get", "rest:client-c", cancellationToken)).Lease;
+        var queuedA = StartAcquireAsync(gate, "rest:client-a", cancellationToken);
+        _ = await Assert.That(queuedA.IsCompleted).IsFalse();
+
+        var (overLimit, overLimitLease) = await gate.AcquireAsync("rest", "get", "rest:client-a", cancellationToken);
+        overLimitLease.Dispose();
+        _ = await Assert.That(overLimit.RejectReason).IsEqualTo("client_concurrency_limit");
+
+        heldB.Dispose();
+        var (admitted, admittedLease) = await queuedA;
+        _ = await Assert.That(admitted.IsAccepted).IsTrue();
+
+        var (stillLimited, stillLimitedLease) = await gate.AcquireAsync("rest", "get", "rest:client-a", cancellationToken);
+        stillLimitedLease.Dispose();
+        _ = await Assert.That(stillLimited.RejectReason).IsEqualTo("client_concurrency_limit");
+
+        admittedLease.Dispose();
+        heldC.Dispose();
+    }
+
+    /// <summary>Verifies a request that arrives with every slot taken and a free queue is slowed down and then queued, not rejected.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SaturatedRequestIsSlowedThenQueued(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider();
         using var gate = new AdmissionGate(
             new AdmissionOptions
             {
-                MaxInFlight = 1,
-                MaxQueue = 1,
-                SlowdownThreshold = 1,
+                MaxInFlight = 2,
+                MaxQueue = 2,
+                SlowdownThreshold = 2,
                 MaxSlowdownDelay = TimeSpan.FromSeconds(1),
                 MaxQueueWait = TimeSpan.FromMinutes(1),
             },
             new BackpressureMetrics(_testMeter),
             clock);
-        var held = (await gate.AcquireAsync("rest", "get", "rest:client-0", cancellationToken)).Lease;
-        using var firstCts = new CancellationTokenSource();
-        using var secondCts = new CancellationTokenSource();
-        var first = StartAcquireAsync(gate, "rest:client-a", firstCts.Token);
-        var second = StartAcquireAsync(gate, "rest:client-b", secondCts.Token);
-        _ = await Assert.That(first.IsCompleted).IsFalse();
-        _ = await Assert.That(second.IsCompleted).IsTrue();
-        _ = await Assert.That(gate.QueueDepth).IsEqualTo(1);
+        var first = (await gate.AcquireAsync("rest", "get", "rest:client-1", cancellationToken)).Lease;
+        var second = (await gate.AcquireAsync("rest", "get", "rest:client-2", cancellationToken)).Lease;
 
+        var saturated = StartAcquireAsync(gate, "rest:client-3", cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(1));
-        var tasks = new[] { first, second };
-        await tasks.WaitUntilAsync(static t => t[0].IsCompleted || t[1].IsCompleted, cancellationToken);
-        var rejected = first.IsCompleted ? first : second;
-        var queued = first.IsCompleted ? second : first;
-        var (decision, rejectedLease) = await rejected;
-        rejectedLease.Dispose();
-        _ = await Assert.That(decision.RejectReason).IsEqualTo("queue_full");
+        await gate.WaitUntilAsync(static g => g.QueueDepth == 1, cancellationToken);
+        _ = await Assert.That(saturated.IsCompleted).IsFalse();
 
-        await firstCts.CancelAsync();
-        await secondCts.CancelAsync();
-        await queued.WaitUntilAsync(static t => t.IsCompleted, cancellationToken);
-        _ = await Assert.That(queued.IsCanceled).IsTrue();
-        _ = await Assert.That(gate.QueueDepth).IsEqualTo(0);
-        held.Dispose();
+        first.Dispose();
+        var (decision, lease) = await saturated.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        lease.Dispose();
+        second.Dispose();
+
+        _ = await Assert.That(decision.IsAccepted).IsTrue();
     }
 
     /// <summary>Verifies the slowdown delay ramps over the range from the slowdown threshold up to MaxInFlight.</summary>
@@ -151,75 +179,47 @@ public sealed class BackpressureAdmissionQueueTests : DisposableServerUnitTestBa
         fourthLease.Dispose();
     }
 
-    /// <summary>Verifies a request that arrives with every slot taken and a free queue is slowed down and then queued, not rejected.</summary>
+    /// <summary>A one-place queue rejects the second request before slowdown and releases the first reservation on cancellation.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task SaturatedRequestIsSlowedThenQueued(CancellationToken cancellationToken)
+    public async Task SlowdownRejectsBeforeDelayTest(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider();
         using var gate = new AdmissionGate(
             new AdmissionOptions
             {
-                MaxInFlight = 2,
-                MaxQueue = 2,
-                SlowdownThreshold = 2,
+                MaxInFlight = 1,
+                MaxQueue = 1,
+                SlowdownThreshold = 1,
                 MaxSlowdownDelay = TimeSpan.FromSeconds(1),
                 MaxQueueWait = TimeSpan.FromMinutes(1),
             },
             new BackpressureMetrics(_testMeter),
             clock);
-        var first = (await gate.AcquireAsync("rest", "get", "rest:client-1", cancellationToken)).Lease;
-        var second = (await gate.AcquireAsync("rest", "get", "rest:client-2", cancellationToken)).Lease;
+        var held = (await gate.AcquireAsync("rest", "get", "rest:client-0", cancellationToken)).Lease;
+        using var firstCts = new CancellationTokenSource();
+        using var secondCts = new CancellationTokenSource();
+        var first = StartAcquireAsync(gate, "rest:client-a", firstCts.Token);
+        var second = StartAcquireAsync(gate, "rest:client-b", secondCts.Token);
+        _ = await Assert.That(first.IsCompleted).IsFalse();
+        _ = await Assert.That(second.IsCompleted).IsTrue();
+        _ = await Assert.That(gate.QueueDepth).IsEqualTo(1);
 
-        var saturated = StartAcquireAsync(gate, "rest:client-3", cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(1));
-        await gate.WaitUntilAsync(static g => g.QueueDepth == 1, cancellationToken);
-        _ = await Assert.That(saturated.IsCompleted).IsFalse();
+        var tasks = new[] { first, second };
+        await tasks.WaitUntilAsync(static t => t[0].IsCompleted || t[1].IsCompleted, cancellationToken);
+        var rejected = first.IsCompleted ? first : second;
+        var queued = first.IsCompleted ? second : first;
+        var (decision, rejectedLease) = await rejected;
+        rejectedLease.Dispose();
+        _ = await Assert.That(decision.RejectReason).IsEqualTo("queue_full");
 
-        first.Dispose();
-        var (decision, lease) = await saturated.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-        lease.Dispose();
-        second.Dispose();
-
-        _ = await Assert.That(decision.IsAccepted).IsTrue();
-    }
-
-    /// <summary>Verifies a queued request counts against the per-client limit, so the client cannot exceed it by queueing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task QueuedRequestCountsAgainstClientLimit(CancellationToken cancellationToken)
-    {
-        using var gate = new AdmissionGate(
-            new AdmissionOptions
-            {
-                MaxInFlight = 2,
-                MaxQueue = 4,
-                SlowdownThreshold = 2,
-                MaxSlowdownDelay = TimeSpan.Zero,
-                MaxQueueWait = TimeSpan.FromMinutes(1),
-                PerClientMaxInFlight = 1,
-            },
-            new BackpressureMetrics(_testMeter),
-            new FakeTimeProvider());
-        var heldB = (await gate.AcquireAsync("rest", "get", "rest:client-b", cancellationToken)).Lease;
-        var heldC = (await gate.AcquireAsync("rest", "get", "rest:client-c", cancellationToken)).Lease;
-        var queuedA = StartAcquireAsync(gate, "rest:client-a", cancellationToken);
-        _ = await Assert.That(queuedA.IsCompleted).IsFalse();
-
-        var (overLimit, overLimitLease) = await gate.AcquireAsync("rest", "get", "rest:client-a", cancellationToken);
-        overLimitLease.Dispose();
-        _ = await Assert.That(overLimit.RejectReason).IsEqualTo("client_concurrency_limit");
-
-        heldB.Dispose();
-        var (admitted, admittedLease) = await queuedA;
-        _ = await Assert.That(admitted.IsAccepted).IsTrue();
-
-        var (stillLimited, stillLimitedLease) = await gate.AcquireAsync("rest", "get", "rest:client-a", cancellationToken);
-        stillLimitedLease.Dispose();
-        _ = await Assert.That(stillLimited.RejectReason).IsEqualTo("client_concurrency_limit");
-
-        admittedLease.Dispose();
-        heldC.Dispose();
+        await firstCts.CancelAsync();
+        await secondCts.CancelAsync();
+        await queued.WaitUntilAsync(static t => t.IsCompleted, cancellationToken);
+        _ = await Assert.That(queued.IsCanceled).IsTrue();
+        _ = await Assert.That(gate.QueueDepth).IsEqualTo(0);
+        held.Dispose();
     }
 
     /// <inheritdoc />

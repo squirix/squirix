@@ -1,6 +1,7 @@
 using System;
 using System.Security.Cryptography.X509Certificates;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Backpressure;
@@ -17,24 +18,26 @@ internal sealed class CompositionArgs
 
     internal MtlsCertificate? Certificate { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether the closed replication peer service is mapped for foundation tests.</summary>
-    internal bool FoundationOnly { get; set; }
+    internal GenesisManifest? DynamicGenesis { get; set; }
 
-    internal TimeSpan? ExpirationSweepInterval { get; set; }
+    internal SquirixServerJoinOptions? DynamicJoin { get; set; }
+
+    internal CatalogJoinReceipt? DynamicJoinReceipt { get; set; }
 
     internal EvictionOptions? Eviction { get; set; }
 
-    internal string? SettingsFilePath { get; set; }
+    internal TimeSpan? ExpirationSweepInterval { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the closed replication peer service is mapped for foundation tests.</summary>
+    internal bool FoundationOnly { get; set; }
+
+    internal Uri? ManagementUri { get; set; }
 
     internal bool? MemoryAccountingEnabled { get; set; }
 
     internal PressureOptions? MemoryPressureOptions { get; set; }
 
-    internal X509Certificate2? ServerCertificate { get; set; }
-
-    internal Uri? ManagementUri { get; set; }
-
-    internal Uri? RespUri { get; set; }
+    internal CatalogLearnerPlan? MetadataReplacement { get; set; }
 
     internal bool MetricsEnabled { get; set; }
 
@@ -44,7 +47,13 @@ internal sealed class CompositionArgs
 
     internal PrometheusMetricsEndpointOptions? PrometheusMetricsOptions { get; set; }
 
+    internal Uri? RespUri { get; set; }
+
     internal SecurityOptions? SecurityOptions { get; set; }
+
+    internal X509Certificate2? ServerCertificate { get; set; }
+
+    internal string? SettingsFilePath { get; set; }
 
     internal bool WaitForRecovery { get; set; } = true;
 }

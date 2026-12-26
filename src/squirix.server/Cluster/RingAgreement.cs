@@ -23,8 +23,8 @@ internal sealed class RingAgreement
     private readonly IServerLogger<RingAgreement> _logger;
     private readonly HashSet<string> _reportedPeers = [with(StringComparer.Ordinal)];
     private readonly Lock _sync = new();
-    private RingMismatchReport? _firstMismatch;
     private bool _fenced;
+    private RingMismatchReport? _firstMismatch;
 
     internal RingAgreement(RingFingerprint local, IServerLogger<RingAgreement> logger)
     {
@@ -47,14 +47,6 @@ internal sealed class RingAgreement
     /// <summary>Gets a value indicating whether this node detected a ring mismatch and refuses cache operations.</summary>
     internal bool IsFenced => Volatile.Read(ref _fenced);
 
-    /// <summary>Throws when this node is fenced.</summary>
-    /// <exception cref="ServerCallException">The ring-fenced refusal when this node detected a ring mismatch.</exception>
-    internal void EnsureNotFenced()
-    {
-        if (IsFenced)
-            throw RingMismatchFailure.Fenced();
-    }
-
     /// <summary>Checks the ring fingerprint a peer sent with an internal owner call.</summary>
     /// <param name="peerFingerprint">The fingerprint header value, or <see langword="null" /> when the peer sent none.</param>
     /// <param name="peerNodeId">The calling peer node id.</param>
@@ -75,6 +67,14 @@ internal sealed class RingAgreement
     {
         if (!peerDigest.SequenceEqual(_local.Digest.Span))
             EnsureInboundAgreement(Convert.ToHexString(peerDigest), peerNodeId);
+    }
+
+    /// <summary>Throws when this node is fenced.</summary>
+    /// <exception cref="ServerCallException">The ring-fenced refusal when this node detected a ring mismatch.</exception>
+    internal void EnsureNotFenced()
+    {
+        if (IsFenced)
+            throw RingMismatchFailure.Fenced();
     }
 
     /// <summary>Records that a key owner refused a forwarded call because its ring differs from the ring of this node.</summary>

@@ -18,6 +18,22 @@ namespace Squirix.Server.UnitTests;
 /// <summary>Protects the hold-open internal mTLS port discipline that keeps parallel multi-node tests from colliding.</summary>
 public sealed class ClusterIdentityInternalPortTests
 {
+    /// <summary>A disposed identity refuses to build peers instead of reallocating internal ports nothing would release.</summary>
+    [Test]
+    public async Task BuildPeersThrowsAfterDispose()
+    {
+        using var primaryA = ListenPortPool.ServerUnitTests.HoldPort();
+        using var primaryB = ListenPortPool.ServerUnitTests.HoldPort();
+        var identity = new ClusterIdentity();
+        identity.Dispose();
+
+        var ex = NodeExceptionAssert.For<ObjectDisposedException>().Throws(
+            (Identity: identity, Primaries: new[] { primaryA.HttpUri, primaryB.HttpUri }),
+            static state => _ = CreateTwoNodePeers(state.Identity, state.Primaries));
+
+        _ = await Assert.That(ex.ObjectName).Contains(nameof(ClusterIdentity), StringComparison.Ordinal);
+    }
+
     /// <summary>Parallel cluster owners must receive distinct internal ports.</summary>
     [Test]
     public async Task ClustersGetDistinctInternalPorts()
@@ -92,6 +108,26 @@ public sealed class ClusterIdentityInternalPortTests
         _ = await Assert.That(GetInterNodePort(newPeers[1])).IsEqualTo(nodeBPort).Because("A newly introduced node must not reassign an already-held sibling's internal port.");
     }
 
+    /// <summary>A disposed identity refuses to resolve node startup material instead of recreating the CA bundle and internal ports.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ResolveNodeStartupThrowsAfterDispose(CancellationToken cancellationToken)
+    {
+        using var primaryA = ListenPortPool.ServerUnitTests.HoldPort();
+        using var primaryB = ListenPortPool.ServerUnitTests.HoldPort();
+        var identity = new ClusterIdentity();
+        var primaries = new[] { primaryA.HttpUri, primaryB.HttpUri };
+        var peers = CreateTwoNodePeers(identity, primaries);
+        var cluster = new TopologyOptions(peers) { NodeId = "nodeA", Uri = primaries[0] };
+        identity.Dispose();
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+            identity.ResolveNodeStartupForBindAsync(cluster, TestNodeProfile.Normal, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+    }
+
     /// <summary>A restart keeps the released internal port; rebuilding peers does not re-hold it, the restarting node's own startup does.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -120,38 +156,6 @@ public sealed class ClusterIdentityInternalPortTests
 
         // The retry re-holds the port for certificate generation and releases it for the real bind.
         await BindExclusivelyEventuallyAsync(firstPort, cancellationToken);
-    }
-
-    /// <summary>A disposed identity refuses to build peers instead of reallocating internal ports nothing would release.</summary>
-    [Test]
-    public async Task BuildPeersThrowsAfterDispose()
-    {
-        using var primaryA = ListenPortPool.ServerUnitTests.HoldPort();
-        using var primaryB = ListenPortPool.ServerUnitTests.HoldPort();
-        var identity = new ClusterIdentity();
-        identity.Dispose();
-
-        var ex = NodeExceptionAssert.For<ObjectDisposedException>().Throws(
-            (Identity: identity, Primaries: new[] { primaryA.HttpUri, primaryB.HttpUri }),
-            static state => _ = CreateTwoNodePeers(state.Identity, state.Primaries));
-
-        _ = await Assert.That(ex.ObjectName).Contains(nameof(ClusterIdentity), StringComparison.Ordinal);
-    }
-
-    /// <summary>A disposed identity refuses to resolve node startup material instead of recreating the CA bundle and internal ports.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ResolveNodeStartupThrowsAfterDispose(CancellationToken cancellationToken)
-    {
-        using var primaryA = ListenPortPool.ServerUnitTests.HoldPort();
-        using var primaryB = ListenPortPool.ServerUnitTests.HoldPort();
-        var identity = new ClusterIdentity();
-        var primaries = new[] { primaryA.HttpUri, primaryB.HttpUri };
-        var peers = CreateTwoNodePeers(identity, primaries);
-        var cluster = new TopologyOptions(peers) { NodeId = "nodeA", Uri = primaries[0] };
-        identity.Dispose();
-
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(identity.ResolveNodeStartupForBindAsync(cluster, TestNodeProfile.Normal, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
     }
 
     private static void BindExclusively(int port)

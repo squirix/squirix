@@ -23,26 +23,6 @@ public sealed class FusedWriteChainTests : IsolatedStorageTestBase
 
     private readonly Meter _testMeter = new("test-fused-write-chain");
 
-    /// <summary>A set of an absent key through memory admission and payload preparation flushes once and produces a plain mutation frame.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SetThroughHostChainFlushesOnce(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        var harness = new FusedWriteHarness(Dir, journal, null, CreateChain);
-        var request = FusedWriteHarness.Set(FusedWriteHarness.OpId(1), "a");
-
-        var flushesBefore = harness.FlushCount;
-        _ = await harness.Adapter.Mutations.SetEntryAsync(request, CancellationToken.None);
-        var flushes = harness.FlushCount - flushesBefore;
-        await journal.ShutdownAsync();
-        var frames = harness.ReadFrames(cancellationToken);
-
-        _ = await Assert.That(flushes).IsEqualTo(1);
-        _ = await Assert.That(frames).Count().IsEqualTo(1);
-        _ = await Assert.That(frames[0].Operation).IsEqualTo(JournalOperationKind.Put);
-    }
-
     /// <summary>A remove of an entry that is live when it is prepared and expires while its flush is parked leaves it absent in memory and after recovery.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -63,6 +43,26 @@ public sealed class FusedWriteChainTests : IsolatedStorageTestBase
 
         _ = await Assert.That(harness.Physical.GetEntry(new CacheKey(FusedWriteHarness.CacheName, FusedWriteHarness.Key), cancellationToken)).IsNull();
         _ = await Assert.That(memory.GetEntry(new CacheKey(FusedWriteHarness.CacheName, FusedWriteHarness.Key), cancellationToken)).IsNull();
+    }
+
+    /// <summary>A set of an absent key through memory admission and payload preparation flushes once and produces a plain mutation frame.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SetThroughHostChainFlushesOnce(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
+        var harness = new FusedWriteHarness(Dir, journal, null, CreateChain);
+        var request = FusedWriteHarness.Set(FusedWriteHarness.OpId(1), "a");
+
+        var flushesBefore = harness.FlushCount;
+        _ = await harness.Adapter.Mutations.SetEntryAsync(request, CancellationToken.None);
+        var flushes = harness.FlushCount - flushesBefore;
+        await journal.ShutdownAsync();
+        var frames = harness.ReadFrames(cancellationToken);
+
+        _ = await Assert.That(flushes).IsEqualTo(1);
+        _ = await Assert.That(frames).Count().IsEqualTo(1);
+        _ = await Assert.That(frames[0].Operation).IsEqualTo(JournalOperationKind.Put);
     }
 
     /// <inheritdoc />

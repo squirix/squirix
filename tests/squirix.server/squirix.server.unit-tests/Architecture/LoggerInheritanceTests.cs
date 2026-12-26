@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Squirix.Server.Attributes;
 using Squirix.Server.Logging;
 using Squirix.Testing;
@@ -16,8 +17,7 @@ public sealed class LoggerInheritanceTests
 {
     private static readonly string CasesName = typeof(Cases).FullName!.Replace('+', '/');
 
-    private static readonly Lazy<LoggerScanResult> Findings = new(static () =>
-        LoggerArchitectureScanner.Scan(Path.Join(AppContext.BaseDirectory, "Squirix.Server.UnitTests.dll")));
+    private static readonly Lazy<LoggerScanResult> Findings = new(static () => LoggerArchitectureScanner.Scan(Path.Join(AppContext.BaseDirectory, "Squirix.Server.UnitTests.dll")));
 
     private interface IFactoryLeaf : IFactoryRoot
     {
@@ -59,7 +59,7 @@ public sealed class LoggerInheritanceTests
         int ProviderLeafMarker { get; }
     }
 
-    private interface IProviderRoot : Microsoft.Extensions.Logging.ILoggerProvider
+    private interface IProviderRoot : ILoggerProvider
     {
         int ProviderRootMarker { get; }
     }

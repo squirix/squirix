@@ -35,11 +35,7 @@ public sealed class PartitionFabric : IAsyncDisposable
         get
         {
             lock (_gate)
-            {
-                return _proxies.TryGetValue(new ProxyKey(from, to), out var proxy)
-                    ? proxy
-                    : throw new KeyNotFoundException($"No partition proxy carries the link {from} -> {to}.");
-            }
+                return _proxies.TryGetValue(new ProxyKey(from, to), out var proxy) ? proxy : throw new KeyNotFoundException($"No partition proxy carries the link {from} -> {to}.");
         }
     }
 
@@ -85,27 +81,6 @@ public sealed class PartitionFabric : IAsyncDisposable
                 proxy.Hold(ProxyDirection.UpstreamToClient);
             }
         }
-    }
-
-    /// <inheritdoc />
-    public async ValueTask DisposeAsync()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 1)
-            return;
-
-        TcpPartitionProxy[] proxies;
-        lock (_gate)
-        {
-            proxies = [.. _proxies.Values];
-            _proxies.Clear();
-        }
-
-        // Every proxy is disposed even when another one fails; the combined task then rethrows a failure.
-        var disposals = new Task[proxies.Length];
-        for (var i = 0; i < proxies.Length; i++)
-            disposals[i] = proxies[i].DisposeAsync().AsTask();
-
-        await Task.WhenAll(disposals).ConfigureAwait(false);
     }
 
     /// <summary>Returns the proxy for the pair, starting one in front of <paramref name="upstream" /> when the pair is new.</summary>
@@ -186,6 +161,39 @@ public sealed class PartitionFabric : IAsyncDisposable
         this[to, from].Release(ProxyDirection.UpstreamToClient);
     }
 
+    /// <inheritdoc />
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+            return;
+
+        TcpPartitionProxy[] proxies;
+        lock (_gate)
+        {
+            proxies = [.. _proxies.Values];
+            _proxies.Clear();
+        }
+
+        // Every proxy is disposed even when another one fails; the combined task then rethrows a failure.
+        var disposals = new Task[proxies.Length];
+        for (var i = 0; i < proxies.Length; i++)
+            disposals[i] = proxies[i].DisposeAsync().AsTask();
+
+        await Task.WhenAll(disposals).ConfigureAwait(false);
+    }
+
+    internal string DescribeLinks()
+    {
+        var res = new List<string>();
+        lock (_gate)
+        {
+            foreach (var (k, p) in _proxies)
+                res.Add($"{k.From}->{k.To} partitioned={p.IsPartitioned} active={p.ActiveConnections} refused={p.RefusedConnections} upstreamFailures={p.UpstreamConnectFailures}");
+        }
+
+        return string.Join(" | ", res);
+    }
+
     internal async ValueTask<EndPoint> ResolveEndpointAsync(string from, string to, CancellationToken cancellationToken)
     {
         if (IsBlackHoled(to))
@@ -196,26 +204,6 @@ public sealed class PartitionFabric : IAsyncDisposable
 
     private static InvalidOperationException UpstreamMismatch(ProxyKey key, TcpPartitionProxy existing, IPEndPoint requested) =>
         new($"The link {key.From} -> {key.To} already has a proxy in front of {existing.Upstream}, not {requested}.");
-
-    /// <summary>Waits for a connect that never completes, as towards a host that drops connection attempts.</summary>
-    /// <param name="cancellationToken">The connect token; the dial timeout cancels it.</param>
-    /// <returns>A task that fails with the cancellation, or with a failed connect once <see cref="HealAll" /> lifts the black hole.</returns>
-    private async Task WaitForDialFailureAsync(CancellationToken cancellationToken)
-    {
-        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (_gate)
-            _ = _hungDials.Add(never);
-
-        try
-        {
-            await never.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            lock (_gate)
-                _ = _hungDials.Remove(never);
-        }
-    }
 
     private bool IsBlackHoled(string nodeId)
     {
@@ -276,6 +264,26 @@ public sealed class PartitionFabric : IAsyncDisposable
 
             proxy = existing;
             return true;
+        }
+    }
+
+    /// <summary>Waits for a connect that never completes, as towards a host that drops connection attempts.</summary>
+    /// <param name="cancellationToken">The connect token; the dial timeout cancels it.</param>
+    /// <returns>A task that fails with the cancellation, or with a failed connect once <see cref="HealAll" /> lifts the black hole.</returns>
+    private async Task WaitForDialFailureAsync(CancellationToken cancellationToken)
+    {
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+            _ = _hungDials.Add(never);
+
+        try
+        {
+            await never.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate)
+                _ = _hungDials.Remove(never);
         }
     }
 

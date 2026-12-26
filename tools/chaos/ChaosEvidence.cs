@@ -51,7 +51,7 @@ internal static partial class ChaosEvidence
     /// <returns>Evidence for one refused operation, or null if no matching failure is present.</returns>
     internal static JsonObject? FindDiskWriteFailure(string output, string group)
     {
-        var path = $"/data/replication/grp-{Convert.ToHexString(Encoding.UTF8.GetBytes(group))}/group.log.";
+        var path = $"{ChaosClusterSetup.Volume}/range-data/replication/grp-{Convert.ToHexString(Encoding.UTF8.GetBytes(group))}/group.log.";
         var text = output.AsSpan();
         foreach (var range in text.Split('\n'))
         {

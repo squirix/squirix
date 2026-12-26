@@ -11,8 +11,9 @@ internal static class SnapshotFileName
     /// <param name="dataDir">The data directory.</param>
     /// <param name="index">The snapshot index.</param>
     /// <returns>The snapshot file path.</returns>
-    internal static string BuildPath(string dataDir, int index) =>
-        PathEx.Combine(dataDir, $"{FilePrefixes.Snapshot}{InvariantDigitStrings.FormatD6(index)}{FileExtensions.Snapshot}");
+    internal static string BuildPath(string dataDir, int index) => PathEx.Combine(
+        dataDir,
+        $"{FilePrefixes.Snapshot}{InvariantDigitStrings.FormatD6(index)}{FileExtensions.Snapshot}");
 
     /// <summary>Extracts the index from a snapshot file name such as <c language="csharp">snp-000005.bsqx</c>.</summary>
     /// <param name="name">File name without directory.</param>

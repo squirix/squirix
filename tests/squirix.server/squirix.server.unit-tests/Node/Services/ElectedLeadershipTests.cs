@@ -81,10 +81,18 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
         await using var committers = ElectedSet(registry, new ScriptedGateway());
         var inner = new StubCache();
-        await inner.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "b"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, DateTime.UtcNow.AddMinutes(-1)), cancellationToken);
+        await inner.SetEntryAsync(
+            NewOperationId(),
+            new CacheKey(CacheName, "b"),
+            new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, DateTime.UtcNow.AddMinutes(-1)),
+            cancellationToken);
         var cache = new ReplicatedCache(inner, committers);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(cache.GetEntryAsync(new CacheKey(CacheName, "b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(
+            cache.GetEntryAsync(new CacheKey(CacheName, "b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ExpirationPendingDetail));
     }
@@ -342,7 +350,11 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
         _ = await Assert.That(await committer.PromoteAsync(2UL, cancellationToken)).IsTrue();
         GrantAuthority(registry, "n2", 2UL);
         cache.OnApplied = static () => throw new IOException("memory refused the apply");
-        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var pipeline = committer.RunningPipeline;
 
         // A follower that mismatches is queued for a catch-up by a verification pass that precedes the retirement.
@@ -379,7 +391,11 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
         _ = await Assert.That(await committer.PromoteAsync(2UL, cancellationToken)).IsTrue();
         GrantAuthority(registry, "n2", 2UL);
         cache.OnApplied = static () => throw new IOException("memory refused the apply");
-        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         var refused = await committer.RetireAsync(cancellationToken);
         var leaseKept = !applier.DriverLease.TryEnterPass();
@@ -414,7 +430,11 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
         _ = await Assert.That((status.LastLogIndex, status.CommitIndex)).IsEqualTo((1UL, 0UL));
 
         // A write that reaches the retired committer is refused like the write gate refuses it, never as an internal fault.
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
     }
 
@@ -437,7 +457,11 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
         _ = await Assert.That(await committer.PromoteAsync(2UL, cancellationToken)).IsTrue();
         GrantAuthority(registry, "n2", 2UL);
         cache.OnApplied = static () => throw new IOException("memory refused the apply");
-        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(
+            committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var pipeline = committer.RunningPipeline;
         var eligibility = registry.EligibilityFor("n2");
         eligibility.Forget(0);
@@ -510,8 +534,12 @@ public sealed class ElectedLeadershipTests : ServerUnitTestBase
         return CreateElectedCommitter(registry, groupId, gateway, local, applier ?? new ReplicaGroupApplier(local, NullLogger.Instance, groupId, "n1"));
     }
 
-    private static ReplicaGroupCommitters ElectedSet(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway) =>
-        new(groupId => Elected(registry, groupId, gateway), new ReplicaLeaderTable(registry, "n1", OwnerRouters.Locator("n1", "n2", "n3")), "n1", Owners(), TimeProvider.System);
+    private static ReplicaGroupCommitters ElectedSet(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway) => new(
+        groupId => Elected(registry, groupId, gateway),
+        new ReplicaLeaderTable(registry, "n1", OwnerRouters.Locator("n1", "n2", "n3")),
+        "n1",
+        Owners(),
+        TimeProvider.System);
 
     /// <summary>Hands the election state of a group the authority the driver grants once the leader-term entry is committed.</summary>
     /// <param name="registry">The registry serving the group.</param>

@@ -30,14 +30,12 @@ internal sealed record CatalogMetadataVoting(ulong Index, ulong Term, ImmutableA
 
     internal bool CanVote(string nodeId) => Voters.AsSpan().Contains(nodeId);
 
-    internal bool SameConfiguration(CatalogMetadataVoting other) =>
-        other.Index == Index && other.Term == Term && string.Equals(other.Digest, Digest, StringComparison.Ordinal) &&
-        other.Voters.AsSpan().SequenceEqual(Voters.AsSpan());
+    internal bool SameConfiguration(CatalogMetadataVoting other) => other.Index == Index && other.Term == Term && string.Equals(other.Digest, Digest, StringComparison.Ordinal) &&
+                                                                    other.Voters.AsSpan().SequenceEqual(Voters.AsSpan());
 
     internal void Validate(CatalogMembership? membership, ulong revision)
     {
-        if (membership == null || Index <= 1 || Index > revision || Term == 0 ||
-            !IsDigest(Digest) || Voters.IsDefault ||
+        if (membership == null || Index <= 1 || Index > revision || Term == 0 || !IsDigest(Digest) || Voters.IsDefault ||
             Voters.Length is < GenesisManifest.MetadataVoters or > GenesisManifest.MetadataVoters + 1)
             throw new InvalidDataException("Catalog checkpoint metadata quorum disagrees with its committed revision.");
 

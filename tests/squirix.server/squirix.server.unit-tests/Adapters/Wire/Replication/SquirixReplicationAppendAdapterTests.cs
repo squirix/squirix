@@ -9,7 +9,7 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Adapters.Wire.Replication.SquirixReplicationFollowerAdapterTests;
+using static Squirix.Server.UnitTests.Adapters.Wire.Replication.FollowerAdapterHost;
 
 namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 
@@ -17,24 +17,6 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 [Immutable]
 public sealed class SquirixReplicationAppendAdapterTests : ServerUnitTestBase
 {
-    /// <summary>Verifies that the canonical bytes of a wire entry land in the log unchanged.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task WireEntryBytesAreStoredAsReceivedAsync(CancellationToken cancellationToken)
-    {
-        await using var follower = await CreateFollowerScopeAsync("node-a", cancellationToken);
-        var payload = CanonicalPayload(1, 7);
-        var request = AppendRequest(follower, 1, 7, payload);
-
-        var response = await follower.Adapter.AppendReplicaEntriesAsync(request, follower.Context);
-
-        _ = await Assert.That((response.Success, response.LastLogIndex)).IsEqualTo((true, 1UL));
-        var tail = await GroupLog(follower).GetUncommittedTailAsync(cancellationToken);
-        _ = await Assert.That(tail.Count).IsEqualTo(1);
-        _ = await Assert.That((tail[0].LogIndex, tail[0].Term)).IsEqualTo((1UL, 7UL));
-        _ = await Assert.That(tail[0].Payload.Span.SequenceEqual(payload)).IsTrue();
-    }
-
     /// <summary>Verifies that a wire entry that is not a canonical record at its position is refused with a checksum mismatch and stores nothing.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -84,12 +66,44 @@ public sealed class SquirixReplicationAppendAdapterTests : ServerUnitTestBase
         _ = await Assert.That(tail[1].Payload.Span.SequenceEqual(secondPayload)).IsTrue();
     }
 
-    private static byte[] CanonicalPayload(ulong logIndex, ulong term)
+    /// <summary>Verifies that the canonical bytes of a wire entry land in the log unchanged.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task WireEntryBytesAreStoredAsReceivedAsync(CancellationToken cancellationToken)
     {
-        var record = new ReplicaLogRecord(logIndex, term, "op", "cache", new byte[] { 1 }, "user-mutation", "cache", new byte[] { 1 }, "set", new byte[] { 2 }, ReadOnlyMemory<byte>.Empty, 0, 0, 0);
-        return ReplicaLogCodec.Encode(in record);
+        await using var follower = await CreateFollowerScopeAsync("node-a", cancellationToken);
+        var payload = CanonicalPayload(1, 7);
+        var request = AppendRequest(follower, 1, 7, payload);
+
+        var response = await follower.Adapter.AppendReplicaEntriesAsync(request, follower.Context);
+
+        _ = await Assert.That((response.Success, response.LastLogIndex)).IsEqualTo((true, 1UL));
+        var tail = await GroupLog(follower).GetUncommittedTailAsync(cancellationToken);
+        _ = await Assert.That(tail.Count).IsEqualTo(1);
+        _ = await Assert.That((tail[0].LogIndex, tail[0].Term)).IsEqualTo((1UL, 7UL));
+        _ = await Assert.That(tail[0].Payload.Span.SequenceEqual(payload)).IsTrue();
     }
 
     private static AppendReplicaEntriesRequest AppendRequest(FollowerScope follower, ulong logIndex, ulong term, byte[] payload) =>
         new() { Header = follower.Header, Entries = [new FollowerLogEntry(logIndex, term, payload)] };
+
+    private static byte[] CanonicalPayload(ulong logIndex, ulong term)
+    {
+        var record = new ReplicaLogRecord(
+            logIndex,
+            term,
+            "op",
+            "cache",
+            new byte[] { 1 },
+            "user-mutation",
+            "cache",
+            new byte[] { 1 },
+            "set",
+            new byte[] { 2 },
+            ReadOnlyMemory<byte>.Empty,
+            0,
+            0,
+            0);
+        return ReplicaLogCodec.Encode(in record);
+    }
 }

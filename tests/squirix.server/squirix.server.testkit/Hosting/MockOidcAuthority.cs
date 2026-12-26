@@ -19,14 +19,14 @@ namespace Squirix.Server.TestKit.Hosting;
 public sealed class MockOidcAuthority : IAsyncDisposable
 {
     private const string RsaSigningAlgorithm = "RS256";
-
-    private readonly CancellationTokenSource _stopping = new();
-    private readonly TcpListener _listener;
     private readonly HeldPort _heldPort;
-    private readonly Task _serveTask;
     private readonly string _keyId;
+    private readonly TcpListener _listener;
+    private readonly Task _serveTask;
 
     private readonly RSA _signingKey;
+
+    private readonly CancellationTokenSource _stopping = new();
 
     private MockOidcAuthority(TcpListener listener, HeldPort heldPort, string authority, RSA signingKey, string keyId, byte[] discovery, byte[] jwks)
     {
@@ -132,13 +132,7 @@ public sealed class MockOidcAuthority : IAsyncDisposable
 
     private static byte[] CreateJwks(RSAParameters key, string keyId)
     {
-        var signingKey = new JsonWebKey(
-            RsaSigningAlgorithm,
-            Base64Url.EncodeToString(key.Exponent),
-            keyId,
-            "RSA",
-            Base64Url.EncodeToString(key.Modulus),
-            "sig");
+        var signingKey = new JsonWebKey(RsaSigningAlgorithm, Base64Url.EncodeToString(key.Exponent), keyId, "RSA", Base64Url.EncodeToString(key.Modulus), "sig");
         return JsonSerializer.SerializeToUtf8Bytes(new JwksDocument([signingKey]), MockOidcJsonContext.Default.JwksDocument);
     }
 
@@ -216,7 +210,7 @@ public sealed class MockOidcAuthority : IAsyncDisposable
         }
     }
 
-    internal sealed record JwksDocument(JsonWebKey[] Keys);
-
     internal sealed record JsonWebKey(string Alg, string E, string Kid, string Kty, string N, string Use);
+
+    internal sealed record JwksDocument(JsonWebKey[] Keys);
 }

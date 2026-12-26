@@ -29,20 +29,6 @@ public sealed class ExpirationTouchTests : ClockTestBase
         _ = await Assert.That((await cache.GetValueAsync("k", cancellationToken)).Value).IsEqualTo("v");
     }
 
-    /// <summary>Verifies TouchAsync returns false for missing and expired keys without resurrecting an expired entry.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task TouchRejectsMissingAndExpiredKeys(CancellationToken cancellationToken)
-    {
-        var cache = await Client.GetCacheAsync<string>("touch-expired-resurrect-public-extra", cancellationToken);
-        _ = await Assert.That(await cache.TouchAsync("missing", TimeSpan.FromSeconds(1), cancellationToken)).IsFalse();
-
-        await cache.SetAsync("k", "v", Expiry.In(TimeSpan.FromMilliseconds(500)), cancellationToken);
-        Clock.Advance(TimeSpan.FromMilliseconds(1800));
-        _ = await Assert.That(await cache.TouchAsync("k", TimeSpan.FromMinutes(1), cancellationToken)).IsFalse();
-        _ = await Assert.That((await cache.GetValueAsync("k", cancellationToken)).Found).IsFalse();
-    }
-
     /// <summary>Verifies TouchAsync extends the expiration window when the key exists.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -117,11 +103,29 @@ public sealed class ExpirationTouchTests : ClockTestBase
         var before = await cache.GetExpirationAsync("k", cancellationToken);
         _ = await Assert.That(before.Found).IsTrue();
         _ = await Assert.That(before.HasExpiration).IsTrue();
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<ArgumentOutOfRangeException>(cache.TouchAsync("k", TimeSpan.Zero, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<ArgumentOutOfRangeException>(
+            cache.TouchAsync("k", TimeSpan.Zero, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         var after = await cache.GetExpirationAsync("k", cancellationToken);
         _ = await Assert.That(after.Found).IsTrue();
         _ = await Assert.That(after.HasExpiration).IsTrue();
         _ = await Assert.That(after.Value > TimeSpan.Zero).IsTrue();
         _ = await Assert.That((await cache.GetValueAsync("k", cancellationToken)).Value).IsEqualTo("v");
+    }
+
+    /// <summary>Verifies TouchAsync returns false for missing and expired keys without resurrecting an expired entry.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task TouchRejectsMissingAndExpiredKeys(CancellationToken cancellationToken)
+    {
+        var cache = await Client.GetCacheAsync<string>("touch-expired-resurrect-public-extra", cancellationToken);
+        _ = await Assert.That(await cache.TouchAsync("missing", TimeSpan.FromSeconds(1), cancellationToken)).IsFalse();
+
+        await cache.SetAsync("k", "v", Expiry.In(TimeSpan.FromMilliseconds(500)), cancellationToken);
+        Clock.Advance(TimeSpan.FromMilliseconds(1800));
+        _ = await Assert.That(await cache.TouchAsync("k", TimeSpan.FromMinutes(1), cancellationToken)).IsFalse();
+        _ = await Assert.That((await cache.GetValueAsync("k", cancellationToken)).Found).IsFalse();
     }
 }

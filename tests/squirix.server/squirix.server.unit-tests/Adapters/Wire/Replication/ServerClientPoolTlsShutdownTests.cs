@@ -64,9 +64,18 @@ public sealed class ServerClientPoolTlsShutdownTests : ServerUnitTestBase
             InterNodeMtlsEnabled = true,
             MtlsOptions = new MtlsOptions { InternalListenPort = port },
         };
-        await using var pool = new ServerClientPool([peer], args, new ServerClientPoolMetrics(meter), NullLogger<ServerClientPool>.Instance, NullLogger<PeerHandshakeVerifier>.Instance);
+        await using var pool = new ServerClientPool(
+            [peer],
+            args,
+            new ServerClientPoolMetrics(meter),
+            NullLogger<ServerClientPool>.Instance,
+            NullLogger<PeerHandshakeVerifier>.Instance);
         var gateway = new ReplicaRpcGateway(pool);
-        var call = gateway.AppendEntriesAsync(PeerNodeId, new ReplicaRpcHeader(LocalNodeId, ReadOnlyMemory<byte>.Empty, 1, 1, LocalNodeId, LocalNodeId), new FollowerBatch([], LocalNodeId, 1, 0, 0, 0), cancellationToken);
+        var call = gateway.AppendEntriesAsync(
+            PeerNodeId,
+            new ReplicaRpcHeader(LocalNodeId, ReadOnlyMemory<byte>.Empty, 1, 1, LocalNodeId, LocalNodeId),
+            new FollowerBatch([], LocalNodeId, 1, 0, 0, 0),
+            cancellationToken);
         await AwaitAcceptedAsync(accepted.Task, call, stub, cancellationToken);
 
         await pool.DisposeAsync();
@@ -123,13 +132,19 @@ public sealed class ServerClientPoolTlsShutdownTests : ServerUnitTestBase
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="InvalidOperationException">The listener bound no TCP port.</exception>
-    private static async Task RunStubPeerAsync(TaskCompletionSource<int> listening, TaskCompletionSource accepted, TaskCompletionSource clientHello, TaskCompletionSource connectionClosed, CancellationToken cancellationToken)
+    private static async Task RunStubPeerAsync(
+        TaskCompletionSource<int> listening,
+        TaskCompletionSource accepted,
+        TaskCompletionSource clientHello,
+        TaskCompletionSource connectionClosed,
+        CancellationToken cancellationToken)
     {
         try
         {
             using var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
-            _ = listening.TrySetResult(listener.LocalEndpoint is IPEndPoint endpoint ? endpoint.Port : throw new InvalidOperationException("The stub peer did not bind a TCP port."));
+            _ = listening.TrySetResult(
+                listener.LocalEndpoint is IPEndPoint endpoint ? endpoint.Port : throw new InvalidOperationException("The stub peer did not bind a TCP port."));
 
             using var client = await listener.AcceptSocketAsync(cancellationToken);
             _ = accepted.TrySetResult();

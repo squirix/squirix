@@ -23,6 +23,36 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
 {
     private const string Unsupported = "Changing the activated topology of an existing data directory is not supported in this release";
 
+    /// <summary>A restart that turns automatic failover and quorum reads on is refused at startup, and the error names the switches.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FailoverSwitchFlipIsRejected(CancellationToken cancellationToken)
+    {
+        var options = new IntegrationStartOptions { ReplicaCount = 3, UsePersistence = true, ExtraScope = "topology-switches" };
+
+        await using var cluster = await StartClusterAsync("n1", "n2", "n3", options, cancellationToken);
+        await cluster.StopNodeAsync("n1");
+
+        var opt = new IntegrationStartOptions
+        {
+            ReplicaCount = 3,
+            UsePersistence = true,
+            CleanTestDir = false,
+            ExtraScope = "topology-switches",
+            AutomaticFailoverEnabled = true,
+            QuorumReadsEnabled = true,
+        };
+        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
+            cluster.StartNodeAsync("n1", opt, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(exception.Message).Contains(": topology fingerprint changed (stamped ", StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).Contains("or the automatic failover and quorum read switches differ", StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).Contains(Unsupported, StringComparison.Ordinal);
+    }
+
     /// <summary>A restart with a new generation is refused at startup and names the changed generation.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -36,9 +66,40 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
         await cluster.StopNodeAsync("n1");
 
         var opt = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, CleanTestDir = false, ExtraScope = "topology-generation", ConfigurationGeneration = 2 };
-        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(cluster.StartNodeAsync("n1", opt, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
+            cluster.StartNodeAsync("n1", opt, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(exception.Message).Contains(": generation changed (stamped 1, configured 2). ", StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).Contains(Unsupported, StringComparison.Ordinal);
+    }
+
+    /// <summary>A restart with a different peer set but the same generation and replica count names the fingerprint change.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PeerChangeIsRejected(CancellationToken cancellationToken)
+    {
+        var uriA = GetNextHttpUri();
+        var uriB = GetNextHttpUri();
+        var options = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, ExtraScope = "topology-peers" };
+
+        await using var cluster = await StartClusterAsync([new ClusterNode("n1", uriA), new ClusterNode("n2", uriB)], options, cancellationToken);
+        await cluster.StopNodeAsync("n1");
+
+        // Same listen URIs with a renamed second peer: only the remaining fingerprint inputs change.
+        ClusterNode[] changed = [new("n1", uriA), new("n3", uriB)];
+        var opt = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, CleanTestDir = false, ExtraScope = "topology-peers" };
+        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
+            cluster.StartNodeAsync(new ClusterNode("n1", uriA), changed, opt, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(exception.Message).Contains(": topology fingerprint changed (stamped ", StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).Contains(") while generation and replica count match, so the cluster id, slot layout, peers", StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).DoesNotContain("generation changed", StringComparison.Ordinal);
         _ = await Assert.That(exception.Message).Contains(Unsupported, StringComparison.Ordinal);
     }
 
@@ -59,60 +120,15 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
         var torn = await File.ReadAllBytesAsync(active, cancellationToken);
 
         var opt = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, CleanTestDir = false, ExtraScope = "topology-torn-segment", ConfigurationGeneration = 2 };
-        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(cluster.StartNodeAsync("n1", opt, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
+            cluster.StartNodeAsync("n1", opt, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(exception.Message).Contains(": generation changed (stamped 1, configured 2). ", StringComparison.Ordinal);
         var after = await File.ReadAllBytesAsync(active, cancellationToken);
         _ = await Assert.That(after.AsSpan().SequenceEqual(torn)).IsTrue();
-    }
-
-    /// <summary>A restart with a different peer set but the same generation and replica count names the fingerprint change.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task PeerChangeIsRejected(CancellationToken cancellationToken)
-    {
-        var uriA = GetNextHttpUri();
-        var uriB = GetNextHttpUri();
-        var options = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, ExtraScope = "topology-peers" };
-
-        await using var cluster = await StartClusterAsync([new ClusterNode("n1", uriA), new ClusterNode("n2", uriB)], options, cancellationToken);
-        await cluster.StopNodeAsync("n1");
-
-        // Same listen URIs with a renamed second peer: only the remaining fingerprint inputs change.
-        ClusterNode[] changed = [new("n1", uriA), new("n3", uriB)];
-        var opt = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, CleanTestDir = false, ExtraScope = "topology-peers" };
-        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(cluster.StartNodeAsync(new ClusterNode("n1", uriA), changed, opt, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(exception.Message).Contains(": topology fingerprint changed (stamped ", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains(") while generation and replica count match, so the cluster id, virtual nodes, peers", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).DoesNotContain("generation changed", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains(Unsupported, StringComparison.Ordinal);
-    }
-
-    /// <summary>A restart that turns automatic failover and quorum reads on is refused at startup, and the error names the switches.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FailoverSwitchFlipIsRejected(CancellationToken cancellationToken)
-    {
-        var options = new IntegrationStartOptions { ReplicaCount = 3, UsePersistence = true, ExtraScope = "topology-switches" };
-
-        await using var cluster = await StartClusterAsync("n1", "n2", "n3", options, cancellationToken);
-        await cluster.StopNodeAsync("n1");
-
-        var opt = new IntegrationStartOptions
-        {
-            ReplicaCount = 3,
-            UsePersistence = true,
-            CleanTestDir = false,
-            ExtraScope = "topology-switches",
-            AutomaticFailoverEnabled = true,
-            QuorumReadsEnabled = true,
-        };
-        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(cluster.StartNodeAsync("n1", opt, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(exception.Message).Contains(": topology fingerprint changed (stamped ", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains("or the automatic failover and quorum read switches differ", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains(Unsupported, StringComparison.Ordinal);
     }
 
     /// <summary>A restart with a new replica count is refused at startup and names the changed replica count.</summary>
@@ -126,7 +142,11 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
         await cluster.StopNodeAsync("n1");
 
         var opt = new IntegrationStartOptions { ReplicaCount = 3, UsePersistence = true, CleanTestDir = false, ExtraScope = "topology-replicas" };
-        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(cluster.StartNodeAsync("n1", opt, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
+            cluster.StartNodeAsync("n1", opt, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(exception.Message).Contains(": replica count changed (stamped 2, configured 3). ", StringComparison.Ordinal);
         _ = await Assert.That(exception.Message).Contains(Unsupported, StringComparison.Ordinal);
@@ -169,7 +189,11 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
 
         await using var cluster = CreateCluster([new ClusterNode("n1", GetNextHttpUri()), new ClusterNode("n2", GetNextHttpUri())]);
         var opt = new IntegrationStartOptions { ReplicaCount = 2, UsePersistence = true, CleanTestDir = false, ExtraScope = "topology-rf1-data" };
-        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(cluster.StartNodeAsync("n1", opt, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
+            cluster.StartNodeAsync("n1", opt, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(exception.Message).StartsWith(
             "Data directory holds durable cache journal state but no activated topology stamp, so it was last used by an RF=1 node; " +
@@ -191,7 +215,11 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
         await cluster.StopNodeAsync("n1");
 
         var opt = new IntegrationStartOptions { UsePersistence = true, CleanTestDir = false, ExtraScope = "topology-rf2-data" };
-        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(cluster.StartNodeAsync("n1", opt, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
+            cluster.StartNodeAsync("n1", opt, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(exception.Message).IsEqualTo(
             "Data directory was activated for replica count 2 (generation 1); starting it as RF=1 is not supported in this release. " +

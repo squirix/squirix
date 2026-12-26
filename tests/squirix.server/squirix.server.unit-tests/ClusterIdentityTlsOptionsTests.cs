@@ -30,9 +30,7 @@ public sealed class ClusterIdentityTlsOptionsTests
         try
         {
             var shared = identity;
-            var peers = ClusterIdentity.CreatePeers(
-                [new ClusterNode("nodeA", primaryA.HttpUri), new ClusterNode("nodeB", primaryB.HttpUri)],
-                ref shared);
+            var peers = ClusterIdentity.CreatePeers([new ClusterNode("nodeA", primaryA.HttpUri), new ClusterNode("nodeB", primaryB.HttpUri)], ref shared);
             var cluster = new TopologyOptions(peers) { NodeId = "nodeA", Uri = primaryA.HttpUri };
             var startup = await identity.ResolveNodeStartupForBindAsync(cluster, profile, cancellationToken);
             using var material = startup.Certificate;
@@ -58,9 +56,7 @@ public sealed class ClusterIdentityTlsOptionsTests
         using var primaryB = ListenPortPool.ServerUnitTests.HoldPort();
         using var identity = new ClusterIdentity();
         var shared = identity;
-        var peers = ClusterIdentity.CreatePeers(
-            [new ClusterNode("nodeA", primaryA.HttpUri), new ClusterNode("nodeB", primaryB.HttpUri)],
-            ref shared);
+        var peers = ClusterIdentity.CreatePeers([new ClusterNode("nodeA", primaryA.HttpUri), new ClusterNode("nodeB", primaryB.HttpUri)], ref shared);
         var cluster = new TopologyOptions(peers) { NodeId = "nodeA", Uri = primaryA.HttpUri };
         var startup = await identity.ResolveNodeStartupForBindAsync(cluster, TestNodeProfile.NoOutboundClientCertificate, cancellationToken);
         var material = ThrowHelper.Required(startup.Certificate, "Expected loaded mTLS material.");
@@ -93,9 +89,7 @@ public sealed class ClusterIdentityTlsOptionsTests
         using var primaryB = ListenPortPool.ServerUnitTests.HoldPort();
         using var identity = new ClusterIdentity();
         var shared = identity;
-        var peers = ClusterIdentity.CreatePeers(
-            [new ClusterNode("nodeA", primaryA.HttpUri), new ClusterNode("nodeB", primaryB.HttpUri)],
-            ref shared);
+        var peers = ClusterIdentity.CreatePeers([new ClusterNode("nodeA", primaryA.HttpUri), new ClusterNode("nodeB", primaryB.HttpUri)], ref shared);
         var cluster = new TopologyOptions(peers) { NodeId = "nodeA", Uri = primaryA.HttpUri };
         var running = await identity.ResolveNodeStartupForBindAsync(cluster, TestNodeProfile.NoOutboundClientCertificate, cancellationToken);
         var factory = ThrowHelper.Required(running.PeerOptionsFactory, "Expected outbound socket options.");

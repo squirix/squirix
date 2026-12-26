@@ -11,7 +11,6 @@ internal static class NodeMissingExceptionMessage
     private static class Cache<TException>
         where TException : Exception
     {
-        internal static readonly string Text =
-            $"Expected {typeof(TException).FullName} to be thrown, but the operation completed successfully.";
+        internal static readonly string Text = $"Expected {typeof(TException).FullName} to be thrown, but the operation completed successfully.";
     }
 }

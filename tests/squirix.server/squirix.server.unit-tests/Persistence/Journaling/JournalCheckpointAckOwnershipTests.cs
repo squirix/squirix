@@ -69,30 +69,24 @@ public sealed class JournalCheckpointAckOwnershipTests : IsolatedStorageTestBase
             _ = await Assert.That(coordinator.DurabilityAcks.Remove(ack)).IsTrue();
     }
 
-    /// <summary>Detaching a middle pending ack prevents its handoff without affecting later or earlier checkpoints.</summary>
+    /// <summary>An ack handed to the journal thread for its fsync can no longer be removed by its caller, and is released only by the thread.</summary>
     [Test]
-    public async Task RemovedPendingCannotBecomeInFlight()
+    public async Task MarkInFlightRefusesCallerRemove()
     {
         var registry = new DurabilityAckRegistry();
-        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var removed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        registry.Add(first);
-        registry.Add(removed);
-        registry.Add(last);
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        registry.Add(ack);
 
-        _ = await Assert.That(registry.Remove(removed)).IsTrue();
-        _ = await Assert.That(registry.Remove(removed)).IsFalse();
-        _ = await Assert.That(registry.TryMarkInFlight(removed)).IsFalse();
-        _ = await Assert.That(registry.TryMarkInFlight(last)).IsTrue();
-        _ = await Assert.That(registry.Remove(last)).IsFalse();
-        registry.Complete(last);
-        _ = await Assert.That(registry.TryMarkInFlight(last)).IsFalse();
-        _ = await Assert.That(registry.TryMarkInFlight(first)).IsTrue();
-        registry.Complete(first);
+        var marked = registry.TryMarkInFlight(ack);
+        var removedByCaller = registry.Remove(ack);
+        var markedTwice = registry.TryMarkInFlight(ack);
+        var trackedWhileInFlight = registry.TakeAll(new ObjectDisposedException(nameof(JournalCoordinator)), out _);
+        registry.Complete(ack);
 
-        _ = await Assert.That(registry.TakeAll(new ObjectDisposedException(nameof(JournalCoordinator)), out var inFlightCount)).IsEmpty();
-        _ = await Assert.That(inFlightCount).IsEqualTo(0);
+        _ = await Assert.That(marked).IsTrue();
+        _ = await Assert.That(removedByCaller).IsFalse();
+        _ = await Assert.That(markedTwice).IsFalse();
+        _ = await Assert.That(await Assert.That(trackedWhileInFlight).HasSingleItem()).IsSameReferenceAs(ack);
     }
 
     /// <summary>A mixed drain keeps pending acks before in-flight acks and excludes detached and completed checkpoints.</summary>
@@ -139,24 +133,50 @@ public sealed class JournalCheckpointAckOwnershipTests : IsolatedStorageTestBase
         _ = await Assert.That(thrown).IsSameReferenceAs(failure);
     }
 
-    /// <summary>An ack handed to the journal thread for its fsync can no longer be removed by its caller, and is released only by the thread.</summary>
+    /// <summary>Detaching a middle pending ack prevents its handoff without affecting later or earlier checkpoints.</summary>
     [Test]
-    public async Task MarkInFlightRefusesCallerRemove()
+    public async Task RemovedPendingCannotBecomeInFlight()
     {
         var registry = new DurabilityAckRegistry();
-        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        registry.Add(ack);
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var removed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        registry.Add(first);
+        registry.Add(removed);
+        registry.Add(last);
 
-        var marked = registry.TryMarkInFlight(ack);
-        var removedByCaller = registry.Remove(ack);
-        var markedTwice = registry.TryMarkInFlight(ack);
-        var trackedWhileInFlight = registry.TakeAll(new ObjectDisposedException(nameof(JournalCoordinator)), out _);
-        registry.Complete(ack);
+        _ = await Assert.That(registry.Remove(removed)).IsTrue();
+        _ = await Assert.That(registry.Remove(removed)).IsFalse();
+        _ = await Assert.That(registry.TryMarkInFlight(removed)).IsFalse();
+        _ = await Assert.That(registry.TryMarkInFlight(last)).IsTrue();
+        _ = await Assert.That(registry.Remove(last)).IsFalse();
+        registry.Complete(last);
+        _ = await Assert.That(registry.TryMarkInFlight(last)).IsFalse();
+        _ = await Assert.That(registry.TryMarkInFlight(first)).IsTrue();
+        registry.Complete(first);
 
-        _ = await Assert.That(marked).IsTrue();
-        _ = await Assert.That(removedByCaller).IsFalse();
-        _ = await Assert.That(markedTwice).IsFalse();
-        _ = await Assert.That(await Assert.That(trackedWhileInFlight).HasSingleItem()).IsSameReferenceAs(ack);
+        _ = await Assert.That(registry.TakeAll(new ObjectDisposedException(nameof(JournalCoordinator)), out var inFlightCount)).IsEmpty();
+        _ = await Assert.That(inFlightCount).IsEqualTo(0);
+    }
+
+    /// <summary>Ensures a failure drain closes the registry: pending acks drain once, late registrations fail with the recorded reason.</summary>
+    [Test]
+    public async Task TakeAllClosesRegistryForAdds()
+    {
+        var registry = new DurabilityAckRegistry();
+        var reason = new ObjectDisposedException(nameof(JournalCoordinator));
+
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        registry.Add(pending);
+
+        var drained = registry.TakeAll(reason, out _);
+        var singleAck = await Assert.That(drained).HasSingleItem();
+        _ = await Assert.That(singleAck).IsSameReferenceAs(pending);
+
+        var thrown = NodeExceptionAssert.For<ObjectDisposedException>().Throws(
+            registry,
+            static r => r.Add(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
+        _ = await Assert.That(thrown).IsSameReferenceAs(reason);
     }
 
     /// <summary>A drain takes in-flight acks together with pending ones, so shutdown and the failure latch reach a stuck fsync.</summary>
@@ -182,25 +202,5 @@ public sealed class JournalCheckpointAckOwnershipTests : IsolatedStorageTestBase
         _ = await Assert.That(markedAfterDrain).IsFalse();
         _ = await Assert.That(drainedAgain).IsEmpty();
         _ = await Assert.That(inFlightAgain).IsEqualTo(0);
-    }
-
-    /// <summary>Ensures a failure drain closes the registry: pending acks drain once, late registrations fail with the recorded reason.</summary>
-    [Test]
-    public async Task TakeAllClosesRegistryForAdds()
-    {
-        var registry = new DurabilityAckRegistry();
-        var reason = new ObjectDisposedException(nameof(JournalCoordinator));
-
-        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        registry.Add(pending);
-
-        var drained = registry.TakeAll(reason, out _);
-        var singleAck = await Assert.That(drained).HasSingleItem();
-        _ = await Assert.That(singleAck).IsSameReferenceAs(pending);
-
-        var thrown = NodeExceptionAssert.For<ObjectDisposedException>().Throws(
-            registry,
-            static r => r.Add(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
-        _ = await Assert.That(thrown).IsSameReferenceAs(reason);
     }
 }

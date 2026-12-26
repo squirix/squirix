@@ -14,6 +14,36 @@ internal static class CompactPageMeasurement
     private const int Keys = 2_000_000;
     private const int Removed = Keys * 9 / 10;
 
+    internal static void MeasureOverwrites(bool binary)
+    {
+        var order = BuildOrder();
+        var empty = EntryMemoryMeasurement.HeapAfterFullCollection();
+        var store = new Subject(false, binary);
+        for (var i = 0; i < Keys; i++)
+            Insert(store, i);
+        Report("filled", empty, Keys);
+
+        for (var pass = 1; pass <= 2; pass++)
+        {
+            var start = Stopwatch.GetTimestamp();
+            var allocated = GC.GetAllocatedBytesForCurrentThread();
+            foreach (var id in order)
+            {
+                var value = Key(id ^ pass);
+                store.Set(Key(id), binary ? StoredValue.FromBinary(Encoding.ASCII.GetBytes(value)) : StoredValue.FromText(value));
+            }
+
+            allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+            Print("overwrite", $"pass={pass} ops={Keys} seconds={Stopwatch.GetElapsedTime(start).TotalSeconds:F6} allocatedPerSet={double.CreateChecked(allocated) / Keys:F2}");
+            Report("updated", empty, Keys);
+            foreach (var id in order)
+                Verify(store, Key(id), id ^ pass, true);
+        }
+
+        GC.KeepAlive(order);
+        GC.KeepAlive(store);
+    }
+
     internal static void Run(bool compact, bool binary)
     {
         var order = BuildOrder();
@@ -65,36 +95,6 @@ internal static class CompactPageMeasurement
         GC.KeepAlive(store);
     }
 
-    internal static void MeasureOverwrites(bool binary)
-    {
-        var order = BuildOrder();
-        var empty = EntryMemoryMeasurement.HeapAfterFullCollection();
-        var store = new Subject(false, binary);
-        for (var i = 0; i < Keys; i++)
-            Insert(store, i);
-        Report("filled", empty, Keys);
-
-        for (var pass = 1; pass <= 2; pass++)
-        {
-            var start = Stopwatch.GetTimestamp();
-            var allocated = GC.GetAllocatedBytesForCurrentThread();
-            foreach (var id in order)
-            {
-                var value = Key(id ^ pass);
-                store.Set(Key(id), binary ? StoredValue.FromBinary(Encoding.ASCII.GetBytes(value)) : StoredValue.FromText(value));
-            }
-
-            allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
-            Print("overwrite", $"pass={pass} ops={Keys} seconds={Stopwatch.GetElapsedTime(start).TotalSeconds:F6} allocatedPerSet={double.CreateChecked(allocated) / Keys:F2}");
-            Report("updated", empty, Keys);
-            foreach (var id in order)
-                Verify(store, Key(id), id ^ pass, true);
-        }
-
-        GC.KeepAlive(order);
-        GC.KeepAlive(store);
-    }
-
     private static int[] BuildOrder()
     {
         var order = new int[Keys];
@@ -113,48 +113,6 @@ internal static class CompactPageMeasurement
         }
 
         return order;
-    }
-
-    private static string Key(int id) => id.ToString("X8", CultureInfo.InvariantCulture);
-
-    private static void Insert(Subject store, int id)
-    {
-        var key = Key(id);
-        store.Set(key, store.Kind == StoredValueKind.Binary ? StoredValue.FromBinary(Encoding.ASCII.GetBytes(key)) : StoredValue.FromText(key));
-    }
-
-    private static void Report(string phase, long empty, int count)
-    {
-        var live = EntryMemoryMeasurement.HeapAfterFullCollection() - empty;
-        Print(phase, $"entries={count} live={live} bytesPerEntry={double.CreateChecked(live) / count:F3}");
-    }
-
-    private static void Print(string phase, FormattableString values) =>
-        Console.WriteLine(phase + " " + values.ToString(CultureInfo.InvariantCulture));
-
-    private static void Verify(Subject store, string key, int expected, bool present)
-    {
-        var result = store.Get(key);
-        if (result.Found != present)
-            throw new InvalidOperationException("Unexpected key presence.");
-        if (!present)
-            return;
-        var bytes = result.Value.Memory.Span;
-        if (result.Value.Kind != store.Kind || bytes.Length != 8)
-            throw new InvalidOperationException("Unexpected value kind or length.");
-        for (var i = 7; i >= 0; i--)
-        {
-            if (bytes[i] != "0123456789ABCDEF"[expected & 15])
-                throw new InvalidOperationException("Read a different key's value.");
-            expected >>= 4;
-        }
-    }
-
-    private static void Validate(bool compact, bool binary)
-    {
-        var store = new Subject(compact, binary);
-        CheckSizesAndOwnership(store);
-        Race(store);
     }
 
     private static void CheckSizesAndOwnership(Subject store)
@@ -190,6 +148,18 @@ internal static class CompactPageMeasurement
             throw new InvalidOperationException("Previously returned bytes changed.");
     }
 
+    private static Thread CreateRaceThread(Subject store, Barrier gate, int worker, int[] counts) => new(() => counts[worker] = RaceWorker(store, gate, worker));
+
+    private static void Insert(Subject store, int id)
+    {
+        var key = Key(id);
+        store.Set(key, store.Kind == StoredValueKind.Binary ? StoredValue.FromBinary(Encoding.ASCII.GetBytes(key)) : StoredValue.FromText(key));
+    }
+
+    private static string Key(int id) => id.ToString("X8", CultureInfo.InvariantCulture);
+
+    private static void Print(string phase, FormattableString values) => Console.WriteLine(phase + " " + values.ToString(CultureInfo.InvariantCulture));
+
     private static void Race(Subject store)
     {
         using var gate = new Barrier(5);
@@ -210,8 +180,6 @@ internal static class CompactPageMeasurement
             throw new InvalidOperationException("No successful contended reads.");
         Print("race", $"verifiedHits={reads}");
     }
-
-    private static Thread CreateRaceThread(Subject store, Barrier gate, int worker, int[] counts) => new(() => counts[worker] = RaceWorker(store, gate, worker));
 
     private static int RaceWorker(Subject store, Barrier gate, int worker)
     {
@@ -242,17 +210,6 @@ internal static class CompactPageMeasurement
         return hits;
     }
 
-    private static void ReplaceGeneration(Subject store, int round, int keys)
-    {
-        for (var id = 0; id < keys; id++)
-        {
-            var key = Key(id);
-            store.Remove(key);
-            var payload = Key((round * keys) + id);
-            store.Set(key, store.Kind == StoredValueKind.Binary ? StoredValue.FromBinary(Encoding.ASCII.GetBytes(payload)) : StoredValue.FromText(payload));
-        }
-    }
-
     private static int ReadGeneration(Subject store, int round, int keys, int worker)
     {
         var hits = 0;
@@ -264,8 +221,7 @@ internal static class CompactPageMeasurement
                 continue;
             var bytes = result.Value.Memory.Span;
             var current = (round * keys) + id;
-            if (result.Value.Kind != store.Kind || bytes.Length != 8 ||
-                !Utf8Parser.TryParse(bytes, out int generation, out var consumed, 'X') || consumed != bytes.Length ||
+            if (result.Value.Kind != store.Kind || bytes.Length != 8 || !Utf8Parser.TryParse(bytes, out int generation, out var consumed, 'X') || consumed != bytes.Length ||
                 (generation != current && generation != current - keys))
                 throw new InvalidOperationException("Reader crossed a slot lifetime.");
             hits++;
@@ -274,21 +230,63 @@ internal static class CompactPageMeasurement
         return hits;
     }
 
+    private static void ReplaceGeneration(Subject store, int round, int keys)
+    {
+        for (var id = 0; id < keys; id++)
+        {
+            var key = Key(id);
+            store.Remove(key);
+            var payload = Key((round * keys) + id);
+            store.Set(key, store.Kind == StoredValueKind.Binary ? StoredValue.FromBinary(Encoding.ASCII.GetBytes(payload)) : StoredValue.FromText(payload));
+        }
+    }
+
+    private static void Report(string phase, long empty, int count)
+    {
+        var live = EntryMemoryMeasurement.HeapAfterFullCollection() - empty;
+        Print(phase, $"entries={count} live={live} bytesPerEntry={double.CreateChecked(live) / count:F3}");
+    }
+
     private static void Synchronize(Barrier gate)
     {
         if (!gate.SignalAndWait(TimeSpan.FromSeconds(30), CancellationToken.None))
             throw new TimeoutException("Concurrent verification stalled.");
     }
 
+    private static void Validate(bool compact, bool binary)
+    {
+        var store = new Subject(compact, binary);
+        CheckSizesAndOwnership(store);
+        Race(store);
+    }
+
+    private static void Verify(Subject store, string key, int expected, bool present)
+    {
+        var result = store.Get(key);
+        if (result.Found != present)
+            throw new InvalidOperationException("Unexpected key presence.");
+        if (!present)
+            return;
+        var bytes = result.Value.Memory.Span;
+        if (result.Value.Kind != store.Kind || bytes.Length != 8)
+            throw new InvalidOperationException("Unexpected value kind or length.");
+        for (var i = 7; i >= 0; i--)
+        {
+            if (bytes[i] != "0123456789ABCDEF"[expected & 15])
+                throw new InvalidOperationException("Read a different key's value.");
+            expected >>= 4;
+        }
+    }
+
     private sealed class ReadMeasurement
     {
-        private readonly Subject _store;
-        private readonly string[] _probes;
-        private readonly int[] _order;
-        private readonly int _workers;
-        private readonly long[] _starts;
-        private readonly long[] _ends;
         private readonly long[] _allocated;
+        private readonly long[] _ends;
+        private readonly int[] _order;
+        private readonly string[] _probes;
+        private readonly long[] _starts;
+        private readonly Subject _store;
+        private readonly int _workers;
 
         internal ReadMeasurement(Subject store, string[] probes, int[] order, int workers)
         {
@@ -324,10 +322,21 @@ internal static class CompactPageMeasurement
             }
 
             const int operations = 3 * Keys;
-            Print("read", $"workers={_workers} ops={operations} seconds={Stopwatch.GetElapsedTime(start, end).TotalSeconds:F6} allocatedPerGet={double.CreateChecked(allocated) / operations:F2}");
+            Print(
+                "read",
+                $"workers={_workers} ops={operations} seconds={Stopwatch.GetElapsedTime(start, end).TotalSeconds:F6} allocatedPerGet={double.CreateChecked(allocated) / operations:F2}");
         }
 
         private Thread NewReader(int worker, Barrier gate) => new(() => RunReader(worker, gate));
+
+        private void ReadPartition(int worker, int limit)
+        {
+            for (var i = worker; i < limit; i += _workers)
+            {
+                var pos = _order[i];
+                Verify(_store, _probes[pos], pos < Removed ? Keys + pos : _order[pos], true);
+            }
+        }
 
         private void RunReader(int worker, Barrier gate)
         {
@@ -340,21 +349,12 @@ internal static class CompactPageMeasurement
             _ends[worker] = Stopwatch.GetTimestamp();
             _allocated[worker] = GC.GetAllocatedBytesForCurrentThread() - before;
         }
-
-        private void ReadPartition(int worker, int limit)
-        {
-            for (var i = worker; i < limit; i += _workers)
-            {
-                var pos = _order[i];
-                Verify(_store, _probes[pos], pos < Removed ? Keys + pos : _order[pos], true);
-            }
-        }
     }
 
     private sealed class Subject
     {
-        private readonly ICacheOwner<StoredValue>? _current;
         private readonly CompactPageCache? _compact;
+        private readonly ICacheOwner<StoredValue>? _current;
 
         internal Subject(bool compact, bool binary)
         {
@@ -367,12 +367,13 @@ internal static class CompactPageMeasurement
 
         internal StoredValueKind Kind { get; }
 
-        internal void Set(string key, StoredValue value)
+        internal NodeCacheValueResult<StoredValue> Get(string key)
         {
-            if (_compact != null)
-                _compact.Access(key, CompactPageCache.Operation.Set, ref value);
-            else
-                _current!.Set(CacheKey.Default(key), new NodeCacheEntry<StoredValue>(value), CancellationToken.None);
+            if (_compact == null)
+                return _current!.GetValue(CacheKey.Default(key), CancellationToken.None);
+            StoredValue value = default;
+            var found = _compact.Access(key, CompactPageCache.Operation.Get, ref value);
+            return new NodeCacheValueResult<StoredValue>(found, value);
         }
 
         internal bool Remove(string key)
@@ -381,13 +382,12 @@ internal static class CompactPageMeasurement
             return _compact?.Access(key, CompactPageCache.Operation.Remove, ref unused) ?? _current!.Remove(CacheKey.Default(key), CancellationToken.None);
         }
 
-        internal NodeCacheValueResult<StoredValue> Get(string key)
+        internal void Set(string key, StoredValue value)
         {
-            if (_compact == null)
-                return _current!.GetValue(CacheKey.Default(key), CancellationToken.None);
-            StoredValue value = default;
-            var found = _compact.Access(key, CompactPageCache.Operation.Get, ref value);
-            return new NodeCacheValueResult<StoredValue>(found, value);
+            if (_compact != null)
+                _compact.Access(key, CompactPageCache.Operation.Set, ref value);
+            else
+                _current!.Set(CacheKey.Default(key), new NodeCacheEntry<StoredValue>(value), CancellationToken.None);
         }
     }
 }

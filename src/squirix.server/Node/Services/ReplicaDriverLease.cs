@@ -53,6 +53,20 @@ internal sealed class ReplicaDriverLease
             throw new ReplicaDriverLeaseHeldException("The applier is already driven by a leadership.");
     }
 
+    /// <summary>Enters a pass over the applier unless a leadership drives it.</summary>
+    /// <returns><see langword="true" /> when the pass may run; the caller ends it with <see cref="ExitPass" />.</returns>
+    internal bool TryEnterPass()
+    {
+        lock (_sync)
+        {
+            if (_leading)
+                return false;
+
+            _passes++;
+            return true;
+        }
+    }
+
     /// <summary>Starts a leadership unless one is already started, without waiting for another leadership to end.</summary>
     /// <param name="cancellationToken">Cancels the wait for the running passes; the leadership is then not started.</param>
     /// <returns><see langword="true" /> once no pass runs and the caller drives the applier alone; <see langword="false" /> when a leadership is already started.</returns>
@@ -74,20 +88,6 @@ internal sealed class ReplicaDriverLease
 
         await WaitForPassesAsync(drained, cancellationToken).ConfigureAwait(false);
         return true;
-    }
-
-    /// <summary>Enters a pass over the applier unless a leadership drives it.</summary>
-    /// <returns><see langword="true" /> when the pass may run; the caller ends it with <see cref="ExitPass" />.</returns>
-    internal bool TryEnterPass()
-    {
-        lock (_sync)
-        {
-            if (_leading)
-                return false;
-
-            _passes++;
-            return true;
-        }
     }
 
     /// <summary>Waits for the running passes to end; on cancellation the leadership just started is withdrawn.</summary>

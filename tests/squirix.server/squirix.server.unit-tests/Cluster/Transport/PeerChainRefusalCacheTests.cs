@@ -17,61 +17,6 @@ public sealed class PeerChainRefusalCacheTests : ServerUnitTestBase
 {
     private static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(10);
 
-    /// <summary>Verifies a refusal independent of time is remembered, so a retried certificate of another authority builds no second chain.</summary>
-    [Test]
-    public async Task UntrustedRefusalIsCached()
-    {
-        var now = TimeProvider.System.GetUtcNow();
-        using var authority = MtlsTestCertificateFactory.CreateAuthority();
-        using var otherAuthority = MtlsTestCertificateFactory.CreateAuthority();
-        using var untrusted = MtlsTestCertificateFactory.CreatePeerCertificate(otherAuthority, "node-b");
-        var cache = new PeerChainCache(authority, PeerChainCache.DefaultCapacity, MaxAge);
-
-        _ = await Assert.That(cache.TryVerify(untrusted, now, out _, out var first)).IsFalse();
-        _ = await Assert.That(cache.TryVerify(untrusted, now, out _, out var second)).IsFalse();
-
-        _ = await Assert.That(cache.ChainBuilds).IsEqualTo(1L);
-        _ = await Assert.That(cache.RefusalCount).IsEqualTo(1);
-        _ = await Assert.That(second).IsEqualTo(first);
-        _ = await Assert.That(second.ChainStatus).IsNotEqualTo(X509ChainStatusFlags.NoError);
-    }
-
-    /// <summary>Verifies a remembered refusal is rebuilt once it is older than the maximum age.</summary>
-    [Test]
-    public async Task RefusalOlderThanMaxAgeIsRebuilt()
-    {
-        var clock = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
-        using var authority = MtlsTestCertificateFactory.CreateAuthority();
-        using var otherAuthority = MtlsTestCertificateFactory.CreateAuthority();
-        using var untrusted = MtlsTestCertificateFactory.CreatePeerCertificate(otherAuthority, "node-b");
-        var cache = new PeerChainCache(authority, PeerChainCache.DefaultCapacity, MaxAge);
-
-        _ = await Assert.That(cache.TryVerify(untrusted, clock.GetUtcNow(), out _)).IsFalse();
-        clock.Advance(MaxAge);
-        _ = await Assert.That(cache.TryVerify(untrusted, clock.GetUtcNow(), out _)).IsFalse();
-        _ = await Assert.That(cache.ChainBuilds).IsEqualTo(1L);
-        clock.Advance(TimeSpan.FromSeconds(1));
-
-        _ = await Assert.That(cache.TryVerify(untrusted, clock.GetUtcNow(), out _)).IsFalse();
-        _ = await Assert.That(cache.ChainBuilds).IsEqualTo(2L);
-    }
-
-    /// <summary>Verifies a remembered refusal is not used when the clock steps back before it was decided.</summary>
-    [Test]
-    public async Task RefusalIsRebuiltWhenClockStepsBack()
-    {
-        var now = TimeProvider.System.GetUtcNow();
-        using var authority = MtlsTestCertificateFactory.CreateAuthority();
-        using var otherAuthority = MtlsTestCertificateFactory.CreateAuthority();
-        using var untrusted = MtlsTestCertificateFactory.CreatePeerCertificate(otherAuthority, "node-b");
-        var cache = new PeerChainCache(authority, PeerChainCache.DefaultCapacity, MaxAge);
-
-        _ = await Assert.That(cache.TryVerify(untrusted, now, out _)).IsFalse();
-        _ = await Assert.That(cache.TryVerify(untrusted, now - TimeSpan.FromMinutes(1), out _)).IsFalse();
-
-        _ = await Assert.That(cache.ChainBuilds).IsEqualTo(2L);
-    }
-
     /// <summary>Verifies the number of remembered refusals never exceeds the capacity, however many certificates are refused.</summary>
     [Test]
     public async Task CapacityBoundsRefusals()
@@ -97,6 +42,78 @@ public sealed class PeerChainRefusalCacheTests : ServerUnitTestBase
         _ = await Assert.That(cache.ChainBuilds).IsEqualTo(4L);
     }
 
+    /// <summary>Verifies an expired certificate of the cluster authority, which fails on time alone, is not remembered.</summary>
+    [Test]
+    public async Task ExpiredClusterCertIsNotRemembered()
+    {
+        var now = TimeProvider.System.GetUtcNow();
+        using var authority = MtlsTestCertificateFactory.CreateAuthority();
+        using var expired = MtlsTestCertificateFactory.CreatePeerCertificate(authority, "node-b", now.AddHours(-2), now.AddHours(-1));
+        var cache = new PeerChainCache(authority, PeerChainCache.DefaultCapacity, MaxAge);
+
+        _ = await Assert.That(cache.TryVerify(expired, now, out _, out var refusal)).IsFalse();
+        _ = await Assert.That(cache.TryVerify(expired, now, out _)).IsFalse();
+
+        _ = await Assert.That(refusal.ChainStatus).IsEqualTo(X509ChainStatusFlags.NotTimeValid);
+        _ = await Assert.That(cache.RefusalCount).IsEqualTo(0);
+        _ = await Assert.That(cache.ChainBuilds).IsEqualTo(2L);
+    }
+
+    /// <summary>Verifies an expired certificate of another authority, whose status mixes time and trust failures, is not remembered.</summary>
+    [Test]
+    public async Task ExpiredOtherAuthorityIsNotRemembered()
+    {
+        var now = TimeProvider.System.GetUtcNow();
+        using var authority = MtlsTestCertificateFactory.CreateAuthority();
+        using var otherAuthority = MtlsTestCertificateFactory.CreateAuthority();
+        using var expired = MtlsTestCertificateFactory.CreatePeerCertificate(otherAuthority, "node-b", now.AddHours(-2), now.AddHours(-1));
+        var cache = new PeerChainCache(authority, PeerChainCache.DefaultCapacity, MaxAge);
+
+        _ = await Assert.That(cache.TryVerify(expired, now, out _, out var refusal)).IsFalse();
+        _ = await Assert.That(cache.TryVerify(expired, now, out _)).IsFalse();
+
+        _ = await Assert.That((refusal.ChainStatus & X509ChainStatusFlags.NotTimeValid) == X509ChainStatusFlags.NotTimeValid).IsTrue();
+        _ = await Assert.That(refusal.ChainStatus).IsNotEqualTo(X509ChainStatusFlags.NotTimeValid);
+        _ = await Assert.That(cache.RefusalCount).IsEqualTo(0);
+        _ = await Assert.That(cache.ChainBuilds).IsEqualTo(2L);
+    }
+
+    /// <summary>Verifies a remembered refusal is not used when the clock steps back before it was decided.</summary>
+    [Test]
+    public async Task RefusalIsRebuiltWhenClockStepsBack()
+    {
+        var now = TimeProvider.System.GetUtcNow();
+        using var authority = MtlsTestCertificateFactory.CreateAuthority();
+        using var otherAuthority = MtlsTestCertificateFactory.CreateAuthority();
+        using var untrusted = MtlsTestCertificateFactory.CreatePeerCertificate(otherAuthority, "node-b");
+        var cache = new PeerChainCache(authority, PeerChainCache.DefaultCapacity, MaxAge);
+
+        _ = await Assert.That(cache.TryVerify(untrusted, now, out _)).IsFalse();
+        _ = await Assert.That(cache.TryVerify(untrusted, now - TimeSpan.FromMinutes(1), out _)).IsFalse();
+
+        _ = await Assert.That(cache.ChainBuilds).IsEqualTo(2L);
+    }
+
+    /// <summary>Verifies a remembered refusal is rebuilt once it is older than the maximum age.</summary>
+    [Test]
+    public async Task RefusalOlderThanMaxAgeIsRebuilt()
+    {
+        var clock = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
+        using var authority = MtlsTestCertificateFactory.CreateAuthority();
+        using var otherAuthority = MtlsTestCertificateFactory.CreateAuthority();
+        using var untrusted = MtlsTestCertificateFactory.CreatePeerCertificate(otherAuthority, "node-b");
+        var cache = new PeerChainCache(authority, PeerChainCache.DefaultCapacity, MaxAge);
+
+        _ = await Assert.That(cache.TryVerify(untrusted, clock.GetUtcNow(), out _)).IsFalse();
+        clock.Advance(MaxAge);
+        _ = await Assert.That(cache.TryVerify(untrusted, clock.GetUtcNow(), out _)).IsFalse();
+        _ = await Assert.That(cache.ChainBuilds).IsEqualTo(1L);
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        _ = await Assert.That(cache.TryVerify(untrusted, clock.GetUtcNow(), out _)).IsFalse();
+        _ = await Assert.That(cache.ChainBuilds).IsEqualTo(2L);
+    }
+
     /// <summary>Verifies a refusal does not evict a trusted certificate from the cache.</summary>
     [Test]
     public async Task RefusalsDoNotEvictTrustedCertificates()
@@ -119,39 +136,22 @@ public sealed class PeerChainRefusalCacheTests : ServerUnitTestBase
         _ = await Assert.That(cache.ChainBuilds).IsEqualTo(4L);
     }
 
-    /// <summary>Verifies an expired certificate of another authority, whose status mixes time and trust failures, is not remembered.</summary>
+    /// <summary>Verifies a refusal independent of time is remembered, so a retried certificate of another authority builds no second chain.</summary>
     [Test]
-    public async Task ExpiredOtherAuthorityIsNotRemembered()
+    public async Task UntrustedRefusalIsCached()
     {
         var now = TimeProvider.System.GetUtcNow();
         using var authority = MtlsTestCertificateFactory.CreateAuthority();
         using var otherAuthority = MtlsTestCertificateFactory.CreateAuthority();
-        using var expired = MtlsTestCertificateFactory.CreatePeerCertificate(otherAuthority, "node-b", now.AddHours(-2), now.AddHours(-1));
+        using var untrusted = MtlsTestCertificateFactory.CreatePeerCertificate(otherAuthority, "node-b");
         var cache = new PeerChainCache(authority, PeerChainCache.DefaultCapacity, MaxAge);
 
-        _ = await Assert.That(cache.TryVerify(expired, now, out _, out var refusal)).IsFalse();
-        _ = await Assert.That(cache.TryVerify(expired, now, out _)).IsFalse();
+        _ = await Assert.That(cache.TryVerify(untrusted, now, out _, out var first)).IsFalse();
+        _ = await Assert.That(cache.TryVerify(untrusted, now, out _, out var second)).IsFalse();
 
-        _ = await Assert.That((refusal.ChainStatus & X509ChainStatusFlags.NotTimeValid) == X509ChainStatusFlags.NotTimeValid).IsTrue();
-        _ = await Assert.That(refusal.ChainStatus).IsNotEqualTo(X509ChainStatusFlags.NotTimeValid);
-        _ = await Assert.That(cache.RefusalCount).IsEqualTo(0);
-        _ = await Assert.That(cache.ChainBuilds).IsEqualTo(2L);
-    }
-
-    /// <summary>Verifies an expired certificate of the cluster authority, which fails on time alone, is not remembered.</summary>
-    [Test]
-    public async Task ExpiredClusterCertIsNotRemembered()
-    {
-        var now = TimeProvider.System.GetUtcNow();
-        using var authority = MtlsTestCertificateFactory.CreateAuthority();
-        using var expired = MtlsTestCertificateFactory.CreatePeerCertificate(authority, "node-b", now.AddHours(-2), now.AddHours(-1));
-        var cache = new PeerChainCache(authority, PeerChainCache.DefaultCapacity, MaxAge);
-
-        _ = await Assert.That(cache.TryVerify(expired, now, out _, out var refusal)).IsFalse();
-        _ = await Assert.That(cache.TryVerify(expired, now, out _)).IsFalse();
-
-        _ = await Assert.That(refusal.ChainStatus).IsEqualTo(X509ChainStatusFlags.NotTimeValid);
-        _ = await Assert.That(cache.RefusalCount).IsEqualTo(0);
-        _ = await Assert.That(cache.ChainBuilds).IsEqualTo(2L);
+        _ = await Assert.That(cache.ChainBuilds).IsEqualTo(1L);
+        _ = await Assert.That(cache.RefusalCount).IsEqualTo(1);
+        _ = await Assert.That(second).IsEqualTo(first);
+        _ = await Assert.That(second.ChainStatus).IsNotEqualTo(X509ChainStatusFlags.NoError);
     }
 }

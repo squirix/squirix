@@ -21,6 +21,31 @@ namespace Squirix.Server.UnitTests.Cluster.Transport;
 [Immutable]
 public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
 {
+    /// <summary>Ensures a node certificate that names its key usage without both TLS roles is rejected at startup.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LoadRejectsCertificateWithoutBothRoles(CancellationToken cancellationToken)
+    {
+        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
+        using var certificate = MtlsTestCertificateFactory.CreatePeerCertificateWithPurposes(bundle.Ca, "node-c", [MtlsCertificateIdentity.ServerAuthOid]);
+        using var key = certificate.GetECDsaPrivateKey()!;
+        var certPath = PathKit.Combine(bundle.RootDirectory, "server-only.crt");
+        var keyPath = PathKit.Combine(bundle.RootDirectory, "server-only.key");
+        FileKit.WriteAllText(certPath, certificate.ExportCertificatePem());
+        FileKit.WriteAllText(keyPath, key.ExportPkcs8PrivateKeyPem());
+
+        var options = new MtlsOptions
+        {
+            CaPath = bundle.CaPath,
+            CertPath = certPath,
+            KeyPath = keyPath,
+            InternalListenPort = 6104,
+        };
+
+        var ex = NodeExceptionAssert.For<InvalidOperationException>().Throws(options, static value => _ = MtlsCertificate.Load(value, 6001, true, "node-c"));
+        _ = await Assert.That(ex.Message).Contains("must list both serverAuth and clientAuth", StringComparison.Ordinal);
+    }
+
     /// <summary>Ensures untrusted node certificates are rejected.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -47,31 +72,6 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
         _ = await Assert.That(ex.Message).Contains("does not chain", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Ensures a node certificate that names its key usage without both TLS roles is rejected at startup.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LoadRejectsCertificateWithoutBothRoles(CancellationToken cancellationToken)
-    {
-        using var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
-        using var certificate = MtlsTestCertificateFactory.CreatePeerCertificateWithPurposes(bundle.Ca, "node-c", [MtlsCertificateIdentity.ServerAuthOid]);
-        using var key = certificate.GetECDsaPrivateKey()!;
-        var certPath = PathKit.Combine(bundle.RootDirectory, "server-only.crt");
-        var keyPath = PathKit.Combine(bundle.RootDirectory, "server-only.key");
-        FileKit.WriteAllText(certPath, certificate.ExportCertificatePem());
-        FileKit.WriteAllText(keyPath, key.ExportPkcs8PrivateKeyPem());
-
-        var options = new MtlsOptions
-        {
-            CaPath = bundle.CaPath,
-            CertPath = certPath,
-            KeyPath = keyPath,
-            InternalListenPort = 6104,
-        };
-
-        var ex = NodeExceptionAssert.For<InvalidOperationException>().Throws(options, static value => _ = MtlsCertificate.Load(value, 6001, true, "node-c"));
-        _ = await Assert.That(ex.Message).Contains("must list both serverAuth and clientAuth", StringComparison.Ordinal);
-    }
-
     /// <summary>Ensures PEM loading works for trusted test certificates with ECDSA and RSA keys.</summary>
     /// <param name="rsaNodeKey">Whether the node certificate key is RSA instead of ECDSA.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -92,7 +92,8 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
         using var material = MtlsCertificate.Load(options, 6001, true, "node-a");
 
         _ = await Assert.That(material.Enabled).IsTrue();
-        _ = await Assert.That(material.NodeCertificate!.HasPrivateKey).IsTrue();
+        var nodeCertificate = await Assert.That(material.NodeCertificate).IsNotNull();
+        _ = await Assert.That(nodeCertificate.HasPrivateKey).IsTrue();
     }
 
     /// <summary>Ensures PFX loading works for trusted test certificates.</summary>
@@ -111,9 +112,9 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
         using var material = MtlsCertificate.Load(options, 6001, true, "node-a");
 
         _ = await Assert.That(material.Enabled).IsTrue();
-        _ = await Assert.That(material.NodeCertificate).IsNotNull();
+        var nodeCertificate = await Assert.That(material.NodeCertificate).IsNotNull();
         _ = await Assert.That(material.TrustAnchor).IsNotNull();
-        _ = await Assert.That(material.NodeCertificate.HasPrivateKey).IsTrue();
+        _ = await Assert.That(nodeCertificate.HasPrivateKey).IsTrue();
     }
 
     /// <summary>Ensures a PEM node key cannot be exported once loaded.</summary>
@@ -136,7 +137,8 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
 
         using var material = MtlsCertificate.Load(options, 6001, true, "node-a");
 
-        _ = NodeExceptionAssert.For<CryptographicException>().Throws(material.NodeCertificate!, static value => _ = value.Export(X509ContentType.Pkcs12));
+        var nodeCertificate = await Assert.That(material.NodeCertificate).IsNotNull();
+        _ = NodeExceptionAssert.For<CryptographicException>().Throws(nodeCertificate, static value => _ = value.Export(X509ContentType.Pkcs12));
     }
 
     /// <summary>Ensures a PFX node key cannot be exported once loaded.</summary>
@@ -158,7 +160,8 @@ public sealed class MtlsCertificateLoaderTests : ServerUnitTestBase
 
         using var material = MtlsCertificate.Load(options, 6001, true, "node-a");
 
-        _ = NodeExceptionAssert.For<CryptographicException>().Throws(material.NodeCertificate!, static value => _ = value.Export(X509ContentType.Pkcs12));
+        var nodeCertificate = await Assert.That(material.NodeCertificate).IsNotNull();
+        _ = NodeExceptionAssert.For<CryptographicException>().Throws(nodeCertificate, static value => _ = value.Export(X509ContentType.Pkcs12));
     }
 
     /// <summary>Ensures standalone topology returns an empty material instance.</summary>

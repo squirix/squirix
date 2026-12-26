@@ -65,6 +65,36 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         _ = await Assert.That(ContainsPutKey(Dir, 2, "overflow-key")).IsFalse();
     }
 
+    /// <summary>Startup refuses a segment above the manifest journal that holds frames and leaves every segment untouched.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FramesAboveCurrentFailStartup(CancellationToken cancellationToken)
+    {
+        var options = CreateOptions(Dir);
+        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        var manifest = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
+        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 1, BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "current", "v"));
+        var preexisting = BinaryJournalTestSegmentWriter.BuildPutRecord(100_000UL, "preexisting", "v");
+        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 2, preexisting);
+        var segmentOneBefore = await File.ReadAllBytesAsync(SegmentPath(Dir, 1), cancellationToken);
+        var segmentTwoBefore = await File.ReadAllBytesAsync(SegmentPath(Dir, 2), cancellationToken);
+
+        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
+            (options, manifest, manifestStore),
+            static state => _ = JournalCoordinatorFactory.Create(
+                state.options,
+                state.manifest,
+                state.manifestStore,
+                new AsyncManualResetEvent(true),
+                NullLoggerFactory.Instance,
+                TimeProvider.System,
+                out _));
+
+        _ = await Assert.That(failure.Message).Contains("holds frames above", StringComparison.Ordinal);
+        _ = await Assert.That(Convert.ToHexString(await File.ReadAllBytesAsync(SegmentPath(Dir, 1), cancellationToken))).IsEqualTo(Convert.ToHexString(segmentOneBefore));
+        _ = await Assert.That(Convert.ToHexString(await File.ReadAllBytesAsync(SegmentPath(Dir, 2), cancellationToken))).IsEqualTo(Convert.ToHexString(segmentTwoBefore));
+    }
+
     /// <summary>Orphaned roll-target temp files are deleted on startup.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -188,36 +218,6 @@ public sealed class JournalSegmentRollTests : IsolatedStorageTestBase
         {
             return (await s.ReadCurrentOrDefaultAsync(ct).ConfigureAwait(false)).CurrentJournal == 2;
         }
-    }
-
-    /// <summary>Startup refuses a segment above the manifest journal that holds frames and leaves every segment untouched.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FramesAboveCurrentFailStartup(CancellationToken cancellationToken)
-    {
-        var options = CreateOptions(Dir);
-        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var manifest = await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken);
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 1, BinaryJournalTestSegmentWriter.BuildPutRecord(1UL, "current", "v"));
-        var preexisting = BinaryJournalTestSegmentWriter.BuildPutRecord(100_000UL, "preexisting", "v");
-        BinaryJournalTestSegmentWriter.WriteJournalSegment(Dir, 2, preexisting);
-        var segmentOneBefore = await File.ReadAllBytesAsync(SegmentPath(Dir, 1), cancellationToken);
-        var segmentTwoBefore = await File.ReadAllBytesAsync(SegmentPath(Dir, 2), cancellationToken);
-
-        var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            (options, manifest, manifestStore),
-            static state => _ = JournalCoordinatorFactory.Create(
-                state.options,
-                state.manifest,
-                state.manifestStore,
-                new AsyncManualResetEvent(true),
-                NullLoggerFactory.Instance,
-                TimeProvider.System,
-                out _));
-
-        _ = await Assert.That(failure.Message).Contains("holds frames above", StringComparison.Ordinal);
-        _ = await Assert.That(Convert.ToHexString(await File.ReadAllBytesAsync(SegmentPath(Dir, 1), cancellationToken))).IsEqualTo(Convert.ToHexString(segmentOneBefore));
-        _ = await Assert.That(Convert.ToHexString(await File.ReadAllBytesAsync(SegmentPath(Dir, 2), cancellationToken))).IsEqualTo(Convert.ToHexString(segmentTwoBefore));
     }
 
     /// <summary>The roll target segment is created durably before the roll manifest is published.</summary>

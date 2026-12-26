@@ -59,8 +59,8 @@ internal readonly record struct EncodeContext
                 ResponseLengthPrefixSize + record.IdempotencyResponseBytes.Length,
                 IdempotencyOutcomeTooLongMessage),
             JournalOperationKind.IdempotencyStarted => ForIdempotency(record, namespaceLength, keyLength, 0, IdempotencyStartedTooLongMessage),
-            JournalOperationKind.AwaitDurabilityCommit or JournalOperationKind.WaitForStartup or JournalOperationKind.SnapshotCut
-                or JournalOperationKind.UnderSnapshotBarrier => throw new NotSupportedException("The length of the journal operation cannot be determined."),
+            JournalOperationKind.AwaitDurabilityCommit or JournalOperationKind.WaitForStartup or JournalOperationKind.SnapshotCut or JournalOperationKind.UnderSnapshotBarrier =>
+                throw new NotSupportedException("The length of the journal operation cannot be determined."),
             _ => throw new NotSupportedException("The length of the journal operation cannot be determined."),
         };
     }

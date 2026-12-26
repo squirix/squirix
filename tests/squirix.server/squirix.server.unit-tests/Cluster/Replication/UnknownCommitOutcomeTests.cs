@@ -19,9 +19,9 @@ namespace Squirix.Server.UnitTests.Cluster.Replication;
 [Immutable]
 public sealed class UnknownCommitOutcomeTests : ServerUnitTestBase
 {
-    private const int ReplicaCount = 3;
-    private const int InFlightLimit = 8;
     private const int IdempotencyCapacity = 16;
+    private const int InFlightLimit = 8;
+    private const int ReplicaCount = 3;
     private static readonly TimeSpan CommitBudget = TimeSpan.FromSeconds(2);
 
     /// <summary>A duplicate that joins after local durability shares the original append boundary.</summary>
@@ -38,8 +38,16 @@ public sealed class UnknownCommitOutcomeTests : ServerUnitTestBase
 
         pipeline.FailBlockedFollowers();
 
-        var firstError = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(first, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var duplicateError = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(duplicate, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var firstError = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+            first,
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var duplicateError = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+            duplicate,
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(firstError.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
         _ = await Assert.That(duplicateError.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
         _ = await Assert.That(pipeline.LocalAppendCount).IsEqualTo(1);
@@ -87,6 +95,16 @@ public sealed class UnknownCommitOutcomeTests : ServerUnitTestBase
         }
     }
 
+    /// <summary>A definite pre-append failure can release its unresolved reservation.</summary>
+    [Test]
+    public async Task PreAppendFailureReleasesReservation()
+    {
+        var state = new GroupIdempotencyState(1, TimeSpan.MaxValue, TimeProvider.System);
+        _ = await Assert.That(state.Reserve("client", "op-a", [1], GroupRecordKind.UserMutation, 1, 1, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
+        _ = await Assert.That(state.TryReleaseUnresolved("client", "op-a", 1, 1)).IsTrue();
+        _ = await Assert.That(state.Reserve("client", "op-b", [2], GroupRecordKind.UserMutation, 1, 1, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
+    }
+
     /// <summary>A local append that fails unconfirmed is a commit-unknown outcome, and a retry with the same identity is answered the same without a second append.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -101,23 +119,21 @@ public sealed class UnknownCommitOutcomeTests : ServerUnitTestBase
         { ObserveTimeProvider = TimeProvider.System, BudgetTimeProvider = TimeProvider.System };
         var mutation = CreateMutation("00000000000000000000000000000001");
 
-        var first = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(coordinator.CommitAsync(mutation, CommitBudget, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var retry = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(coordinator.CommitAsync(mutation, CommitBudget, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var first = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+            coordinator.CommitAsync(mutation, CommitBudget, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var retry = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(
+            coordinator.CommitAsync(mutation, CommitBudget, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(first.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
         _ = await Assert.That(first.InnerException).IsTypeOf<GroupLogAppendUnconfirmedException>();
         _ = await Assert.That(retry.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
         _ = await Assert.That(pipeline.LocalAppendCount).IsEqualTo(1);
-    }
-
-    /// <summary>A definite pre-append failure can release its unresolved reservation.</summary>
-    [Test]
-    public async Task PreAppendFailureReleasesReservation()
-    {
-        var state = new GroupIdempotencyState(1, TimeSpan.MaxValue, TimeProvider.System);
-        _ = await Assert.That(state.Reserve("client", "op-a", [1], GroupRecordKind.UserMutation, 1, 1, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
-        _ = await Assert.That(state.TryReleaseUnresolved("client", "op-a", 1, 1)).IsTrue();
-        _ = await Assert.That(state.Reserve("client", "op-b", [2], GroupRecordKind.UserMutation, 1, 1, GroupReserveKit.Unlogged)).IsEqualTo(GroupIdempotencyReserveResult.Success);
     }
 
     /// <summary>The stable internal ambiguity code is available after local append.</summary>

@@ -30,6 +30,36 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
     private static readonly DateTimeOffset Start = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(60);
 
+    /// <summary>A write that memory admission refused at the limit is admitted once the sweep removed the entries that filled the cache.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SweepMakesRoomForRefusedWrite(CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("squirix-local-sweep-admission");
+        var clock = new FakeTimeProvider(Start);
+        var estimator = new AdmissionSizeEstimator<object?>();
+        var physical = TestCache.Create<object?>(clock);
+        var storedBytes = estimator.EstimateBytes(new CacheKey(CacheName, "a"), new NodeCacheEntry<object?>("v", 1, Start.UtcDateTime + Ttl), false);
+        var options = new PressureOptions { MaxEstimatedCacheBytes = 4 * storedBytes };
+        var gate = new PressureGate(new StateEvaluator(options), new MemoryUsageAccounting(physical), "n1", meter);
+        var admission = new MemoryAdmissionCacheDecorator<object?>(new RequestCacheAdapter<object?>(physical), gate, new AdmissionSizeEstimator<object?>());
+        foreach (var key in new[] { "a", "b", "c" })
+            await admission.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, key), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(
+            admission.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "d"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        clock.Advance(Ttl);
+        using var sweep = new LocalExpirationSweepService(physical.ExpiredKeys, clock, new EventRecordingLogger());
+        _ = sweep.SweepOnce();
+        await admission.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "d"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
+
+        ICacheStats stats = physical;
+        _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(storedBytes);
+    }
+
     /// <summary>A pass releases the bytes of the expired entries and keeps those of the live one.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -50,32 +80,6 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
 
         _ = await Assert.That(removed).IsEqualTo(2);
         _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(liveBytes);
-    }
-
-    /// <summary>A write that memory admission refused at the limit is admitted once the sweep removed the entries that filled the cache.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SweepMakesRoomForRefusedWrite(CancellationToken cancellationToken)
-    {
-        using var meter = new Meter("squirix-local-sweep-admission");
-        var clock = new FakeTimeProvider(Start);
-        var estimator = new AdmissionSizeEstimator<object?>();
-        var physical = TestCache.Create<object?>(clock);
-        var storedBytes = estimator.EstimateBytes(new CacheKey(CacheName, "a"), new NodeCacheEntry<object?>("v", 1, Start.UtcDateTime + Ttl), false);
-        var options = new PressureOptions { MaxEstimatedCacheBytes = 4 * storedBytes };
-        var gate = new PressureGate(new StateEvaluator(options), new MemoryUsageAccounting(physical), "n1", meter);
-        var admission = new MemoryAdmissionCacheDecorator<object?>(new RequestCacheAdapter<object?>(physical), gate, new AdmissionSizeEstimator<object?>());
-        foreach (var key in new[] { "a", "b", "c" })
-            await admission.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, key), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
-
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(admission.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "d"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        clock.Advance(Ttl);
-        using var sweep = new LocalExpirationSweepService(physical.ExpiredKeys, clock, new EventRecordingLogger());
-        _ = sweep.SweepOnce();
-        await admission.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "d"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
-
-        ICacheStats stats = physical;
-        _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(storedBytes);
     }
 
     /// <summary>A sweep stopped by the host ends without a failure and logs one shutdown line.</summary>

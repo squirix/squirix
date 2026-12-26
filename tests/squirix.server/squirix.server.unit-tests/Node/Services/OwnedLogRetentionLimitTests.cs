@@ -21,6 +21,42 @@ public sealed class OwnedLogRetentionLimitTests : ServerUnitTestBase
 {
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
+    /// <summary>A follower the advisory check named that holds the commit index under the gate is not demoted, and the compaction is an ordinary one.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AdvisedFollowerThatCaughtUpIsKept(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-owned-compaction-caught-up");
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway());
+        await WriteAsync(committer, 2, cancellationToken);
+
+        var outcome = await RunGatedAsync(committer, registry, 1 << FollowerSlot, cancellationToken);
+
+        _ = await Assert.That(outcome).IsEqualTo(ReplicaLogCompactionOutcome.Compacted);
+        _ = await Assert.That(registry.EligibilityFor("n1").StateFor(FollowerSlot)).IsEqualTo(ReplicaParticipantState.Ready);
+    }
+
+    /// <summary>A compaction that fails after the demotion leaves the follower out of the write quorum for the normal repair.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FailedCompactionLeavesFollowerToRepair(CancellationToken cancellationToken)
+    {
+        var gateway = new ScriptedGateway();
+        using var dir = new TempDirectory("squirix-owned-compaction-failed");
+        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
+        await using var committer = CreateCommitter(registry, gateway);
+        await WriteAsync(committer, 1, cancellationToken);
+        gateway.Set("n3", FollowerMode.Silent);
+        await WriteAsync(committer, 1, cancellationToken);
+        _ = OwnedLog(registry).Idempotency.Reserve("client", "in-flight", [1], GroupRecordKind.UserMutation, 1UL, 1UL, GroupReserveKit.Unlogged);
+
+        _ = await Assert.That(await committer.CompactOwnedLogAsync(PastLimit, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.UnresolvedOutcome);
+
+        _ = await Assert.That(registry.EligibilityFor("n1").StateFor(FollowerSlot)).IsEqualTo(ReplicaParticipantState.CatchingUp);
+        _ = await Assert.That(await committer.Probe.Repairs.WaitAsync(Bound, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.Signaled);
+    }
+
     /// <summary>
     /// Past the retention limit a ready follower that stays behind the commit index is taken out of the write quorum and left behind, while
     /// the leader and the other follower keep a write majority; the compaction then goes on and the follower is queued for repair.
@@ -41,7 +77,8 @@ public sealed class OwnedLogRetentionLimitTests : ServerUnitTestBase
         var before = await OwnedLog(registry).GetRetentionAsync(cancellationToken);
         _ = await Assert.That(await committer.CompactOwnedLogAsync(PastLimit, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.CompactedPastFollower);
 
-        _ = await Assert.That(await OwnedLog(registry).GetRetentionAsync(cancellationToken)).IsEqualTo(new FollowerLogRetention(before.LogBytes, 0, 0, 2UL) { CompactionBytes = HeaderLength() });
+        _ = await Assert.That(await OwnedLog(registry).GetRetentionAsync(cancellationToken))
+                        .IsEqualTo(new FollowerLogRetention(before.LogBytes, 0, 0, 2UL) { CompactionBytes = HeaderLength() });
         _ = await Assert.That(registry.EligibilityFor("n1").StateFor(FollowerSlot)).IsEqualTo(ReplicaParticipantState.CatchingUp);
         _ = await Assert.That(await committer.Probe.Repairs.WaitAsync(Bound, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.Signaled);
     }
@@ -92,42 +129,6 @@ public sealed class OwnedLogRetentionLimitTests : ServerUnitTestBase
         _ = await Assert.That(stateWhileRefused).IsNotEqualTo(ReplicaParticipantState.Ready);
         _ = await Assert.That(verified).IsEqualTo(ReplicaVerification.AllReady);
         _ = await Assert.That(eligibility.StateFor(FollowerSlot)).IsEqualTo(ReplicaParticipantState.Ready);
-    }
-
-    /// <summary>A compaction that fails after the demotion leaves the follower out of the write quorum for the normal repair.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FailedCompactionLeavesFollowerToRepair(CancellationToken cancellationToken)
-    {
-        var gateway = new ScriptedGateway();
-        using var dir = new TempDirectory("squirix-owned-compaction-failed");
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, gateway);
-        await WriteAsync(committer, 1, cancellationToken);
-        gateway.Set("n3", FollowerMode.Silent);
-        await WriteAsync(committer, 1, cancellationToken);
-        _ = OwnedLog(registry).Idempotency.Reserve("client", "in-flight", [1], GroupRecordKind.UserMutation, 1UL, 1UL, GroupReserveKit.Unlogged);
-
-        _ = await Assert.That(await committer.CompactOwnedLogAsync(PastLimit, Durable(), cancellationToken)).IsEqualTo(ReplicaLogCompactionOutcome.UnresolvedOutcome);
-
-        _ = await Assert.That(registry.EligibilityFor("n1").StateFor(FollowerSlot)).IsEqualTo(ReplicaParticipantState.CatchingUp);
-        _ = await Assert.That(await committer.Probe.Repairs.WaitAsync(Bound, TimeProvider.System, cancellationToken)).IsEqualTo(TimedWaitResult.Signaled);
-    }
-
-    /// <summary>A follower the advisory check named that holds the commit index under the gate is not demoted, and the compaction is an ordinary one.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task AdvisedFollowerThatCaughtUpIsKept(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-owned-compaction-caught-up");
-        await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        await using var committer = CreateCommitter(registry, new ScriptedGateway());
-        await WriteAsync(committer, 2, cancellationToken);
-
-        var outcome = await RunGatedAsync(committer, registry, 1 << FollowerSlot, cancellationToken);
-
-        _ = await Assert.That(outcome).IsEqualTo(ReplicaLogCompactionOutcome.Compacted);
-        _ = await Assert.That(registry.EligibilityFor("n1").StateFor(FollowerSlot)).IsEqualTo(ReplicaParticipantState.Ready);
     }
 
     /// <summary>A follower that is behind only under the gate, and was not named by the advisory check, is not demoted.</summary>

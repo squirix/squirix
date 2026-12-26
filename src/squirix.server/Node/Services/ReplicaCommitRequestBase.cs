@@ -4,32 +4,33 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire.Primitives;
 
 namespace Squirix.Server.Node.Services;
 
 /// <summary>One replicated write waiting for, or taken into, a commit batch of its group.</summary>
 /// <remarks>
-/// <para>
-/// A request moves <see cref="Queued" /> to <see cref="Taken" />, <see cref="Leading" />, or <see cref="Canceled" /> exactly once, by a
-/// compare-and-swap, so a caller that gives up and the leader that takes the request never both win: only a queued request can be canceled, and a taken
-/// one is decided by the leader whatever its caller does. A request that finds no leader starts as <see cref="Leading" />; a queued one becomes
-/// <see cref="Leading" /> when the previous leader hands the role over, and then takes the commit gate in its own call.
-/// </para>
-/// <para>
-/// The leader writes <see cref="Outcome" /> or <see cref="Failure" /> before it completes the signal, so the caller reads them after the wait.
-/// </para>
+///     <para>
+///     A request moves <see cref="Queued" /> to <see cref="Taken" />, <see cref="Leading" />, or <see cref="Canceled" /> exactly once, by a
+///     compare-and-swap, so a caller that gives up and the leader that takes the request never both win: only a queued request can be canceled, and a taken
+///     one is decided by the leader whatever its caller does. A request that finds no leader starts as <see cref="Leading" />; a queued one becomes
+///     <see cref="Leading" /> when the previous leader hands the role over, and then takes the commit gate in its own call.
+///     </para>
+///     <para>
+///     The leader writes <see cref="Outcome" /> or <see cref="Failure" /> before it completes the signal, so the caller reads them after the wait.
+///     </para>
 /// </remarks>
 [ThreadSafe]
 internal abstract class ReplicaCommitRequestBase
 {
+    private const int Canceled = 3;
+    private const int Leading = 2;
     private const int Queued = 0;
     private const int Taken = 1;
-    private const int Leading = 2;
-    private const int Canceled = 3;
-
     private readonly TaskCompletionSource<bool> _signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _completed;
     private int _state;
@@ -51,6 +52,8 @@ internal abstract class ReplicaCommitRequestBase
     /// <summary>Gets or initializes a value indicating whether earlier writes must reach memory before this write is prepared.</summary>
     internal bool CommitAlone { get; init; }
 
+    internal ClusterDirectHint? DirectHint { get; set; }
+
     /// <summary>Gets the error the write failed with; <see langword="null" /> when it succeeded or is not decided yet.</summary>
     internal Exception? Failure { get; private set; }
 
@@ -63,17 +66,19 @@ internal abstract class ReplicaCommitRequestBase
     /// <summary>Gets or sets the explicit log scope supplied with the write.</summary>
     internal object? LogScope { get; set; }
 
-    /// <summary>Gets or sets the queue link, accessed only under the owning queue lock.</summary>
-    internal LinkedListNode<ReplicaCommitRequestBase>? QueueNode { get; set; }
-
     /// <summary>Gets the client operation identifier of the write.</summary>
     internal string OperationId { get; }
+
+    /// <summary>Gets the committed outcome of the write.</summary>
+    internal ReadOnlyMemory<byte> Outcome { get; private set; }
+
+    /// <summary>Gets or sets the queue link, accessed only under the owning queue lock.</summary>
+    internal LinkedListNode<ReplicaCommitRequestBase>? QueueNode { get; set; }
 
     /// <summary>Gets or initializes a value indicating whether a retained result must be resolved before reading the current entry.</summary>
     internal bool ReplayBeforePrepare { get; init; }
 
-    /// <summary>Gets the committed outcome of the write.</summary>
-    internal ReadOnlyMemory<byte> Outcome { get; private set; }
+    internal bool ReportWindowRefusal { get; init; }
 
     /// <summary>Gets the cache scope of the write.</summary>
     internal string Scope { get; }
@@ -113,6 +118,54 @@ internal abstract class ReplicaCommitRequestBase
         Complete();
     }
 
+    internal virtual bool HasRangeAuthority(ReplicaGroupCommitter committer) => committer.HasRangeAuthority(Scope, Key, DirectHint);
+
+    /// <summary>Tells whether the request was canceled before a leader took it.</summary>
+    /// <returns><see langword="true" /> when canceled.</returns>
+    internal bool IsCanceled() => Volatile.Read(ref _state) == Canceled;
+
+    internal GroupIdempotencyLookup LookupRange(RangeGroupImage image, DateTimeOffset now, out GroupIdempotencyRecord record) => LookupRange(image, now, out record, out _);
+
+    internal GroupIdempotencyLookup LookupRange(RangeGroupImage image, DateTimeOffset now, out GroupIdempotencyRecord record, out bool outsideWindow)
+    {
+        record = default;
+        outsideWindow = false;
+        foreach (var receipt in image.Receipts)
+        {
+            if (!string.Equals(receipt.OperationScope, Scope, StringComparison.Ordinal) || !string.Equals(receipt.OperationId, OperationId, StringComparison.Ordinal))
+                continue;
+
+            if (receipt.Kind != GroupRecordKind.UserMutation || receipt.OperationFingerprint.IsEmpty || receipt.RoutingKey.IsEmpty)
+                return GroupIdempotencyLookup.Unresolved;
+            if (!receipt.OperationFingerprint.Span.SequenceEqual(Fingerprint()) || !receipt.RoutingKey.Span.SequenceEqual(WireReader.Utf8.GetBytes(Key)))
+                return GroupIdempotencyLookup.Mismatch;
+            if (!receipt.IsResolved || receipt.OutcomePayload.IsEmpty)
+                return GroupIdempotencyLookup.Unresolved;
+
+            record = receipt;
+            return GroupIdempotencyLookup.Found;
+        }
+
+        // Missing coverage or an already collected receipt cannot prove a refusal, even on a skewed clock.
+        if (!RangeRejectionFloor.Allows(image.Floors, RangePartitioner.Hash(Key), OperationId))
+            return GroupIdempotencyLookup.Unresolved;
+
+        outsideWindow = !ReplicaOperationWindow.CanStart(OperationId, now);
+        return outsideWindow ? GroupIdempotencyLookup.Unresolved : GroupIdempotencyLookup.Miss;
+    }
+
+    /// <summary>Looks up the entry the owned group log retains for the identity of this write.</summary>
+    /// <param name="log">The owned group log, or <see langword="null" /> when it is not open.</param>
+    /// <param name="record">The retained record when the lookup finds the outcome.</param>
+    /// <returns>The lookup; a miss when no log is open or no entry is retained.</returns>
+    internal GroupIdempotencyLookup LookupRetained(IFollowerLog? log, out GroupIdempotencyRecord record)
+    {
+        record = default;
+        return log == null || log.Idempotency.Lookup(Scope, OperationId, [], out _) == GroupIdempotencyLookup.Miss
+            ? GroupIdempotencyLookup.Miss
+            : log.Idempotency.Lookup(Scope, OperationId, Fingerprint(), out record);
+    }
+
     /// <summary>Reads the decision of the write after its wait ended.</summary>
     /// <returns>The committed outcome payload.</returns>
     /// <exception cref="Exception">The failure the write was decided with, rethrown with its own stack trace kept.</exception>
@@ -124,9 +177,18 @@ internal abstract class ReplicaCommitRequestBase
         return Outcome;
     }
 
+    /// <summary>Prepares the mutation of this write at a log index.</summary>
+    /// <param name="factory">The running mutation factory.</param>
+    /// <param name="index">The log index the mutation is appended at.</param>
+    /// <param name="cancellationToken">The commit budget token.</param>
+    /// <returns>The prepared mutation.</returns>
+    internal abstract ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaMutationFactory factory, ulong index, CancellationToken cancellationToken);
+
     /// <summary>Hands a taken request back to the queue, so another batch decides it.</summary>
     /// <remarks>The request is still at the head of the queue; its caller may cancel it again.</remarks>
     internal void Release() => Volatile.Write(ref _state, Queued);
+
+    internal virtual void Replay(ReadOnlyMemory<byte> outcome) => Succeed(outcome);
 
     /// <summary>Records the committed outcome of the write and wakes its caller.</summary>
     /// <param name="outcome">The outcome payload.</param>
@@ -158,22 +220,7 @@ internal abstract class ReplicaCommitRequestBase
     /// <returns><see langword="true" /> when it was still queued; <see langword="false" /> when it was canceled.</returns>
     internal bool TryTake() => Interlocked.CompareExchange(ref _state, Taken, Queued) == Queued;
 
-    /// <summary>Tells whether the request was canceled before a leader took it.</summary>
-    /// <returns><see langword="true" /> when canceled.</returns>
-    internal bool IsCanceled() => Volatile.Read(ref _state) == Canceled;
-
-    /// <summary>Looks up the entry the owned group log retains for the identity of this write.</summary>
-    /// <param name="log">The owned group log, or <see langword="null" /> when it is not open.</param>
-    /// <param name="record">The retained record when the lookup finds the outcome.</param>
-    /// <returns>The lookup; a miss when no log is open or no entry is retained.</returns>
-    internal abstract GroupIdempotencyLookup LookupRetained(IFollowerLog? log, out GroupIdempotencyRecord record);
-
-    /// <summary>Prepares the mutation of this write at a log index.</summary>
-    /// <param name="factory">The running mutation factory.</param>
-    /// <param name="index">The log index the mutation is appended at.</param>
-    /// <param name="cancellationToken">The commit budget token.</param>
-    /// <returns>The prepared mutation.</returns>
-    internal abstract ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaMutationFactory factory, ulong index, CancellationToken cancellationToken);
+    protected abstract byte[] Fingerprint();
 
     private void Complete()
     {

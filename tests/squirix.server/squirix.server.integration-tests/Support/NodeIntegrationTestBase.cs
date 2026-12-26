@@ -37,8 +37,8 @@ public abstract class NodeIntegrationTestBase : IDisposable
 {
     private static readonly ConcurrentDictionary<string, byte> CleanedScopes = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> ScopeLocks = new(StringComparer.OrdinalIgnoreCase);
-    private SocketsHttpHandler? _socketsHttpHandler;
     private HttpClient? _httpClient;
+    private SocketsHttpHandler? _socketsHttpHandler;
 
     static NodeIntegrationTestBase()
     {
@@ -46,14 +46,18 @@ public abstract class NodeIntegrationTestBase : IDisposable
     }
 
     /// <summary>Gets a reusable <see cref="HttpClient" /> for REST and health probes.</summary>
-    protected HttpClient HttpClient => _httpClient ??= new HttpClient(_socketsHttpHandler ??= LoopbackHttp.CreateHandler(), false)
-    {
-        DefaultRequestVersion = HttpVersion.Version11,
-        DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-        Timeout = TimeSpan.FromSeconds(30),
-    };
+    protected HttpClient HttpClient =>
+        _httpClient ??= new HttpClient(_socketsHttpHandler ??= LoopbackHttp.CreateHandler(), false)
+        {
+            DefaultRequestVersion = HttpVersion.Version11,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            Timeout = TimeSpan.FromSeconds(30),
+        };
 
-    /// <summary>Gets or sets the shared mTLS identity of the clusters this test starts; it is disposed with the test. Set it before any cluster is created to supply a configured identity.</summary>
+    /// <summary>
+    /// Gets or sets the shared mTLS identity of the clusters this test starts; it is disposed with the test. Set it before any cluster is created to supply a configured
+    /// identity.
+    /// </summary>
     private protected ClusterIdentity? Identity { get; set; }
 
     /// <summary>Cleans up socket handler and HTTP client.</summary>
@@ -68,7 +72,10 @@ public abstract class NodeIntegrationTestBase : IDisposable
     /// <param name="peers">Configured cluster peers.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>TLS options for negative mTLS internode auth tests.</returns>
-    internal async Task<SslClientAuthenticationOptions> CreateCaTrustingTlsOptionsAsync(string targetPeerNodeId, IReadOnlyList<ServerPeer> peers, CancellationToken cancellationToken = default)
+    internal async Task<SslClientAuthenticationOptions> CreateCaTrustingTlsOptionsAsync(
+        string targetPeerNodeId,
+        IReadOnlyList<ServerPeer> peers,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(targetPeerNodeId);
         var bootstrapPeer = peers[0];
@@ -76,12 +83,27 @@ public abstract class NodeIntegrationTestBase : IDisposable
         {
             NodeId = bootstrapPeer.NodeId,
             Uri = bootstrapPeer.Uri,
-            VirtualNodes = 128,
         };
         (Identity, _, var material) = await ClusterIdentity.ResolveForNodeAsync(Identity, cluster, cancellationToken).ConfigureAwait(false);
         return material is not { Enabled: true, TrustAnchor: not null }
             ? LoopbackHttp.CreateTlsOptions()
             : TestCertificates.CreatePeerTlsOptions(null, material.TrustAnchor, targetPeerNodeId);
+    }
+
+    /// <summary>Creates a cluster for the supplied topology without starting any node.</summary>
+    /// <remarks>
+    /// Use it when a test starts only part of the topology or asserts on a failed start: nodes start through
+    /// <see cref="TestCluster{TOptions}.StartNodeAsync(string, TOptions, CancellationToken)" />, and disposing the
+    /// cluster stops started nodes and releases the held listen ports of entries that never started.
+    /// </remarks>
+    /// <param name="topology">Node identifiers paired with their listen URIs, copied so literal topologies do not allocate at the call site.</param>
+    /// <param name="testName">Optional persistence scope hint from the caller.</param>
+    /// <returns>An unstarted cluster owning the topology.</returns>
+    internal TestCluster<IntegrationStartOptions> CreateCluster(ReadOnlySpan<ClusterNode> topology, [CallerMemberName] string? testName = null)
+    {
+        var copy = new ClusterNode[topology.Length];
+        topology.CopyTo(copy);
+        return CreateClusterFromOwnedTopology(copy, testName);
     }
 
     /// <summary>Creates outbound TLS options that present a trusted cluster peer certificate.</summary>
@@ -105,7 +127,6 @@ public abstract class NodeIntegrationTestBase : IDisposable
         {
             NodeId = callerNodeId,
             Uri = callerPrimaryUrl,
-            VirtualNodes = 128,
         };
         (Identity, _, var material) = await ClusterIdentity.ResolveForNodeAsync(Identity, cluster, cancellationToken).ConfigureAwait(false);
         return material is not { Enabled: true }
@@ -192,36 +213,21 @@ public abstract class NodeIntegrationTestBase : IDisposable
         return StartClusterAsync(copy, options, cancellationToken, testName);
     }
 
-    /// <summary>Creates a cluster for the supplied topology without starting any node.</summary>
-    /// <remarks>
-    /// Use it when a test starts only part of the topology or asserts on a failed start: nodes start through
-    /// <see cref="TestCluster{TOptions}.StartNodeAsync(string, TOptions, CancellationToken)" />, and disposing the
-    /// cluster stops started nodes and releases the held listen ports of entries that never started.
-    /// </remarks>
-    /// <param name="topology">Node identifiers paired with their listen URIs, copied so literal topologies do not allocate at the call site.</param>
-    /// <param name="testName">Optional persistence scope hint from the caller.</param>
-    /// <returns>An unstarted cluster owning the topology.</returns>
-    internal TestCluster<IntegrationStartOptions> CreateCluster(ReadOnlySpan<ClusterNode> topology, [CallerMemberName] string? testName = null)
-    {
-        var copy = new ClusterNode[topology.Length];
-        topology.CopyTo(copy);
-        return CreateClusterFromOwnedTopology(copy, testName);
-    }
-
-    /// <summary>Allocates a dedicated port, held bound until node startup releases it for the real bind.</summary>
-    /// <returns>A held loopback port; the hold is released by node startup, disposing it earlier releases it manually.</returns>
-    protected static HeldPort AllocateDedicatedPort() => ListenPortPool.IntegrationTests.HoldPort();
-
     /// <summary>Creates a public binary TLS channel against a test node URL.</summary>
     /// <param name="uri">The node listen URL.</param>
     /// <param name="bearerToken">Optional JWT used to authenticate the physical connection.</param>
     /// <param name="acknowledgement">Optional observer of the server acknowledgement status.</param>
     /// <returns>A disposable binary channel.</returns>
-    protected static PublicBinaryChannel CreateBinaryChannel(Uri uri, string? bearerToken = null, Action<byte>? acknowledgement = null) => new(uri, bearerToken, acknowledgement);
+    protected internal static PublicBinaryChannel CreateBinaryChannel(Uri uri, string? bearerToken = null, Action<byte>? acknowledgement = null) =>
+        new(uri, bearerToken, acknowledgement);
 
     /// <summary>Allocates a unique loopback HTTPS listen URI, held bound until node startup (or disposal of a cluster whose node never started) releases it.</summary>
     /// <returns>A loopback HTTPS listen URI.</returns>
-    protected static Uri GetNextHttpUri() => ListenPortPool.IntegrationTests.HoldHttpUri();
+    protected internal static Uri GetNextHttpUri() => ListenPortPool.IntegrationTests.HoldHttpUri();
+
+    /// <summary>Allocates a dedicated port, held bound until node startup releases it for the real bind.</summary>
+    /// <returns>A held loopback port; the hold is released by node startup, disposing it earlier releases it manually.</returns>
+    protected static HeldPort AllocateDedicatedPort() => ListenPortPool.IntegrationTests.HoldPort();
 
     /// <summary>Cleans up managed resources owned by the integration test base.</summary>
     /// <param name="disposing">True when called from <see cref="Dispose()" />; false from a finalizer path.</param>
@@ -257,6 +263,75 @@ public abstract class NodeIntegrationTestBase : IDisposable
     /// <exception cref="InvalidOperationException">Thrown if <see cref="ICacheApi{T}" /> is not registered in the node’s service provider.</exception>
     private protected static IRequestCache<StoredValue> GetCache(ITestNodeHost host) => host.GetCache<StoredValue>("default");
 
+    /// <summary>Builds cluster peer entries, provisioning internode mTLS URLs for multi-node topologies.</summary>
+    /// <param name="topology">Cluster members for peer configuration.</param>
+    /// <returns>ServerPeer entries for host startup.</returns>
+    private ServerPeer[] BuildClusterPeers(ReadOnlySpan<ClusterNode> topology)
+    {
+        var identity = Identity;
+        var peers = ClusterIdentity.CreatePeers(topology, ref identity);
+        Identity = identity;
+        return peers;
+    }
+
+    private TestCluster<IntegrationStartOptions> CreateClusterFromOwnedTopology(ClusterNode[] topology, string? testName) => TestCluster<IntegrationStartOptions>.Create(
+        topology,
+        (self, nodeTopology, nodeOptions, token) => StartNodeHostAsync(
+            self.Uri,
+            nodeOptions is { OmitClusterMtls: true } ? Helpers.CreatePlainPeers(nodeTopology) : BuildClusterPeers(nodeTopology),
+            nodeOptions,
+            testName,
+            token),
+        BuildClusterPeers(topology));
+
+    private async Task<PersistenceOptions> GetPersistenceOptionsAsync(PersistenceOptions? options, string nodeId, string testScope, bool clean, CancellationToken cancellationToken)
+    {
+        PathValidationKit.ValidateSegmentName(testScope, nameof(testScope));
+        PathValidationKit.ValidateSegmentName(nodeId, nameof(nodeId));
+        if (!string.IsNullOrWhiteSpace(options?.DataDir))
+            PathValidationKit.ValidateNoParentSegments(options.DataDir, nameof(options));
+
+        var path = PathKit.Combine(ProcTempRoot.Claim(), GetType().Name, testScope, "cluster");
+
+        // Serialize cleanup-and-creation per scope so a concurrent node start can never create
+        // its node directory while another caller is deleting the scope.
+        var scopeLock = ScopeLocks.GetOrAdd(path, static _ => new SemaphoreSlim(1, 1));
+        await scopeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (clean && CleanedScopes.TryAdd(path, 0))
+            {
+                try
+                {
+                    if (Directory.Exists(path))
+                        Directory.Delete(path, true);
+                }
+                catch (Exception)
+                {
+                    _ = CleanedScopes.TryRemove(path, out _);
+                    throw;
+                }
+            }
+
+            var dir = string.IsNullOrWhiteSpace(options?.DataDir) ? PathKit.Combine(path, nodeId) : options.DataDir;
+            Directory.CreateDirectory(dir);
+
+            return options switch
+            {
+                null => new PersistenceOptions
+                {
+                    DataDir = dir,
+                },
+                _ when string.IsNullOrWhiteSpace(options.DataDir) => options with { DataDir = dir },
+                _ => options,
+            };
+        }
+        finally
+        {
+            _ = scopeLock.Release();
+        }
+    }
+
     /// <summary>Starts one node per topology entry with a shared peer set.</summary>
     /// <param name="topology">Node identifiers paired with their listen URIs, in start order.</param>
     /// <param name="options">Optional startup knobs applied to every node.</param>
@@ -284,28 +359,6 @@ public abstract class NodeIntegrationTestBase : IDisposable
             if (cluster != null)
                 await cluster.DisposeAsync().ConfigureAwait(false);
         }
-    }
-
-    private TestCluster<IntegrationStartOptions> CreateClusterFromOwnedTopology(ClusterNode[] topology, string? testName) =>
-        TestCluster<IntegrationStartOptions>.Create(
-            topology,
-            (self, nodeTopology, nodeOptions, token) => StartNodeHostAsync(
-                self.Uri,
-                nodeOptions is { OmitClusterMtls: true } ? Helpers.CreatePlainPeers(nodeTopology) : BuildClusterPeers(nodeTopology),
-                nodeOptions,
-                testName,
-                token),
-            BuildClusterPeers(topology));
-
-    /// <summary>Builds cluster peer entries, provisioning internode mTLS URLs for multi-node topologies.</summary>
-    /// <param name="topology">Cluster members for peer configuration.</param>
-    /// <returns>ServerPeer entries for host startup.</returns>
-    private ServerPeer[] BuildClusterPeers(ReadOnlySpan<ClusterNode> topology)
-    {
-        var identity = Identity;
-        var peers = ClusterIdentity.CreatePeers(topology, ref identity);
-        Identity = identity;
-        return peers;
     }
 
     /// <summary>Starts one cluster node; the per-node starter behind <see cref="CreateCluster" />.</summary>
@@ -360,7 +413,8 @@ public abstract class NodeIntegrationTestBase : IDisposable
             }
             else
             {
-                (Identity, mtlsOptions, mtlsMaterial, peerOptionsFactory, optionsScope) = await ClusterIdentity.ResolveForBindAsync(Identity, config, options.PartitionFabric, cancellationToken);
+                (Identity, mtlsOptions, mtlsMaterial, peerOptionsFactory, optionsScope) =
+                    await ClusterIdentity.ResolveForBindAsync(Identity, config, options.PartitionFabric, cancellationToken);
             }
 
             var startOptions = Helpers.CreateStartOptions(options, selfNodeId, po, mtlsOptions, mtlsMaterial, peerOptionsFactory);
@@ -372,54 +426,6 @@ public abstract class NodeIntegrationTestBase : IDisposable
         {
             ListenPortPool.IntegrationTests.ReleasePort(canonicalUri.Port);
             throw;
-        }
-    }
-
-    private async Task<PersistenceOptions> GetPersistenceOptionsAsync(PersistenceOptions? options, string nodeId, string testScope, bool clean, CancellationToken cancellationToken)
-    {
-        PathValidationKit.ValidateSegmentName(testScope, nameof(testScope));
-        PathValidationKit.ValidateSegmentName(nodeId, nameof(nodeId));
-        if (!string.IsNullOrWhiteSpace(options?.DataDir))
-            PathValidationKit.ValidateNoParentSegments(options.DataDir, nameof(options));
-
-        var path = PathKit.Combine(ProcTempRoot.Claim(), GetType().Name, testScope, "cluster");
-
-        // Serialize cleanup-and-creation per scope so a concurrent node start can never create
-        // its node directory while another caller is deleting the scope.
-        var scopeLock = ScopeLocks.GetOrAdd(path, static _ => new SemaphoreSlim(1, 1));
-        await scopeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (clean && CleanedScopes.TryAdd(path, 0))
-            {
-                try
-                {
-                    if (Directory.Exists(path))
-                        Directory.Delete(path, true);
-                }
-                catch (Exception)
-                {
-                    _ = CleanedScopes.TryRemove(path, out _);
-                    throw;
-                }
-            }
-
-            var dir = string.IsNullOrWhiteSpace(options?.DataDir) ? PathKit.Combine(path, nodeId) : options.DataDir;
-            Directory.CreateDirectory(dir);
-
-            return options switch
-            {
-                null => new PersistenceOptions
-                {
-                    DataDir = dir,
-                },
-                _ when string.IsNullOrWhiteSpace(options.DataDir) => options with { DataDir = dir },
-                _ => options,
-            };
-        }
-        finally
-        {
-            _ = scopeLock.Release();
         }
     }
 
@@ -435,6 +441,18 @@ public abstract class NodeIntegrationTestBase : IDisposable
                 scope = $"{scope}__{tfm}";
 
             return $"{scope}__pid{NodeInvariantIndexStrings.Format(Environment.ProcessId)}";
+        }
+
+        /// <summary>Builds peer entries without internode mTLS URLs, as a hand-written plain topology would.</summary>
+        /// <param name="topology">Cluster members for peer configuration.</param>
+        /// <returns>ServerPeer entries carrying only the node identifier and primary listen URI.</returns>
+        internal static ServerPeer[] CreatePlainPeers(ClusterNode[] topology)
+        {
+            var peers = new ServerPeer[topology.Length];
+            for (var i = 0; i < topology.Length; i++)
+                peers[i] = new ServerPeer { NodeId = topology[i].NodeId, Uri = topology[i].Uri };
+
+            return peers;
         }
 
         internal static NodeHostStartOptions CreateStartOptions(
@@ -467,36 +485,6 @@ public abstract class NodeIntegrationTestBase : IDisposable
             };
         }
 
-        /// <summary>Builds peer entries without internode mTLS URLs, as a hand-written plain topology would.</summary>
-        /// <param name="topology">Cluster members for peer configuration.</param>
-        /// <returns>ServerPeer entries carrying only the node identifier and primary listen URI.</returns>
-        internal static ServerPeer[] CreatePlainPeers(ClusterNode[] topology)
-        {
-            var peers = new ServerPeer[topology.Length];
-            for (var i = 0; i < topology.Length; i++)
-                peers[i] = new ServerPeer { NodeId = topology[i].NodeId, Uri = topology[i].Uri };
-
-            return peers;
-        }
-
-        /// <summary>Builds the topology of the node being started from its start options.</summary>
-        /// <param name="peers">Every configured node.</param>
-        /// <param name="selfNodeId">The identifier of the node being started.</param>
-        /// <param name="canonicalUri">The canonical listen URI of the node.</param>
-        /// <param name="options">The start options.</param>
-        /// <returns>The topology.</returns>
-        internal static TopologyOptions Topology(IReadOnlyList<ServerPeer> peers, string selfNodeId, Uri canonicalUri, IntegrationStartOptions options) => new(peers)
-        {
-            NodeId = selfNodeId,
-            Uri = canonicalUri,
-            VirtualNodes = 128,
-            ReplicaCount = options.ReplicaCount,
-            ReplicationEnabled = options.EnableReplication,
-            ConfigurationGeneration = options.ConfigurationGeneration,
-            AutomaticFailoverEnabled = options.AutomaticFailoverEnabled,
-            QuorumReadsEnabled = options.QuorumReadsEnabled,
-        };
-
         internal static string? FindSelfNodeId(IReadOnlyList<ServerPeer> peers, Uri uri)
         {
             ArgumentNullException.ThrowIfNull(uri);
@@ -521,5 +509,22 @@ public abstract class NodeIntegrationTestBase : IDisposable
                     "IntegrationStartOptions does not wire DataDir or MtlsProfile into node startup; use PersistenceOptions/UsePersistence for persistence.");
             }
         }
+
+        /// <summary>Builds the topology of the node being started from its start options.</summary>
+        /// <param name="peers">Every configured node.</param>
+        /// <param name="selfNodeId">The identifier of the node being started.</param>
+        /// <param name="canonicalUri">The canonical listen URI of the node.</param>
+        /// <param name="options">The start options.</param>
+        /// <returns>The topology.</returns>
+        internal static TopologyOptions Topology(IReadOnlyList<ServerPeer> peers, string selfNodeId, Uri canonicalUri, IntegrationStartOptions options) => new(peers)
+        {
+            NodeId = selfNodeId,
+            Uri = canonicalUri,
+            ReplicaCount = options.ReplicaCount,
+            ReplicationEnabled = options.EnableReplication,
+            ConfigurationGeneration = options.ConfigurationGeneration,
+            AutomaticFailoverEnabled = options.AutomaticFailoverEnabled,
+            QuorumReadsEnabled = options.QuorumReadsEnabled,
+        };
     }
 }

@@ -93,7 +93,7 @@ public sealed class BinaryConnectionCompletionTests
         var read = await pipe.Input.ReadAtLeastAsync(requestBytes, cancellationToken);
         var (page, _) = ReadPage.Find(read.Buffer.First);
         pipe.Input.AdvanceTo(read.Buffer.Start);
-        _ = await Assert.That(page).IsNotNull();
+        var heldPage = await Assert.That(page).IsNotNull();
 
         var pump = new ConnectionPump(
             pipe,
@@ -111,12 +111,12 @@ public sealed class BinaryConnectionCompletionTests
             connection.ConnectionClosed);
 
         var processing = pump.RunAsync(stopReading.Token);
-        var heldBytes = page!.Bytes.Length;
+        var heldBytes = heldPage.Bytes.Length;
         completeCall.SetResult();
         try
         {
             await processing.WaitAsync(cancellationToken);
-            var releasedBytes = page.Bytes.Length;
+            var releasedBytes = heldPage.Bytes.Length;
             var (id, _, status) = Frames.ReadReply(stream.ToArray().AsSpan(requestBytes));
             _ = await Assert.That(id).IsEqualTo(1);
             _ = await Assert.That(status).IsEqualTo(Unsafe.BitCast<FrameStatus, int>(faulted ? FrameStatus.Unknown : FrameStatus.Ok));

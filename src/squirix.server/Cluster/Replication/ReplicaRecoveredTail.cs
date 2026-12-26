@@ -15,8 +15,8 @@ namespace Squirix.Server.Cluster.Replication;
 [Immutable]
 internal sealed class ReplicaRecoveredTail
 {
-    private readonly ulong? _firstCurrentTermIndex;
     private readonly IReadOnlyList<FollowerLogEntry> _entries;
+    private readonly ulong? _firstCurrentTermIndex;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaRecoveredTail" /> class.</summary>
     /// <param name="entries">The uncommitted leader log entries, contiguous and in index order.</param>
@@ -48,6 +48,9 @@ internal sealed class ReplicaRecoveredTail
         Mutations = mutations;
     }
 
+    /// <summary>Gets the commit rule without retaining recovered entries or their payloads.</summary>
+    internal ReplicaRecoveredCommitBoundary CommitBoundary => new(LastIndex, _firstCurrentTermIndex);
+
     /// <summary>Gets the first recovered log index.</summary>
     internal ulong FirstIndex => _entries[0].LogIndex;
 
@@ -56,7 +59,4 @@ internal sealed class ReplicaRecoveredTail
 
     /// <summary>Gets the prepared form of every recovered entry, in index order, with the outcome payloads of their records.</summary>
     internal IReadOnlyList<PreparedReplicaMutation> Mutations { get; }
-
-    /// <summary>Gets the commit rule without retaining recovered entries or their payloads.</summary>
-    internal ReplicaRecoveredCommitBoundary CommitBoundary => new(LastIndex, _firstCurrentTermIndex);
 }

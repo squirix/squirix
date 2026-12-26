@@ -65,11 +65,11 @@ internal sealed class JournalEventLoop : IJournalEventLoopState, IJournalEventLo
 
     public string? ActiveSegmentPath { get; private set; }
 
-    public JournalCapacityResyncSignal CapacityResync { get; }
-
     long IJournalEventLoopState.ActiveSegmentWrittenBytes => ActiveSegmentWrittenBytes;
 
     public CancellationToken BackgroundToken { get; }
+
+    public JournalCapacityResyncSignal CapacityResync { get; }
 
     public int CurrentSegmentIndex { get; private set; }
 
@@ -99,7 +99,10 @@ internal sealed class JournalEventLoop : IJournalEventLoopState, IJournalEventLo
 
     internal long ActiveSegmentWrittenBytes => Volatile.Read(ref _activeSegmentWrittenBytes);
 
-    /// <summary>Gets the number of durability flushes of pending appended data the journal thread completed through <see cref="FlushToDisk" />. Segment-open and roll header flushes are not counted. Written by the journal thread; read cross-thread.</summary>
+    /// <summary>
+    /// Gets the number of durability flushes of pending appended data the journal thread completed through <see cref="FlushToDisk" />. Segment-open and roll header flushes are
+    /// not counted. Written by the journal thread; read cross-thread.
+    /// </summary>
     internal long FlushCount => Volatile.Read(ref _flushCount);
 
     /// <summary>
@@ -223,9 +226,7 @@ internal sealed class JournalEventLoop : IJournalEventLoopState, IJournalEventLo
         private readonly IJournalEventLoopDrainState _owner;
         private readonly JournalEventLoopSegmentWriter _segmentWriter;
 
-        internal JournalEventLoopDrainScheduler(
-            IJournalEventLoopDrainState owner,
-            JournalEventLoopSegmentWriter segmentWriter)
+        internal JournalEventLoopDrainScheduler(IJournalEventLoopDrainState owner, JournalEventLoopSegmentWriter segmentWriter)
         {
             _owner = owner;
             _segmentWriter = segmentWriter;

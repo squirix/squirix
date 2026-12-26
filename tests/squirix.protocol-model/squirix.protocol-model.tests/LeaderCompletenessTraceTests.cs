@@ -30,7 +30,10 @@ public sealed class LeaderCompletenessTraceTests
         state = Pick(state, static s => s.Nodes[0].Role == NodeRole.Follower, "A crashes");
         state = Pick(state, static s => s.Nodes[0].Role == NodeRole.Candidate && s.Nodes[0].CurrentTerm == 2, "A loses term two");
         state = Pick(state, static s => s.Nodes[0].Role == NodeRole.Follower && s.Nodes[0].CurrentTerm == 2, "A crashes again");
-        state = Pick(state, static s => s.Nodes[1].Role == NodeRole.Follower && s.Nodes[0].Role == NodeRole.Follower && s.Nodes[2].Role == NodeRole.Follower, "B crashes with committed entry retained");
+        state = Pick(
+            state,
+            static s => s.Nodes[1].Role == NodeRole.Follower && s.Nodes[0].Role == NodeRole.Follower && s.Nodes[2].Role == NodeRole.Follower,
+            "B crashes with committed entry retained");
         if (higherCandidate)
         {
             state = Pick(state, static s => s.Nodes[2].Role == NodeRole.Candidate && s.Nodes[2].CurrentTerm == 3, "C loses term three");

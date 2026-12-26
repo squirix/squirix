@@ -54,9 +54,7 @@ public sealed class ReplicaOperationFingerprintsTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync(
             Oracle(ReplicaMutationKinds.Update, ServerWireMapping.CacheValueToWire<StoredValue>(default).ToByteArray(), operationId, cacheName, key),
             ReplicaOperationFingerprints.Update(operationId, cacheName, key, default));
-        await SequenceAssert.EqualAsync(
-            Oracle(ReplicaMutationKinds.Remove, [], operationId, cacheName, key),
-            ReplicaOperationFingerprints.Remove(operationId, cacheName, key));
+        await SequenceAssert.EqualAsync(Oracle(ReplicaMutationKinds.Remove, [], operationId, cacheName, key), ReplicaOperationFingerprints.Remove(operationId, cacheName, key));
         await SequenceAssert.EqualAsync(
             Oracle(ReplicaMutationKinds.RemoveExpiration, [], operationId, cacheName, key),
             ReplicaOperationFingerprints.RemoveExpiration(operationId, cacheName, key));

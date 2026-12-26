@@ -24,30 +24,61 @@ public sealed class GroupOutcomeByteRestoreTests : ServerUnitTestBase
     /// <summary>An age past the minimum retention.</summary>
     private static readonly TimeSpan Old = Floor + TimeSpan.FromSeconds(1);
 
-    /// <summary>A store restored from a snapshot holds the outcomes and the bytes of the store that exported it, and evicts in the same order.</summary>
+    /// <summary>A byte bound set in the options must hold an outcome and stay below the snapshot limit.</summary>
+    /// <param name="bound">The byte bound set.</param>
     [Test]
-    public async Task RestoreMatchesLiveState()
+    [Arguments(1L)]
+    [Arguments(4096L)]
+    [Arguments(8192L)]
+    public void OptionsBoundPastSnapshotIsRejected(long bound)
+    {
+        var options = new FollowerLogOptions
+        {
+            ShutdownTimeProvider = TimeProvider.System,
+            TimeProvider = TimeProvider.System,
+            MaxSnapshotBytes = 4096,
+            IdempotencyMaxOutcomeBytes = bound,
+        };
+
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(options, static set => _ = set.ResolveIdempotencyMaxOutcomeBytes());
+    }
+
+    /// <summary>Without a byte bound set, the options derive one from the snapshot limit, and turn it off only on request.</summary>
+    /// <param name="maxSnapshotBytes">The snapshot limit.</param>
+    /// <param name="setBound">The byte bound set, or <see langword="null" />.</param>
+    /// <param name="expected">The byte bound the log gets.</param>
+    [Test]
+    [Arguments(GroupSnapshotStore.DefaultMaxSnapshotBytes, null, GroupIdempotencyState.DefaultMaxOutcomeBytes)]
+    [Arguments(8192, null, 6144L)]
+    [Arguments(64, null, GroupSnapshotStore.MinOutcomeEncodedLength)]
+    [Arguments(8192, long.MaxValue, long.MaxValue)]
+    public async Task OptionsDeriveBoundFromSnapshot(int maxSnapshotBytes, long? setBound, long expected)
+    {
+        var options = new FollowerLogOptions
+        {
+            ShutdownTimeProvider = TimeProvider.System,
+            TimeProvider = TimeProvider.System,
+            MaxSnapshotBytes = maxSnapshotBytes,
+            IdempotencyMaxOutcomeBytes = setBound,
+        };
+
+        _ = await Assert.That(options.ResolveIdempotencyMaxOutcomeBytes()).IsEqualTo(expected);
+    }
+
+    /// <summary>A rebuilt outcome too large for the whole byte bound is restored when it is the newest, and the read stops at the next older one.</summary>
+    [Test]
+    public async Task RebuildKeepsNewestOversizedAlone()
     {
         var clock = new FakeTimeProvider(Epoch);
-        var live = Bounded(clock);
-        for (var i = 1; i <= OutcomesInBound; i++)
-        {
-            Resolve(live, Id(i), Convert.ToUInt64(i), PayloadBytes);
-            clock.Advance(TimeSpan.FromSeconds(10));
-        }
+        var state = Bounded(clock);
+        state.BeginOutcomeRebuild();
 
-        var outcomes = live.ExportResolved(out var capturedUtc);
-        var restored = Bounded(clock);
-        restored.RestoreFromSnapshot(outcomes, capturedUtc, []);
-        clock.Advance(Floor);
-        Resolve(live, Id(4), 4UL, PayloadBytes);
-        Resolve(restored, Id(4), 4UL, PayloadBytes);
+        var oversized = state.RestoreOutcome(Outcome(clock, Id(2), 2UL, OversizedPayload), Old);
+        var older = state.RestoreOutcome(Outcome(clock, Id(1), 1UL, PayloadBytes), Old);
+        state.MarkOutcomesRebuilt();
 
-        _ = await Assert.That(restored.OutcomeBytes).IsEqualTo(live.OutcomeBytes);
-        for (var i = 1; i <= OutcomesInBound + 1; i++)
-            _ = await Assert.That(Lookup(restored, Id(i))).IsEqualTo(Lookup(live, Id(i)));
-
-        _ = await Assert.That(Lookup(restored, Id(1))).IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That((oversized, older)).IsEqualTo((GroupOutcomeRestoreResult.Restored, GroupOutcomeRestoreResult.Full));
+        _ = await Assert.That(Lookup(state, Id(2))).IsEqualTo(GroupIdempotencyLookup.Found);
     }
 
     /// <summary>A rebuild read newest first keeps the newest outcomes past the minimum retention that fit, and refuses the next without evicting.</summary>
@@ -101,28 +132,6 @@ public sealed class GroupOutcomeByteRestoreTests : ServerUnitTestBase
         _ = await Assert.That(state.OutcomeBytes).IsEqualTo(OutcomeSize * (snapshotKept ? OutcomesInBound + 1 : OutcomesInBound));
     }
 
-    /// <summary>At a shared index, eviction stops at the same young outcome as the previous sorted queue.</summary>
-    [Test]
-    public async Task TiedIndexKeepsOldEvictionOrder()
-    {
-        var clock = new FakeTimeProvider(Epoch);
-        var state = Bounded(clock);
-        var first = Outcome(clock, Id(1), 1UL, PayloadBytes);
-        var third = Outcome(clock, Id(3), 1UL, PayloadBytes);
-        clock.Advance(Floor);
-        var second = Outcome(clock, Id(2), 1UL, PayloadBytes);
-        state.RestoreFromSnapshot([first, second, third], clock.GetUtcNow().UtcDateTime, []);
-        state.BeginOutcomeRebuild();
-
-        var result = state.RestoreOutcome(Outcome(clock, Id(4), 4UL, PayloadBytes * 2), TimeSpan.Zero);
-
-        _ = await Assert.That(result).IsEqualTo(GroupOutcomeRestoreResult.Restored);
-        _ = await Assert.That(Lookup(state, Id(1))).IsEqualTo(GroupIdempotencyLookup.Miss);
-        _ = await Assert.That(Lookup(state, Id(2))).IsEqualTo(GroupIdempotencyLookup.Found);
-        _ = await Assert.That(Lookup(state, Id(3))).IsEqualTo(GroupIdempotencyLookup.Found);
-        _ = await Assert.That(Lookup(state, Id(4))).IsEqualTo(GroupIdempotencyLookup.Found);
-    }
-
     /// <summary>A rebuilt outcome older than the minimum retention that the pins leave no room for is refused before any older outcome is evicted.</summary>
     [Test]
     public async Task RebuildRefusesWhenPinsFillBound()
@@ -142,63 +151,6 @@ public sealed class GroupOutcomeByteRestoreTests : ServerUnitTestBase
 
         _ = await Assert.That(rebuilt).IsEqualTo(GroupOutcomeRestoreResult.Full);
         _ = await Assert.That(Lookup(state, Id(1))).IsEqualTo(GroupIdempotencyLookup.Found);
-    }
-
-    /// <summary>Without a byte bound set, the options derive one from the snapshot limit, and turn it off only on request.</summary>
-    /// <param name="maxSnapshotBytes">The snapshot limit.</param>
-    /// <param name="setBound">The byte bound set, or <see langword="null" />.</param>
-    /// <param name="expected">The byte bound the log gets.</param>
-    [Test]
-    [Arguments(GroupSnapshotStore.DefaultMaxSnapshotBytes, null, GroupIdempotencyState.DefaultMaxOutcomeBytes)]
-    [Arguments(8192, null, 6144L)]
-    [Arguments(64, null, GroupSnapshotStore.MinOutcomeEncodedLength)]
-    [Arguments(8192, long.MaxValue, long.MaxValue)]
-    public async Task OptionsDeriveBoundFromSnapshot(int maxSnapshotBytes, long? setBound, long expected)
-    {
-        var options = new FollowerLogOptions
-        {
-            ShutdownTimeProvider = TimeProvider.System,
-            TimeProvider = TimeProvider.System,
-            MaxSnapshotBytes = maxSnapshotBytes,
-            IdempotencyMaxOutcomeBytes = setBound,
-        };
-
-        _ = await Assert.That(options.ResolveIdempotencyMaxOutcomeBytes()).IsEqualTo(expected);
-    }
-
-    /// <summary>A rebuilt outcome too large for the whole byte bound is restored when it is the newest, and the read stops at the next older one.</summary>
-    [Test]
-    public async Task RebuildKeepsNewestOversizedAlone()
-    {
-        var clock = new FakeTimeProvider(Epoch);
-        var state = Bounded(clock);
-        state.BeginOutcomeRebuild();
-
-        var oversized = state.RestoreOutcome(Outcome(clock, Id(2), 2UL, OversizedPayload), Old);
-        var older = state.RestoreOutcome(Outcome(clock, Id(1), 1UL, PayloadBytes), Old);
-        state.MarkOutcomesRebuilt();
-
-        _ = await Assert.That((oversized, older)).IsEqualTo((GroupOutcomeRestoreResult.Restored, GroupOutcomeRestoreResult.Full));
-        _ = await Assert.That(Lookup(state, Id(2))).IsEqualTo(GroupIdempotencyLookup.Found);
-    }
-
-    /// <summary>A byte bound set in the options must hold an outcome and stay below the snapshot limit.</summary>
-    /// <param name="bound">The byte bound set.</param>
-    [Test]
-    [Arguments(1L)]
-    [Arguments(4096L)]
-    [Arguments(8192L)]
-    public void OptionsBoundPastSnapshotIsRejected(long bound)
-    {
-        var options = new FollowerLogOptions
-        {
-            ShutdownTimeProvider = TimeProvider.System,
-            TimeProvider = TimeProvider.System,
-            MaxSnapshotBytes = 4096,
-            IdempotencyMaxOutcomeBytes = bound,
-        };
-
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(options, static set => _ = set.ResolveIdempotencyMaxOutcomeBytes());
     }
 
     /// <summary>
@@ -261,5 +213,53 @@ public sealed class GroupOutcomeByteRestoreTests : ServerUnitTestBase
         {
             _ = await Assert.That(outcomes[^1]).IsEqualTo(GroupCompactionOutcome.SnapshotTooLarge);
         }
+    }
+
+    /// <summary>A store restored from a snapshot holds the outcomes and the bytes of the store that exported it, and evicts in the same order.</summary>
+    [Test]
+    public async Task RestoreMatchesLiveState()
+    {
+        var clock = new FakeTimeProvider(Epoch);
+        var live = Bounded(clock);
+        for (var i = 1; i <= OutcomesInBound; i++)
+        {
+            Resolve(live, Id(i), Convert.ToUInt64(i), PayloadBytes);
+            clock.Advance(TimeSpan.FromSeconds(10));
+        }
+
+        var outcomes = live.ExportResolved(out var capturedUtc);
+        var restored = Bounded(clock);
+        restored.RestoreFromSnapshot(outcomes, capturedUtc, []);
+        clock.Advance(Floor);
+        Resolve(live, Id(4), 4UL, PayloadBytes);
+        Resolve(restored, Id(4), 4UL, PayloadBytes);
+
+        _ = await Assert.That(restored.OutcomeBytes).IsEqualTo(live.OutcomeBytes);
+        for (var i = 1; i <= OutcomesInBound + 1; i++)
+            _ = await Assert.That(Lookup(restored, Id(i))).IsEqualTo(Lookup(live, Id(i)));
+
+        _ = await Assert.That(Lookup(restored, Id(1))).IsEqualTo(GroupIdempotencyLookup.Miss);
+    }
+
+    /// <summary>At a shared index, eviction stops at the same young outcome as the previous sorted queue.</summary>
+    [Test]
+    public async Task TiedIndexKeepsOldEvictionOrder()
+    {
+        var clock = new FakeTimeProvider(Epoch);
+        var state = Bounded(clock);
+        var first = Outcome(clock, Id(1), 1UL, PayloadBytes);
+        var third = Outcome(clock, Id(3), 1UL, PayloadBytes);
+        clock.Advance(Floor);
+        var second = Outcome(clock, Id(2), 1UL, PayloadBytes);
+        state.RestoreFromSnapshot([first, second, third], clock.GetUtcNow().UtcDateTime, []);
+        state.BeginOutcomeRebuild();
+
+        var result = state.RestoreOutcome(Outcome(clock, Id(4), 4UL, PayloadBytes * 2), TimeSpan.Zero);
+
+        _ = await Assert.That(result).IsEqualTo(GroupOutcomeRestoreResult.Restored);
+        _ = await Assert.That(Lookup(state, Id(1))).IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That(Lookup(state, Id(2))).IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(Lookup(state, Id(3))).IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(Lookup(state, Id(4))).IsEqualTo(GroupIdempotencyLookup.Found);
     }
 }

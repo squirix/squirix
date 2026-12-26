@@ -70,7 +70,11 @@ public sealed class UnseededMemberTests : NodeIntegrationTestBase
         await cluster.StopNodeAsync(WipedCluster.OwnerId);
         var wiped = await cluster.StartWipedNodeAsync(Follower, cancellationToken);
 
-        await ledger.HoldsAsync(static observed => observed.Term == 0UL, WipedCluster.Timing.Round * 2, "no node leads the group without the vote of the unseeded copy", cancellationToken);
+        await ledger.HoldsAsync(
+            static observed => observed.Term == 0UL,
+            WipedCluster.Timing.Round * 2,
+            "no node leads the group without the vote of the unseeded copy",
+            cancellationToken);
         _ = await cluster.StartNodeAsync(WipedCluster.OwnerId, WipedCluster.Options(scope, true, null, false), cancellationToken);
         var (leader, term) = await ledger.LeaderAsync(Survivors, 0UL, "the returned owner and its peer elect a leader", cancellationToken);
 
@@ -91,7 +95,11 @@ public sealed class UnseededMemberTests : NodeIntegrationTestBase
         var owner = cluster[WipedCluster.OwnerId];
         var key = owner.FindKeyOwnedBy(WipedCluster.CacheName, WipedCluster.OwnerId);
         var cache = owner.GetCache<StoredValue>(WipedCluster.CacheName);
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(WipedCluster.CacheName, key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("before"), Version = 1 }, cancellationToken);
+        await cache.SetEntryAsync(
+            Guid.NewGuid().ToString("N"),
+            new CacheKey(WipedCluster.CacheName, key),
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("before"), Version = 1 },
+            cancellationToken);
 
         var wiped = await cluster.RestartWipedNodeAsync(Follower, cancellationToken);
         var copy = await WipedCluster.AwaitRepairedCopyAsync(wiped, WipedCluster.OwnerId, WipedCluster.OwnerId, cancellationToken);
@@ -99,12 +107,17 @@ public sealed class UnseededMemberTests : NodeIntegrationTestBase
         var local = wiped.GetRequiredService<ICacheOwner<StoredValue>>();
         var cacheKey = new CacheKey(WipedCluster.CacheName, key);
         var repaired = local.GetValue(cacheKey, cancellationToken).Value;
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(WipedCluster.CacheName, key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("after"), Version = 2 }, cancellationToken);
+        await cache.SetEntryAsync(
+            Guid.NewGuid().ToString("N"),
+            new CacheKey(WipedCluster.CacheName, key),
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("after"), Version = 2 },
+            cancellationToken);
 
         _ = await Assert.That(copy.CurrentTerm).IsEqualTo(leader.CurrentTerm);
         _ = await Assert.That(StoredValueProbe.Text(repaired)).IsEqualTo("before");
         await (Local: local, Key: cacheKey).WaitUntilValueAsync(
-            static (state, token) => ValueTask.FromResult(string.Equals(Encoding.UTF8.GetString(state.Local.GetValue(state.Key, token).Value.Bytes), "after", StringComparison.Ordinal)),
+            static (state, token) =>
+                ValueTask.FromResult(string.Equals(Encoding.UTF8.GetString(state.Local.GetValue(state.Key, token).Value.Bytes), "after", StringComparison.Ordinal)),
             WipedCluster.Bound,
             cancellationToken);
     }
@@ -116,7 +129,13 @@ public sealed class UnseededMemberTests : NodeIntegrationTestBase
     private static async Task AssertVoteRefusedAsync(ITestNodeHost candidate, CancellationToken cancellationToken)
     {
         var own = await WipedCluster.Log(candidate, WipedCluster.OwnerId).GetStatusAsync(cancellationToken);
-        var header = new ReplicaRpcHeader(WipedCluster.OwnerId, own.TopologyFingerprint, own.ConfigurationGeneration, own.CurrentTerm + 2UL, WipedCluster.OwnerId, WipedCluster.OwnerId);
+        var header = new ReplicaRpcHeader(
+            WipedCluster.OwnerId,
+            own.TopologyFingerprint,
+            own.ConfigurationGeneration,
+            own.CurrentTerm + 2UL,
+            WipedCluster.OwnerId,
+            WipedCluster.OwnerId);
         var gateway = candidate.GetRequiredService<IReplicaVoteGateway>();
 
         var preVote = await gateway.PreVoteAsync(Follower, header, own.LastLogIndex, own.LastLogTerm, cancellationToken);

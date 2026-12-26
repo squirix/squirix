@@ -27,6 +27,7 @@ internal sealed class AsyncSemaphore : IDisposable
 
     /// <summary>The low bits count permits; queue and disposal flags close the same CAS word before fast callers can take them.</summary>
     private long _state;
+
     private Waiter? _tail;
 
     /// <summary>Initializes a new instance of the <see cref="AsyncSemaphore" /> class.</summary>
@@ -103,9 +104,7 @@ internal sealed class AsyncSemaphore : IDisposable
     /// wait faults it with <see cref="OperationCanceledException" />.
     /// </remarks>
     internal ValueTask WaitAsync(CancellationToken cancellationToken) =>
-        !cancellationToken.IsCancellationRequested && TryAcquire()
-            ? ValueTask.CompletedTask
-            : WaitQueuedAsync(cancellationToken);
+        !cancellationToken.IsCancellationRequested && TryAcquire() ? ValueTask.CompletedTask : WaitQueuedAsync(cancellationToken);
 
     private static void CancelWaiter(object? state, CancellationToken cancellationToken)
     {

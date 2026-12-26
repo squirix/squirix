@@ -20,9 +20,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Tools;
 
-if (args.Length != 2)
+if (args.Length is < 2 or > 3)
 {
-    await Console.Error.WriteLineAsync("Expected the manifest and artifact directory.".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await Console.Error.WriteLineAsync("Expected the manifest, artifact directory, and optional suite name.".AsMemory(), CancellationToken.None).ConfigureAwait(false);
     return 2;
 }
 
@@ -36,7 +36,7 @@ ConsoleCancelEventHandler interrupt = (_, eventArgs) =>
 Console.CancelKeyPress += interrupt;
 try
 {
-    return await RunAsync(args[0], args[1], stop.Token).ConfigureAwait(false);
+    return await RunAsync(args[0], args[1], args.Length == 3 ? args[2] : null, stop.Token).ConfigureAwait(false);
 }
 catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
     or InvalidOperationException or Win32Exception or TimeoutException or OperationCanceledException
@@ -52,11 +52,13 @@ finally
         await cancellation.ConfigureAwait(false);
 }
 
-static async Task<int> RunAsync(string manifestPath, string artifactsPath, CancellationToken cancellationToken)
+static async Task<int> RunAsync(string manifestPath, string artifactsPath, string? selectedSuite, CancellationToken cancellationToken)
 {
     var entryDirectory = AppContext.GetData("EntryPointFileDirectoryPath") as string ?? Path.Join(Environment.CurrentDirectory, "tools", "ci");
     var root = ResolveLinks(Path.Join(entryDirectory, "..", ".."));
     var manifest = await PerformanceComparison.LoadManifestAsync(manifestPath).ConfigureAwait(false);
+    var sourceSuites = manifest["suites"]!.AsArray();
+    var firstSuiteIndex = selectedSuite == null ? 0 : PerformanceComparison.SelectSuite(manifest, selectedSuite);
     var artifacts = ResolveLinks(artifactsPath);
     if (ContainsPath(artifacts, root))
         throw new InvalidDataException("Artifacts must not be a checkout or its ancestor.");
@@ -85,7 +87,8 @@ static async Task<int> RunAsync(string manifestPath, string artifactsPath, Cance
         registered = true;
         File.Copy(sdkPin, Path.Join(releaseRoot, "global.json"), true);
 
-        foreach (var suite in suites)
+        // Match the source tree used by the unsharded guard, including the other suites' shared sources.
+        foreach (var suite in sourceSuites)
         {
             var project = RepoPath(root, suite!["project"]!.GetValue<string>());
             var projectDirectory = Path.GetDirectoryName(project)!;
@@ -148,7 +151,7 @@ static async Task<int> RunAsync(string manifestPath, string artifactsPath, Cance
 
     async Task RunPairAsync(int index, JsonNode suite, int attempt, string output)
     {
-        var baselineFirst = (index % 2) == 0;
+        var baselineFirst = ((firstSuiteIndex + index) % 2) == 0;
         if ((attempt % 2) == 0)
             baselineFirst = !baselineFirst;
 

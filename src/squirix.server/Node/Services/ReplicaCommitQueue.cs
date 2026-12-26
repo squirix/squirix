@@ -6,12 +6,12 @@ namespace Squirix.Server.Node.Services;
 
 /// <summary>The writes of one replica group that wait for a commit batch, and the flag that says whether a leader is combining them.</summary>
 /// <remarks>
-/// <para>
-/// A write that finds no leader leads and is never queued; the others queue behind it. The leader takes the commit gate, forms one batch from the queue,
-/// commits it, and hands the role to the first request still queued, or clears the flag when there is none. Both the flag and the queue change under one
-/// lock, so a request is either queued behind a leader that is yet to hand over, or leads itself.
-/// </para>
-/// <para>Only the leader reads the head and removes it; the other callers add at the tail and cancel their own queued request.</para>
+///     <para>
+///     A write that finds no leader leads and is never queued; the others queue behind it. The leader takes the commit gate, forms one batch from the queue,
+///     commits it, and hands the role to the first request still queued, or clears the flag when there is none. Both the flag and the queue change under one
+///     lock, so a request is either queued behind a leader that is yet to hand over, or leads itself.
+///     </para>
+///     <para>Only the leader reads the head and removes it; the other callers add at the tail and cancel their own queued request.</para>
 /// </remarks>
 [ThreadSafe]
 internal sealed class ReplicaCommitQueue
@@ -21,6 +21,24 @@ internal sealed class ReplicaCommitQueue
     private bool _combining;
     private long _commitRounds;
     private long _committedEntries;
+
+    /// <summary>Gets a value indicating whether queued writes are waiting for the foreground commit path.</summary>
+    internal bool HasWaiters
+    {
+        get
+        {
+            lock (_sync)
+                return _queue.Count != 0;
+        }
+    }
+
+    /// <summary>Counts one commit round of a batch or of a single write.</summary>
+    /// <param name="entries">The number of writes the round carries.</param>
+    internal void CountRound(int entries)
+    {
+        _ = Interlocked.Increment(ref _commitRounds);
+        _ = Interlocked.Add(ref _committedEntries, entries);
+    }
 
     /// <summary>Adds a request: it leads when no leader exists, otherwise it queues.</summary>
     /// <param name="request">The request.</param>
@@ -57,26 +75,6 @@ internal sealed class ReplicaCommitQueue
         }
     }
 
-    /// <summary>Takes every queued request that is not canceled, for a leader that found the group disposed, and clears the leadership.</summary>
-    /// <returns>The taken requests, in arrival order.</returns>
-    /// <remarks>A request a leader already took is dropped from the queue without being returned: that leader decides it.</remarks>
-    internal List<ReplicaCommitRequestBase> TakeAll()
-    {
-        lock (_sync)
-        {
-            var taken = new List<ReplicaCommitRequestBase>(_queue.Count);
-            while (_queue.Count > 0)
-            {
-                var head = RemoveFirstLocked();
-                if (head.TryTake())
-                    taken.Add(head);
-            }
-
-            _combining = false;
-            return taken;
-        }
-    }
-
     /// <summary>Reads the first queued request that is not canceled, dropping the canceled ones before it.</summary>
     /// <returns>The head, or <see langword="null" /> when the queue holds no live request.</returns>
     /// <remarks>The head stays queued until <see cref="RemoveHead" />.</remarks>
@@ -94,6 +92,25 @@ internal sealed class ReplicaCommitQueue
             }
 
             return null;
+        }
+    }
+
+    /// <summary>Reads the number of commit rounds and the number of writes they carried; a round is one batch or one single commit.</summary>
+    /// <returns>The totals.</returns>
+    /// <remarks>Written under the commit gate; read cross-thread by diagnostics.</remarks>
+    internal (long Rounds, long Entries) ReadRoundTotals() => (Interlocked.Read(ref _commitRounds), Interlocked.Read(ref _committedEntries));
+
+    /// <summary>Unlinks a canceled request without waiting for the current batch.</summary>
+    /// <param name="request">The request whose caller finished waiting.</param>
+    internal void RemoveCanceled(ReplicaCommitRequestBase request)
+    {
+        lock (_sync)
+        {
+            if (!request.IsCanceled() || request.QueueNode is not { } node || node.List != _queue)
+                return;
+
+            _queue.Remove(node);
+            request.QueueNode = null;
         }
     }
 
@@ -127,32 +144,25 @@ internal sealed class ReplicaCommitQueue
         }
     }
 
-    /// <summary>Unlinks a canceled request without waiting for the current batch.</summary>
-    /// <param name="request">The request whose caller finished waiting.</param>
-    internal void RemoveCanceled(ReplicaCommitRequestBase request)
+    /// <summary>Takes every queued request that is not canceled, for a leader that found the group disposed, and clears the leadership.</summary>
+    /// <returns>The taken requests, in arrival order.</returns>
+    /// <remarks>A request a leader already took is dropped from the queue without being returned: that leader decides it.</remarks>
+    internal List<ReplicaCommitRequestBase> TakeAll()
     {
         lock (_sync)
         {
-            if (!request.IsCanceled() || request.QueueNode is not { } node || node.List != _queue)
-                return;
+            var taken = new List<ReplicaCommitRequestBase>(_queue.Count);
+            while (_queue.Count > 0)
+            {
+                var head = RemoveFirstLocked();
+                if (head.TryTake())
+                    taken.Add(head);
+            }
 
-            _queue.Remove(node);
-            request.QueueNode = null;
+            _combining = false;
+            return taken;
         }
     }
-
-    /// <summary>Counts one commit round of a batch or of a single write.</summary>
-    /// <param name="entries">The number of writes the round carries.</param>
-    internal void CountRound(int entries)
-    {
-        _ = Interlocked.Increment(ref _commitRounds);
-        _ = Interlocked.Add(ref _committedEntries, entries);
-    }
-
-    /// <summary>Reads the number of commit rounds and the number of writes they carried; a round is one batch or one single commit.</summary>
-    /// <returns>The totals.</returns>
-    /// <remarks>Written under the commit gate; read cross-thread by diagnostics.</remarks>
-    internal (long Rounds, long Entries) ReadRoundTotals() => (Interlocked.Read(ref _commitRounds), Interlocked.Read(ref _committedEntries));
 
     private ReplicaCommitRequestBase RemoveFirstLocked()
     {

@@ -43,8 +43,9 @@ internal sealed class WireMutation
     /// <param name="cacheName">The cache name.</param>
     /// <returns>The canonical name the wire contract carries.</returns>
     /// <exception cref="ArgumentException"><paramref name="cacheName" /> is not a valid cache name.</exception>
-    internal static string Canonical(string cacheName) =>
-        ServerCacheName.TryParsePublic(cacheName, out var canonical) ? canonical : throw new ArgumentException($"'{cacheName}' is not a valid cache name.", nameof(cacheName));
+    internal static string Canonical(string cacheName) => ServerCacheName.TryParsePublic(cacheName, out var canonical)
+        ? canonical
+        : throw new ArgumentException($"'{cacheName}' is not a valid cache name.", nameof(cacheName));
 
     /// <summary>Builds a GetOrAdd under a new operation identifier.</summary>
     /// <param name="cacheName">The cache name.</param>
@@ -73,8 +74,7 @@ internal sealed class WireMutation
     /// <param name="deadline">The point in time, in UTC, by which the call must end.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>A task whose result is the answer of the node; it fails with the status of the call.</returns>
-    internal Task<WireOutcome> SendAsync(CacheWireClient client, DateTime deadline, CancellationToken cancellationToken) =>
-        _send(client, deadline, cancellationToken);
+    internal Task<WireOutcome> SendAsync(CacheWireClient client, DateTime deadline, CancellationToken cancellationToken) => _send(client, deadline, cancellationToken);
 
     private static async Task<WireOutcome> AddIfAbsentAsync(CacheWireClient client, TryAddEntryAsyncRequest request, DateTime deadline, CancellationToken cancellationToken)
     {

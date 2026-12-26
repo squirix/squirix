@@ -12,22 +12,25 @@ internal static class CacheValueWire
     /// <summary>The largest scalar JSON text written to the stack; longer values fall back to a heap array.</summary>
     internal const int StackScalarJsonBytes = 256;
 
-    private const int MaxEscapedRuneBytes = 6;
-
     private const byte Backspace = 0x62;
     private const byte CarriageReturn = 0x72;
     private const byte FormFeed = 0x66;
     private const byte LineFeed = 0x6E;
+
+    private const int MaxEscapedRuneBytes = 6;
     private const byte Quote = 0x22;
     private const byte ReverseSolidus = 0x5C;
     private const byte Tab = 0x74;
     private const byte UnicodeEscape = 0x75;
     private const byte ZeroDigit = 0x30;
 
-    private static ReadOnlySpan<byte> NullJson => "null"u8;
-    private static ReadOnlySpan<byte> TrueJson => "true"u8;
     private static ReadOnlySpan<byte> FalseJson => "false"u8;
+
     private static ReadOnlySpan<byte> HexDigits => "0123456789abcdef"u8;
+
+    private static ReadOnlySpan<byte> NullJson => "null"u8;
+
+    private static ReadOnlySpan<byte> TrueJson => "true"u8;
 
     /// <summary>Builds an opaque binary wire value with an owned copy of the source.</summary>
     /// <param name="bytes">The source bytes, which the caller may reuse after this method returns.</param>
@@ -53,10 +56,6 @@ internal static class CacheValueWire
     /// <returns>A value of the JSON kind over <paramref name="json" />.</returns>
     internal static CacheValue FromJson(ReadOnlyMemory<byte> json) => new() { JsonUtf8 = json };
 
-    /// <summary>Builds the wire form of a null value.</summary>
-    /// <returns>A value of the null kind.</returns>
-    internal static CacheValue Null() => new() { NullValue = NullValue.NullValue };
-
     /// <summary>Measures the JSON text of a scalar wire value.</summary>
     /// <param name="value">A value of a scalar kind or of the null kind.</param>
     /// <returns>The exact number of UTF-8 bytes <see cref="WriteScalarJson" /> writes.</returns>
@@ -70,6 +69,10 @@ internal static class CacheValueWire
         CacheValue.KindOneofCase.NullValue => NullJson.Length,
         _ => throw new ArgumentOutOfRangeException(nameof(value), value.KindCase, "The cache value has no scalar kind."),
     };
+
+    /// <summary>Builds the wire form of a null value.</summary>
+    /// <returns>A value of the null kind.</returns>
+    internal static CacheValue Null() => new() { NullValue = NullValue.NullValue };
 
     /// <summary>Writes a scalar wire value as JSON text, so a reader of another type can deserialize it.</summary>
     /// <param name="value">A value of a scalar kind or of the null kind.</param>
@@ -90,72 +93,6 @@ internal static class CacheValueWire
     /// <param name="element">A defined element.</param>
     /// <returns>A copy of the element text that the element document may release safely.</returns>
     private static ReadOnlyMemory<byte> ElementJson(JsonElement element) => WireReader.CopyBytes(JsonMarshal.GetRawUtf8Value(element));
-
-    private static int GetStringJsonLength(string text)
-    {
-        var total = GetEscapedLength(text) + 2;
-        return total <= int.MaxValue
-            ? Convert.ToInt32(total)
-            : throw new ArgumentOutOfRangeException(nameof(text), "The string is too large for a JSON cache value.");
-    }
-
-    private static long GetEscapedLength(string text)
-    {
-        Span<byte> scratch = stackalloc byte[MaxEscapedRuneBytes];
-        long length = 0;
-        foreach (var rune in text.EnumerateRunes())
-            length += EncodeRune(scratch, rune);
-
-        return length;
-    }
-
-    private static int MeasureDouble(double value)
-    {
-        Span<byte> text = stackalloc byte[32];
-        return FormatDouble(value, text);
-    }
-
-    private static int MeasureInt64(long value)
-    {
-        Span<byte> text = stackalloc byte[20];
-        return FormatInt64(value, text);
-    }
-
-    private static int WriteDouble(double value, Span<byte> destination) => FormatDouble(value, destination);
-
-    private static int FormatDouble(double value, Span<byte> destination)
-    {
-        if (!double.IsFinite(value))
-            throw new ArgumentOutOfRangeException(nameof(value), value, "The value is not a finite JSON number.");
-
-        _ = Utf8Formatter.TryFormat(value, destination, out var written);
-        return written;
-    }
-
-    private static int WriteInt64(long value, Span<byte> destination) => FormatInt64(value, destination);
-
-    private static int FormatInt64(long value, Span<byte> destination)
-    {
-        _ = Utf8Formatter.TryFormat(value, destination, out var written);
-        return written;
-    }
-
-    private static int WriteLiteral(ReadOnlySpan<byte> literal, Span<byte> destination)
-    {
-        literal.CopyTo(destination);
-        return literal.Length;
-    }
-
-    private static int WriteString(string text, Span<byte> destination)
-    {
-        var position = 0;
-        destination[position++] = Quote;
-        foreach (var rune in text.EnumerateRunes())
-            position += EncodeRune(destination[position..], rune);
-
-        destination[position++] = Quote;
-        return position;
-    }
 
     private static int EncodeRune(Span<byte> destination, Rune rune)
     {
@@ -185,11 +122,75 @@ internal static class CacheValueWire
         }
     }
 
+    private static int FormatDouble(double value, Span<byte> destination)
+    {
+        if (!double.IsFinite(value))
+            throw new ArgumentOutOfRangeException(nameof(value), value, "The value is not a finite JSON number.");
+
+        _ = Utf8Formatter.TryFormat(value, destination, out var written);
+        return written;
+    }
+
+    private static int FormatInt64(long value, Span<byte> destination)
+    {
+        _ = Utf8Formatter.TryFormat(value, destination, out var written);
+        return written;
+    }
+
+    private static long GetEscapedLength(string text)
+    {
+        Span<byte> scratch = stackalloc byte[MaxEscapedRuneBytes];
+        long length = 0;
+        foreach (var rune in text.EnumerateRunes())
+            length += EncodeRune(scratch, rune);
+
+        return length;
+    }
+
+    private static int GetStringJsonLength(string text)
+    {
+        var total = GetEscapedLength(text) + 2;
+        return total <= int.MaxValue ? Convert.ToInt32(total) : throw new ArgumentOutOfRangeException(nameof(text), "The string is too large for a JSON cache value.");
+    }
+
+    private static int MeasureDouble(double value)
+    {
+        Span<byte> text = stackalloc byte[32];
+        return FormatDouble(value, text);
+    }
+
+    private static int MeasureInt64(long value)
+    {
+        Span<byte> text = stackalloc byte[20];
+        return FormatInt64(value, text);
+    }
+
+    private static int WriteDouble(double value, Span<byte> destination) => FormatDouble(value, destination);
+
     private static int WriteEscape(Span<byte> destination, byte escaped)
     {
         destination[0] = ReverseSolidus;
         destination[1] = escaped;
         return 2;
+    }
+
+    private static int WriteInt64(long value, Span<byte> destination) => FormatInt64(value, destination);
+
+    private static int WriteLiteral(ReadOnlySpan<byte> literal, Span<byte> destination)
+    {
+        literal.CopyTo(destination);
+        return literal.Length;
+    }
+
+    private static int WriteString(string text, Span<byte> destination)
+    {
+        var position = 0;
+        destination[position++] = Quote;
+        foreach (var rune in text.EnumerateRunes())
+            position += EncodeRune(destination[position..], rune);
+
+        destination[position++] = Quote;
+        return position;
     }
 
     private static int WriteUnicodeEscape(Span<byte> destination, int value)

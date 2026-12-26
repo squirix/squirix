@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Core;
@@ -42,17 +43,18 @@ internal static class ServerWireMapping
         var present = RequireValue(wire);
         if (typeof(T) != typeof(StoredValue))
             return ReadTyped<T>(present);
-        var stored = FromWire(present);
+        var stored = present.OwnedJsonValue is { } json ? StoredValue.FromOwnedJson(json) : FromWire(present);
         return Unsafe.As<StoredValue, T>(ref stored);
     }
 
     internal static NodeCacheEntry<T> MapFromWire<T>(this RpcEntry? entry) => entry.GetValueOrDefault().MapFromWire<T>();
 
-    internal static NodeCacheEntry<T> MapFromWire<T>(this in RpcEntry entry) => new()
+    internal static NodeCacheEntry<T> MapFromWire<T>(this in RpcEntry entry, ReplicaEntryVersion? expectedVersion = null) => new()
     {
         Value = MapCacheValue<T>(entry.Value),
         ExpiresUtc = entry.ExpiresUtc,
         Expiration = entry.Expiration,
+        ExpectedVersion = expectedVersion,
     };
 
     internal static RpcEntry MapToWire<T>(this NodeCacheEntry<T> e, bool includeDeadline = true) => new()
@@ -93,6 +95,18 @@ internal static class ServerWireMapping
         return DeserializeJson<T>(buffer[..written]);
     }
 
+    private static StoredValue FromWire(CacheValue value) => value.KindCase switch
+    {
+        CacheValue.KindOneofCase.NullValue => default,
+        CacheValue.KindOneofCase.BoolValue => StoredValue.FromBoolean(value.BoolValue),
+        CacheValue.KindOneofCase.Int64Value => StoredValue.FromInteger(value.Int64Value),
+        CacheValue.KindOneofCase.DoubleValue => StoredValue.FromDouble(value.DoubleValue),
+        CacheValue.KindOneofCase.StringValue => StoredValue.FromText(value.EncodedText ?? Encoding.UTF8.GetBytes(value.StringValue)),
+        CacheValue.KindOneofCase.BinaryValue => StoredValue.FromBinary(value.OwnedBinaryValue ?? value.BinaryValue.ToArray()),
+        CacheValue.KindOneofCase.JsonUtf8 => StoredValue.FromJson(value.JsonUtf8),
+        _ => throw new ServerCallException(FrameStatus.InvalidArgument, MissingValueDetail),
+    };
+
     private static long NarrowIntegerToInt64<T>(T value) => value switch
     {
         sbyte number => number,
@@ -107,6 +121,22 @@ internal static class ServerWireMapping
         ? CastReference<T, byte[]>(wire.BinaryValue.ToArray())
         : throw new ServerCallException(FrameStatus.InvalidArgument, IncompatibleBinaryDetail);
 
+    private static T? ReadTyped<T>(CacheValue wire) => TryReadExactPrimitive(wire, out T? exact)
+        ? exact
+        : wire.KindCase switch
+        {
+            CacheValue.KindOneofCase.NullValue => default,
+            CacheValue.KindOneofCase.BinaryValue => ReadBinary<T>(wire),
+            CacheValue.KindOneofCase.JsonUtf8 => DeserializeJson<T>(wire.JsonUtf8.Span),
+            CacheValue.KindOneofCase.StringValue or CacheValue.KindOneofCase.BoolValue or CacheValue.KindOneofCase.Int64Value or CacheValue.KindOneofCase.DoubleValue =>
+                DeserializeScalar<T>(wire),
+            _ => throw new ServerCallException(FrameStatus.InvalidArgument, MissingValueDetail),
+        };
+
+    private static CacheValue RequireValue(CacheValue? wire) => wire == null || wire.KindCase == CacheValue.KindOneofCase.None
+        ? throw new ServerCallException(FrameStatus.InvalidArgument, MissingValueDetail)
+        : wire;
+
     private static CacheValue ToWire(in StoredValue value) => value.Kind switch
     {
         StoredValueKind.Null => CacheValueWire.Null(),
@@ -120,33 +150,6 @@ internal static class ServerWireMapping
         StoredValueKind.Json => CacheValueWire.FromJson(value.Memory),
         _ => throw new InvalidOperationException("Invalid stored cache value."),
     };
-
-    private static StoredValue FromWire(CacheValue value) => value.KindCase switch
-    {
-        CacheValue.KindOneofCase.NullValue => default,
-        CacheValue.KindOneofCase.BoolValue => StoredValue.FromBoolean(value.BoolValue),
-        CacheValue.KindOneofCase.Int64Value => StoredValue.FromInteger(value.Int64Value),
-        CacheValue.KindOneofCase.DoubleValue => StoredValue.FromDouble(value.DoubleValue),
-        CacheValue.KindOneofCase.StringValue => StoredValue.FromText(value.EncodedText ?? System.Text.Encoding.UTF8.GetBytes(value.StringValue)),
-        CacheValue.KindOneofCase.BinaryValue => StoredValue.FromBinary(value.OwnedBinaryValue ?? value.BinaryValue.ToArray()),
-        CacheValue.KindOneofCase.JsonUtf8 => StoredValue.FromJson(value.JsonUtf8),
-        _ => throw new ServerCallException(FrameStatus.InvalidArgument, MissingValueDetail),
-    };
-
-    private static T? ReadTyped<T>(CacheValue wire) => TryReadExactPrimitive(wire, out T? exact)
-        ? exact
-        : wire.KindCase switch
-        {
-            CacheValue.KindOneofCase.NullValue => default,
-            CacheValue.KindOneofCase.BinaryValue => ReadBinary<T>(wire),
-            CacheValue.KindOneofCase.JsonUtf8 => DeserializeJson<T>(wire.JsonUtf8.Span),
-            CacheValue.KindOneofCase.StringValue or CacheValue.KindOneofCase.BoolValue or CacheValue.KindOneofCase.Int64Value or CacheValue.KindOneofCase.DoubleValue =>
-                DeserializeScalar<T>(wire),
-            _ => throw new ServerCallException(FrameStatus.InvalidArgument, MissingValueDetail),
-        };
-
-    private static CacheValue RequireValue(CacheValue? wire) =>
-        wire == null || wire.KindCase == CacheValue.KindOneofCase.None ? throw new ServerCallException(FrameStatus.InvalidArgument, MissingValueDetail) : wire;
 
     private static bool TryReadExactPrimitive<T>(CacheValue wire, out T? decoded)
     {

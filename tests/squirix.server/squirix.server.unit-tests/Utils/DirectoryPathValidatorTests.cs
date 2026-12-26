@@ -73,8 +73,7 @@ public sealed class DirectoryPathValidatorTests : ServerUnitTestBase
     public async Task ResolveDirRejectsBaseEscape()
     {
         using var dir = new TempDirectory("squirix-dirpath-escape");
-        var parent = Directory.GetParent(dir);
-        _ = await Assert.That(parent).IsNotNull();
+        var parent = await Assert.That(Directory.GetParent(dir)).IsNotNull();
         var outside = Path.Join(parent.FullName, NodeInvariantIndexStrings.FormatPrefixedGuidN("squirix-dirpath-outside-"));
         _ = NodeExceptionAssert.For<UnauthorizedAccessException>().Throws(
             outside,

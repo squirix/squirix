@@ -23,6 +23,16 @@ internal sealed class ReplicaLogIndexSequencer : IDisposable
 
     public void Dispose() => _gate.Dispose();
 
+    internal void Complete(ulong index, int count = 1)
+    {
+        if (index != _nextIndex)
+            throw new InvalidOperationException("Replica log-index reservation no longer matches the next index.");
+        if (ulong.CreateChecked(count) > ulong.MaxValue - _nextIndex)
+            throw new InvalidOperationException("Replica log index is exhausted.");
+
+        _nextIndex += ulong.CreateChecked(count);
+    }
+
     internal ValueTask<ReplicaIndexReservation> ReserveAsync(CancellationToken cancellationToken) => ReserveAsync(1, cancellationToken);
 
     /// <summary>Reserves the next <paramref name="count" /> dense indexes, [next, next + count - 1], under one hold.</summary>
@@ -39,15 +49,5 @@ internal sealed class ReplicaLogIndexSequencer : IDisposable
             return new ReplicaIndexReservation(this, holder, _nextIndex, count);
         holder.Dispose();
         throw new InvalidOperationException("Replica log index is exhausted.");
-    }
-
-    internal void Complete(ulong index, int count = 1)
-    {
-        if (index != _nextIndex)
-            throw new InvalidOperationException("Replica log-index reservation no longer matches the next index.");
-        if (ulong.CreateChecked(count) > ulong.MaxValue - _nextIndex)
-            throw new InvalidOperationException("Replica log index is exhausted.");
-
-        _nextIndex += ulong.CreateChecked(count);
     }
 }

@@ -30,15 +30,6 @@ public class ReplicaFollowerSenderBenchmarks
         _sender = null;
     }
 
-    /// <summary>Creates the sender of a follower that accepts every request.</summary>
-    [GlobalSetup]
-    public void Setup()
-    {
-        var header = new ReplicaRpcHeader("n1", Fingerprint, 1, 1, "n1", "n1");
-        _sender = new ReplicaFollowerSender(new AcceptingGateway(), "n2", in header, 0, 0, TimeSpan.FromSeconds(5)) { TimeProvider = TimeProvider.System };
-        _index = 0;
-    }
-
     /// <summary>Sends one entry per request and waits for its acknowledgement.</summary>
     /// <returns>A task that completes when every entry is acknowledged.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the benchmark was not initialized.</exception>
@@ -53,6 +44,15 @@ public class ReplicaFollowerSenderBenchmarks
             var mutation = new PreparedReplicaMutation(identity, 1, index, new ReplicaMutationPayload(Payload, Payload, 4));
             _ = await sender.EnqueueAsync(mutation, index - 1, 1, index - 1).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Creates the sender of a follower that accepts every request.</summary>
+    [GlobalSetup]
+    public void Setup()
+    {
+        var header = new ReplicaRpcHeader("n1", Fingerprint, 1, 1, "n1", "n1");
+        _sender = new ReplicaFollowerSender(new AcceptingGateway(), "n2", in header, 0, 0, TimeSpan.FromSeconds(5)) { TimeProvider = TimeProvider.System };
+        _index = 0;
     }
 
     /// <summary>Follower transport double that accepts every request.</summary>

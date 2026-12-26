@@ -14,9 +14,9 @@ namespace Squirix.UnitTests;
 [Immutable]
 public sealed class RpcOperationIdentityTests
 {
-    private const int ThreadCount = 8;
-    private const int IdsPerThread = 12_500;
     private const int IdsAcrossRefills = 2_000;
+    private const int IdsPerThread = 12_500;
+    private const int ThreadCount = 8;
 
     /// <summary>Checks the format and uniqueness of identifiers across random buffer refills on one thread.</summary>
     [Test]

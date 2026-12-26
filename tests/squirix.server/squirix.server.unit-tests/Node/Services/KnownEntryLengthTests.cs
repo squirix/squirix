@@ -70,9 +70,9 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
             _ = await Assert.That(entry!.ExpiresUtc).IsEqualTo(ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc));
             _ = await Assert.That(entry.Expiration).IsNull();
             _ = await Assert.That(entry.Version).IsEqualTo(3L);
-            _ = await Assert.That(entry.Tags).IsNotNull();
+            var entryTags = await Assert.That<FrozenDictionary<string, string>>(entry.Tags).IsNotNull();
             foreach (var tag in Tags())
-                _ = await Assert.That(entry.Tags![tag.Key]).IsEqualTo(tag.Value);
+                _ = await Assert.That(entryTags[tag.Key]).IsEqualTo(tag.Value);
             var json = (await Assert.That(entry.Value).IsTypeOf<JsonUtf8Value>())!;
             await SequenceAssert.EqualAsync(JsonValueKit.Create(Tree.GetRawText()).Bytes.ToArray(), json.Bytes.ToArray());
         }

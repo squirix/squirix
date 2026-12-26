@@ -26,10 +26,10 @@ public sealed class DurableMutationCutStressTests : IsolatedStorageTestBase
 
     private static readonly TimeSpan CutPeriod = TimeSpan.FromMilliseconds(100);
 
+    private static readonly TimeSpan RunLength = TimeSpan.FromSeconds(5);
+
     /// <summary>Longest run: a loaded machine slows each cut, so the run extends up to this limit until the required cuts completed.</summary>
     private static readonly TimeSpan RunLimit = TimeSpan.FromSeconds(30);
-
-    private static readonly TimeSpan RunLength = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// With writers on distinct keys that never pause, every requested cut still captures, and at capture no admitted

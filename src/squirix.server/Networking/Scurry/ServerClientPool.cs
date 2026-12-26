@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Transport;
@@ -15,16 +16,16 @@ namespace Squirix.Server.Networking.Scurry;
 
 /// <summary>Holds native clients per peer and an execution policy per peer.</summary>
 /// <remarks>
-/// <para>
-/// Every peer has two channels (<see cref="PeerChannels" />): forwarded client calls go through one whose dial is bounded by the forward
-/// connect timeout, every leased call through one without that bound.
-/// </para>
-/// <para>
-/// Disposal runs in a fixed order under one shutdown budget: new leases are refused and in-flight calls cancelled and awaited, then the channels
-/// and their handlers are disposed, then every tracked connection (an open TLS handshake included) is awaited, and only then is the pool's hold on
-/// the mTLS material released. A connection that outlives the budget keeps the material loaded until the connection ends, which is logged, rather than freeing the node
-/// certificate under a handshake that still reads it.
-/// </para>
+///     <para>
+///     Every peer has two channels (<see cref="PeerChannels" />): forwarded client calls go through one whose dial is bounded by the forward
+///     connect timeout, every leased call through one without that bound.
+///     </para>
+///     <para>
+///     Disposal runs in a fixed order under one shutdown budget: new leases are refused and in-flight calls cancelled and awaited, then the channels
+///     and their handlers are disposed, then every tracked connection (an open TLS handshake included) is awaited, and only then is the pool's hold on
+///     the mTLS material released. A connection that outlives the budget keeps the material loaded until the connection ends, which is logged, rather than freeing the node
+///     certificate under a handshake that still reads it.
+///     </para>
 /// </remarks>
 [Mutable]
 internal sealed class ServerClientPool : IServerClientPool
@@ -36,8 +37,6 @@ internal sealed class ServerClientPool : IServerClientPool
 
     /// <summary>The longest finite timeout <see cref="Task.WaitAsync(TimeSpan, TimeProvider)" /> accepts.</summary>
     private static readonly TimeSpan MaxShutdownBudget = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
-
-    private readonly ConcurrentDictionary<string, IPeerClient> _cacheClients = new(StringComparer.Ordinal);
 
     /// <summary>In-flight calls that lease a channel outside the peer policies; drained before the channels are disposed.</summary>
     private readonly QuiescenceGate _calls = new();
@@ -59,18 +58,24 @@ internal sealed class ServerClientPool : IServerClientPool
     private readonly MtlsCertificate.Hold? _materialHold;
 
     private readonly ServerClientPoolMetrics _metrics;
-    private readonly string[] _nodeIds;
 
     /// <summary>Checks the certificates peers present to the owned handlers and logs the refusals; <see langword="null" /> without enabled material.</summary>
     private readonly PeerHandshakeVerifier? _peerVerifier;
 
     private readonly ConcurrentDictionary<string, IServerCallPolicy> _policies = new(StringComparer.Ordinal);
+    private readonly PeerRegistration _registration;
 
     private readonly TimeSpan _shutdownBudget;
     private readonly TimeProvider _timeProvider;
     private int _disposed;
+    private string[] _nodeIds;
 
-    internal ServerClientPool(IReadOnlyList<ServerPeer> peers, ServerClientPoolArgs args, ServerClientPoolMetrics metrics, IServerLogger<ServerClientPool> logger, IServerLogger peerHandshakeLogger)
+    internal ServerClientPool(
+        IReadOnlyList<ServerPeer> peers,
+        ServerClientPoolArgs args,
+        ServerClientPoolMetrics metrics,
+        IServerLogger<ServerClientPool> logger,
+        IServerLogger peerHandshakeLogger)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(logger);
@@ -82,19 +87,22 @@ internal sealed class ServerClientPool : IServerClientPool
         _timeProvider = args.TimeProvider;
         _materialHold = RetainMaterial(args);
         _peerVerifier = args.Certificate is { Enabled: true, PeerChains: { } peerChains } ? new PeerHandshakeVerifier(peerChains, TimeProvider.System, peerHandshakeLogger) : null;
+        _registration = new PeerRegistration(args);
         _nodeIds = RegisterPeers(peers, args);
-        NodeIds = _nodeIds;
     }
 
-    internal IReadOnlyCollection<string> NodeIds { get; }
+    internal IReadOnlyCollection<string> NodeIds => Volatile.Read(ref _nodeIds);
 
     /// <summary>Gets the number of connections of the pool's handlers, owned or factory-supplied, that are still open.</summary>
     internal int OpenConnections => _connections.Pending;
 
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 1)
-            return;
+        lock (_registration.Gate)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 1)
+                return;
+        }
 
         var started = _timeProvider.GetTimestamp();
         var callsDrained = await DrainCallsAsync(started).ConfigureAwait(false);
@@ -107,11 +115,13 @@ internal sealed class ServerClientPool : IServerClientPool
             _closing.Dispose();
     }
 
-    public IPeerClient ForNode(string nodeId) => _cacheClients[nodeId];
+    public IPeerClient ForNode(string nodeId) => _channels[nodeId].Forward;
 
     public ServerChannelLease LeaseChannel(string nodeId, CancellationToken cancellationToken)
     {
-        var channels = _channels[nodeId];
+        if (!_channels.TryGetValue(nodeId, out var channels))
+            throw new ServerCallException(FrameStatus.Unavailable, $"No internode channel is registered for peer '{nodeId}'.");
+
         if (!_calls.TryEnter())
             throw new ObjectDisposedException(nameof(ServerClientPool), "The server client pool is disposing and leases no channel.");
 
@@ -132,10 +142,20 @@ internal sealed class ServerClientPool : IServerClientPool
 
     public IServerCallPolicy PolicyFor(string nodeId) => _policies[nodeId];
 
-    /// <summary>Takes a hold on the mTLS material when it is enabled.</summary>
-    /// <param name="args">The pool arguments.</param>
-    /// <returns>The hold, or <see langword="null" /> without enabled material.</returns>
-    private static MtlsCertificate.Hold? RetainMaterial(ServerClientPoolArgs args) => args.Certificate is { Enabled: true } certificate ? certificate.Retain() : null;
+    internal void AddAdmittedPeer(ServerPeer peer)
+    {
+        lock (_registration.Gate)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (_channels.ContainsKey(peer.NodeId))
+                return;
+
+            string[] nodeIds = [.. _nodeIds, peer.NodeId];
+            Array.Sort(nodeIds, StringComparer.Ordinal);
+            RegisterPeer(peer, _registration.Options);
+            Volatile.Write(ref _nodeIds, nodeIds);
+        }
+    }
 
     /// <summary>Validates the configured shutdown budget or falls back to the default.</summary>
     /// <param name="args">The pool arguments.</param>
@@ -151,6 +171,11 @@ internal sealed class ServerClientPool : IServerClientPool
             ? budget
             : throw new ArgumentOutOfRangeException(nameof(args), budget, "The shutdown budget must be between zero and the longest timeout a task wait accepts, or infinite.");
     }
+
+    /// <summary>Takes a hold on the mTLS material when it is enabled.</summary>
+    /// <param name="args">The pool arguments.</param>
+    /// <returns>The hold, or <see langword="null" /> without enabled material.</returns>
+    private static MtlsCertificate.Hold? RetainMaterial(ServerClientPoolArgs args) => args.Certificate is { Enabled: true } certificate ? certificate.Retain() : null;
 
     private void BeginDrain()
     {
@@ -189,6 +214,13 @@ internal sealed class ServerClientPool : IServerClientPool
             else
                 TransportLog.ClientPoolChannelDisposeFailed(_logger, failure, nodeId);
         }
+    }
+
+    private async Task DisposePolicyAsync(string nodeId)
+    {
+        var failure = await _policies[nodeId].CaptureFailureAsync().ConfigureAwait(false);
+        if (failure != null)
+            TransportLog.ClientPoolPolicyDisposeFailed(_logger, failure, nodeId);
     }
 
     /// <summary>Refuses new leases, cancels the leased calls and waits for them and the peer policies to drain.</summary>
@@ -242,31 +274,6 @@ internal sealed class ServerClientPool : IServerClientPool
         }
     }
 
-    private async Task DisposePolicyAsync(string nodeId)
-    {
-        var failure = await _policies[nodeId].CaptureFailureAsync().ConfigureAwait(false);
-        if (failure != null)
-            TransportLog.ClientPoolPolicyDisposeFailed(_logger, failure, nodeId);
-    }
-
-    /// <summary>Releases the pool's hold on the mTLS material, or keeps it when a connection may still read the certificates.</summary>
-    /// <param name="connectionsDrained">Whether every tracked connection closed.</param>
-    private void ReleaseMaterial(bool connectionsDrained)
-    {
-        if (_materialHold == null)
-            return;
-
-        if (connectionsDrained)
-        {
-            _materialHold.Dispose();
-        }
-        else
-        {
-            TransportLog.ClientPoolMaterialLeaked(_logger, _connections.Pending, _shutdownBudget);
-            _connections.ReleaseWhenDrained(_materialHold, _logger);
-        }
-    }
-
     private void RegisterPeer(ServerPeer peer, ServerClientPoolArgs args)
     {
         var mtlsOptions = args.MtlsOptions ?? new MtlsOptions();
@@ -274,9 +281,16 @@ internal sealed class ServerClientPool : IServerClientPool
         var channels = args.ChannelsOverride == null
             ? PeerChannels.Create(peer.NodeId, address, args, _peerVerifier, _connections, _forwardConnectTimeout)
             : args.ChannelsOverride(peer.NodeId, _connections);
-        _channels[peer.NodeId] = channels;
-        _cacheClients[peer.NodeId] = channels.Forward;
-        _policies[peer.NodeId] = args.PolicyFactory.Invoke(peer.NodeId);
+        try
+        {
+            _policies[peer.NodeId] = args.PolicyFactory.Invoke(peer.NodeId);
+            _channels[peer.NodeId] = channels;
+        }
+        catch
+        {
+            _ = channels.Close();
+            throw;
+        }
     }
 
     /// <summary>Registers every peer; when one fails, the channels created so far, the material hold and the closing source are released before the failure propagates.</summary>
@@ -304,6 +318,24 @@ internal sealed class ServerClientPool : IServerClientPool
         return nodeIds;
     }
 
+    /// <summary>Releases the pool's hold on the mTLS material, or keeps it when a connection may still read the certificates.</summary>
+    /// <param name="connectionsDrained">Whether every tracked connection closed.</param>
+    private void ReleaseMaterial(bool connectionsDrained)
+    {
+        if (_materialHold == null)
+            return;
+
+        if (connectionsDrained)
+        {
+            _materialHold.Dispose();
+        }
+        else
+        {
+            TransportLog.ClientPoolMaterialLeaked(_logger, _connections.Pending, _shutdownBudget);
+            _connections.ReleaseWhenDrained(_materialHold, _logger);
+        }
+    }
+
     /// <summary>Disposes the created channels, the material hold and the closing source after a failed construction.</summary>
     private void ReleaseOnFailure()
     {
@@ -324,6 +356,11 @@ internal sealed class ServerClientPool : IServerClientPool
 
         var remaining = _shutdownBudget - _timeProvider.GetElapsedTime(started);
         return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
+    private sealed record PeerRegistration(ServerClientPoolArgs Options)
+    {
+        internal Lock Gate { get; } = new();
     }
 
     /// <summary>Resolves TLS channel addresses for internode cluster transport.</summary>

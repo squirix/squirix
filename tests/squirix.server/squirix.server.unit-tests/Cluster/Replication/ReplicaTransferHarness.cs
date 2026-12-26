@@ -90,14 +90,7 @@ internal sealed class ReplicaTransferHarness : IAsyncDisposable
         await registry.OpenAsync(cancellationToken);
         var sink = new RecordingStateSink(dir);
         var logger = new EventRecordingLogger();
-        var receiver = new ReplicaTransferReceiver(
-            registry,
-            TestDoubles.CreateReplicaMembers(),
-            sink,
-            options ?? new ReplicaTransferOptions(),
-            clock,
-            logger,
-            "receiver");
+        var receiver = new ReplicaTransferReceiver(registry, TestDoubles.CreateReplicaMembers(), sink, options ?? new ReplicaTransferOptions(), clock, logger, "receiver");
         return new ReplicaTransferHarness { Clock = clock, Log = logger, Receiver = receiver, Registry = registry, Sink = sink };
     }
 

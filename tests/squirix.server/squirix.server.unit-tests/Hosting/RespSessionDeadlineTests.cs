@@ -12,24 +12,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>Checks command ownership of the RESP session timer.</summary>
 public sealed class RespSessionDeadlineTests
 {
-    /// <summary>A previous wake-up must respect the following command's full budget.</summary>
-    [Test]
-    public async Task PreviousAlarmHonorsNextCommandBudget()
-    {
-        var clock = new FakeTimeProvider();
-        using var deadlines = new SessionDeadline(clock, TimeSpan.FromSeconds(5), CancellationToken.None);
-        using var first = deadlines.Begin();
-        var firstToken = first.Token;
-        clock.Advance(TimeSpan.FromSeconds(4));
-        first.Dispose();
-        using var next = deadlines.Begin();
-        clock.Advance(TimeSpan.FromSeconds(1));
-        _ = await Assert.That(next.IsCancellationRequested).IsFalse();
-        clock.Advance(TimeSpan.FromSeconds(4));
-        _ = await Assert.That(next.IsCancellationRequested).IsTrue();
-        _ = await Assert.That(firstToken.IsCancellationRequested).IsFalse();
-    }
-
     /// <summary>An expired command can release itself from its callback without affecting the next command.</summary>
     /// <param name="cancellationToken">Cancels the wait for the callback.</param>
     [Test]
@@ -67,6 +49,24 @@ public sealed class RespSessionDeadlineTests
         using var next = deadlines.Begin();
         _ = await Assert.That(next.IsCancellationRequested).IsFalse();
         await connection.CancelAsync();
+        _ = await Assert.That(next.IsCancellationRequested).IsTrue();
+        _ = await Assert.That(firstToken.IsCancellationRequested).IsFalse();
+    }
+
+    /// <summary>A previous wake-up must respect the following command's full budget.</summary>
+    [Test]
+    public async Task PreviousAlarmHonorsNextCommandBudget()
+    {
+        var clock = new FakeTimeProvider();
+        using var deadlines = new SessionDeadline(clock, TimeSpan.FromSeconds(5), CancellationToken.None);
+        using var first = deadlines.Begin();
+        var firstToken = first.Token;
+        clock.Advance(TimeSpan.FromSeconds(4));
+        first.Dispose();
+        using var next = deadlines.Begin();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        _ = await Assert.That(next.IsCancellationRequested).IsFalse();
+        clock.Advance(TimeSpan.FromSeconds(4));
         _ = await Assert.That(next.IsCancellationRequested).IsTrue();
         _ = await Assert.That(firstToken.IsCancellationRequested).IsFalse();
     }

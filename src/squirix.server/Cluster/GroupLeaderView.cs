@@ -12,13 +12,7 @@ namespace Squirix.Server.Cluster;
 /// <param name="Known">The leader a request for the group goes to; <see langword="default" /> when none is known.</param>
 [Immutable]
 [StructLayout(LayoutKind.Auto)]
-internal readonly record struct GroupLeaderView(
-    bool Served,
-    bool HasAuthority,
-    bool LedWithoutAuthority,
-    ulong Term,
-    ulong HighestObservedTerm,
-    LeaderRoute Known)
+internal readonly record struct GroupLeaderView(bool Served, bool HasAuthority, bool LedWithoutAuthority, ulong Term, ulong HighestObservedTerm, LeaderRoute Known)
 {
     /// <summary>Gets a value indicating whether a leader is known for the group.</summary>
     internal bool HasLeader => !string.IsNullOrEmpty(Known.NodeId);

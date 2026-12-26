@@ -18,11 +18,11 @@ namespace Squirix.Internal;
 /// <summary>Runs the distributed cache adapter's blocking operations over one lazily opened binary connection.</summary>
 internal sealed class SynchronousDistributedCache : IDisposable
 {
-    private readonly Uri _endpoint;
-    private readonly Lock _connect = new();
     private readonly string _cacheName;
-    private readonly Func<CancellationToken, ValueTask<string>>? _tokenProvider;
+    private readonly Lock _connect = new();
+    private readonly Uri _endpoint;
     private readonly SslClientAuthenticationOptions? _tlsOptions;
+    private readonly Func<CancellationToken, ValueTask<string>>? _tokenProvider;
     private SynchronousBinaryConnection? _connection;
     private int _disposed;
 
@@ -47,12 +47,6 @@ internal sealed class SynchronousDistributedCache : IDisposable
         return response.Found ? response.TakeValue() : null;
     }
 
-    internal void Set(string key, byte[] value, long? expiresAtUnixMs, long? ttlTicks, long? slidingTicks, CancellationToken token)
-    {
-        var request = BinaryClientProtocol.CreateSetRequest(_cacheName, key, value, expiresAtUnixMs, ttlTicks, slidingTicks);
-        _ = Execute(BinaryOperation.SetDistributed, request, SetAsyncResponse.Parser, token);
-    }
-
     internal void Refresh(string key, CancellationToken token)
     {
         var request = new RefreshDistributedAsyncRequest { CacheName = _cacheName, Key = key };
@@ -65,16 +59,11 @@ internal sealed class SynchronousDistributedCache : IDisposable
         _ = Execute(BinaryOperation.Remove, request, RemoveAsyncResponse.Parser, token);
     }
 
-    private static bool IsRetryable(SquirixTransportException error) =>
-        !error.Status.PayloadTooLarge &&
-        !CommitOutcomeUnknownDetail.Matches(error.Status.Detail) &&
-        error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded
-            or CacheTransportStatusCode.Cancelled or CacheTransportStatusCode.Internal or CacheTransportStatusCode.ResourceExhausted;
-
-    private static SquirixTransportException TimeoutFailure(Exception? cause = null) =>
-        new(new CallStatus(CacheTransportStatusCode.DeadlineExceeded, "All attempts timed out.", cause));
-
-    private static SquirixTransportException LastFailure(SquirixTransportException? error) => error ?? TimeoutFailure();
+    internal void Set(string key, byte[] value, long? expiresAtUnixMs, long? ttlTicks, long? slidingTicks, CancellationToken token)
+    {
+        var request = BinaryClientProtocol.CreateSetRequest(_cacheName, key, value, expiresAtUnixMs, ttlTicks, slidingTicks);
+        _ = Execute(BinaryOperation.SetDistributed, request, SetAsyncResponse.Parser, token);
+    }
 
     private static TimeSpan Backoff(long start, int attempt)
     {
@@ -82,6 +71,16 @@ internal sealed class SynchronousDistributedCache : IDisposable
         var backoff = CallPolicyDefaults.RetryDelay(attempt);
         return remaining < backoff ? remaining : backoff;
     }
+
+    private static bool IsRetryable(SquirixTransportException error) => !error.Status.PayloadTooLarge && !CommitOutcomeUnknownDetail.Matches(error.Status.Detail) &&
+                                                                        error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded
+                                                                            or CacheTransportStatusCode.Cancelled or CacheTransportStatusCode.Internal
+                                                                            or CacheTransportStatusCode.ResourceExhausted;
+
+    private static SquirixTransportException LastFailure(SquirixTransportException? error) => error ?? TimeoutFailure();
+
+    private static SquirixTransportException TimeoutFailure(Exception? cause = null) =>
+        new(new CallStatus(CacheTransportStatusCode.DeadlineExceeded, "All attempts timed out.", cause));
 
     private T Execute<T>(BinaryOperation operation, WireMessage request, WireParser<T> parser, CancellationToken token)
         where T : WireMessage
@@ -116,34 +115,6 @@ internal sealed class SynchronousDistributedCache : IDisposable
         throw LastFailure(failure);
     }
 
-    [SuppressMessage("Reliability", "CA2000", Justification = "GetConnection borrows the connection owned and disposed by this cache.")]
-    private T SendAttempt<T>(BinaryOperation operation, WireMessage request, WireParser<T> parser, TimeSpan duration, CancellationToken token)
-        where T : WireMessage
-    {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        limit.CancelAfter(duration);
-        var deadline = TimeProvider.System.GetUtcNow() + duration;
-        try
-        {
-            return GetConnection(duration, limit.Token).Send(operation, request, parser, deadline, limit.Token, token);
-        }
-        catch (SquirixTransportException error) when (CommitOutcomeUnknownDetail.Matches(error.Status.Detail))
-        {
-            throw new CommitOutcomeUnknownException(error.Status.Detail, error);
-        }
-        catch (Exception error) when (error is AuthenticationException or ConnectionRejectedException)
-        {
-            throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unauthenticated, error.Message, error));
-        }
-        catch (Exception error) when (error is OperationCanceledException or IOException or SocketException)
-        {
-            token.ThrowIfCancellationRequested();
-            throw limit.IsCancellationRequested
-                ? TimeoutFailure(error)
-                : new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "Binary connection closed.", error));
-        }
-    }
-
     private SynchronousBinaryConnection GetConnection(TimeSpan remaining, CancellationToken token)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -170,6 +141,34 @@ internal sealed class SynchronousDistributedCache : IDisposable
         finally
         {
             _connect.Exit();
+        }
+    }
+
+    [SuppressMessage("Reliability", "CA2000", Justification = "GetConnection borrows the connection owned and disposed by this cache.")]
+    private T SendAttempt<T>(BinaryOperation operation, WireMessage request, WireParser<T> parser, TimeSpan duration, CancellationToken token)
+        where T : WireMessage
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(duration);
+        var deadline = TimeProvider.System.GetUtcNow() + duration;
+        try
+        {
+            return GetConnection(duration, limit.Token).Send(operation, request, parser, deadline, limit.Token, token);
+        }
+        catch (SquirixTransportException error) when (CommitOutcomeUnknownDetail.Matches(error.Status.Detail))
+        {
+            throw new CommitOutcomeUnknownException(error.Status.Detail, error);
+        }
+        catch (Exception error) when (error is AuthenticationException or ConnectionRejectedException)
+        {
+            throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unauthenticated, error.Message, error));
+        }
+        catch (Exception error) when (error is OperationCanceledException or IOException or SocketException)
+        {
+            token.ThrowIfCancellationRequested();
+            throw limit.IsCancellationRequested
+                ? TimeoutFailure(error)
+                : new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "Binary connection closed.", error));
         }
     }
 }

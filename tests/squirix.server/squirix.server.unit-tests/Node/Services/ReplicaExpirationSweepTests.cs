@@ -42,48 +42,6 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     private static readonly DateTimeOffset Start = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(60);
 
-    /// <summary>A follower skips the expiry queue until it gains leadership, then expires the waiting key.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task SweepStartsListingAfterPromotion(CancellationToken cancellationToken)
-    {
-        const string group = "n2";
-        const ulong term = 2;
-        using var dir = new TempDirectory("squirix-expiry-promotion");
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var physical = TestCache.CreateStoredValue(clock, committedRecords: true);
-        var cache = new RequestCacheAdapter<StoredValue>(physical);
-        var owners = Owners();
-        var authority = new ReplicaLeaderTable(registry, "n1", OwnerRouters.Locator("n1", "n2", "n3"));
-        await using var committers = new ReplicaGroupCommitters(
-            id => CreateElectedCommitter(registry, id, new ScriptedGateway(), cache, new ReplicaGroupApplier(cache, NullLogger.Instance, id, "n1")),
-            authority,
-            "n1",
-            owners,
-            clock);
-        var keys = new CountingExpiredKeys(physical.ExpiredKeys, 1);
-        using var sweep = new ReplicaExpirationSweepService(committers, keys, owners, new EventRecordingLogger());
-        await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "b"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
-        clock.Advance(Ttl);
-
-        _ = await Assert.That((await sweep.SweepPassAsync(cancellationToken)).Expired).IsEqualTo(0);
-        _ = await Assert.That(keys.Calls).IsEqualTo(0);
-        _ = await Assert.That(Raw(physical, "b", cancellationToken)).IsNotNull();
-
-        _ = await Assert.That(registry.TryGetLog(group, out var log)).IsTrue();
-        _ = await log!.ObserveTermAsync(term, cancellationToken);
-        _ = await Assert.That(await committers.PromoteAsync(group, term, cancellationToken)).IsTrue();
-        var election = registry.StateFor(group);
-        election.SetElectionDriven(true);
-        _ = election.BecomeLeader(term);
-        _ = election.GrantAuthority(term);
-
-        _ = await Assert.That((await sweep.SweepPassAsync(cancellationToken)).Expired).IsEqualTo(1);
-        _ = await Assert.That(keys.Calls).IsEqualTo(1);
-        _ = await Assert.That(Raw(physical, "b", cancellationToken)).IsNull();
-    }
-
     /// <summary>A committer disposed under the pass fails the chunk as a failure of the pass, which is logged, instead of ending the sweep with an exception.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -289,9 +247,20 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
                 registry,
                 static r => (cacheName, _, operationId) => r.HasRecordedOutcome("n1", cacheName, operationId)));
         foreach (var key in new[] { "a", "b", "c" })
-            await admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
+        {
+            await admission.SetEntryAsync(
+                NewOperationId(),
+                new CacheKey(CacheName, key),
+                new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl),
+                cancellationToken);
+        }
 
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "d"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(
+            admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "d"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken)
+                     .AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         clock.Advance(Ttl);
         using var sweep = new ReplicaExpirationSweepService(LeadOwn(committer), physical.ExpiredKeys, LocatorOf("n1"), new EventRecordingLogger()) { MaxPerPass = 10 };
         _ = await sweep.SweepPassAsync(cancellationToken);
@@ -314,7 +283,14 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         var physical = TestCache.CreateStoredValue(clock, committedRecords: true);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new RequestCacheAdapter<StoredValue>(physical), clock);
         for (var i = 0; i < burst; i++)
-            await committer.CommitSetAsync(NewOperationId(), CacheName, "key-" + i.ToString(CultureInfo.InvariantCulture), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
+        {
+            await committer.CommitSetAsync(
+                NewOperationId(),
+                CacheName,
+                "key-" + i.ToString(CultureInfo.InvariantCulture),
+                new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl),
+                cancellationToken);
+        }
 
         clock.Advance(Ttl);
         var appended = committer.LocalAppends.Snapshot().Appended;
@@ -372,7 +348,14 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         var physical = TestCache.CreateStoredValue(clock, committedRecords: true);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new RequestCacheAdapter<StoredValue>(physical), clock);
         for (var i = 0; i < keys; i++)
-            await committer.CommitSetAsync(NewOperationId(), CacheName, "key-" + i.ToString(CultureInfo.InvariantCulture), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
+        {
+            await committer.CommitSetAsync(
+                NewOperationId(),
+                CacheName,
+                "key-" + i.ToString(CultureInfo.InvariantCulture),
+                new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl),
+                cancellationToken);
+        }
 
         clock.Advance(Ttl);
         var listings = new CountingExpiredKeys(physical.ExpiredKeys, listingsOfThreePassesAndNextTick);
@@ -392,6 +375,48 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         await sweep.StopAsync(cancellationToken);
         _ = await Assert.That(listings.Calls).IsEqualTo(listingsOfThreePassesAndNextTick);
         _ = await Assert.That(stats.EntryCount).IsEqualTo(0);
+    }
+
+    /// <summary>A follower skips the expiry queue until it gains leadership, then expires the waiting key.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task SweepStartsListingAfterPromotion(CancellationToken cancellationToken)
+    {
+        const string group = "n2";
+        const ulong term = 2;
+        using var dir = new TempDirectory("squirix-expiry-promotion");
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
+        var physical = TestCache.CreateStoredValue(clock, committedRecords: true);
+        var cache = new RequestCacheAdapter<StoredValue>(physical);
+        var owners = Owners();
+        var authority = new ReplicaLeaderTable(registry, "n1", OwnerRouters.Locator("n1", "n2", "n3"));
+        await using var committers = new ReplicaGroupCommitters(
+            id => CreateElectedCommitter(registry, id, new ScriptedGateway(), cache, new ReplicaGroupApplier(cache, NullLogger.Instance, id, "n1")),
+            authority,
+            "n1",
+            owners,
+            clock);
+        var keys = new CountingExpiredKeys(physical.ExpiredKeys, 1);
+        using var sweep = new ReplicaExpirationSweepService(committers, keys, owners, new EventRecordingLogger());
+        await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "b"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
+        clock.Advance(Ttl);
+
+        _ = await Assert.That((await sweep.SweepPassAsync(cancellationToken)).Expired).IsEqualTo(0);
+        _ = await Assert.That(keys.Calls).IsEqualTo(0);
+        _ = await Assert.That(Raw(physical, "b", cancellationToken)).IsNotNull();
+
+        _ = await Assert.That(registry.TryGetLog(group, out var log)).IsTrue();
+        _ = await log!.ObserveTermAsync(term, cancellationToken);
+        _ = await Assert.That(await committers.PromoteAsync(group, term, cancellationToken)).IsTrue();
+        var election = registry.StateFor(group);
+        election.SetElectionDriven(true);
+        _ = election.BecomeLeader(term);
+        _ = election.GrantAuthority(term);
+
+        _ = await Assert.That((await sweep.SweepPassAsync(cancellationToken)).Expired).IsEqualTo(1);
+        _ = await Assert.That(keys.Calls).IsEqualTo(1);
+        _ = await Assert.That(Raw(physical, "b", cancellationToken)).IsNull();
     }
 
     /// <summary>A sweep stopped by the host ends without a failure and logs one shutdown line.</summary>
@@ -465,8 +490,8 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     /// <summary>Expired-key lookup that counts its listings, signals the listing it is asked to, and can put a fixed key first in every list.</summary>
     private sealed class CountingExpiredKeys : ICacheExpiredKeys
     {
-        private readonly ICacheExpiredKeys _inner;
         private readonly TaskCompletionSource _firstListing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ICacheExpiredKeys _inner;
         private readonly CacheKey? _leading;
         private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly int _signalAt;

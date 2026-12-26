@@ -16,26 +16,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>Lifecycle coverage for <see cref="TestCluster{TOptions}" />: start/stop/dispose resilience against partial failures.</summary>
 public sealed class TestClusterTests
 {
-    /// <summary>Stopping an identifier outside the cluster topology fails loudly instead of silently doing nothing.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StopNodeAsyncThrowsForUnknownNodeId(CancellationToken cancellationToken)
-    {
-        await using var cluster = CreateCluster(out _, "n1");
-
-        var ex = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(cluster.StopNodeAsync("unknown"), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(ex.Message).Contains("not part of the cluster topology", StringComparison.Ordinal);
-    }
-
-    /// <summary>Stopping a topology entry that was never started, or was already stopped, is a no-op.</summary>
-    [Test]
-    public async Task StopUnstartedTopologyNodeIsNoOp()
-    {
-        await using var cluster = CreateCluster(out _, "n1");
-
-        await cluster.StopNodeAsync("n1");
-    }
-
     /// <summary>Every node still gets a shutdown attempt even when an earlier node's shutdown fails, and the failures are aggregated.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -53,107 +33,20 @@ public sealed class TestClusterTests
         _ = await Assert.That(hosts["n2"].ShutdownCallCount).IsEqualTo(1);
     }
 
-    /// <summary>A node-start failure rolls the whole cluster back and releases only the topology indices that never started.</summary>
+    /// <summary>Disposal releases the held listen port of a topology entry that never started.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task StartAllReleasesUnstartedOnFailure(CancellationToken cancellationToken)
+    public async Task DisposeReleasesUnstartedHeldPort(CancellationToken cancellationToken)
     {
-        await using var cluster = CreateCluster(out var hosts, "n1", "n2", "n3");
-        hosts["n2"].FailStart = true;
-        List<int> released = [];
+        var uri = ListenPortPool.ServerUnitTests.HoldHttpUri();
+        var cluster = TestCluster<ClusterStartOptions>.Create(
+            [new ClusterNode("n1", uri)],
+            static (node, _, _, _) => ValueTask.FromException<ITestNodeHost>(new InvalidOperationException($"'{node.NodeId}' must not start.")));
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, TestCluster<ClusterStartOptions>>(cluster.StartAllAsync(releaseUnstarted: released.Add, cancellationToken: CancellationToken.None), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(ex.Message).Contains("n2", StringComparison.Ordinal);
-        _ = await Assert.That(released.Count).IsEqualTo(2);
-        _ = await Assert.That(released[0]).IsEqualTo(1);
-        _ = await Assert.That(released[1]).IsEqualTo(2);
-        _ = await Assert.That(cluster.StartedCount).IsEqualTo(0);
-        _ = await Assert.That(hosts["n1"].ShutdownCallCount).IsEqualTo(1);
-    }
-
-    /// <summary>A rejected start (the node is already running) must not overwrite the options a later restart falls back to.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StartNodeKeepsOptionsAfterRejectedStart(CancellationToken cancellationToken)
-    {
-        await using var cluster = CreateCluster(out var hosts, "n1");
-        var first = new ClusterStartOptions { ReplicaCount = 2 };
-        _ = await cluster.StartNodeAsync("n1", first, CancellationToken.None);
-
-        var rejected = new ClusterStartOptions { ReplicaCount = 5 };
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(cluster.StartNodeAsync("n1", rejected, CancellationToken.None), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        await cluster.StopNodeAsync("n1");
-        _ = await cluster.RestartNodeAsync("n1", cancellationToken: CancellationToken.None);
-
-        _ = await Assert.That(hosts["n1"].LastOptions).IsSameReferenceAs(first);
-    }
-
-    /// <summary>The divergent start overload rejects a node identifier that is already running.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DivergentStartThrowsWhenAlreadyRunning(CancellationToken cancellationToken)
-    {
-        await using var cluster = CreateCluster(out _, "n1");
-        _ = await cluster.StartNodeAsync("n1", cancellationToken: CancellationToken.None);
-
-        var node = new ClusterNode("n1", new Uri("https://127.0.0.1:1001"));
-        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(cluster.StartNodeAsync(node, [node], cancellationToken: CancellationToken.None), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(ex.Message).Contains("already running", StringComparison.Ordinal);
-    }
-
-    /// <summary>Starting a node on an already-disposed cluster fails loudly instead of silently resurrecting the cluster.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StartNodeAsyncThrowsAfterDispose(CancellationToken cancellationToken)
-    {
-        var cluster = CreateCluster(out _, "n1");
         await cluster.DisposeAsync();
 
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, ITestNodeHost>(cluster.StartNodeAsync("n1", cancellationToken: CancellationToken.None), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-    }
-
-    /// <summary>Indexing a node that was never started, or was already stopped, fails loudly instead of returning a stale handle.</summary>
-    [Test]
-    public async Task IndexerThrowsForUnknownNode()
-    {
-        await using var cluster = CreateCluster(out _, "n1");
-
-        _ = NodeExceptionAssert.For<KeyNotFoundException>().Throws(cluster, static c => _ = c["n1"]);
-    }
-
-    /// <summary>Explicit restart options win over the last successful options and become the new fallback for the next restart.</summary>
-    [Test]
-    public async Task RestartUsesExplicitOptionsOverFallback()
-    {
-        await using var cluster = CreateCluster(out var hosts, "n1");
-        var first = new ClusterStartOptions { ReplicaCount = 2 };
-        _ = await cluster.StartNodeAsync("n1", first, CancellationToken.None);
-
-        var second = new ClusterStartOptions { ReplicaCount = 3 };
-        _ = await cluster.RestartNodeAsync("n1", second, CancellationToken.None);
-        _ = await Assert.That(hosts["n1"].LastOptions).IsSameReferenceAs(second);
-
-        // The explicit restart options become the new fallback for a later restart with no override.
-        _ = await cluster.RestartNodeAsync("n1", cancellationToken: CancellationToken.None);
-        _ = await Assert.That(hosts["n1"].LastOptions).IsSameReferenceAs(second);
-    }
-
-    /// <summary>StartAllAsync rejects a non-empty cluster without tearing down nodes the caller already started.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StartAllThrowsWhenNodesAlreadyRunning(CancellationToken cancellationToken)
-    {
-        await using var cluster = CreateCluster(out var hosts, "n1", "n2");
-        _ = await cluster.StartNodeAsync("n1", cancellationToken: CancellationToken.None);
-
-        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, TestCluster<ClusterStartOptions>>(cluster.StartAllAsync(cancellationToken: CancellationToken.None), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(ex.Message).Contains("empty cluster", StringComparison.Ordinal);
-        _ = await Assert.That(cluster.StartedCount).IsEqualTo(1);
-        _ = await Assert.That(hosts["n1"].ShutdownCallCount).IsEqualTo(0);
+        // Throws while the reservation still listens on the port.
+        await PortListenerProbe.AssertNoListenerAsync(uri.Port, cancellationToken);
     }
 
     /// <summary>Disposal waits for an in-flight node stop before releasing the shared data directory.</summary>
@@ -184,6 +77,33 @@ public sealed class TestClusterTests
         _ = await Assert.That(hosts["n1"].ShutdownCallCount).IsEqualTo(1);
     }
 
+    /// <summary>The divergent start overload rejects a node identifier that is already running.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DivergentStartThrowsWhenAlreadyRunning(CancellationToken cancellationToken)
+    {
+        await using var cluster = CreateCluster(out _, "n1");
+        _ = await cluster.StartNodeAsync("n1", cancellationToken: CancellationToken.None);
+
+        var node = new ClusterNode("n1", new Uri("https://127.0.0.1:1001"));
+        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
+            cluster.StartNodeAsync(node, [node], cancellationToken: CancellationToken.None),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(ex.Message).Contains("already running", StringComparison.Ordinal);
+    }
+
+    /// <summary>Indexing a node that was never started, or was already stopped, fails loudly instead of returning a stale handle.</summary>
+    [Test]
+    public async Task IndexerThrowsForUnknownNode()
+    {
+        await using var cluster = CreateCluster(out _, "n1");
+
+        _ = NodeExceptionAssert.For<KeyNotFoundException>().Throws(cluster, static c => _ = c["n1"]);
+    }
+
     /// <summary>The phases of a stop are recorded by the cluster, and a restart never returns the stop of the previous incarnation.</summary>
     [Test]
     public async Task LastStopOfFollowsTheNodeIncarnation()
@@ -211,23 +131,121 @@ public sealed class TestClusterTests
         _ = await Assert.That(cluster.LastStopOf("n1")).IsNull().Because("A stop that reported nothing must not leave an earlier value.");
     }
 
-    /// <summary>Disposal releases the held listen port of a topology entry that never started.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <summary>Explicit restart options win over the last successful options and become the new fallback for the next restart.</summary>
     [Test]
-    public async Task DisposeReleasesUnstartedHeldPort(CancellationToken cancellationToken)
+    public async Task RestartUsesExplicitOptionsOverFallback()
     {
-        var uri = ListenPortPool.ServerUnitTests.HoldHttpUri();
-        var cluster = TestCluster<ClusterStartOptions>.Create(
-            [new ClusterNode("n1", uri)],
-            static (node, _, _, _) => ValueTask.FromException<ITestNodeHost>(new InvalidOperationException($"'{node.NodeId}' must not start.")));
+        await using var cluster = CreateCluster(out var hosts, "n1");
+        var first = new ClusterStartOptions { ReplicaCount = 2 };
+        _ = await cluster.StartNodeAsync("n1", first, CancellationToken.None);
 
-        await cluster.DisposeAsync();
+        var second = new ClusterStartOptions { ReplicaCount = 3 };
+        _ = await cluster.RestartNodeAsync("n1", second, CancellationToken.None);
+        _ = await Assert.That(hosts["n1"].LastOptions).IsSameReferenceAs(second);
 
-        // Throws while the reservation still listens on the port.
-        await PortListenerProbe.AssertNoListenerAsync(uri.Port, cancellationToken);
+        // The explicit restart options become the new fallback for a later restart with no override.
+        _ = await cluster.RestartNodeAsync("n1", cancellationToken: CancellationToken.None);
+        _ = await Assert.That(hosts["n1"].LastOptions).IsSameReferenceAs(second);
     }
 
-    private static Task StopAsync(TestCluster<ClusterStartOptions> cluster, string nodeId) => cluster.StopNodeAsync(nodeId).AsTask();
+    /// <summary>A node-start failure rolls the whole cluster back and releases only the topology indices that never started.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StartAllReleasesUnstartedOnFailure(CancellationToken cancellationToken)
+    {
+        await using var cluster = CreateCluster(out var hosts, "n1", "n2", "n3");
+        hosts["n2"].FailStart = true;
+        List<int> released = [];
+
+        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, TestCluster<ClusterStartOptions>>(
+            cluster.StartAllAsync(releaseUnstarted: released.Add, cancellationToken: CancellationToken.None),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(ex.Message).Contains("n2", StringComparison.Ordinal);
+        _ = await Assert.That(released.Count).IsEqualTo(2);
+        _ = await Assert.That(released[0]).IsEqualTo(1);
+        _ = await Assert.That(released[1]).IsEqualTo(2);
+        _ = await Assert.That(cluster.StartedCount).IsEqualTo(0);
+        _ = await Assert.That(hosts["n1"].ShutdownCallCount).IsEqualTo(1);
+    }
+
+    /// <summary>StartAllAsync rejects a non-empty cluster without tearing down nodes the caller already started.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StartAllThrowsWhenNodesAlreadyRunning(CancellationToken cancellationToken)
+    {
+        await using var cluster = CreateCluster(out var hosts, "n1", "n2");
+        _ = await cluster.StartNodeAsync("n1", cancellationToken: CancellationToken.None);
+
+        var ex = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, TestCluster<ClusterStartOptions>>(
+            cluster.StartAllAsync(cancellationToken: CancellationToken.None),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(ex.Message).Contains("empty cluster", StringComparison.Ordinal);
+        _ = await Assert.That(cluster.StartedCount).IsEqualTo(1);
+        _ = await Assert.That(hosts["n1"].ShutdownCallCount).IsEqualTo(0);
+    }
+
+    /// <summary>Starting a node on an already-disposed cluster fails loudly instead of silently resurrecting the cluster.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StartNodeAsyncThrowsAfterDispose(CancellationToken cancellationToken)
+    {
+        var cluster = CreateCluster(out _, "n1");
+        await cluster.DisposeAsync();
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, ITestNodeHost>(
+            cluster.StartNodeAsync("n1", cancellationToken: CancellationToken.None),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+    }
+
+    /// <summary>A rejected start (the node is already running) must not overwrite the options a later restart falls back to.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StartNodeKeepsOptionsAfterRejectedStart(CancellationToken cancellationToken)
+    {
+        await using var cluster = CreateCluster(out var hosts, "n1");
+        var first = new ClusterStartOptions { ReplicaCount = 2 };
+        _ = await cluster.StartNodeAsync("n1", first, CancellationToken.None);
+
+        var rejected = new ClusterStartOptions { ReplicaCount = 5 };
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(
+            cluster.StartNodeAsync("n1", rejected, CancellationToken.None),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        await cluster.StopNodeAsync("n1");
+        _ = await cluster.RestartNodeAsync("n1", cancellationToken: CancellationToken.None);
+
+        _ = await Assert.That(hosts["n1"].LastOptions).IsSameReferenceAs(first);
+    }
+
+    /// <summary>Stopping an identifier outside the cluster topology fails loudly instead of silently doing nothing.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StopNodeAsyncThrowsForUnknownNodeId(CancellationToken cancellationToken)
+    {
+        await using var cluster = CreateCluster(out _, "n1");
+
+        var ex = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(cluster.StopNodeAsync("unknown"), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(ex.Message).Contains("not part of the cluster topology", StringComparison.Ordinal);
+    }
+
+    /// <summary>Stopping a topology entry that was never started, or was already stopped, is a no-op.</summary>
+    [Test]
+    public async Task StopUnstartedTopologyNodeIsNoOp()
+    {
+        await using var cluster = CreateCluster(out _, "n1");
+
+        await cluster.StopNodeAsync("n1");
+    }
 
     private static TestCluster<ClusterStartOptions> CreateCluster(out Dictionary<string, FakeTestNodeHost> hosts, params ReadOnlySpan<string> nodeIds) =>
         CreateCluster(out hosts, null, nodeIds);
@@ -257,6 +275,13 @@ public sealed class TestClusterTests
             dataDir: dataDir);
     }
 
+    private static Task StopAsync(TestCluster<ClusterStartOptions> cluster, string nodeId) => cluster.StopNodeAsync(nodeId).AsTask();
+
+    private sealed class EmptyServiceProvider : IServiceProvider
+    {
+        public object? GetService(Type serviceType) => null;
+    }
+
     private sealed class FakeTestNodeHost : ITestNodeHost
     {
         private int _shutdownCallCount;
@@ -272,11 +297,11 @@ public sealed class TestClusterTests
 
         public NodeStopPhases? LastStop { get; private set; }
 
+        public Uri ManagementUri => Uri;
+
         public bool PersistenceEnabled => false;
 
         public IServiceProvider Services { get; } = new EmptyServiceProvider();
-
-        public Uri ManagementUri => Uri;
 
         public Uri Uri { get; }
 
@@ -288,11 +313,13 @@ public sealed class TestClusterTests
 
         internal NodeStopPhases? PhasesOnShutdown { get; set; }
 
-        internal Task ShutdownGate { get; set; } = Task.CompletedTask;
-
         internal int ShutdownCallCount => _shutdownCallCount;
 
+        internal Task ShutdownGate { get; set; } = Task.CompletedTask;
+
         public ValueTask AbruptShutdownAsync() => ShutdownAsync();
+
+        public ValueTask DisposeAsync() => ShutdownAsync();
 
         public ValueTask ShutdownAsync()
         {
@@ -300,12 +327,5 @@ public sealed class TestClusterTests
             LastStop = PhasesOnShutdown;
             return FailShutdown ? ValueTask.FromException(new InvalidOperationException("Simulated shutdown failure.")) : new ValueTask(ShutdownGate);
         }
-
-        public ValueTask DisposeAsync() => ShutdownAsync();
-    }
-
-    private sealed class EmptyServiceProvider : IServiceProvider
-    {
-        public object? GetService(Type serviceType) => null;
     }
 }

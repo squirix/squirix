@@ -18,49 +18,6 @@ public sealed class SlotWriterTests : IsolatedStorageTestBase
 {
     private const long FixedCreatedTicks = 638_500_000_000_000_000L;
 
-    /// <summary>A publish without its mirror already moves the manifest, and a later writer keeps that slot intact.</summary>
-    [Test]
-    public async Task UnmirroredPublishIsInForce()
-    {
-        var path = Path.Join(Dir, "man-current");
-        using (var writer = new SlotWriter(path))
-            _ = writer.Publish(new State { CurrentJournal = 2 });
-
-        var published = SlotFile.Read(path);
-        _ = await Assert.That(published.State.CurrentJournal).IsEqualTo(2);
-
-        var slot = ReadSlot(path, published.Slot);
-        using (var next = new SlotWriter(path))
-            _ = next.Publish(new State { CurrentJournal = 3 });
-
-        _ = await Assert.That(SlotFile.Read(path).State.CurrentJournal).IsEqualTo(3);
-        await SequenceAssert.EqualMemoryAsync<byte>(slot, ReadSlot(path, published.Slot));
-    }
-
-    /// <summary>A publish followed by its mirror leaves both slots holding the same manifest and a full-size file.</summary>
-    [Test]
-    public async Task MirrorWritesBothSlots()
-    {
-        var path = Path.Join(Dir, "man-current");
-        var snapshot = new SnapshotRef { Index = 2, LastAppliedSequence = 8UL, ReplayFromJournalSegment = 3, CreatedUtc = new DateTime(FixedCreatedTicks, DateTimeKind.Utc) };
-        using (var writer = new SlotWriter(path))
-        {
-            _ = writer.Publish(new State { CurrentJournal = 4, NextSequence = 9UL, LastSnapshot = snapshot });
-            writer.Mirror();
-        }
-
-        _ = await Assert.That(new FileInfo(path).Length).IsEqualTo(SlotFormat.FileSize);
-        var first = SlotFormat.Select(ReadSlot(path, 0), [], SlotFormat.FileSize, path);
-        var second = SlotFormat.Select(ReadSlot(path, 1), [], SlotFormat.FileSize, path);
-        _ = await Assert.That(first.State.CurrentJournal).IsEqualTo(4);
-        _ = await Assert.That(second.State.CurrentJournal).IsEqualTo(4);
-        _ = await Assert.That(first.State.NextSequence).IsEqualTo(9UL);
-        _ = await Assert.That(second.State.NextSequence).IsEqualTo(9UL);
-        _ = await Assert.That(first.State.LastSnapshot).IsEqualTo(snapshot);
-        _ = await Assert.That(second.State.LastSnapshot).IsEqualTo(snapshot);
-        _ = await Assert.That(first.Sequence).IsNotEqualTo(second.Sequence);
-    }
-
     /// <summary>The creation time of the snapshot survives a write and a read exactly, so a decoded manifest equals the one written.</summary>
     [Test]
     public async Task CreatedUtcRoundTripsExactly()
@@ -76,83 +33,14 @@ public sealed class SlotWriterTests : IsolatedStorageTestBase
         _ = await Assert.That(read?.CreatedUtc.Ticks).IsEqualTo(snapshot.CreatedUtc.Ticks);
     }
 
-    /// <summary>After a reopen the next publish goes to the slot that does not hold the newest record, leaving that one intact.</summary>
+    /// <summary>A disposed writer refuses further writes.</summary>
     [Test]
-    public async Task ReopenPublishesIntoOtherSlotThanNewest()
+    public void DisposedWriterRefusesWrites()
     {
-        var path = Path.Join(Dir, "man-current");
-        using (var writer = new SlotWriter(path))
-        {
-            _ = writer.Publish(new State { CurrentJournal = 2 });
-            writer.Mirror();
-            _ = writer.Publish(new State { CurrentJournal = 3 });
-            writer.Mirror();
-        }
+        var writer = new SlotWriter(Path.Join(Dir, "man-current"));
+        writer.Dispose();
 
-        _ = await Assert.That(SlotFile.Read(path).Slot).IsEqualTo(1);
-
-        using (var reopened = new SlotWriter(path))
-            _ = reopened.Publish(new State { CurrentJournal = 5 });
-
-        var selection = SlotFile.Read(path);
-        _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(5);
-        _ = await Assert.That(selection.Slot).IsEqualTo(0);
-        _ = await Assert.That(SlotFormat.Select(ReadSlot(path, 1), [], SlotFormat.FileSize, path).State.CurrentJournal).IsEqualTo(3);
-    }
-
-    /// <summary>A torn publish target leaves the other slot holding the whole previous manifest, snapshot included.</summary>
-    [Test]
-    public async Task TornTargetFallsBackToPreviousManifest()
-    {
-        var path = Path.Join(Dir, "man-current");
-        var snapshot = new SnapshotRef { Index = 3, LastAppliedSequence = 40UL, ReplayFromJournalSegment = 2, CreatedUtc = new DateTime(FixedCreatedTicks, DateTimeKind.Utc) };
-        using (var writer = new SlotWriter(path))
-        {
-            _ = writer.Publish(new State { CurrentJournal = 4, NextSequence = 50UL, LastSnapshot = snapshot });
-            writer.Mirror();
-            _ = writer.Publish(new State { CurrentJournal = 5, NextSequence = 60UL, LastSnapshot = snapshot });
-        }
-
-        var target = SlotFile.Read(path).Slot;
-        TearSlot(path, target);
-
-        var selection = SlotFile.Read(path);
-        _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(4);
-        _ = await Assert.That(selection.State.NextSequence).IsEqualTo(50UL);
-        _ = await Assert.That(selection.State.LastSnapshot).IsEqualTo(snapshot);
-    }
-
-    /// <summary>A torn mirror leaves the slot written by the publish as the newest valid one.</summary>
-    [Test]
-    public async Task TornMirrorSelectsPublishedSlot()
-    {
-        var path = Path.Join(Dir, "man-current");
-        using (var writer = new SlotWriter(path))
-        {
-            _ = writer.Publish(new State { CurrentJournal = 2 });
-            writer.Mirror();
-            _ = writer.Publish(new State { CurrentJournal = 3 });
-            writer.Mirror();
-        }
-
-        var published = SlotFile.Read(path);
-        TearSlot(path, 1 - published.Slot);
-
-        var selection = SlotFile.Read(path);
-        _ = await Assert.That(selection.Slot).IsEqualTo(published.Slot);
-        _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(3);
-    }
-
-    /// <summary>A manifest a reader would reject is refused before anything is written.</summary>
-    [Test]
-    public async Task RejectedManifestWritesNothing()
-    {
-        var path = Path.Join(Dir, "man-current");
-        using var writer = new SlotWriter(path);
-
-        _ = NodeExceptionAssert.For<ArgumentException>().Throws(writer, static state => state.Publish(new State { CurrentJournal = 0 }));
-
-        _ = await Assert.That(SlotFile.Read(path).Sequence).IsEqualTo(0UL);
+        _ = NodeExceptionAssert.For<ObjectDisposedException>().Throws(writer, static state => state.Publish(new State()));
     }
 
     /// <summary>A file written by an earlier build is refused on the first write and left unchanged.</summary>
@@ -179,14 +67,64 @@ public sealed class SlotWriterTests : IsolatedStorageTestBase
         _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(writer, static state => state.Mirror());
     }
 
-    /// <summary>A disposed writer refuses further writes.</summary>
+    /// <summary>A publish followed by its mirror leaves both slots holding the same manifest and a full-size file.</summary>
     [Test]
-    public void DisposedWriterRefusesWrites()
+    public async Task MirrorWritesBothSlots()
     {
-        var writer = new SlotWriter(Path.Join(Dir, "man-current"));
-        writer.Dispose();
+        var path = Path.Join(Dir, "man-current");
+        var snapshot = new SnapshotRef { Index = 2, LastAppliedSequence = 8UL, ReplayFromJournalSegment = 3, CreatedUtc = new DateTime(FixedCreatedTicks, DateTimeKind.Utc) };
+        using (var writer = new SlotWriter(path))
+        {
+            _ = writer.Publish(new State { CurrentJournal = 4, NextSequence = 9UL, LastSnapshot = snapshot });
+            writer.Mirror();
+        }
 
-        _ = NodeExceptionAssert.For<ObjectDisposedException>().Throws(writer, static state => state.Publish(new State()));
+        _ = await Assert.That(new FileInfo(path).Length).IsEqualTo(SlotFormat.FileSize);
+        var first = SlotFormat.Select(ReadSlot(path, 0), [], SlotFormat.FileSize, path);
+        var second = SlotFormat.Select(ReadSlot(path, 1), [], SlotFormat.FileSize, path);
+        _ = await Assert.That(first.State.CurrentJournal).IsEqualTo(4);
+        _ = await Assert.That(second.State.CurrentJournal).IsEqualTo(4);
+        _ = await Assert.That(first.State.NextSequence).IsEqualTo(9UL);
+        _ = await Assert.That(second.State.NextSequence).IsEqualTo(9UL);
+        _ = await Assert.That(first.State.LastSnapshot).IsEqualTo(snapshot);
+        _ = await Assert.That(second.State.LastSnapshot).IsEqualTo(snapshot);
+        _ = await Assert.That(first.Sequence).IsNotEqualTo(second.Sequence);
+    }
+
+    /// <summary>A manifest a reader would reject is refused before anything is written.</summary>
+    [Test]
+    public async Task RejectedManifestWritesNothing()
+    {
+        var path = Path.Join(Dir, "man-current");
+        using var writer = new SlotWriter(path);
+
+        _ = NodeExceptionAssert.For<ArgumentException>().Throws(writer, static state => state.Publish(new State { CurrentJournal = 0 }));
+
+        _ = await Assert.That(SlotFile.Read(path).Sequence).IsEqualTo(0UL);
+    }
+
+    /// <summary>After a reopen the next publish goes to the slot that does not hold the newest record, leaving that one intact.</summary>
+    [Test]
+    public async Task ReopenPublishesIntoOtherSlotThanNewest()
+    {
+        var path = Path.Join(Dir, "man-current");
+        using (var writer = new SlotWriter(path))
+        {
+            _ = writer.Publish(new State { CurrentJournal = 2 });
+            writer.Mirror();
+            _ = writer.Publish(new State { CurrentJournal = 3 });
+            writer.Mirror();
+        }
+
+        _ = await Assert.That(SlotFile.Read(path).Slot).IsEqualTo(1);
+
+        using (var reopened = new SlotWriter(path))
+            _ = reopened.Publish(new State { CurrentJournal = 5 });
+
+        var selection = SlotFile.Read(path);
+        _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(5);
+        _ = await Assert.That(selection.Slot).IsEqualTo(0);
+        _ = await Assert.That(SlotFormat.Select(ReadSlot(path, 1), [], SlotFormat.FileSize, path).State.CurrentJournal).IsEqualTo(3);
     }
 
     /// <summary>A write that fails still uses up its sequence, so a retry never reuses it for a different record.</summary>
@@ -202,6 +140,68 @@ public sealed class SlotWriterTests : IsolatedStorageTestBase
 
         _ = await Assert.That(retry).IsGreaterThan(first + 1UL);
         _ = await Assert.That(SlotFile.Read(path).Sequence).IsEqualTo(retry);
+    }
+
+    /// <summary>A torn mirror leaves the slot written by the publish as the newest valid one.</summary>
+    [Test]
+    public async Task TornMirrorSelectsPublishedSlot()
+    {
+        var path = Path.Join(Dir, "man-current");
+        using (var writer = new SlotWriter(path))
+        {
+            _ = writer.Publish(new State { CurrentJournal = 2 });
+            writer.Mirror();
+            _ = writer.Publish(new State { CurrentJournal = 3 });
+            writer.Mirror();
+        }
+
+        var published = SlotFile.Read(path);
+        TearSlot(path, 1 - published.Slot);
+
+        var selection = SlotFile.Read(path);
+        _ = await Assert.That(selection.Slot).IsEqualTo(published.Slot);
+        _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(3);
+    }
+
+    /// <summary>A torn publish target leaves the other slot holding the whole previous manifest, snapshot included.</summary>
+    [Test]
+    public async Task TornTargetFallsBackToPreviousManifest()
+    {
+        var path = Path.Join(Dir, "man-current");
+        var snapshot = new SnapshotRef { Index = 3, LastAppliedSequence = 40UL, ReplayFromJournalSegment = 2, CreatedUtc = new DateTime(FixedCreatedTicks, DateTimeKind.Utc) };
+        using (var writer = new SlotWriter(path))
+        {
+            _ = writer.Publish(new State { CurrentJournal = 4, NextSequence = 50UL, LastSnapshot = snapshot });
+            writer.Mirror();
+            _ = writer.Publish(new State { CurrentJournal = 5, NextSequence = 60UL, LastSnapshot = snapshot });
+        }
+
+        var target = SlotFile.Read(path).Slot;
+        TearSlot(path, target);
+
+        var selection = SlotFile.Read(path);
+        _ = await Assert.That(selection.State.CurrentJournal).IsEqualTo(4);
+        _ = await Assert.That(selection.State.NextSequence).IsEqualTo(50UL);
+        _ = await Assert.That(selection.State.LastSnapshot).IsEqualTo(snapshot);
+    }
+
+    /// <summary>A publish without its mirror already moves the manifest, and a later writer keeps that slot intact.</summary>
+    [Test]
+    public async Task UnmirroredPublishIsInForce()
+    {
+        var path = Path.Join(Dir, "man-current");
+        using (var writer = new SlotWriter(path))
+            _ = writer.Publish(new State { CurrentJournal = 2 });
+
+        var published = SlotFile.Read(path);
+        _ = await Assert.That(published.State.CurrentJournal).IsEqualTo(2);
+
+        var slot = ReadSlot(path, published.Slot);
+        using (var next = new SlotWriter(path))
+            _ = next.Publish(new State { CurrentJournal = 3 });
+
+        _ = await Assert.That(SlotFile.Read(path).State.CurrentJournal).IsEqualTo(3);
+        await SequenceAssert.EqualMemoryAsync<byte>(slot, ReadSlot(path, published.Slot));
     }
 
     private static byte[] ReadSlot(string path, int slot)

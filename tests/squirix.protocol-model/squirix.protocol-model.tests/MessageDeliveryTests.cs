@@ -169,8 +169,7 @@ public sealed class MessageDeliveryTests
             promoted = successors[i];
         }
 
-        _ = await Assert.That(promoted).IsNotNull();
-        var next = promoted!;
+        var next = await Assert.That(promoted).IsNotNull();
         var sends = maxLog > 0 && replicas + 1 <= maxInFlight ? replicas - 1 : 0;
         _ = await Assert.That(next.Messages.Count).IsEqualTo(2 + sends);
         _ = await Assert.That(next.Messages[0]).IsEqualTo(state.Messages[0]);
@@ -202,14 +201,13 @@ public sealed class MessageDeliveryTests
         return nodes;
     }
 
-    private static ClusterState CreateState(NodeState[] nodes, in MessagePayload reply) => ClusterState.CreateInitial(nodes.Length)
-                                                                                                       .WithNodes(nodes).WithMessages(
-                                                                                                            [
-                                                                                                                new InFlightMessage(10, MessagePayload.TransferHint(1, 0, 1)),
-                                                                                                                new InFlightMessage(20, in reply),
-                                                                                                                new InFlightMessage(30, MessagePayload.TransferHint(1, 0, 1)),
-                                                                                                            ],
-                                                                                                            100);
+    private static ClusterState CreateState(NodeState[] nodes, in MessagePayload reply) => ClusterState.CreateInitial(nodes.Length).WithNodes(nodes).WithMessages(
+        [
+            new InFlightMessage(10, MessagePayload.TransferHint(1, 0, 1)),
+            new InFlightMessage(20, in reply),
+            new InFlightMessage(30, MessagePayload.TransferHint(1, 0, 1)),
+        ],
+        100);
 
     private static ClusterState FindDelivery(ClusterState state, ExploreProfile profile, Func<ClusterState, bool> predicate)
     {

@@ -192,9 +192,9 @@ public sealed class WipedNodeTests : NodeIntegrationTestBase
         var leaderHeader = new ReplicaRpcHeader(group, leader.TopologyFingerprint, leader.ConfigurationGeneration, leader.CurrentTerm, leaderId, leaderId);
 
         var refused = await cluster[rival].GetRequiredService<IReplicaVoteGateway>()
-            .RequestVoteAsync(voterId, rivalHeader, leader.LastLogIndex, leader.LastLogTerm, cancellationToken);
+                                          .RequestVoteAsync(voterId, rivalHeader, leader.LastLogIndex, leader.LastLogTerm, cancellationToken);
         var granted = await cluster[leaderId].GetRequiredService<IReplicaVoteGateway>()
-            .RequestVoteAsync(voterId, leaderHeader, leader.LastLogIndex, leader.LastLogTerm, cancellationToken);
+                                             .RequestVoteAsync(voterId, leaderHeader, leader.LastLogIndex, leader.LastLogTerm, cancellationToken);
 
         _ = await Assert.That(refused).IsEqualTo(new FollowerLogVoteResult(false, RefusalCodes.AlreadyVoted, leader.CurrentTerm));
         _ = await Assert.That(granted.Granted).IsTrue();

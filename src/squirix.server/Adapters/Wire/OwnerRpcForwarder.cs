@@ -30,7 +30,12 @@ internal sealed class OwnerRpcForwarder
     private readonly IServerClientPool _pool;
     private readonly RingAgreement _ringAgreement;
 
-    internal OwnerRpcForwarder(IServerClientPool pool, IBackpressureGate gate, IBackpressureClientIdResolver clientIdResolver, RingAgreement ringAgreement, bool mutationReplay = false)
+    internal OwnerRpcForwarder(
+        IServerClientPool pool,
+        IBackpressureGate gate,
+        IBackpressureClientIdResolver clientIdResolver,
+        RingAgreement ringAgreement,
+        bool mutationReplay = false)
     {
         ArgumentNullException.ThrowIfNull(pool);
         ArgumentNullException.ThrowIfNull(gate);
@@ -43,7 +48,12 @@ internal sealed class OwnerRpcForwarder
         _mutationReplay = mutationReplay;
     }
 
-    internal Task<TryAddAsyncResponse> AddEntryIfAbsentAsync(string owner, TryAddEntryAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<TryAddAsyncResponse> AddEntryIfAbsentAsync(
+        string owner,
+        TryAddEntryAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.TryAdd,
         request,
@@ -52,7 +62,12 @@ internal sealed class OwnerRpcForwarder
         context,
         cancellationToken);
 
-    internal Task<GetDistributedAsyncResponse> GetDistributedAsync(string owner, GetDistributedAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<GetDistributedAsyncResponse> GetDistributedAsync(
+        string owner,
+        GetDistributedAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.Get,
         request,
@@ -61,7 +76,12 @@ internal sealed class OwnerRpcForwarder
         context,
         cancellationToken);
 
-    internal Task<GetEntryAsyncResponse> GetEntryAsync(string owner, GetEntryAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<GetEntryAsyncResponse> GetEntryAsync(
+        string owner,
+        GetEntryAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.GetEntry,
         request,
@@ -70,7 +90,12 @@ internal sealed class OwnerRpcForwarder
         context,
         cancellationToken);
 
-    internal Task<GetExpirationAsyncResponse> GetExpirationAsync(string owner, GetExpirationAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<GetExpirationAsyncResponse> GetExpirationAsync(
+        string owner,
+        GetExpirationAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.GetEntry,
         request,
@@ -79,7 +104,12 @@ internal sealed class OwnerRpcForwarder
         context,
         cancellationToken);
 
-    internal Task<GetOrAddAsyncResponse> GetOrAddAsync(string owner, GetOrAddAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<GetOrAddAsyncResponse> GetOrAddAsync(
+        string owner,
+        GetOrAddAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.TryAdd,
         request,
@@ -88,7 +118,13 @@ internal sealed class OwnerRpcForwarder
         context,
         cancellationToken);
 
-    internal Task<GetValueAsyncResponse> GetValueAsync(string owner, GetValueAsyncRequest request, CancellationToken cancellationToken, bool resp = false, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null)
+    internal Task<GetValueAsyncResponse> GetValueAsync(
+        string owner,
+        GetValueAsyncRequest request,
+        CancellationToken cancellationToken,
+        bool resp = false,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null)
     {
         Func<IPeerClient, GetValueAsyncRequest, ServerDeadlineBudget?, CancellationToken, Task<GetValueAsyncResponse>> send = resp
             ? static (client, r, budget, ct) => PeerDeadline.SendAsync(client, PeerOperation.GetRespValue, r, GetValueAsyncResponse.Parser, budget, ct)
@@ -96,7 +132,12 @@ internal sealed class OwnerRpcForwarder
         return ForwardAsync(owner, CacheOperationNames.Get, request, send, deadlineBudget, context, cancellationToken);
     }
 
-    internal Task<RefreshDistributedAsyncResponse> RefreshDistributedAsync(string owner, RefreshDistributedAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<RefreshDistributedAsyncResponse> RefreshDistributedAsync(
+        string owner,
+        RefreshDistributedAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.Touch,
         request,
@@ -105,7 +146,12 @@ internal sealed class OwnerRpcForwarder
         context,
         cancellationToken);
 
-    internal Task<RemoveAsyncResponse> RemoveAsync(string owner, RemoveAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<RemoveAsyncResponse> RemoveAsync(
+        string owner,
+        RemoveAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.Remove,
         request,
@@ -114,7 +160,12 @@ internal sealed class OwnerRpcForwarder
         context,
         cancellationToken);
 
-    internal Task<RemoveExpirationAsyncResponse> RemoveExpirationAsync(string owner, RemoveExpirationAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<RemoveExpirationAsyncResponse> RemoveExpirationAsync(
+        string owner,
+        RemoveExpirationAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.RemoveExpiration,
         request,
@@ -123,7 +174,12 @@ internal sealed class OwnerRpcForwarder
         context,
         cancellationToken);
 
-    internal Task<UpdateAsyncResponse> ReplaceEntryIfPresentAsync(string owner, SetEntryAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<UpdateAsyncResponse> ReplaceEntryIfPresentAsync(
+        string owner,
+        SetEntryAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.Update,
         request,
@@ -132,7 +188,12 @@ internal sealed class OwnerRpcForwarder
         context,
         cancellationToken);
 
-    internal Task<SetAsyncResponse> SetDistributedAsync(string owner, SetDistributedAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<SetAsyncResponse> SetDistributedAsync(
+        string owner,
+        SetDistributedAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.Set,
         request,
@@ -141,7 +202,12 @@ internal sealed class OwnerRpcForwarder
         context,
         cancellationToken);
 
-    internal Task<SetAsyncResponse> SetEntryAsync(string owner, SetEntryAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<SetAsyncResponse> SetEntryAsync(
+        string owner,
+        SetEntryAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.Set,
         request,
@@ -150,7 +216,12 @@ internal sealed class OwnerRpcForwarder
         context,
         cancellationToken);
 
-    internal Task<TouchAsyncResponse> TouchAsync(string owner, TouchAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<TouchAsyncResponse> TouchAsync(
+        string owner,
+        TouchAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.Touch,
         request,
@@ -159,7 +230,12 @@ internal sealed class OwnerRpcForwarder
         context,
         cancellationToken);
 
-    internal Task<UpdateAsyncResponse> UpdateAsync(string owner, UpdateAsyncRequest request, CancellationToken cancellationToken, ServerDeadlineBudget? deadlineBudget = null, ICacheRequestContext? context = null) => ForwardAsync(
+    internal Task<UpdateAsyncResponse> UpdateAsync(
+        string owner,
+        UpdateAsyncRequest request,
+        CancellationToken cancellationToken,
+        ServerDeadlineBudget? deadlineBudget = null,
+        ICacheRequestContext? context = null) => ForwardAsync(
         owner,
         CacheOperationNames.Update,
         request,
@@ -170,10 +246,6 @@ internal sealed class OwnerRpcForwarder
 
     private static ServerCallException CreatePoolDisposedUnavailable() => new(FrameStatus.Unavailable, "ServerPeer client pool is disposed.");
 
-    private bool PreventsReplay<TRequest>(TRequest request, ICacheRequestContext? context) =>
-        (!_mutationReplay || context is { Forwarded: false, ReportUnknownMutationOutcome: true }) &&
-        request is not (GetEntryAsyncRequest or GetExpirationAsyncRequest or GetValueAsyncRequest or GetDistributedAsyncRequest);
-
     private async Task<TResponse> ForwardAsync<TRequest, TResponse>(
         string owner,
         string operation,
@@ -183,7 +255,8 @@ internal sealed class OwnerRpcForwarder
         ICacheRequestContext? context,
         CancellationToken cancellationToken)
     {
-        var (decision, lease) = await InboundAdmission.AcquireIfNeededAsync(_gate, CacheOperationNames.CacheTransport, operation, _clientIdResolver, context, cancellationToken).ConfigureAwait(false);
+        var (decision, lease) = await InboundAdmission.AcquireIfNeededAsync(_gate, CacheOperationNames.CacheTransport, operation, _clientIdResolver, context, cancellationToken)
+                                                      .ConfigureAwait(false);
         if (!decision.IsAccepted)
             throw ServerOpContract.TooManyRequests(decision.RejectReason ?? "unknown");
 
@@ -228,6 +301,15 @@ internal sealed class OwnerRpcForwarder
             }
         }
     }
+
+    private bool PreventsReplay<TRequest>(TRequest request, ICacheRequestContext? context) => request switch
+    {
+        GetEntryAsyncRequest or GetExpirationAsyncRequest or GetValueAsyncRequest => false,
+
+        // Ordinary adapter reads can fetch the current value again. Direct calls fence ambiguous renewals.
+        GetDistributedAsyncRequest => context?.ClusterDirectHint != null || context is { ReportUnknownMutationOutcome: true },
+        _ => !_mutationReplay || context is { Forwarded: false, ReportUnknownMutationOutcome: true },
+    };
 
     /// <summary>Records whether any attempt of one forward failed other than by failing to connect, so the request may have reached the target.</summary>
     /// <remarks>The call policy runs the attempts one after another; the flag only ever goes from unset to set.</remarks>
@@ -282,17 +364,16 @@ internal sealed class OwnerRpcForwarder
             _ => false,
         };
 
-        private static bool IsRpcOutcomeUncertain(ServerCallException rpc) =>
-            rpc.StatusCode is FrameStatus.Unavailable or FrameStatus.Cancelled or FrameStatus.DeadlineExceeded or FrameStatus.Internal or FrameStatus.DataLoss
-            && !RingMismatchFailure.IsRefusal(rpc)
-            && !StaleRouteSignals.TryReadStale(rpc, out _)
-            && !IsPreExecutionRefusal(rpc.Message);
+        private static bool IsPreExecutionRefusal(string detail) => string.Equals(detail, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal) ||
+                                                                    string.Equals(detail, ServerOpContract.NoWriteMajorityDetail, StringComparison.Ordinal) ||
+                                                                    string.Equals(detail, ServerOpContract.LeaderChangedDetail, StringComparison.Ordinal) ||
+                                                                    string.Equals(detail, ServerOpContract.ReadIndexUnappliedDetail, StringComparison.Ordinal) || string.Equals(
+                                                                        detail,
+                                                                        ServerOpContract.ReadQuorumUnconfirmedDetail,
+                                                                        StringComparison.Ordinal);
 
-        private static bool IsPreExecutionRefusal(string detail) =>
-            string.Equals(detail, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal) ||
-            string.Equals(detail, ServerOpContract.NoWriteMajorityDetail, StringComparison.Ordinal) ||
-            string.Equals(detail, ServerOpContract.LeaderChangedDetail, StringComparison.Ordinal) ||
-            string.Equals(detail, ServerOpContract.ReadIndexUnappliedDetail, StringComparison.Ordinal) ||
-            string.Equals(detail, ServerOpContract.ReadQuorumUnconfirmedDetail, StringComparison.Ordinal);
+        private static bool IsRpcOutcomeUncertain(ServerCallException rpc) =>
+            rpc.StatusCode is FrameStatus.Unavailable or FrameStatus.Cancelled or FrameStatus.DeadlineExceeded or FrameStatus.Internal or FrameStatus.DataLoss &&
+            !RingMismatchFailure.IsRefusal(rpc) && !StaleRouteSignals.TryReadStale(rpc, out _) && !IsPreExecutionRefusal(rpc.Message);
     }
 }

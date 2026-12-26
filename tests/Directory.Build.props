@@ -4,6 +4,10 @@
          the test-executable specific settings on top. -->
     <Import Project="$(MSBuildThisFileDirectory)..\Directory.Build.props" Condition="Exists('$(MSBuildThisFileDirectory)..\Directory.Build.props')"/>
 
+    <ItemGroup>
+        <CustomAdditionalCompileInputs Include="$(MSBuildThisFileDirectory)config.nsdepcop"/>
+    </ItemGroup>
+
     <!-- Shared build settings for Squirix test executables (TUnit + MTP runner).
          Selected by project name so the testkit libraries (Squirix.TestKit /
          Squirix.Server.TestKit) stay ordinary libraries and are not turned into

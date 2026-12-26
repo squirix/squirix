@@ -12,38 +12,36 @@ internal sealed class Options
         Workload = workload;
     }
 
-    internal Uri Endpoint { get; }
-
     internal string Cache { get; }
 
-    internal string Workload { get; }
+    internal int Concurrency { get; private set; } = 16;
+
+    internal TimeSpan Duration { get; private set; }
+
+    internal Uri Endpoint { get; }
+
+    internal bool Json { get; private set; }
+
+    internal TimeSpan KeyLifetime => TimeSpan.FromHours(1) + Warmup + Duration;
+
+    internal int Operations { get; private set; } = 10_000;
+
+    internal string? OutputPath { get; private set; }
 
     internal bool Read => string.Equals(Workload, "get", StringComparison.Ordinal);
 
     internal bool Resp => string.Equals(Endpoint.Scheme, "redis", StringComparison.Ordinal) || string.Equals(Endpoint.Scheme, "rediss", StringComparison.Ordinal);
 
-    internal int Operations { get; private set; } = 10_000;
-
-    internal int Concurrency { get; private set; } = 16;
-
     internal TimeSpan Warmup { get; private set; }
-
-    internal TimeSpan Duration { get; private set; }
-
-    internal bool Json { get; private set; }
-
-    internal string? OutputPath { get; private set; }
 
     internal int WorkerCount => Duration > TimeSpan.Zero ? Concurrency : Math.Min(Concurrency, Operations);
 
-    internal TimeSpan KeyLifetime => TimeSpan.FromHours(1) + Warmup + Duration;
+    internal string Workload { get; }
 
     internal static Options? Parse(string[] args)
     {
-        if (args.Length < 3 || !Uri.TryCreate(args[0], UriKind.Absolute, out var endpoint) ||
-            endpoint.Scheme is not ("tcp" or "https" or "redis" or "rediss") || endpoint.Port <= 0 ||
-            string.IsNullOrEmpty(endpoint.Host) || endpoint.UserInfo.Length != 0 ||
-            string.IsNullOrWhiteSpace(args[1]) || args[2] is not ("get" or "set"))
+        if (args.Length < 3 || !Uri.TryCreate(args[0], UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("tcp" or "https" or "redis" or "rediss") ||
+            endpoint.Port <= 0 || string.IsNullOrEmpty(endpoint.Host) || endpoint.UserInfo.Length != 0 || string.IsNullOrWhiteSpace(args[1]) || args[2] is not ("get" or "set"))
             return null;
 
         var options = new Options(endpoint, args[1], args[2]);

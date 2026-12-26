@@ -82,8 +82,7 @@ public sealed class RemoteCacheHugeExpirationTests
     {
         internal TimeSpan? Expiration { get; private set; }
 
-        internal Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>> InvokeAsync =>
-            (_, request, _, _) => HandleAsync(request);
+        internal Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>> InvokeAsync => (_, request, _, _) => HandleAsync(request);
 
         private Task<WireMessage> HandleAsync(WireMessage request)
         {

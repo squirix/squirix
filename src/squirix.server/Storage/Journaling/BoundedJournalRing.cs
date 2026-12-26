@@ -103,6 +103,15 @@ internal sealed class BoundedJournalRing : IDisposable
         return true;
     }
 
+    /// <summary>Waits for a control notification or deadline while the journal cannot drain the ring.</summary>
+    /// <param name="timeoutMs">Milliseconds until the next deadline, or <see cref="Timeout.Infinite" />.</param>
+    /// <remarks>Control notifications remain latched. Producers do not wake this wait because it leaves their wait registration unset.</remarks>
+    internal void WaitForControl(int timeoutMs)
+    {
+        if (timeoutMs > 0 || timeoutMs == Timeout.Infinite)
+            _deadlineWait.Wait(timeoutMs);
+    }
+
     internal void WaitForWork(int timeoutMs, CancellationToken cancellationToken)
     {
         if (HasQueuedWork() || cancellationToken.IsCancellationRequested || timeoutMs == 0)
@@ -125,15 +134,6 @@ internal sealed class BoundedJournalRing : IDisposable
         {
             Volatile.Write(ref _consumerWaiting, 0);
         }
-    }
-
-    /// <summary>Waits for a control notification or deadline while the journal cannot drain the ring.</summary>
-    /// <param name="timeoutMs">Milliseconds until the next deadline, or <see cref="Timeout.Infinite" />.</param>
-    /// <remarks>Control notifications remain latched. Producers do not wake this wait because it leaves their wait registration unset.</remarks>
-    internal void WaitForControl(int timeoutMs)
-    {
-        if (timeoutMs > 0 || timeoutMs == Timeout.Infinite)
-            _deadlineWait.Wait(timeoutMs);
     }
 
     private bool HasQueuedWork() => Volatile.Read(ref _tail) > Volatile.Read(ref _head);

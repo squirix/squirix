@@ -26,7 +26,13 @@ internal static class StaleCommitDiskImage
     internal static async Task AssertStaleAsync(string path, ulong index, CancellationToken token) =>
         _ = await Assert.That((await GroupMetadataFile.ReadAsync(path, token)).CommitIndex).IsLessThan(index);
 
-    internal static async Task<Checkpoint[]> CaptureAsync(TestCluster<IntegrationStartOptions> cluster, string[] nodes, string group, ulong term, ulong index, CancellationToken token)
+    internal static async Task<Checkpoint[]> CaptureAsync(
+        TestCluster<IntegrationStartOptions> cluster,
+        string[] nodes,
+        string group,
+        ulong term,
+        ulong index,
+        CancellationToken token)
     {
         var checkpoints = new Checkpoint[nodes.Length];
         for (var i = 0; i < nodes.Length; i++)
@@ -43,17 +49,16 @@ internal static class StaleCommitDiskImage
         return checkpoints;
     }
 
-    internal static Task CompactAsync(GroupAuthorityLedger<IntegrationStartOptions> ledger, ITestNodeHost host, string group, CancellationToken token) =>
-        ledger.UntilValueAsync(
-            (Committer: host.GetRequiredService<ReplicaGroupCommitters>().For(group), Journal: host.GetRequiredService<IJournalCoordinator>()),
-            static async (state, ct) =>
-            {
-                await state.Committer.FlushAppliedAsync(state.Journal, ct);
-                var outcome = await state.Committer.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(long.MaxValue, 1), state.Journal, ct);
-                return outcome == ReplicaLogCompactionOutcome.Compacted;
-            },
-            "the deferred index is checkpointed and the WAL is compacted",
-            token);
+    internal static Task CompactAsync(GroupAuthorityLedger<IntegrationStartOptions> ledger, ITestNodeHost host, string group, CancellationToken token) => ledger.UntilValueAsync(
+        (Committer: host.GetRequiredService<ReplicaGroupCommitters>().For(group), Journal: host.GetRequiredService<IJournalCoordinator>()),
+        static async (state, ct) =>
+        {
+            await state.Committer.FlushAppliedAsync(state.Journal, ct);
+            var outcome = await state.Committer.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(long.MaxValue, 1), state.Journal, ct);
+            return outcome == ReplicaLogCompactionOutcome.Compacted;
+        },
+        "the deferred index is checkpointed and the WAL is compacted",
+        token);
 
     internal static async Task CrashAndRestoreAsync(TestCluster<IntegrationStartOptions> cluster, string[] nodes, Checkpoint[] checkpoints, ulong index, CancellationToken token)
     {
@@ -64,7 +69,8 @@ internal static class StaleCommitDiskImage
         {
             var latest = await GroupMetadataFile.ReadAsync(path, token);
             _ = await Assert.That(latest.TopologyFingerprint.Span.SequenceEqual(old.TopologyFingerprint.Span)).IsTrue();
-            _ = await Assert.That(latest with { CommitIndex = old.CommitIndex, LastAppliedIndex = old.LastAppliedIndex, TopologyFingerprint = old.TopologyFingerprint }).IsEqualTo(old);
+            _ = await Assert.That(latest with { CommitIndex = old.CommitIndex, LastAppliedIndex = old.LastAppliedIndex, TopologyFingerprint = old.TopologyFingerprint })
+                            .IsEqualTo(old);
             await File.WriteAllBytesAsync(path, bytes, token);
             var restored = await GroupMetadataFile.ReadAsync(path, token);
             _ = await Assert.That(restored.CommitIndex).IsLessThan(index);

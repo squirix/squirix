@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Server.TestKit.IO;
 using StackExchange.Redis;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -66,35 +67,48 @@ public sealed class RespClientTests
     [Timeout(60_000)]
     public async Task RedisDeletionOfEvictedKeySurvivesCrash(CancellationToken cancellationToken)
     {
-        var directory = Directory.CreateTempSubdirectory("squirix-resp-capacity-");
-        try
+        using var directory = new TempDirectory("resp");
+        using (var port = ProcessPortReservation.Reserve())
+        await using (var server = await StartRespAsync(port, cancellationToken, directory))
         {
-            using (var port = ProcessPortReservation.Reserve())
-            await using (var server = await StartRespAsync(port, cancellationToken, directory.FullName))
-            {
-                await using var client = await ConnectAsync(server, port, RedisProtocol.Resp2, cancellationToken);
-                var cache = client.GetDatabase();
-                _ = await Assert.That(await cache.StringSetAsync("alpha", "first")).IsTrue();
-                _ = await Assert.That(await cache.StringSetAsync("beta", "second")).IsTrue();
-                _ = await Assert.That(await cache.StringGetAsync("alpha")).IsEqualTo((RedisValue)"first");
-                _ = await Assert.That(await cache.StringSetAsync("gamma", "third")).IsTrue();
-                _ = await Assert.That((await cache.StringGetAsync("beta")).IsNull).IsTrue();
-                _ = await Assert.That(await cache.KeyDeleteAsync("beta")).IsFalse();
-                await server.StopAsync(cancellationToken);
-            }
+            await using var client = await ConnectAsync(server, port, RedisProtocol.Resp2, cancellationToken);
+            var cache = client.GetDatabase();
+            _ = await Assert.That(await cache.StringSetAsync("alpha", "first")).IsTrue();
+            _ = await Assert.That(await cache.StringSetAsync("beta", "second")).IsTrue();
+            _ = await Assert.That(await cache.StringGetAsync("alpha")).IsEqualTo((RedisValue)"first");
+            _ = await Assert.That(await cache.StringSetAsync("gamma", "third")).IsTrue();
+            _ = await Assert.That((await cache.StringGetAsync("beta")).IsNull).IsTrue();
+            _ = await Assert.That(await cache.KeyDeleteAsync("beta")).IsFalse();
+            await server.StopAsync(cancellationToken);
+        }
 
-            using var restartedPort = ProcessPortReservation.Reserve();
-            await using var restarted = await StartRespAsync(restartedPort, cancellationToken, directory.FullName);
-            await using var restartedClient = await ConnectAsync(restarted, restartedPort, RedisProtocol.Resp2, cancellationToken);
-            var recovered = restartedClient.GetDatabase();
-            _ = await Assert.That((await recovered.StringGetAsync("beta")).IsNull).IsTrue();
-            _ = await Assert.That(await recovered.StringGetAsync("alpha")).IsEqualTo((RedisValue)"first");
-            _ = await Assert.That(await recovered.StringGetAsync("gamma")).IsEqualTo((RedisValue)"third");
-        }
-        finally
+        using var restartedPort = ProcessPortReservation.Reserve();
+        await using var restarted = await StartRespAsync(restartedPort, cancellationToken, directory);
+        await using var restartedClient = await ConnectAsync(restarted, restartedPort, RedisProtocol.Resp2, cancellationToken);
+        var recovered = restartedClient.GetDatabase();
+        _ = await Assert.That((await recovered.StringGetAsync("beta")).IsNull).IsTrue();
+        _ = await Assert.That(await recovered.StringGetAsync("alpha")).IsEqualTo((RedisValue)"first");
+        _ = await Assert.That(await recovered.StringGetAsync("gamma")).IsEqualTo((RedisValue)"third");
+    }
+
+    private static Task<ConnectionMultiplexer> ConnectAsync(
+        ServerProcess server,
+        ProcessPortReservation port,
+        RedisProtocol protocol,
+        CancellationToken cancellationToken,
+        bool tls = true)
+    {
+        var options = new ConfigurationOptions
         {
-            directory.Delete(true);
-        }
+            EndPoints = { { IPAddress.Loopback, port.Uri.Port } },
+            AbortOnConnectFail = true,
+            Protocol = protocol,
+            Ssl = tls,
+            SslHost = tls ? server.Uri.Host : null,
+            User = "default",
+            Password = server.BearerToken,
+        };
+        return ConnectionMultiplexer.ConnectAsync(options).WaitAsync(cancellationToken);
     }
 
     private static Task<ServerProcess> StartRespAsync(ProcessPortReservation port, CancellationToken cancellationToken, string? dataDir = null, bool tls = true) =>
@@ -129,21 +143,6 @@ public sealed class RespClientTests
 
                 port.ReleaseForStart();
             });
-
-    private static Task<ConnectionMultiplexer> ConnectAsync(ServerProcess server, ProcessPortReservation port, RedisProtocol protocol, CancellationToken cancellationToken, bool tls = true)
-    {
-        var options = new ConfigurationOptions
-        {
-            EndPoints = { { IPAddress.Loopback, port.Uri.Port } },
-            AbortOnConnectFail = true,
-            Protocol = protocol,
-            Ssl = tls,
-            SslHost = tls ? server.Uri.Host : null,
-            User = "default",
-            Password = server.BearerToken,
-        };
-        return ConnectionMultiplexer.ConnectAsync(options).WaitAsync(cancellationToken);
-    }
 
     private static async Task VerifySdkReadAsync(ServerProcess server, bool tls, string key, byte[] expected, CancellationToken cancellationToken)
     {

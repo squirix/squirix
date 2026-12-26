@@ -34,11 +34,7 @@ internal sealed class ReplicaExpirationSweepService : NodeWorkerBase
     /// <param name="expiredKeys">The stored keys past their deadline.</param>
     /// <param name="locator">The key owner lookup, which names the group of a key.</param>
     /// <param name="log">Logger of the failed passes.</param>
-    internal ReplicaExpirationSweepService(
-        ReplicaGroupCommitters committers,
-        ICacheExpiredKeys expiredKeys,
-        INodeLocator locator,
-        IServerLogger<ReplicaExpirationSweepService> log)
+    internal ReplicaExpirationSweepService(ReplicaGroupCommitters committers, ICacheExpiredKeys expiredKeys, INodeLocator locator, IServerLogger<ReplicaExpirationSweepService> log)
     {
         ArgumentNullException.ThrowIfNull(committers);
         ArgumentNullException.ThrowIfNull(expiredKeys);
@@ -86,10 +82,7 @@ internal sealed class ReplicaExpirationSweepService : NodeWorkerBase
         // The filter records the group it resolved for each key it accepts, so a ring change after the listing cannot send a key to
         // a group whose committer was never looked up.
         var ownerOfKey = new Dictionary<CacheKey, string>();
-        var keys = _expiredKeys.ListExpired(
-            now,
-            MaxPerPass,
-            key => TryReserveKey(committers, ownerOfKey, key));
+        var keys = _expiredKeys.ListExpired(now, MaxPerPass, key => TryReserveKey(committers, ownerOfKey, key));
 
         foreach (var (owner, ofOwner) in GroupByOwner(keys, ownerOfKey))
         {
@@ -143,7 +136,12 @@ internal sealed class ReplicaExpirationSweepService : NodeWorkerBase
     /// <param name="cancellationToken">Cancellation token of the host.</param>
     /// <returns>The number of keys expired or absent, and the first failure of the chunk, if any.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>
-    private static async Task<(int Expired, Exception? Failure)> ExpireChunkAsync(ReplicaGroupCommitter committer, List<CacheKey> keys, int start, int count, CancellationToken cancellationToken)
+    private static async Task<(int Expired, Exception? Failure)> ExpireChunkAsync(
+        ReplicaGroupCommitter committer,
+        List<CacheKey> keys,
+        int start,
+        int count,
+        CancellationToken cancellationToken)
     {
         var chunk = new (string CacheName, string Key)[count];
         for (var i = 0; i < count; i++)
@@ -177,27 +175,6 @@ internal sealed class ReplicaExpirationSweepService : NodeWorkerBase
         return (expired, failure);
     }
 
-    /// <summary>Groups the accepted keys by the replica group of their owner.</summary>
-    /// <param name="keys">The accepted keys.</param>
-    /// <param name="ownerOfKey">The group resolved for each accepted key.</param>
-    /// <returns>The keys of each group.</returns>
-    private static Dictionary<string, List<CacheKey>> GroupByOwner(IReadOnlyList<CacheKey> keys, Dictionary<CacheKey, string> ownerOfKey)
-    {
-        var byOwner = new Dictionary<string, List<CacheKey>>(StringComparer.Ordinal);
-        foreach (var key in keys)
-        {
-            if (!ownerOfKey.TryGetValue(key, out var owner))
-                continue;
-
-            if (!byOwner.TryGetValue(owner, out var ofOwner))
-                byOwner[owner] = ofOwner = [];
-
-            ofOwner.Add(key);
-        }
-
-        return byOwner;
-    }
-
     /// <summary>Expires the keys of one group in chunks and stops at the first failed chunk.</summary>
     /// <param name="committer">The committer of the group.</param>
     /// <param name="keys">The keys of the group.</param>
@@ -220,19 +197,25 @@ internal sealed class ReplicaExpirationSweepService : NodeWorkerBase
         return (expired, null);
     }
 
-    /// <summary>Records the group of a key the pass may expire and accepts it.</summary>
-    /// <param name="committers">The committers found in this pass, by group.</param>
+    /// <summary>Groups the accepted keys by the replica group of their owner.</summary>
+    /// <param name="keys">The accepted keys.</param>
     /// <param name="ownerOfKey">The group resolved for each accepted key.</param>
-    /// <param name="key">The key.</param>
-    /// <returns><see langword="true" /> when this node may write to the group of the key.</returns>
-    private bool TryReserveKey(Dictionary<string, ReplicaGroupCommitter?> committers, Dictionary<CacheKey, string> ownerOfKey, CacheKey key)
+    /// <returns>The keys of each group.</returns>
+    private static Dictionary<string, List<CacheKey>> GroupByOwner(IReadOnlyList<CacheKey> keys, Dictionary<CacheKey, string> ownerOfKey)
     {
-        var (owner, committer) = CommitterOf(committers, key);
-        if (committer == null)
-            return false;
+        var byOwner = new Dictionary<string, List<CacheKey>>(StringComparer.Ordinal);
+        foreach (var key in keys)
+        {
+            if (!ownerOfKey.TryGetValue(key, out var owner))
+                continue;
 
-        ownerOfKey[key] = owner;
-        return true;
+            if (!byOwner.TryGetValue(owner, out var ofOwner))
+                byOwner[owner] = ofOwner = [];
+
+            ofOwner.Add(key);
+        }
+
+        return byOwner;
     }
 
     /// <summary>Finds the committer that may expire a key, once per group and pass.</summary>
@@ -247,5 +230,20 @@ internal sealed class ReplicaExpirationSweepService : NodeWorkerBase
             committers[owner] = committer = _committers.FindAuthorized(owner);
 
         return (owner, committer);
+    }
+
+    /// <summary>Records the group of a key the pass may expire and accepts it.</summary>
+    /// <param name="committers">The committers found in this pass, by group.</param>
+    /// <param name="ownerOfKey">The group resolved for each accepted key.</param>
+    /// <param name="key">The key.</param>
+    /// <returns><see langword="true" /> when this node may write to the group of the key.</returns>
+    private bool TryReserveKey(Dictionary<string, ReplicaGroupCommitter?> committers, Dictionary<CacheKey, string> ownerOfKey, CacheKey key)
+    {
+        var (owner, committer) = CommitterOf(committers, key);
+        if (committer == null)
+            return false;
+
+        ownerOfKey[key] = owner;
+        return true;
     }
 }

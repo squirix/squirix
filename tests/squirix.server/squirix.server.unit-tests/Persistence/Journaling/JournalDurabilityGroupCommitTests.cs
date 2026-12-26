@@ -22,26 +22,6 @@ namespace Squirix.Server.UnitTests.Persistence.Journaling;
 [Immutable]
 public sealed class JournalDurabilityGroupCommitTests : IsolatedStorageTestBase
 {
-    /// <summary>A zero window groups already waiting writers on the first drain without advancing the clock.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ZeroWaitFlushesPendingWritersTogether(CancellationToken cancellationToken)
-    {
-        var options = new SquirixServerJournalOptions { GroupCommitMaxWait = TimeSpan.Zero }.ToPersistenceOptions();
-        var flushes = new AtomicCounter();
-        var group = CreateGroupCommit(flushes.IncrementAction, options, new FakeTimeProvider());
-        var first = AsSingleUseTaskAsync(group.AwaitCommitAsync(cancellationToken));
-        var second = AsSingleUseTaskAsync(group.AwaitCommitAsync(cancellationToken));
-
-        _ = await Assert.That(group.GetJournalThreadWaitTimeoutMs()).IsEqualTo(0);
-        _ = await Assert.That(first.IsCompleted || second.IsCompleted).IsFalse();
-        group.DrainDueBatchesOnJournalThread();
-
-        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(flushes.Value).IsEqualTo(1);
-        _ = await Assert.That(group.LargestBatch).IsEqualTo(2);
-    }
-
     /// <summary>Ensures waits admitted after CancelPending fail fast instead of parking on a dead batch.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -55,7 +35,37 @@ public sealed class JournalDurabilityGroupCommitTests : IsolatedStorageTestBase
         var groupCommit = CreateGroupCommit(static () => { }, options, new FakeTimeProvider());
         _ = groupCommit.CancelPending(new ObjectDisposedException(nameof(JournalDurabilityGroupCommit)));
 
-        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(groupCommit.AwaitCommitAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+            groupCommit.AwaitCommitAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+    }
+
+    /// <summary>A backward wall-clock step after a batch is armed neither stretches the journal thread wait nor delays the batch.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BackwardClockStepKeepsBatchDeadline(CancellationToken cancellationToken)
+    {
+        var options = new PersistenceOptions
+        {
+            JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(2),
+            JournalGroupCommitMaxBatch = 32,
+        };
+        var flushCounter = new AtomicCounter();
+        var time = new WallSteppedClock();
+        var groupCommit = new JournalDurabilityGroupCommit(flushCounter.IncrementAction, static () => { }, static _ => { }, options, time);
+
+        var ack = AsSingleUseTaskAsync(groupCommit.AwaitCommitAsync(cancellationToken));
+        time.StepWallClock(TimeSpan.FromSeconds(-30));
+        var waitMs = groupCommit.GetJournalThreadWaitTimeoutMs();
+        time.Advance(options.JournalGroupCommitMaxWait.GetValueOrDefault());
+        groupCommit.DrainDueBatchesOnJournalThread();
+        await ack.WaitUntilAsync(static t => t.IsCompleted, cancellationToken);
+
+        _ = await Assert.That(waitMs).IsLessThanOrEqualTo(Convert.ToInt32(options.JournalGroupCommitMaxWait.GetValueOrDefault().TotalMilliseconds));
+        _ = await Assert.That(ack.IsCompletedSuccessfully).IsTrue();
+        _ = await Assert.That(flushCounter.Value).IsEqualTo(1);
     }
 
     /// <summary>
@@ -120,6 +130,39 @@ public sealed class JournalDurabilityGroupCommitTests : IsolatedStorageTestBase
         groupCommit.DrainDueBatchesOnJournalThread();
         await followUp.WaitUntilAsync(static t => t.IsCompleted, cancellationToken);
         _ = await Assert.That(followUp.IsCompletedSuccessfully).IsTrue();
+    }
+
+    /// <summary>Canceling a moved last waiter preserves the surviving waiter and a subsequent batch.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CancelMovedWaiterPreservesBatch(CancellationToken cancellationToken)
+    {
+        var time = new FakeTimeProvider();
+        var flushes = new AtomicCounter();
+        var options = new PersistenceOptions { JournalGroupCommitMaxBatch = 3, JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(5) };
+        var group = CreateGroupCommit(flushes.IncrementAction, options, time);
+        using var firstCancel = new CancellationTokenSource();
+        using var lastCancel = new CancellationTokenSource();
+        var first = AsSingleUseTaskAsync(group.AwaitCommitAsync(firstCancel.Token));
+        var survivor = AsSingleUseTaskAsync(group.AwaitCommitAsync(cancellationToken));
+        var last = AsSingleUseTaskAsync(group.AwaitCommitAsync(lastCancel.Token));
+        await firstCancel.CancelAsync();
+        _ = await NodeAsyncAssert.ThrowsAsync<TaskCanceledException>(first, TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+        await lastCancel.CancelAsync();
+        _ = await NodeAsyncAssert.ThrowsAsync<TaskCanceledException>(last, TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+        group.DrainDueBatchesOnJournalThread();
+        _ = await Assert.That((survivor.IsCompleted, flushes.Value)).IsEqualTo((false, 0));
+        time.Advance(options.JournalGroupCommitMaxWait.GetValueOrDefault());
+        group.DrainDueBatchesOnJournalThread();
+        await survivor;
+        _ = await Assert.That(flushes.Value).IsEqualTo(1);
+
+        var next = AsSingleUseTaskAsync(group.AwaitCommitAsync(cancellationToken));
+        _ = await Assert.That(next.IsCompleted).IsFalse();
+        time.Advance(options.JournalGroupCommitMaxWait.GetValueOrDefault());
+        group.DrainDueBatchesOnJournalThread();
+        await next;
+        _ = await Assert.That(flushes.Value).IsEqualTo(2);
     }
 
     /// <summary>Ensures canceling pending group-commit acks propagates journal pipeline failures.</summary>
@@ -305,64 +348,6 @@ public sealed class JournalDurabilityGroupCommitTests : IsolatedStorageTestBase
         _ = await Assert.That(flushCounter.Value).IsEqualTo(1);
     }
 
-    /// <summary>A backward wall-clock step after a batch is armed neither stretches the journal thread wait nor delays the batch.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task BackwardClockStepKeepsBatchDeadline(CancellationToken cancellationToken)
-    {
-        var options = new PersistenceOptions
-        {
-            JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(2),
-            JournalGroupCommitMaxBatch = 32,
-        };
-        var flushCounter = new AtomicCounter();
-        var time = new WallSteppedClock();
-        var groupCommit = new JournalDurabilityGroupCommit(flushCounter.IncrementAction, static () => { }, static _ => { }, options, time);
-
-        var ack = AsSingleUseTaskAsync(groupCommit.AwaitCommitAsync(cancellationToken));
-        time.StepWallClock(TimeSpan.FromSeconds(-30));
-        var waitMs = groupCommit.GetJournalThreadWaitTimeoutMs();
-        time.Advance(options.JournalGroupCommitMaxWait.GetValueOrDefault());
-        groupCommit.DrainDueBatchesOnJournalThread();
-        await ack.WaitUntilAsync(static t => t.IsCompleted, cancellationToken);
-
-        _ = await Assert.That(waitMs).IsLessThanOrEqualTo(Convert.ToInt32(options.JournalGroupCommitMaxWait.GetValueOrDefault().TotalMilliseconds));
-        _ = await Assert.That(ack.IsCompletedSuccessfully).IsTrue();
-        _ = await Assert.That(flushCounter.Value).IsEqualTo(1);
-    }
-
-    /// <summary>
-    /// The journal thread wait rounds a sub-millisecond remainder up to one millisecond while time remains, is zero once the deadline passed, and
-    /// is infinite while no batch is armed.
-    /// </summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task WaitTimeoutRoundsUpWhileTimeRemains(CancellationToken cancellationToken)
-    {
-        var options = new PersistenceOptions
-        {
-            JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(2),
-            JournalGroupCommitMaxBatch = 32,
-        };
-        var time = new FakeTimeProvider();
-        var groupCommit = CreateGroupCommit(static () => { }, options, time);
-        var idle = groupCommit.GetJournalThreadWaitTimeoutMs();
-
-        var ack = AsSingleUseTaskAsync(groupCommit.AwaitCommitAsync(cancellationToken));
-        var fresh = groupCommit.GetJournalThreadWaitTimeoutMs();
-        time.Advance(TimeSpan.FromMilliseconds(1.7));
-        var fraction = groupCommit.GetJournalThreadWaitTimeoutMs();
-        time.Advance(TimeSpan.FromMilliseconds(0.3));
-        var due = groupCommit.GetJournalThreadWaitTimeoutMs();
-        groupCommit.DrainDueBatchesOnJournalThread();
-        await ack.WaitUntilAsync(static t => t.IsCompleted, cancellationToken);
-
-        _ = await Assert.That(idle).IsEqualTo(Timeout.Infinite);
-        _ = await Assert.That(fresh).IsEqualTo(2);
-        _ = await Assert.That(fraction).IsEqualTo(1);
-        _ = await Assert.That(due).IsEqualTo(0);
-    }
-
     /// <summary>Ensures an immediate batch flush racing the delay timer does not fail concurrent acks.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -442,7 +427,14 @@ public sealed class JournalDurabilityGroupCommitTests : IsolatedStorageTestBase
         };
 
         using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var journal = JournalCoordinatorFactory.Create(options, await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken), manifestStore, new AsyncManualResetEvent(true), NullLoggerFactory.Instance, TimeProvider.System, out _);
+        var journal = JournalCoordinatorFactory.Create(
+            options,
+            await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken),
+            manifestStore,
+            new AsyncManualResetEvent(true),
+            NullLoggerFactory.Instance,
+            TimeProvider.System,
+            out _);
 
         try
         {
@@ -460,42 +452,62 @@ public sealed class JournalDurabilityGroupCommitTests : IsolatedStorageTestBase
         }
     }
 
-    /// <summary>Canceling a moved last waiter preserves the surviving waiter and a subsequent batch.</summary>
+    /// <summary>
+    /// The journal thread wait rounds a sub-millisecond remainder up to one millisecond while time remains, is zero once the deadline passed, and
+    /// is infinite while no batch is armed.
+    /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task CancelMovedWaiterPreservesBatch(CancellationToken cancellationToken)
+    public async Task WaitTimeoutRoundsUpWhileTimeRemains(CancellationToken cancellationToken)
     {
+        var options = new PersistenceOptions
+        {
+            JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(2),
+            JournalGroupCommitMaxBatch = 32,
+        };
         var time = new FakeTimeProvider();
-        var flushes = new AtomicCounter();
-        var options = new PersistenceOptions { JournalGroupCommitMaxBatch = 3, JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(5) };
-        var group = CreateGroupCommit(flushes.IncrementAction, options, time);
-        using var firstCancel = new CancellationTokenSource();
-        using var lastCancel = new CancellationTokenSource();
-        var first = AsSingleUseTaskAsync(group.AwaitCommitAsync(firstCancel.Token));
-        var survivor = AsSingleUseTaskAsync(group.AwaitCommitAsync(cancellationToken));
-        var last = AsSingleUseTaskAsync(group.AwaitCommitAsync(lastCancel.Token));
-        await firstCancel.CancelAsync();
-        _ = await NodeAsyncAssert.ThrowsAsync<TaskCanceledException>(first, TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
-        await lastCancel.CancelAsync();
-        _ = await NodeAsyncAssert.ThrowsAsync<TaskCanceledException>(last, TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
-        group.DrainDueBatchesOnJournalThread();
-        _ = await Assert.That((survivor.IsCompleted, flushes.Value)).IsEqualTo((false, 0));
-        time.Advance(options.JournalGroupCommitMaxWait.GetValueOrDefault());
-        group.DrainDueBatchesOnJournalThread();
-        await survivor;
-        _ = await Assert.That(flushes.Value).IsEqualTo(1);
+        var groupCommit = CreateGroupCommit(static () => { }, options, time);
+        var idle = groupCommit.GetJournalThreadWaitTimeoutMs();
 
-        var next = AsSingleUseTaskAsync(group.AwaitCommitAsync(cancellationToken));
-        _ = await Assert.That(next.IsCompleted).IsFalse();
-        time.Advance(options.JournalGroupCommitMaxWait.GetValueOrDefault());
+        var ack = AsSingleUseTaskAsync(groupCommit.AwaitCommitAsync(cancellationToken));
+        var fresh = groupCommit.GetJournalThreadWaitTimeoutMs();
+        time.Advance(TimeSpan.FromMilliseconds(1.7));
+        var fraction = groupCommit.GetJournalThreadWaitTimeoutMs();
+        time.Advance(TimeSpan.FromMilliseconds(0.3));
+        var due = groupCommit.GetJournalThreadWaitTimeoutMs();
+        groupCommit.DrainDueBatchesOnJournalThread();
+        await ack.WaitUntilAsync(static t => t.IsCompleted, cancellationToken);
+
+        _ = await Assert.That(idle).IsEqualTo(Timeout.Infinite);
+        _ = await Assert.That(fresh).IsEqualTo(2);
+        _ = await Assert.That(fraction).IsEqualTo(1);
+        _ = await Assert.That(due).IsEqualTo(0);
+    }
+
+    /// <summary>A zero window groups already waiting writers on the first drain without advancing the clock.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ZeroWaitFlushesPendingWritersTogether(CancellationToken cancellationToken)
+    {
+        var options = new SquirixServerJournalOptions { GroupCommitMaxWait = TimeSpan.Zero }.ToPersistenceOptions();
+        var flushes = new AtomicCounter();
+        var group = CreateGroupCommit(flushes.IncrementAction, options, new FakeTimeProvider());
+        var first = AsSingleUseTaskAsync(group.AwaitCommitAsync(cancellationToken));
+        var second = AsSingleUseTaskAsync(group.AwaitCommitAsync(cancellationToken));
+
+        _ = await Assert.That(group.GetJournalThreadWaitTimeoutMs()).IsEqualTo(0);
+        _ = await Assert.That(first.IsCompleted || second.IsCompleted).IsFalse();
         group.DrainDueBatchesOnJournalThread();
-        await next;
-        _ = await Assert.That(flushes.Value).IsEqualTo(2);
+
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(flushes.Value).IsEqualTo(1);
+        _ = await Assert.That(group.LargestBatch).IsEqualTo(2);
     }
 
     private static Task AsSingleUseTaskAsync(ValueTask valueTask) => valueTask.AsTask();
 
-    private static JournalDurabilityGroupCommit CreateGroupCommit(Action flush, PersistenceOptions options, FakeTimeProvider time) => new(flush, static () => { }, static _ => { }, options, time);
+    private static JournalDurabilityGroupCommit CreateGroupCommit(Action flush, PersistenceOptions options, FakeTimeProvider time) =>
+        new(flush, static () => { }, static _ => { }, options, time);
 
     private sealed class AtomicCounter
     {
@@ -511,33 +523,6 @@ public sealed class JournalDurabilityGroupCommitTests : IsolatedStorageTestBase
         internal int Value => Volatile.Read(ref _value);
 
         private void Increment() => _ = Interlocked.Increment(ref _value);
-    }
-
-    /// <summary>Stands in for the pipeline failure hook: like the real one it faults the in-flight batch through the group commit, and records how many acks were still pending.</summary>
-    [ThreadSafe]
-    private sealed class PipelineLatchProbe
-    {
-        private Exception? _latched;
-        private int _pendingAtLatch = -1;
-
-        internal PipelineLatchProbe()
-        {
-            LatchAction = Latch;
-        }
-
-        internal JournalDurabilityGroupCommit? GroupCommit { get; set; }
-
-        internal Exception? Latched => Volatile.Read(ref _latched);
-
-        internal Action<Exception> LatchAction { get; }
-
-        internal int PendingAtLatch => Volatile.Read(ref _pendingAtLatch);
-
-        private void Latch(Exception reason)
-        {
-            Volatile.Write(ref _latched, reason);
-            Volatile.Write(ref _pendingAtLatch, GroupCommit?.CancelPendingCore(reason) ?? -1);
-        }
     }
 
     [Immutable]
@@ -586,6 +571,33 @@ public sealed class JournalDurabilityGroupCommitTests : IsolatedStorageTestBase
         {
             _flushEntered.Set();
             _releaseFlush.Wait(_cancellationToken);
+        }
+    }
+
+    /// <summary>Stands in for the pipeline failure hook: like the real one it faults the in-flight batch through the group commit, and records how many acks were still pending.</summary>
+    [ThreadSafe]
+    private sealed class PipelineLatchProbe
+    {
+        private Exception? _latched;
+        private int _pendingAtLatch = -1;
+
+        internal PipelineLatchProbe()
+        {
+            LatchAction = Latch;
+        }
+
+        internal JournalDurabilityGroupCommit? GroupCommit { get; set; }
+
+        internal Action<Exception> LatchAction { get; }
+
+        internal Exception? Latched => Volatile.Read(ref _latched);
+
+        internal int PendingAtLatch => Volatile.Read(ref _pendingAtLatch);
+
+        private void Latch(Exception reason)
+        {
+            Volatile.Write(ref _latched, reason);
+            Volatile.Write(ref _pendingAtLatch, GroupCommit?.CancelPendingCore(reason) ?? -1);
         }
     }
 }

@@ -33,40 +33,6 @@ internal sealed class AppliedKeys
         }
     }
 
-    /// <summary>Runs one put through <paramref name="executor" />: journal append of <paramref name="key" />, then its memory apply.</summary>
-    /// <param name="executor">Executor under test.</param>
-    /// <param name="journal">Journal the executor writes to.</param>
-    /// <param name="key">Default-namespace key to put.</param>
-    /// <param name="cancellationToken">Caller cancellation token.</param>
-    /// <returns>The mutation task.</returns>
-    internal Task<int> PutAsync(DurableMutationExecutor executor, IJournalCoordinator journal, string key, CancellationToken cancellationToken) =>
-        PutAsync(executor, journal, key, key, cancellationToken);
-
-    /// <summary>Runs one put of <paramref name="value" /> under <paramref name="key" /> through <paramref name="executor" />.</summary>
-    /// <param name="executor">Executor under test.</param>
-    /// <param name="journal">Journal the executor writes to.</param>
-    /// <param name="key">Default-namespace key to put.</param>
-    /// <param name="value">Cache value encoded into the put frame.</param>
-    /// <param name="cancellationToken">Caller cancellation token.</param>
-    /// <param name="replicaApply">Whether the mutation is already durable in the group log.</param>
-    /// <param name="scope">Request correlation fields.</param>
-    /// <returns>The mutation task.</returns>
-    internal Task<int> PutAsync(DurableMutationExecutor executor, IJournalCoordinator journal, string key, string value, CancellationToken cancellationToken, bool replicaApply = false, object? scope = null)
-    {
-        ArgumentNullException.ThrowIfNull(executor);
-        var cacheKey = CacheKey.Default(key);
-        return executor.ExecuteAsync(
-            cacheKey,
-            static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
-            new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, AppliedKeys Memory), int>(
-                (journal, cacheKey, JournalEntryPayloadKit.EncodePut(value), this),
-                static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, s.Payload, ct),
-                static (s, _) => s.Memory.ApplyAsync(s.Key)),
-            cancellationToken,
-            replicaApply,
-            scope).AsTask();
-    }
-
     /// <summary>Runs one add-if-absent through <paramref name="executor" />: the precondition skips with 0 when the key is already applied, otherwise the put is journaled and applied.</summary>
     /// <param name="executor">Executor under test.</param>
     /// <param name="journal">Journal the executor writes to.</param>
@@ -85,6 +51,47 @@ internal sealed class AppliedKeys
                 static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, s.Payload, ct),
                 static (s, _) => s.Memory.ApplyAsync(s.Key)),
             cancellationToken).AsTask();
+    }
+
+    /// <summary>Runs one put through <paramref name="executor" />: journal append of <paramref name="key" />, then its memory apply.</summary>
+    /// <param name="executor">Executor under test.</param>
+    /// <param name="journal">Journal the executor writes to.</param>
+    /// <param name="key">Default-namespace key to put.</param>
+    /// <param name="cancellationToken">Caller cancellation token.</param>
+    /// <returns>The mutation task.</returns>
+    internal Task<int> PutAsync(DurableMutationExecutor executor, IJournalCoordinator journal, string key, CancellationToken cancellationToken) =>
+        PutAsync(executor, journal, key, key, cancellationToken);
+
+    /// <summary>Runs one put of <paramref name="value" /> under <paramref name="key" /> through <paramref name="executor" />.</summary>
+    /// <param name="executor">Executor under test.</param>
+    /// <param name="journal">Journal the executor writes to.</param>
+    /// <param name="key">Default-namespace key to put.</param>
+    /// <param name="value">Cache value encoded into the put frame.</param>
+    /// <param name="cancellationToken">Caller cancellation token.</param>
+    /// <param name="replicaApply">Whether the mutation is already durable in the group log.</param>
+    /// <param name="scope">Request correlation fields.</param>
+    /// <returns>The mutation task.</returns>
+    internal Task<int> PutAsync(
+        DurableMutationExecutor executor,
+        IJournalCoordinator journal,
+        string key,
+        string value,
+        CancellationToken cancellationToken,
+        bool replicaApply = false,
+        object? scope = null)
+    {
+        ArgumentNullException.ThrowIfNull(executor);
+        var cacheKey = CacheKey.Default(key);
+        return executor.ExecuteAsync(
+            cacheKey,
+            static (_, _) => new ValueTask<DurableMutationCondition<int>>(DurableMutationCondition<int>.Apply()),
+            new DurableMutationPipeline<(IJournalCoordinator Journal, CacheKey Key, byte[] Payload, AppliedKeys Memory), int>(
+                (journal, cacheKey, JournalEntryPayloadKit.EncodePut(value), this),
+                static (s, ownership, ct) => s.Journal.AppendPutAsync(ownership, s.Key, s.Payload, ct),
+                static (s, _) => s.Memory.ApplyAsync(s.Key)),
+            cancellationToken,
+            replicaApply,
+            scope).AsTask();
     }
 
     /// <summary>Runs one remove through <paramref name="executor" />: journal append of the removal, then its memory apply.</summary>
@@ -107,20 +114,20 @@ internal sealed class AppliedKeys
             cancellationToken).AsTask();
     }
 
-    private bool Contains(CacheKey key) => _applied.TryGetValue(key.ToString(), out var signal) && signal.Task.IsCompleted;
-
     private ValueTask<int> ApplyAsync(CacheKey key)
     {
         _ = Signal(key).TrySetResult();
         return ValueTask.FromResult(1);
     }
 
+    private bool Contains(CacheKey key) => _applied.TryGetValue(key.ToString(), out var signal) && signal.Task.IsCompleted;
+
+    private TaskCompletionSource Signal(CacheKey key) =>
+        _applied.GetOrAdd(key.ToString(), static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
     private ValueTask<int> UnapplyAsync(CacheKey key)
     {
         _ = _applied.TryRemove(key.ToString(), out _);
         return ValueTask.FromResult(1);
     }
-
-    private TaskCompletionSource Signal(CacheKey key) =>
-        _applied.GetOrAdd(key.ToString(), static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
 }

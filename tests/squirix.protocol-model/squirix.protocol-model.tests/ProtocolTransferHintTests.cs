@@ -169,8 +169,8 @@ public sealed class ProtocolTransferHintTests
         var renamedSet = SuccessorFingerprints(renamed, profile);
 
         _ = await Assert.That(firstSet.Count > 0).IsTrue().Because("retirement transitions must exist");
-        _ = await Assert.That(string.Join('\n', firstSet)).IsEqualTo(string.Join('\n', renamedSet))
-            .Because($"renaming must not change the successor set; first={string.Join(',', firstSet)} renamed={string.Join(',', renamedSet)}");
+        _ = await Assert.That(string.Join('\n', firstSet)).IsEqualTo(string.Join('\n', renamedSet)).Because(
+            $"renaming must not change the successor set; first={string.Join(',', firstSet)} renamed={string.Join(',', renamedSet)}");
     }
 
     /// <summary>A hint sent outside a retire reorders the same terms and breaks no safety invariant: what it costs is availability, and the policy checker is what names it.</summary>
@@ -231,11 +231,11 @@ public sealed class ProtocolTransferHintTests
     /// <summary>A leader that has replicated one entry to both members, so it has a freshest successor to name.</summary>
     /// <returns>The state.</returns>
     private static ClusterState LeaderState() => ClusterState.CreateInitial(3).WithNodes(
-        [
-            new NodeState(LeaderId, NodeRole.Leader, ElectedTerm, LeaderId, SingleEntryLog, NodeRuntime.Create(1, 1, 0b111, 0, 0, false), false),
-            new NodeState(FirstFollowerId, NodeRole.Follower, ElectedTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
-            new NodeState(SecondFollowerId, NodeRole.Follower, ElectedTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
-        ]);
+    [
+        new NodeState(LeaderId, NodeRole.Leader, ElectedTerm, LeaderId, SingleEntryLog, NodeRuntime.Create(1, 1, 0b111, 0, 0, false), false),
+        new NodeState(FirstFollowerId, NodeRole.Follower, ElectedTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
+        new NodeState(SecondFollowerId, NodeRole.Follower, ElectedTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
+    ]);
 
     /// <summary>Builds a runtime value for a member that has heard the given leader in the given term.</summary>
     /// <param name="commitIndex">The commit index.</param>
@@ -276,12 +276,11 @@ public sealed class ProtocolTransferHintTests
     /// <param name="secondTerm">The term of the second follower.</param>
     /// <returns>The state.</returns>
     private static ClusterState RetiringLeaderState(int firstTerm = ElectedTerm, int secondTerm = ElectedTerm) => ClusterState.CreateInitial(3).WithNodes(
-        [
-            new NodeState(LeaderId, NodeRole.Leader, ElectedTerm, LeaderId, SingleEntryLog, NodeRuntime.Create(1, 1, 0b111, 0, 0, false), false),
-            new NodeState(FirstFollowerId, NodeRole.Follower, firstTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
-            new NodeState(SecondFollowerId, NodeRole.Follower, secondTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
-        ])
-        .WithMatchIndexes([2, 2, 2]);
+    [
+        new NodeState(LeaderId, NodeRole.Leader, ElectedTerm, LeaderId, SingleEntryLog, NodeRuntime.Create(1, 1, 0b111, 0, 0, false), false),
+        new NodeState(FirstFollowerId, NodeRole.Follower, firstTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
+        new NodeState(SecondFollowerId, NodeRole.Follower, secondTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
+    ]).WithMatchIndexes([2, 2, 2]);
 
     /// <summary>Collects the reduced fingerprints of the retirement successors, which is what a renaming must not change.</summary>
     /// <param name="state">The state.</param>
@@ -305,11 +304,18 @@ public sealed class ProtocolTransferHintTests
     private static ClusterState SuccessorState(int term, int hintTerm)
     {
         var state = ClusterState.CreateInitial(3).WithNodes(
-            [
-                new NodeState(LeaderId, NodeRole.Leader, term, LeaderId, SingleEntryLog, NodeRuntime.Create(1, 1, 0b111, 0, 0, false), false),
-                new NodeState(FirstFollowerId, NodeRole.Follower, term, NoVote, SingleEntryLog, LedBy(1, 1, 0, hintTerm == NoHint ? 0 : hintTerm, hintTerm == NoHint ? -1 : LeaderId), false),
-                new NodeState(SecondFollowerId, NodeRole.Follower, ElectedTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
-            ]);
+        [
+            new NodeState(LeaderId, NodeRole.Leader, term, LeaderId, SingleEntryLog, NodeRuntime.Create(1, 1, 0b111, 0, 0, false), false),
+            new NodeState(
+                FirstFollowerId,
+                NodeRole.Follower,
+                term,
+                NoVote,
+                SingleEntryLog,
+                LedBy(1, 1, 0, hintTerm == NoHint ? 0 : hintTerm, hintTerm == NoHint ? -1 : LeaderId),
+                false),
+            new NodeState(SecondFollowerId, NodeRole.Follower, ElectedTerm, NoVote, SingleEntryLog, NodeRuntime.Create(1, 1, 0, 0, 0, false), false),
+        ]);
 
         return hintTerm == NoHint
             ? state

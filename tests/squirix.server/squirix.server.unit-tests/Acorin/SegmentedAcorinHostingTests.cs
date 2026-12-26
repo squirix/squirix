@@ -22,8 +22,8 @@ namespace Squirix.Server.UnitTests.Acorin;
 public sealed class SegmentedAcorinHostingTests
 {
     private const int OffloadedBytes = 16 << 20;
-    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(20);
 
     /// <summary>Named-cache operations reach disk while another segment is stalled.</summary>
     /// <param name="stallFlush">Whether to stall writeback instead of the foreground writer.</param>
@@ -47,26 +47,6 @@ public sealed class SegmentedAcorinHostingTests
         var routes = FindRoutes(store);
         await SpillAcrossSegmentsAsync(cache, store, routes, cancellationToken);
         await CheckBlockedSegmentAsync(cache, routes[0], (routes[1], clock), stallFlush, cancellationToken);
-    }
-
-    private static async Task SpillAcrossSegmentsAsync(
-        ICacheOwner<StoredValue> cache,
-        MemoryStore store,
-        Route[] routes,
-        CancellationToken cancellationToken)
-    {
-        for (var index = 0; index < routes.Length; index++)
-        {
-            var route = routes[index];
-            var marker = byte.CreateChecked(index + 1);
-            var before = route.Segment.BackingBytes;
-            cache.Set(route.Key, CreateEntry(marker), cancellationToken);
-            var (size, resident) = ReadBackingSize(store, in route);
-            _ = await Assert.That(route.Segment.BackingBytes > before).IsTrue();
-            _ = await Assert.That(size > OffloadedBytes).IsTrue();
-            _ = await Assert.That(resident).IsFalse();
-            await VerifyValueAsync(cache, route.Key, marker, cancellationToken);
-        }
     }
 
     private static async Task CheckBlockedSegmentAsync(
@@ -101,11 +81,15 @@ public sealed class SegmentedAcorinHostingTests
         }
     }
 
-    private static async Task ExerciseIndependentCacheAsync(
-        ICacheOwner<StoredValue> cache,
-        Route route,
-        FakeTimeProvider clock,
-        CancellationToken cancellationToken)
+    private static NodeCacheEntry<StoredValue> CreateEntry(byte marker, TimeSpan? expiry = null)
+    {
+        var value = new byte[OffloadedBytes];
+        value[0] = marker;
+        value[^1] = marker;
+        return new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(value), expiration: expiry);
+    }
+
+    private static async Task ExerciseIndependentCacheAsync(ICacheOwner<StoredValue> cache, Route route, FakeTimeProvider clock, CancellationToken cancellationToken)
     {
         await VerifyValueAsync(cache, route.Key, 2, cancellationToken);
         var before = route.Segment.BackingBytes;
@@ -119,38 +103,6 @@ public sealed class SegmentedAcorinHostingTests
         await VerifyValueAsync(cache, route.Key, 21, cancellationToken);
         _ = await Assert.That(cache.Remove(route.Key, cancellationToken)).IsTrue();
         _ = await Assert.That(cache.GetValue(route.Key, cancellationToken).Found).IsFalse();
-    }
-
-    private static async Task VerifyValueAsync(ICacheOwner<StoredValue> cache, CacheKey key, byte marker, CancellationToken cancellationToken)
-    {
-        var result = cache.GetValue(key, cancellationToken);
-        _ = await Assert.That(result.Found).IsTrue();
-        var memory = result.Value.Memory;
-        _ = await Assert.That(memory.Length).IsEqualTo(OffloadedBytes);
-        _ = await Assert.That(memory.Span[0]).IsEqualTo(marker);
-        _ = await Assert.That(memory.Span[^1]).IsEqualTo(marker);
-    }
-
-    private static NodeCacheEntry<StoredValue> CreateEntry(byte marker, TimeSpan? expiry = null)
-    {
-        var value = new byte[OffloadedBytes];
-        value[0] = marker;
-        value[^1] = marker;
-        return new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(value), expiration: expiry);
-    }
-
-    private static Task StartAsync(Action body) =>
-        Task.Factory.StartNew(body, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-
-    private static Task<Task> StartAsync(Func<Task> body) =>
-        Task.Factory.StartNew(body, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-
-    private static (int Size, bool Resident) ReadBackingSize(MemoryStore store, in Route route)
-    {
-        var lookup = new CacheLookupKey(route.Key.Namespace, route.Key.Key);
-        using var key = new KeyedSlotIndex<StoredValue>.EncodedKey(in lookup, stackalloc byte[256]);
-        var size = store.Get(key.Bytes, [], 0, out var resident, route.Hash);
-        return (size, resident);
     }
 
     private static Route[] FindRoutes(MemoryStore store)
@@ -179,12 +131,50 @@ public sealed class SegmentedAcorinHostingTests
         throw new InvalidOperationException("The node did not route named-cache keys to eight independent backing segments.");
     }
 
+    private static (int Size, bool Resident) ReadBackingSize(MemoryStore store, in Route route)
+    {
+        var lookup = new CacheLookupKey(route.Key.Namespace, route.Key.Key);
+        using var key = new KeyedSlotIndex<StoredValue>.EncodedKey(in lookup, stackalloc byte[256]);
+        var size = store.Get(key.Bytes, [], 0, out var resident, route.Hash);
+        return (size, resident);
+    }
+
+    private static async Task SpillAcrossSegmentsAsync(ICacheOwner<StoredValue> cache, MemoryStore store, Route[] routes, CancellationToken cancellationToken)
+    {
+        for (var index = 0; index < routes.Length; index++)
+        {
+            var route = routes[index];
+            var marker = byte.CreateChecked(index + 1);
+            var before = route.Segment.BackingBytes;
+            cache.Set(route.Key, CreateEntry(marker), cancellationToken);
+            var (size, resident) = ReadBackingSize(store, in route);
+            _ = await Assert.That(route.Segment.BackingBytes > before).IsTrue();
+            _ = await Assert.That(size > OffloadedBytes).IsTrue();
+            _ = await Assert.That(resident).IsFalse();
+            await VerifyValueAsync(cache, route.Key, marker, cancellationToken);
+        }
+    }
+
+    private static Task StartAsync(Action body) => Task.Factory.StartNew(body, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private static Task<Task> StartAsync(Func<Task> body) => Task.Factory.StartNew(body, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private static async Task VerifyValueAsync(ICacheOwner<StoredValue> cache, CacheKey key, byte marker, CancellationToken cancellationToken)
+    {
+        var result = cache.GetValue(key, cancellationToken);
+        _ = await Assert.That(result.Found).IsTrue();
+        var memory = result.Value.Memory;
+        _ = await Assert.That(memory.Length).IsEqualTo(OffloadedBytes);
+        _ = await Assert.That(memory.Span[0]).IsEqualTo(marker);
+        _ = await Assert.That(memory.Span[^1]).IsEqualTo(marker);
+    }
+
     private readonly record struct Route(CacheKey Key, ulong Hash, DiskStore Segment);
 
     private sealed class BlockingPoint : IDisposable
     {
-        private readonly ManualResetEventSlim _release = new();
         private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _release = new();
 
         internal Task Entered => _entered.Task;
 

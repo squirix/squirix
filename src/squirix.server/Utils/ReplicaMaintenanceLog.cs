@@ -80,27 +80,64 @@ internal static class ReplicaMaintenanceLog
 
     private static class Events
     {
-        internal static readonly LogEvent LogCompactionSnapshotTooLargeEvent = new(4013, nameof(ReplicaLogCompactionSnapshotTooLarge), "Replica group {GroupId} log compaction is stalled: its snapshot would exceed the maximum snapshot size until idempotency outcomes age out");
+        internal static readonly LogEvent LogCompactionSnapshotTooLargeEvent = new(
+            4013,
+            nameof(ReplicaLogCompactionSnapshotTooLarge),
+            "Replica group {GroupId} log compaction is stalled: its snapshot would exceed the maximum snapshot size until idempotency outcomes age out");
 
-        internal static readonly LogEvent ReplicaAppliedIndexReseededEvent = new(4027, nameof(ReplicaAppliedIndexReseeded), "Replica group {GroupId} applied index was raised from {From} to {To} because the log is applied beyond what memory received; the entries in between were never applied here");
+        internal static readonly LogEvent ReplicaAppliedIndexReseededEvent = new(
+            4027,
+            nameof(ReplicaAppliedIndexReseeded),
+            "Replica group {GroupId} applied index was raised from {From} to {To} because the log is applied beyond what memory received; the entries in between were never applied here");
 
-        internal static readonly LogEvent ReplicaExpirationLeakedOnShutdownEvent = new(4032, nameof(ReplicaExpirationLeakedOnShutdown), "Replica expiration did not drain within the shutdown budget of {Budget}; the expiry still running is left to finish on its own");
+        internal static readonly LogEvent ReplicaExpirationLeakedOnShutdownEvent = new(
+            4032,
+            nameof(ReplicaExpirationLeakedOnShutdown),
+            "Replica expiration did not drain within the shutdown budget of {Budget}; the expiry still running is left to finish on its own");
 
-        internal static readonly LogEvent ReplicaExpirationSweepFailedEvent = new(4033, nameof(ReplicaExpirationSweepFailed), "Replica group {GroupId} expiration sweep could not commit a tombstone after {Expired} keys of the pass; the group waits for the next pass");
+        internal static readonly LogEvent ReplicaExpirationSweepFailedEvent = new(
+            4033,
+            nameof(ReplicaExpirationSweepFailed),
+            "Replica group {GroupId} expiration sweep could not commit a tombstone after {Expired} keys of the pass; the group waits for the next pass");
 
-        internal static readonly LogEvent ReplicaExpirationSweepStoppedEvent = new(4034, nameof(ReplicaExpirationSweepStopped), "Replica expiration sweep stopped because the host is shutting down");
+        internal static readonly LogEvent ReplicaExpirationSweepStoppedEvent = new(
+            4034,
+            nameof(ReplicaExpirationSweepStopped),
+            "Replica expiration sweep stopped because the host is shutting down");
 
-        internal static readonly LogEvent ReplicaLogCompactedPastFollowerEvent = new(4071, nameof(ReplicaLogCompactedPastFollower), "Replica group {GroupId} log reached its retention limit and was compacted while a follower is not ready or stayed behind the commit index; that follower is repaired by catch-up or a state transfer");
+        internal static readonly LogEvent ReplicaLogCompactedPastFollowerEvent = new(
+            4071,
+            nameof(ReplicaLogCompactedPastFollower),
+            "Replica group {GroupId} log reached its retention limit and was compacted while a follower is not ready or stayed behind the commit index; that follower is repaired by catch-up or a state transfer");
 
-        internal static readonly LogEvent ReplicaLogCompactionChangedEvent = new(4012, nameof(ReplicaLogCompactionChanged), "Replica group {GroupId} log compaction outcome changed to {Outcome}");
-        internal static readonly LogEvent ReplicaLogMaintenanceRetryEvent = new(4011, nameof(ReplicaLogMaintenanceRetry), "Replica group {GroupId} log maintenance failed and will be retried; the group log keeps its applied entries until it succeeds");
+        internal static readonly LogEvent ReplicaLogCompactionChangedEvent = new(
+            4012,
+            nameof(ReplicaLogCompactionChanged),
+            "Replica group {GroupId} log compaction outcome changed to {Outcome}");
 
-        internal static readonly LogEvent ReplicaPassSkippedWhileLeadingEvent = new(4047, nameof(ReplicaPassSkippedWhileLeading), "Replica group {GroupId} {Pass} passes are skipped while this node leads the group");
+        internal static readonly LogEvent ReplicaLogMaintenanceRetryEvent = new(
+            4011,
+            nameof(ReplicaLogMaintenanceRetry),
+            "Replica group {GroupId} log maintenance failed and will be retried; the group log keeps its applied entries until it succeeds");
 
-        internal static readonly LogEvent ReplicaPromotionRetryEvent = new(4035, nameof(ReplicaPromotionRetry), "Replica group {GroupId} could not start leading term {Term} and retries on the next election tick");
+        internal static readonly LogEvent ReplicaPassSkippedWhileLeadingEvent = new(
+            4047,
+            nameof(ReplicaPassSkippedWhileLeading),
+            "Replica group {GroupId} {Pass} passes are skipped while this node leads the group");
 
-        internal static readonly LogEvent ReplicaPromotionStorageRetryEvent = new(4048, nameof(ReplicaPromotionStorageRetry), "Replica group {GroupId} could not start leading term {Term} because its local storage failed, or the journal or memory refused the write; retried on the next election tick");
+        internal static readonly LogEvent ReplicaPromotionRetryEvent = new(
+            4035,
+            nameof(ReplicaPromotionRetry),
+            "Replica group {GroupId} could not start leading term {Term} and retries on the next election tick");
 
-        internal static readonly LogEvent ReplicaStaticLeaderTermAboveOneEvent = new(4050, nameof(ReplicaStaticLeaderTermAboveOne), "Replica group {GroupId} log is at term {Term}, which only an election sets; this node leads the group without elections, in term one only, so the group stays blocked");
+        internal static readonly LogEvent ReplicaPromotionStorageRetryEvent = new(
+            4048,
+            nameof(ReplicaPromotionStorageRetry),
+            "Replica group {GroupId} could not start leading term {Term} because its local storage failed, or the journal or memory refused the write; retried on the next election tick");
+
+        internal static readonly LogEvent ReplicaStaticLeaderTermAboveOneEvent = new(
+            4050,
+            nameof(ReplicaStaticLeaderTermAboveOne),
+            "Replica group {GroupId} log is at term {Term}, which only an election sets; this node leads the group without elections, in term one only, so the group stays blocked");
     }
 }

@@ -62,6 +62,22 @@ internal sealed class ReplicaTransferSlot : IDisposable
         Gate.Dispose();
     }
 
+    /// <summary>Admits a message of the held transfer.</summary>
+    /// <param name="header">The transfer the message names, with its verified sender and term.</param>
+    /// <param name="sequence">The sequence number the message carries.</param>
+    /// <returns>The ticket, now busy, or <see langword="null" /> when the group holds no transfer with this id, sender and term, or expects another sequence.</returns>
+    internal ReplicaTransferTicket? Admit(in ReplicaTransferHeader header, int sequence)
+    {
+        lock (_sync)
+        {
+            if (_ticket is not { } ticket || ticket.Header != header || ticket.ExpectedSequence != sequence)
+                return null;
+
+            ticket.Busy = true;
+            return ticket;
+        }
+    }
+
     /// <summary>Drops a ticket the slot still holds.</summary>
     /// <param name="ticket">The ticket to drop.</param>
     /// <param name="end">Why it is dropped.</param>
@@ -115,20 +131,22 @@ internal sealed class ReplicaTransferSlot : IDisposable
         }
     }
 
-    /// <summary>Admits a message of the held transfer.</summary>
-    /// <param name="header">The transfer the message names, with its verified sender and term.</param>
-    /// <param name="sequence">The sequence number the message carries.</param>
-    /// <returns>The ticket, now busy, or <see langword="null" /> when the group holds no transfer with this id, sender and term, or expects another sequence.</returns>
-    internal ReplicaTransferTicket? Admit(in ReplicaTransferHeader header, int sequence)
+    /// <summary>Takes over a group whose held transfer is of a lower term or has been silent for the idle timeout.</summary>
+    /// <param name="header">The transfer that begins.</param>
+    /// <returns><see cref="RefusalCodes.TransferBusy" /> when the held transfer stays; otherwise <see langword="null" />, the group being free.</returns>
+    internal string? ReplaceHeld(in ReplicaTransferHeader header)
     {
-        lock (_sync)
-        {
-            if (_ticket is not { } ticket || ticket.Header != header || ticket.ExpectedSequence != sequence)
-                return null;
+        if (Current is not { } held)
+            return null;
 
-            ticket.Busy = true;
-            return ticket;
-        }
+        if (header.LeaderTerm > held.Header.LeaderTerm)
+            _ = Drop(held, ReplicaTransferEnd.Superseded);
+        else if (IsIdle(held))
+            _ = Drop(held, ReplicaTransferEnd.Expired);
+        else
+            return RefusalCodes.TransferBusy;
+
+        return null;
     }
 
     private void DropLocked(ReplicaTransferTicket ticket, ReplicaTransferEnd end)

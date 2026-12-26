@@ -41,11 +41,9 @@ internal static class GroupSnapshotFile
     /// <param name="persistenceRoot">The persistence data directory.</param>
     /// <param name="groupId">The replica group identifier.</param>
     /// <returns><see langword="true" /> when either slot file exists.</returns>
-    internal static bool Exists(string persistenceRoot, string groupId) =>
-        File.Exists(PointerPath(persistenceRoot, groupId));
+    internal static bool Exists(string persistenceRoot, string groupId) => File.Exists(PointerPath(persistenceRoot, groupId));
 
-    internal static string PointerPath(string root, string groupId) =>
-        Path.Join(GroupStoragePaths.GetGroupDirectory(root, groupId), "group.snapshot.meta");
+    internal static string PointerPath(string root, string groupId) => Path.Join(GroupStoragePaths.GetGroupDirectory(root, groupId), "group.snapshot.meta");
 
     /// <summary>Reads the published snapshot image of the slot the store selects, without the slot frame.</summary>
     /// <param name="persistenceRoot">The persistence data directory.</param>
@@ -55,8 +53,8 @@ internal static class GroupSnapshotFile
     /// <exception cref="InvalidDataException">No slot holds a valid snapshot.</exception>
     internal static async Task<byte[]> ReadImageAsync(string persistenceRoot, string groupId, CancellationToken cancellationToken)
     {
-        var snapshot = await new GroupSnapshotStore(persistenceRoot, groupId).ReadPublishedAsync(cancellationToken).ConfigureAwait(false)
-            ?? ThrowHelper.Throw<GroupSnapshot>(new InvalidDataException("No valid snapshot generation remains."));
+        var snapshot = await new GroupSnapshotStore(persistenceRoot, groupId).ReadPublishedAsync(cancellationToken).ConfigureAwait(false) ??
+                       ThrowHelper.Throw<GroupSnapshot>(new InvalidDataException("No valid snapshot generation remains."));
         var image = new byte[GroupSnapshotStore.ComputePublishedLength(in snapshot, GroupSnapshotStore.DefaultMaxSnapshotBytes)];
         GroupSnapshotStore.EncodePublished(image, in snapshot);
         return image;

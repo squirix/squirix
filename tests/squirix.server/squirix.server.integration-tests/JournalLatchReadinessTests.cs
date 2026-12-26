@@ -55,7 +55,11 @@ public sealed class JournalLatchReadinessTests : NodeIntegrationTestBase
         _ = await Assert.That(await GetReadyStatusCodeAsync(node.ManagementUri, cancellationToken)).IsEqualTo(HttpStatusCode.ServiceUnavailable);
 
         // The node cannot make what it accepted durable, and the stop says so instead of looking clean.
-        var stopError = await NodeAsyncAssert.ThrowsAsync<IOException>(cluster.StopNodeAsync("node_latch_journal"), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var stopError = await NodeAsyncAssert.ThrowsAsync<IOException>(
+            cluster.StopNodeAsync("node_latch_journal"),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(stopError.Message).IsEqualTo("simulated fsync failure");
     }
 
@@ -72,7 +76,10 @@ public sealed class JournalLatchReadinessTests : NodeIntegrationTestBase
         // The stall is measured on a fake server clock, so the operation counts as stalled exactly when the test advances it.
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var persistence = new PersistenceOptions();
-        await using var cluster = await StartClusterAsync("node_stall_journal", new IntegrationStartOptions { PersistenceOptions = persistence, TimeProvider = clock }, cancellationToken);
+        await using var cluster = await StartClusterAsync(
+            "node_stall_journal",
+            new IntegrationStartOptions { PersistenceOptions = persistence, TimeProvider = clock },
+            cancellationToken);
         var node = cluster["node_stall_journal"];
         if (node.GetRequiredService<JournalCoordinatorHost>().Coordinator is not IJournalStallProbeSource journal)
             throw new InvalidOperationException("the host journal does not expose its stall probe.");

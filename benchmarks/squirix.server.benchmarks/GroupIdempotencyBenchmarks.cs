@@ -18,13 +18,13 @@ namespace Squirix.Server.Benchmarks;
 [Config(typeof(ContentionBenchmarkConfig))]
 public class GroupIdempotencyBenchmarks
 {
-    private const string Scope = "bench-cache";
-    private const int OperationsPerBatch = 512;
     private const int Capacity = 1_000_000;
+    private const int OperationsPerBatch = 512;
+    private const string Scope = "bench-cache";
     private const ulong Term = 1;
-    private static readonly TimeSpan Retention = TimeSpan.FromDays(30);
     private static readonly byte[] Fingerprint = new byte[32];
     private static readonly byte[] Outcome = new byte[16];
+    private static readonly TimeSpan Retention = TimeSpan.FromDays(30);
     private string[] _batchIds = [];
     private ulong[] _batchIndexes = [];
     private GroupIdempotencyRecord[] _batchRecords = [];
@@ -90,7 +90,8 @@ public class GroupIdempotencyBenchmarks
             if (state.Lookup(Scope, id, Fingerprint, out _) != GroupIdempotencyLookup.Miss)
                 throw new InvalidOperationException("Operation was already known.");
 
-            if (state.Reserve(Scope, id, Fingerprint, GroupRecordKind.UserMutation, logIndex, Term, new GroupReserveOptions(false, Outcome.Length)) != GroupIdempotencyReserveResult.Success)
+            if (state.Reserve(Scope, id, Fingerprint, GroupRecordKind.UserMutation, logIndex, Term, new GroupReserveOptions(false, Outcome.Length)) !=
+                GroupIdempotencyReserveResult.Success)
                 throw new InvalidOperationException("Reservation was not made.");
 
             if (!state.TryResolve(Scope, id, Outcome, logIndex, Term))
@@ -98,6 +99,14 @@ public class GroupIdempotencyBenchmarks
         }
     }
 
-    private static GroupIdempotencyRecord CreateRecord(string id, ulong logIndex, DateTime now) =>
-        new(Scope, id, Fingerprint, Outcome, GroupRecordKind.UserMutation, now, now, logIndex, Term);
+    private static GroupIdempotencyRecord CreateRecord(string id, ulong logIndex, DateTime now) => new(
+        Scope,
+        id,
+        Fingerprint,
+        Outcome,
+        GroupRecordKind.UserMutation,
+        now,
+        now,
+        logIndex,
+        Term);
 }

@@ -15,26 +15,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 [Immutable]
 public sealed class RespConfigurationTests : IsolatedStorageTestBase
 {
-    /// <summary>Omitted RESP settings enable the listener by default and explicit settings can disable it.</summary>
-    /// <param name="respSection">The optional RESP section to append to the settings.</param>
-    /// <param name="enabled">Whether the loaded settings enable RESP.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments("", true)]
-    [Arguments(""","Resp":{}""", true)]
-    [Arguments(""","Resp":{"Enabled":false}""", false)]
-    public async Task FileRetainsRespEndpointDefaults(string respSection, bool enabled, CancellationToken cancellationToken)
-    {
-        const string cluster = """{"Squirix":{"Cluster":{"NodeId":"node-a","Uri":"https://localhost:5001"}""";
-        var json = cluster + respSection + "}}";
-        var path = PathKit.Combine(Dir, "resp-defaults.json");
-        await File.WriteAllTextAsync(path, json, cancellationToken);
-        var options = await Configurator.LoadAsync(path, cancellationToken);
-        _ = await Assert.That(options.Resp.Enabled).IsEqualTo(enabled);
-        _ = await Assert.That(options.Resp.BindAddress).IsEqualTo("127.0.0.1");
-        _ = await Assert.That(options.Resp.Port).IsEqualTo(6379);
-    }
-
     /// <summary>Reads RESP settings from discovered appsettings without cluster configuration.</summary>
     /// <param name="enabled">Whether the file enables RESP.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -53,6 +33,26 @@ public sealed class RespConfigurationTests : IsolatedStorageTestBase
         _ = await Assert.That(options.SettingsFilePath).IsEqualTo(path);
         _ = await Assert.That(options.Resp.Enabled).IsEqualTo(enabled);
         _ = await Assert.That(options.Resp.Port).IsEqualTo(6385);
+    }
+
+    /// <summary>Omitted RESP settings enable the listener by default and explicit settings can disable it.</summary>
+    /// <param name="respSection">The optional RESP section to append to the settings.</param>
+    /// <param name="enabled">Whether the loaded settings enable RESP.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments("", true)]
+    [Arguments(""","Resp":{}""", true)]
+    [Arguments(""","Resp":{"Enabled":false}""", false)]
+    public async Task FileRetainsRespEndpointDefaults(string respSection, bool enabled, CancellationToken cancellationToken)
+    {
+        const string cluster = """{"Squirix":{"Cluster":{"NodeId":"node-a","Uri":"https://localhost:5001"}""";
+        var json = cluster + respSection + "}}";
+        var path = PathKit.Combine(Dir, "resp-defaults.json");
+        await File.WriteAllTextAsync(path, json, cancellationToken);
+        var options = await Configurator.LoadAsync(path, cancellationToken);
+        _ = await Assert.That(options.Resp.Enabled).IsEqualTo(enabled);
+        _ = await Assert.That(options.Resp.BindAddress).IsEqualTo("127.0.0.1");
+        _ = await Assert.That(options.Resp.Port).IsEqualTo(6379);
     }
 
     /// <summary>Explicit file validation checks the RESP port in the file.</summary>

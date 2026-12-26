@@ -9,23 +9,14 @@ namespace Squirix.Server.Node.Replication;
 [Immutable]
 internal sealed class ActivatedTopologyStamp
 {
-    /// <summary>Gets the stopped-topology configuration generation.</summary>
-    internal ulong Generation { get; init; }
-
     /// <summary>Gets the 32-byte static topology fingerprint.</summary>
     internal required ReadOnlyMemory<byte> Fingerprint { get; init; }
 
+    /// <summary>Gets the stopped-topology configuration generation.</summary>
+    internal ulong Generation { get; init; }
+
     /// <summary>Gets the replica factor including the original owner.</summary>
     internal int ReplicaCount { get; init; }
-
-    /// <summary>Returns whether another stamp describes the same activated identity.</summary>
-    /// <param name="other">The stamp to compare.</param>
-    /// <returns><see langword="true" /> when generation, replica count, and fingerprint all match.</returns>
-    internal bool Matches(ActivatedTopologyStamp other)
-    {
-        ArgumentNullException.ThrowIfNull(other);
-        return Generation == other.Generation && ReplicaCount == other.ReplicaCount && Fingerprint.Span.SequenceEqual(other.Fingerprint.Span);
-    }
 
     /// <summary>Names each activated identity field that differs in a configured identity, with both values.</summary>
     /// <param name="configured">The configured identity compared against this stamp.</param>
@@ -47,9 +38,18 @@ internal sealed class ActivatedTopologyStamp
 
         AppendChange(changes, "topology fingerprint", Convert.ToHexString(Fingerprint.Span), Convert.ToHexString(configured.Fingerprint.Span));
         _ = changes.Append(
-            " while generation and replica count match, so the cluster id, virtual nodes, peers (including internode addresses), " +
+            " while generation and replica count match, so the cluster id, slot layout, peers (including internode addresses), " +
             "minimum cluster package version, replication policy constants, or the automatic failover and quorum read switches differ");
         return changes.ToString();
+    }
+
+    /// <summary>Returns whether another stamp describes the same activated identity.</summary>
+    /// <param name="other">The stamp to compare.</param>
+    /// <returns><see langword="true" /> when generation, replica count, and fingerprint all match.</returns>
+    internal bool Matches(ActivatedTopologyStamp other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Generation == other.Generation && ReplicaCount == other.ReplicaCount && Fingerprint.Span.SequenceEqual(other.Fingerprint.Span);
     }
 
     private static void AppendChange(StringBuilder changes, string field, string stamped, string configured)

@@ -6,10 +6,10 @@ namespace Squirix.Server;
 internal sealed class RespFileSettings
 {
     [JsonInclude]
-    internal bool Enabled { get; set; } = true;
+    internal string BindAddress { get; set; } = RespOptions.DefaultBindAddress;
 
     [JsonInclude]
-    internal string BindAddress { get; set; } = RespOptions.DefaultBindAddress;
+    internal bool Enabled { get; set; } = true;
 
     [JsonInclude]
     internal int Port { get; set; } = RespOptions.DefaultPort;

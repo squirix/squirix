@@ -20,9 +20,8 @@ public sealed class TriggerOptionsTests
     {
         const string json =
             """{"snapshotInterval":"00:00:00.0000001","snapshotEveryNOps":0,"snapshotEveryNBytes":0,"minGapBetweenSnapshots":"00:00:00","journalGrowthThrottleBytes":0,"latencySloMilliseconds":0,"latencyThrottleDuration":"00:00:00"}""";
-        var options = ServerJsonSerializer.Deserialize<TriggerOptions>(json);
+        var options = await Assert.That(ServerJsonSerializer.Deserialize<TriggerOptions>(json)).IsNotNull();
 
-        _ = await Assert.That(options).IsNotNull();
         _ = await Assert.That(options.SnapshotInterval).IsEqualTo(TimeSpan.FromTicks(1));
         _ = await Assert.That(options.SnapshotEveryNOps).IsEqualTo(0);
         _ = await Assert.That(options.SnapshotEveryNBytes).IsEqualTo(0);
@@ -58,9 +57,8 @@ public sealed class TriggerOptionsTests
         const string json =
             """{"enabled":true,"snapshotInterval":"00:03:00","snapshotEveryNOps":100,"snapshotEveryNBytes":2048,"minGapBetweenSnapshots":"00:00:05","journalGrowthThrottleBytes":1024,"latencySloMilliseconds":5.5,"latencyThrottleDuration":"00:00:02"}""";
 
-        var options = ServerJsonSerializer.Deserialize<TriggerOptions>(json);
+        var options = await Assert.That(ServerJsonSerializer.Deserialize<TriggerOptions>(json)).IsNotNull();
 
-        _ = await Assert.That(options).IsNotNull();
         _ = await Assert.That(options.SnapshotInterval).IsEqualTo(TimeSpan.FromMinutes(3));
         _ = await Assert.That(options.SnapshotEveryNOps).IsEqualTo(100);
         _ = await Assert.That(options.SnapshotEveryNBytes).IsEqualTo(2048);

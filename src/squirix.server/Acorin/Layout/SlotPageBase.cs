@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using Squirix.Server.Acorin.Primitives;
 
 namespace Squirix.Server.Acorin.Layout;
 
@@ -11,17 +12,20 @@ namespace Squirix.Server.Acorin.Layout;
 /// </remarks>
 internal abstract class SlotPageBase
 {
-    internal const int IndexBits = 8;
     internal const int Capacity = 1 << IndexBits;
+    internal const int IndexBits = 8;
 
     private readonly int[] _hashesAndReuse;
     private readonly long _identityBase;
-    private long _sequence;
-    private volatile long[]? _identities;
-    private volatile int _published;
+    private int[]? _backedSizes;
     private long[]? _charges;
     private long _commonCharge;
     private bool _hasCharge;
+    private volatile long[]? _identities;
+    private EntryInheritedVersion?[]? _inheritedVersions;
+    private EntryOrigin[]? _origins;
+    private volatile int _published;
+    private long _sequence;
 
     protected SlotPageBase(int length, long identityBase)
     {
@@ -32,10 +36,10 @@ internal abstract class SlotPageBase
         _hashesAndReuse = new int[length + ((length + 15) / 16)];
     }
 
+    internal int Length { get; }
+
     /// <summary>Gets the page sequence. Equal even reads bracket a consistent observation of a slot.</summary>
     internal long Sequence => Volatile.Read(ref _sequence);
-
-    internal int Length { get; }
 
     internal ref int this[int offset] => ref _hashesAndReuse[offset];
 
@@ -44,16 +48,32 @@ internal abstract class SlotPageBase
     /// <returns>The zero-based page offset.</returns>
     internal static int OffsetOf(int slot) => (slot - 1) & (Capacity - 1);
 
-    internal long ReadIdentity(int offset)
-    {
-        var identities = _identities;
-        return identities != null ? Volatile.Read(ref identities[offset]) : CompactIdentity(offset);
-    }
+    /// <summary>Reads the backing size under the group lock. Resident replacements ignore the prior size.</summary>
+    /// <param name="offset">The starting offset.</param>
+    /// <returns>The backing size in bytes.</returns>
+    internal int BackedSize(int offset) => _backedSizes?[offset] ?? 0;
+
+    internal long Charge(int offset) => _charges is { } charges ? charges[offset] : _commonCharge;
+
+    internal EntryInheritedVersion? InheritedVersion(int offset) => Volatile.Read(ref _inheritedVersions) is { } values ? values[offset] : null;
 
     internal long NextIdentity(int offset, ref long lastIdentity)
     {
         var start = offset < _published ? _identityBase + Length : _identityBase;
         return _identities == null ? start + offset + 1 : checked(++lastIdentity);
+    }
+
+    internal EntryOrigin Origin(int offset) => Volatile.Read(ref _origins) is { } values ? values[offset] : default;
+
+    internal int[] PrepareBackingSizes() => _backedSizes ??= new int[Length];
+
+    internal void PrepareOrigin(bool hasOrigin, bool hasInheritedVersion)
+    {
+        if (hasOrigin && _origins == null)
+            Volatile.Write(ref _origins, new EntryOrigin[Length]);
+
+        if (hasInheritedVersion && _inheritedVersions == null)
+            Volatile.Write(ref _inheritedVersions, new EntryInheritedVersion?[Length]);
     }
 
     internal void PublishIdentity(int offset, long identity)
@@ -66,6 +86,12 @@ internal abstract class SlotPageBase
             _published = offset + 1;
     }
 
+    internal long ReadIdentity(int offset)
+    {
+        var identities = _identities;
+        return identities != null ? Volatile.Read(ref identities[offset]) : CompactIdentity(offset);
+    }
+
     internal void RetireIdentity(int offset)
     {
         if (_identities is { } identities)
@@ -73,8 +99,6 @@ internal abstract class SlotPageBase
         else
             _ = Interlocked.Or(ref ReuseWord(offset), 1 << ((offset % 16) * 2));
     }
-
-    internal long Charge(int offset) => _charges is { } charges ? charges[offset] : _commonCharge;
 
     internal void SetCharge(int offset, long bytes)
     {
@@ -96,15 +120,13 @@ internal abstract class SlotPageBase
         _charges[offset] = bytes;
     }
 
-    protected void PrepareReuse(int offset)
+    internal void SetOrigin(int offset, in EntryOrigin origin, EntryInheritedVersion? inheritedVersion)
     {
-        if (_identities != null || ReuseState(offset) == 0)
-            return;
+        if (_origins is { } values)
+            values[offset] = origin;
 
-        var identities = new long[Length];
-        for (var i = 0; i < _published; i++)
-            identities[i] = CompactIdentity(i);
-        _identities = identities;
+        if (_inheritedVersions is { } versions)
+            versions[offset] = inheritedVersion;
     }
 
     /// <summary>Makes the sequence odd.</summary>
@@ -126,6 +148,17 @@ internal abstract class SlotPageBase
     /// <param name="odd">The odd sequence <see cref="BeginWrite" /> returned.</param>
     protected void EndWrite(long odd) => Volatile.Write(ref _sequence, odd + 1);
 
+    protected void PrepareReuse(int offset)
+    {
+        if (_identities != null || ReuseState(offset) == 0)
+            return;
+
+        var identities = new long[Length];
+        for (var i = 0; i < _published; i++)
+            identities[i] = CompactIdentity(i);
+        _identities = identities;
+    }
+
     private long CompactIdentity(int offset)
     {
         if (offset >= _published)
@@ -139,14 +172,14 @@ internal abstract class SlotPageBase
         };
     }
 
-    private int ReuseState(int offset) => (Volatile.Read(ref ReuseWord(offset)) >>> ((offset % 16) * 2)) & 3;
-
-    private ref int ReuseWord(int offset) => ref _hashesAndReuse[Length + (offset / 16)];
-
     private void PublishReplacement(int offset)
     {
         ref var word = ref ReuseWord(offset);
         var shift = (offset % 16) * 2;
         Volatile.Write(ref word, (word & ~(3 << shift)) | (2 << shift));
     }
+
+    private int ReuseState(int offset) => (Volatile.Read(ref ReuseWord(offset)) >>> ((offset % 16) * 2)) & 3;
+
+    private ref int ReuseWord(int offset) => ref _hashesAndReuse[Length + (offset / 16)];
 }

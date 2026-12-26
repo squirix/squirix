@@ -41,14 +41,20 @@ internal sealed class ReplicaTransferTicket
     /// <summary>Gets who sends the transfer.</summary>
     internal ReplicaTransferHeader Header { get; }
 
-    /// <summary>Gets a value indicating whether the snapshot image is received completely.</summary>
-    internal bool IsImageComplete => _image != null && _received == _image.Length;
-
     /// <summary>Gets or sets a value indicating whether the copy was marked incomplete: from then on the transfer has changed the copy.</summary>
     internal bool InstallBegun { get; set; }
 
+    /// <summary>Gets a value indicating whether the snapshot image is received completely.</summary>
+    internal bool IsImageComplete => _image != null && _received == _image.Length;
+
+    /// <summary>Gets or sets the timestamp of the last accepted message.</summary>
+    internal long LastActivity { get; set; }
+
     /// <summary>Gets the leader that sends the transfer, as the group log takes it: its term, its node and whether it checked the term ceiling.</summary>
-    internal StateInstallLeader Leader => new(Header.LeaderTerm, Header.LeaderNodeId, Baseline.CeilingChecked);
+    internal StateInstallLeader Leader => new(Header.LeaderTerm, Header.LeaderNodeId, Baseline.CeilingChecked) { EffectiveVoting = Baseline.EffectiveVoting };
+
+    /// <summary>Gets or sets the step the transfer expects next.</summary>
+    internal ReplicaTransferPhase Phase { get; set; }
 
     /// <summary>Gets or sets the number of entries of the batch being resent that the sink already wrote; zero when no batch is half written.</summary>
     /// <remarks>
@@ -56,12 +62,6 @@ internal sealed class ReplicaTransferTicket
     /// changed only while the message gate of the group is held.
     /// </remarks>
     internal int ResumeAt { get; set; }
-
-    /// <summary>Gets or sets the timestamp of the last accepted message.</summary>
-    internal long LastActivity { get; set; }
-
-    /// <summary>Gets or sets the step the transfer expects next.</summary>
-    internal ReplicaTransferPhase Phase { get; set; }
 
     /// <summary>Gets the decoded snapshot; meaningful once <see cref="TryDecode" /> succeeded.</summary>
     internal GroupSnapshot Snapshot { get; private set; }
@@ -74,6 +74,49 @@ internal sealed class ReplicaTransferTicket
 
     /// <summary>Drops the snapshot image buffer.</summary>
     internal void ReleaseImage() => _image = null;
+
+    /// <summary>Decodes the received image and checks it against what the begin declared.</summary>
+    /// <param name="maxSnapshotBytes">The largest image the decoder accepts.</param>
+    /// <param name="failure">The validation failure, or <see langword="null" /> on success.</param>
+    /// <param name="rangeCluster">Expected data cluster for a range snapshot, or null for a catalog or slot snapshot.</param>
+    /// <returns><see langword="true" /> when the image is valid and names the declared group, index, term and checksum.</returns>
+    internal bool TryDecode(int maxSnapshotBytes, out string? failure, Guid? rangeCluster = null)
+    {
+        failure = "incomplete-snapshot-image";
+        if (_image == null || !IsImageComplete)
+            return false;
+
+        GroupSnapshot snapshot;
+        if (rangeCluster is { } cluster)
+        {
+            failure = "range-snapshot-mismatch";
+            if (!GroupSnapshotStore.TryDecodeRange(_image, maxSnapshotBytes, cluster, out snapshot, out _) || snapshot.CommitIndex != Baseline.Index ||
+                snapshot.LastIncludedTerm > Header.LeaderTerm || snapshot.VotingConfiguration is not { IsJoint: false } voting || !voting.CanVote(Header.LeaderNodeId) ||
+                snapshot.ConfigurationGeneration != Baseline.Generation || !snapshot.TopologyFingerprint.Span.SequenceEqual(Baseline.Fingerprint.Span) ||
+                (Baseline.EffectiveVoting is { } effective && effective.Index <= Baseline.Index && !voting.SameConfiguration(effective)) ||
+                RangeGroupImage.ReadBaseline(snapshot.RangeImage).Restore().BlocksTransfer(Baseline.Index))
+                return false;
+        }
+        else if (!GroupSnapshotStore.TryDecodePublished(_image, maxSnapshotBytes, out snapshot, out _, out failure))
+        {
+            return false;
+        }
+
+        var checksum = BinaryPrimitives.ReadUInt32LittleEndian(_image.AsSpan(_image.Length - sizeof(uint)));
+        failure = true switch
+        {
+            _ when checksum != Baseline.SnapshotChecksum => "snapshot-checksum-declaration-mismatch",
+            _ when snapshot.LastIncludedIndex != Baseline.Index => "snapshot-index-mismatch",
+            _ when snapshot.LastIncludedTerm != Baseline.IndexTerm => "snapshot-index-term-mismatch",
+            _ when !string.Equals(snapshot.GroupId, Header.GroupId, StringComparison.Ordinal) => "snapshot-group-mismatch",
+            _ => null,
+        };
+        if (failure != null)
+            return false;
+
+        Snapshot = snapshot;
+        return true;
+    }
 
     /// <summary>Appends a chunk of the snapshot image.</summary>
     /// <param name="offset">The offset of the chunk in the image; it must be the number of bytes received so far.</param>
@@ -89,35 +132,6 @@ internal sealed class ReplicaTransferTicket
         _image ??= new byte[Baseline.SnapshotBytes];
         chunk.CopyTo(_image.AsSpan(_received));
         _received += chunk.Length;
-        return true;
-    }
-
-    /// <summary>Decodes the received image and checks it against what the begin declared.</summary>
-    /// <param name="maxSnapshotBytes">The largest image the decoder accepts.</param>
-    /// <param name="failure">The validation failure, or <see langword="null" /> on success.</param>
-    /// <returns><see langword="true" /> when the image is valid and names the declared group, index, term and checksum.</returns>
-    internal bool TryDecode(int maxSnapshotBytes, out string? failure)
-    {
-        failure = "incomplete-snapshot-image";
-        if (_image == null || !IsImageComplete)
-            return false;
-
-        if (!GroupSnapshotStore.TryDecodePublished(_image, maxSnapshotBytes, out var snapshot, out _, out failure))
-            return false;
-
-        var checksum = BinaryPrimitives.ReadUInt32LittleEndian(_image.AsSpan(_image.Length - sizeof(uint)));
-        failure = true switch
-        {
-            _ when checksum != Baseline.SnapshotChecksum => "snapshot-checksum-declaration-mismatch",
-            _ when snapshot.LastIncludedIndex != Baseline.Index => "snapshot-index-mismatch",
-            _ when snapshot.LastIncludedTerm != Baseline.IndexTerm => "snapshot-index-term-mismatch",
-            _ when !string.Equals(snapshot.GroupId, Header.GroupId, StringComparison.Ordinal) => "snapshot-group-mismatch",
-            _ => null,
-        };
-        if (failure != null)
-            return false;
-
-        Snapshot = snapshot;
         return true;
     }
 }

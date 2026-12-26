@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Utils;
 
@@ -35,6 +38,7 @@ internal static class ReplicaGroupCommitterCommits
         /// <param name="decode">Decodes the committed outcome.</param>
         /// <param name="cancellationToken">Cancellation token for queueing only; the commit itself is budget-bounded.</param>
         /// <param name="scope">Explicit request log correlation fields.</param>
+        /// <param name="direct">Native routing proof retained while the request waits for the commit gate.</param>
         /// <returns>The decoded outcome of the committed write.</returns>
         /// <exception cref="ServerOpIdMismatchException">The operation identifier is reused with another request.</exception>
         /// <exception cref="SquirixException">The outcome of the operation is unknown, or the write is refused retryably.</exception>
@@ -49,9 +53,11 @@ internal static class ReplicaGroupCommitterCommits
             ReplicaCommitRequestBase request,
             Func<ReadOnlyMemory<byte>, TResult> decode,
             CancellationToken cancellationToken,
-            object? scope = null)
+            object? scope = null,
+            ClusterDirectHint? direct = null)
         {
             request.LogScope = scope;
+            request.DirectHint = direct;
             try
             {
                 committer.ThrowIfDisposed();
@@ -66,6 +72,36 @@ internal static class ReplicaGroupCommitterCommits
             }
 
             return decode(await committer.SubmitAsync(request, cancellationToken).ConfigureAwait(false));
+        }
+
+        /// <summary>Commits a metadata command under the elected leader's normal admission and quorum gate.</summary>
+        /// <param name="command">The command to stamp with the current term and log position.</param>
+        /// <param name="cancellationToken">Cancellation token for admission before the commit is prepared.</param>
+        /// <returns>The durable catalog at the applied command's revision.</returns>
+        /// <exception cref="InvalidOperationException">The group has no catalog applier or failed to publish the committed revision.</exception>
+        internal Task<CatalogCheckpoint> CommitCatalogAsync(CatalogLogCommand command, CancellationToken cancellationToken) =>
+            committer.CommitCatalogAsync(command, null, cancellationToken);
+
+        internal async Task<CatalogCheckpoint> CommitCatalogAsync(CatalogLogCommand command, RangePlacementFence? admission, CancellationToken cancellationToken)
+        {
+            if (committer.Applier.Catalog is not { } catalog || committer.Election == null)
+                throw new InvalidOperationException("A catalog command requires an elected metadata group committer.");
+
+            await committer.WaitForLocalRecoveryAsync(cancellationToken).ConfigureAwait(false);
+            using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
+            using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
+            var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
+            if (admission is { } fence && !fence.Current(committer.Tenure, catalog.Current))
+                throw new OperationCanceledException("Placement observation expired while waiting for the catalog.");
+
+            var stamped = command with { Term = committer.Tenure!.Term, Index = committer.PeekNextIndex() };
+            var prepared = factory.PrepareCatalog(stamped);
+            using var binding = admission is { } current ? (committer.RunningPipeline ?? ExpiredPlacement()).BindPlacement(prepared, in current) : null;
+            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, prepared).ConfigureAwait(false);
+
+            return catalog.Current is { } published && published.Revision >= stamped.Index
+                ? published
+                : throw new InvalidOperationException("Committed catalog command did not reach the published revision.");
         }
 
         /// <summary>Runs the expiry of several keys under one hold of the commit gate: decides each on the leader clock and commits the tombstones of the expired entries as one run.</summary>
@@ -123,7 +159,10 @@ internal static class ReplicaGroupCommitterCommits
 
         /// <summary>Runs the expiry of a chunk of keys for the expiry queue: the entry or the failure of each key.</summary>
         /// <param name="keys">Target caches and keys, at most <see cref="MaxExpiriesPerCommit" />.</param>
-        /// <returns>One pair per key, in order: the live entry, or the failure of that key's tombstone; both <see langword="null" /> once the tombstone is committed or when the key is absent.</returns>
+        /// <returns>
+        /// One pair per key, in order: the live entry, or the failure of that key's tombstone; both <see langword="null" /> once the tombstone is committed or when the key is
+        /// absent.
+        /// </returns>
         /// <exception cref="SquirixException">The chunk was refused as a whole.</exception>
         internal async Task<(NodeCacheEntry<StoredValue>? Entry, Exception? Failure)[]> CommitExpiryChunkAsync(IReadOnlyList<(string CacheName, string Key)> keys)
         {
@@ -133,6 +172,94 @@ internal static class ReplicaGroupCommitterCommits
                 mapped[i] = (results[i].Entry, results[i].Failure);
 
             return mapped;
+        }
+
+        internal async Task<RangeGeometryRecord> CommitGeometryAsync(RangeGeometryRecord command, ulong expectedTerm, CancellationToken token)
+        {
+            if (committer.Registry.EntryPolicy.RangeCluster is not { } cluster || committer.Applier.RangeParticipant is not RangeParticipant participant ||
+                committer.Election == null || command.Cluster != cluster || command.Group != committer.Applier.ReplicaGroup)
+                throw ServerOpContract.SlotTransferInProgress();
+
+            await committer.WaitForLocalRecoveryAsync(token).ConfigureAwait(false);
+            using var catchUp = await committer.CatchUpGate.LockAsync(token).ConfigureAwait(false);
+            using var guard = await committer.Gate.LockAsync(token).ConfigureAwait(false);
+            var (coordinator, factory) = await committer.EnsureStartedAsync(true, token).ConfigureAwait(false);
+            var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
+            var configuration = command.Change.SourceConfiguration;
+            if (expectedTerm != stamp.Term || committer.RunningPipeline?.VotingConfiguration is not { IsJoint: false } voting || voting.Index != configuration ||
+                committer.Applier.RangePrefix is not { } prefix || stamp.Index != committer.Applier.AppliedIndex + 1 || !prefix.Matches(
+                    cluster,
+                    command.Group,
+                    configuration,
+                    new HandoffLogPosition(stamp.Index - 1, stamp.Term)))
+                throw ServerOpContract.SlotTransferInProgress();
+
+            var stamped = command with
+            {
+                Position = stamp,
+                Barrier = command.Step == RangeGeometryStep.Fence ? stamp : command.Barrier,
+            };
+            if (!RangeParticipant.Geometry.AuthorizesGeometry(participant, stamped))
+                throw ServerOpContract.SlotTransferInProgress();
+
+            var entry = new FollowerLogEntry(stamp.Index, stamp.Term, stamped.Encode());
+            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
+            if (committer.Applier.RangePrefix is not { } applied || !applied.Matches(cluster, command.Group, configuration, stamp) ||
+                applied.ForkReplay().Geometry(command.Change.Attempt) is not { } actual || !entry.PayloadSpan.SequenceEqual(actual.Encode()))
+                throw ServerOpContract.CommitOutcomeUnknown();
+
+            committer.RunningPipeline?.Heartbeat(true);
+            return stamped;
+        }
+
+        internal async Task<RangeTransferRecord> CommitRangeTransferAsync(RangeTransferRecord command, CancellationToken token, ulong? expectedTerm = null)
+        {
+            if (committer.Registry.EntryPolicy.RangeCluster is not { } cluster || committer.Applier.RangeParticipant is not { } participant || committer.Election == null ||
+                command.Identity.Cluster != cluster || command.Group != committer.Applier.ReplicaGroup)
+                throw ServerOpContract.SlotTransferInProgress();
+
+            if (command is { Step: RangeTransferStep.Seal or RangeTransferStep.Activate, Sequence: 0 })
+                return await committer.CommitControlAsync(command, expectedTerm, token).ConfigureAwait(false);
+
+            await committer.WaitForLocalRecoveryAsync(token).ConfigureAwait(false);
+            using var catchUp = await committer.CatchUpGate.LockAsync(token).ConfigureAwait(false);
+            using var guard = await committer.Gate.LockAsync(token).ConfigureAwait(false);
+            var (coordinator, factory) = await committer.EnsureStartedAsync(true, token).ConfigureAwait(false);
+
+            // A full target may have no client traffic to trigger collection between batches.
+            // Keep the new stamp and every authority check after the optional replicated collection.
+            if (participant is RangeParticipant local && committer.ShouldCollectRetries(participant, command, expectedTerm))
+                await RangeParticipant.Retry.CollectRetriesAsync(local, committer, coordinator, factory, command.Identity).ConfigureAwait(false);
+
+            var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
+            var (configuration, prefix) = committer.VerifyTransferPrefix(cluster, command, stamp, expectedTerm);
+
+            if (committer.PriorActivation(command, participant, prefix, stamp.Term) is { } prior)
+                return prior;
+
+            var stamped = command with
+            {
+                Position = stamp,
+                Freeze = command.Step == RangeTransferStep.Freeze ? stamp : command.Freeze,
+                Seal = command.Step == RangeTransferStep.Seal ? stamp : command.Seal,
+            };
+            var entry = new FollowerLogEntry(stamp.Index, stamp.Term, stamped.Encode());
+            var pending = PreviewRangeProposal(prefix, entry.PayloadSpan, stamp);
+            if (!participant.Authorizes(stamped))
+                throw ServerOpContract.SlotTransferInProgress();
+            if (stamped is { Step: RangeTransferStep.Chunk, Sequence: 0 } && !prefix.TryReserve(stamped.Chunk.Span, out _))
+                throw new RangeExportLimitException();
+
+            if (stamped is { Step: RangeTransferStep.Seal, Sequence: > 0 })
+                await committer.VerifySealAsync(prefix, stamped, participant, token).ConfigureAwait(false);
+
+            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
+            if (committer.Applier.RangePrefix is not { } applied || !applied.Matches(cluster, command.Group, configuration, stamp) ||
+                applied.ForkReplay().Latest(command.Identity.Attempt) != pending.Latest(command.Identity.Attempt))
+                throw ServerOpContract.CommitOutcomeUnknown();
+
+            committer.RunningPipeline?.Heartbeat(true);
+            return stamped;
         }
 
         /// <summary>Commits a prepared mutation, or a dense run that starts with it, on the coordinator and maps every failure to the stable client contract.</summary>
@@ -150,7 +277,11 @@ internal static class ReplicaGroupCommitterCommits
         /// is reported for every entry of it. The log is asked whether it holds the first entry only: a run is appended as one request, so a durable
         /// prefix always holds it.
         /// </remarks>
-        internal async ValueTask<ReadOnlyMemory<byte>> CommitWithPreAppendResyncAsync(ReplicaCommitCoordinator coordinator, PreparedReplicaMutation mutation, PreparedReplicaMutation[]? run = null, object? scope = null)
+        internal async ValueTask<ReadOnlyMemory<byte>> CommitWithPreAppendResyncAsync(
+            ReplicaCommitCoordinator coordinator,
+            PreparedReplicaMutation mutation,
+            PreparedReplicaMutation[]? run = null,
+            object? scope = null)
         {
             var failedBefore = committer.LocalAppends.Snapshot().Failed;
             try
@@ -161,12 +292,17 @@ internal static class ReplicaGroupCommitterCommits
                 await coordinator.CommitBatchAsync(run, committer.CommitBudget, CancellationToken.None).ConfigureAwait(false);
                 return run[^1].OutcomePayload;
             }
+            catch (RangePlacementExpiredException)
+            {
+                // The coordinator released the exact reservation without touching either log.
+                throw;
+            }
             catch (Exception error) when (IsPostAppendOutcome(error))
             {
                 // A durable majority may hold the entry: keep the reservation and sequencing untouched and report the stable contract
                 // (gRPC Unavailable with COMMIT_OUTCOME_UNKNOWN), so callers stop instead of retrying under a new identity.
                 committer.ReportPostAppendFailure(error, failedBefore, scope);
-                committer.Metrics?.ReportUnknownCommit(GroupRecordKinds.FromScope(mutation.OperationScope));
+                committer.Metrics?.ReportUnknownCommit(GroupRecordKinds.Of(mutation));
                 throw ServerOpContract.CommitOutcomeUnknown();
             }
             catch (Exception error)
@@ -196,7 +332,10 @@ internal static class ReplicaGroupCommitterCommits
         {
             var logger = committer.Log;
             return new ReplicaCommitCoordinator(
-                new ReplicaCommitCoordinatorOptions(slots.ReplicaCount, status.LastLogIndex, status.CommitIndex, ReplicaGroupCommitter.MaxInFlight, slots.LeaderReplicaIndex),
+                new ReplicaCommitCoordinatorOptions(slots.ReplicaCount, status.LastLogIndex, status.CommitIndex, ReplicaGroupCommitter.MaxInFlight, slots.LeaderReplicaIndex)
+                {
+                    Voting = status.VotingConfiguration?.Voting,
+                },
                 pipeline,
                 ReplicaGroupCommitter.NoOpCommitHooks.Instance,
                 log.Idempotency,
@@ -204,29 +343,15 @@ internal static class ReplicaGroupCommitterCommits
                 recoveredTail)
             {
                 // The coordinator's teardown is part of this committer's dispose, so it never waits longer than this committer's budget.
-                ShutdownBudget = committer.ShutdownBudget < ReplicaCommitCoordinator.DefaultShutdownBudget ? committer.ShutdownBudget : ReplicaCommitCoordinator.DefaultShutdownBudget,
+                ShutdownBudget = committer.ShutdownBudget < ReplicaCommitCoordinator.DefaultShutdownBudget
+                    ? committer.ShutdownBudget
+                    : ReplicaCommitCoordinator.DefaultShutdownBudget,
                 BudgetTimeProvider = committer.BudgetTimeProvider,
                 ObserveTimeProvider = TimeProvider.System,
+                VotingRecord = status.VotingConfiguration,
                 ShutdownLeakReporter = budget => ReplicaCommitLog.ReplicaCoordinatorLeakedOnShutdown(logger, budget),
                 AbandonedWorkFaultReporter = error => ReplicaCommitLog.ReplicaCoordinatorAbandonedWorkFaulted(logger, error),
             };
-        }
-
-        /// <summary>Reports an unknown commit outcome and invalidates the started state if the local append was unconfirmed.</summary>
-        /// <param name="error">The failure after the append began.</param>
-        /// <param name="failedBefore">The number of failed local appends before the commit.</param>
-        /// <param name="scope">Explicit request log correlation fields.</param>
-        internal void ReportPostAppendFailure(Exception error, ulong failedBefore, object? scope = null)
-        {
-            if (error.InnerException is GroupLogAppendUnconfirmedException unconfirmed)
-            {
-                // The own append failed with its frames possibly on disk: the interrupted append may leave the durable log ahead of the
-                // pipeline positions, so rebuild them on the next start, and report the fault of the log like any refused local append.
-                committer.DropStartedState();
-                committer.ReportLocalAppendFault(unconfirmed, failedBefore);
-            }
-
-            ReplicaCommitLog.ReplicaCommitOutcomeUnknown(committer.Log, error, scope);
         }
 
         /// <summary>Maps a failure of the local appending of a run to the stable client contract; it returns <see langword="null" /> for a failure that has no mapping.</summary>
@@ -237,7 +362,12 @@ internal static class ReplicaGroupCommitterCommits
         /// <param name="scope">Explicit request log correlation fields.</param>
         /// <returns>The client failure, or <see langword="null" /> when <paramref name="error" /> is to be rethrown as it is.</returns>
         /// <remarks>The log may hold the entry, so its outcome is unknown, or the budget ended before the append; the leadership is stale, or there is no leader.</remarks>
-        internal async ValueTask<Exception?> MapPreAppendFailureAsync(Exception error, PreparedReplicaMutation mutation, ulong failedBefore, bool reportUnknown = true, object? scope = null)
+        internal async ValueTask<Exception?> MapPreAppendFailureAsync(
+            Exception error,
+            PreparedReplicaMutation mutation,
+            ulong failedBefore,
+            bool reportUnknown = true,
+            object? scope = null)
         {
             // Refused when the identities were reserved, before anything was appended: the pipeline positions stand, so the started
             // state is kept.
@@ -274,9 +404,26 @@ internal static class ReplicaGroupCommitterCommits
 
             ReplicaCommitLog.ReplicaCommitOutcomeUnknown(committer.Log, error, scope);
             if (reportUnknown)
-                committer.Metrics?.ReportUnknownCommit(GroupRecordKinds.FromScope(mutation.OperationScope));
+                committer.Metrics?.ReportUnknownCommit(GroupRecordKinds.Of(mutation));
 
             return ServerOpContract.CommitOutcomeUnknown();
+        }
+
+        /// <summary>Reports an unknown commit outcome and invalidates the started state if the local append was unconfirmed.</summary>
+        /// <param name="error">The failure after the append began.</param>
+        /// <param name="failedBefore">The number of failed local appends before the commit.</param>
+        /// <param name="scope">Explicit request log correlation fields.</param>
+        internal void ReportPostAppendFailure(Exception error, ulong failedBefore, object? scope = null)
+        {
+            if (error.InnerException is GroupLogAppendUnconfirmedException unconfirmed)
+            {
+                // The own append failed with its frames possibly on disk: the interrupted append may leave the durable log ahead of the
+                // pipeline positions, so rebuild them on the next start, and report the fault of the log like any refused local append.
+                committer.DropStartedState();
+                committer.ReportLocalAppendFault(unconfirmed, failedBefore);
+            }
+
+            ReplicaCommitLog.ReplicaCommitOutcomeUnknown(committer.Log, error, scope);
         }
 
         /// <summary>Decides each distinct key of a batch under the gate and collects the tombstones of the expired entries that are new to the group.</summary>
@@ -285,12 +432,17 @@ internal static class ReplicaGroupCommitterCommits
         /// <param name="batch">Receives the result of each key and the tombstones of the run.</param>
         /// <param name="cancellationToken">The budget token.</param>
         /// <returns>An asynchronous operation.</returns>
+        /// <exception cref="ServerCallException">The key lost its serving authority. The failure is recorded per key unless cancellation was requested.</exception>
         /// <remarks>
         /// The tombstones take consecutive indexes from the next log index, so a tombstone the group already retains is left out before the
         /// next key is prepared: a committed one is answered as tombstoned, an unresolved one fails alone with an unknown outcome. A key whose
         /// decision throws fails alone, unless the budget ended.
         /// </remarks>
-        private async Task DecideExpiriesAsync(ReplicaMutationFactory factory, IReadOnlyList<(string CacheName, string Key)> keys, ExpiryRun batch, CancellationToken cancellationToken)
+        private async Task DecideExpiriesAsync(
+            ReplicaMutationFactory factory,
+            IReadOnlyList<(string CacheName, string Key)> keys,
+            ExpiryRun batch,
+            CancellationToken cancellationToken)
         {
             var firstOf = new Dictionary<(string CacheName, string Key), int>(keys.Count);
             var firstIndex = committer.PeekNextIndex();
@@ -306,7 +458,10 @@ internal static class ReplicaGroupCommitterCommits
                 NodeCacheEntry<StoredValue>? current;
                 try
                 {
-                    (tombstone, current) = await factory.PrepareExpireAsync(keys[i].CacheName, keys[i].Key, firstIndex + ulong.CreateChecked(batch.Run.Count), cancellationToken).ConfigureAwait(false);
+                    if (!committer.HasRangeAuthority(keys[i].CacheName, keys[i].Key))
+                        throw ServerOpContract.SlotTransferInProgress();
+                    (tombstone, current) = await factory.PrepareExpireAsync(keys[i].CacheName, keys[i].Key, firstIndex + ulong.CreateChecked(batch.Run.Count), cancellationToken)
+                                                        .ConfigureAwait(false);
                 }
                 catch (Exception error) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -321,9 +476,7 @@ internal static class ReplicaGroupCommitterCommits
                     continue;
                 }
 
-                var retained = committer.Registry.TryGetLog(committer.GroupId, out var log)
-                    ? log.Idempotency.Lookup(tombstone.OperationScope, tombstone.OperationId, tombstone.OperationFingerprint.Span, out _)
-                    : GroupIdempotencyLookup.Miss;
+                var retained = committer.LookupExpiry(tombstone);
                 if (retained == GroupIdempotencyLookup.Miss)
                 {
                     batch.Add(i, tombstone);
@@ -338,6 +491,54 @@ internal static class ReplicaGroupCommitterCommits
         /// <param name="mutation">The prepared mutation.</param>
         /// <returns><see langword="true" /> when the log holds the entry.</returns>
         private ValueTask<bool> HoldsEntryAsync(PreparedReplicaMutation mutation) => committer.Registry.HoldsEntryAsync(committer.GroupId, mutation);
+
+        private GroupIdempotencyLookup LookupExpiry(PreparedReplicaMutation tombstone) => committer.Registry.TryGetLog(committer.GroupId, out var log)
+            ? log.Idempotency.Lookup(tombstone.OperationScope, tombstone.OperationId, tombstone.OperationFingerprint.Span, out _)
+            : GroupIdempotencyLookup.Miss;
+
+        private RangeTransferRecord? PriorActivation(RangeTransferRecord command, IRangeParticipant participant, RangeServingPrefix prefix, ulong term)
+        {
+            // Two catalog leaders can deliver the same decision across an election.
+            // Reuse only the exact applied receipt while the reservation is still live.
+            if (command.Step != RangeTransferStep.Activate || command.Position != default || prefix.ForkReplay().Latest(command.Identity.Attempt) is not { Step: RangeTransferStep.Activate } prior)
+                return null;
+
+            var matches = command.Chunk.IsEmpty && prior.Chunk.IsEmpty && command with { Position = prior.Position, Chunk = prior.Chunk } == prior &&
+                          participant.Authorizes(prior) && committer.Election!.ReadRoute() is { HasAuthority: true } route && route.Term == term;
+            return matches ? prior : throw ServerOpContract.SlotTransferInProgress();
+        }
+
+        private bool ShouldCollectRetries(IRangeParticipant participant, RangeTransferRecord command, ulong? expectedTerm) =>
+            (command.Step == RangeTransferStep.Freeze || command is { Step: RangeTransferStep.Chunk, Sequence: 0 }) &&
+            (expectedTerm == null || expectedTerm == committer.Tenure!.Term) && participant.Authorizes(command);
+
+        private async Task VerifySealAsync(RangeServingPrefix prefix, RangeTransferRecord stamped, IRangeParticipant participant, CancellationToken token)
+        {
+            if (!committer.Registry.TryGetLog(committer.GroupId, out var log) ||
+                !await RangeParticipantStage.VerifyReceiptsAsync(
+                    prefix.ForkReplay(),
+                    stamped,
+                    (index, ct) => log.ReadEntriesAsync(index, 1, ct, HandoffFields.ImageChunkBytes + 32768),
+                    token).ConfigureAwait(false) || !ReferenceEquals(prefix, committer.Applier.RangePrefix) || committer.Election!.ReadRoute() is not { HasAuthority: true } view ||
+                view.Term != stamped.Position.Term || !participant.Authorizes(stamped))
+                throw ServerOpContract.SlotTransferInProgress();
+        }
+
+        private (ulong Configuration, RangeServingPrefix Prefix) VerifyTransferPrefix(Guid cluster, RangeTransferRecord command, HandoffLogPosition stamp, ulong? expectedTerm)
+        {
+            var configuration = command.Group == command.Identity.Target ? command.Identity.TargetConfiguration : command.Identity.SourceConfiguration;
+            if ((expectedTerm != null && expectedTerm != stamp.Term) || committer.RunningPipeline?.VotingConfiguration is not { IsJoint: false } voting ||
+                voting.Index != configuration)
+                throw ServerOpContract.SlotTransferInProgress();
+
+            var prefix = committer.Applier.RangePrefix ?? ThrowHelper.Throw<RangeServingPrefix>(ServerOpContract.SlotTransferInProgress());
+            var valid = stamp.Index == committer.Applier.AppliedIndex + 1 && prefix.Matches(
+                cluster,
+                command.Group,
+                configuration,
+                new HandoffLogPosition(stamp.Index - 1, stamp.Term));
+            return valid ? (configuration, prefix) : throw ServerOpContract.SlotTransferInProgress();
+        }
     }
 
     /// <summary>Tells whether a failure of the coordinator is an unknown outcome after the local append.</summary>
@@ -345,6 +546,22 @@ internal static class ReplicaGroupCommitterCommits
     /// <returns><see langword="true" /> when the outcome is unknown.</returns>
     internal static bool IsPostAppendOutcome(Exception error) =>
         error is InvalidOperationException && error.Message.StartsWith(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
+
+    internal static RangeTransferReplay PreviewRangeProposal(RangeServingPrefix prefix, ReadOnlySpan<byte> encoded, HandoffLogPosition stamp)
+    {
+        var pending = prefix.ForkReplay();
+        try
+        {
+            pending.Append(encoded, stamp);
+            return pending;
+        }
+        catch (InvalidDataException)
+        {
+            // A new coordinator can advance the cursor between discovery and the commit gate.
+            // Only a locally encoded proposal can be refused here. Committed replay remains strict.
+            throw ServerOpContract.SlotTransferInProgress();
+        }
+    }
 
     /// <summary>Maps a refusal of the coordinator that happened when the identities of a run were reserved, before anything was appended.</summary>
     /// <param name="error">The failure of the commit.</param>
@@ -363,6 +580,8 @@ internal static class ReplicaGroupCommitterCommits
             ? ServerOpContract.TooManyRequests(ReplicaCommitCoordinator.BatchIdentityKnownCode)
             : null;
     }
+
+    private static ReplicaGroupCommitPipeline ExpiredPlacement() => throw new RangePlacementExpiredException();
 
     /// <summary>Maps a tombstone whose identity the group already retains to its result.</summary>
     /// <param name="lookup">The lookup of the identity, not a miss.</param>

@@ -9,7 +9,6 @@ using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Authentication;
-using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
@@ -21,7 +20,10 @@ using Squirix.Server.Networking.Management;
 using Squirix.Server.Networking.Peer;
 using Squirix.Server.Networking.Resp;
 using Squirix.Server.Networking.Scurry;
+using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Observability.Metrics;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Hosting;
@@ -30,22 +32,22 @@ namespace Squirix.Server.Node.Hosting;
 internal sealed class NativeClientService : INodeService, IAsyncDisposable
 {
     private const string Localhost = "localhost";
+    private readonly CancellationTokenSource _abort = new();
+    private readonly CancellationTokenSource _graceful = new();
+    private readonly Uri? _managementUri;
+    private readonly bool _mutationReplay;
+    private readonly Uri? _respUri;
 
     private readonly IServiceProvider _services;
-    private readonly TopologyOptions _topology;
-    private readonly bool _mutationReplay;
-    private readonly Uri? _managementUri;
-    private readonly Uri? _respUri;
     private readonly X509Certificate2? _suppliedCertificate;
-    private readonly CancellationTokenSource _graceful = new();
-    private readonly CancellationTokenSource _abort = new();
-    private long _connectionSequence;
-    private long _respConnectionSequence;
-    private int _disposeStarted;
-    private Task _run = Task.CompletedTask;
-    private MtlsCertificate.Hold? _peerMaterial;
-    private X509Certificate2? _certificate;
+    private readonly TopologyOptions _topology;
     private X509Certificate2Collection? _additionalCertificates;
+    private X509Certificate2? _certificate;
+    private long _connectionSequence;
+    private int _disposeStarted;
+    private MtlsCertificate.Hold? _peerMaterial;
+    private long _respConnectionSequence;
+    private Task _run = Task.CompletedTask;
 
     internal NativeClientService(IServiceProvider services, TopologyOptions topology, bool mutationReplay, Uri? managementUri, X509Certificate2? suppliedCertificate, Uri? respUri)
     {
@@ -60,6 +62,30 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
     internal Uri? ManagementUri { get; private set; }
 
     internal Uri? RespUri { get; private set; }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
+            return;
+        try
+        {
+            await _abort.CancelAsync().ConfigureAwait(false);
+            await _run.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _peerMaterial?.Dispose();
+            _certificate?.Dispose();
+            if (_additionalCertificates != null)
+            {
+                foreach (var certificate in _additionalCertificates)
+                    certificate.Dispose();
+            }
+
+            _graceful.Dispose();
+            _abort.Dispose();
+        }
+    }
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
@@ -81,7 +107,12 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var pairing = LoadPairing(managementUri, monitoringKey);
         var logger = _services.Require<IServerLoggerFactory>().CreateLogger<NativeClientService>();
         _ = _services.Find<PrometheusMetricsScraper>();
-        var management = new NativeManagementEndpoint(_services, AuthenticateManagementAsync, new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)), monitoringKey, pairing);
+        var management = new NativeManagementEndpoint(
+            _services,
+            AuthenticateManagementAsync,
+            new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)),
+            monitoringKey,
+            pairing);
         var listeners = new List<(Socket Socket, TcpListenerHost Listener)>();
         var sessions = new List<Task>();
 
@@ -89,7 +120,11 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         {
             ListenerBinding.Add(_topology.Uri, socket => CreateBinaryListener(socket, publicTls ? tls : null), listeners);
             var managementIndex = listeners.Count;
-            ListenerBinding.Add(managementUri, socket => new TcpListenerHost(socket, tls, management.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 64), listeners, managementAddresses);
+            ListenerBinding.Add(
+                managementUri,
+                socket => new TcpListenerHost(socket, tls, management.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 64),
+                listeners,
+                managementAddresses);
             if (listeners[managementIndex].Socket.LocalEndPoint is IPEndPoint boundManagement)
                 ManagementUri = new UriBuilder(managementUri) { Port = boundManagement.Port }.Uri;
             AddPeerListener(material, peerPort, listeners);
@@ -129,30 +164,6 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
-    {
-        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
-            return;
-        try
-        {
-            await _abort.CancelAsync().ConfigureAwait(false);
-            await _run.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        finally
-        {
-            _peerMaterial?.Dispose();
-            _certificate?.Dispose();
-            if (_additionalCertificates != null)
-            {
-                foreach (var certificate in _additionalCertificates)
-                    certificate.Dispose();
-            }
-
-            _graceful.Dispose();
-            _abort.Dispose();
-        }
-    }
-
     internal static Uri ResolveDefaultManagementUri(Uri primary, int peerPort, bool certificateMatchesLocalhost)
     {
         var port = primary.Port <= 65533 ? primary.Port + 2 : primary.Port - 2;
@@ -172,16 +183,23 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
             : pairing;
     }
 
+    private static void LogListening(IServerLogger logger, EndPoint? endpoint)
+    {
+        if (logger.IsEnabled(ServerLogLevel.Information))
+            Events.LogListeningEvent.Write(logger, ServerLogLevel.Information, null, ValueTuple.Create(endpoint));
+    }
+
     private static void LogManagementCertificateMismatch(IServerLogger logger, Uri managementUri)
     {
         if (logger.IsEnabled(ServerLogLevel.Warning))
             Events.LogManagementCertificateMismatchEvent.Write(logger, ServerLogLevel.Warning, null, ValueTuple.Create(managementUri));
     }
 
-    private static void LogListening(IServerLogger logger, EndPoint? endpoint)
+    private static Uri ParseManagementUri(string configured)
     {
-        if (logger.IsEnabled(ServerLogLevel.Information))
-            Events.LogListeningEvent.Write(logger, ServerLogLevel.Information, null, ValueTuple.Create(endpoint));
+        var valid = Uri.TryCreate(configured, UriKind.Absolute, out var uri) && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(uri.AbsolutePath, "/", StringComparison.Ordinal) && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0;
+        return valid ? uri! : throw new InvalidOperationException("SQUIRIX_MANAGEMENT_URI requires an HTTPS origin.");
     }
 
     private static Uri? ReadManagementUri()
@@ -208,77 +226,6 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         return addresses;
     }
 
-    private static Uri ParseManagementUri(string configured)
-    {
-        var valid = Uri.TryCreate(configured, UriKind.Absolute, out var uri) && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(uri.AbsolutePath, "/", StringComparison.Ordinal) && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0;
-        return valid ? uri! : throw new InvalidOperationException("SQUIRIX_MANAGEMENT_URI requires an HTTPS origin.");
-    }
-
-    private void AddPeerListener(MtlsCertificate material, int peerPort, List<(Socket Socket, TcpListenerHost Listener)> listeners)
-    {
-        if (!material.Enabled)
-            return;
-
-        _peerMaterial = material.Retain();
-        var internalUri = new UriBuilder(_topology.Uri) { Scheme = Uri.UriSchemeHttps, Port = peerPort }.Uri;
-        var feature = _services.Require<FeatureState>();
-        var peer = new NativePeerEndpoint(_services, peerPort, feature.NetworkReplicationEnabled || feature.FoundationOnly);
-        var verifier = new PeerHandshakeVerifier(material.PeerChains!, TimeProvider.System, _services.Require<IServerLoggerFactory>().CreateLogger<PeerHandshakeVerifier>());
-        var handshake = new InboundPeerHandshake(verifier, material.NodeCertificate!, MtlsTopology.GetRemotePeerNodeIds(_topology));
-        ListenerBinding.Add(internalUri, socket => new TcpListenerHost(socket, handshake.CreateServerOptions, peer.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 256), listeners);
-    }
-
-    private TcpListenerHost CreateBinaryListener(Socket socket, SslServerAuthenticationOptions? tls)
-    {
-        if (socket.LocalEndPoint is not IPEndPoint local)
-            throw new InvalidOperationException("The public endpoint must be bound before accepting clients.");
-        var endpoint = new NativeBinaryEndpoint(_services, local, _mutationReplay, NextConnectionId);
-        return new TcpListenerHost(socket, tls, endpoint.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 1024);
-    }
-
-    private void AddRespListener(SslServerAuthenticationOptions? tls, List<(Socket Socket, TcpListenerHost Listener)> listeners)
-    {
-        if (_respUri == null)
-            return;
-
-        var validator = _services.Find<NativeConnectionAuthenticationValidator>();
-        var logger = _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory);
-        var index = listeners.Count;
-        var clock = _services.Require<TimeProvider>();
-        var cache = new CacheCommands(_services.Require<CacheRequestDispatcher>(), validator, clock, _mutationReplay);
-        Func<Stream, IPEndPoint, CancellationToken, CancellationToken, Task> serve =
-            (stream, _, graceful, abort) => new Session(validator, cache, Interlocked.Increment(ref _respConnectionSequence), clock).RunAsync(stream, graceful, abort);
-        ListenerBinding.Add(_respUri, socket => new TcpListenerHost(socket, tls, serve, logger, 64), listeners);
-        if (listeners[index].Socket.LocalEndPoint is IPEndPoint bound)
-            RespUri = new UriBuilder(_respUri) { Port = bound.Port }.Uri;
-    }
-
-    private string NextConnectionId() => Interlocked.Increment(ref _connectionSequence).ToString("x", CultureInfo.InvariantCulture);
-
-    private async ValueTask<(Uri Uri, IPAddress[]? Addresses)> ResolveManagementBindingAsync(Uri? configured, X509Certificate2? certificate, int peerPort, CancellationToken cancellationToken)
-    {
-        var uri = configured ?? ResolveDefaultManagementUri(_topology.Uri, peerPort, certificate?.MatchesHostname(Localhost) ?? false);
-        if (configured == null && certificate?.MatchesHostname(uri.IdnHost) == false)
-            LogManagementCertificateMismatch(_services.Require<IServerLoggerFactory>().CreateLogger<NativeClientService>(), uri);
-        var addresses = await ResolveManagementAddressesAsync(uri, cancellationToken).ConfigureAwait(false);
-        return (uri, addresses);
-    }
-
-    private async Task RunListenerAsync(TcpListenerHost listener)
-    {
-        try
-        {
-            await listener.RunAsync(_graceful.Token, _abort.Token).ConfigureAwait(false);
-        }
-        catch
-        {
-            _services.Require<INodeLifetime>().StopApplication();
-            await _abort.CancelAsync().ConfigureAwait(false);
-            throw;
-        }
-    }
-
     private X509Certificate2 AcquireCertificate()
     {
         if (_suppliedCertificate != null)
@@ -302,19 +249,104 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         throw new InvalidOperationException("The TLS certificate requires a private key.");
     }
 
+    private void AddPeerListener(MtlsCertificate material, int peerPort, List<(Socket Socket, TcpListenerHost Listener)> listeners)
+    {
+        if (!material.Enabled)
+            return;
+
+        _peerMaterial = material.Retain();
+        var internalUri = new UriBuilder(_topology.Uri) { Scheme = Uri.UriSchemeHttps, Port = peerPort }.Uri;
+        var feature = _services.Require<FeatureState>();
+        var peer = new NativePeerEndpoint(_services, peerPort, feature.NetworkReplicationEnabled || feature.FoundationOnly);
+        var verifier = new PeerHandshakeVerifier(material.PeerChains!, TimeProvider.System, _services.Require<IServerLoggerFactory>().CreateLogger<PeerHandshakeVerifier>());
+        var join = _services.Find<CatalogJoinService>();
+        var handshake = new InboundPeerHandshake(verifier, material.NodeCertificate!, MtlsTopology.GetRemotePeerNodeIds(_topology), join != null);
+        Func<SslStream, IPEndPoint, CancellationToken, CancellationToken, Task> serve = join == null
+            ? peer.ServeAsync
+            : (stream, remote, graceful, abort) => stream.NegotiatedApplicationProtocol == CatalogJoinWire.Protocol
+                ? join.ServeAsync(stream, graceful, abort)
+                : peer.ServeAsync(stream, remote, graceful, abort);
+        ListenerBinding.Add(
+            internalUri,
+            socket => new TcpListenerHost(socket, handshake.CreateServerOptions, serve, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 256),
+            listeners);
+    }
+
+    private void AddRespListener(SslServerAuthenticationOptions? tls, List<(Socket Socket, TcpListenerHost Listener)> listeners)
+    {
+        if (_respUri == null)
+            return;
+
+        var validator = _services.Find<NativeConnectionAuthenticationValidator>();
+        var logger = _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory);
+        var index = listeners.Count;
+        var clock = _services.Require<TimeProvider>();
+        var cache = _services.Require<CacheCommands>();
+        var discovery = _services.Find<IClusterTopologyDiscovery>();
+        var routes = _services.Find<OwnerRouteMetrics>();
+        Func<Stream, IPEndPoint, CancellationToken, CancellationToken, Task> serve = (stream, _, graceful, abort) =>
+            new Session(validator, cache, Interlocked.Increment(ref _respConnectionSequence), clock, discovery, routes).RunAsync(stream, graceful, abort);
+        ListenerBinding.Add(_respUri, socket => new TcpListenerHost(socket, tls, serve, logger, 64), listeners);
+        if (listeners[index].Socket.LocalEndPoint is IPEndPoint bound)
+            RespUri = new UriBuilder(_respUri) { Port = bound.Port }.Uri;
+    }
+
     private ValueTask<bool> AuthenticateManagementAsync(string bearer, CancellationToken cancellationToken)
     {
         var validator = _services.Find<NativeConnectionAuthenticationValidator>();
         return validator?.ValidateBearerAsync(bearer, cancellationToken) ?? ValueTask.FromResult(false);
     }
 
+    private TcpListenerHost CreateBinaryListener(Socket socket, SslServerAuthenticationOptions? tls)
+    {
+        if (socket.LocalEndPoint is not IPEndPoint local)
+            throw new InvalidOperationException("The public endpoint must be bound before accepting clients.");
+        var endpoint = new NativeBinaryEndpoint(_services, local, _mutationReplay, NextConnectionId);
+        return new TcpListenerHost(socket, tls, endpoint.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 1024);
+    }
+
+    private string NextConnectionId() => Interlocked.Increment(ref _connectionSequence).ToString("x", CultureInfo.InvariantCulture);
+
+    private async ValueTask<(Uri Uri, IPAddress[]? Addresses)> ResolveManagementBindingAsync(
+        Uri? configured,
+        X509Certificate2? certificate,
+        int peerPort,
+        CancellationToken cancellationToken)
+    {
+        var uri = configured ?? ResolveDefaultManagementUri(_topology.Uri, peerPort, certificate?.MatchesHostname(Localhost) ?? false);
+        if (configured == null && certificate?.MatchesHostname(uri.IdnHost) == false)
+            LogManagementCertificateMismatch(_services.Require<IServerLoggerFactory>().CreateLogger<NativeClientService>(), uri);
+        var addresses = await ResolveManagementAddressesAsync(uri, cancellationToken).ConfigureAwait(false);
+        return (uri, addresses);
+    }
+
+    private async Task RunListenerAsync(TcpListenerHost listener)
+    {
+        try
+        {
+            await listener.RunAsync(_graceful.Token, _abort.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            _services.Require<INodeLifetime>().StopApplication();
+            await _abort.CancelAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static class Events
+    {
+        internal static readonly LogEvent LogListeningEvent = new(3036, nameof(LogListening), "Listening on {Endpoint}");
+
+        internal static readonly LogEvent LogManagementCertificateMismatchEvent = new(
+            3037,
+            nameof(LogManagementCertificateMismatch),
+            "The TLS certificate does not cover the default management origin {ManagementUri}. Set SQUIRIX_MANAGEMENT_URI to a bound address covered by the certificate");
+    }
+
     private static class ListenerBinding
     {
-        internal static void Add(
-            Uri uri,
-            Func<Socket, TcpListenerHost> create,
-            List<(Socket Socket, TcpListenerHost Listener)> listeners,
-            IPAddress[]? resolvedAddresses = null)
+        internal static void Add(Uri uri, Func<Socket, TcpListenerHost> create, List<(Socket Socket, TcpListenerHost Listener)> listeners, IPAddress[]? resolvedAddresses = null)
         {
             if (resolvedAddresses != null)
             {
@@ -368,7 +400,9 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
             catch (SocketException exception)
             {
                 socket.Dispose();
-                throw new IOException($"Cannot bind the Squirix listener at {uri}.", exception);
+                throw new IOException(
+                    $"Cannot bind the Squirix listener at {uri} ({address}, {exception.SocketErrorCode}, native error {exception.NativeErrorCode.ToString(CultureInfo.InvariantCulture)}).",
+                    exception);
             }
             catch
             {
@@ -380,24 +414,6 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
 
     private static class ListenerCertificate
     {
-        internal static void Validate(X509Certificate2 certificate)
-        {
-            if (!certificate.HasPrivateKey)
-                throw new InvalidOperationException("The TLS server certificate requires a private key.");
-            foreach (var extension in certificate.Extensions)
-            {
-                if (extension is not X509EnhancedKeyUsageExtension usage)
-                    continue;
-                foreach (var purpose in usage.EnhancedKeyUsages)
-                {
-                    if (string.Equals(purpose.Value, MtlsCertificateIdentity.ServerAuthOid, StringComparison.Ordinal) || string.Equals(purpose.Value, "2.5.29.37.0", StringComparison.Ordinal))
-                        return;
-                }
-
-                throw new InvalidOperationException("The TLS certificate does not permit server authentication.");
-            }
-        }
-
         internal static X509Certificate2 LoadDevelopment()
         {
             using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
@@ -421,13 +437,26 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
             return selected ?? ThrowMissingCertificate();
         }
 
-        private static X509Certificate2 ThrowMissingCertificate() => throw new InvalidOperationException("Configure SQUIRIX_TLS_CERTIFICATE_PATH or install a development HTTPS certificate.");
-    }
+        internal static void Validate(X509Certificate2 certificate)
+        {
+            if (!certificate.HasPrivateKey)
+                throw new InvalidOperationException("The TLS server certificate requires a private key.");
+            foreach (var extension in certificate.Extensions)
+            {
+                if (extension is not X509EnhancedKeyUsageExtension usage)
+                    continue;
+                foreach (var purpose in usage.EnhancedKeyUsages)
+                {
+                    if (string.Equals(purpose.Value, MtlsCertificateIdentity.ServerAuthOid, StringComparison.Ordinal) ||
+                        string.Equals(purpose.Value, "2.5.29.37.0", StringComparison.Ordinal))
+                        return;
+                }
 
-    private static class Events
-    {
-        internal static readonly LogEvent LogManagementCertificateMismatchEvent = new(3037, nameof(LogManagementCertificateMismatch), "The TLS certificate does not cover the default management origin {ManagementUri}. Set SQUIRIX_MANAGEMENT_URI to a bound address covered by the certificate");
+                throw new InvalidOperationException("The TLS certificate does not permit server authentication.");
+            }
+        }
 
-        internal static readonly LogEvent LogListeningEvent = new(3036, nameof(LogListening), "Listening on {Endpoint}");
+        private static X509Certificate2 ThrowMissingCertificate() =>
+            throw new InvalidOperationException("Configure SQUIRIX_TLS_CERTIFICATE_PATH or install a development HTTPS certificate.");
     }
 }

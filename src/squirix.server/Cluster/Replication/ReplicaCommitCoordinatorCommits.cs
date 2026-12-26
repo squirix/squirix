@@ -41,7 +41,8 @@ internal static class ReplicaCommitCoordinatorCommits
         /// <param name="cancellationToken">Client cancellation token.</param>
         /// <returns>An asynchronous operation that completes once every entry is committed and applied; the outcome of each entry is the outcome payload of its mutation.</returns>
         /// <remarks>
-        /// The run is copied before this method returns control, so the caller may reuse its list at once. It takes one admission lease and one sequencer reservation and is appended as one log request. Every entry must be a new
+        /// The run is copied before this method returns control, so the caller may reuse its list at once. It takes one admission lease and one sequencer reservation and is appended as one
+        /// log request. Every entry must be a new
         /// operation: a retained or conflicting identity refuses the whole run before anything is reserved. The entries are applied in
         /// log order after one commit-index advance, and each resolves its idempotency record right after it is applied. When the majority
         /// does not cover the whole run before the budget ends, the prefix a majority does cover is still committed and applied, and the
@@ -109,7 +110,7 @@ internal static class ReplicaCommitCoordinatorCommits
             TimeSpan timeout,
             CancellationToken cancellationToken)
         {
-            var recordKind = GroupRecordKinds.FromScope(mutation.OperationScope);
+            var recordKind = GroupRecordKinds.Of(mutation);
             var reserved = coordinator.Idempotency.Reserve(
                 mutation.OperationScope,
                 mutation.OperationId,
@@ -117,7 +118,7 @@ internal static class ReplicaCommitCoordinatorCommits
                 recordKind,
                 mutation.LogIndex,
                 mutation.Term,
-                new GroupReserveOptions(false, mutation.OutcomePayload.Length));
+                new GroupReserveOptions(false, mutation.OutcomePayload.Length, mutation.RoutingKey));
 
             if (reserved == GroupIdempotencyReserveResult.CapacityExceeded)
                 throw new InvalidOperationException($"{IdempotencyCapacityCode}: group idempotency capacity is exhausted.");
@@ -141,6 +142,9 @@ internal static class ReplicaCommitCoordinatorCommits
             try
             {
                 var outcome = await coordinator.ExecuteAsync([mutation], false, timeout, attempt, cancellationToken).ConfigureAwait(false);
+                if (mutation.IsControlRecord)
+                    return outcome; // PendingApply released the reservation and operation as soon as apply succeeded.
+
                 _ = coordinator.Idempotency.TryResolve(mutation.OperationScope, mutation.OperationId, outcome, mutation.LogIndex, mutation.Term);
                 lock (coordinator.OwnedSync)
                     _ = coordinator.Operations.Remove(key);
@@ -263,7 +267,10 @@ internal static class ReplicaCommitCoordinatorCommits
                 if (lookup == GroupIdempotencyLookup.Mismatch)
                     throw new InvalidOperationException($"{FingerprintMismatchCode}: operation identifier was reused with a different fingerprint.");
                 if (lookup != GroupIdempotencyLookup.Miss || !seen.Add(keys[i]))
-                    throw new InvalidOperationException($"{BatchIdentityKnownCode}: operation '{mutation.OperationId}' of a run is already known; a run holds new operations only.");
+                {
+                    throw new InvalidOperationException(
+                        $"{BatchIdentityKnownCode}: operation '{mutation.OperationId}' of a run is already known; a run holds new operations only.");
+                }
             }
 
             for (var i = 0; i < keys.Length; i++)
@@ -273,10 +280,10 @@ internal static class ReplicaCommitCoordinatorCommits
                     mutation.OperationScope,
                     mutation.OperationId,
                     mutation.OperationFingerprint.Span,
-                    GroupRecordKinds.FromScope(mutation.OperationScope),
+                    GroupRecordKinds.Of(mutation),
                     mutation.LogIndex,
                     mutation.Term,
-                    new GroupReserveOptions(false, mutation.OutcomePayload.Length));
+                    new GroupReserveOptions(false, mutation.OutcomePayload.Length, mutation.RoutingKey));
                 if (reserved == GroupIdempotencyReserveResult.Success)
                     continue;
 

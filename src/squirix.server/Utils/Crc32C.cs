@@ -5,13 +5,13 @@ using System.Numerics;
 namespace Squirix.Server.Utils;
 
 /// <summary>
-/// CRC32C (Castagnoli, reflected polynomial 0x82F63B78) computed with <see cref="BitOperations.Crc32C(uint, ulong)"/>,
+/// CRC32C (Castagnoli, reflected polynomial 0x82F63B78) computed with <see cref="BitOperations.Crc32C(uint, ulong)" />,
 /// which uses the SSE4.2 or Arm64 CRC32C instruction when available and a software fallback otherwise.
 /// </summary>
 internal static class Crc32C
 {
-    private const int WordSize = sizeof(ulong);
     private const int HalfWordSize = sizeof(uint);
+    private const int WordSize = sizeof(ulong);
 
     internal static uint InitialValue => 0xFFFF_FFFFu;
 

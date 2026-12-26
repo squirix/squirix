@@ -13,12 +13,7 @@ internal static class WireTraceParent
 
     private static readonly SearchValues<char> Characters = SearchValues.Create("0123456789abcdef-");
 
-    internal static void Write(Span<byte> destination, in ActivityContext context)
-    {
-        context.TraceId.CopyTo(destination[..16]);
-        context.SpanId.CopyTo(destination.Slice(16, 8));
-        destination[24] = byte.CreateTruncating(Unsafe.BitCast<ActivityTraceFlags, int>(context.TraceFlags));
-    }
+    internal static string Read(ReadOnlySpan<byte> bytes) => bytes.Length == ByteCount ? Format(bytes) : throw new InvalidDataException("Invalid W3C traceparent length.");
 
     internal static bool TryWrite(ReadOnlySpan<char> text, Span<byte> destination) => text.Length == 55 && text.StartsWith("00-", StringComparison.Ordinal) && text[35] == '-' &&
                                                                                       text[52] == '-' && !text.ContainsAnyExcept(Characters) &&
@@ -31,7 +26,12 @@ internal static class WireTraceParent
                                                                                           out _,
                                                                                           out _) == OperationStatus.Done;
 
-    internal static string Read(ReadOnlySpan<byte> bytes) => bytes.Length == ByteCount ? Format(bytes) : throw new InvalidDataException("Invalid W3C traceparent length.");
+    internal static void Write(Span<byte> destination, in ActivityContext context)
+    {
+        context.TraceId.CopyTo(destination[..16]);
+        context.SpanId.CopyTo(destination.Slice(16, 8));
+        destination[24] = byte.CreateTruncating(Unsafe.BitCast<ActivityTraceFlags, int>(context.TraceFlags));
+    }
 
     private static string Format(ReadOnlySpan<byte> bytes) => string.Create(
         55,

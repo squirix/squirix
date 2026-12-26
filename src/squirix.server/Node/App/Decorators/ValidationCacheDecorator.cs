@@ -16,8 +16,8 @@ namespace Squirix.Server.Node.App.Decorators;
 internal sealed class ValidationCacheDecorator<T> : IRequestCache<T>
 {
     private readonly IRequestCache<T> _inner;
-    private readonly int _valueLimit;
     private readonly IRoutedKeyContext? _keyValidation;
+    private readonly int _valueLimit;
 
     internal ValidationCacheDecorator(IRequestCache<T> inner, int valueLimit = int.MaxValue, IRoutedKeyContext? keyValidation = null)
     {
@@ -27,6 +27,23 @@ internal sealed class ValidationCacheDecorator<T> : IRequestCache<T>
         _keyValidation = keyValidation;
     }
 
+    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
+    {
+        var key = cacheKey.Key;
+
+        _ = CacheKeyValidator.Validate(key, nameof(key), request ?? _keyValidation);
+        ArgumentNullException.ThrowIfNull(entry);
+        EntryTagsGuard.EnsureWithinLimits(entry.Tags);
+        ValidateLocalValue(entry.Value, request?.Forwarded == true, entry.PendingWrite);
+        cancellationToken.ThrowIfCancellationRequested();
+        return _inner.AddOrGetAsync(operationId, cacheKey, entry, cancellationToken, request);
+    }
+
     public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var key = cacheKey.Key;
@@ -34,15 +51,6 @@ internal sealed class ValidationCacheDecorator<T> : IRequestCache<T>
         _ = CacheKeyValidator.Validate(key, nameof(key), request ?? _keyValidation);
         cancellationToken.ThrowIfCancellationRequested();
         return _inner.GetEntryAsync(cacheKey, cancellationToken, request);
-    }
-
-    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
-    {
-        var key = cacheKey.Key;
-
-        _ = CacheKeyValidator.Validate(key, nameof(key), request ?? _keyValidation);
-        cancellationToken.ThrowIfCancellationRequested();
-        return _inner.GetValueWithDeadlineAsync(cacheKey, cancellationToken, request);
     }
 
     public ValueTask<NodeCacheValueResult<T>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
@@ -58,6 +66,15 @@ internal sealed class ValidationCacheDecorator<T> : IRequestCache<T>
     {
         cancellationToken.ThrowIfCancellationRequested();
         return _inner.GetValueUtf8Async(cacheName, key, cancellationToken, request);
+    }
+
+    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var key = cacheKey.Key;
+
+        _ = CacheKeyValidator.Validate(key, nameof(key), request ?? _keyValidation);
+        cancellationToken.ThrowIfCancellationRequested();
+        return _inner.GetValueWithDeadlineAsync(cacheKey, cancellationToken, request);
     }
 
     public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
@@ -100,7 +117,12 @@ internal sealed class ValidationCacheDecorator<T> : IRequestCache<T>
         return _inner.TouchAsync(operationId, cacheKey, expiration, cancellationToken, request);
     }
 
-    public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public ValueTask<bool> TryAddEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         var key = cacheKey.Key;
 
@@ -112,7 +134,12 @@ internal sealed class ValidationCacheDecorator<T> : IRequestCache<T>
         return _inner.TryAddEntryAsync(operationId, cacheKey, entry, cancellationToken, request);
     }
 
-    public ValueTask<bool> TryReplaceEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public ValueTask<bool> TryReplaceEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         var key = cacheKey.Key;
 
@@ -122,18 +149,6 @@ internal sealed class ValidationCacheDecorator<T> : IRequestCache<T>
         ValidateLocalValue(entry.Value, request?.Forwarded == true, entry.PendingWrite);
         cancellationToken.ThrowIfCancellationRequested();
         return _inner.TryReplaceEntryAsync(operationId, cacheKey, entry, cancellationToken, request);
-    }
-
-    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
-    {
-        var key = cacheKey.Key;
-
-        _ = CacheKeyValidator.Validate(key, nameof(key), request ?? _keyValidation);
-        ArgumentNullException.ThrowIfNull(entry);
-        EntryTagsGuard.EnsureWithinLimits(entry.Tags);
-        ValidateLocalValue(entry.Value, request?.Forwarded == true, entry.PendingWrite);
-        cancellationToken.ThrowIfCancellationRequested();
-        return _inner.AddOrGetAsync(operationId, cacheKey, entry, cancellationToken, request);
     }
 
     public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, T? value, CancellationToken cancellationToken, ICacheRequestContext? request = null)
@@ -146,6 +161,14 @@ internal sealed class ValidationCacheDecorator<T> : IRequestCache<T>
         return _inner.UpdateAsync(operationId, cacheKey, value, cancellationToken, request);
     }
 
+    private int MeasureValue(T? value) => NodeCacheEntry<T>.NormalizeValue(value) switch
+    {
+        byte[] bytes => bytes.Length,
+        JsonUtf8Value json => json.Length,
+        string text when text.Length > _valueLimit / 3 => Encoding.UTF8.GetByteCount(text),
+        _ => 0,
+    };
+
     private void ValidateLocalValue(T? value, bool forwarded, DistributedCacheWrite? pending = null)
     {
         if (_valueLimit == int.MaxValue || forwarded)
@@ -155,12 +178,4 @@ internal sealed class ValidationCacheDecorator<T> : IRequestCache<T>
         if (length > _valueLimit)
             throw ServerOpContract.PayloadTooLarge(_valueLimit);
     }
-
-    private int MeasureValue(T? value) => NodeCacheEntry<T>.NormalizeValue(value) switch
-    {
-        byte[] bytes => bytes.Length,
-        JsonUtf8Value json => json.Length,
-        string text when text.Length > _valueLimit / 3 => Encoding.UTF8.GetByteCount(text),
-        _ => 0,
-    };
 }

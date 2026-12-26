@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Adapters.Wire.Replication;
 
@@ -63,6 +64,7 @@ internal static class ReplicaTransferWire
             SnapshotBytes = uint.CreateChecked(baseline.SnapshotBytes),
             SnapshotChecksum = baseline.SnapshotChecksum,
             CeilingChecked = baseline.CeilingChecked,
+            EffectiveVoting = header.EffectiveVotingBytes.IsEmpty ? default(ReadOnlyMemory<byte>?) : header.EffectiveVotingBytes,
         },
     };
 
@@ -118,6 +120,10 @@ internal static class ReplicaTransferWire
         if (begin.SnapshotBytes > int.MaxValue)
             return Task.FromResult(OutOfRange(receiver, request, "Begin", "snapshot-length-out-of-range"));
 
+        ReplicaVotingRecord? voting = null;
+        if (begin.EffectiveVoting is { } identity && !ReplicaVotingRecordCodec.TryDecode(identity.Span, out voting))
+            return Task.FromResult(OutOfRange(receiver, request, "Begin", "invalid-voting-configuration"));
+
         var envelope = RequiredHeader(request);
         var baseline = new ReplicaTransferBaseline(
             begin.Index,
@@ -126,7 +132,10 @@ internal static class ReplicaTransferWire
             begin.SnapshotChecksum,
             envelope.TopologyFingerprint,
             envelope.ConfigurationGeneration,
-            begin.CeilingChecked);
+            begin.CeilingChecked)
+        {
+            EffectiveVoting = voting,
+        };
         return receiver.BeginAsync(SenderOf(request), baseline, cancellationToken);
     }
 
@@ -155,9 +164,23 @@ internal static class ReplicaTransferWire
             : await receiver.EntriesAsync(SenderOf(request), int.CreateChecked(request.Sequence), request.Entries.Entries, cancellationToken).ConfigureAwait(false);
     }
 
-    private static EnvelopeHeader RequiredHeader(TransferReplicaStateRequest request) => request.Header ?? MissingHeader();
-
     private static EnvelopeHeader MissingHeader() => throw new ServerCallException(FrameStatus.InvalidArgument, "Missing replication header.");
+
+    /// <summary>Reports a numeric wire validation failure without changing the held transfer or stored copy.</summary>
+    /// <param name="receiver">The receiver that records the diagnostic.</param>
+    /// <param name="request">The authenticated request identifying the transfer.</param>
+    /// <param name="step">The rejected transfer step.</param>
+    /// <param name="reason">The numeric bound that failed validation.</param>
+    /// <returns>The existing checksum refusal with term zero.</returns>
+    private static ReplicaTransferReply OutOfRange(ReplicaTransferReceiver receiver, TransferReplicaStateRequest request, string step, string reason) => receiver.Refuse(
+        RequiredHeader(request).GroupId,
+        0UL,
+        RefusalCodes.ChecksumMismatch,
+        SenderOf(request),
+        reason,
+        step);
+
+    private static EnvelopeHeader RequiredHeader(TransferReplicaStateRequest request) => request.Header ?? MissingHeader();
 
     /// <summary>Names the transfer of a request with the sender the adapter verified against the peer certificate and the term of the envelope.</summary>
     /// <param name="request">The request whose envelope the caller verified.</param>
@@ -167,23 +190,6 @@ internal static class ReplicaTransferWire
         request.TransferId,
         RequiredHeader(request).LeaderNodeId,
         RequiredHeader(request).Term);
-
-    /// <summary>Reports a numeric wire validation failure without changing the held transfer or stored copy.</summary>
-    /// <param name="receiver">The receiver that records the diagnostic.</param>
-    /// <param name="request">The authenticated request identifying the transfer.</param>
-    /// <param name="step">The rejected transfer step.</param>
-    /// <param name="reason">The numeric bound that failed validation.</param>
-    /// <returns>The existing checksum refusal with term zero.</returns>
-    private static ReplicaTransferReply OutOfRange(ReplicaTransferReceiver receiver, TransferReplicaStateRequest request, string step, string reason) =>
-        receiver.Refuse(RequiredHeader(request).GroupId, 0UL, RefusalCodes.ChecksumMismatch, SenderOf(request), reason, step);
-
-    /// <summary>Forwards a wipe step only when its sequence fits the receiver's numeric range.</summary>
-    /// <param name="receiver">The local transfer receiver.</param>
-    /// <param name="request">The authenticated wire request.</param>
-    /// <param name="cancellationToken">Cancellation token of the RPC.</param>
-    /// <returns>The wipe reply or a checksum refusal for an out-of-range sequence.</returns>
-    private static async Task<ReplicaTransferReply> WipeAsync(ReplicaTransferReceiver receiver, TransferReplicaStateRequest request, CancellationToken cancellationToken) =>
-        request.Sequence > int.MaxValue ? OutOfRange(receiver, request, "Wipe", SequenceNumberOutOfRange) : await receiver.WipeAsync(SenderOf(request), int.CreateChecked(request.Sequence), cancellationToken).ConfigureAwait(false);
 
     /// <summary>Forwards a snapshot chunk after diagnosing sequence and offset bounds before their numeric conversions.</summary>
     /// <param name="receiver">The local transfer receiver.</param>
@@ -200,4 +206,14 @@ internal static class ReplicaTransferWire
             _ => await receiver.SnapshotAsync(SenderOf(r), int.CreateChecked(r.Sequence), long.CreateChecked(s.Offset), s.Chunk, cancellationToken).ConfigureAwait(false),
         };
     }
+
+    /// <summary>Forwards a wipe step only when its sequence fits the receiver's numeric range.</summary>
+    /// <param name="receiver">The local transfer receiver.</param>
+    /// <param name="request">The authenticated wire request.</param>
+    /// <param name="cancellationToken">Cancellation token of the RPC.</param>
+    /// <returns>The wipe reply or a checksum refusal for an out-of-range sequence.</returns>
+    private static async Task<ReplicaTransferReply> WipeAsync(ReplicaTransferReceiver receiver, TransferReplicaStateRequest request, CancellationToken cancellationToken) =>
+        request.Sequence > int.MaxValue
+            ? OutOfRange(receiver, request, "Wipe", SequenceNumberOutOfRange)
+            : await receiver.WipeAsync(SenderOf(request), int.CreateChecked(request.Sequence), cancellationToken).ConfigureAwait(false);
 }

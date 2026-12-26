@@ -21,24 +21,6 @@ namespace Squirix.Server.UnitTests.Hosting;
 [Immutable]
 public sealed class ConnectionAdmissionTests
 {
-    /// <summary>A metadata lookup cannot admit a connection that expired while it was suspended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ExpiredDuringLookupIsRejected(CancellationToken cancellationToken) =>
-        _ = await Assert.That(await AdmitAfterLookupAsync(0, cancellationToken)).IsFalse();
-
-    /// <summary>A metadata lookup cannot retain options that were replaced while it was suspended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReloadDuringLookupIsRejected(CancellationToken cancellationToken) =>
-        _ = await Assert.That(await AdmitAfterLookupAsync(1, cancellationToken)).IsFalse();
-
-    /// <summary>A suspended lookup still admits the same trusted configuration within the lifetime bounds.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task UnchangedLookupWithinBoundsIsAccepted(CancellationToken cancellationToken) =>
-        _ = await Assert.That(await AdmitAfterLookupAsync(2, cancellationToken)).IsTrue();
-
     /// <summary>A metadata manager can supply the issuer and signing key without inheriting the IdentityModel base class.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -60,6 +42,11 @@ public sealed class ConnectionAdmissionTests
         var token = TestJwtHelper.CreateBearerToken(credentials);
         _ = await Assert.That(await validator.ValidateBearerAsync(token, cancellationToken)).IsTrue();
     }
+
+    /// <summary>A metadata lookup cannot admit a connection that expired while it was suspended.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ExpiredDuringLookupIsRejected(CancellationToken cancellationToken) => _ = await Assert.That(await AdmitAfterLookupAsync(0, cancellationToken)).IsFalse();
 
     /// <summary>Only callers with per-client limits need a request identity on the standard JWT path.</summary>
     /// <param name="perClient">Whether admission uses the authenticated subject.</param>
@@ -94,6 +81,17 @@ public sealed class ConnectionAdmissionTests
         _ = await Assert.That(connection.CloseRequested.IsCancellationRequested).IsTrue();
     }
 
+    /// <summary>A metadata lookup cannot retain options that were replaced while it was suspended.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReloadDuringLookupIsRejected(CancellationToken cancellationToken) => _ = await Assert.That(await AdmitAfterLookupAsync(1, cancellationToken)).IsFalse();
+
+    /// <summary>A suspended lookup still admits the same trusted configuration within the lifetime bounds.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UnchangedLookupWithinBoundsIsAccepted(CancellationToken cancellationToken) =>
+        _ = await Assert.That(await AdmitAfterLookupAsync(2, cancellationToken)).IsTrue();
+
     private static async Task<bool> AdmitAfterLookupAsync(int change, CancellationToken cancellationToken)
     {
         await using var provider = new TestServiceCollection().BuildServiceProvider();
@@ -101,7 +99,13 @@ public sealed class ConnectionAdmissionTests
         var options = new JwtValidationOptions { Metadata = gate };
         var configuration = new JwtMetadata();
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var connection = AuthenticatedConnection.Create(new ClaimsPrincipal(), (DateTime.UnixEpoch, DateTime.UnixEpoch.AddSeconds(10)), options, configuration, null, static () => { });
+        var connection = AuthenticatedConnection.Create(
+            new ClaimsPrincipal(),
+            (DateTime.UnixEpoch, DateTime.UnixEpoch.AddSeconds(10)),
+            options,
+            configuration,
+            null,
+            static () => { });
         using var validator = new NativeConnectionAuthenticationValidator(() => Volatile.Read(ref options), clock, provider);
         var pending = validator.IsCurrentAsync(connection!, cancellationToken);
         await gate.Requested.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
@@ -122,9 +126,9 @@ public sealed class ConnectionAdmissionTests
         private readonly TaskCompletionSource _requested = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<JwtMetadata> _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public bool UseLastKnownGoodConfiguration => false;
-
         public TimeSpan LastKnownGoodLifetime => TimeSpan.Zero;
+
+        public bool UseLastKnownGoodConfiguration => false;
 
         internal Task Requested => _requested.Task;
 

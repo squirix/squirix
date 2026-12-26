@@ -16,16 +16,17 @@ namespace Squirix.Server.IntegrationTests.Surfaces;
 /// </summary>
 public abstract class ServerSurfaceTestBase : IDisposable
 {
-    private SocketsHttpHandler? _socketsHttpHandler;
     private HttpClient? _httpClient;
+    private SocketsHttpHandler? _socketsHttpHandler;
 
     /// <summary>Gets a reusable <see cref="HttpClient" /> configured for gRPC/HTTP2 endpoint integration testing.</summary>
-    protected HttpClient HttpClient => _httpClient ??= new HttpClient(_socketsHttpHandler ??= LoopbackHttp.CreateHandler(), false)
-    {
-        DefaultRequestVersion = HttpVersion.Version11,
-        DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-        Timeout = TimeSpan.FromSeconds(30),
-    };
+    protected HttpClient HttpClient =>
+        _httpClient ??= new HttpClient(_socketsHttpHandler ??= LoopbackHttp.CreateHandler(), false)
+        {
+            DefaultRequestVersion = HttpVersion.Version11,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            Timeout = TimeSpan.FromSeconds(30),
+        };
 
     /// <summary>
     /// Disposes resources allocated by the test base: <see cref="SocketsHttpHandler" />

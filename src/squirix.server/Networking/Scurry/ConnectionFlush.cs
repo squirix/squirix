@@ -9,13 +9,13 @@ namespace Squirix.Server.Networking.Scurry;
 /// <summary>Bounds sequential writes on one connection with an alarm that is shared by all flushes.</summary>
 internal sealed class ConnectionFlush : IDisposable
 {
-    private readonly TimeProvider _clock;
     private readonly CancellationTokenSource _cancellation;
-    private readonly ITimer _timer;
+    private readonly TimeProvider _clock;
     private readonly Lock _gate = new();
-    private long _started;
+    private readonly ITimer _timer;
     private bool _active;
     private bool _armed;
+    private long _started;
 
     internal ConnectionFlush(TimeProvider clock, CancellationToken closed)
     {

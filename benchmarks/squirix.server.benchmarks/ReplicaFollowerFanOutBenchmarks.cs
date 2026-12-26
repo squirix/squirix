@@ -16,9 +16,9 @@ public class ReplicaFollowerFanOutBenchmarks
     private const int LeaderReplicaIndex = 0;
     private const int OperationsPerInvoke = 10_000;
     private const int ReplicaCount = 3;
-    private static readonly PreparedReplicaMutation[] Run = new PreparedReplicaMutation[1];
     private static readonly ReplicaOperationIdentity Identity = new("group-a", "client", "fedcba9876543210fedcba9876543210", new byte[] { 1 });
     private static readonly ReplicaMutationPayload Payload = new(new byte[] { 2 }, new byte[] { 3 }, 4);
+    private static readonly PreparedReplicaMutation[] Run = new PreparedReplicaMutation[1];
     private AcknowledgingPipeline? _pipeline;
     private ReplicaCommitQuorum? _quorum;
 
@@ -55,7 +55,8 @@ public class ReplicaFollowerFanOutBenchmarks
         public ValueTask AdvanceCommitIndexAsync(ulong commitIndex, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
         public ValueTask<ReplicaDurableAcknowledgement> AppendFollowerAsync(int replicaIndex, PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(new ReplicaDurableAcknowledgement(mutation.GroupId, mutation.Term, mutation.LogIndex, mutation.OperationFingerprint, mutation.PayloadChecksum, true, true));
+            ValueTask.FromResult(
+                new ReplicaDurableAcknowledgement(mutation.GroupId, mutation.Term, mutation.LogIndex, mutation.OperationFingerprint, mutation.PayloadChecksum, true, true));
 
         public ValueTask AppendLocalAsync(IReadOnlyList<PreparedReplicaMutation> mutations, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 

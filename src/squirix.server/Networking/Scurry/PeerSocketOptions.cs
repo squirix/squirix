@@ -6,6 +6,4 @@ using System.Threading.Tasks;
 
 namespace Squirix.Server.Networking.Scurry;
 
-internal sealed record PeerSocketOptions(
-    SslClientAuthenticationOptions Tls,
-    Func<CancellationToken, ValueTask<EndPoint>>? ResolveEndpoint);
+internal sealed record PeerSocketOptions(SslClientAuthenticationOptions Tls, Func<CancellationToken, ValueTask<EndPoint>>? ResolveEndpoint);

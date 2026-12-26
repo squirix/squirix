@@ -59,6 +59,20 @@ public sealed class LeaderRefusalTests : ServerUnitTestBase
         _ = await Assert.That((plain.Message, plain.Error.Trailers.Count)).IsEqualTo((hinted.Message, 1));
     }
 
+    /// <summary>A follower that knows no leader, or knows only itself, refuses retryably.</summary>
+    [Test]
+    public async Task NoLeaderIsUnavailable()
+    {
+        var unknown = new GroupLeaderView(true, false, false, 2, 2, default);
+        var onlySelf = new GroupLeaderView(true, false, false, 2, 2, new LeaderRoute(Self, 2));
+
+        var failure = LeaderRefusal.Create(LeaderRefusal.Classify(in unknown, Self), in unknown, Self, true);
+
+        _ = await Assert.That(LeaderRefusal.Classify(in unknown, Self)).IsEqualTo(LeaderRefusalKind.NoLeader);
+        _ = await Assert.That(LeaderRefusal.Classify(in onlySelf, Self)).IsEqualTo(LeaderRefusalKind.NoLeader);
+        _ = await Assert.That((failure.StatusCode, failure.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
+    }
+
     /// <summary>A leader whose identifier is not printable ASCII is left out of the trailers; the refusal itself stays the same.</summary>
     [Test]
     public async Task NonAsciiLeaderHasNoHint()
@@ -73,20 +87,6 @@ public sealed class LeaderRefusalTests : ServerUnitTestBase
             _ = await Assert.That(failure.FindTrailer("squirix-error-code")).IsEqualTo("stale-owner");
             _ = await Assert.That(failure.Error.Trailers.Count).IsEqualTo(1);
         }
-    }
-
-    /// <summary>A follower that knows no leader, or knows only itself, refuses retryably.</summary>
-    [Test]
-    public async Task NoLeaderIsUnavailable()
-    {
-        var unknown = new GroupLeaderView(true, false, false, 2, 2, default);
-        var onlySelf = new GroupLeaderView(true, false, false, 2, 2, new LeaderRoute(Self, 2));
-
-        var failure = LeaderRefusal.Create(LeaderRefusal.Classify(in unknown, Self), in unknown, Self, true);
-
-        _ = await Assert.That(LeaderRefusal.Classify(in unknown, Self)).IsEqualTo(LeaderRefusalKind.NoLeader);
-        _ = await Assert.That(LeaderRefusal.Classify(in onlySelf, Self)).IsEqualTo(LeaderRefusalKind.NoLeader);
-        _ = await Assert.That((failure.StatusCode, failure.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
     }
 
     /// <summary>A leader whose leader-term entry is not committed yet, with no higher term seen, refuses retryably.</summary>

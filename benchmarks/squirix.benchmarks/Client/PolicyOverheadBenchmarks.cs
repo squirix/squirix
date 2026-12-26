@@ -35,15 +35,6 @@ public class PolicyOverheadBenchmarks : IAsyncDisposable
         }
     }
 
-    /// <summary>Runs through <see cref="EndpointFailover" /> only.</summary>
-    [Benchmark(OperationsPerInvoke = Batch)]
-    public async Task FailoverCompletedBatchedValueTasksAsync()
-    {
-        var failover = _failover!;
-        for (var i = 0; i < Batch; i++)
-            _consumer.Consume(await failover.ExecuteAsync(static (_, _, _, ct) => CompletedValueTaskAsync(ct), 0, CancellationToken.None).ConfigureAwait(false));
-    }
-
     /// <summary>Runs through <see cref="CallPolicy" /> only.</summary>
     [Benchmark(OperationsPerInvoke = Batch)]
     public async Task CallPolicyCompletedValueTaskBatchedAsync()
@@ -63,6 +54,15 @@ public class PolicyOverheadBenchmarks : IAsyncDisposable
     {
         for (var i = 0; i < Batch; i++)
             _consumer.Consume(42);
+    }
+
+    /// <summary>Runs through <see cref="EndpointFailover" /> only.</summary>
+    [Benchmark(OperationsPerInvoke = Batch)]
+    public async Task FailoverCompletedBatchedValueTasksAsync()
+    {
+        var failover = _failover!;
+        for (var i = 0; i < Batch; i++)
+            _consumer.Consume(await failover.ExecuteAsync(static (_, _, _, ct) => CompletedValueTaskAsync(ct), 0, CancellationToken.None).ConfigureAwait(false));
     }
 
     /// <summary>Creates reusable wrapper instances.</summary>

@@ -70,6 +70,10 @@ public sealed class ReplicaVoteGatewayTests : NodeIntegrationTestBase
         _ = await Assert.That(ReferenceEquals(replication, votes)).IsTrue();
     }
 
+    private static IFollowerLog GroupLog(ITestNodeHost host) => host.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(CandidateId, out var log)
+        ? log
+        : throw new InvalidOperationException($"The node does not serve group {CandidateId}.");
+
     /// <summary>Replaces the group log maintenance schedule, so no pass rewrites the voter metadata within the test.</summary>
     /// <param name="services">The node service collection.</param>
     private static void SetManualMaintenance(TestServiceCollection services)
@@ -82,9 +86,4 @@ public sealed class ReplicaVoteGatewayTests : NodeIntegrationTestBase
 
         _ = services.AddSingleton(new ReplicaLogCompactionOptions { Interval = TimeSpan.FromDays(1) });
     }
-
-    private static IFollowerLog GroupLog(ITestNodeHost host) =>
-        host.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(CandidateId, out var log)
-            ? log
-            : throw new InvalidOperationException($"The node does not serve group {CandidateId}.");
 }

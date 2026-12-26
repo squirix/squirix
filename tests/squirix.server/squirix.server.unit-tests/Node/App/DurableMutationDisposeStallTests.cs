@@ -36,13 +36,13 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
 
     private const int LeakedOnShutdownEventId = 3014;
 
-    private static readonly TimeSpan ShutdownObservationWindow = TimeSpan.FromMilliseconds(500);
+    private static readonly string KeyA = CacheKey.Default("a").ToString();
 
     private static readonly TimeSpan ShutdownBudget = TimeSpan.FromMilliseconds(250);
 
-    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ShutdownObservationWindow = TimeSpan.FromMilliseconds(500);
 
-    private static readonly string KeyA = CacheKey.Default("a").ToString();
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>A checkpoint waiter canceled while its fsync is in flight cannot remove it and observes the fsync outcome.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -74,152 +74,6 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
         _ = await Assert.That(observed).IsSameReferenceAs(failure);
     }
 
-    /// <summary>A stop over a stuck fsync faults its caller within the budget and reports the live journal thread as a timeout.</summary>
-    /// <param name="groupCommit">Whether the stuck fsync belongs to a taken group commit batch instead of a plain checkpoint.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task StopReleasesStuckFsyncCaller(bool groupCommit, CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, ShutdownBudget, NullLogger.Instance, cancellationToken);
-        var memory = new AppliedKeys();
-        var put = StartStuckPutAsync(journal, memory, NullLogger<DurableMutationExecutor>.Instance, cancellationToken);
-        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-
-        var (disposeError, putError) = await DisposeOverStuckFsyncAsync(journal, put, null, cancellationToken);
-
-        _ = await Assert.That(disposeError).IsTypeOf<TimeoutException>().Because(disposeError.ToString());
-        _ = await Assert.That(putError).IsTypeOf<SquirixException>();
-        _ = await Assert.That(memory.Snapshot).IsEmpty();
-    }
-
-    /// <summary>
-    /// A caller whose frame is on the ring and whose durability wait is faulted by disposal gets the stable commit-unknown contract (gRPC
-    /// Unavailable with COMMIT_OUTCOME_UNKNOWN) instead of the raw shutdown fault, which is logged as the cause at warning level.
-    /// </summary>
-    /// <param name="groupCommit">Whether the stuck fsync belongs to a taken group commit batch instead of a plain checkpoint.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task PostRingShutdownMapsToUnknown(bool groupCommit, CancellationToken cancellationToken)
-    {
-        var log = new LeakRecordingLogger();
-        await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, ShutdownBudget, NullLogger.Instance, cancellationToken);
-        var memory = new AppliedKeys();
-        var scope = Correlation.CreateScopeState(null, "node-a", "/cache/SetEntry");
-        var put = StartStuckPutAsync(journal, memory, log, cancellationToken, scope);
-        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-
-        var (_, putError) = await DisposeOverStuckFsyncAsync(journal, put, null, cancellationToken);
-        var transport = ToTransport(putError);
-        var replayed = journal.Recover(string.Empty, 0, cancellationToken);
-
-        _ = await Assert.That(putError).IsTypeOf<SquirixException>().Because(putError.ToString());
-        _ = await Assert.That(transport?.StatusCode).IsEqualTo(FrameStatus.Unavailable);
-        _ = await Assert.That(transport?.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
-        _ = await Assert.That(log.Find(CommitUnknownEventId)?.Level).IsEqualTo(ServerLogLevel.Warning);
-        _ = await Assert.That(log.CommitScope).IsSameReferenceAs(scope);
-        _ = await Assert.That(log.Cause(CommitUnknownEventId)).IsTypeOf<ObjectDisposedException>();
-        _ = await Assert.That(memory.Snapshot).IsEmpty();
-        _ = await Assert.That(replayed).IsEqualTo(KeyA);
-    }
-
-    /// <summary>
-    /// The pipeline failure latch that faults a caller whose frame is on the ring surfaces as the stable commit-unknown contract, with the
-    /// latch reason logged as the cause at warning level.
-    /// </summary>
-    /// <param name="groupCommit">Whether the stuck fsync belongs to a taken group commit batch instead of a plain checkpoint.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task PostRingLatchMapsToUnknown(bool groupCommit, CancellationToken cancellationToken)
-    {
-        var log = new LeakRecordingLogger();
-        await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
-        var memory = new AppliedKeys();
-        var reason = new IOException("journal device lost");
-        var put = StartStuckPutAsync(journal, memory, log, cancellationToken);
-        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-
-        Exception error;
-        try
-        {
-            journal.Journal.FailJournalPipeline(reason);
-            error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(put, StallTimeout, TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            journal.Writer.Flush.Release();
-        }
-
-        var cause = log.Cause(CommitUnknownEventId);
-
-        _ = await Assert.That(error).IsTypeOf<SquirixException>().Because(error.ToString());
-        _ = await Assert.That(ToTransport(error)?.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
-        _ = await Assert.That(log.Find(CommitUnknownEventId)?.Level).IsEqualTo(ServerLogLevel.Warning);
-        _ = await Assert.That(ReferenceEquals(cause, reason) || ReferenceEquals(cause?.InnerException, reason)).IsTrue().Because(cause?.ToString() ?? "no cause logged");
-        _ = await Assert.That(memory.Snapshot).IsEmpty();
-    }
-
-    /// <summary>
-    /// A caller still parked on the mutation gate when disposal starts has no frame on the ring: it keeps the definite disposal failure, is
-    /// not reported as commit-unknown, and leaves nothing to replay.
-    /// </summary>
-    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task PreRingShutdownStaysDefinite(bool groupCommit, CancellationToken cancellationToken)
-    {
-        var log = new LeakRecordingLogger();
-        await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
-        var memory = new AppliedKeys();
-
-        Exception error;
-        var gate = await journal.Journal.MutationGate.LockAsync(cancellationToken);
-        try
-        {
-            // The put parks on the gate held here, before its frame is encoded or enqueued.
-            var put = memory.PutAsync(new DurableMutationExecutor(journal.Journal, log), journal.Journal, "a", cancellationToken);
-            await journal.ShutdownAsync().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(put, StallTimeout, TimeProvider.System, cancellationToken);
-        }
-        finally
-        {
-            gate.Dispose();
-        }
-
-        var replayed = journal.Recover(string.Empty, 0, cancellationToken);
-
-        _ = await Assert.That(error).IsTypeOf<InvalidOperationException>().Because(error.ToString());
-        _ = await Assert.That(error.InnerException).IsTypeOf<ObjectDisposedException>();
-        _ = await Assert.That(log.Find(CommitUnknownEventId)).IsNull();
-        _ = await Assert.That(memory.Snapshot).IsEmpty();
-        _ = await Assert.That(replayed).IsEmpty();
-    }
-
-    /// <summary>A frame whose caller was faulted by disposal over a stuck fsync is still replayed after a restart, while memory never applied it.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task DisposedFrameStaysDurableAfterRestart(CancellationToken cancellationToken)
-    {
-        await using var journal = await StallableJournal.CreateAsync(Dir, false, ShutdownBudget, NullLogger.Instance, cancellationToken);
-        var memory = new AppliedKeys();
-        var put = StartStuckPutAsync(journal, memory, NullLogger<DurableMutationExecutor>.Instance, cancellationToken);
-        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-
-        var (_, putError) = await DisposeOverStuckFsyncAsync(journal, put, null, cancellationToken);
-        var replayed = journal.Recover(string.Empty, 0, cancellationToken);
-
-        _ = await Assert.That(putError).IsTypeOf<SquirixException>();
-        _ = await Assert.That(replayed).IsEqualTo(KeyA);
-        _ = await Assert.That(memory.Snapshot).IsEmpty();
-    }
-
     /// <summary>
     /// Disposal waits for a memory apply still counted in the in-flight apply gate only up to the wait floor, then tears down and
     /// reports the unfinished applies.
@@ -234,7 +88,11 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
         // An applier that never leaves the gate: disposal must not wait for it beyond its bound.
         journal.Journal.InFlightApplyGate.Enter();
         await journal.ShutdownAsync().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-        var gateError = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, AsyncLockHolder>(journal.Journal.MutationGate.LockAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var gateError = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException, AsyncLockHolder>(
+            journal.Journal.MutationGate.LockAsync(cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(gateError).IsNotNull();
         _ = await Assert.That(log.Find(ApplyWaitTimedOutEventId)?.Level).IsEqualTo(ServerLogLevel.Error);
@@ -327,6 +185,24 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
         _ = await Assert.That(memory.Snapshot).IsEmpty();
     }
 
+    /// <summary>A frame whose caller was faulted by disposal over a stuck fsync is still replayed after a restart, while memory never applied it.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DisposedFrameStaysDurableAfterRestart(CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, ShutdownBudget, NullLogger.Instance, cancellationToken);
+        var memory = new AppliedKeys();
+        var put = StartStuckPutAsync(journal, memory, NullLogger<DurableMutationExecutor>.Instance, cancellationToken);
+        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+
+        var (_, putError) = await DisposeOverStuckFsyncAsync(journal, put, null, cancellationToken);
+        var replayed = journal.Recover(string.Empty, 0, cancellationToken);
+
+        _ = await Assert.That(putError).IsTypeOf<SquirixException>();
+        _ = await Assert.That(replayed).IsEqualTo(KeyA);
+        _ = await Assert.That(memory.Snapshot).IsEmpty();
+    }
+
     /// <summary>The pipeline failure latch faults a caller whose group commit batch fsync is in flight, without waiting for the fsync.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -402,6 +278,134 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
         _ = await Assert.That(memory.Snapshot).IsEmpty();
     }
 
+    /// <summary>
+    /// The pipeline failure latch that faults a caller whose frame is on the ring surfaces as the stable commit-unknown contract, with the
+    /// latch reason logged as the cause at warning level.
+    /// </summary>
+    /// <param name="groupCommit">Whether the stuck fsync belongs to a taken group commit batch instead of a plain checkpoint.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PostRingLatchMapsToUnknown(bool groupCommit, CancellationToken cancellationToken)
+    {
+        var log = new LeakRecordingLogger();
+        await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
+        var memory = new AppliedKeys();
+        var reason = new IOException("journal device lost");
+        var put = StartStuckPutAsync(journal, memory, log, cancellationToken);
+        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+
+        Exception error;
+        try
+        {
+            journal.Journal.FailJournalPipeline(reason);
+            error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(put, StallTimeout, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            journal.Writer.Flush.Release();
+        }
+
+        var cause = log.Cause(CommitUnknownEventId);
+
+        _ = await Assert.That(error).IsTypeOf<SquirixException>().Because(error.ToString());
+        _ = await Assert.That(ToTransport(error)?.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
+        _ = await Assert.That(log.Find(CommitUnknownEventId)?.Level).IsEqualTo(ServerLogLevel.Warning);
+        _ = await Assert.That(ReferenceEquals(cause, reason) || ReferenceEquals(cause?.InnerException, reason)).IsTrue().Because(cause?.ToString() ?? "no cause logged");
+        _ = await Assert.That(memory.Snapshot).IsEmpty();
+    }
+
+    /// <summary>
+    /// A caller whose frame is on the ring and whose durability wait is faulted by disposal gets the stable commit-unknown contract (gRPC
+    /// Unavailable with COMMIT_OUTCOME_UNKNOWN) instead of the raw shutdown fault, which is logged as the cause at warning level.
+    /// </summary>
+    /// <param name="groupCommit">Whether the stuck fsync belongs to a taken group commit batch instead of a plain checkpoint.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PostRingShutdownMapsToUnknown(bool groupCommit, CancellationToken cancellationToken)
+    {
+        var log = new LeakRecordingLogger();
+        await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, ShutdownBudget, NullLogger.Instance, cancellationToken);
+        var memory = new AppliedKeys();
+        var scope = Correlation.CreateScopeState(null, "node-a", "/cache/SetEntry");
+        var put = StartStuckPutAsync(journal, memory, log, cancellationToken, scope);
+        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+
+        var (_, putError) = await DisposeOverStuckFsyncAsync(journal, put, null, cancellationToken);
+        var transport = ToTransport(putError);
+        var replayed = journal.Recover(string.Empty, 0, cancellationToken);
+
+        _ = await Assert.That(putError).IsTypeOf<SquirixException>().Because(putError.ToString());
+        _ = await Assert.That(transport?.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(transport?.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
+        _ = await Assert.That(log.Find(CommitUnknownEventId)?.Level).IsEqualTo(ServerLogLevel.Warning);
+        _ = await Assert.That(log.CommitScope).IsSameReferenceAs(scope);
+        _ = await Assert.That(log.Cause(CommitUnknownEventId)).IsTypeOf<ObjectDisposedException>();
+        _ = await Assert.That(memory.Snapshot).IsEmpty();
+        _ = await Assert.That(replayed).IsEqualTo(KeyA);
+    }
+
+    /// <summary>
+    /// A caller still parked on the mutation gate when disposal starts has no frame on the ring: it keeps the definite disposal failure, is
+    /// not reported as commit-unknown, and leaves nothing to replay.
+    /// </summary>
+    /// <param name="groupCommit">Whether journal group commit is enabled.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PreRingShutdownStaysDefinite(bool groupCommit, CancellationToken cancellationToken)
+    {
+        var log = new LeakRecordingLogger();
+        await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, cancellationToken);
+        var memory = new AppliedKeys();
+
+        Exception error;
+        var gate = await journal.Journal.MutationGate.LockAsync(cancellationToken);
+        try
+        {
+            // The put parks on the gate held here, before its frame is encoded or enqueued.
+            var put = memory.PutAsync(new DurableMutationExecutor(journal.Journal, log), journal.Journal, "a", cancellationToken);
+            await journal.ShutdownAsync().WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+            error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(put, StallTimeout, TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            gate.Dispose();
+        }
+
+        var replayed = journal.Recover(string.Empty, 0, cancellationToken);
+
+        _ = await Assert.That(error).IsTypeOf<InvalidOperationException>().Because(error.ToString());
+        _ = await Assert.That(error.InnerException).IsTypeOf<ObjectDisposedException>();
+        _ = await Assert.That(log.Find(CommitUnknownEventId)).IsNull();
+        _ = await Assert.That(memory.Snapshot).IsEmpty();
+        _ = await Assert.That(replayed).IsEmpty();
+    }
+
+    /// <summary>A stop over a stuck fsync faults its caller within the budget and reports the live journal thread as a timeout.</summary>
+    /// <param name="groupCommit">Whether the stuck fsync belongs to a taken group commit batch instead of a plain checkpoint.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task StopReleasesStuckFsyncCaller(bool groupCommit, CancellationToken cancellationToken)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, groupCommit, ShutdownBudget, NullLogger.Instance, cancellationToken);
+        var memory = new AppliedKeys();
+        var put = StartStuckPutAsync(journal, memory, NullLogger<DurableMutationExecutor>.Instance, cancellationToken);
+        await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+
+        var (disposeError, putError) = await DisposeOverStuckFsyncAsync(journal, put, null, cancellationToken);
+
+        _ = await Assert.That(disposeError).IsTypeOf<TimeoutException>().Because(disposeError.ToString());
+        _ = await Assert.That(putError).IsTypeOf<SquirixException>();
+        _ = await Assert.That(memory.Snapshot).IsEmpty();
+    }
+
     /// <summary>Disposal over a stuck fsync logs the join timeout and the leaked journal thread as errors, with the faulted in-flight waiters.</summary>
     /// <param name="groupCommit">Whether the stuck fsync belongs to a taken group commit batch instead of a plain checkpoint.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -430,7 +434,11 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     /// <param name="lateFailure">Failure the stuck fsync ends with after disposal; <see langword="null" /> lets it succeed.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The disposal failure and the failure the put observed.</returns>
-    private static async Task<(Exception Dispose, Exception Put)> DisposeOverStuckFsyncAsync(StallableJournal journal, Task<int> put, Exception? lateFailure, CancellationToken cancellationToken)
+    private static async Task<(Exception Dispose, Exception Put)> DisposeOverStuckFsyncAsync(
+        StallableJournal journal,
+        Task<int> put,
+        Exception? lateFailure,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -454,7 +462,12 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
     /// <param name="cancellationToken">Caller cancellation token.</param>
     /// <param name="scope">Request correlation fields.</param>
     /// <returns>The put, stuck in its durability wait once the stall is entered.</returns>
-    private static Task<int> StartStuckPutAsync(StallableJournal journal, AppliedKeys memory, IServerLogger<DurableMutationExecutor> log, CancellationToken cancellationToken, object? scope = null)
+    private static Task<int> StartStuckPutAsync(
+        StallableJournal journal,
+        AppliedKeys memory,
+        IServerLogger<DurableMutationExecutor> log,
+        CancellationToken cancellationToken,
+        object? scope = null)
     {
         journal.Writer.Flush.Arm();
         return memory.PutAsync(new DurableMutationExecutor(journal.Journal, log), journal.Journal, "a", "a", cancellationToken, false, scope);
@@ -483,7 +496,13 @@ public sealed class DurableMutationDisposeStallTests : IsolatedStorageTestBase
         public void Log<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
             _events.Enqueue((eventId.Id, logLevel, FaultedWaiters(state), exception));
 
-        public void LogWithScope<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter, object? scope)
+        public void LogWithScope<TState>(
+            ServerLogLevel logLevel,
+            ServerLogEventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter,
+            object? scope)
         {
             if (eventId.Id == CommitUnknownEventId)
                 CommitScope = scope;

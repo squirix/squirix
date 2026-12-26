@@ -28,7 +28,9 @@ public sealed class PressureOptionsResolverTests
     [Test]
     public async Task ResolvePreservesConfiguredMaxBelowCap()
     {
-        var resolved = OptionsResolver.Resolve(new UnresolvedMemoryPressureOptions { MaxEstimatedCacheBytes = 500_000, MemoryAccountingEnabled = true }, TestDoubles.CreateMemoryBudget(1_000_000));
+        var resolved = OptionsResolver.Resolve(
+            new UnresolvedMemoryPressureOptions { MaxEstimatedCacheBytes = 500_000, MemoryAccountingEnabled = true },
+            TestDoubles.CreateMemoryBudget(1_000_000));
 
         _ = await Assert.That(resolved.MaxEstimatedCacheBytes).IsEqualTo(500_000L);
         _ = await Assert.That(resolved.MemoryAccountingEnabled).IsTrue();

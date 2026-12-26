@@ -63,11 +63,17 @@ internal static class JournalEntryPayload
         if (entry.Expiration != null)
             throw CreateRelativeExpirationException();
 
-        var length = CacheEntryCodec.ComputeEncodedLength(entry.ExpiresUtc, entry.Expiration, entry.Tags, value.EncodedLength);
+        var length = CacheEntryCodec.ComputeEncodedLength(
+            entry.ExpiresUtc,
+            entry.Expiration,
+            entry.Tags,
+            value.EncodedLength,
+            entry.ReplicaOrigin.IsKnown,
+            entry.InheritedVersion != null);
         var pooledBuffer = PayloadBuffer.Rent(length);
         try
         {
-            var offset = CacheEntryCodec.WriteHeader(entry.ExpiresUtc, entry.Expiration, entry.Version, entry.Tags, pooledBuffer);
+            var offset = CacheEntryCodec.WriteHeader(entry.ExpiresUtc, entry.Expiration, entry.Version, entry.Tags, pooledBuffer, entry.ReplicaOrigin, entry.InheritedVersion);
             value.WriteTo(pooledBuffer.AsSpan(offset, value.EncodedLength));
             return new PooledJournalPayload(pooledBuffer, length);
         }
@@ -129,7 +135,7 @@ internal static class JournalEntryPayload
         DateTime? expiresUtc = expiresUtcTicks == 0 ? null : new DateTime(expiresUtcTicks, DateTimeKind.Utc);
         entry = decoded.ExpiresUtc == expiresUtc && decoded.Expiration == null
             ? decoded
-            : new NodeCacheEntry<T>(decoded.Value, decoded.Version, expiresUtc, null, decoded.Tags);
+            : new NodeCacheEntry<T>(decoded.Value, decoded.Version, expiresUtc, null, decoded.Tags) { ReplicaOrigin = decoded.ReplicaOrigin, InheritedVersion = decoded.InheritedVersion };
         if (bytesRead != source.Length)
             return true;
 

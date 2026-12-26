@@ -53,6 +53,14 @@ internal static class ReplicaExpirationOperationId
         }
     }
 
+    private static void AppendBytes(IncrementalHash hash, ReadOnlySpan<byte> value)
+    {
+        Span<byte> length = stackalloc byte[sizeof(int)];
+        BinaryPrimitives.WriteInt32LittleEndian(length, value.Length);
+        hash.AppendData(length);
+        hash.AppendData(value);
+    }
+
     private static void AppendInt64(IncrementalHash hash, long value)
     {
         Span<byte> valueBytes = stackalloc byte[sizeof(long)];
@@ -64,13 +72,5 @@ internal static class ReplicaExpirationOperationId
     {
         var written = Encoding.UTF8.GetBytes(value, buffer);
         AppendBytes(hash, buffer[..written]);
-    }
-
-    private static void AppendBytes(IncrementalHash hash, ReadOnlySpan<byte> value)
-    {
-        Span<byte> length = stackalloc byte[sizeof(int)];
-        BinaryPrimitives.WriteInt32LittleEndian(length, value.Length);
-        hash.AppendData(length);
-        hash.AppendData(value);
     }
 }

@@ -46,7 +46,11 @@ public sealed class AdmissionObjectEntryTests : DisposableServerUnitTestBase
         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromJson(Encoding.UTF8.GetBytes($$"""{"Data":"{{new string('y', 250_000)}}"}""")), Version = 1 };
 
         _ = await Assert.That(await cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "a"), entry, cancellationToken)).IsTrue();
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException, bool>(cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "b"), entry, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException, bool>(
+            cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "b"), entry, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(accounting.ReadEntryCount()).IsEqualTo(1);
     }
 
@@ -58,7 +62,11 @@ public sealed class AdmissionObjectEntryTests : DisposableServerUnitTestBase
         var estimator = new AdmissionSizeEstimator<StoredValue>();
         var physical = TestCache.CreateStoredValue(TimeProvider.System);
         var inner = new RequestCacheAdapter<StoredValue>(physical);
-        await inner.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "a"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("value"), 1, DateTime.UtcNow.AddHours(1)), cancellationToken);
+        await inner.SetEntryAsync(
+            UnitMutationOpIds.Default,
+            new CacheKey(CacheName, "a"),
+            new NodeCacheEntry<StoredValue>(StoredValue.FromText("value"), 1, DateTime.UtcNow.AddHours(1)),
+            cancellationToken);
         var options = new PressureOptions { MaxEstimatedCacheBytes = 1, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
         var gate = new PressureGate(new StateEvaluator(options), new MemoryUsageAccounting(physical), Self, _testMeter);
         var cache = new MemoryAdmissionCacheDecorator<StoredValue>(

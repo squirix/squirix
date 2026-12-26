@@ -1,0 +1,73 @@
+{
+  "Version": 2,
+  "InitialGroups": 3,
+  "PlacementBudget": {
+    "Version": 1,
+    "ReplicaCount": 3,
+    "GroupLimit": 8,
+    "MinimumDomains": 3,
+    "MinimumSurvivors": 2,
+    "Hosts": [
+      {
+        "NodeId": "A",
+        "Incarnation": "64836847-4569-439c-ac79-ed08931aca59",
+        "Host": "squirix-node-a",
+        "Domain": "demo-a",
+        "Eligible": true,
+        "ReplicaLimit": 8,
+        "LeaderLimit": 4,
+        "Capacity": { "Memory": 1073741824, "Disk": 8589934592, "Cpu": 10000000, "Network": 104857600, "Flush": 100000 },
+        "Reserved": { "Memory": 134217728, "Disk": 536870912, "Cpu": 1000000, "Network": 10485760, "Flush": 10000 },
+        "PerReplica": { "Memory": 67108864, "Disk": 536870912, "Cpu": 500000, "Network": 4194304, "Flush": 4000 }
+      },
+      {
+        "NodeId": "B",
+        "Incarnation": "c2dde208-8ade-4382-a34b-815d8be0db20",
+        "Host": "squirix-node-b",
+        "Domain": "demo-b",
+        "Eligible": true,
+        "ReplicaLimit": 8,
+        "LeaderLimit": 4,
+        "Capacity": { "Memory": 1073741824, "Disk": 8589934592, "Cpu": 10000000, "Network": 104857600, "Flush": 100000 },
+        "Reserved": { "Memory": 134217728, "Disk": 536870912, "Cpu": 1000000, "Network": 10485760, "Flush": 10000 },
+        "PerReplica": { "Memory": 67108864, "Disk": 536870912, "Cpu": 500000, "Network": 4194304, "Flush": 4000 }
+      },
+      {
+        "NodeId": "C",
+        "Incarnation": "d694daed-b531-4a4a-b284-a2cabb595446",
+        "Host": "squirix-node-c",
+        "Domain": "demo-c",
+        "Eligible": true,
+        "ReplicaLimit": 8,
+        "LeaderLimit": 4,
+        "Capacity": { "Memory": 1073741824, "Disk": 8589934592, "Cpu": 10000000, "Network": 104857600, "Flush": 100000 },
+        "Reserved": { "Memory": 134217728, "Disk": 536870912, "Cpu": 1000000, "Network": 10485760, "Flush": 10000 },
+        "PerReplica": { "Memory": 67108864, "Disk": 536870912, "Cpu": 500000, "Network": 4194304, "Flush": 4000 }
+      }
+    ]
+  },
+  "ClusterId": "c8cb61ef-c00a-42c0-890d-abf25c8cd8b2",
+  "Voters": [
+    {
+      "NodeId": "A",
+      "Incarnation": "64836847-4569-439c-ac79-ed08931aca59",
+      "NativeAddress": "https://squirix-node-a:5000/",
+      "PeerAddress": "https://squirix-node-a:5100/",
+      "RespAddress": "rediss://squirix-node-a:6379/"
+    },
+    {
+      "NodeId": "B",
+      "Incarnation": "c2dde208-8ade-4382-a34b-815d8be0db20",
+      "NativeAddress": "https://squirix-node-b:5000/",
+      "PeerAddress": "https://squirix-node-b:5100/",
+      "RespAddress": "rediss://squirix-node-b:6379/"
+    },
+    {
+      "NodeId": "C",
+      "Incarnation": "d694daed-b531-4a4a-b284-a2cabb595446",
+      "NativeAddress": "https://squirix-node-c:5000/",
+      "PeerAddress": "https://squirix-node-c:5100/",
+      "RespAddress": "rediss://squirix-node-c:6379/"
+    }
+  ]
+}

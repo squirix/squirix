@@ -27,6 +27,48 @@ public sealed class KeyInputValidatorTests
         yield return ("\t", "Cache key is required.");
     }
 
+    /// <summary>Validates pairs across vector boundaries and rejects malformed suffixes after a valid pair.</summary>
+    /// <param name="offset">The position of the first surrogate.</param>
+    [Test]
+    [Arguments(7)]
+    [Arguments(15)]
+    [Arguments(16)]
+    [Arguments(31)]
+    [Arguments(1022)]
+    public void ChecksSurrogatesAcrossBlocks(int offset)
+    {
+        var prefix = new string('x', offset);
+        var suffix = new string('y', KeyInputValidator.MaxLength - offset - 2);
+        KeyInputValidator.Validate(prefix + "\uD800\uDC00" + suffix, "key");
+        KeyInputValidator.Validate(prefix + "\uDBFF\uDFFF" + suffix, "key");
+        KeyInputValidator.Validate(prefix + "\uD7FF\uE000" + suffix, "key");
+        Reject(prefix + "\uDC00\uD800" + suffix);
+        Reject(prefix + "\uD800x" + suffix);
+        KeyInputValidator.Validate(prefix + "🔑", "key");
+        Reject(prefix + "x\uDFFF");
+        Reject(prefix + "\uDFFF");
+        Reject(prefix + "\uD800");
+        Reject("🔑" + prefix[2..] + "\uDBFFx" + suffix);
+        return;
+
+        static void Reject(string key)
+        {
+            _ = ExceptionAssert.For<ArgumentException>().Throws(key, static value => KeyInputValidator.Validate(value, nameof(value)));
+        }
+    }
+
+    /// <summary>Rejects an unpaired surrogate before the key can be encoded on the wire.</summary>
+    /// <param name="codeUnit">The unpaired surrogate.</param>
+    [Test]
+    [Arguments(0xD800)]
+    [Arguments(0xDC00)]
+    public async Task RejectsUnpairedSurrogate(int codeUnit)
+    {
+        var key = "key" + Convert.ToChar(codeUnit);
+        var error = ExceptionAssert.For<ArgumentException>().Throws(key, static value => KeyInputValidator.Validate(value, nameof(value)));
+        _ = await Assert.That(error.Message).StartsWith("Cache key contains invalid UTF-16.", StringComparison.Ordinal);
+    }
+
     /// <summary>Verifies max length key is accepted.</summary>
     [Test]
     public void ValidateAcceptsMaxLengthKey()

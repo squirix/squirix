@@ -36,11 +36,7 @@ internal sealed class JournalMetricsExporterService : NodeWorkerBase
 
     private long _sizeBytes;
 
-    internal JournalMetricsExporterService(
-        PersistenceOptions opt,
-        TopologyOptions cluster,
-        IServerLogger<JournalMetricsExporterService> log,
-        Meter meter)
+    internal JournalMetricsExporterService(PersistenceOptions opt, TopologyOptions cluster, IServerLogger<JournalMetricsExporterService> log, Meter meter)
     {
         _opt = opt;
         ArgumentNullException.ThrowIfNull(log);

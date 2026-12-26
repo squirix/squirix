@@ -32,6 +32,11 @@ public class AdmissionSemaphoreContentionBenchmarks
     [Params(1, 8, 24)]
     public int Workers { get; set; }
 
+    /// <summary>Measures a non-queuing acquire and release pair.</summary>
+    /// <returns>The completion of every worker.</returns>
+    [Benchmark(OperationsPerInvoke = Operations)]
+    public Task AcquireReleaseAsync() => RunAsync(Operation.TryAcquire);
+
     /// <summary>Measures admission and lease release without queueing.</summary>
     /// <returns>The completion of every worker.</returns>
     [Benchmark(OperationsPerInvoke = Operations)]
@@ -55,11 +60,6 @@ public class AdmissionSemaphoreContentionBenchmarks
         _semaphore = new AsyncSemaphore(Workers);
     }
 
-    /// <summary>Measures a non-queuing acquire and release pair.</summary>
-    /// <returns>The completion of every worker.</returns>
-    [Benchmark(OperationsPerInvoke = Operations)]
-    public Task AcquireReleaseAsync() => RunAsync(Operation.TryAcquire);
-
     /// <summary>Measures the synchronous completion of an asynchronous wait and its release.</summary>
     /// <returns>The completion of every worker.</returns>
     [Benchmark(OperationsPerInvoke = Operations)]
@@ -75,12 +75,11 @@ public class AdmissionSemaphoreContentionBenchmarks
             var count = (Operations / Workers) + (i < Operations % Workers ? 1 : 0);
             var worker = new WorkerRun(this, operation, count, ready, start);
             tasks[i] = Task.Factory.StartNew(
-                               static state => Unsafe.As<WorkerRun>(state)!.ExecuteAsync(),
-                               worker,
-                               CancellationToken.None,
-                               TaskCreationOptions.LongRunning,
-                               TaskScheduler.Default)
-                           .Unwrap();
+                static state => Unsafe.As<WorkerRun>(state)!.ExecuteAsync(),
+                worker,
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default).Unwrap();
         }
 
         ready.Wait(CancellationToken.None);

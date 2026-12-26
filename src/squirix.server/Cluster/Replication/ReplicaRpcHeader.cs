@@ -1,5 +1,6 @@
 using System;
 using Squirix.Server.Attributes;
+using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
 
@@ -19,5 +20,11 @@ internal readonly record struct ReplicaRpcHeader(
     string LeaderNodeId,
     string SenderNodeId)
 {
+    internal ReplicaVotingRecord? EffectiveVoting { get; init; }
+
+    internal ReadOnlyMemory<byte> EffectiveVotingBytes { get; init; }
+
+    internal Guid TransferIntent { get; init; }
+
     internal string? TransferSource { get; init; }
 }

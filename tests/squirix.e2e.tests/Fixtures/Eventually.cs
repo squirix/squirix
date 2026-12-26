@@ -20,6 +20,24 @@ internal static class Eventually
     /// <summary>The pause between two attempts, so a call that fails at once does not spin.</summary>
     private static readonly TimeSpan Backoff = TimeSpan.FromMilliseconds(100);
 
+    /// <summary>Lists attempts one per line, for assertion messages.</summary>
+    /// <param name="attempts">The attempts.</param>
+    /// <returns>The attempts, one per line.</returns>
+    internal static string Dump(IReadOnlyList<EventualAttempt> attempts)
+    {
+        ArgumentNullException.ThrowIfNull(attempts);
+        var text = new StringBuilder();
+        for (var i = 0; i < attempts.Count; i++)
+        {
+            var attempt = attempts[i];
+            _ = text.Append(
+                CultureInfo.InvariantCulture,
+                $"attempt {i + 1}: at {attempt.Started.TotalMilliseconds:F0} ms, ran {attempt.Elapsed.TotalMilliseconds:F0} ms, {attempt.Outcome}").AppendLine();
+        }
+
+        return text.ToString();
+    }
+
     /// <summary>Runs a call until it succeeds, retrying unavailable and deadline failures within a bound.</summary>
     /// <typeparam name="TState">The type of the state the call reads.</typeparam>
     /// <typeparam name="T">The type of the result.</typeparam>
@@ -89,42 +107,23 @@ internal static class Eventually
         Func<TState, CancellationToken, Task> operation,
         TimeSpan bound,
         List<EventualAttempt> attempts,
-        CancellationToken cancellationToken) =>
-        SucceedsAsync(
-            (State: state, Operation: operation),
-            static async (call, token) =>
-            {
-                await call.Operation(call.State, token);
-                return true;
-            },
-            bound,
-            attempts,
-            cancellationToken);
-
-    /// <summary>Lists attempts one per line, for assertion messages.</summary>
-    /// <param name="attempts">The attempts.</param>
-    /// <returns>The attempts, one per line.</returns>
-    internal static string Dump(IReadOnlyList<EventualAttempt> attempts)
-    {
-        ArgumentNullException.ThrowIfNull(attempts);
-        var text = new StringBuilder();
-        for (var i = 0; i < attempts.Count; i++)
+        CancellationToken cancellationToken) => SucceedsAsync(
+        (State: state, Operation: operation),
+        static async (call, token) =>
         {
-            var attempt = attempts[i];
-            _ = text.Append(
-                CultureInfo.InvariantCulture,
-                $"attempt {i + 1}: at {attempt.Started.TotalMilliseconds:F0} ms, ran {attempt.Elapsed.TotalMilliseconds:F0} ms, {attempt.Outcome}").AppendLine();
-        }
+            await call.Operation(call.State, token);
+            return true;
+        },
+        bound,
+        attempts,
+        cancellationToken);
 
-        return text.ToString();
-    }
-
-    private static TimeoutException BoundSpent(TimeSpan bound, List<EventualAttempt> attempts, Exception last) =>
-        new(string.Create(CultureInfo.InvariantCulture, $"No attempt succeeded within {bound.TotalSeconds:F1} s:{Environment.NewLine}{Dump(attempts)}"), last);
-
-    private static bool IsTransient(Exception exception) => exception is
-        WireCallException { StatusCode: WireStatus.Unavailable or WireStatus.DeadlineExceeded } or
-        SquirixTransportException { StatusCode: CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded };
+    private static TimeoutException BoundSpent(TimeSpan bound, List<EventualAttempt> attempts, Exception last) => new(
+        string.Create(CultureInfo.InvariantCulture, $"No attempt succeeded within {bound.TotalSeconds:F1} s:{Environment.NewLine}{Dump(attempts)}"),
+        last);
 
     private static string Describe(Exception exception) => exception is WireCallException rpc ? $"{nameof(WireCallException)} {rpc.StatusCode}" : exception.GetType().Name;
+
+    private static bool IsTransient(Exception exception) => exception is WireCallException { StatusCode: WireStatus.Unavailable or WireStatus.DeadlineExceeded }
+        or SquirixTransportException { StatusCode: CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded };
 }

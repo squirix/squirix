@@ -29,24 +29,93 @@ namespace Squirix.Server.UnitTests.Adapters.Wire;
 [Immutable]
 public sealed class OwnerRouterAttemptBudgetTests
 {
-    private const string Entry = "node-a";
-    private const string FirstMember = "node-b";
-    private const string SecondMember = "node-c";
+    private const int AttemptBudgetMilliseconds = 3000;
+    private const int ClientDeadlineMilliseconds = 15000;
 
     private const int EarlyRefusalMilliseconds = 500;
+    private const string Entry = "node-a";
     private const int EntryWaitMilliseconds = 1500;
-    private const int ClientDeadlineMilliseconds = 15000;
-    private const int AttemptBudgetMilliseconds = 3000;
-    private const int ShortDeadlineMilliseconds = 1000;
+    private const string FirstMember = "node-b";
     private const int LateForwardSpentMilliseconds = 2500;
+    private const string SecondMember = "node-c";
+    private const int ShortDeadlineMilliseconds = 1000;
 
     private static readonly TimeSpan ClientOperationDeadline = TimeSpan.FromMilliseconds(ClientDeadlineMilliseconds);
     private static readonly TimeSpan LateForwardSpent = TimeSpan.FromMilliseconds(LateForwardSpentMilliseconds);
     private static readonly TimeSpan EntryWait = TimeSpan.FromMilliseconds(EntryWaitMilliseconds);
     private static readonly TimeSpan LeaderWait = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan EarlyRefusal = TimeSpan.FromMilliseconds(EarlyRefusalMilliseconds);
-    private static readonly TimeSpan OverriddenLeaderWait = TimeSpan.FromSeconds(30);
+
     private static readonly TimeSpan OverriddenDeadline = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan OverriddenLeaderWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>A refusal that arrives early leaves the budget for the fallback, which carries what is left as its deadline.</summary>
+    [Test]
+    public async Task EarlyRefusalFallsBack()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var table = new FakeLeaderTable(Entry, default) { Served = false };
+        var attempts = new RerouteAttempts.Attempts(ServerOpContract.NoLeaderAuthority()) { OnAttempt = () => clock.Advance(EarlyRefusal) };
+        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
+
+        _ = await attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline);
+
+        _ = await Assert.That(attempts.Targets.Count).IsEqualTo(2);
+        _ = await Assert.That(attempts.Remaining[1]).IsEqualTo(RpcAttemptTimeout.PerAttempt - EarlyRefusal);
+    }
+
+    /// <summary>A refusal that arrives once the time to refuse passed is relayed: no other member is tried.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FallbackSkippedAfterRefusalTime(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var table = new FakeLeaderTable(Entry, default) { Served = false };
+        var refusal = ServerOpContract.NoLeaderAuthority();
+        var attempts = new RerouteAttempts.Attempts(refusal) { OnAttempt = () => clock.Advance(LeaderWait) };
+        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(failure).IsSameReferenceAs(refusal);
+        _ = await Assert.That(attempts.Targets.Count).IsEqualTo(1);
+    }
+
+    /// <summary>A forward carries the attempt budget as its deadline, never more than the deadline of the caller,.</summary>
+    /// <param name="deadlineMilliseconds">The deadline of the caller.</param>
+    /// <param name="forwardMilliseconds">The expected deadline of the forward.</param>
+    [Test]
+    [Arguments(ClientDeadlineMilliseconds, AttemptBudgetMilliseconds)]
+    [Arguments(ShortDeadlineMilliseconds, ShortDeadlineMilliseconds)]
+    public async Task ForwardCarriesAttemptDeadline(int deadlineMilliseconds, int forwardMilliseconds)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var table = new FakeLeaderTable(Entry, new LeaderRoute(FirstMember, 2));
+        var attempts = new RerouteAttempts.Attempts();
+        var caller = TimeSpan.FromMilliseconds(deadlineMilliseconds);
+        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + caller, clock);
+
+        _ = await attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline);
+
+        _ = await Assert.That(Describe(attempts.Remaining)).IsEqualTo(Times(TimeSpan.FromMilliseconds(forwardMilliseconds)));
+    }
+
+    /// <summary>A call without a deadline still forwards under the attempt budget.</summary>
+    [Test]
+    public async Task ForwardWithoutDeadlineCarriesBudget()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var table = new FakeLeaderTable(Entry, new LeaderRoute(FirstMember, 2));
+        var attempts = new RerouteAttempts.Attempts();
+
+        _ = await attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock));
+
+        _ = await Assert.That(Describe(attempts.Remaining)).IsEqualTo(Times(RpcAttemptTimeout.PerAttempt));
+    }
 
     /// <summary>A forward whose target knows no leader is refused within one attempt, and no other member is tried after the time to refuse passed.</summary>
     /// <param name="internalTarget">Whether the target is told the call is a trusted internal owner RPC, as with mutual TLS.</param>
@@ -65,13 +134,39 @@ public sealed class OwnerRouterAttemptBudgetTests
         chain.Add(SecondMember, CreateRouter(SecondMember, second, internalTarget, clock));
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(chain.RunAsync(CreateRouter(Entry, entry, false, clock), in deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            chain.RunAsync(CreateRouter(Entry, entry, false, clock), in deadline),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That((failure.StatusCode, failure.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
         _ = await Assert.That(string.Join(',', chain.Forwards)).IsEqualTo(FirstMember);
         _ = await Assert.That(Describe(internalTarget ? first.AuthorityWaits : first.Waits)).IsEqualTo(Times(LeaderWait));
         _ = await Assert.That(second.Waits.Count + second.AuthorityWaits.Count).IsEqualTo(0);
         _ = await Assert.That(clock.GetUtcNow() - DateTimeOffset.UnixEpoch).IsLessThanOrEqualTo(RpcAttemptTimeout.PerAttempt - ElectionTimerOptions.LeaderRefusalMargin);
+    }
+
+    /// <summary>A forward that ran out of its deadline late in the attempt relays the deadline failure: it is neither rerouted nor tried on another member.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LateForwardDeadlineFailureIsRelayed(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var table = new FakeLeaderTable(Entry, default) { Served = false };
+        var expired = new ServerCallException(FrameStatus.DeadlineExceeded, "Deadline Exceeded");
+        var attempts = new RerouteAttempts.Attempts(expired) { OnAttempt = () => clock.Advance(LateForwardSpent) };
+        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(failure).IsSameReferenceAs(expired);
+        _ = await Assert.That(attempts.Targets.Count).IsEqualTo(1);
+        _ = await Assert.That(table.Refuted.Count).IsEqualTo(0);
     }
 
     /// <summary>A target the entry node reached late in its own wait waits only for what is left of the attempt budget.</summary>
@@ -86,154 +181,14 @@ public sealed class OwnerRouterAttemptBudgetTests
         chain.Add(FirstMember, CreateRouter(FirstMember, first, true, clock));
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(chain.RunAsync(CreateRouter(Entry, entry, false, clock), in deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            chain.RunAsync(CreateRouter(Entry, entry, false, clock), in deadline),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.NoLeaderAuthorityDetail);
         _ = await Assert.That(Describe(first.AuthorityWaits)).IsEqualTo(Times(LeaderWait - EntryWait));
-    }
-
-    /// <summary>The wait after a stale answer takes only what the first wait left of the attempt budget.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StaleRerouteSharesBudget(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var table = new FakeLeaderTable(Entry, default) { OnWait = Spend(clock, EntryWait), AfterWait = new LeaderRoute(FirstMember, 2) };
-        var attempts = new OwnerRouterRerouteTests.Attempts(new ServerCallException(FrameStatus.FailedPrecondition, RefusalCodes.StaleTerm));
-        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.LeaderChangedDetail);
-        _ = await Assert.That(Describe(table.Waits)).IsEqualTo(Times(LeaderWait, LeaderWait - EntryWait));
-    }
-
-    /// <summary>A first wait that took the whole time to refuse leaves no reroute: the stale answer ends the call without a second wait.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StaleRerouteAfterFullWaitIsRefused(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var table = new FakeLeaderTable(Entry, default) { OnWait = Spend(clock), AfterWait = new LeaderRoute(FirstMember, 2) };
-        var attempts = new OwnerRouterRerouteTests.Attempts(new ServerCallException(FrameStatus.FailedPrecondition, RefusalCodes.StaleTerm));
-        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.LeaderChangedDetail);
-        _ = await Assert.That(Describe(table.Waits)).IsEqualTo(Times(LeaderWait));
-        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo(FirstMember);
-    }
-
-    /// <summary>A refusal that arrives once the time to refuse passed is relayed: no other member is tried.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task FallbackSkippedAfterRefusalTime(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var table = new FakeLeaderTable(Entry, default) { Served = false };
-        var refusal = ServerOpContract.NoLeaderAuthority();
-        var attempts = new OwnerRouterRerouteTests.Attempts(refusal) { OnAttempt = () => clock.Advance(LeaderWait) };
-        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure).IsSameReferenceAs(refusal);
-        _ = await Assert.That(attempts.Targets.Count).IsEqualTo(1);
-    }
-
-    /// <summary>A refusal that arrives early leaves the budget for the fallback, which carries what is left as its deadline.</summary>
-    [Test]
-    public async Task EarlyRefusalFallsBack()
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var table = new FakeLeaderTable(Entry, default) { Served = false };
-        var attempts = new OwnerRouterRerouteTests.Attempts(ServerOpContract.NoLeaderAuthority()) { OnAttempt = () => clock.Advance(EarlyRefusal) };
-        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
-
-        _ = await attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline);
-
-        _ = await Assert.That(attempts.Targets.Count).IsEqualTo(2);
-        _ = await Assert.That(attempts.Remaining[1]).IsEqualTo(RpcAttemptTimeout.PerAttempt - EarlyRefusal);
-    }
-
-    /// <summary>A forward carries the attempt budget as its deadline, never more than the deadline of the caller,.</summary>
-    /// <param name="deadlineMilliseconds">The deadline of the caller.</param>
-    /// <param name="forwardMilliseconds">The expected deadline of the forward.</param>
-    [Test]
-    [Arguments(ClientDeadlineMilliseconds, AttemptBudgetMilliseconds)]
-    [Arguments(ShortDeadlineMilliseconds, ShortDeadlineMilliseconds)]
-    public async Task ForwardCarriesAttemptDeadline(int deadlineMilliseconds, int forwardMilliseconds)
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var table = new FakeLeaderTable(Entry, new LeaderRoute(FirstMember, 2));
-        var attempts = new OwnerRouterRerouteTests.Attempts();
-        var caller = TimeSpan.FromMilliseconds(deadlineMilliseconds);
-        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + caller, clock);
-
-        _ = await attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline);
-
-        _ = await Assert.That(Describe(attempts.Remaining)).IsEqualTo(Times(TimeSpan.FromMilliseconds(forwardMilliseconds)));
-    }
-
-    /// <summary>A local attempt after a forward sees the deadline of the caller, not the narrowed one of the forward: the scope ended with the forward.</summary>
-    [Test]
-    public async Task LocalAfterForwardSeesCallerDeadline()
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var table = new FakeLeaderTable(Entry, new LeaderRoute(FirstMember, 2)) { AfterRefute = new LeaderRoute(Entry, 3) };
-        var attempts = new OwnerRouterRerouteTests.Attempts(new ServerCallException(FrameStatus.FailedPrecondition, RefusalCodes.StaleTerm));
-        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
-
-        _ = await attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline);
-
-        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo($"{FirstMember},{OwnerRouterRerouteTests.Attempts.Local}");
-        _ = await Assert.That(Describe(attempts.Remaining)).IsEqualTo(Times(RpcAttemptTimeout.PerAttempt, ClientOperationDeadline));
-    }
-
-    /// <summary>A call this node serves itself runs under the deadline of the caller.</summary>
-    [Test]
-    public async Task SelfRouteSeesCallerDeadline()
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var table = new FakeLeaderTable(Entry, new LeaderRoute(Entry, 2));
-        var attempts = new OwnerRouterRerouteTests.Attempts();
-        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
-
-        _ = await attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline);
-
-        _ = await Assert.That(Describe(attempts.Remaining)).IsEqualTo(Times(ClientOperationDeadline));
-    }
-
-    /// <summary>A forward that ran out of its deadline late in the attempt relays the deadline failure: it is neither rerouted nor tried on another member.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task LateForwardDeadlineFailureIsRelayed(CancellationToken cancellationToken)
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var table = new FakeLeaderTable(Entry, default) { Served = false };
-        var expired = new ServerCallException(FrameStatus.DeadlineExceeded, "Deadline Exceeded");
-        var attempts = new OwnerRouterRerouteTests.Attempts(expired) { OnAttempt = () => clock.Advance(LateForwardSpent) };
-        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(failure).IsSameReferenceAs(expired);
-        _ = await Assert.That(attempts.Targets.Count).IsEqualTo(1);
-        _ = await Assert.That(table.Refuted.Count).IsEqualTo(0);
-    }
-
-    /// <summary>A call without a deadline still forwards under the attempt budget.</summary>
-    [Test]
-    public async Task ForwardWithoutDeadlineCarriesBudget()
-    {
-        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var table = new FakeLeaderTable(Entry, new LeaderRoute(FirstMember, 2));
-        var attempts = new OwnerRouterRerouteTests.Attempts();
-
-        _ = await attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock));
-
-        _ = await Assert.That(Describe(attempts.Remaining)).IsEqualTo(Times(RpcAttemptTimeout.PerAttempt));
     }
 
     /// <summary>A leader wait override above the per-attempt timeout extends the attempt budget, so the first wait takes the whole override.</summary>
@@ -243,16 +198,101 @@ public sealed class OwnerRouterAttemptBudgetTests
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Entry, default);
-        var attempts = new OwnerRouterRerouteTests.Attempts();
+        var attempts = new RerouteAttempts.Attempts();
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + OverriddenDeadline, clock);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(Entry, table, false, clock, OverriddenLeaderWait), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(CreateRouter(Entry, table, false, clock, OverriddenLeaderWait), deadline),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.NoLeaderAuthorityDetail);
         _ = await Assert.That(Describe(table.Waits)).IsEqualTo(Times(OverriddenLeaderWait));
     }
 
-    private static string Times(params TimeSpan[] times) => Describe(times);
+    /// <summary>A local attempt after a forward sees the deadline of the caller, not the narrowed one of the forward: the scope ended with the forward.</summary>
+    [Test]
+    public async Task LocalAfterForwardSeesCallerDeadline()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var table = new FakeLeaderTable(Entry, new LeaderRoute(FirstMember, 2)) { AfterRefute = new LeaderRoute(Entry, 3) };
+        var attempts = new RerouteAttempts.Attempts(new ServerCallException(FrameStatus.FailedPrecondition, RefusalCodes.StaleTerm));
+        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
+
+        _ = await attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline);
+
+        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo($"{FirstMember},{RerouteAttempts.Attempts.Local}");
+        _ = await Assert.That(Describe(attempts.Remaining)).IsEqualTo(Times(RpcAttemptTimeout.PerAttempt, ClientOperationDeadline));
+    }
+
+    /// <summary>A call this node serves itself runs under the deadline of the caller.</summary>
+    [Test]
+    public async Task SelfRouteSeesCallerDeadline()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var table = new FakeLeaderTable(Entry, new LeaderRoute(Entry, 2));
+        var attempts = new RerouteAttempts.Attempts();
+        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
+
+        _ = await attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline);
+
+        _ = await Assert.That(Describe(attempts.Remaining)).IsEqualTo(Times(ClientOperationDeadline));
+    }
+
+    /// <summary>A first wait that took the whole time to refuse leaves no reroute: the stale answer ends the call without a second wait.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StaleRerouteAfterFullWaitIsRefused(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var table = new FakeLeaderTable(Entry, default) { OnWait = Spend(clock), AfterWait = new LeaderRoute(FirstMember, 2) };
+        var attempts = new RerouteAttempts.Attempts(new ServerCallException(FrameStatus.FailedPrecondition, RefusalCodes.StaleTerm));
+        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.LeaderChangedDetail);
+        _ = await Assert.That(Describe(table.Waits)).IsEqualTo(Times(LeaderWait));
+        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo(FirstMember);
+    }
+
+    /// <summary>The wait after a stale answer takes only what the first wait left of the attempt budget.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StaleRerouteSharesBudget(CancellationToken cancellationToken)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var table = new FakeLeaderTable(Entry, default) { OnWait = Spend(clock, EntryWait), AfterWait = new LeaderRoute(FirstMember, 2) };
+        var attempts = new RerouteAttempts.Attempts(new ServerCallException(FrameStatus.FailedPrecondition, RefusalCodes.StaleTerm));
+        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.LeaderChangedDetail);
+        _ = await Assert.That(Describe(table.Waits)).IsEqualTo(Times(LeaderWait, LeaderWait - EntryWait));
+    }
+
+    private static OwnerRouter CreateRouter(string self, IGroupLeaderTable table, bool internalCall, TimeProvider clock) =>
+        CreateRouter(self, table, internalCall, clock, LeaderWait);
+
+    private static OwnerRouter CreateRouter(string self, IGroupLeaderTable table, bool internalCall, TimeProvider clock, TimeSpan leaderWait)
+    {
+        var ownership = INodeOwnershipResolver.Mock(MockBehavior.Strict);
+        _ = ownership.SelfNodeId.Returns(self);
+        _ = ownership.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(FirstMember);
+        var invocation = IRemoteInvocationState.Mock(MockBehavior.Strict);
+        _ = invocation.IsInternalOwnerInvocation.Returns(internalCall);
+        return new OwnerRouter(ownership.Object, invocation.Object, RingAgreements.Create(), table, leaderWait, clock, OwnerRouters.Locator(Entry, FirstMember, SecondMember));
+    }
 
     private static string Describe<T>(IEnumerable<T> items)
     {
@@ -267,25 +307,7 @@ public sealed class OwnerRouterAttemptBudgetTests
 
     private static Action<TimeSpan> Spend(FakeTimeProvider clock, TimeSpan fixedTime) => _ => clock.Advance(fixedTime);
 
-    private static OwnerRouter CreateRouter(string self, IGroupLeaderTable table, bool internalCall, TimeProvider clock) =>
-        CreateRouter(self, table, internalCall, clock, LeaderWait);
-
-    private static OwnerRouter CreateRouter(string self, IGroupLeaderTable table, bool internalCall, TimeProvider clock, TimeSpan leaderWait)
-    {
-        var ownership = INodeOwnershipResolver.Mock(MockBehavior.Strict);
-        _ = ownership.SelfNodeId.Returns(self);
-        _ = ownership.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(FirstMember);
-        var invocation = IRemoteInvocationState.Mock(MockBehavior.Strict);
-        _ = invocation.IsInternalOwnerInvocation.Returns(internalCall);
-        return new OwnerRouter(
-            ownership.Object,
-            invocation.Object,
-            RingAgreements.Create(),
-            table,
-            leaderWait,
-            clock,
-            OwnerRouters.Locator(Entry, FirstMember, SecondMember));
-    }
+    private static string Times(params TimeSpan[] times) => Describe(times);
 
     /// <summary>Routers of several nodes on one fake clock; a forward runs the router of its target under the deadline it carries, as gRPC propagates it.</summary>
     [Mutable]
@@ -312,17 +334,6 @@ public sealed class OwnerRouterAttemptBudgetTests
             CancellationToken.None,
             (deadline, null)).AsTask();
 
-        private OwnerRouter RouterOf(string node)
-        {
-            for (var i = 0; i < _routers.Count; i++)
-            {
-                if (string.Equals(_routers[i].Node, node, StringComparison.Ordinal))
-                    return _routers[i].Router;
-            }
-
-            throw new InvalidOperationException($"No router for '{node}'.");
-        }
-
         private Task<string> ForwardAsync(string target, ServerDeadlineBudget? budget, CancellationToken cancellationToken)
         {
             Forwards.Add(target);
@@ -335,6 +346,17 @@ public sealed class OwnerRouterAttemptBudgetTests
                 static (_, _) => ValueTask.FromResult("served"),
                 cancellationToken,
                 (carried, null)).AsTask();
+        }
+
+        private OwnerRouter RouterOf(string node)
+        {
+            for (var i = 0; i < _routers.Count; i++)
+            {
+                if (string.Equals(_routers[i].Node, node, StringComparison.Ordinal))
+                    return _routers[i].Router;
+            }
+
+            throw new InvalidOperationException($"No router for '{node}'.");
         }
     }
 }

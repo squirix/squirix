@@ -18,9 +18,9 @@ namespace Squirix.Server.Benchmarks;
 public class ReplicaMutationBuildBenchmarks
 {
     private const string CacheName = "cache";
+    private const int FingerprintLength = 32;
     private const string Key = "k";
     private const int OperationsPerInvoke = 1_000;
-    private const int FingerprintLength = 32;
     private FollowerBatch _batch;
     private ReplicaMutationFactory? _factory;
     private ReplicaRpcHeader _header;
@@ -61,7 +61,11 @@ public class ReplicaMutationBuildBenchmarks
         _value = new string('x', ValueLength);
         var physical = BenchmarkCache.CreateStoredValue(TimeProvider.System, committedRecords: true);
         var local = new RequestCacheAdapter<StoredValue>(physical);
-        await local.SetEntryAsync("op-1", new CacheKey(CacheName, Key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, TimeSpan.FromDays(1)), CancellationToken.None).ConfigureAwait(false);
+        await local.SetEntryAsync(
+            "op-1",
+            new CacheKey(CacheName, Key),
+            new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, TimeSpan.FromDays(1)),
+            CancellationToken.None).ConfigureAwait(false);
         _factory = new ReplicaMutationFactory(local, "n1", 1UL, TimeProvider.System, NullLogger.Instance);
         _header = new ReplicaRpcHeader("n1", new byte[FingerprintLength], 1, 1, "n1", "n1");
         _batch = new FollowerBatch([new FollowerLogEntry(2, 1, new byte[ValueLength])], "n1", 1, 1, 1, 1);

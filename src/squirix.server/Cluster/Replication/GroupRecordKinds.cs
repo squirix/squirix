@@ -5,6 +5,8 @@ namespace Squirix.Server.Cluster.Replication;
 /// <summary>Defines canonical replica log record names and maps operation scopes to idempotency record kinds.</summary>
 internal static class GroupRecordKinds
 {
+    internal const string ControlScope = "squirix:control";
+
     /// <summary>The canonical name of an expiration record.</summary>
     internal const string Expiration = "expiration";
 
@@ -26,4 +28,6 @@ internal static class GroupRecordKinds
         ReplicaLeaderOperationId.OperationScope => GroupRecordKind.LeaderTerm,
         _ => GroupRecordKind.UserMutation,
     };
+
+    internal static GroupRecordKind Of(PreparedReplicaMutation mutation) => mutation.IsControlRecord ? GroupRecordKind.Control : FromScope(mutation.OperationScope);
 }

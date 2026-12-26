@@ -58,32 +58,24 @@ public sealed class ReplicaFollowerNotCompleteTests : ServerUnitTestBase
         _ = await Assert.That((await follower.GetStatusAsync(GroupId, cancellationToken))?.MemberState).IsEqualTo(state);
     }
 
-    /// <summary>
-    /// An unseeded copy refuses a pre-vote and a vote with its code and term zero, whatever term its record holds, and nothing on disk or in
-    /// the election state changes; a record with a term only the RPC guard can hide pins that guard.
-    /// </summary>
-    /// <param name="durableTerm">The term of the planted record.</param>
+    /// <summary>A heartbeat of the current leader that an incomplete copy refuses as incomplete is a leader contact: the copy then refuses a pre-vote.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Arguments(0UL)]
-    [Arguments(7UL)]
-    public async Task UnseededCopyRefusesBallots(ulong durableTerm, CancellationToken cancellationToken)
+    public async Task HeartbeatKeepsIncompleteCopyFromPreVote(CancellationToken cancellationToken)
     {
-        using var dir = new TempDirectory("squirix-follower-unseeded-ballots");
-        await using var registry = await OpenRegistryAsync(dir, GroupMemberState.Unseeded, false, durableTerm, cancellationToken);
+        using var dir = new TempDirectory("squirix-follower-incomplete-contact");
+        await using var registry = await OpenRegistryAsync(dir, GroupMemberState.Incomplete, false, 1UL, cancellationToken);
+        registry.StateFor(GroupId).SetElectionDriven(true);
         var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
-        var path = GroupStoragePaths.GetMetadataPath(dir, GroupId);
-        var before = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
-        var ballot = new ElectionVoteRequest("n3", 5UL, 0UL, 0UL);
+        var ballot = new ElectionVoteRequest("n3", 2UL, 0UL, 0UL);
+        var before = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
 
-        var preVote = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
-        var vote = await follower.RequestVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
+        var heartbeat = await follower.AppendAsync(GroupId, Fingerprint, 1UL, Batch(LeaderId, false), cancellationToken);
+        var after = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
 
-        _ = await Assert.That((preVote.Granted, preVote.RefusalCode, preVote.CurrentTerm)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL));
-        _ = await Assert.That((vote.Granted, vote.RefusalCode, vote.CurrentTerm)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL));
-        _ = await Assert.That(registry.StateFor(GroupId).HighestObservedTerm).IsEqualTo(0UL);
-        var after = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
-        await SequenceAssert.EqualAsync(before, after);
+        _ = await Assert.That(before.Granted).IsTrue().Because("Without a leader contact the pre-vote is answered from the log.");
+        _ = await Assert.That(heartbeat.RefusalCode).IsEqualTo(FollowerLogRefusal.Incomplete);
+        _ = await Assert.That((after.Granted, after.RefusalCode)).IsEqualTo((false, RefusalCodes.LeaderContact));
     }
 
     /// <summary>An incomplete copy keeps its term, its vote and its log, so it grants a pre-vote and a vote and records the vote while it stays incomplete.</summary>
@@ -132,26 +124,6 @@ public sealed class ReplicaFollowerNotCompleteTests : ServerUnitTestBase
         _ = await Assert.That(leader.HighestObservedTerm).IsEqualTo(2UL);
     }
 
-    /// <summary>A heartbeat of the current leader that an incomplete copy refuses as incomplete is a leader contact: the copy then refuses a pre-vote.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task HeartbeatKeepsIncompleteCopyFromPreVote(CancellationToken cancellationToken)
-    {
-        using var dir = new TempDirectory("squirix-follower-incomplete-contact");
-        await using var registry = await OpenRegistryAsync(dir, GroupMemberState.Incomplete, false, 1UL, cancellationToken);
-        registry.StateFor(GroupId).SetElectionDriven(true);
-        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
-        var ballot = new ElectionVoteRequest("n3", 2UL, 0UL, 0UL);
-        var before = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
-
-        var heartbeat = await follower.AppendAsync(GroupId, Fingerprint, 1UL, Batch(LeaderId, false), cancellationToken);
-        var after = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
-
-        _ = await Assert.That(before.Granted).IsTrue().Because("Without a leader contact the pre-vote is answered from the log.");
-        _ = await Assert.That(heartbeat.RefusalCode).IsEqualTo(FollowerLogRefusal.Incomplete);
-        _ = await Assert.That((after.Granted, after.RefusalCode)).IsEqualTo((false, RefusalCodes.LeaderContact));
-    }
-
     /// <summary>An offer to an incomplete copy is refused, reports the incomplete state, and changes nothing on disk.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -170,24 +142,32 @@ public sealed class ReplicaFollowerNotCompleteTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync(before, after);
     }
 
-    private static async Task<ReplicaGroupRegistry> OpenRegistryAsync(string dir, GroupMemberState state, bool offered, ulong term, CancellationToken cancellationToken)
+    /// <summary>
+    /// An unseeded copy refuses a pre-vote and a vote with its code and term zero, whatever term its record holds, and nothing on disk or in
+    /// the election state changes; a record with a term only the RPC guard can hide pins that guard.
+    /// </summary>
+    /// <param name="durableTerm">The term of the planted record.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(0UL)]
+    [Arguments(7UL)]
+    public async Task UnseededCopyRefusesBallots(ulong durableTerm, CancellationToken cancellationToken)
     {
-        _ = Directory.CreateDirectory(GroupStoragePaths.GetGroupDirectory(dir, GroupId));
-        var meta = new GroupLogMetadata(GroupId, Fingerprint, 1UL, term, string.Empty, 0UL, 0UL, state, offered);
-        await GroupMetadataFile.WriteAsync(GroupStoragePaths.GetMetadataPath(dir, GroupId), in meta, cancellationToken);
-        var options = new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
-        var registry = new ReplicaGroupRegistry(dir, [GroupId], 3, Fingerprint, 1UL, NullLoggerFactory.Instance, options) { ElectionClock = TimeProvider.System };
-        try
-        {
-            await registry.OpenAsync(cancellationToken);
-        }
-        catch
-        {
-            await registry.DisposeAsync();
-            throw;
-        }
+        using var dir = new TempDirectory("squirix-follower-unseeded-ballots");
+        await using var registry = await OpenRegistryAsync(dir, GroupMemberState.Unseeded, false, durableTerm, cancellationToken);
+        var follower = new ReplicaFollower(registry, TestDoubles.CreateReplicaMembers());
+        var path = GroupStoragePaths.GetMetadataPath(dir, GroupId);
+        var before = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
+        var ballot = new ElectionVoteRequest("n3", 5UL, 0UL, 0UL);
 
-        return registry;
+        var preVote = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
+        var vote = await follower.RequestVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
+
+        _ = await Assert.That((preVote.Granted, preVote.RefusalCode, preVote.CurrentTerm)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL));
+        _ = await Assert.That((vote.Granted, vote.RefusalCode, vote.CurrentTerm)).IsEqualTo((false, FollowerLogRefusal.Unseeded, 0UL));
+        _ = await Assert.That(registry.StateFor(GroupId).HighestObservedTerm).IsEqualTo(0UL);
+        var after = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
+        await SequenceAssert.EqualAsync(before, after);
     }
 
     private static FollowerBatch Batch(string leaderNodeId, bool withEntry)
@@ -211,5 +191,25 @@ public sealed class ReplicaFollowerNotCompleteTests : ServerUnitTestBase
             0,
             0);
         return new FollowerBatch([FollowerLogEntry.Of(in record)], leaderNodeId, 1, 0, 0, 0);
+    }
+
+    private static async Task<ReplicaGroupRegistry> OpenRegistryAsync(string dir, GroupMemberState state, bool offered, ulong term, CancellationToken cancellationToken)
+    {
+        _ = Directory.CreateDirectory(GroupStoragePaths.GetGroupDirectory(dir, GroupId));
+        var meta = new GroupLogMetadata(GroupId, Fingerprint, 1UL, term, string.Empty, 0UL, 0UL, state, offered);
+        await GroupMetadataFile.WriteAsync(GroupStoragePaths.GetMetadataPath(dir, GroupId), in meta, cancellationToken);
+        var options = new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
+        var registry = new ReplicaGroupRegistry(dir, [GroupId], 3, Fingerprint, 1UL, NullLoggerFactory.Instance, options) { ElectionClock = TimeProvider.System };
+        try
+        {
+            await registry.OpenAsync(cancellationToken);
+        }
+        catch
+        {
+            await registry.DisposeAsync();
+            throw;
+        }
+
+        return registry;
     }
 }

@@ -21,28 +21,8 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class GroupIdempotencyAuthorityTests : NodeIntegrationTestBase
 {
     private const string CacheName = "default";
-    private const string Owner = "node-a";
     private const int Duplicates = 8;
-
-    /// <summary>A retry of a committed write replays the group outcome without appending another record.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task RetryReplaysGroupOutcome(CancellationToken cancellationToken)
-    {
-        await using var cluster = await StartClusterAsync(Owner, "node-b", "node-c", Options("group-authority-retry"), cancellationToken);
-        await ReplicaGroupFollowers.AwaitVerifiedAsync(cluster[Owner], cancellationToken);
-        using var channel = CreateBinaryChannel(cluster[Owner].Uri);
-        var client = new CacheWireClient(channel);
-        var request = AddRequest(RpcOperationIdentity.New(), cluster[Owner].FindKeyOwnedBy(CacheName, Owner), "first");
-
-        var first = await client.AddEntryIfAbsentAsync(request, cancellationToken: cancellationToken);
-        var committed = await LastLogIndexAsync(cluster[Owner], cancellationToken);
-        var retried = await client.AddEntryIfAbsentAsync(request, cancellationToken: cancellationToken);
-
-        _ = await Assert.That(first.Added).IsTrue();
-        _ = await Assert.That(retried.Added).IsTrue();
-        _ = await Assert.That(await LastLogIndexAsync(cluster[Owner], cancellationToken)).IsEqualTo(committed);
-    }
+    private const string Owner = "node-a";
 
     /// <summary>Concurrent duplicates of one write join the first commit: the group log gets one entry and every caller gets its outcome.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -66,28 +46,6 @@ public sealed class GroupIdempotencyAuthorityTests : NodeIntegrationTestBase
             _ = await Assert.That(response.Added).IsTrue();
 
         _ = await Assert.That(await LastLogIndexAsync(cluster[Owner], cancellationToken)).IsEqualTo(before + 1);
-    }
-
-    /// <summary>An operation identifier reused with another request is refused by the group as a reuse, and nothing is appended.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task ReuseIsRefusedByGroup(CancellationToken cancellationToken)
-    {
-        await using var cluster = await StartClusterAsync(Owner, "node-b", "node-c", Options("group-authority-mismatch"), cancellationToken);
-        await ReplicaGroupFollowers.AwaitVerifiedAsync(cluster[Owner], cancellationToken);
-        using var channel = CreateBinaryChannel(cluster[Owner].Uri);
-        var client = new CacheWireClient(channel);
-        var operationId = RpcOperationIdentity.New();
-        var key = cluster[Owner].FindKeyOwnedBy(CacheName, Owner);
-        _ = await client.AddEntryIfAbsentAsync(AddRequest(operationId, key, "a"), cancellationToken: cancellationToken);
-        var committed = await LastLogIndexAsync(cluster[Owner], cancellationToken);
-
-        var reused = AddRequest(operationId, key, "b");
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.AddEntryIfAbsentAsync(reused, cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        _ = await Assert.That(refused.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
-        _ = await Assert.That(refused.Message).IsEqualTo(ServerOpIdMismatchException.StableDetail);
-        _ = await Assert.That(await LastLogIndexAsync(cluster[Owner], cancellationToken)).IsEqualTo(committed);
     }
 
     /// <summary>A retried get-or-add answers with the first outcome, the stored entry, and appends once.</summary>
@@ -123,25 +81,49 @@ public sealed class GroupIdempotencyAuthorityTests : NodeIntegrationTestBase
         _ = await Assert.That(await LastLogIndexAsync(cluster[Owner], cancellationToken)).IsEqualTo(committed);
     }
 
-    /// <summary>A retry of a committed touch replays the group outcome without appending another renewal.</summary>
+    /// <summary>A retry of a committed write replays the group outcome without appending another record.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task TouchRetryReplaysGroupOutcome(CancellationToken cancellationToken)
+    public async Task RetryReplaysGroupOutcome(CancellationToken cancellationToken)
     {
-        await using var cluster = await StartClusterAsync(Owner, "node-b", "node-c", Options("group-authority-touch"), cancellationToken);
+        await using var cluster = await StartClusterAsync(Owner, "node-b", "node-c", Options("group-authority-retry"), cancellationToken);
         await ReplicaGroupFollowers.AwaitVerifiedAsync(cluster[Owner], cancellationToken);
         using var channel = CreateBinaryChannel(cluster[Owner].Uri);
         var client = new CacheWireClient(channel);
-        var key = cluster[Owner].FindKeyOwnedBy(CacheName, Owner);
-        _ = await client.AddEntryIfAbsentAsync(AddRequest(RpcOperationIdentity.New(), key, "value"), cancellationToken: cancellationToken);
-        var touch = new TouchAsyncRequest { OperationId = RpcOperationIdentity.New(), CacheName = CacheName, Key = key, Expiration = TimeSpan.FromHours(1) };
+        var request = AddRequest(RpcOperationIdentity.New(), cluster[Owner].FindKeyOwnedBy(CacheName, Owner), "first");
 
-        var first = await client.TouchAsync(touch, cancellationToken: cancellationToken);
+        var first = await client.AddEntryIfAbsentAsync(request, cancellationToken: cancellationToken);
         var committed = await LastLogIndexAsync(cluster[Owner], cancellationToken);
-        var retried = await client.TouchAsync(touch, cancellationToken: cancellationToken);
+        var retried = await client.AddEntryIfAbsentAsync(request, cancellationToken: cancellationToken);
 
-        _ = await Assert.That(first.Found).IsTrue();
-        _ = await Assert.That(retried.Found).IsTrue();
+        _ = await Assert.That(first.Added).IsTrue();
+        _ = await Assert.That(retried.Added).IsTrue();
+        _ = await Assert.That(await LastLogIndexAsync(cluster[Owner], cancellationToken)).IsEqualTo(committed);
+    }
+
+    /// <summary>An operation identifier reused with another request is refused by the group as a reuse, and nothing is appended.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReuseIsRefusedByGroup(CancellationToken cancellationToken)
+    {
+        await using var cluster = await StartClusterAsync(Owner, "node-b", "node-c", Options("group-authority-mismatch"), cancellationToken);
+        await ReplicaGroupFollowers.AwaitVerifiedAsync(cluster[Owner], cancellationToken);
+        using var channel = CreateBinaryChannel(cluster[Owner].Uri);
+        var client = new CacheWireClient(channel);
+        var operationId = RpcOperationIdentity.New();
+        var key = cluster[Owner].FindKeyOwnedBy(CacheName, Owner);
+        _ = await client.AddEntryIfAbsentAsync(AddRequest(operationId, key, "a"), cancellationToken: cancellationToken);
+        var committed = await LastLogIndexAsync(cluster[Owner], cancellationToken);
+
+        var reused = AddRequest(operationId, key, "b");
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            client.AddEntryIfAbsentAsync(reused, cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(refused.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
+        _ = await Assert.That(refused.Message).IsEqualTo(ServerOpIdMismatchException.StableDetail);
         _ = await Assert.That(await LastLogIndexAsync(cluster[Owner], cancellationToken)).IsEqualTo(committed);
     }
 
@@ -167,7 +149,27 @@ public sealed class GroupIdempotencyAuthorityTests : NodeIntegrationTestBase
         _ = await Assert.That(await LastLogIndexAsync(cluster[Owner], cancellationToken)).IsEqualTo(before + 2);
     }
 
-    private static IntegrationStartOptions Options(string scope) => new() { ReplicaCount = 3, UsePersistence = true, CleanTestDir = true, ExtraScope = scope };
+    /// <summary>A retry of a committed touch replays the group outcome without appending another renewal.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task TouchRetryReplaysGroupOutcome(CancellationToken cancellationToken)
+    {
+        await using var cluster = await StartClusterAsync(Owner, "node-b", "node-c", Options("group-authority-touch"), cancellationToken);
+        await ReplicaGroupFollowers.AwaitVerifiedAsync(cluster[Owner], cancellationToken);
+        using var channel = CreateBinaryChannel(cluster[Owner].Uri);
+        var client = new CacheWireClient(channel);
+        var key = cluster[Owner].FindKeyOwnedBy(CacheName, Owner);
+        _ = await client.AddEntryIfAbsentAsync(AddRequest(RpcOperationIdentity.New(), key, "value"), cancellationToken: cancellationToken);
+        var touch = new TouchAsyncRequest { OperationId = RpcOperationIdentity.New(), CacheName = CacheName, Key = key, Expiration = TimeSpan.FromHours(1) };
+
+        var first = await client.TouchAsync(touch, cancellationToken: cancellationToken);
+        var committed = await LastLogIndexAsync(cluster[Owner], cancellationToken);
+        var retried = await client.TouchAsync(touch, cancellationToken: cancellationToken);
+
+        _ = await Assert.That(first.Found).IsTrue();
+        _ = await Assert.That(retried.Found).IsTrue();
+        _ = await Assert.That(await LastLogIndexAsync(cluster[Owner], cancellationToken)).IsEqualTo(committed);
+    }
 
     private static TryAddEntryAsyncRequest AddRequest(string operationId, string key, string value) => new()
     {
@@ -182,4 +184,6 @@ public sealed class GroupIdempotencyAuthorityTests : NodeIntegrationTestBase
         _ = node.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(Owner, out var log);
         return (await log!.GetStatusAsync(cancellationToken)).LastLogIndex;
     }
+
+    private static IntegrationStartOptions Options(string scope) => new() { ReplicaCount = 3, UsePersistence = true, CleanTestDir = true, ExtraScope = scope };
 }

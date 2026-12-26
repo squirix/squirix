@@ -101,7 +101,13 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
         var state = registry.StateFor(GroupId);
         _ = registry.TryGetLog(GroupId, out var log);
         var header = new ReplicaRpcHeader(GroupId, Fingerprint, 1UL, 2UL, "n1", "n1");
-        var election = new ReplicaGroupElection(state, log!, new ReplicaVoteGatewayWithDefaults(IReplicaVoteGateway.Mock(MockBehavior.Strict).Object), committers, ["n1", "n2", "n3"], in header);
+        var election = new ReplicaGroupElection(
+            state,
+            log!,
+            new ReplicaVoteGatewayWithDefaults(IReplicaVoteGateway.Mock(MockBehavior.Strict).Object),
+            committers,
+            ["n1", "n2", "n3"],
+            in header);
         _ = await election.StepAsync(cancellationToken);
         _ = state.BecomeLeader(2UL);
         _ = await election.StepAsync(cancellationToken);
@@ -273,13 +279,13 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
         _ = await committer.VerifyReplicasAsync(true, cancellationToken);
         var target = ThrowHelper.Required(committer.RunningPipeline, "The committer must be started.").CatchUpTargetFor(1);
         using var pin = committer.TransferPin.Begin();
-        var (leading, _) = await committer.CaptureForTransferAsync(target, Durable(), pin, cancellationToken);
+        var (leading, _) = await committer.CaptureForTransferAsync((target.Pipeline, target.Term), Durable(), pin, cancellationToken);
         pin.Dispose();
 
         _ = registry.TryGetLog(GroupId, out var log);
         _ = await log!.ObserveTermAsync(3UL, cancellationToken);
         using var raised = committer.TransferPin.Begin();
-        var (logPastTerm, _) = await committer.CaptureForTransferAsync(target, Durable(), raised, cancellationToken);
+        var (logPastTerm, _) = await committer.CaptureForTransferAsync((target.Pipeline, target.Term), Durable(), raised, cancellationToken);
 
         _ = await Assert.That(leading).IsEqualTo(ReplicaTransferOutcome.Transferred);
         _ = await Assert.That(logPastTerm).IsEqualTo(ReplicaTransferOutcome.NotLeading);
@@ -528,8 +534,7 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
 
     private static ReplicaCatchUpReporter Reporter() => new(GroupId, NullLogger.Instance, null);
 
-    private static ReplicaStateTransfers Transfers(ScriptedTransferGateway gateway, CancellationToken cancellationToken) =>
-        Transfers(gateway, GroupId, cancellationToken);
+    private static ReplicaStateTransfers Transfers(ScriptedTransferGateway gateway, CancellationToken cancellationToken) => Transfers(gateway, GroupId, cancellationToken);
 
     private static ReplicaStateTransfers Transfers(ScriptedTransferGateway gateway, string groupId, CancellationToken cancellationToken)
     {
@@ -540,7 +545,13 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
 
         var locator = INodeLocator.Mock(MockBehavior.Strict);
         _ = locator.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(groupId);
-        return new ReplicaStateTransfers(gateway, new ReplicaGroupEntries(cache, locator.Object), Durable(), new ReplicaTransferOptions(), NullLogger<ReplicaStateTransfers>.Instance, null);
+        return new ReplicaStateTransfers(
+            gateway,
+            new ReplicaGroupEntries(cache, locator.Object),
+            Durable(),
+            new ReplicaTransferOptions(),
+            NullLogger<ReplicaStateTransfers>.Instance,
+            null);
     }
 
     [Mutable]

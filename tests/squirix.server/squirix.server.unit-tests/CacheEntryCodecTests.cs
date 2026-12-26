@@ -1,9 +1,13 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Frozen;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin.Layout;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Storage.Codecs;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
@@ -17,6 +21,87 @@ namespace Squirix.Server.UnitTests;
 [Immutable]
 public sealed class CacheEntryCodecTests : ServerUnitTestBase
 {
+    /// <summary>Length computation matches the documented golden size for a minimal integer entry.</summary>
+    [Test]
+    public async Task ComputeEncodedLengthMatchesGolden()
+    {
+        var entry = new NodeCacheEntry<object?>(42, 4);
+
+        // Expires flag (1) + expiration flag (1) + version (8) + empty tags (2) + int64 value (1 + 8).
+        _ = await Assert.That(CacheEntryCodec.ComputeEncodedLength(entry)).IsEqualTo(21);
+    }
+
+    /// <summary>ComputeEncodedLength rejects tag dictionaries exceeding ushort.MaxValue entries.</summary>
+    [Test]
+    public void EncodedLengthRejectsExcessiveTagCount()
+    {
+        var tags = EntryTagsKit.CreateCount(65_536);
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(new NodeCacheEntry<object?>(null, tags: tags), static value => CacheEntryCodec.ComputeEncodedLength(value));
+    }
+
+    /// <summary>Expiry skips allocation only after the replica headers and the complete payload have been validated.</summary>
+    [Test]
+    public async Task ExpiredReplicaStillValidatesBothOrigins()
+    {
+        var first = new ReplicaEntryOrigin(Guid.NewGuid(), 17);
+        var second = new ReplicaEntryOrigin(Guid.NewGuid(), 28);
+        var original = new NodeCacheEntry<string>("value", 4, DateTime.UnixEpoch).WithReplicaOrigin(in first);
+        var moved = original.MoveToReplica(in second);
+        var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(moved)];
+        CacheEntryCodec.Write(moved, encoded);
+        _ = await Assert.That(CacheEntryCodec.IsWellFormed(encoded)).IsTrue();
+        _ = await Assert.That(CacheEntryCodec.TryRead<string>(encoded, out var expired, out var length, DateTime.UnixEpoch)).IsTrue();
+        _ = await Assert.That(expired).IsNull();
+        _ = await Assert.That(length).IsEqualTo(encoded.Length);
+
+        // Flags, absolute deadline, relative expiry flag and version precede two (group, index) pairs.
+        const int start = 1 + 8 + 1 + 8;
+        foreach (var offset in new[] { start, start + 24 })
+        {
+            byte[] malformed = [.. encoded];
+            malformed.AsSpan(offset, 16).Clear();
+            _ = await Assert.That(CacheEntryCodec.IsWellFormed(malformed)).IsFalse();
+            _ = await Assert.That(CacheEntryCodec.TryRead<string>(malformed, out _, out var read, DateTime.UnixEpoch)).IsFalse();
+            _ = await Assert.That(read).IsEqualTo(0);
+        }
+
+        byte[] missingOrigin = [.. encoded];
+        missingOrigin[0] &= 0xfd;
+        _ = await Assert.That(CacheEntryCodec.IsWellFormed(missingOrigin)).IsFalse();
+        _ = await Assert.That(CacheEntryCodec.TryRead<string>(missingOrigin, out _, out _, DateTime.UnixEpoch)).IsFalse();
+    }
+
+    /// <summary>Checks tag and version preservation through migration, a physical read and durable encoding.</summary>
+    /// <param name="tagged">Whether to preserve a tag as well as the logical version.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task MovedEntryPreservesVersion(bool tagged)
+    {
+        var first = new ReplicaEntryOrigin(Guid.NewGuid(), 17);
+        var second = new ReplicaEntryOrigin(Guid.NewGuid(), 28);
+        var third = new ReplicaEntryOrigin(Guid.NewGuid(), 39);
+        var tags = tagged ? new Dictionary<string, string>(StringComparer.Ordinal) { ["tenant"] = "north" }.ToFrozenDictionary(StringComparer.Ordinal) : null;
+        var original = new NodeCacheEntry<string>("value", 4, DateTime.UnixEpoch, tags: tags).WithReplicaOrigin(in first);
+        var moved = original.MoveToReplica(in second).MoveToReplica(in third);
+        var read = new CacheEntryRead<string>(moved.Value, moved.Version, moved.ExpiresUtc, moved.Tags)
+        {
+            ReplicaOrigin = AcorinConversions.ToEntryOrigin(moved.ReplicaOrigin),
+            InheritedVersion = AcorinConversions.ToEntryInherited(moved.InheritedVersion),
+        }.ToCoreEntry();
+        var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(read)];
+        CacheEntryCodec.Write(read, encoded);
+        _ = await Assert.That(CacheEntryCodec.TryRead<string>(encoded, out var restored, out var consumed)).IsTrue();
+        _ = await Assert.That(consumed).IsEqualTo(encoded.Length);
+        _ = await Assert.That(restored!.ReplicaOrigin).IsEqualTo(third);
+        _ = await Assert.That(restored.CurrentVersion).IsEqualTo(first);
+        _ = await Assert.That(restored.Version).IsEqualTo(4L);
+        _ = await Assert.That(restored.ExpiresUtc).IsEqualTo(DateTime.UnixEpoch);
+        _ = await Assert.That(restored.Tags?["tenant"]).IsEqualTo(tagged ? "north" : null);
+        _ = await Assert.That(original.ReplicaOrigin).IsEqualTo(first);
+        _ = await Assert.That(original.InheritedVersion).IsNull();
+    }
+
     /// <summary>A plain JSON entry must overwrite a reused buffer exactly like the full header encoder.</summary>
     [Test]
     public async Task PlainJsonMatchesFullHeader()
@@ -34,24 +119,6 @@ public sealed class CacheEntryCodecTests : ServerUnitTestBase
         _ = await Assert.That(CacheEntryCodec.WriteMeasured(entry, actual)).IsEqualTo(size);
         _ = await Assert.That(actual.AsSpan(0, size).SequenceEqual(expected)).IsTrue();
         _ = await Assert.That(actual[size]).IsEqualTo(byte.MaxValue);
-    }
-
-    /// <summary>Length computation matches the documented golden size for a minimal integer entry.</summary>
-    [Test]
-    public async Task ComputeEncodedLengthMatchesGolden()
-    {
-        var entry = new NodeCacheEntry<object?>(42, 4);
-
-        // Expires flag (1) + expiration flag (1) + version (8) + empty tags (2) + int64 value (1 + 8).
-        _ = await Assert.That(CacheEntryCodec.ComputeEncodedLength(entry)).IsEqualTo(21);
-    }
-
-    /// <summary>ComputeEncodedLength rejects tag dictionaries exceeding ushort.MaxValue entries.</summary>
-    [Test]
-    public void EncodedLengthRejectsExcessiveTagCount()
-    {
-        var tags = EntryTagsKit.CreateCount(65_536);
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(new NodeCacheEntry<object?>(null, tags: tags), static value => CacheEntryCodec.ComputeEncodedLength(value));
     }
 
     /// <summary>Numeric coercions used by typed journal reads succeed.</summary>
@@ -93,6 +160,19 @@ public sealed class CacheEntryCodecTests : ServerUnitTestBase
         _ = await Assert.That(entry.Version).IsEqualTo(4);
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
         _ = await Assert.That(entry.Expiration).IsNull();
+    }
+
+    /// <summary>An absolute expiry no DateTimeOffset holds makes TryRead return false rather than throw.</summary>
+    [Test]
+    public async Task ReadRejectsExpiresOutOfRange()
+    {
+        var entry = new NodeCacheEntry<object?>(42L, 1, new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc));
+        var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(entry)];
+        CacheEntryCodec.Write(entry, encoded);
+
+        // The expires flag opens the envelope and the Unix milliseconds follow it.
+        BinaryPrimitives.WriteInt64LittleEndian(encoded.AsSpan(1), long.MaxValue);
+        _ = await Assert.That(CacheEntryCodec.TryRead<object?>(encoded, out _, out _)).IsFalse();
     }
 
     /// <summary>TryRead fails on truncated envelopes.</summary>
@@ -163,19 +243,6 @@ public sealed class CacheEntryCodecTests : ServerUnitTestBase
         _ = await Assert.That(bytesRead).IsEqualTo(bytes.Length);
         _ = await Assert.That(ValueEquals(value, roundTrip!.Value)).IsTrue();
         _ = await Assert.That(roundTrip.Version).IsEqualTo(7);
-    }
-
-    /// <summary>An absolute expiry no DateTimeOffset holds makes TryRead return false rather than throw.</summary>
-    [Test]
-    public async Task ReadRejectsExpiresOutOfRange()
-    {
-        var entry = new NodeCacheEntry<object?>(42L, 1, new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc));
-        var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(entry)];
-        CacheEntryCodec.Write(entry, encoded);
-
-        // The expires flag opens the envelope and the Unix milliseconds follow it.
-        BinaryPrimitives.WriteInt64LittleEndian(encoded.AsSpan(1), long.MaxValue);
-        _ = await Assert.That(CacheEntryCodec.TryRead<object?>(encoded, out _, out _)).IsFalse();
     }
 
     /// <summary>Write emits the documented golden wire bytes for a minimal integer entry.</summary>

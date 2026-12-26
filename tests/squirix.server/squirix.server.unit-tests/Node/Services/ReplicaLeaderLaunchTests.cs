@@ -31,7 +31,10 @@ public sealed class ReplicaLeaderLaunchTests : IsolatedStorageTestBase
     public async Task FailedAppendExposureRequiresWonElection(ulong term, bool expectedOverlap, CancellationToken cancellationToken)
     {
         using var hooks = new StallableFollowerLogFaultHooks();
-        await using var registry = await OpenRegistryAsync(Dir, new FollowerLogOptions { FaultHooks = hooks, TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }, cancellationToken);
+        await using var registry = await OpenRegistryAsync(
+            Dir,
+            new FollowerLogOptions { FaultHooks = hooks, TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System },
+            cancellationToken);
         if (!registry.TryGetLog("n1", out var log))
             throw new InvalidOperationException("The owner log is not open.");
         _ = await log.ObserveTermAsync(term, cancellationToken);

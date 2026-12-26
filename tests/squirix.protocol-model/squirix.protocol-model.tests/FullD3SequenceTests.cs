@@ -9,18 +9,18 @@ namespace Squirix.ProtocolModel.Tests;
 
 /// <summary>Drives the whole D3 sequence through <see cref="ExploreRunner.NextStates" />, one delivery at a time.</summary>
 /// <remarks>
-/// <para>
-/// The other probes in this suite build a receiver that already knows its leader, so they hold the source check without
-/// ever exercising the path that produces the knowledge. Measured on this head, disabling
-/// <c lang="csharp">RecordKnownLeader</c> left every one of the 103 tests green, which is the gap this class closes: here
-/// the knowledge is made by delivering an append-entries, and nothing about it is written into the fixture.
-/// </para>
-/// <para>
-/// The sequence is four deliveries and no shortcuts. A leader appends to one follower; that follower takes the append and
-/// learns who leads the term; the leader takes the acknowledgement, which is what leaves the profile room for another
-/// message; the leader retires and names that follower; and the follower campaigns on the hint it was named in. Each step
-/// is a call to the explorer, so every field the assertions read was written by a transition rather than by a constructor.
-/// </para>
+///     <para>
+///     The other probes in this suite build a receiver that already knows its leader, so they hold the source check without
+///     ever exercising the path that produces the knowledge. Measured on this head, disabling
+///     <c lang="csharp">RecordKnownLeader</c> left every one of the 103 tests green, which is the gap this class closes: here
+///     the knowledge is made by delivering an append-entries, and nothing about it is written into the fixture.
+///     </para>
+///     <para>
+///     The sequence is four deliveries and no shortcuts. A leader appends to one follower; that follower takes the append and
+///     learns who leads the term; the leader takes the acknowledgement, which is what leaves the profile room for another
+///     message; the leader retires and names that follower; and the follower campaigns on the hint it was named in. Each step
+///     is a call to the explorer, so every field the assertions read was written by a transition rather than by a constructor.
+///     </para>
 /// </remarks>
 public sealed class FullD3SequenceTests
 {
@@ -54,34 +54,31 @@ public sealed class FullD3SequenceTests
         // Step 1: the leader leads the current term and an append-entries to B is in flight.
         var beforeDelivery = LeaderAppendingToReceiver();
         _ = await Assert.That(beforeDelivery.Nodes[ReceiverId].KnownLeaderTerm).IsEqualTo(NoLeaderTerm)
-            .Because("the fixture must not pre-populate the knowledge, or the delivery below proves nothing");
+                        .Because("the fixture must not pre-populate the knowledge, or the delivery below proves nothing");
         _ = await Assert.That(beforeDelivery.Nodes[ReceiverId].KnownLeaderId).IsEqualTo(NoLeaderId)
-            .Because("the fixture must not pre-populate the knowledge, or the delivery below proves nothing");
+                        .Because("the fixture must not pre-populate the knowledge, or the delivery below proves nothing");
 
         // Step 1, delivered: taking the append is what teaches the receiver who leads the term.
         var learned = DeliveredAppend(beforeDelivery, profile);
         _ = await Assert.That(learned.Nodes[ReceiverId].KnownLeaderTerm).IsEqualTo(ElectedTerm)
-            .Because("the append came from the term the receiver is in, so delivering it records that term");
-        _ = await Assert.That(learned.Nodes[ReceiverId].KnownLeaderId).IsEqualTo(LeaderId)
-            .Because("the receiver learned the sender from the message, not from the fixture");
+                        .Because("the append came from the term the receiver is in, so delivering it records that term");
+        _ = await Assert.That(learned.Nodes[ReceiverId].KnownLeaderId).IsEqualTo(LeaderId).Because("the receiver learned the sender from the message, not from the fixture");
         _ = await Assert.That(AppendResponsesTo(learned, LeaderId)).IsEqualTo(1)
-            .Because("taking the append enqueues exactly one acknowledgement to its sender, so this successor is that delivery");
+                        .Because("taking the append enqueues exactly one acknowledgement to its sender, so this successor is that delivery");
 
         // Step 2: the leader takes the acknowledgement, which leaves the profile no message in flight.
         var acknowledged = DeliveredAppendResponse(learned, profile);
-        _ = await Assert.That(acknowledged.Messages.Count).IsEqualTo(0)
-            .Because("the acknowledgement is what frees the in-flight budget the retirement and the campaign both need");
+        _ = await Assert.That(acknowledged.Messages.Count).IsEqualTo(0).Because("the acknowledgement is what frees the in-flight budget the retirement and the campaign both need");
         _ = await Assert.That(acknowledged.Nodes[ReceiverId].KnownLeaderId).IsEqualTo(LeaderId)
-            .Because("taking the acknowledgement changes the leader's bookkeeping, and the receiver's knowledge must survive it");
+                        .Because("taking the acknowledgement changes the leader's bookkeeping, and the receiver's knowledge must survive it");
 
         // Step 3: the leader retires and names the follower it replicated furthest, which is B.
         var retiring = RetiredNamingReceiver(acknowledged, profile);
-        _ = await Assert.That(retiring.Nodes[LeaderId].Role).IsEqualTo(NodeRole.Follower)
-            .Because("a retirement is a step down, and the hint is sent after it");
+        _ = await Assert.That(retiring.Nodes[LeaderId].Role).IsEqualTo(NodeRole.Follower).Because("a retirement is a step down, and the hint is sent after it");
         _ = await Assert.That(retiring.Nodes[ReceiverId].KnownLeaderTerm).IsEqualTo(ElectedTerm)
-            .Because("the receiver's knowledge survives the retirement; that is the field D3 reads when the hint arrives");
+                        .Because("the receiver's knowledge survives the retirement; that is the field D3 reads when the hint arrives");
         _ = await Assert.That(retiring.Nodes[ReceiverId].KnownLeaderId).IsEqualTo(LeaderId)
-            .Because("the hint is attributable only while the receiver still names this sender as the term's leader");
+                        .Because("the hint is attributable only while the receiver still names this sender as the term's leader");
 
         var hint = HintTo(retiring, ReceiverId);
         _ = await Assert.That(hint.From).IsEqualTo(LeaderId).Because("the leaving leader is the one that names a successor");
@@ -89,21 +86,17 @@ public sealed class FullD3SequenceTests
 
         // Step 4: delivering that exact hint starts the campaign, so the successor sits in the next term.
         var campaigned = CampaignAfterHint(retiring, profile);
-        _ = await Assert.That(campaigned.Nodes[ReceiverId].Role).IsEqualTo(NodeRole.Candidate)
-            .Because("the hint names this member and it took the leadership the sender left");
-        _ = await Assert.That(campaigned.Nodes[ReceiverId].CurrentTerm).IsEqualTo(NextTerm)
-            .Because("a campaign is fought in the term after the one it leaves");
-        _ = await Assert.That(campaigned.Nodes[ReceiverId].VotedFor).IsEqualTo(ReceiverId)
-            .Because("a candidate votes for itself in the term it campaigns in");
-        _ = await Assert.That(CountHints(campaigned)).IsEqualTo(0)
-            .Because("the campaign state consumed the hint, so it is the delivery and not a timeout that ran alongside it");
+        _ = await Assert.That(campaigned.Nodes[ReceiverId].Role).IsEqualTo(NodeRole.Candidate).Because("the hint names this member and it took the leadership the sender left");
+        _ = await Assert.That(campaigned.Nodes[ReceiverId].CurrentTerm).IsEqualTo(NextTerm).Because("a campaign is fought in the term after the one it leaves");
+        _ = await Assert.That(campaigned.Nodes[ReceiverId].VotedFor).IsEqualTo(ReceiverId).Because("a candidate votes for itself in the term it campaigns in");
+        _ = await Assert.That(CountHints(campaigned)).IsEqualTo(0).Because("the campaign state consumed the hint, so it is the delivery and not a timeout that ran alongside it");
 
         // The negative control varies attribution and nothing else: the hint stays in flight, so the profile's in-flight
         // bound refuses a timeout campaign in both states and the only difference left is whether the hint can be
         // attributed. Taking the hint away instead would empty the flight, legalise a timeout, and measure the budget.
         var unattributable = CountCampaigns(ExploreRunner.NextStates(WithoutKnownLeader(retiring), profile, BrokenMode.None));
         _ = await Assert.That(unattributable).IsEqualTo(0)
-            .Because($"the same state with the knowledge cleared produced {unattributable} campaigns, so the campaign above needs the learning");
+                        .Because($"the same state with the knowledge cleared produced {unattributable} campaigns, so the campaign above needs the learning");
     }
 
     /// <summary>Counts the acknowledgements in flight to one member.</summary>
@@ -249,8 +242,7 @@ public sealed class FullD3SequenceTests
             new NodeState(LeaderId, NodeRole.Leader, ElectedTerm, LeaderId, SingleEntryLog, NodeRuntime.Create(FirstEntryIndex, FirstEntryIndex, LeaderVotes, 0, 0, false), false),
             new NodeState(ReceiverId, NodeRole.Follower, ElectedTerm, NoVote, SingleEntryLog, NodeRuntime.Create(FirstEntryIndex, FirstEntryIndex, NoVotes, 0, 0, false), false),
             new NodeState(OtherId, NodeRole.Follower, ElectedTerm, NoVote, SingleEntryLog, NodeRuntime.Create(FirstEntryIndex, FirstEntryIndex, NoVotes, 0, 0, false), false),
-        ])
-        .WithMatchIndexes([FirstEntryIndex, FirstEntryIndex, FirstEntryIndex]);
+        ]).WithMatchIndexes([FirstEntryIndex, FirstEntryIndex, FirstEntryIndex]);
 
         return state.WithMessages(
             [new InFlightMessage(AppendMessageId, MessagePayload.Append((LeaderId, ReceiverId, ElectedTerm), new LogEntry(ElectedTerm, AppendedEntryIndex), FirstEntryIndex))],
@@ -284,9 +276,7 @@ public sealed class FullD3SequenceTests
     private static ClusterState WithoutKnownLeader(ClusterState state)
     {
         var nodes = ModelTransitionUtil.CloneNodes(state.Nodes);
-        nodes[ReceiverId] = ModelTransitionUtil.Patch(
-            nodes[ReceiverId],
-            new NodePatch { KnownLeaderTerm = NoLeaderTerm, KnownLeaderId = NoLeaderId });
+        nodes[ReceiverId] = ModelTransitionUtil.Patch(nodes[ReceiverId], new NodePatch { KnownLeaderTerm = NoLeaderTerm, KnownLeaderId = NoLeaderId });
         return state.WithNodes(nodes);
     }
 }

@@ -20,6 +20,20 @@ public sealed class CacheEntryJsonValueTests : ServerUnitTestBase
 {
     private const int WideObjectPropertyCount = 70_000;
 
+    /// <summary>A decoded value owns its bytes: clearing the buffer it was read from does not change it.</summary>
+    [Test]
+    public async Task DecodedJsonDoesNotShareTheSourceBuffer()
+    {
+        const string text = """{"owned":true}""";
+        var buffer = JsonValueKit.Encode(new NodeCacheEntry<object?> { Value = JsonValueKit.Create(text), Version = 1 });
+        _ = await Assert.That(CacheEntryCodec.TryRead<object?>(buffer, out var decoded, out _)).IsTrue();
+
+        buffer.AsSpan().Clear();
+
+        var json = (await Assert.That(decoded!.Value).IsTypeOf<JsonUtf8Value>())!;
+        _ = await Assert.That(Encoding.UTF8.GetString(json.Bytes.Span)).IsEqualTo(text);
+    }
+
     /// <summary>A JSON value decodes to exactly the bytes it was encoded from: property order, duplicate names, white space, number text and escapes are kept.</summary>
     /// <param name="json">The JSON value.</param>
     [Test]
@@ -38,20 +52,6 @@ public sealed class CacheEntryJsonValueTests : ServerUnitTestBase
         var decoded = RoundTrip(source);
 
         return SequenceAssert.EqualMemoryAsync(source.Bytes, decoded.Bytes);
-    }
-
-    /// <summary>A decoded value owns its bytes: clearing the buffer it was read from does not change it.</summary>
-    [Test]
-    public async Task DecodedJsonDoesNotShareTheSourceBuffer()
-    {
-        const string text = """{"owned":true}""";
-        var buffer = JsonValueKit.Encode(new NodeCacheEntry<object?> { Value = JsonValueKit.Create(text), Version = 1 });
-        _ = await Assert.That(CacheEntryCodec.TryRead<object?>(buffer, out var decoded, out _)).IsTrue();
-
-        buffer.AsSpan().Clear();
-
-        var json = (await Assert.That(decoded!.Value).IsTypeOf<JsonUtf8Value>())!;
-        _ = await Assert.That(Encoding.UTF8.GetString(json.Bytes.Span)).IsEqualTo(text);
     }
 
     /// <summary>JSON bytes that are not valid UTF-8 round-trip opaquely: the codec does not parse or validate user JSON.</summary>
@@ -106,25 +106,6 @@ public sealed class CacheEntryJsonValueTests : ServerUnitTestBase
         _ = await Assert.That(Encoding.UTF8.GetString(json.Bytes.Span)).IsEqualTo(text);
     }
 
-    /// <summary>An object with more properties than a 16-bit count holds round-trips whole.</summary>
-    [Test]
-    public async Task WideObjectRoundTrips()
-    {
-        var builder = new StringBuilder("{");
-        for (var i = 0; i < WideObjectPropertyCount; i++)
-        {
-            var number = i.ToString(CultureInfo.InvariantCulture);
-            _ = builder.Append(i == 0 ? string.Empty : ",").Append("\"p").Append(number).Append("\":").Append(number);
-        }
-
-        var source = JsonValueKit.Create(builder.Append('}').ToString());
-
-        var decoded = RoundTrip(source);
-
-        _ = await Assert.That(decoded.Length).IsEqualTo(source.Length);
-        await SequenceAssert.EqualMemoryAsync(source.Bytes, decoded.Bytes);
-    }
-
     /// <summary>An object element is stored as its own text and decodes as a JSON value with the same bytes.</summary>
     [Test]
     public async Task ObjectElementDecodesAsJsonValue()
@@ -177,6 +158,25 @@ public sealed class CacheEntryJsonValueTests : ServerUnitTestBase
         encoded[^(2 + sizeof(uint) + 1)] = byte.CreateChecked(kind);
 
         _ = await Assert.That(CacheEntryCodec.TryRead<object?>(encoded, out _, out _)).IsFalse();
+    }
+
+    /// <summary>An object with more properties than a 16-bit count holds round-trips whole.</summary>
+    [Test]
+    public async Task WideObjectRoundTrips()
+    {
+        var builder = new StringBuilder("{");
+        for (var i = 0; i < WideObjectPropertyCount; i++)
+        {
+            var number = i.ToString(CultureInfo.InvariantCulture);
+            _ = builder.Append(i == 0 ? string.Empty : ",").Append("\"p").Append(number).Append("\":").Append(number);
+        }
+
+        var source = JsonValueKit.Create(builder.Append('}').ToString());
+
+        var decoded = RoundTrip(source);
+
+        _ = await Assert.That(decoded.Length).IsEqualTo(source.Length);
+        await SequenceAssert.EqualMemoryAsync(source.Bytes, decoded.Bytes);
     }
 
     private static JsonUtf8Value RoundTrip(JsonUtf8Value source)

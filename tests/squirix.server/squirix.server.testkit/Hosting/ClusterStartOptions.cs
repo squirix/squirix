@@ -27,8 +27,17 @@ public class ClusterStartOptions
     /// </summary>
     public TestElectionTiming? ElectionTiming { get; init; }
 
-    /// <summary>Gets a value indicating whether the node opts into RF&gt;1 replication. Defaults to <see langword="true" /> so existing multi-node tests keep exercising replication; opt-in gate tests set it to <see langword="false" /> explicitly.</summary>
+    /// <summary>
+    /// Gets a value indicating whether the node opts into RF&gt;1 replication. Defaults to <see langword="true" /> so existing multi-node tests keep exercising replication;
+    /// opt-in gate tests set it to <see langword="false" /> explicitly.
+    /// </summary>
     public bool EnableReplication { get; init; } = true;
+
+    /// <summary>Gets the optional HTTPS management listener address.</summary>
+    public Uri? ManagementUri { get; init; }
+
+    /// <summary>Gets or initializes a value indicating whether the node collects Squirix metrics.</summary>
+    public bool MetricsEnabled { get; init; }
 
     /// <summary>Gets the internode mTLS profile for this node in negative-path cluster tests.</summary>
     public TestNodeProfile MtlsProfile { get; init; } = TestNodeProfile.Normal;
@@ -45,29 +54,23 @@ public class ClusterStartOptions
     /// </remarks>
     public PartitionFabric? PartitionFabric { get; init; }
 
+    /// <summary>Gets or initializes a value indicating whether the node exposes the built-in Prometheus endpoint.</summary>
+    public bool PrometheusMetricsEnabled { get; init; }
+
     /// <summary>
     /// Gets a value indicating whether reads require majority confirmation once quorum reads are wired. Every node of a cluster must use the
     /// same value. Defaults to <see langword="false" />.
     /// </summary>
     public bool QuorumReadsEnabled { get; init; }
 
+    /// <summary>Gets the replica factor including the original owner.</summary>
+    public int ReplicaCount { get; init; } = 1;
+
     /// <summary>Gets the number of retained entries at which a replica group log is compacted; the product default when <see langword="null" />. Needs <see cref="DataDir" />.</summary>
     public int? ReplicaLogCompactionEntries { get; init; }
 
     /// <summary>Gets the delay between two passes that compact the replica group logs of the node; the product default when <see langword="null" />.</summary>
     public TimeSpan? ReplicaLogCompactionInterval { get; init; }
-
-    /// <summary>Gets the replica factor including the original owner.</summary>
-    public int ReplicaCount { get; init; } = 1;
-
-    /// <summary>Gets the optional HTTPS management listener address.</summary>
-    public Uri? ManagementUri { get; init; }
-
-    /// <summary>Gets or initializes a value indicating whether the node collects Squirix metrics.</summary>
-    public bool MetricsEnabled { get; init; }
-
-    /// <summary>Gets or initializes a value indicating whether the node exposes the built-in Prometheus endpoint.</summary>
-    public bool PrometheusMetricsEnabled { get; init; }
 
     /// <summary>Gets optional per-node security settings.</summary>
     public TestNodeSecurityOptions? Security { get; init; }
@@ -85,10 +88,10 @@ public class ClusterStartOptions
     /// </summary>
     public bool TrackRequests { get; init; }
 
-    /// <summary>Gets an optional hook that registers additional services on the node after the server composition, for test probes.</summary>
-    internal Action<TestServiceCollection>? ServicesConfigure { get; init; }
+    internal bool EnableResp { get; init; }
 
     internal long? EvictionBudgetBytes { get; init; }
 
-    internal bool EnableResp { get; init; }
+    /// <summary>Gets an optional hook that registers additional services on the node after the server composition, for test probes.</summary>
+    internal Action<TestServiceCollection>? ServicesConfigure { get; init; }
 }

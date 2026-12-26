@@ -3,26 +3,13 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
 
 namespace Squirix.Server.TestKit;
 
 /// <summary>Allows tests to override node registrations and add request-scoped probes.</summary>
 internal sealed class TestServiceCollection : List<TestServiceRegistration>
 {
-    internal void UseLruCapacity(int capacity) => AddSingleton(new Core.EvictionOptions { Capacity = capacity });
-
-    internal TestServiceCollection AddSingleton<T>(T instance)
-    {
-        Add(TestServiceRegistration.Singleton(instance));
-        return this;
-    }
-
-    internal TestServiceCollection AddSingleton<T>(Func<IServiceProvider, T> factory)
-    {
-        Add(TestServiceRegistration.Singleton(factory));
-        return this;
-    }
-
     internal void AddDefaultSingleton<T>(Func<IServiceProvider, T> factory)
     {
         if (!Exists(static entry => entry.ServiceType == typeof(T)))
@@ -35,9 +22,15 @@ internal sealed class TestServiceCollection : List<TestServiceRegistration>
         return this;
     }
 
-    internal TestServiceCollection RemoveAll<T>()
+    internal TestServiceCollection AddSingleton<T>(T instance)
     {
-        _ = RemoveAll(static entry => entry.ServiceType == typeof(T));
+        Add(TestServiceRegistration.Singleton(instance));
+        return this;
+    }
+
+    internal TestServiceCollection AddSingleton<T>(Func<IServiceProvider, T> factory)
+    {
+        Add(TestServiceRegistration.Singleton(factory));
         return this;
     }
 
@@ -61,27 +54,13 @@ internal sealed class TestServiceCollection : List<TestServiceRegistration>
         return new NodeProvider(services);
     }
 
-    private sealed class RequestScopes : INodeRequestScopes
+    internal TestServiceCollection RemoveAll<T>()
     {
-        private readonly IServiceProvider _root;
-        private readonly FrozenSet<Type> _types;
-        private readonly List<TestServiceRegistration> _registrations;
-
-        internal RequestScopes(IServiceProvider root, FrozenSet<Type> types, List<TestServiceRegistration> registrations)
-        {
-            _root = root;
-            _types = types;
-            _registrations = registrations;
-        }
-
-        public bool Contains(Type type) => _types.Contains(type);
-
-        public NodeRequestScope Open()
-        {
-            var provider = new RequestProvider(_root, _registrations);
-            return new NodeRequestScope(provider, provider.Scope);
-        }
+        _ = RemoveAll(static entry => entry.ServiceType == typeof(T));
+        return this;
     }
+
+    internal void UseLruCapacity(int capacity) => AddSingleton(new EvictionOptions { Capacity = capacity });
 
     private sealed class RequestProvider : IServiceProvider
     {
@@ -107,7 +86,28 @@ internal sealed class TestServiceCollection : List<TestServiceRegistration>
 
         public object? GetService(Type serviceType) => _types.Contains(serviceType) ? Scope.GetService(serviceType) : _root.GetService(serviceType);
 
-        private NodeServices.Registration Bind(TestServiceRegistration registration) =>
-            new(registration.ServiceType, null, _ => registration.ImplementationFactory!(this));
+        private NodeServices.Registration Bind(TestServiceRegistration registration) => new(registration.ServiceType, null, _ => registration.ImplementationFactory!(this));
+    }
+
+    private sealed class RequestScopes : INodeRequestScopes
+    {
+        private readonly List<TestServiceRegistration> _registrations;
+        private readonly IServiceProvider _root;
+        private readonly FrozenSet<Type> _types;
+
+        internal RequestScopes(IServiceProvider root, FrozenSet<Type> types, List<TestServiceRegistration> registrations)
+        {
+            _root = root;
+            _types = types;
+            _registrations = registrations;
+        }
+
+        public bool Contains(Type type) => _types.Contains(type);
+
+        public NodeRequestScope Open()
+        {
+            var provider = new RequestProvider(_root, _registrations);
+            return new NodeRequestScope(provider, provider.Scope);
+        }
     }
 }

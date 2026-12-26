@@ -11,8 +11,26 @@ namespace Squirix.Server.Storage.Replication;
 [Immutable]
 internal readonly record struct FollowerLogAppendResult(bool Success, string RefusalCode, ulong CurrentTerm, ulong LastLogIndex)
 {
+    /// <summary>Gets or initializes a value indicating whether the follower must defer its own campaign.</summary>
+    internal bool CampaignDeferred { get; init; }
+
     /// <summary>Gets a value indicating whether the replying node reported critical memory pressure; an older node reports <see langword="false" />.</summary>
     internal bool MemoryPressure { get; init; }
+
+    /// <summary>Gets the successful responder's observed UTC ticks, or zero when no usable sample was received.</summary>
+    internal long ObservedUtcTicks { get; init; }
+
+    /// <summary>Gets the local monotonic timestamp taken before sending the sampled request, or zero without a sample.</summary>
+    internal long SentTimestamp { get; init; }
+
+    /// <summary>
+    /// A ready log must have persisted the requested term. An incomplete copy
+    /// can still report an older durable term while awaiting repair.
+    /// </summary>
+    /// <param name="requestTerm">The term in the incoming request.</param>
+    /// <returns>Whether the log contains a term different from the request term.</returns>
+    internal bool HasForeignLogTerm(ulong requestTerm) =>
+        CurrentTerm != requestTerm && (Success || string.Equals(RefusalCode, FollowerLogRefusal.LogMismatch, StringComparison.Ordinal));
 
     /// <summary>Tells whether the reply shows that the sender is the current leader of the copy.</summary>
     /// <param name="requestTerm">The term of the append request.</param>
@@ -21,7 +39,6 @@ internal readonly record struct FollowerLogAppendResult(bool Success, string Ref
     /// leader only lacks entries or waits for a state transfer.
     /// </returns>
     internal bool ShowsLeader(ulong requestTerm) =>
-        Success ||
-        string.Equals(RefusalCode, FollowerLogRefusal.LogMismatch, StringComparison.Ordinal) ||
+        (CurrentTerm == requestTerm && (Success || string.Equals(RefusalCode, FollowerLogRefusal.LogMismatch, StringComparison.Ordinal))) ||
         (string.Equals(RefusalCode, FollowerLogRefusal.Incomplete, StringComparison.Ordinal) && CurrentTerm <= requestTerm);
 }

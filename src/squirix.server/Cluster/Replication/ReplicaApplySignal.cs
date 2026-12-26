@@ -6,7 +6,10 @@ using Squirix.Server.Threading;
 
 namespace Squirix.Server.Cluster.Replication;
 
-/// <summary>Wakes a loop that waits with a timeout: the apply loop of one replica group when its log may hold committed entries memory has not received yet, or the first start of a group when a peer called.</summary>
+/// <summary>
+/// Wakes a loop that waits with a timeout: the apply loop of one replica group when its log may hold committed entries memory has not received yet, or the first start of a
+/// group when a peer called.
+/// </summary>
 /// <remarks>
 /// Notifications coalesce: at most one is pending, and any number raised before the loop takes it count as one. A notification raised
 /// while the loop runs a pass stays pending, so the loop runs one more pass and never misses an entry. Notifying never waits and never
@@ -16,8 +19,8 @@ namespace Squirix.Server.Cluster.Replication;
 internal sealed class ReplicaApplySignal
 {
     private readonly Lock _sync = new();
-    private TaskCompletionSource? _waiter;
     private bool _pending;
+    private TaskCompletionSource? _waiter;
 
     /// <summary>Marks the group as having entries to apply; a notification already pending absorbs this one.</summary>
     internal void Notify()
@@ -56,11 +59,7 @@ internal sealed class ReplicaApplySignal
             woken = _waiter.Task;
         }
 
-        var result = await TimedWait.WaitAsync(
-            woken,
-            delay,
-            timeProvider,
-            cancellationToken).ConfigureAwait(false);
+        var result = await TimedWait.WaitAsync(woken, delay, timeProvider, cancellationToken).ConfigureAwait(false);
         if (result != TimedWaitResult.Signaled)
             return result;
 
