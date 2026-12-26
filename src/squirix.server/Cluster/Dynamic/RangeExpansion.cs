@@ -33,7 +33,7 @@ internal sealed record RangeExpansion(Guid Target, Guid Plan, ulong Accepted, ul
                 return null;
         }
 
-        return new(target, placement.Plan.OperationId, index);
+        return new RangeExpansion(target, placement.Plan.OperationId, index);
 
         bool Ready(Guid group)
         {
@@ -100,7 +100,7 @@ internal sealed record RangeExpansion(Guid Target, Guid Plan, ulong Accepted, ul
         var configuration = RangeDecisionLedger.Configuration(state, parent.Owner);
         var left = parent with { Id = Guid.NewGuid(), End = move.Cut, Epoch = parent.Epoch + 1 };
         var right = parent with { Id = Guid.NewGuid(), Start = move.Cut, Epoch = parent.Epoch + 1 };
-        return new(RangeCatalogAction.Reserve, state.Revision, new RangeChange(
+        return new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, new RangeChange(
             Plan,
             Guid.NewGuid(),
             configuration,

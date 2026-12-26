@@ -16,7 +16,7 @@ using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
 using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
 
 namespace Squirix.Server.UnitTests.Node.Services;
@@ -36,15 +36,15 @@ public sealed partial class RangeParticipantTransferTests
         var view = new ReceiverView(harness);
         var lower = RangePartitioner.Hash("alpha") < RangePartitioner.Hash("omega") ? "alpha" : "omega";
         var upper = string.Equals(lower, "alpha", StringComparison.Ordinal) ? "omega" : "alpha";
-        var change = Change with { Through = HandoffBoundary.FromKey("cache", System.Text.Encoding.UTF8.GetBytes(lower)) };
+        var change = Change with { Through = HandoffBoundary.FromKey("cache", Encoding.UTF8.GetBytes(lower)) };
         var freeze = Freeze with { Identity = RangeHandoffProof.Identity(ClusterId, change) };
         var retire = freeze with
         {
-            Position = new(3, 2),
+            Position = new HandoffLogPosition(3, 2),
             Step = RangeTransferStep.Retire,
-            Seal = new(90, 4),
-            Decision = new(8, 3),
-            Publication = new(9, 3),
+            Seal = new HandoffLogPosition(90, 4),
+            Decision = new HandoffLogPosition(8, 3),
+            Publication = new HandoffLogPosition(9, 3),
         };
         var decision = new RangeDecision(change, 6);
         var catalog = Catalog(decision);
@@ -55,7 +55,7 @@ public sealed partial class RangeParticipantTransferTests
             var participant = Create();
             _ = await participant.RestoreAsync(log, 1, token);
             var held = await ApplyStageAsync(log, participant, freeze, token);
-            var wrong = retire with { Freeze = new(2, 3) };
+            var wrong = retire with { Freeze = new HandoffLogPosition(2, 3) };
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws((held, wrong), static input => input.held.ForkReplay().Append(input.wrong.Encode(), input.wrong.Position));
             _ = await Assert.That(held.HasSourceFence("cache", lower)).IsTrue();
             _ = await Assert.That(held.HasSourceFence("cache", upper)).IsFalse();
@@ -77,7 +77,7 @@ public sealed partial class RangeParticipantTransferTests
 
         RangeParticipant Create()
         {
-            return new(
+            return new RangeParticipant(
             ClusterId,
             Source.GroupId,
             () => catalog,
@@ -142,7 +142,7 @@ public sealed partial class RangeParticipantTransferTests
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(3UL);
         await journal.ShutdownAsync();
         _ = await Assert.That(harness.ReadFrames(token).FindAll(static frame =>
-            frame.Operation == Squirix.Server.Storage.Journaling.Abstractions.JournalOperationKind.Remove)).Count().IsEqualTo(2);
+            frame.Operation == Storage.Journaling.Abstractions.JournalOperationKind.Remove)).Count().IsEqualTo(2);
         await AssertRetiredAsync(harness.Physical, names[0], retained, token);
         await AssertRetiredAsync(await harness.RecoverAsync(token), names[0], retained, token);
         return;
@@ -180,7 +180,7 @@ public sealed partial class RangeParticipantTransferTests
             retire.Digest,
             8,
             false,
-            new(91, 4),
+            new HandoffLogPosition(91, 4),
             9,
             DecisionTerm: 3,
             PublicationTerm: 3);
@@ -200,11 +200,11 @@ public sealed partial class RangeParticipantTransferTests
         var freeze = Freeze with { Identity = RangeHandoffProof.Identity(ClusterId, change) };
         var retire = freeze with
         {
-            Position = new(3, 2),
+            Position = new HandoffLogPosition(3, 2),
             Step = RangeTransferStep.Retire,
-            Seal = new(90, 4),
-            Decision = new(8, 3),
-            Publication = new(9, 3),
+            Seal = new HandoffLogPosition(90, 4),
+            Decision = new HandoffLogPosition(8, 3),
+            Publication = new HandoffLogPosition(9, 3),
         };
         var decision = new RangeDecision(
             change,
@@ -214,7 +214,7 @@ public sealed partial class RangeParticipantTransferTests
             retire.Digest,
             8,
             false,
-            new(91, 4),
+            new HandoffLogPosition(91, 4),
             9,
             retire.Position,
             10,

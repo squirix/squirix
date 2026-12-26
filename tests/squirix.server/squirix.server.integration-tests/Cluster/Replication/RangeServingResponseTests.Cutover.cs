@@ -64,12 +64,12 @@ public sealed partial class RangeServingResponseTests
         static CatalogGroupPlacement Placement(Guid group, ulong index)
         {
             var plan = new CatalogGroupPlan(Guid.NewGuid(), group, "a", ["a", "b", "c"]);
-            return new(plan, index, new CatalogGroupProof(group, plan.OperationId, 2, 2, 1), index + 1);
+            return new CatalogGroupPlacement(plan, index, new CatalogGroupProof(group, plan.OperationId, 2, 2, 1), index + 1);
         }
 
         static CatalogNodeIdentity Node(string name)
         {
-            return new(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+            return new CatalogNodeIdentity(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
         }
     }
 
@@ -176,7 +176,7 @@ public sealed partial class RangeServingResponseTests
             _ = await source.ApplySetAsync(source.Set(_companion, 10), 2, 0, _token);
             if (_hit)
                 _ = await source.ApplySetAsync(source.Set(Key, 11), 3, 0, _token);
-            Decide(new(RangeCatalogAction.Reserve, _state.Revision, _change));
+            Decide(new RangeCatalogCommand(RangeCatalogAction.Reserve, _state.Revision, _change));
         }
 
         private async Task<RangeTransferRecord> FreezeAsync(ResponseLog source, ReplicaLogRecord atomic, string? prior)
@@ -222,10 +222,10 @@ public sealed partial class RangeServingResponseTests
                 export.Length,
                 async (sequence, data, digest, ct) =>
                 {
-                    _ = await target.TransferAsync(new(_identity, default, RangeTransferStep.Chunk, freeze.Position, sequence, digest, data), ct);
+                    _ = await target.TransferAsync(new RangeTransferRecord(_identity, default, RangeTransferStep.Chunk, freeze.Position, sequence, digest, data), ct);
                 },
                 _token);
-            var seal = await target.TransferAsync(new(_identity, default, RangeTransferStep.Seal, freeze.Position, manifest.Count, manifest.Digest), _token);
+            var seal = await target.TransferAsync(new RangeTransferRecord(_identity, default, RangeTransferStep.Seal, freeze.Position, manifest.Count, manifest.Digest), _token);
             Decide(RangeHandoffProgress.CatalogStep(_state, _identity, freeze, seal, manifest));
             var activation = await target.TransferAsync(RangeHandoffProgress.ParticipantStep(_state, _identity, freeze, seal), _token);
             _ = await Assert.That(Covers(target.Prefix, Key)).IsFalse();
@@ -325,7 +325,7 @@ public sealed partial class RangeServingResponseTests
 
         internal RangeServingPrefix Prefix
         {
-            get => _prefix ?? Squirix.Server.Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
+            get => _prefix ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
             private set => _prefix = value;
         }
 
@@ -371,7 +371,7 @@ public sealed partial class RangeServingResponseTests
             var voting = new ReplicaVotingConfiguration(3, 7, 7);
             _ = await CommitAsync(ReplicaVotingRecordCodec.Encode(new ReplicaVotingRecord(1, 1, [.. Members], in voting)), token);
             await AppliedAsync(token);
-            var seed = Image(_group, new(1, 1), routes, []);
+            var seed = Image(_group, new HandoffLogPosition(1, 1), routes, []);
             Func<ulong, ReadOnlyMemory<byte>> capture = _ => seed.Pack();
             foreach (IFollowerLog log in _logs)
             {
@@ -407,7 +407,7 @@ public sealed partial class RangeServingResponseTests
                 DateTime.UnixEpoch.Ticks,
                 0);
             _ = await CommitAsync(ReplicaLogCodec.Encode(in noop), token);
-            Prefix = await Participant.RestoreAsync(_logs[_leader], Index, token) ?? Squirix.Server.Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
+            Prefix = await Participant.RestoreAsync(_logs[_leader], Index, token) ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
             await AppliedAsync(token);
             _ = await Assert.That(_trace.Establish(_group, Term, 1, in Voters[_leader], Voters)).IsTrue();
         }
@@ -472,7 +472,7 @@ public sealed partial class RangeServingResponseTests
             _ = await Assert.That(local.Success).IsTrue();
             _ = await Assert.That((await _logs[_leader].GetStatusAsync(token)).CommitIndex).IsLessThan(record.LogIndex);
             var item = Write(_group, Term, 1, 4, record.LogIndex, record.OperationId, "12");
-            _ = await Assert.That(_trace.Apply(item, in Voters[_leader], [new(item, Voters[_leader], local.CurrentTerm, local.Success)])).IsFalse();
+            _ = await Assert.That(_trace.Apply(item, in Voters[_leader], [new RangeResponseReply(item, Voters[_leader], local.CurrentTerm, local.Success)])).IsFalse();
             return item;
         }
 
@@ -481,7 +481,7 @@ public sealed partial class RangeServingResponseTests
             var entry = await CommitAsync(Participant.PrepareMutation(in record), token);
             Prefix = await Participant.ApplyMutationAsync(entry, _cache, null, token);
             await AppliedAsync(token);
-            var decoded = RangeMutationCodec.Read(entry.Payload, new(entry.LogIndex, entry.Term), out var authority);
+            var decoded = RangeMutationCodec.Read(entry.Payload, new HandoffLogPosition(entry.LogIndex, entry.Term), out var authority);
             var key = Encoding.UTF8.GetString(decoded.KeyPayload.Span);
             var receipt = Prefix.Image.Receipts[^1];
             _ = await Assert.That(receipt.OperationId).IsEqualTo(decoded.OperationId);
@@ -500,7 +500,7 @@ public sealed partial class RangeServingResponseTests
                 Lookup(key, token));
             var votes = new RangeResponseReply[_logs.Length];
             for (var i = 0; i < votes.Length; i++)
-                votes[i] = new(round, Voters[i], _responses[i].CurrentTerm, _responses[i].Success);
+                votes[i] = new RangeResponseReply(round, Voters[i], _responses[i].CurrentTerm, _responses[i].Success);
             _ = await Assert.That(_trace.Apply(round, in Voters[_leader], votes)).IsTrue();
             _ = await Assert.That(_trace.Acknowledge(round)).IsTrue();
             return round;

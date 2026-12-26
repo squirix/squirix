@@ -24,17 +24,16 @@ public sealed class RangeGeometryTraceTests
         {
             var history = PausedTransfer(cut);
             _ = await Assert.That(Valid(history)).IsEqualTo(cut > 2);
-            if (cut == 2)
+            if (cut != 2)
+                continue;
+            history.Insert(5, new RangeGeometryEvent(6, GeometryStep.Resume, Catalog, 1, Term: 2, Applied: 4));
+            for (var i = 6; i < history.Count; i++)
             {
-                history.Insert(5, new(6, GeometryStep.Resume, Catalog, 1, Term: 2, Applied: 4));
-                for (var i = 6; i < history.Count; i++)
-                {
-                    var item = history[i];
-                    history[i] = item with { Sequence = i + 1, Applied = item.Group == Catalog ? item.Applied + 1 : item.Applied };
-                }
-
-                _ = await Assert.That(Valid(history)).IsTrue();
+                var item = history[i];
+                history[i] = item with { Sequence = i + 1, Applied = item.Group == Catalog ? item.Applied + 1 : item.Applied };
             }
+
+            _ = await Assert.That(Valid(history)).IsTrue();
         }
     }
 
@@ -48,8 +47,8 @@ public sealed class RangeGeometryTraceTests
             {
                 var history = Transfer();
                 var watermark = Watermark(history, stopped, cut);
-                history.Insert(cut, new(0, GeometryStep.Crash, stopped, 1));
-                history.Insert(cut + 1, new(0, GeometryStep.Recover, stopped, 1, Term: 2, Applied: watermark, Recoverable: true));
+                history.Insert(cut, new RangeGeometryEvent(0, GeometryStep.Crash, stopped, 1));
+                history.Insert(cut + 1, new RangeGeometryEvent(0, GeometryStep.Recover, stopped, 1, Term: 2, Applied: watermark, Recoverable: true));
                 var trace = new RangeGeometryTrace([Whole]);
                 await CheckElectionAsync(history, trace, stopped, cut);
 
@@ -72,16 +71,16 @@ public sealed class RangeGeometryTraceTests
         _ = await Assert.That(Valid(events)).IsTrue();
         _ = await Assert.That(RangeGeometryTrace.Replay([Whole], events, events.Count + 1, true)).IsFalse();
         foreach (var invalid in new[]
-        {
-            events[3] with { Sequence = 6 },
-            events[3] with { Plan = Move with { Attempt = Id(8) } },
-            events[4] with { Recoverable = false },
-            events[5] with { Group = Target, Applied = 2 },
-            events[6] with { Step = GeometryStep.Abort, Group = Catalog, Applied = 3 },
-            events[6] with { Step = GeometryStep.Reconfigure },
-            events[7] with { Step = GeometryStep.Serve, Group = Source, Applied = 1, Authority = Whole },
-            events[8] with { Step = GeometryStep.Retire, CatalogTerm = 1, CatalogIndex = 6 },
-        })
+                 {
+                     events[3] with { Sequence = 6 },
+                     events[3] with { Plan = Move with { Attempt = Id(8) } },
+                     events[4] with { Recoverable = false },
+                     events[5] with { Group = Target, Applied = 2 },
+                     events[6] with { Step = GeometryStep.Abort, Group = Catalog, Applied = 3 },
+                     events[6] with { Step = GeometryStep.Reconfigure },
+                     events[7] with { Step = GeometryStep.Serve, Group = Source, Applied = 1, Authority = Whole },
+                     events[8] with { Step = GeometryStep.Retire, CatalogTerm = 1, CatalogIndex = 6 },
+                 })
         {
             var trace = new RangeGeometryTrace([Whole]);
             for (var i = 0; i < invalid.Sequence - 1; i++)
@@ -101,12 +100,12 @@ public sealed class RangeGeometryTraceTests
 
         _ = await Assert.That(trace.Observe(events[5] with { Step = GeometryStep.Abort })).IsTrue();
         _ = await Assert.That(trace.CanServe(in Whole)).IsFalse();
-        _ = await Assert.That(trace.Observe(new(7, GeometryStep.Unfreeze, Source, 1, Move, Term: 1, Applied: 2))).IsTrue();
+        _ = await Assert.That(trace.Observe(new RangeGeometryEvent(7, GeometryStep.Unfreeze, Source, 1, Move, Term: 1, Applied: 2))).IsTrue();
         _ = await Assert.That(trace.CanServe(in Whole)).IsTrue();
         _ = await Assert.That(trace.Observe(events[2] with { Sequence = 8, Applied = 3 })).IsFalse();
-        _ = await Assert.That(trace.Observe(new(8, GeometryStep.Finish, Catalog, 1, Move, Term: 1, Applied: 5))).IsTrue();
-        _ = await Assert.That(trace.Observe(new(9, GeometryStep.Retire, Target, 1, CatalogTerm: 1, CatalogIndex: 6))).IsTrue();
-        _ = await Assert.That(trace.Observe(new(10, GeometryStep.Create, Target, 1, CatalogTerm: 1, CatalogIndex: 7))).IsFalse();
+        _ = await Assert.That(trace.Observe(new RangeGeometryEvent(8, GeometryStep.Finish, Catalog, 1, Move, Term: 1, Applied: 5))).IsTrue();
+        _ = await Assert.That(trace.Observe(new RangeGeometryEvent(9, GeometryStep.Retire, Target, 1, CatalogTerm: 1, CatalogIndex: 6))).IsTrue();
+        _ = await Assert.That(trace.Observe(new RangeGeometryEvent(10, GeometryStep.Create, Target, 1, CatalogTerm: 1, CatalogIndex: 7))).IsFalse();
     }
 
     /// <summary>Split and merge preserve exact coverage even at the last finite hash.</summary>
@@ -121,7 +120,8 @@ public sealed class RangeGeometryTraceTests
             var merged = Whole with { Id = Id(9), Epoch = 3 };
             var merge = new GeometryPlan(Id(10), GeometryAction.Merge, left, right, merged, null, 1, 1);
             var trace = new RangeGeometryTrace([Whole]);
-            _ = await Assert.That(trace.Observe(new(1, GeometryStep.Reserve, Catalog, 1, split with { Right = right with { Start = 0 } }, Term: 1, Applied: 1))).IsFalse();
+            _ = await Assert.That(trace.Observe(new RangeGeometryEvent(1, GeometryStep.Reserve, Catalog, 1, split with { Right = right with { Start = 0 } }, Term: 1, Applied: 1)))
+                            .IsFalse();
             var seq = 0;
             foreach (var plan in new[] { split, merge })
                 foreach (var step in new[] { GeometryStep.Reserve, GeometryStep.Fence, GeometryStep.Decide, GeometryStep.Activate, GeometryStep.Release, GeometryStep.Finish })
@@ -129,11 +129,10 @@ public sealed class RangeGeometryTraceTests
                     var group = step is GeometryStep.Reserve or GeometryStep.Decide or GeometryStep.Finish ? Catalog : Source;
                     var item = new RangeGeometryEvent(++seq, step, group, 1, plan, Term: 1, Applied: ulong.CreateChecked(seq), Recoverable: true);
                     _ = await Assert.That(trace.Observe(item)).IsTrue();
-                    if (step == GeometryStep.Decide)
-                    {
-                        _ = await Assert.That(trace.CanServe(plan.Parent)).IsFalse();
-                        _ = await Assert.That(trace.CanServe(plan.Successor)).IsFalse();
-                    }
+                    if (step != GeometryStep.Decide)
+                        continue;
+                    _ = await Assert.That(trace.CanServe(plan.Parent)).IsFalse();
+                    _ = await Assert.That(trace.CanServe(plan.Successor)).IsFalse();
                 }
 
             _ = await Assert.That(trace.CanServe(in merged)).IsTrue();
@@ -151,21 +150,21 @@ public sealed class RangeGeometryTraceTests
         for (var i = 0; i < 6; i++)
             _ = await Assert.That(trace.Observe(steps[i])).IsTrue();
 
-        _ = await Assert.That(trace.Observe(new(7, GeometryStep.Crash, Source, 1))).IsTrue();
+        _ = await Assert.That(trace.Observe(new RangeGeometryEvent(7, GeometryStep.Crash, Source, 1))).IsTrue();
         _ = await Assert.That(trace.Observe(steps[6] with { Sequence = 8 })).IsTrue();
         _ = await Assert.That(trace.Observe(steps[7] with { Sequence = 9 })).IsTrue();
         _ = await Assert.That(trace.Observe(steps[10] with { Sequence = 10 })).IsTrue();
-        _ = await Assert.That(trace.Observe(new(11, GeometryStep.Recover, Source, 1, Term: 2, Applied: 1, Recoverable: true))).IsTrue();
+        _ = await Assert.That(trace.Observe(new RangeGeometryEvent(11, GeometryStep.Recover, Source, 1, Term: 2, Applied: 1, Recoverable: true))).IsTrue();
         _ = await Assert.That(trace.CanServe(in Whole)).IsFalse();
-        _ = await Assert.That(trace.Observe(new(12, GeometryStep.Crash, Catalog, 1))).IsTrue();
+        _ = await Assert.That(trace.Observe(new RangeGeometryEvent(12, GeometryStep.Crash, Catalog, 1))).IsTrue();
         _ = await Assert.That(trace.Observe(steps[8] with { Sequence = 13, Term = 2 })).IsTrue();
         _ = await Assert.That(trace.Observe(steps[9] with { Sequence = 14 })).IsFalse();
-        _ = await Assert.That(trace.Observe(new(14, GeometryStep.Create, Id(19), 1, CatalogTerm: 1, CatalogIndex: 6))).IsFalse();
-        _ = await Assert.That(trace.Observe(new(14, GeometryStep.Recover, Catalog, 1, Term: 2, Applied: 5, Recoverable: true))).IsTrue();
+        _ = await Assert.That(trace.Observe(new RangeGeometryEvent(14, GeometryStep.Create, Id(19), 1, CatalogTerm: 1, CatalogIndex: 6))).IsFalse();
+        _ = await Assert.That(trace.Observe(new RangeGeometryEvent(14, GeometryStep.Recover, Catalog, 1, Term: 2, Applied: 5, Recoverable: true))).IsTrue();
         var reverse = Move with { Attempt = Id(22), Parent = Moved, Successor = Whole with { Id = Id(23), Epoch = 3 } };
-        _ = await Assert.That(trace.Observe(new(15, GeometryStep.Reserve, Catalog, 1, reverse, Term: 2, Applied: 6))).IsFalse();
+        _ = await Assert.That(trace.Observe(new RangeGeometryEvent(15, GeometryStep.Reserve, Catalog, 1, reverse, Term: 2, Applied: 6))).IsFalse();
         _ = await Assert.That(trace.Observe(steps[9] with { Sequence = 15, Term = 2 })).IsTrue();
-        _ = await Assert.That(trace.Observe(new(16, GeometryStep.Reserve, Catalog, 1, reverse, Term: 2, Applied: 7))).IsTrue();
+        _ = await Assert.That(trace.Observe(new RangeGeometryEvent(16, GeometryStep.Reserve, Catalog, 1, reverse, Term: 2, Applied: 7))).IsTrue();
     }
 
     /// <summary>A grant cannot reach a different decision or become spendable ahead of its activation.</summary>
@@ -189,19 +188,19 @@ public sealed class RangeGeometryTraceTests
         ];
 
         _ = await Assert.That(Replay()).IsTrue();
-        history[5] = new(steps[5], grant, RangeGrantStep.Commit, RangeGrantStep.Credit);
+        history[5] = new OccupiedBoundary(steps[5], grant, RangeGrantStep.Commit, RangeGrantStep.Credit);
         _ = await Assert.That(Replay()).IsFalse();
-        history[5] = new(steps[5], grant with { Attempt = Id(22) }, RangeGrantStep.Commit);
+        history[5] = new OccupiedBoundary(steps[5], grant with { Attempt = Id(22) }, RangeGrantStep.Commit);
         _ = await Assert.That(Replay()).IsFalse();
-        history[5] = new(steps[5] with { Step = GeometryStep.Abort }, grant, RangeGrantStep.Commit);
-        history[6] = new(new(7, GeometryStep.Unfreeze, Source, 1, Move, Term: 1, Applied: 2), grant, RangeGrantStep.Credit);
-        history[7] = new(new(8, GeometryStep.Finish, Catalog, 1, Move, Term: 1, Applied: 5), null);
+        history[5] = new OccupiedBoundary(steps[5] with { Step = GeometryStep.Abort }, grant, RangeGrantStep.Commit);
+        history[6] = new OccupiedBoundary(new RangeGeometryEvent(7, GeometryStep.Unfreeze, Source, 1, Move, Term: 1, Applied: 2), grant, RangeGrantStep.Credit);
+        history[7] = new OccupiedBoundary(new RangeGeometryEvent(8, GeometryStep.Finish, Catalog, 1, Move, Term: 1, Applied: 5), null);
         history = history[..8];
         _ = await Assert.That(Replay()).IsFalse();
-        history[5] = new(history[5].Geometry, grant, RangeGrantStep.Abort);
-        history[6] = new(history[6].Geometry, null);
+        history[5] = new OccupiedBoundary(history[5].Geometry, grant, RangeGrantStep.Abort);
+        history[6] = new OccupiedBoundary(history[6].Geometry, null);
         _ = await Assert.That(Replay()).IsFalse();
-        history[6] = new(history[6].Geometry, grant, RangeGrantStep.Refund);
+        history[6] = new OccupiedBoundary(history[6].Geometry, grant, RangeGrantStep.Refund);
         _ = await Assert.That(Replay()).IsTrue();
         return;
 
@@ -241,7 +240,15 @@ public sealed class RangeGeometryTraceTests
         var history = Transfer();
         var expected = new RangeTraceManifest(Id(81), Id(82), "candidate", history.Count, "lost-reply");
         var frames = history.ConvertAll(item => new RangeTraceFrame<RangeGeometryEvent>(
-            1, expected.Cluster, expected.Run, expected.Revision, int.CreateChecked(item.Sequence), Move.Attempt, "key-id", item.Sequence == 3 ? expected.RequiredFault : null, item));
+            1,
+            expected.Cluster,
+            expected.Run,
+            expected.Revision,
+            int.CreateChecked(item.Sequence),
+            Move.Attempt,
+            "key-id",
+            item.Sequence == 3 ? expected.RequiredFault : null,
+            item));
 
         _ = await Assert.That(Replay()).IsNull();
         var third = frames[2];
@@ -288,9 +295,9 @@ public sealed class RangeGeometryTraceTests
                 index = history[i].Applied;
         }
 
-        history.Insert(cut, new(0, GeometryStep.Pause, Catalog, 1, Term: 1, Applied: index + 1));
-        history.Insert(cut + 1, new(0, GeometryStep.Crash, Catalog, 1));
-        history.Insert(cut + 2, new(0, GeometryStep.Recover, Catalog, 1, Term: 2, Applied: index + 1, Recoverable: true));
+        history.Insert(cut, new RangeGeometryEvent(0, GeometryStep.Pause, Catalog, 1, Term: 1, Applied: index + 1));
+        history.Insert(cut + 1, new RangeGeometryEvent(0, GeometryStep.Crash, Catalog, 1));
+        history.Insert(cut + 2, new RangeGeometryEvent(0, GeometryStep.Recover, Catalog, 1, Term: 2, Applied: index + 1, Recoverable: true));
         for (var i = cut; i < history.Count; i++)
         {
             var item = history[i] with { Sequence = i + 1 };

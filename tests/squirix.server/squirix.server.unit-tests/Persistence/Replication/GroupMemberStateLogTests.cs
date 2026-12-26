@@ -113,7 +113,7 @@ public sealed class GroupMemberStateLogTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-member-state-earlier");
         _ = Directory.CreateDirectory(GroupStoragePaths.GetGroupDirectory(dir, GroupId));
         var path = GroupStoragePaths.GetMetadataPath(dir, GroupId);
-        var image = GroupMemberStateCodecTests.EarlierImage();
+        var image = EarlierGroupMemberState.EarlierImage();
         await File.WriteAllBytesAsync(path, image, cancellationToken);
 
         await using var log = OpenLog(dir);

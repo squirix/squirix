@@ -209,7 +209,7 @@ public sealed class RangeVolumeHostingTests
 
         static CatalogNodeIdentity Node(string name)
         {
-            return new(
+            return new CatalogNodeIdentity(
             name,
             Guid.NewGuid(),
             new Uri($"https://{name}.example:5100"),
@@ -219,7 +219,7 @@ public sealed class RangeVolumeHostingTests
 
         static RangePlacementBudgetHost Host(CatalogNodeIdentity node)
         {
-            return new(
+            return new RangePlacementBudgetHost(
                 node.NodeId,
                 node.Incarnation,
                 node.NodeId,
@@ -227,9 +227,9 @@ public sealed class RangeVolumeHostingTests
                 true,
                 64,
                 32,
-                new(100, 100, 100, 100, 100),
+                new RangePlacementResources(100, 100, 100, 100, 100),
                 default,
-                new(1, 1, 1, 1, 1));
+                new RangePlacementResources(1, 1, 1, 1, 1));
         }
     }
 }

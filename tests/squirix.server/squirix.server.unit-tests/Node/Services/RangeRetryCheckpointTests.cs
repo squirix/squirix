@@ -37,7 +37,7 @@ public sealed class RangeRetryCheckpointTests
         _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(bytes.AsSpan(0, bytes.Length - 4), out var pending)).IsTrue();
         var retained = RangeReceiptBudget.Of([first]);
         _ = await Assert.That(pending).IsEqualTo(retained);
-        var batch = retained.Add(pending).Add(new(1, RangeRetryCheckpoint.Measure(in first)));
+        var batch = retained.Add(pending).Add(new RangeReceiptBudget(1, RangeRetryCheckpoint.Measure(in first)));
         _ = await Assert.That(batch.Fits(retained.Bytes * 3, 3)).IsTrue();
         _ = await Assert.That(batch.Fits((retained.Bytes * 3) - 1, 3)).IsFalse();
         _ = await Assert.That(batch.Fits(retained.Bytes * 3, 2)).IsFalse();
@@ -74,7 +74,7 @@ public sealed class RangeRetryCheckpointTests
         RangeRejectionFloor[] gap = [new(0, 1, 0), new(2, End, 1)];
         _ = await Assert.That(RangeRejectionFloor.Allows(gap, 1, Operation)).IsFalse();
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(gap, static input => RangeRejectionFloor.Slice(input, 0, End));
-        _ = await Assert.That(static () => RangeRetryCheckpoint.Pack([new(0, 2, 0), new(1, End, 1)], [])).Throws<InvalidDataException>();
+        _ = await Assert.That(static () => RangeRetryCheckpoint.Pack([new RangeRejectionFloor(0, 2, 0), new RangeRejectionFloor(1, End, 1)], [])).Throws<InvalidDataException>();
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(gap, static input => RangeRetryCheckpoint.Pack(input, [Receipt(), Receipt()]));
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(gap, static input => RangeRetryCheckpoint.Pack(input, [Receipt() with { ResolvedUtc = null }]));
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(gap, static input => RangeRetryCheckpoint.Pack(input, [Receipt() with { RoutingKey = new byte[] { 0xff } }]));
@@ -84,7 +84,7 @@ public sealed class RangeRetryCheckpointTests
     [Test]
     public async Task CorruptSectionsFailAtomically()
     {
-        var bytes = RangeRetryCheckpoint.Pack([new(0, End, 5)], [Receipt()]);
+        var bytes = RangeRetryCheckpoint.Pack([new RangeRejectionFloor(0, End, 5)], [Receipt()]);
         for (var length = 0; length < bytes.Length; length++)
         {
             _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(bytes.AsSpan(0, length), out var floors, out var records)).IsFalse();
@@ -123,7 +123,7 @@ public sealed class RangeRetryCheckpointTests
     [Test]
     public async Task HeaderMustDescribeExactSections()
     {
-        var original = RangeRetryCheckpoint.Pack([new(0, 1, 10), new(1, End, 20)], [Receipt()]);
+        var original = RangeRetryCheckpoint.Pack([new RangeRejectionFloor(0, 1, 10), new RangeRejectionFloor(1, End, 20)], [Receipt()]);
         foreach (var field in new[] { 1, 5, 9, 13 })
             foreach (var delta in new[] { -1, 1 })
             {
@@ -178,13 +178,13 @@ public sealed class RangeRetryCheckpointTests
                 replay.ReserveReceipts(id.Attempt, budget);
                 replay = replay.Fork();
                 entries.Add(42, new FollowerLogEntry(42, 3, new byte[] { 0 }));
-                replay.CompletePrefix(new(42, 3));
+                replay.CompletePrefix(new HandoffLogPosition(42, 3));
             }
 
             digest = ReplicaTargetStageDigest.Extend(digest, record.Digest);
         }
 
-        var seal = new RangeTransferRecord(id, new(45, 3), RangeTransferStep.Seal, cut, 3, digest, Seal: new(45, 3));
+        var seal = new RangeTransferRecord(id, new HandoffLogPosition(45, 3), RangeTransferStep.Seal, cut, 3, digest, Seal: new HandoffLogPosition(45, 3));
         var reads = 0;
         _ = await Assert.That(await RangeParticipantStage.VerifyReceiptsAsync(replay, seal, ReadAsync, token)).IsEqualTo(!understate);
         _ = await Assert.That(reads).IsEqualTo(3);

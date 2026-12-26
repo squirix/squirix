@@ -16,8 +16,8 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantMutationTests;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeMutationSetup;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
@@ -43,11 +43,11 @@ public sealed partial class RangeParticipantGrantTests
         var donor = Source with { GroupId = RangeGroupAllocation.InitialGroupId(ClusterId, 0) };
         var recipient = RangeGroupAllocation.InitialGroupId(ClusterId, 1);
         var intent = new RangeGrantIntent(Guid.NewGuid(), "cache", donor.GroupId, recipient, refuse ? 3 : 1, 1, 1, 0, 0);
-        var reservation = new RangeGrantDecision(intent, new(7, 2));
+        var reservation = new RangeGrantDecision(intent, new HandoffLogPosition(7, 2));
         var proof = reservation;
         var state = Catalog(new RangeDecision(Change, 6));
         var ranges = state.Ranges!;
-        var metadata = ranges.Metadata with { Decisions = [], NamespaceQuota = new(4, 2) };
+        var metadata = ranges.Metadata with { Decisions = [], NamespaceQuota = new RangeNamespaceQuota(4, 2) };
         var first = new HandoffLogPosition(2, 2);
         var last = new HandoffLogPosition(3, 2);
         await GrantChecks.ReserveGrantAsync(root, donor, Participant, proof, (refuse, compact), token);
@@ -58,7 +58,7 @@ public sealed partial class RangeParticipantGrantTests
             var participant = Participant();
             var restored = await participant.RestoreAsync(log, 2, token);
             _ = await Assert.That(RangeGrantEffects.Result(restored!.Image, reservation)).IsEqualTo(new RangeGrantResult(intent.Attempt, donor.GroupId, first, refuse));
-            proof = proof with { Decision = new(8, 2), DonorResult = first, Aborted = refuse };
+            proof = proof with { Decision = new HandoffLogPosition(8, 2), DonorResult = first, Aborted = refuse };
             if (!refuse)
                 proof = await GrantChecks.CreditAsync(recipient, proof, intent);
 
@@ -75,7 +75,7 @@ public sealed partial class RangeParticipantGrantTests
         var recovered = await Participant().RestoreAsync(durable, 3, token);
         var image = RangeGroupImage.Unpack(recovered!.Image.Pack());
         await GrantChecks.VerifyGrantAsync(image, settlement, reservation, (intent.Attempt, donor.GroupId, refuse), Current());
-        proof = proof with { DonorResult = new(2, 1) };
+        proof = proof with { DonorResult = new HandoffLogPosition(2, 1) };
         _ = await Assert.That(RangeGrantEffects.MatchesCatalog(image, Current())).IsFalse();
         return;
 
@@ -86,7 +86,7 @@ public sealed partial class RangeParticipantGrantTests
 
         RangeParticipant Participant()
         {
-            return new(ClusterId, donor.GroupId, Current, payload, static (_, _) => throw new InvalidOperationException("A grant cannot activate data."));
+            return new RangeParticipant(ClusterId, donor.GroupId, Current, payload, static (_, _) => throw new InvalidOperationException("A grant cannot activate data."));
         }
     }
 
@@ -95,7 +95,7 @@ public sealed partial class RangeParticipantGrantTests
     public async Task GrantCannotSpendLiveChargeOrUndoRefusal()
     {
         var intent = new RangeGrantIntent(Guid.NewGuid(), "cache", Source.GroupId, Target.GroupId, 2, 1, 1, 0, 0);
-        var proof = new RangeGrantDecision(intent, new(7, 2));
+        var proof = new RangeGrantDecision(intent, new HandoffLogPosition(7, 2));
         var grant = new RangeGrantState("cache", 1, 4, 2, 2, 1, []);
         var image = Image(Source) with
         {
@@ -103,21 +103,21 @@ public sealed partial class RangeParticipantGrantTests
             Grants = [grant with { Keys = grant.Keys.Add("gone") }],
         };
         var prefix = new RangeServingPrefix(image);
-        var refused = RangeGrantEffects.Prepare(image, proof, new(2, 2));
+        var refused = RangeGrantEffects.Prepare(image, proof, new HandoffLogPosition(2, 2));
         _ = await Assert.That(refused.Refused).IsTrue();
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((prefix, refused), static input => RangeGrantEffects.Apply(input.prefix, input.refused with { Refused = false }));
         var earlier = RangeGrantEffects.Apply(prefix, refused);
         var removal = Removal(3);
-        var freed = RangeCharges.Apply(earlier.Image, in removal, ReplicaEffectKind.Delete) with { Applied = new(3, 2) };
+        var freed = RangeCharges.Apply(earlier.Image, in removal, ReplicaEffectKind.Delete) with { Applied = new HandoffLogPosition(3, 2) };
         var recovered = new RangeServingPrefix(RangeGroupImage.Unpack(freed.Pack()));
         _ = await Assert.That(recovered.Image.Grants[0].Charged).IsEqualTo(0);
         _ = await Assert.That(recovered.Image.Grants[0].Effective).IsEqualTo(2);
         _ = await Assert.That(RangeGrantEffects.Result(recovered.Image, proof))
             .IsEqualTo(new RangeGrantResult(intent.Attempt, Source.GroupId, refused.Position, true));
-        var retry = RangeGrantEffects.Prepare(recovered.Image, proof, new(4, 3));
+        var retry = RangeGrantEffects.Prepare(recovered.Image, proof, new HandoffLogPosition(4, 3));
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((recovered, retry), static input => RangeGrantEffects.Apply(input.recovered, input.retry));
-        var forged = proof with { Decision = new(8, 2), DonorResult = refused.Position, Credit = new(2, 2), CreditedAt = 9 };
-        var settlement = RangeGrantEffects.Prepare(recovered.Image, forged, new(4, 3));
+        var forged = proof with { Decision = new HandoffLogPosition(8, 2), DonorResult = refused.Position, Credit = new HandoffLogPosition(2, 2), CreditedAt = 9 };
+        var settlement = RangeGrantEffects.Prepare(recovered.Image, forged, new HandoffLogPosition(4, 3));
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((recovered, settlement), static input => RangeGrantEffects.Apply(input.recovered, input.settlement));
     }
 
@@ -125,7 +125,7 @@ public sealed partial class RangeParticipantGrantTests
     [Test]
     public async Task GrantHistoryRespectsOccupiedLogOrder()
     {
-        var occupied = new RangeOccupiedMove(Guid.NewGuid(), new(2, 2), RangeTransferStep.Activate, 1);
+        var occupied = new RangeOccupiedMove(Guid.NewGuid(), new HandoffLogPosition(2, 2), RangeTransferStep.Activate, 1);
         var move = new RangeGrantOperation(
             Guid.NewGuid(),
             Source.GroupId,
@@ -134,14 +134,14 @@ public sealed partial class RangeParticipantGrantTests
             0,
             1,
             null,
-            new(8, 2),
+            new HandoffLogPosition(8, 2),
             null,
-            new(3, 2),
+            new HandoffLogPosition(3, 2),
             null,
-            new(9, 2),
+            new HandoffLogPosition(9, 2),
             false,
-            new(10, 4),
-            new(4, 2));
+            new HandoffLogPosition(10, 4),
+            new HandoffLogPosition(4, 2));
         var grant = new RangeGrantState("cache", 1, 1, 0, 0, 0, [move]) { Occupied = [occupied] };
         var prefix = new HandoffLogPosition(5, 2);
         var bytes = RangeGrantCheckpoint.Pack(Source.GroupId, prefix, [grant]);
@@ -165,16 +165,16 @@ public sealed partial class RangeParticipantGrantTests
             0,
             1,
             "key",
-            new(10, 2),
-            new(1, 1),
-            new(2, 1),
-            new(3, 1),
-            new(11, 2),
+            new HandoffLogPosition(10, 2),
+            new HandoffLogPosition(1, 1),
+            new HandoffLogPosition(2, 1),
+            new HandoffLogPosition(3, 1),
+            new HandoffLogPosition(11, 2),
             false,
-            new(4, 2),
-            new(8, 3));
+            new HandoffLogPosition(4, 2),
+            new HandoffLogPosition(8, 3));
         var grant = new RangeGrantState("cache", 1, 1, 0, 1, 0, [move]);
-        var image = Image(Target) with { Applied = new(9, 3), Quota = new RangeQuotaShare(1, 0), Grants = [grant] };
+        var image = Image(Target) with { Applied = new HandoffLogPosition(9, 3), Quota = new RangeQuotaShare(1, 0), Grants = [grant] };
         var catalog = Catalog(new RangeDecision(Change, 6));
         var section = RangeGrantCheckpoint.Pack(Target.GroupId, image.Applied, image.Grants);
         _ = await Assert.That(RangeGrantCheckpoint.Unpack(Target.GroupId, image.Applied, section)[0].Effective).IsEqualTo(1);
@@ -190,7 +190,7 @@ public sealed partial class RangeParticipantGrantTests
     {
         var intent = new RangeGrantIntent(Guid.NewGuid(), "cache", Source.GroupId, Target.GroupId, 1, 1, 1, 0, 0);
         var command = new RangeCatalogCommand(RangeCatalogAction.Grant, 6, Grant: intent);
-        var record = new RangeGrantRecord(ClusterId, new(intent, new(7, 2)), false, new(2, 2));
+        var record = new RangeGrantRecord(ClusterId, new RangeGrantDecision(intent, new HandoffLogPosition(7, 2)), false, new HandoffLogPosition(2, 2));
         _ = await Assert.That(command.HasShape()).IsTrue();
         _ = await Assert.That(RangeGrantRecord.Decode(record.Encode())).IsEqualTo(record);
         foreach (var invalid in new[]
@@ -259,17 +259,17 @@ public sealed partial class RangeParticipantGrantTests
 
         internal static async Task<RangeGrantDecision> CreditAsync(Guid recipient, RangeGrantDecision proof, RangeGrantIntent intent)
         {
-            var target = new RangeServingPrefix(new RangeGroupImage(ClusterId, recipient, 1, new(1, 1), [], [], [], [])
+            var target = new RangeServingPrefix(new RangeGroupImage(ClusterId, recipient, 1, new HandoffLogPosition(1, 1), [], [], [], [])
             {
                 Quota = new RangeQuotaShare(4, 2),
             });
-            var credit = RangeGrantEffects.Prepare(target.Image, proof, new(2, 3));
+            var credit = RangeGrantEffects.Prepare(target.Image, proof, new HandoffLogPosition(2, 3));
             var credited = RangeGrantEffects.Apply(target, RangeGrantRecord.Decode(credit.Encode()));
             var saved = new RangeServingPrefix(RangeGroupImage.Unpack(credited.Image.Pack()));
             _ = await Assert.That(saved.Image.Grants[0].Effective).IsEqualTo(3);
             _ = await Assert.That(RangeGrantEffects.Result(saved.Image, proof))
                 .IsEqualTo(new RangeGrantResult(intent.Attempt, recipient, credit.Position, false));
-            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((saved, credit), static input => RangeGrantEffects.Apply(input.saved, input.credit with { Position = new(3, 3) }));
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((saved, credit), static input => RangeGrantEffects.Apply(input.saved, input.credit with { Position = new HandoffLogPosition(3, 3) }));
             return proof with { Credit = credit.Position, CreditedAt = 9 };
         }
 

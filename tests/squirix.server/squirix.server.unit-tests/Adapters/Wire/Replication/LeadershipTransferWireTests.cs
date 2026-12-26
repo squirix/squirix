@@ -19,7 +19,7 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
     [Test]
     public async Task ReadyLogAloneCannotTriggerTransfer(CancellationToken token)
     {
-        await using var follower = await SquirixReplicationFollowerAdapterTests.CreateFollowerScopeAsync("group", true, null, null, token, true);
+        await using var follower = await FollowerAdapterHost.CreateFollowerScopeAsync("group", true, null, null, token, true);
         var h = follower.Header;
         var target = follower.Registry.StateFor(h.GroupId);
         var leader = new ReplicaGroupState(3, target.Options, target.Clock)
@@ -64,7 +64,7 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
         var intent = Guid.NewGuid();
         var active = false;
 
-        await using var follower = await SquirixReplicationFollowerAdapterTests.CreateFollowerScopeAsync(
+        await using var follower = await FollowerAdapterHost.CreateFollowerScopeAsync(
             "group", true, null, null, token, graceful, (true, Authorized));
         var h = follower.Header;
         _ = await Assert.That(follower.Registry.TryGetLog(h.GroupId, out var log)).IsTrue();
@@ -120,7 +120,7 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
     [Test]
     public async Task HintRequiresTopologyTargetAndTerm(CancellationToken cancellationToken)
     {
-        await using var follower = await SquirixReplicationFollowerAdapterTests.CreateFollowerScopeAsync("group", true, null, null, cancellationToken, true);
+        await using var follower = await FollowerAdapterHost.CreateFollowerScopeAsync("group", true, null, null, cancellationToken, true);
         var h = follower.Header;
         var append = await follower.Adapter.AppendReplicaEntriesAsync(new AppendReplicaEntriesRequest { Header = h }, follower.Context);
         _ = await Assert.That(append.Success).IsTrue();
@@ -155,7 +155,7 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
     [Test]
     public async Task HintRequiresDurableVotingIdentity(CancellationToken token)
     {
-        await using var follower = await SquirixReplicationFollowerAdapterTests.CreateFollowerScopeAsync("group", true, null, null, token, true);
+        await using var follower = await FollowerAdapterHost.CreateFollowerScopeAsync("group", true, null, null, token, true);
         var h = follower.Header;
         _ = await Assert.That(follower.Registry.TryGetLog(h.GroupId, out var log)).IsTrue();
         var voting = ReplicaVotingConfiguration.Stable(3);
@@ -190,7 +190,7 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
     [Test]
     public async Task OrdinaryPreVoteIgnoresTransferClaims(CancellationToken cancellationToken)
     {
-        await using var follower = await SquirixReplicationFollowerAdapterTests.CreateFollowerScopeAsync("group", true, null, null, cancellationToken, true);
+        await using var follower = await FollowerAdapterHost.CreateFollowerScopeAsync("group", true, null, null, cancellationToken, true);
         var h = follower.Header;
         var append = await follower.Adapter.AppendReplicaEntriesAsync(new AppendReplicaEntriesRequest { Header = h }, follower.Context);
         _ = await Assert.That(append.Success).IsTrue();

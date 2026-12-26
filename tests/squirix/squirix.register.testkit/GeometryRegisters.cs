@@ -5,7 +5,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using JetBrains.Annotations;
 using Squirix.Client;
-using Squirix.E2ETests.Fixtures;
 using Squirix.Transport;
 
 namespace Squirix.RegisterTestKit;

@@ -17,7 +17,7 @@ internal readonly record struct RangeReceiptBudget(int Count, long Bytes)
         long bytes = 0;
         foreach (ref readonly var record in records)
             bytes += RangeRetryCheckpoint.Measure(in record);
-        return new(records.Length, bytes);
+        return new RangeReceiptBudget(records.Length, bytes);
     }
 
     internal RangeReceiptBudget Add(RangeReceiptBudget other) =>

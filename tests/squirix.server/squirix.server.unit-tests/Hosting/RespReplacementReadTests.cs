@@ -36,7 +36,7 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
             await using var host = await StartWithGatedJournalAsync(gated, clock, enteredRead, cancellationToken);
             await using var writer = await host.ConnectAsync(cancellationToken);
             await using var reader = await host.ConnectAsync(cancellationToken);
-            await RespCacheTests.ExchangeAsync(writer, RespTestHost.Command("SET", "x", "old", "PX", "1000"), "+OK\r\n", cancellationToken);
+            await RespExchange.ExchangeAsync(writer, RespTestHost.Command("SET", "x", "old", "PX", "1000"), "+OK\r\n", cancellationToken);
             var native = host.Server.Services.GetRequiredService<RoutedCacheOperations<StoredValue>>();
             await RunReplacementAsync(gated, clock, native, enteredRead, (writer, reader), extendExpiration, cancellationToken);
             _ = await Assert.That(gated.Journal.AppendedOps).IsEqualTo(2);
@@ -61,7 +61,7 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
     {
         var replacement = extendExpiration ? RespTestHost.Command("SET", "x", "new", "XX", "PX", "5000") : RespTestHost.Command("SET", "x", "new", "XX");
         gated.Writer.Flush.Arm();
-        var writing = RespCacheTests.ExchangeAsync(connections.Writer, replacement, "+OK\r\n", cancellationToken);
+        var writing = RespExchange.ExchangeAsync(connections.Writer, replacement, "+OK\r\n", cancellationToken);
         try
         {
             await gated.Writer.Flush.Entered.WaitAsync(cancellationToken);

@@ -34,7 +34,7 @@ public sealed class RangeGeometryFrameTests
         [Parent with { Id = Id(6), Epoch = 2, End = 10 }, Parent with { Id = Id(7), Epoch = 2, Start = 10 }]);
 
     private static readonly RangeDecision Reserved = new(Change, 4);
-    private static readonly RangeGeometryRecord Fence = new(Cluster, Change, 4, RangeGeometryStep.Fence, new(5, 2), new(5, 2));
+    private static readonly RangeGeometryRecord Fence = new(Cluster, Change, 4, RangeGeometryStep.Fence, new HandoffLogPosition(5, 2), new HandoffLogPosition(5, 2));
 
     /// <summary>A new term may return a prior term's committed barrier. A different change may not.</summary>
     [Test]
@@ -47,13 +47,13 @@ public sealed class RangeGeometryFrameTests
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, stale, reply)).IsFalse();
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, Reserved, Frame(Reserved, Fence, 1))).IsFalse();
         var commit = Reserved with { Barrier = Fence.Position, Digest = Fence.FenceDigest(), Decision = 6, DecisionTerm = 4 };
-        var apply = Fence with { Step = RangeGeometryStep.Apply, Position = new(7, 3), Decision = new(6, 4) };
+        var apply = Fence with { Step = RangeGeometryStep.Apply, Position = new HandoffLogPosition(7, 3), Decision = new HandoffLogPosition(6, 4) };
         var applied = RoundTrip(Frame(commit, apply));
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), commit, applied)).IsTrue();
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), commit, reply)).IsFalse();
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), commit with { DecisionTerm = 5 }, applied)).IsFalse();
         var published = commit with { Published = 8, PublicationTerm = 5, Applied = apply.Position };
-        var release = apply with { Step = RangeGeometryStep.Release, Position = new(8, 3), Publication = new(8, 5) };
+        var release = apply with { Step = RangeGeometryStep.Release, Position = new HandoffLogPosition(8, 3), Publication = new HandoffLogPosition(8, 5) };
         var released = RoundTrip(Frame(published, release));
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(published), published, released)).IsTrue();
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(published), published with { Applied = release.Position }, released)).IsFalse();
@@ -81,7 +81,7 @@ public sealed class RangeGeometryFrameTests
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, reserve, response)).IsTrue();
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, reserve, RoundTrip(Frame(Reserved, Fence)))).IsFalse();
         var commit = reserve with { Barrier = fence.Position, Decision = 6, DecisionTerm = 4, Digest = fence.FenceDigest() };
-        var apply = fence with { Step = RangeGeometryStep.Apply, Position = new(7, 3), Decision = new(6, 4) };
+        var apply = fence with { Step = RangeGeometryStep.Apply, Position = new HandoffLogPosition(7, 3), Decision = new HandoffLogPosition(6, 4) };
         var applied = RoundTrip(Frame(commit, apply));
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), commit, applied)).IsTrue();
         foreach (var i in new[] { 0, 1 })
@@ -117,7 +117,7 @@ public sealed class RangeGeometryFrameTests
 
         CatalogCheckpoint State(RangeDecision proof)
         {
-            return new(Cluster, 10, null)
+            return new CatalogCheckpoint(Cluster, 10, null)
             {
                 Ranges = new RangeCatalogState(10, [Parent], metadata with { Decisions = [proof] }),
             };
@@ -142,7 +142,7 @@ public sealed class RangeGeometryFrameTests
 
         static CatalogNodeIdentity Node(string name)
         {
-            return new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+            return new CatalogNodeIdentity(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
         }
     }
 
@@ -179,7 +179,7 @@ public sealed class RangeGeometryFrameTests
         _ = await Assert.That(observed.Separable).IsEqualTo(expected);
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(separable, static input => _ = Frame(Reserved, separable: input).ToByteArray());
         var committed = Reserved with { Barrier = Fence.Position, Decision = 6, DecisionTerm = 4, Digest = Fence.FenceDigest() };
-        var apply = Fence with { Step = RangeGeometryStep.Apply, Position = new(7, 3), Decision = new(6, 4) };
+        var apply = Fence with { Step = RangeGeometryStep.Apply, Position = new HandoffLogPosition(7, 3), Decision = new HandoffLogPosition(6, 4) };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((committed, apply, separable), static state => _ = Frame(state.committed, state.apply, separable: state.separable).ToByteArray());
     }
 

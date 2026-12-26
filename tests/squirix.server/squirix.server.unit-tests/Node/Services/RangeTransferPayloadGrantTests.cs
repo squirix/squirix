@@ -50,9 +50,9 @@ public sealed class RangeTransferPayloadGrantTests
         var grant = new RangeGrantState("cache", 1, limit, limit, limit, limit, []);
         if (limit > 0)
             grant = grant with { Keys = grant.Keys.Add(low).Add(high) };
-        var image = new RangeGroupImage(cluster, owner, 1, first.Position, [left, right], [new(0, right.End, -1)], [], [first.Encode()])
+        var image = new RangeGroupImage(cluster, owner, 1, first.Position, [left, right], [new RangeRejectionFloor(0, right.End, -1)], [], [first.Encode()])
         {
-            Quota = new(limit, limit),
+            Quota = new RangeQuotaShare(limit, limit),
             Grants = [grant],
         };
         foreach (var name in new[] { low, high })
@@ -74,7 +74,7 @@ public sealed class RangeTransferPayloadGrantTests
             {
                 History = [first.Encode(), second.Encode()],
                 Applied = second.Position,
-                Grants = [new("later", 1, limit, limit, limit, 0, []), .. debited.Grants],
+                Grants = [new RangeGrantState("later", 1, limit, limit, limit, 0, []), .. debited.Grants],
             },
             second);
         pin = Pin(owner, RangeGroupImage.Unpack(adjacent.Pack()));
@@ -92,7 +92,7 @@ public sealed class RangeTransferPayloadGrantTests
         var owner = Guid.NewGuid();
         var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, owner, 1);
         var id = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, Guid.NewGuid(), 1, 1, null, null);
-        var first = new RangeTransferRecord(id, new(7, 2), RangeTransferStep.Freeze, new(7, 2), 0, ReplicaTargetStageDigest.Empty);
+        var first = new RangeTransferRecord(id, new HandoffLogPosition(7, 2), RangeTransferStep.Freeze, new HandoffLogPosition(7, 2), 0, ReplicaTargetStageDigest.Empty);
         var other = first with { Identity = id with { Attempt = Guid.NewGuid() } };
         var receiptOnly = new RangeGrantState("receipts", 1, 3, 2, 2, 1, []);
         var bytes = RangeFreezeGrant.Pack([receiptOnly], first, Namespaces("receipts"));
@@ -112,11 +112,11 @@ public sealed class RangeTransferPayloadGrantTests
         var activate = first with
         {
             Step = RangeTransferStep.Activate,
-            Position = new(3, 2),
+            Position = new HandoffLogPosition(3, 2),
             Sequence = manifest.Count,
             Digest = manifest.Digest,
-            Seal = new(2, 2),
-            Decision = new(16, 3),
+            Seal = new HandoffLogPosition(2, 2),
+            Decision = new HandoffLogPosition(16, 3),
         };
         var restored = await RangeTransferPayload.ReadMetadataAsync(manifest, activate, after, token);
         _ = await Assert.That(restored.SourceGrants.Length).IsEqualTo(1);
@@ -130,7 +130,7 @@ public sealed class RangeTransferPayloadGrantTests
     private static RangeTransferRecord Freeze(Guid cluster, in RangeRoute route, ulong index)
     {
         var id = new RangeTransferIdentity(cluster, Guid.NewGuid(), Guid.NewGuid(), route, route.Start, route.End, Guid.NewGuid(), 1, 1, null, null);
-        return new RangeTransferRecord(id, new(index, 2), RangeTransferStep.Freeze, new(index, 2), 0, ReplicaTargetStageDigest.Empty);
+        return new RangeTransferRecord(id, new HandoffLogPosition(index, 2), RangeTransferStep.Freeze, new HandoffLogPosition(index, 2), 0, ReplicaTargetStageDigest.Empty);
     }
 
     private static RangeBatchPin Pin(Guid owner, RangeGroupImage prefix)

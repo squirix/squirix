@@ -27,7 +27,7 @@ internal readonly record struct RangeRejectionFloor(ulong Start, UInt128 End, lo
         foreach (var floor in floors)
         {
             if (floor.Start < cursor || floor.End <= floor.Start || floor.End > RangeBoundaryCodec.EndOfSpace ||
-                floor.Issued is < -1 or > RangeRejectionFloor.MaximumIssued)
+                floor.Issued is < -1 or > MaximumIssued)
                 return false;
 
             cursor = floor.End;
@@ -88,7 +88,7 @@ internal readonly record struct RangeRejectionFloor(ulong Start, UInt128 End, lo
     /// <returns>Whether the operation may proceed under these floors.</returns>
     internal static bool Allows(ReadOnlySpan<RangeRejectionFloor> floors, ulong hash, string operationId)
     {
-        var issued = RangeRejectionFloor.IssuedAt(operationId);
+        var issued = IssuedAt(operationId);
         var low = 0;
         var high = floors.Length;
         while (low < high)

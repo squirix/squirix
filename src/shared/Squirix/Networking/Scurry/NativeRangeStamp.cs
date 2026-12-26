@@ -22,7 +22,7 @@ internal sealed record NativeRangeStamp(Guid Cluster, Guid RangeId, ulong Config
         var configuration = reader.Unsigned();
         return cluster == Guid.Empty || range == Guid.Empty || configuration == 0 || asking != (attempt != Guid.Empty)
             ? throw new InvalidDataException("Invalid range routing coordinates.")
-            : new(cluster, range, configuration, attempt, reader.Unsigned()) { ClearRevision = reader.Unsigned() };
+            : new NativeRangeStamp(cluster, range, configuration, attempt, reader.Unsigned()) { ClearRevision = reader.Unsigned() };
     }
 
     internal void Encode(ref WireWriter writer)

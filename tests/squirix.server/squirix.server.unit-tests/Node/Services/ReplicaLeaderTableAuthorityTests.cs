@@ -26,7 +26,7 @@ public sealed class ReplicaLeaderTableAuthorityTests : ServerUnitTestBase
     public async Task WaitEndsWithAuthority(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-authority-wait-granted");
-        await using var registry = await ReplicaLeaderTableTests.OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
+        await using var registry = await ReplicaLeaderSetup.OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
         var table = new ReplicaLeaderTable(registry, "n1", Ring);
         var state = Leading(registry, 4UL);
         var wait = table.WaitForAuthorityAsync("n1", Wait, cancellationToken).AsTask();
@@ -44,7 +44,7 @@ public sealed class ReplicaLeaderTableAuthorityTests : ServerUnitTestBase
     public async Task HigherTermEndsWait(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-authority-wait-higher");
-        await using var registry = await ReplicaLeaderTableTests.OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
+        await using var registry = await ReplicaLeaderSetup.OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
         var table = new ReplicaLeaderTable(registry, "n1", Ring);
         var state = Leading(registry, 4UL);
         var wait = table.WaitForAuthorityAsync("n1", Wait, cancellationToken).AsTask();
@@ -63,7 +63,7 @@ public sealed class ReplicaLeaderTableAuthorityTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-authority-wait-timeout");
         var time = new FakeTimeProvider();
-        await using var registry = await ReplicaLeaderTableTests.OpenTimedRegistryAsync(dir, time, cancellationToken);
+        await using var registry = await ReplicaLeaderSetup.OpenTimedRegistryAsync(dir, time, cancellationToken);
         var table = new ReplicaLeaderTable(registry, "n1", Ring);
         _ = Leading(registry, 4UL);
         var follower = await table.WaitForAuthorityAsync("n2", Wait, cancellationToken);

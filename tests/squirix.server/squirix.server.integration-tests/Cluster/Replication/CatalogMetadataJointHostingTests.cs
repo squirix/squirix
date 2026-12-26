@@ -21,7 +21,7 @@ using Squirix.Server.Utils;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
+using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 

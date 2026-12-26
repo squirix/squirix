@@ -103,7 +103,7 @@ public sealed partial class RangeHandoffElectionTests
 
         async Task<RangeTransferRecord> ReleaseAsync(RangeTransferRecord item, ulong decision)
         {
-            var release = item with { Position = new(group.Index + 1, group.Term), Step = RangeTransferStep.ReleaseFence, Decision = new(decision, 4) };
+            var release = item with { Position = new HandoffLogPosition(group.Index + 1, group.Term), Step = RangeTransferStep.ReleaseFence, Decision = new HandoffLogPosition(decision, 4) };
             await group.AppendAsync(release, token);
             return release;
         }
@@ -118,7 +118,7 @@ public sealed partial class RangeHandoffElectionTests
                     history.Add(item.Payload);
             }
 
-            var image = new RangeGroupImage(Cluster, A, 1, new(group.Index, group.Term), [Left], [new(0, Left.End, -1)], [], [.. history]);
+            var image = new RangeGroupImage(Cluster, A, 1, new HandoffLogPosition(group.Index, group.Term), [Left], [new RangeRejectionFloor(0, Left.End, -1)], [], [.. history]);
             return new RangeServingPrefix(RangeGroupImage.Unpack(image.Pack()));
         }
     }
@@ -136,9 +136,9 @@ public sealed partial class RangeHandoffElectionTests
         byte[] swapped = [1, 2, 4];
         var chunk = new RangeTransferRecord(
             id,
-            new(target.Index + 1, target.Term),
+            new HandoffLogPosition(target.Index + 1, target.Term),
             RangeTransferStep.Chunk,
-            new(8, 2),
+            new HandoffLogPosition(8, 2),
             0,
             ReplicaTargetStageDigest.Hash(payload),
             payload);
@@ -149,7 +149,7 @@ public sealed partial class RangeHandoffElectionTests
         var prefix = target.Read(id)!;
         _ = await Assert.That(prefix.Sequence).IsEqualTo(1);
         _ = await Assert.That(prefix.Digest).IsEqualTo(ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest));
-        var image = new RangeGroupImage(Cluster, B, 1, new(target.Index, target.Term), [], [], [], [chunk.Encode()]);
+        var image = new RangeGroupImage(Cluster, B, 1, new HandoffLogPosition(target.Index, target.Term), [], [], [], [chunk.Encode()]);
         var replay = RangeGroupImage.Unpack(image.Pack()).Restore();
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((replay, wrong, Position: position), static pair => pair.replay.Append(pair.wrong.Encode(), pair.Position));
         var seal = new RangeTransferRecord(id, position, RangeTransferStep.Seal, chunk.Freeze, 1, prefix.Digest, Seal: position);
@@ -158,7 +158,7 @@ public sealed partial class RangeHandoffElectionTests
         _ = await Assert.That(replay.Latest(id.Attempt)).IsEqualTo(prefix);
         await target.AppendAsync(seal, token);
         replay.Append(seal.Encode(), position);
-        var late = wrong with { Position = new(position.Index + 1, position.Term) };
+        var late = wrong with { Position = new HandoffLogPosition(position.Index + 1, position.Term) };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((replay, late, Position: late.Position), static pair => pair.replay.Append(pair.late.Encode(), pair.Position));
         _ = await Assert.That(replay.Latest(id.Attempt)).IsEqualTo(target.Read(id));
     }
@@ -191,9 +191,9 @@ public sealed partial class RangeHandoffElectionTests
             }
 
             await RebuildAsync(group, anchor, fence, cache, token);
-            var image = new RangeGroupImage(Cluster, A, 1, fence.Position, [Left], [new(0, Left.End, -1)], [], [fence.Encode()])
+            var image = new RangeGroupImage(Cluster, A, 1, fence.Position, [Left], [new RangeRejectionFloor(0, Left.End, -1)], [], [fence.Encode()])
             {
-                Grants = [new("cache", 1, 20, 10, 10, 0, [])],
+                Grants = [new RangeGrantState("cache", 1, 20, 10, 10, 0, [])],
             };
             var pin = new RangeBatchPin(image, await group.LeaderLog.GetStatusAsync(token), fence.Position, true, false);
             await using var staged = new MemoryStream();
@@ -205,13 +205,13 @@ public sealed partial class RangeHandoffElectionTests
             var manifest = await RangeTransferChunks.SendAsync(fence, staged, length, static (_, _, _, _) => ValueTask.CompletedTask, token);
             var activation = new RangeTransferRecord(
                 id,
-                new(12, 4),
+                new HandoffLogPosition(12, 4),
                 RangeTransferStep.Activate,
                 fence.Position,
                 manifest.Count,
                 manifest.Digest,
-                Seal: new(11, 4),
-                Decision: new(20, 5));
+                Seal: new HandoffLogPosition(11, 4),
+                Decision: new HandoffLogPosition(20, 5));
             var target = new RecoveryCache(-1);
             _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest with { Digest = ReplicaTargetStageDigest.Empty }, staged, token)).IsFalse();
             _ = await target.Payload.ActivateAsync(manifest, activation, staged, record => record == activation, token);
@@ -229,7 +229,7 @@ public sealed partial class RangeHandoffElectionTests
                 if (item.LogIndex == fence.Position.Index || ReplicaEntryPolicy.IsLeaderNoop(in item))
                     continue;
 
-                var change = new RangeMutationCodec(Cluster, Left, 1).Decode(item.Payload, new(item.LogIndex, item.Term));
+                var change = new RangeMutationCodec(Cluster, Left, 1).Decode(item.Payload, new HandoffLogPosition(item.LogIndex, item.Term));
                 var key = new CacheKey("cache", Encoding.UTF8.GetString(change.KeyPayload.Span));
                 if (string.Equals(change.MutationKind, ReplicaAtomicRemove.Kind, StringComparison.Ordinal))
                 {

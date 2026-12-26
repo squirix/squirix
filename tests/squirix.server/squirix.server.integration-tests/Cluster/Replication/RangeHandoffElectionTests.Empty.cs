@@ -100,7 +100,7 @@ public sealed partial class RangeHandoffElectionTests
             1,
             fence.Position,
             [Left],
-            [new(0, Left.End, -1)],
+            [new RangeRejectionFloor(0, Left.End, -1)],
             evidence == SourceEvidence.RemoveReceipt ? [receipt] : [],
             [fence.Encode()]);
         var applied = evidence != SourceEvidence.Unapplied;
@@ -153,7 +153,7 @@ public sealed partial class RangeHandoffElectionTests
         await target.StartAsync(token);
         var id = RangeHandoffProof.Identity(Cluster, First);
         var catalog = Fixture.Create();
-        catalog = RangeDecisionLedger.Apply(catalog, new(RangeCatalogAction.Reserve, catalog.Revision, First), catalog.Revision + 1, 1);
+        catalog = RangeDecisionLedger.Apply(catalog, new RangeCatalogCommand(RangeCatalogAction.Reserve, catalog.Revision, First), catalog.Revision + 1, 1);
         var fence = await source.FreezePrecopyAsync(id, token);
         var point = new HandoffLogPosition(target.Index + 1, target.Term);
         var seal = new RangeTransferRecord(id, point, RangeTransferStep.Seal, fence.Position, 0, ReplicaTargetStageDigest.Empty, Seal: point);
@@ -162,9 +162,9 @@ public sealed partial class RangeHandoffElectionTests
         await target.ReplaceAfterReopenAsync(root, token);
         _ = await Assert.That(source.Read(id)).IsEqualTo(fence);
         _ = await Assert.That(target.Read(id)).IsEqualTo(seal);
-        var image = new RangeGroupImage(Cluster, A, 1, new(source.Index, source.Term), [Left], [new(0, Left.End, -1)], [], [fence.Encode()])
+        var image = new RangeGroupImage(Cluster, A, 1, new HandoffLogPosition(source.Index, source.Term), [Left], [new RangeRejectionFloor(0, Left.End, -1)], [], [fence.Encode()])
         {
-            Grants = [new("cache", 1, 20, 10, 10, 0, [])],
+            Grants = [new RangeGrantState("cache", 1, 20, 10, 10, 0, [])],
         };
         var pin = new RangeBatchPin(image, await source.LeaderLog.GetStatusAsync(token), image.Applied, true, false);
         var physical = new RecoveryCache(-1);
@@ -177,7 +177,7 @@ public sealed partial class RangeHandoffElectionTests
         Verify(seal, manifest, true, true);
         var command = RangeHandoffProgress.CatalogStep(catalog, id, fence, seal, manifest);
         catalog = RangeDecisionLedger.Apply(catalog, command, catalog.Revision + 1, 1);
-        var activation = RangeHandoffProgress.ParticipantStep(catalog, id, fence, seal) with { Position = new(target.Index + 1, target.Term) };
+        var activation = RangeHandoffProgress.ParticipantStep(catalog, id, fence, seal) with { Position = new HandoffLogPosition(target.Index + 1, target.Term) };
         RejectStaleSeal(seal, point, activation, target.Term);
         await target.AppendAsync(activation, token);
         _ = await Assert.That(target.Read(id)).IsEqualTo(activation);

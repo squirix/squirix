@@ -53,7 +53,7 @@ public sealed class RangeTransferChunksTests
         _ = await Assert.That(stage.ToArray().AsSpan().SequenceEqual(bytes)).IsTrue();
         var foreign = manifest with { Identity = Identity with { Attempt = Guid.NewGuid() } };
         _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, foreign, stage, token)).IsFalse();
-        _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest with { Freeze = new(80, 6) }, stage, token)).IsFalse();
+        _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest with { Freeze = new HandoffLogPosition(80, 6) }, stage, token)).IsFalse();
         _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest, stage, token)).IsTrue();
         stage.WriteByte(42);
         _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest, stage, token)).IsFalse();
@@ -84,7 +84,7 @@ public sealed class RangeTransferChunksTests
         receiver = new RangeTransferChunks(Fence, stage);
         var chunk = new RangeTransferRecord(
             Identity,
-            new(1, 2),
+            new HandoffLogPosition(1, 2),
             RangeTransferStep.Chunk,
             FencePosition,
             0,

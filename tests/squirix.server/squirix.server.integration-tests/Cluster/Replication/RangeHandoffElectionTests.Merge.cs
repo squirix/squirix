@@ -89,9 +89,9 @@ public sealed partial class RangeHandoffElectionTests
 
         private static DateTime Deadline => DateTimeOffset.FromUnixTimeMilliseconds(Issued + 60_000).UtcDateTime;
 
-        private RangeServingPrefix Prefix => _current ?? Squirix.Server.Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing restored merge prefix."));
+        private RangeServingPrefix Prefix => _current ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing restored merge prefix."));
 
-        private RangeParticipant Actor => _actor ?? Squirix.Server.Utils.ThrowHelper.Throw<RangeParticipant>(new InvalidDataException("Missing merge participant."));
+        private RangeParticipant Actor => _actor ?? Utils.ThrowHelper.Throw<RangeParticipant>(new InvalidDataException("Missing merge participant."));
 
         internal async Task RunAsync()
         {
@@ -117,10 +117,10 @@ public sealed partial class RangeHandoffElectionTests
             _ = await Assert.That(oldDisk.IsCurrent()).IsTrue();
             await CheckHistoryAsync(compare, grants);
             var priorOwnerPosition = Prefix.Image.Applied;
-            Decide(new(RangeCatalogAction.Reserve, _catalog.Revision, change), GeometryStep.Reserve);
+            Decide(new RangeCatalogCommand(RangeCatalogAction.Reserve, _catalog.Revision, change), GeometryStep.Reserve);
             var fence = new RangeGeometryRecord(Cluster, change, _catalog.Revision, RangeGeometryStep.Fence, Next(), Next());
             var (decision, terminal) = await ResolveAsync(change, retirement, priorOwnerPosition, fence);
-            Decide(new(RangeCatalogAction.Release, _catalog.Revision, change, Decision: decision.Index, Cleanup: terminal.Position), GeometryStep.Finish);
+            Decide(new RangeCatalogCommand(RangeCatalogAction.Release, _catalog.Revision, change, Decision: decision.Index, Cleanup: terminal.Position), GeometryStep.Finish);
             CheckServing(true);
             await VerifyRestoreAsync(oldDisk, compare, grants, change, terminal);
             await CheckCleanupAsync(sender, retirement, decision, terminal, change);
@@ -152,20 +152,20 @@ public sealed partial class RangeHandoffElectionTests
             RangeGeometryRecord terminal;
             if (_abort)
             {
-                Decide(new(RangeCatalogAction.Abort, _catalog.Revision, change), GeometryStep.Abort);
-                decision = new(_catalog.Revision, 1);
+                Decide(new RangeCatalogCommand(RangeCatalogAction.Abort, _catalog.Revision, change), GeometryStep.Abort);
+                decision = new HandoffLogPosition(_catalog.Revision, 1);
                 terminal = fence with { Step = RangeGeometryStep.Abort, Position = Next(), Decision = decision };
                 await ApplyAsync(terminal, GeometryStep.Unfreeze);
             }
             else
             {
-                Decide(new(RangeCatalogAction.Commit, _catalog.Revision, change, fence.Barrier, Digest: fence.FenceDigest()), GeometryStep.Decide);
-                decision = new(_catalog.Revision, 1);
+                Decide(new RangeCatalogCommand(RangeCatalogAction.Commit, _catalog.Revision, change, fence.Barrier, Digest: fence.FenceDigest()), GeometryStep.Decide);
+                decision = new HandoffLogPosition(_catalog.Revision, 1);
                 var apply = fence with { Step = RangeGeometryStep.Apply, Position = Next(), Decision = decision };
                 await ApplyAsync(apply, GeometryStep.Activate);
                 CheckServing(false);
-                Decide(new(RangeCatalogAction.Publish, _catalog.Revision, change, Decision: decision.Index, Applied: apply.Position), null);
-                terminal = apply with { Step = RangeGeometryStep.Release, Position = Next(), Publication = new(_catalog.Revision, 1) };
+                Decide(new RangeCatalogCommand(RangeCatalogAction.Publish, _catalog.Revision, change, Decision: decision.Index, Applied: apply.Position), null);
+                terminal = apply with { Step = RangeGeometryStep.Release, Position = Next(), Publication = new HandoffLogPosition(_catalog.Revision, 1) };
 
                 // The source retirement and the new owner's fence can have identical Raft coordinates.
                 // Use an actual earlier position in this owner's log, then vary only the attempt at the correct position.
@@ -200,7 +200,7 @@ public sealed partial class RangeHandoffElectionTests
 
         private async Task CheckCleanupAsync(RangeParticipant sender, RangeTransferRecord retirement, HandoffLogPosition decision, RangeGeometryRecord terminal, RangeChange change)
         {
-            _ = await Assert.That(sender.Authorizes(retirement with { Position = new(_source.Index + 1, _source.Term) })).IsFalse();
+            _ = await Assert.That(sender.Authorizes(retirement with { Position = new HandoffLogPosition(_source.Index + 1, _source.Term) })).IsFalse();
             _ = await Assert.That(Actor.Authorizes(retirement with { Position = Next() })).IsFalse();
             var staleCleanup = new RangeCatalogCommand(
                 RangeCatalogAction.Release,
@@ -210,7 +210,7 @@ public sealed partial class RangeHandoffElectionTests
                 Cleanup: terminal.Position);
             _ = await Assert.That(RangeDecisionLedger.Apply(_catalog, staleCleanup, _catalog.Revision + 1, 1).Revision).IsEqualTo(_catalog.Revision);
             foreach (var span in _abort ? change.Parents : change.Successors)
-                _events.Add(new(_events.Count + 1, GeometryStep.Serve, C, 1, Authority: Span(span), Term: _owner.Term, Applied: _owner.Index));
+                _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Serve, C, 1, Authority: Span(span), Term: _owner.Term, Applied: _owner.Index));
             GeometrySpan[] initial = [Span(Left), Span(Right)];
             _ = await Assert.That(RangeGeometryTrace.Replay(initial, _events, _events.Count, true)).IsTrue();
             _events[^1] = _events[^1] with { Authority = Span(_abort ? _stale.Successors[0] : _move.Successors[0]) };
@@ -221,7 +221,7 @@ public sealed partial class RangeHandoffElectionTests
 
         private HandoffLogPosition Next() => new(_owner.Index + 1, _owner.Term);
 
-        private async Task<RangeServingPrefix> RestoreOwnerAsync() => await Actor.RestoreAsync(_owner.LeaderLog, _owner.Index, _token) ?? Squirix.Server.Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing merge prefix."));
+        private async Task<RangeServingPrefix> RestoreOwnerAsync() => await Actor.RestoreAsync(_owner.LeaderLog, _owner.Index, _token) ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing merge prefix."));
 
         private void CheckServing(bool serving)
         {
@@ -232,8 +232,8 @@ public sealed partial class RangeHandoffElectionTests
 
         private void Recovered(Group group, RangeServingPrefix recovered)
         {
-            _events.Add(new(_events.Count + 1, GeometryStep.Crash, recovered.Image.Group, 1));
-            _events.Add(new(
+            _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Crash, recovered.Image.Group, 1));
+            _events.Add(new RangeGeometryEvent(
                 _events.Count + 1,
                 GeometryStep.Recover,
                 recovered.Image.Group,
@@ -250,7 +250,7 @@ public sealed partial class RangeHandoffElectionTests
                 throw new InvalidDataException($"Catalog declined {command.Action}.");
             _catalog = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next));
             if (step != null)
-                _events.Add(new(_events.Count + 1, step.Value, RangeGeometryTrace.Catalog, 1, _plan, Term: 1, Applied: _catalog.Revision));
+                _events.Add(new RangeGeometryEvent(_events.Count + 1, step.Value, RangeGeometryTrace.Catalog, 1, _plan, Term: 1, Applied: _catalog.Revision));
         }
 
         private void RejectReservation(RangeChange proposal)
@@ -264,7 +264,7 @@ public sealed partial class RangeHandoffElectionTests
         {
             _ = await Assert.That(RangeParticipant.Geometry.AuthorizesGeometry(Actor, item)).IsTrue();
             _current = await _owner.ApplySplitAsync(item, Actor, _token);
-            _events.Add(new(
+            _events.Add(new RangeGeometryEvent(
                 _events.Count + 1,
                 step,
                 C,
@@ -312,7 +312,7 @@ public sealed partial class RangeHandoffElectionTests
         private async Task<RangeTransferRecord> ColocateAsync(RangeParticipant sender)
         {
             var identity = RangeHandoffProof.Identity(Cluster, _move);
-            Decide(new(RangeCatalogAction.Reserve, _catalog.Revision, _move), GeometryStep.Reserve);
+            Decide(new RangeCatalogCommand(RangeCatalogAction.Reserve, _catalog.Revision, _move), GeometryStep.Reserve);
             var freeze = await AppendAsync(identity.Attempt, _source, sender, RangeHandoffProgress.ParticipantStep(_catalog, identity, null, null), GeometryStep.Fence);
             await using var export = await sender.ExportAsync(freeze, _token);
             var manifest = await RangeTransferChunks.SendAsync(
@@ -382,7 +382,7 @@ public sealed partial class RangeHandoffElectionTests
 
             if (step != null)
             {
-                _events.Add(new(
+                _events.Add(new RangeGeometryEvent(
                     _events.Count + 1,
                     step.Value,
                     record.Group,
@@ -403,8 +403,8 @@ public sealed partial class RangeHandoffElectionTests
         {
             foreach (IFollowerLog log in Logs)
             {
-                var previous = await log.ReadRangeImageAsync(token) ?? Squirix.Server.Utils.ThrowHelper.Throw<RangeGroupImage>(new InvalidDataException("Missing initial retry interval."));
-                var checkpoint = previous with { Applied = new(Index, Term), Floors = [floor] };
+                var previous = await log.ReadRangeImageAsync(token) ?? Utils.ThrowHelper.Throw<RangeGroupImage>(new InvalidDataException("Missing initial retry interval."));
+                var checkpoint = previous with { Applied = new HandoffLogPosition(Index, Term), Floors = [floor] };
                 Fixture.BindCheckpoint(log, checkpoint);
                 _ = await Assert.That(await log.CompactThroughAsync(Index, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
             }

@@ -16,6 +16,7 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.UnitTests.Hosting.ConnectionPrefaceTransport;
 
 namespace Squirix.Server.UnitTests.Hosting;
 
@@ -665,52 +666,6 @@ public sealed class ConnectionPrefaceTests
         Span<byte> header = stackalloc byte[Frames.ReplyBytes];
         buffer.Slice(offset, header.Length).CopyTo(header);
         return Frames.ReadReply(header);
-    }
-
-    internal sealed class ProbeConnection : IAsyncDisposable
-    {
-        internal ProbeConnection(PipeOptions? inputOptions = null)
-        {
-            Incoming = new Pipe(inputOptions ?? PipeOptions.Default);
-            Transport = new TransportPipe(Incoming.Reader, Outgoing.Writer);
-            Native = new SessionConnection("preface", Transport, null, null, CancellationToken.None, CancellationToken.None);
-        }
-
-        internal Pipe Incoming { get; }
-
-        internal Pipe Outgoing { get; } = new();
-
-        internal SessionConnection Native { get; }
-
-        internal IDuplexPipe Transport { get; set; }
-
-        internal CancellationToken ConnectionClosed => Native.ConnectionClosed;
-
-        internal bool Aborted => Native.ConnectionClosed.IsCancellationRequested;
-
-        public async ValueTask DisposeAsync()
-        {
-            await Incoming.Writer.CompleteAsync();
-            await Incoming.Reader.CompleteAsync();
-            await Outgoing.Writer.CompleteAsync();
-            await Outgoing.Reader.CompleteAsync();
-            Native.Dispose();
-        }
-
-        internal void Abort() => Native.Abort();
-    }
-
-    internal sealed class TransportPipe : IDuplexPipe
-    {
-        internal TransportPipe(PipeReader input, PipeWriter output)
-        {
-            Input = input;
-            Output = output;
-        }
-
-        public PipeReader Input { get; }
-
-        public PipeWriter Output { get; }
     }
 
     private sealed class FlushProbe : PipeWriter

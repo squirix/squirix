@@ -9,6 +9,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using TUnit.Core.Exceptions;
+using static Squirix.Server.UnitTests.Utils.DirectoryLinkProbe;
 
 namespace Squirix.Server.UnitTests.Utils;
 
@@ -141,19 +142,5 @@ public sealed class DirectorySymlinkGuardTests : IsolatedStorageTestBase
             target,
             basePath,
             static (path, rootPath) => DirectorySymlinkGuard.EnsureNoSymlinksInChain(path, rootPath, static _ => throw new IOException("undeterminable")));
-    }
-
-    internal static bool TryCreateDirectoryLink(string linkPath, string targetPath)
-    {
-        try
-        {
-            _ = Directory.CreateSymbolicLink(linkPath, targetPath);
-            return Directory.Exists(linkPath);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
-        {
-            // Symlink privilege may be missing; treat as unavailable.
-            return false;
-        }
     }
 }

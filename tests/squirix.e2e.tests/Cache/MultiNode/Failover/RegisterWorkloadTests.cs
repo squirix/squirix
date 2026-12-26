@@ -1,8 +1,8 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.E2ETests.Fixtures;
 using Squirix.Networking.Scurry;
+using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit;
 using Squirix.Transport;
 using TUnit.Assertions;

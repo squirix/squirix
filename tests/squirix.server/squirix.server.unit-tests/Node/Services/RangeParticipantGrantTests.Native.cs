@@ -7,7 +7,7 @@ using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 

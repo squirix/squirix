@@ -38,17 +38,17 @@ public sealed class RangeCommitRetryTests
     {
         var seal = new RangeTransferRecord(
             Identity,
-            new(1, 1),
+            new HandoffLogPosition(1, 1),
             RangeTransferStep.Seal,
-            new(90, 8),
+            new HandoffLogPosition(90, 8),
             0,
             ReplicaTargetStageDigest.Empty,
-            Seal: new(1, 1));
-        var activation = seal with { Position = new(2, 1), Step = RangeTransferStep.Activate, Decision = new(80, 4) };
+            Seal: new HandoffLogPosition(1, 1));
+        var activation = seal with { Position = new HandoffLogPosition(2, 1), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(80, 4) };
         var image = Image() with
         {
             History = [seal.Encode(), activation.Encode()],
-            Grants = [new("cache", 1, 20, 2, 2, 1, [])],
+            Grants = [new RangeGrantState("cache", 1, 20, 2, 2, 1, [])],
         };
         var receipt = new GroupIdempotencyRecord(
             "cache",
@@ -63,8 +63,8 @@ public sealed class RangeCommitRetryTests
         { RoutingKey = System.Text.Encoding.UTF8.GetBytes("same") };
         var payload = new RangeTransferPayloadResult(
             [receipt],
-            [new(0, Parent.End, Now.ToUnixTimeMilliseconds())],
-            [new("cache", 1, 20, 0)]);
+            [new RangeRejectionFloor(0, Parent.End, Now.ToUnixTimeMilliseconds())],
+            [new RangeFreezeGrant("cache", 1, 20, 0)]);
         var imported = RangePayloadEffects.Import(image, activation, payload);
         var recovered = RangeGroupImage.Unpack(imported.Pack());
         var request = Request("same", Fingerprint);
@@ -87,7 +87,7 @@ public sealed class RangeCommitRetryTests
         var b = RangePartitioner.Hash(second);
         _ = await Assert.That(a == b).IsFalse();
         var boundary = Math.Max(a, b);
-        var image = Image() with { Floors = [new(0, boundary, Now.ToUnixTimeMilliseconds()), new(boundary, Parent.End, -1)] };
+        var image = Image() with { Floors = [new RangeRejectionFloor(0, boundary, Now.ToUnixTimeMilliseconds()), new RangeRejectionFloor(boundary, Parent.End, -1)] };
         var blocked = Request(a < b ? first : second, Fingerprint);
         var fresh = Request(a < b ? second : first, Fingerprint);
         _ = await Assert.That(blocked.LookupRange(image, Now, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
@@ -103,7 +103,7 @@ public sealed class RangeCommitRetryTests
         _ = await Assert.That(outside).IsFalse();
     }
 
-    private static RangeGroupImage Image() => new(Identity.Cluster, Target, 1, new(2, 1), [], [new(0, Parent.End, -1)], [], []);
+    private static RangeGroupImage Image() => new(Identity.Cluster, Target, 1, new HandoffLogPosition(2, 1), [], [new RangeRejectionFloor(0, Parent.End, -1)], [], []);
 
     private static ReplicaStateCommitRequest<byte[]> Request(string key, byte[] fingerprint) =>
         new(

@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
@@ -13,29 +12,17 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
-using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
-using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using TUnit.Mocks;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
 /// <summary>Restart the real participant over retained group journals and published range snapshots.</summary>
 public sealed partial class RangeParticipantTests
 {
-    internal static readonly Guid ClusterId = Guid.NewGuid();
-    internal static readonly CatalogGroupPlan Source = new(Guid.NewGuid(), Guid.NewGuid(), "b", ["a", "b", "c"]);
-    internal static readonly CatalogGroupPlan Target = new(Guid.NewGuid(), Guid.NewGuid(), "b", ["a", "b", "c"]);
-    internal static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 1);
-    internal static readonly RangeRoute Child = new(Guid.NewGuid(), 0, Parent.End, Target.GroupId, 2);
-    internal static readonly RangeChange Change = new(Guid.NewGuid(), Guid.NewGuid(), 1, 1, [Parent], [Child]);
-    internal static readonly RangeTransferIdentity Identity = RangeHandoffProof.Identity(ClusterId, Change);
-    internal static readonly HandoffLogPosition Cut = new(2, 2);
-    internal static readonly RangeTransferRecord Freeze = new(Identity, Cut, RangeTransferStep.Freeze, Cut, 0, ReplicaTargetStageDigest.Empty);
-
     /// <summary>A frozen source resumes only after an exact committed abort. A durable release survives compaction.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -48,7 +35,7 @@ public sealed partial class RangeParticipantTests
         var cache = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
         var payload = new RangeTransferPayload(cache.RangeKeys(), harness.Physical.RawReader, harness.Cache);
         var decision = new RangeDecision(Change, 6);
-        var release = Freeze with { Step = RangeTransferStep.ReleaseFence, Position = new(3, 2), Decision = new(8, 3) };
+        var release = Freeze with { Step = RangeTransferStep.ReleaseFence, Position = new HandoffLogPosition(3, 2), Decision = new HandoffLogPosition(8, 3) };
         await TransferChecks.FreezeSourceAsync(root, Create, release, token);
 
         await using (var registry = Registry(root))
@@ -59,8 +46,8 @@ public sealed partial class RangeParticipantTests
             _ = await Assert.That(restored!.Covers(ClusterId, 2, 1, 2, "cache", "key")).IsFalse();
             decision = decision with { Aborted = true, Decision = 8, DecisionTerm = 3 };
             _ = await Assert.That(participant.Authorizes(release)).IsTrue();
-            _ = await Assert.That(participant.Authorizes(release with { Decision = new(8, 4) })).IsFalse();
-            _ = await Assert.That(participant.ApplyAsync(release with { Position = new(4, 2) }, token).AsTask()).Throws<InvalidDataException>();
+            _ = await Assert.That(participant.Authorizes(release with { Decision = new HandoffLogPosition(8, 4) })).IsFalse();
+            _ = await Assert.That(participant.ApplyAsync(release with { Position = new HandoffLogPosition(4, 2) }, token).AsTask()).Throws<InvalidDataException>();
             await AppendAsync(log, release, token);
             var resumed = await participant.ApplyAsync(release, token);
             _ = await Assert.That(resumed.Covers(ClusterId, 3, 1, 2, "cache", "key")).IsTrue();
@@ -82,7 +69,7 @@ public sealed partial class RangeParticipantTests
 
         RangeParticipant Create()
         {
-            return new(
+            return new RangeParticipant(
             ClusterId,
             Source.GroupId,
             () => Catalog(decision),
@@ -138,8 +125,8 @@ public sealed partial class RangeParticipantTests
         var cache = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
         var payload = new RangeTransferPayload(cache.RangeKeys(), harness.Physical.RawReader, harness.Cache);
         var (receipt, chunk, seal) = await TransferChecks.ExportReceiptAsync(payload, token);
-        var activate = seal with { Position = new(4, 2), Step = RangeTransferStep.Activate, Decision = new(8, 3) };
-        var publish = activate with { Position = new(5, 2), Step = RangeTransferStep.Publish, Publication = new(10, 3) };
+        var activate = seal with { Position = new HandoffLogPosition(4, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(8, 3) };
+        var publish = activate with { Position = new HandoffLogPosition(5, 2), Step = RangeTransferStep.Publish, Publication = new HandoffLogPosition(10, 3) };
         var decision = new RangeDecision(Change, 6);
         var barriers = 0;
         await using (var registry = Registry(root))
@@ -159,7 +146,7 @@ public sealed partial class RangeParticipantTests
         var durable = await OpenAsync(reopened, Target, token);
         var recovered = await Create().RestoreAsync(durable, 5, token);
         await TransferChecks.VerifyTargetRetryAsync(recovered!, receipt, seal, activate, publish, barriers);
-        decision = decision with { Applied = new(4, 1) };
+        decision = decision with { Applied = new HandoffLogPosition(4, 1) };
         _ = await Assert.That(Create().RestoreAsync(durable, 5, token).AsTask()).Throws<InvalidDataException>();
         return;
 
@@ -173,7 +160,7 @@ public sealed partial class RangeParticipantTests
 
         RangeParticipant Create()
         {
-            return new(ClusterId, Target.GroupId, () => Catalog(decision), payload, (_, _) =>
+            return new RangeParticipant(ClusterId, Target.GroupId, () => Catalog(decision), payload, (_, _) =>
             {
                 barriers++;
                 return Task.CompletedTask;
@@ -192,7 +179,7 @@ public sealed partial class RangeParticipantTests
         var harness = new FusedWriteHarness(data, journal);
         var cache = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
         var payload = new RangeTransferPayload(cache.RangeKeys(), harness.Physical.RawReader, harness.Cache);
-        var image = Image(Source) with { Applied = Cut, History = [Freeze.Encode()], Floors = [new(0, Parent.End, -1)] };
+        var image = Image(Source) with { Applied = Cut, History = [Freeze.Encode()], Floors = [new RangeRejectionFloor(0, Parent.End, -1)] };
         var status = new FollowerLogStatus(
             Source.StorageId,
             default,
@@ -219,14 +206,14 @@ public sealed partial class RangeParticipantTests
             token);
         var seal = new RangeTransferRecord(
             Identity,
-            new(2, 2),
+            new HandoffLogPosition(2, 2),
             RangeTransferStep.Seal,
             Cut,
             manifest.Count,
             manifest.Digest,
-            Seal: new(2, 2));
-        var activate = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(8, 3) };
-        var publish = activate with { Position = new(4, 2), Step = RangeTransferStep.Publish, Publication = new(10, 3) };
+            Seal: new HandoffLogPosition(2, 2));
+        var activate = seal with { Position = new HandoffLogPosition(3, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(8, 3) };
+        var publish = activate with { Position = new HandoffLogPosition(4, 2), Step = RangeTransferStep.Publish, Publication = new HandoffLogPosition(10, 3) };
         var decision = new RangeDecision(Change, 6, Cut, seal.Position, seal.Digest, 8, DecisionTerm: 3);
         await using var registry = Registry(root);
         var log = await OpenAsync(registry, Target, token);
@@ -246,75 +233,6 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(RangeGroupImage.Unpack(target.Capture(4).Span).Floors[0].Issued).IsEqualTo(-1L);
     }
 
-    internal static RangeTransferPayload UnusedPayload() => new(
-        new NodeCache<SlotValue>(TimeProvider.System, null, (null, true)).RangeKeys(),
-        ICacheRawReader<StoredValue>.Mock(MockBehavior.Strict).Object,
-        IReplicaCacheMutations<StoredValue>.Mock(MockBehavior.Strict).Object);
-
-    internal static CatalogCheckpoint Catalog(RangeDecision decision) => new(ClusterId, 10, null)
-    {
-        Ranges = new RangeCatalogState(
-            5,
-            [decision.Published == 0 ? Parent : Child],
-            new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []) { Decisions = [decision] }),
-    };
-
-    internal static RangeGroupImage Image(CatalogGroupPlan plan) => new(
-        ClusterId,
-        plan.GroupId,
-        1,
-        new(1, 1),
-        plan == Source ? [Parent] : [],
-        plan == Source ? [new(0, Parent.End, 4)] : [],
-        [],
-        [])
-    {
-        Grants = [new("cache", 1, 20, 10, 10, 0, [])],
-    };
-
-    internal static async Task SeedAsync(IFollowerLog log, CatalogGroupPlan plan, CancellationToken token)
-    {
-        _ = await log.AdvanceCommitAsync(1, token);
-        _ = await log.AdvanceAppliedAsync(1, token);
-        log.BindRangeCapture(ClusterId, _ => Image(plan).Pack());
-        _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
-    }
-
-    internal static async Task AppendAsync(IFollowerLog log, RangeTransferRecord record, CancellationToken token)
-    {
-        var index = record.Position.Index;
-        var entry = new FollowerLogEntry(index, 2, record.Encode());
-        var policy = new ReplicaEntryPolicy(ClusterId, true, 3);
-        _ = await Assert.That(policy.IsWellFormed(log.GroupId, in entry)).IsTrue();
-        _ = await Assert.That(policy.IsWellFormed(string.Equals(log.GroupId, Target.StorageId, StringComparison.Ordinal) ? Source.StorageId : Target.StorageId, in entry)).IsFalse();
-        var request = new FollowerLogAppendRequest("b", 2, index - 1, index == 2 ? 1UL : 2UL, index - 1, new[] { entry });
-        _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
-        _ = await log.AdvanceCommitAsync(index, token);
-    }
-
-    internal static async Task<IFollowerLog> OpenAsync(ReplicaGroupRegistry registry, CatalogGroupPlan plan, CancellationToken token)
-    {
-        await registry.OpenAsync(token, true);
-        await registry.AddCatalogGroupAsync(new CatalogGroupPlacement(plan, 2, null, 0), token);
-        return registry.TryGetLog(plan.StorageId, out var log) ? log : throw new InvalidOperationException("Missing assigned group.");
-    }
-
-    internal static ReplicaGroupRegistry Registry(string root, int snapshotLimit = GroupSnapshotStore.DefaultMaxSnapshotBytes) =>
-        new(
-            root,
-            [CatalogLogCommand.GroupId],
-            3,
-            ReadOnlyMemory<byte>.Of(9),
-            1,
-            NullLoggerFactory.Instance,
-            new FollowerLogOptions { MaxSnapshotBytes = snapshotLimit, LocalNodeId = "a", TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
-        {
-            EntryPolicy = new ReplicaEntryPolicy(ClusterId, true, 3),
-            ExplicitMetadataGenesis = true,
-            ElectionClock = TimeProvider.System,
-            QuorumReads = true,
-        };
-
     private static async Task VerifyPublishedInstallAsync(RangeGroupImage terminal, RangeDecision decision, RangeTransferPayload payload)
     {
         _ = await Assert.That(terminal.SummarizedAttempts[0]).IsEqualTo(Identity.Attempt);
@@ -329,12 +247,12 @@ public sealed partial class RangeParticipantTests
     {
         internal static async Task VerifyRetryFenceAsync(RangeServingPrefix recovered, RangeTransferRecord release)
         {
-            var delayed = Freeze with { Position = new(4, 3), Freeze = new(4, 3) };
+            var delayed = Freeze with { Position = new HandoffLogPosition(4, 3), Freeze = new HandoffLogPosition(4, 3) };
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws((recovered, delayed), static input => input.recovered.ForkReplay().Append(input.delayed.Encode(), input.delayed.Position));
             var retry = delayed with { Identity = Identity with { Attempt = Guid.NewGuid() } };
             var replay = recovered.ForkReplay();
             replay.Append(retry.Encode(), retry.Position);
-            var lateAbort = release with { Position = new(5, 3) };
+            var lateAbort = release with { Position = new HandoffLogPosition(5, 3) };
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws((replay, lateAbort), static input => input.replay.Append(input.lateAbort.Encode(), input.lateAbort.Position));
             _ = await Assert.That(replay.Latest(retry.Identity.Attempt)).IsEqualTo(retry);
             _ = await Assert.That(replay.Pins(4)).IsTrue();
@@ -372,7 +290,7 @@ public sealed partial class RangeParticipantTests
             await using var stream = await participant.ExportAsync(Freeze, token);
             _ = await Assert.That(stream.Length > 0).IsTrue();
             _ = await Assert.That(stream.Position).IsEqualTo(0L);
-            var candidate = new RangePrecopy(Identity, new(1, 1));
+            var candidate = new RangePrecopy(Identity, new HandoffLogPosition(1, 1));
             var key = new CacheKey("cache", "key");
             var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("first"), 1)
             {
@@ -422,15 +340,15 @@ public sealed partial class RangeParticipantTests
             var length = await payload.ExportAsync(Freeze, () => pin, export, token);
             _ = await Assert.That(length <= HandoffFields.ImageChunkBytes).IsTrue();
             var bytes = export.ToArray();
-            var chunk = new RangeTransferRecord(Identity, new(2, 2), RangeTransferStep.Chunk, Cut, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
+            var chunk = new RangeTransferRecord(Identity, new HandoffLogPosition(2, 2), RangeTransferStep.Chunk, Cut, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
             var seal = new RangeTransferRecord(
                 Identity,
-                new(3, 2),
+                new HandoffLogPosition(3, 2),
                 RangeTransferStep.Seal,
                 Cut,
                 1,
                 ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest),
-                Seal: new(3, 2));
+                Seal: new HandoffLogPosition(3, 2));
             return (receipt, chunk, seal);
         }
 
@@ -488,8 +406,8 @@ public sealed partial class RangeParticipantTests
             _ = await Assert.That(barriers).IsEqualTo(1);
             var latest = recovered.ForkReplay().Latest(Identity.Attempt);
             _ = await Assert.That(latest).IsEqualTo(publish);
-            var duplicate = activate with { Position = new(6, 3) };
-            var abort = seal with { Step = RangeTransferStep.Abort, Position = new(6, 3), Decision = new(11, 3) };
+            var duplicate = activate with { Position = new HandoffLogPosition(6, 3) };
+            var abort = seal with { Step = RangeTransferStep.Abort, Position = new HandoffLogPosition(6, 3), Decision = new HandoffLogPosition(11, 3) };
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws((recovered, duplicate), static input => input.recovered.ForkReplay().Append(input.duplicate.Encode(), input.duplicate.Position));
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws((recovered, abort), static input => input.recovered.ForkReplay().Append(input.abort.Encode(), input.abort.Position));
             var now = DateTimeOffset.UnixEpoch.AddDays(1);
@@ -502,7 +420,7 @@ public sealed partial class RangeParticipantTests
             _ = await Assert.That(original.ResolvedUtc).IsEqualTo(receipt.ResolvedUtc);
             _ = await Assert.That(original.OutcomePayload.Span.SequenceEqual(receipt.OutcomePayload.Span)).IsTrue();
             _ = await Assert.That(original.RoutingKey.Span.SequenceEqual(receipt.RoutingKey.Span)).IsTrue();
-            var collect = new RangeRetryRecord(ClusterId, Target.GroupId, 1, new(6, 3), now.UtcTicks);
+            var collect = new RangeRetryRecord(ClusterId, Target.GroupId, 1, new HandoffLogPosition(6, 3), now.UtcTicks);
             var collected = RangeRetryCollection.Apply(recovered.Image, recovered.ForkReplay(), collect, null);
             _ = await Assert.That(collected.Imports.Length).IsEqualTo(0);
             _ = await Assert.That(retry.LookupRange(collected, now, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);

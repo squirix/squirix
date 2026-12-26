@@ -40,34 +40,34 @@ public sealed class RangePayloadEffectsTests
     {
         var seal = new RangeTransferRecord(
             Interval,
-            new(1, 1),
+            new HandoffLogPosition(1, 1),
             RangeTransferStep.Seal,
             Freeze,
             0,
             ReplicaTargetStageDigest.Empty,
-            Seal: new(1, 1));
-        var activation = seal with { Position = new(2, 1), Step = RangeTransferStep.Activate, Decision = new(80, 4) };
+            Seal: new HandoffLogPosition(1, 1));
+        var activation = seal with { Position = new HandoffLogPosition(2, 1), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(80, 4) };
         var image = new RangeGroupImage(
             Interval.Cluster,
             Target,
             1,
             activation.Position,
             [],
-            [new(0, Parent.End, -1)],
+            [new RangeRejectionFloor(0, Parent.End, -1)],
             [],
             [seal.Encode(), activation.Encode()])
         {
-            Grants = [new("a", 1, 20, 2, 2, 1, [])],
+            Grants = [new RangeGrantState("a", 1, 20, 2, 2, 1, [])],
         };
         var payload = new RangeTransferPayloadResult(
             [Receipt("a")],
-            [new(0, 1, 3), new(1, Parent.End, 7)],
-            [new("a", 1, 20, 0)]);
+            [new RangeRejectionFloor(0, 1, 3), new RangeRejectionFloor(1, Parent.End, 7)],
+            [new RangeFreezeGrant("a", 1, 20, 0)]);
         var imported = RangePayloadEffects.Import(image, activation, payload);
         var live = image with { History = [] };
         var wal = image.Restore();
         _ = await Assert.That(RangePayloadEffects.Import(live, activation, payload, wal).Imports[0]).IsEqualTo(imported.Imports[0]);
-        wal.CompletePrefix(new(3, 1));
+        wal.CompletePrefix(new HandoffLogPosition(3, 1));
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((live, activation, payload, wal), static input => RangePayloadEffects.Import(input.live, input.activation, input.payload, input.wal));
         var restored = RangeGroupImage.Unpack(imported.Pack());
         var replay = RangePayloadEffects.Import(restored, activation, payload);
@@ -83,7 +83,7 @@ public sealed class RangePayloadEffectsTests
         var conflict = Receipt("a") with { OutcomePayload = System.Text.Encoding.UTF8.GetBytes("changed") };
         await RejectAsync(payload with { Receipts = [conflict] });
         await RejectAsync(payload with { Receipts = [Receipt("b")] });
-        await RejectAsync(payload with { Floors = [new(0, Parent.End, 5)] });
+        await RejectAsync(payload with { Floors = [new RangeRejectionFloor(0, Parent.End, 5)] });
         await RejectAsync(payload with { SourceGrants = [] });
         await RejectAsync(payload with { SourceGrants = [payload.SourceGrants[0] with { Capacity = 21 }] });
         return;
@@ -102,10 +102,10 @@ public sealed class RangePayloadEffectsTests
         var retire = fence with
         {
             Step = RangeTransferStep.Retire,
-            Position = new(10, 2),
-            Seal = new(1, 1),
-            Decision = new(80, 4),
-            Publication = new(85, 4),
+            Position = new HandoffLogPosition(10, 2),
+            Seal = new HandoffLogPosition(1, 1),
+            Decision = new HandoffLogPosition(80, 4),
+            Publication = new HandoffLogPosition(85, 4),
         };
         var returned = Receipt("a") with { LogIndex = 9, Term = 2, OperationId = "00000000000b70008000000000000000" };
         var source = new RangeGroupImage(
@@ -114,7 +114,7 @@ public sealed class RangePayloadEffectsTests
             1,
             retire.Position,
             [Parent],
-            [new(0, Parent.End, 4)],
+            [new RangeRejectionFloor(0, Parent.End, 4)],
             [Receipt("a"), Receipt("b"), returned],
             [fence.Encode(), retire.Encode()]);
         var retired = RangeGroupImage.Unpack(RangePayloadEffects.Retire(source, retire).Pack());
@@ -124,7 +124,7 @@ public sealed class RangePayloadEffectsTests
         _ = await Assert.That(retired.Receipts[0].OperationScope).IsEqualTo("b");
         _ = await Assert.That(retired.Receipts[1].LogIndex).IsEqualTo(9UL);
         _ = await Assert.That(retired.Floors[0].Issued).IsEqualTo(4L);
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((source, retire), static input => RangePayloadEffects.Retire(input.source, input.retire with { Freeze = new(8, 2) }));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((source, retire), static input => RangePayloadEffects.Retire(input.source, input.retire with { Freeze = new HandoffLogPosition(8, 2) }));
     }
 
     private static GroupIdempotencyRecord Receipt(string cache) =>

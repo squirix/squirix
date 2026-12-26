@@ -13,14 +13,6 @@
     </ItemGroup>
     <ItemGroup>
         <Compile Include="..\..\shared\ExceptionTypeGuard.cs" Link="ExceptionTypeGuard.cs"/>
-        <Compile Include="..\..\squirix.e2e.tests\Fixtures\RegisterHistory.cs" Link="RegisterChecker\RegisterHistory.cs"/>
-        <Compile Include="..\..\squirix.e2e.tests\Fixtures\RegisterLinearizability.cs" Link="RegisterChecker\RegisterLinearizability.cs"/>
-        <Compile Include="..\..\squirix.e2e.tests\Fixtures\RegisterHistoryFile.cs" Link="RegisterChecker\RegisterHistoryFile.cs"/>
-        <Compile Include="..\..\squirix.e2e.tests\Fixtures\RegisterRead.cs" Link="RegisterChecker\RegisterRead.cs"/>
-        <Compile Include="..\..\squirix.e2e.tests\Fixtures\RegisterStamp.cs" Link="RegisterChecker\RegisterStamp.cs"/>
-        <Compile Include="..\..\squirix.e2e.tests\Fixtures\RegisterAttempt.Validation.cs" Link="RegisterChecker\RegisterAttempt.Validation.cs"/>
-        <Compile Include="..\..\squirix.e2e.tests\Fixtures\RegisterAttemptJsonContext.cs" Link="RegisterChecker\RegisterAttemptJsonContext.cs"/>
-        <Compile Include="..\..\squirix.e2e.tests\Fixtures\RegisterAttempt.cs" Link="RegisterChecker\RegisterAttempt.cs"/>
-        <Compile Include="..\..\squirix.e2e.tests\Fixtures\RegisterWrite.cs" Link="RegisterChecker\RegisterWrite.cs"/>
+        <Compile Include="../../shared/RegisterChecker/*.cs" Link="RegisterChecker/%(Filename)%(Extension)"/>
     </ItemGroup>
 </Project>

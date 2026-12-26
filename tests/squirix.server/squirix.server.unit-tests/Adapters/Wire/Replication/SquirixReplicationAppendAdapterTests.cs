@@ -9,7 +9,7 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Adapters.Wire.Replication.SquirixReplicationFollowerAdapterTests;
+using static Squirix.Server.UnitTests.Adapters.Wire.Replication.FollowerAdapterHost;
 
 namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 

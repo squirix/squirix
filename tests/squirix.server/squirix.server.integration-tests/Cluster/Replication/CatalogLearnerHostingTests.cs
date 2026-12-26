@@ -38,17 +38,17 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var owned = identity!;
         using var volumes = new TempDirectory("catalog-interrupted-learner");
-        var genesis = RangeHostingManifest.Create(Guid.NewGuid(), [CatalogElectionHostingTests.Voter(peers[0], 1), CatalogElectionHostingTests.Voter(peers[1], 2), CatalogElectionHostingTests.Voter(peers[2], 3)]);
-        var applicant = CatalogElectionHostingTests.Voter(peers[3], 4);
+        var genesis = RangeHostingManifest.Create(Guid.NewGuid(), [CatalogTestHost.Voter(peers[0], 1), CatalogTestHost.Voter(peers[1], 2), CatalogTestHost.Voter(peers[2], 3)]);
+        var applicant = CatalogTestHost.Voter(peers[3], 4);
         var path = Path.Join(volumes, "genesis.json");
         var network = new ReplicaNetworkFaults();
         using var install = new InterruptedInstall(applicant.NodeId);
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            var started = await CatalogElectionHostingTests.VoterHost.StartVotersAsync(
-                CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(volumes, "a"), token, configuration: (null, null, null, network.Bind("n1", install.Bind))),
-                CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(volumes, "b"), token, configuration: (null, null, null, network.Bind("n2", install.Bind))));
+            var started = await CatalogTestHost.VoterHost.StartVotersAsync(
+                CatalogTestHost.StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(volumes, "a"), token, configuration: (null, null, null, network.Bind("n1", install.Bind))),
+                CatalogTestHost.StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(volumes, "b"), token, configuration: (null, null, null, network.Bind("n2", install.Bind))));
             await using var a = started[0];
             await using var b = started[1];
             var originals = (First: a, Second: b);
@@ -57,19 +57,19 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
             await catalog.WaitUntilAsync(static state => state.Current?.Ranges?.Revision > 0, TimeSpan.FromSeconds(40), TimeProvider.System, token);
             var firstRange = catalog.Current!.Ranges!.Routes[0];
             install.Arm(firstRange.Owner);
-            var snapshotKey = CatalogElectionHostingTests.KeyInRange(in firstRange, "interrupted-image");
-            await CatalogElectionHostingTests.WriteToLeaderAsync(originals, endpoints, snapshotKey, token);
+            var snapshotKey = CatalogTestHost.KeyInRange(in firstRange, "interrupted-image");
+            await CatalogTestHost.WriteToLeaderAsync(originals, endpoints, snapshotKey, token);
 
             var settings = new SquirixServerJoinOptions
             {
                 PeerAddress = applicant.PeerAddress,
                 NativeAddress = applicant.NativeAddress,
                 RespAddress = applicant.RespAddress,
-                Seeds = [CatalogElectionHostingTests.JoinSeed(peers[0]), CatalogElectionHostingTests.JoinSeed(peers[1])],
+                Seeds = [CatalogTestHost.JoinSeed(peers[0]), CatalogTestHost.JoinSeed(peers[1])],
             };
-            await using var learner = await CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(volumes, "d"), token, (settings, genesis.ClusterId));
-            await CatalogElectionHostingTests.EnrollHostAsync(originals, applicant.NodeId, token);
-            await CatalogElectionHostingTests.AssignLearnerAsync(originals, firstRange.Owner, applicant.NodeId, nodes[2].NodeId, token);
+            await using var learner = await CatalogTestHost.StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(volumes, "d"), token, (settings, genesis.ClusterId));
+            await CatalogTestHost.EnrollHostAsync(originals, applicant.NodeId, token);
+            await CatalogTestHost.AssignLearnerAsync(originals, firstRange.Owner, applicant.NodeId, nodes[2].NodeId, token);
             await VerifyInterruptedLearnerAsync(originals, learner, (endpoints, firstRange, snapshotKey), (network, install), token);
         }
         finally
@@ -95,12 +95,12 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
         _ = await Assert.That((await learner.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(0UL);
         await VerifyLearnerIsNonvoterAsync(candidate, learner, group, token);
 
-        var suffixKey = CatalogElectionHostingTests.KeyInRange(in data.Range, "interrupted-suffix");
-        var request = CatalogElectionHostingTests.CreateWrite(suffixKey);
+        var suffixKey = CatalogTestHost.KeyInRange(in data.Range, "interrupted-suffix");
+        var request = CatalogTestHost.CreateWrite(suffixKey);
         using var suffix = faults.Network.HoldAppend(null, group, request.OperationId, "n4");
         faults.Install.Resume();
         await faults.Install.WaitForInstalledAsync(token);
-        await CatalogElectionHostingTests.WriteToLeaderAsync(originals, data.Endpoints, suffixKey, token, request);
+        await CatalogTestHost.WriteToLeaderAsync(originals, data.Endpoints, suffixKey, token, request);
         suffix.ResumeLearnerReplies();
 
         var entry = await suffix.WaitForEntryAsync(token);
@@ -125,7 +125,7 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
             static async (state, stopping) =>
                 string.Equals(StoredValueProbe.Text((await state.local.GetEntryAsync(new CacheKey("default", state.suffixKey), stopping))?.Value), "catalog-ready", StringComparison.Ordinal),
             token);
-        await CatalogElectionHostingTests.VerifyCatchUpBarrierAsync((originals.First, candidate), data.Range.Owner, learner, token);
+        await CatalogTestHost.VerifyCatchUpBarrierAsync((originals.First, candidate), data.Range.Owner, learner, token);
     }
 
     private static async Task VerifyLearnerIsNonvoterAsync(ServerApplication candidate, IFollowerLog log, string group, CancellationToken token)
@@ -144,7 +144,7 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
         (string Group, ulong Term, ReplicaNetworkFaults Network) partition,
         CancellationToken token)
     {
-        var absent = CatalogElectionHostingTests.KeyInRange(in data.Range, "interrupted-absent");
+        var absent = CatalogTestHost.KeyInRange(in data.Range, "interrupted-absent");
         var (endpoint, term) = await DynamicTopologyProbe.FindLeaderAsync(data.Endpoints.First, data.SnapshotKey, data.Range.Epoch, null, token);
         _ = await Assert.That(term).IsEqualTo(partition.Term);
         var verified = await DynamicMinorityNativeProbe.VerifiedRoute.CaptureAsync(

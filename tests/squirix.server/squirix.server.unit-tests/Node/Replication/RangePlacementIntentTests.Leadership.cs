@@ -23,7 +23,7 @@ public sealed partial class RangePlacementIntentTests
     public async Task TimeoutRequiresQuorumConfirmedWinner(CancellationToken token)
     {
         var (state, genesis) = PlacementSetup.Create();
-        var pending = PlacementSetup.Restore(PlacementSetup.Replay(state, genesis, new(state.Revision, Move)));
+        var pending = PlacementSetup.Restore(PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, Move)));
         var clock = new FakeTimeProvider();
         var driver = new RangeLeadershipDriver(clock);
         RangeLeadershipDriver.Observation? observation = null;
@@ -31,9 +31,9 @@ public sealed partial class RangePlacementIntentTests
         _ = await Assert.That(await driver.NextAsync(pending, Move, ProbeAsync, token)).IsNull();
         clock.Advance(TimeSpan.FromMinutes(1));
         _ = await Assert.That(await driver.NextAsync(pending, Move, ProbeAsync, token)).IsNull();
-        observation = new("bravo", 2, 1);
+        observation = new RangeLeadershipDriver.Observation("bravo", 2, 1);
         _ = await Assert.That(await driver.NextAsync(pending, Move, ProbeAsync, token)).IsNull();
-        observation = new("alpha", 2, 1);
+        observation = new RangeLeadershipDriver.Observation("alpha", 2, 1);
         var result = await driver.NextAsync(pending, Move, ProbeAsync, token);
         _ = await Assert.That(requests).IsEqualTo(1);
         var final = PlacementSetup.Restore(PlacementSetup.Replay(pending, genesis, result!.Intent!));
@@ -65,7 +65,7 @@ public sealed partial class RangePlacementIntentTests
     public async Task RecoveryRecordsActualWinner(string winner, bool desired, CancellationToken token)
     {
         var (state, genesis) = PlacementSetup.Create();
-        var pending = PlacementSetup.Replay(state, genesis, new(state.Revision, Move));
+        var pending = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, Move));
         _ = await Assert.That(LeadershipCheck.Authorized(pending, 2)).IsTrue();
         _ = await Assert.That(LeadershipCheck.Authorized(pending, 3)).IsFalse();
         var clock = new FakeTimeProvider();
@@ -74,9 +74,9 @@ public sealed partial class RangePlacementIntentTests
         _ = await Assert.That(await old.NextAsync(pending, Move, ProbeAsync, token)).IsNull();
         var recovered = new RangeLeadershipDriver(clock);
         var restored = PlacementSetup.Restore(pending);
-        observed = new(winner, 3, 2);
+        observed = new RangeLeadershipDriver.Observation(winner, 3, 2);
         _ = await Assert.That(await recovered.NextAsync(restored, Move, ProbeAsync, token)).IsNull();
-        observed = new(winner, 3, 1);
+        observed = new RangeLeadershipDriver.Observation(winner, 3, 1);
         var result = await recovered.NextAsync(restored, Move, ProbeAsync, token);
         var completed = PlacementSetup.Restore(PlacementSetup.Replay(restored, genesis, result!.Intent!));
         var queue = completed.Ranges!.Metadata.Placement;
@@ -103,7 +103,7 @@ public sealed partial class RangePlacementIntentTests
     public async Task ProbeRejectsReplayAndMalformedFrames()
     {
         var (state, genesis) = PlacementSetup.Create();
-        var pending = PlacementSetup.Replay(state, genesis, new(state.Revision, Move));
+        var pending = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, Move));
         var probe = new RangeLeadershipFrame
         {
             Cluster = pending.ClusterId,
@@ -133,7 +133,7 @@ public sealed partial class RangePlacementIntentTests
     public async Task RetryStopsOnPauseOrTermChange(CancellationToken token)
     {
         var (state, genesis) = PlacementSetup.Create();
-        var pending = PlacementSetup.Replay(state, genesis, new(state.Revision, Move));
+        var pending = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, Move));
         var clock = new FakeTimeProvider();
         var driver = new RangeLeadershipDriver(clock);
         var offers = 0;
@@ -159,7 +159,7 @@ public sealed partial class RangePlacementIntentTests
             _ = ct;
             if (request)
                 offers++;
-            return Task.FromResult<RangeLeadershipDriver.Observation?>(offers < 2 ? null : new("alpha", 2, 1));
+            return Task.FromResult<RangeLeadershipDriver.Observation?>(offers < 2 ? null : new RangeLeadershipDriver.Observation("alpha", 2, 1));
         }
     }
 
@@ -169,7 +169,7 @@ public sealed partial class RangePlacementIntentTests
     public async Task LeadershipBlocksDrainAndReservation()
     {
         var (state, genesis) = PlacementSetup.Create();
-        var pending = PlacementSetup.Replay(state, genesis, new(state.Revision, Move));
+        var pending = PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, Move));
         var drain = new RangeCatalogCommand(RangeCatalogAction.Drain, pending.Revision, Group: Group);
         _ = await Assert.That(RangeDecisionLedger.Apply(pending, drain, pending.Revision + 1, 2)).IsEqualTo(pending);
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(pending, static item => RangeGroupLifecycle.Drain(item, Group, item.Revision, item.Revision + 1));
@@ -184,7 +184,7 @@ public sealed partial class RangePlacementIntentTests
             [parent with { Id = Guid.NewGuid(), End = 10, Epoch = 2 }, parent with { Id = Guid.NewGuid(), Start = 10, Epoch = 2 }]);
         var reserve = new RangeCatalogCommand(RangeCatalogAction.Reserve, pending.Revision, split);
         _ = await Assert.That(RangeDecisionLedger.Apply(pending, reserve, pending.Revision + 1, 2)).IsEqualTo(pending);
-        var after = PlacementSetup.Replay(pending, genesis, new(pending.Revision, Move, true, Leadership: Winner));
+        var after = PlacementSetup.Replay(pending, genesis, new RangePlacementIntentCommand(pending.Revision, Move, true, Leadership: Winner));
         var resumed = RangeDecisionLedger.Apply(after, reserve with { ExpectedRevision = after.Revision }, after.Revision + 1, 3);
         _ = await Assert.That(resumed.Ranges!.Metadata.Decisions.Length).IsEqualTo(1);
     }

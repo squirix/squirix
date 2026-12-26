@@ -35,8 +35,8 @@ public sealed class RangeGrantCheckpointTests
             _ = await Assert.That(recovered[0].Effective).IsEqualTo(balance);
             var duplicate = move with
             {
-                Reservation = new(21, 3),
-                Decision = new(22, 3),
+                Reservation = new HandoffLogPosition(21, 3),
+                Decision = new HandoffLogPosition(22, 3),
                 Applied = Prefix,
                 DonorRevision = 1,
                 RecipientRevision = 1,
@@ -64,7 +64,7 @@ public sealed class RangeGrantCheckpointTests
             state with { History = [move with { Freeze = null }] },
             state with { History = [move with { Settlement = Prefix }] },
             state with { History = [move with { DonorRevision = 1 }] },
-            state with { History = [move with { Decision = new(12, 3), Seal = null }] },
+            state with { History = [move with { Decision = new HandoffLogPosition(12, 3), Seal = null }] },
         ];
         foreach (var item in invalid)
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws(item, static input => _ = RangeGrantCheckpoint.Pack(Donor, Prefix, [input]));
@@ -78,7 +78,7 @@ public sealed class RangeGrantCheckpointTests
         var bytes = RangeGrantCheckpoint.Pack(Donor, Prefix, [full]);
         _ = await Assert.That(RangeGrantCheckpoint.Unpack(Donor, Prefix, bytes)[0].Effective).IsEqualTo(101);
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeGrantCheckpoint.Unpack(Recipient, Prefix, input));
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeGrantCheckpoint.Unpack(Donor, new(9, 4), input));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeGrantCheckpoint.Unpack(Donor, new HandoffLogPosition(9, 4), input));
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeGrantCheckpoint.Unpack(Donor, Prefix, [.. input, 0]));
         for (var length = 0; length < bytes.Length; length++)
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws((bytes, length), static state => _ = RangeGrantCheckpoint.Unpack(Donor, Prefix, state.bytes.AsSpan(0, state.length)));
@@ -96,12 +96,12 @@ public sealed class RangeGrantCheckpointTests
             0,
             1,
             "key",
-            new(10, 2),
-            new(1, 1),
-            new(2, 1),
-            new(3, 1),
-            new(11, 2),
+            new HandoffLogPosition(10, 2),
+            new HandoffLogPosition(1, 1),
+            new HandoffLogPosition(2, 1),
+            new HandoffLogPosition(3, 1),
+            new HandoffLogPosition(11, 2),
             false,
-            new(4, 2),
-            new(8, 3));
+            new HandoffLogPosition(4, 2),
+            new HandoffLogPosition(8, 3));
 }

@@ -12,6 +12,7 @@ using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Services.ReplicaLeaderSetup;
 using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
 
 namespace Squirix.Server.UnitTests.Node.Services;
@@ -19,8 +20,6 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>The leader table follows the election state of each group: authority and known leaders appear and vanish with it.</summary>
 public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
 {
-    private static readonly string[] Groups = ["n1", "n2", "n3"];
-
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     private static readonly TimeSpan[] InvalidWaits =
@@ -411,23 +410,6 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
 
         _ = await Assert.That(noneResult).IsEqualTo((true, false));
         _ = await Assert.That((known.IsCompleted, await known)).IsEqualTo((true, true));
-    }
-
-    internal static async Task<ReplicaGroupRegistry> OpenTimedRegistryAsync(TempDirectory dir, TimeProvider time, CancellationToken cancellationToken)
-    {
-        var followerLogOptions = new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
-        var registry = new ReplicaGroupRegistry(dir, Groups, 3, Fingerprint, 1UL, NullLoggerFactory.Instance, followerLogOptions) { ElectionClock = time };
-        try
-        {
-            await registry.OpenAsync(cancellationToken);
-        }
-        catch
-        {
-            await registry.DisposeAsync();
-            throw;
-        }
-
-        return registry;
     }
 
     private sealed class HintGroups : IReplicaGroupLocator

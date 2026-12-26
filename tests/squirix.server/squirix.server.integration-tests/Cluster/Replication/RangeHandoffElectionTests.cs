@@ -210,7 +210,7 @@ public sealed partial class RangeHandoffElectionTests
             if (pause)
             {
                 var previous = _catalog.Ranges!.Metadata.Policy;
-                _ = await ApplyAsync(new(RangeCatalogAction.Policy, _catalog.Revision, Policy: previous with { Paused = true, Concurrency = 1 }));
+                _ = await ApplyAsync(new RangeCatalogCommand(RangeCatalogAction.Policy, _catalog.Revision, Policy: previous with { Paused = true, Concurrency = 1 }));
                 _ = await Assert.That(_catalog.Ranges.Metadata.Policy.Paused).IsTrue();
                 _ = await Assert.That(RangeHandoffWorker.Pending(_catalog).Count).IsEqualTo(2);
 
@@ -218,7 +218,7 @@ public sealed partial class RangeHandoffElectionTests
                 // keeping new proposals paused, and require the independent move to finish.
                 _ = await Assert.That(await _driver.AdvanceAsync(_catalog, RangeHandoffWorker.Pending(_catalog), _token)).IsFalse();
                 var stopped = _catalog.Ranges.Metadata.Policy;
-                _ = await ApplyAsync(new(RangeCatalogAction.Policy, _catalog.Revision, Policy: stopped with { Concurrency = 2 }));
+                _ = await ApplyAsync(new RangeCatalogCommand(RangeCatalogAction.Policy, _catalog.Revision, Policy: stopped with { Concurrency = 2 }));
                 _ = await Assert.That(_catalog.Ranges.Metadata.Policy.Paused).IsTrue();
             }
         }
@@ -266,7 +266,7 @@ public sealed partial class RangeHandoffElectionTests
             {
                 var stopped = _catalog.Ranges.Metadata.Policy;
                 _ = await Assert.That(stopped.Paused).IsTrue();
-                _ = await ApplyAsync(new(RangeCatalogAction.Policy, _catalog.Revision, Policy: stopped with { Paused = false }));
+                _ = await ApplyAsync(new RangeCatalogCommand(RangeCatalogAction.Policy, _catalog.Revision, Policy: stopped with { Paused = false }));
                 var replay = await _control.RecoverCatalogAsync(_token);
                 _ = await Assert.That(replay.Ranges!.Metadata.Policy.Paused).IsFalse();
                 _ = await Assert.That(replay.Ranges.Metadata.Policy.Revision).IsEqualTo(_catalog.Revision);
@@ -286,7 +286,7 @@ public sealed partial class RangeHandoffElectionTests
             return _catalog = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next));
         }
 
-        private Task<CatalogCheckpoint> ReserveAsync(RangeChange change) => ApplyAsync(new(RangeCatalogAction.Reserve, _catalog.Revision, change));
+        private Task<CatalogCheckpoint> ReserveAsync(RangeChange change) => ApplyAsync(new RangeCatalogCommand(RangeCatalogAction.Reserve, _catalog.Revision, change));
 
         private async Task DrainAsync(RangeChange change)
         {
@@ -365,7 +365,7 @@ public sealed partial class RangeHandoffElectionTests
 
         internal ulong Term { get; private set; } = 1;
 
-        internal bool Authorized => (_state ?? Squirix.Server.Utils.ThrowHelper.Throw<ReplicaGroupState>(new InvalidOperationException("Election not started."))).HasAuthority;
+        internal bool Authorized => (_state ?? Utils.ThrowHelper.Throw<ReplicaGroupState>(new InvalidOperationException("Election not started."))).HasAuthority;
 
         protected static string[] Members { get; } = ["a", "b", "c"];
 
@@ -439,7 +439,7 @@ public sealed partial class RangeHandoffElectionTests
         internal async Task IsolateAsync(CancellationToken token)
         {
             _isolated = true;
-            var driver = _driver ?? Squirix.Server.Utils.ThrowHelper.Throw<ReplicaGroupElection>(new InvalidOperationException("Election not started."));
+            var driver = _driver ?? Utils.ThrowHelper.Throw<ReplicaGroupElection>(new InvalidOperationException("Election not started."));
             _clock.Advance(Options.ElectionTimeout);
             _ = await Assert.That((await driver.StepAsync(token)).Event).IsEqualTo(ElectionEvent.SteppedDown);
             _clock.Advance(Options.ElectionTimeout);
@@ -463,7 +463,7 @@ public sealed partial class RangeHandoffElectionTests
                 if (entry.LogIndex != i || batch.CommitIndex < i)
                     throw new InvalidDataException("Replacement has a gap in its committed prefix.");
                 if (ReplicaEntryPolicy.IsRangeTransfer(entry.PayloadSpan))
-                    Replay.Append(entry.PayloadSpan, new(i, entry.Term));
+                    Replay.Append(entry.PayloadSpan, new HandoffLogPosition(i, entry.Term));
             }
 
             await ElectAsync(token);
@@ -632,7 +632,7 @@ public sealed partial class RangeHandoffElectionTests
 
             FollowerLogEntry Frame(RangeCatalogCommand command, ulong index)
             {
-                return new(index, Term, CatalogLogCodec.Encode(
+                return new FollowerLogEntry(index, Term, CatalogLogCodec.Encode(
                 new CatalogLogCommand(CatalogLogCommand.RangeVersion, Cluster, index, Term, CatalogOperation.Range, null, null, null, Range: command)));
             }
         }

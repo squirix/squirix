@@ -20,7 +20,7 @@ public sealed class RangeMergePlannerTests
     private static readonly RangeRoute Left = new(Id(4), 0, 1UL << 63, A, 3);
     private static readonly RangeRoute Right = new(Id(5), 1UL << 63, RangeBoundaryCodec.EndOfSpace, B, 8);
     private static readonly Request Input = new(Id(1), 13, Id(6), Id(7), Id(8), 3_000, 10_000, 1_100);
-    private static readonly Projection ToLeft = new(13, Left.Id, Right.Id, 20_000, A, true, true, 7_000, 3_100, 256, new(10_000, 11_000, 1_000, 100));
+    private static readonly Projection ToLeft = new(13, Left.Id, Right.Id, 20_000, A, true, true, 7_000, 3_100, 256, new TransferCost(10_000, 11_000, 1_000, 100));
 
     /// <summary>Recheck pressure, history, cooldown and configuration after normal publication and cleanup.</summary>
     [Test]
@@ -43,12 +43,12 @@ public sealed class RangeMergePlannerTests
         var moved = Right with { Id = Input.Successor, Owner = A, Epoch = 9 };
         _ = await Assert.That(move.Successors[0]).IsEqualTo(moved);
         var held = Apply(state, reserve);
-        var decided = Apply(held, new(RangeCatalogAction.Commit, 14, move, new(100, 4), new(80, 5), new string('a', 64)));
-        var published = Apply(decided, new(RangeCatalogAction.Publish, 15, move, Decision: 15, Applied: new(82, 5)));
+        var decided = Apply(held, new RangeCatalogCommand(RangeCatalogAction.Commit, 14, move, new HandoffLogPosition(100, 4), new HandoffLogPosition(80, 5), new string('a', 64)));
+        var published = Apply(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 15, move, Decision: 15, Applied: new HandoffLogPosition(82, 5)));
         var merge = Input with { Attempt = Id(9), Successor = Id(10), Revision = 16 };
         var local = ToLeft with { Cost = default, Revision = 16, Right = moved.Id };
         _ = await Assert.That(Plan(published, in merge, Cold(in Left, 16), Cold(in moved, 16), [local], out _)).IsEqualTo(Result.Conflict);
-        var released = Apply(published, new(RangeCatalogAction.Release, 16, move, Decision: 15, Cleanup: new(102, 4)));
+        var released = Apply(published, new RangeCatalogCommand(RangeCatalogAction.Release, 16, move, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
         merge = merge with { Revision = 17 };
         var fresh = local with { Revision = 17 };
         var left = Cold(in Left, 17);
@@ -100,7 +100,7 @@ public sealed class RangeMergePlannerTests
         }
 
         var huge = Input with { TransferBudgetBytes = long.MaxValue, TransferBudgetMilliseconds = long.MaxValue };
-        var slow = ToLeft with { Cost = new(long.MaxValue, 1, 0, 0) };
+        var slow = ToLeft with { Cost = new TransferCost(long.MaxValue, 1, 0, 0) };
         _ = await Assert.That(Plan(state, in huge, in leftSample, in rightSample, [slow], out _)).IsEqualTo(Result.Infeasible);
         _ = await Assert.That(Plan(state, in Input, in rightSample, in leftSample, [ToLeft], out _)).IsEqualTo(Result.Invalid);
         var paused = state.Ranges! with { Metadata = state.Ranges.Metadata with { Policy = state.Ranges.Metadata.Policy with { Paused = true } } };
@@ -124,8 +124,8 @@ public sealed class RangeMergePlannerTests
         _ = await Assert.That(Plan(state, in Input, Cold(in Left), Cold(in Right), [toRight, cheaperPressure], out var command)).IsEqualTo(Result.Colocate);
         _ = await Assert.That(command!.Change!.Parents[0]).IsEqualTo(Right);
         var reserved = Apply(state, command);
-        var aborted = Apply(reserved, new(RangeCatalogAction.Abort, 14, command.Change));
-        var released = Apply(aborted, new(RangeCatalogAction.Release, 15, command.Change, Decision: 15, Cleanup: new(102, 4)));
+        var aborted = Apply(reserved, new RangeCatalogCommand(RangeCatalogAction.Abort, 14, command.Change));
+        var released = Apply(aborted, new RangeCatalogCommand(RangeCatalogAction.Release, 15, command.Change, Decision: 15, Cleanup: new HandoffLogPosition(102, 4)));
         _ = await Assert.That(RangeDecisionLedger.Apply(released, command, 17, 3).Revision).IsEqualTo(16UL);
         _ = await Assert.That(released.Ranges!.Routes.AsSpan().SequenceEqual([Left, Right])).IsTrue();
         var replacement = Input with { Revision = 16, Attempt = Id(22), Successor = Id(23) };
@@ -166,12 +166,12 @@ public sealed class RangeMergePlannerTests
         static CatalogGroupPlacement Placement(Guid owner, ulong revision)
         {
             var plan = new CatalogGroupPlan(Id(int.CreateChecked(revision) + 40), owner, "a", ["a", "b", "c"]);
-            return new(plan, revision, new CatalogGroupProof(owner, plan.OperationId, 2, 2, 1), revision + 1);
+            return new CatalogGroupPlacement(plan, revision, new CatalogGroupProof(owner, plan.OperationId, 2, 2, 1), revision + 1);
         }
 
         static CatalogNodeIdentity Node(string name, int incarnation)
         {
-            return new(name, Id(incarnation), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+            return new CatalogNodeIdentity(name, Id(incarnation), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
         }
     }
 

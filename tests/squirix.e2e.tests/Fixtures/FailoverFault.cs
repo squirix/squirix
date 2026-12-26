@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 

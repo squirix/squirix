@@ -131,7 +131,7 @@ public sealed class RangeRetirementFrameTests
         new(GenesisManifest.RangeVersion, Cluster, [Node("a"), Node("b"), Node("c")])
         {
             InitialGroups = 2,
-            PlacementBudget = new(1, 3, 256, 3, 2, [Host(Node("a")), Host(Node("b")), Host(Node("c"))]),
+            PlacementBudget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host(Node("a")), Host(Node("b")), Host(Node("c"))]),
         };
 
     private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
@@ -143,9 +143,9 @@ public sealed class RangeRetirementFrameTests
             true,
             64,
             32,
-            new(100, 100, 100, 100, 100),
+            new RangePlacementResources(100, 100, 100, 100, 100),
             default,
-            new(1, 1, 1, 1, 1));
+            new RangePlacementResources(1, 1, 1, 1, 1));
 
     private static CatalogNodeIdentity Node(string name) =>
         new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));

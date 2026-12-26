@@ -49,8 +49,8 @@ public sealed partial class RangeHandoffElectionTests
                 if (HasOwner(id))
                     continue;
 
-                _events.Add(new(_events.Count + 1, GeometryStep.Create, id, 1, CatalogTerm: 1, CatalogIndex: placement.DeclaringRevision));
-                _events.Add(new(
+                _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Create, id, 1, CatalogTerm: 1, CatalogIndex: placement.DeclaringRevision));
+                _events.Add(new RangeGeometryEvent(
                     _events.Count + 1,
                     GeometryStep.Ready,
                     id,
@@ -62,7 +62,7 @@ public sealed partial class RangeHandoffElectionTests
         }
 
         internal void PolicyApplied(in RangeCatalogPolicy policy, ulong term) =>
-            _events.Add(new(
+            _events.Add(new RangeGeometryEvent(
                 _events.Count + 1,
                 policy.Paused || policy.ObserveOnly ? GeometryStep.Pause : GeometryStep.Resume,
                 RangeGeometryTrace.Catalog,
@@ -100,7 +100,7 @@ public sealed partial class RangeHandoffElectionTests
 
                 if (!_changes[decision.Change.Attempt].SameAs(decision.Change))
                     throw new InvalidDataException("The catalog changed a reserved interval.");
-                _events.Add(new(
+                _events.Add(new RangeGeometryEvent(
                     _events.Count + 1,
                     step,
                     RangeGeometryTrace.Catalog,
@@ -134,7 +134,7 @@ public sealed partial class RangeHandoffElectionTests
             if (step != null)
             {
                 var configuration = record.Group == record.Identity.Target ? change.TargetConfiguration : change.SourceConfiguration;
-                _events.Add(new(
+                _events.Add(new RangeGeometryEvent(
                     _events.Count + 1,
                     step.Value,
                     record.Group,
@@ -147,10 +147,10 @@ public sealed partial class RangeHandoffElectionTests
         }
 
         internal void Isolated(Guid id) =>
-            _events.Add(new(_events.Count + 1, GeometryStep.Crash, ModelGroup(id), 1));
+            _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Crash, ModelGroup(id), 1));
 
         internal void Recovered(Guid id, ulong term, ulong index, bool authorized) =>
-            _events.Add(new(
+            _events.Add(new RangeGeometryEvent(
                 _events.Count + 1,
                 GeometryStep.Recover,
                 ModelGroup(id),

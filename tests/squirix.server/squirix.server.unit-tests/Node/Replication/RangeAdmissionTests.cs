@@ -31,7 +31,7 @@ public sealed class RangeAdmissionTests
 
         static TopologyOptions Options(int count, bool replication = true, bool failover = true, bool reads = true)
         {
-            return new(Array.Empty<ServerPeer>())
+            return new TopologyOptions(Array.Empty<ServerPeer>())
             {
                 ReplicaCount = count,
                 ReplicationEnabled = replication,
@@ -171,9 +171,9 @@ public sealed class RangeAdmissionTests
             true,
             64,
             32,
-            new(100, 100, 100, 100, 100),
+            new RangePlacementResources(100, 100, 100, 100, 100),
             default,
-            new(1, 1, 1, 1, 1));
+            new RangePlacementResources(1, 1, 1, 1, 1));
 
     private static CatalogNodeIdentity Node(string node, int incarnation) => new(
         node,

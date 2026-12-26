@@ -49,7 +49,7 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
 
         static CatalogAdmission Member(string id)
         {
-            return new(
+            return new CatalogAdmission(
             new CatalogNodeIdentity(
                 id,
                 Guid.NewGuid(),

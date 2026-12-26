@@ -7,7 +7,7 @@ using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
@@ -20,19 +20,19 @@ public sealed partial class RangeParticipantGrantTests
     {
         var seal = new RangeTransferRecord(
             Identity,
-            new(2, 2),
+            new HandoffLogPosition(2, 2),
             RangeTransferStep.Seal,
             Cut,
             0,
             ReplicaTargetStageDigest.Empty,
-            Seal: new(2, 2));
-        var activate = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(8, 3) };
+            Seal: new HandoffLogPosition(2, 2));
+        var activate = seal with { Position = new HandoffLogPosition(3, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(8, 3) };
         var grant = new RangeGrantState("cache", 1, 1, 0, 0, 0, []);
         var snapshot = Image(Target) with
         {
             Applied = activate.Position,
             History = [seal.Encode(), activate.Encode()],
-            Quota = new(1, 0),
+            Quota = new RangeQuotaShare(1, 0),
             Grants = [grant],
         };
         var restored = RangeGroupImage.Unpack(snapshot.Pack());
@@ -60,7 +60,7 @@ public sealed partial class RangeParticipantGrantTests
         {
             Applied = Cut,
             History = [Freeze.Encode()],
-            Quota = new(limit, limit),
+            Quota = new RangeQuotaShare(limit, limit),
             Grants = [occupied],
         };
         var debited = RangeOccupiedCharges.Source(source, Freeze);
@@ -77,7 +77,7 @@ public sealed partial class RangeParticipantGrantTests
         {
             Applied = activate.Position,
             History = [chunk.Encode(), seal.Encode(), activate.Encode()],
-            Quota = new(limit, 0),
+            Quota = new RangeQuotaShare(limit, 0),
             Grants = [],
         };
         var payload = new RangeTransferPayloadResult([], recovered.Floors, [RangeFreezeGrant.Project(recovered.Grants[0], Freeze)]);
@@ -90,11 +90,11 @@ public sealed partial class RangeParticipantGrantTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((restored, activate, payload), static input => RangePayloadEffects.Import(input.restored, input.activate, input.payload));
         var retire = Freeze with
         {
-            Position = new(3, 3),
+            Position = new HandoffLogPosition(3, 3),
             Step = RangeTransferStep.Retire,
             Seal = seal.Seal,
             Decision = activate.Decision,
-            Publication = new(10, 3),
+            Publication = new HandoffLogPosition(10, 3),
         };
         var retired = RangeOccupiedCharges.Source(
             recovered with
@@ -113,7 +113,7 @@ public sealed partial class RangeParticipantGrantTests
     {
         internal static async Task VerifyRefundAsync(RangeGroupImage recovered, int limit)
         {
-            var release = Freeze with { Step = RangeTransferStep.ReleaseFence, Position = new(3, 3), Decision = new(8, 3) };
+            var release = Freeze with { Step = RangeTransferStep.ReleaseFence, Position = new HandoffLogPosition(3, 3), Decision = new HandoffLogPosition(8, 3) };
             var refund = RangeOccupiedCharges.Source(
                 recovered with
                 {
@@ -131,16 +131,16 @@ public sealed partial class RangeParticipantGrantTests
         internal static (RangeTransferRecord Chunk, RangeTransferRecord Seal, RangeTransferRecord Activate) Activation()
         {
             var bytes = System.Text.Encoding.UTF8.GetBytes("sealed");
-            var chunk = new RangeTransferRecord(Identity, new(2, 2), RangeTransferStep.Chunk, Cut, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
+            var chunk = new RangeTransferRecord(Identity, new HandoffLogPosition(2, 2), RangeTransferStep.Chunk, Cut, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
             var seal = new RangeTransferRecord(
                 Identity,
-                new(3, 2),
+                new HandoffLogPosition(3, 2),
                 RangeTransferStep.Seal,
                 Cut,
                 1,
                 ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest),
-                Seal: new(3, 2));
-            return (chunk, seal, seal with { Position = new(4, 3), Step = RangeTransferStep.Activate, Decision = new(8, 3) });
+                Seal: new HandoffLogPosition(3, 2));
+            return (chunk, seal, seal with { Position = new HandoffLogPosition(4, 3), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(8, 3) });
         }
     }
 }

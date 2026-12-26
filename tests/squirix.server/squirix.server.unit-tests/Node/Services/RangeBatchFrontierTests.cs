@@ -99,7 +99,7 @@ public sealed class RangeBatchFrontierTests
     public async Task EmptyRequiresExactPinAndNoMetadata(CancellationToken token)
     {
         var cache = new NodeCache<int>(TimeProvider.System, null, (null, true));
-        var image = new RangeGroupImage(Interval.Cluster, Source, 1, FreezeStamp, [Parent], [new(0, Parent.End, -1)], [], [Freeze.Encode()]);
+        var image = new RangeGroupImage(Interval.Cluster, Source, 1, FreezeStamp, [Parent], [new RangeRejectionFloor(0, Parent.End, -1)], [], [Freeze.Encode()]);
         var status = new FollowerLogStatus(
             Source.ToString("N"),
             default,
@@ -117,14 +117,14 @@ public sealed class RangeBatchFrontierTests
         };
         var valid = new RangeBatchPin(image, status, FreezeStamp, true, false);
         _ = await Assert.That(await CheckAsync(valid)).IsTrue();
-        _ = await Assert.That(await CheckAsync(valid with { InventoryThrough = new(6, 2) })).IsFalse();
+        _ = await Assert.That(await CheckAsync(valid with { InventoryThrough = new HandoffLogPosition(6, 2) })).IsFalse();
         _ = await Assert.That(await CheckAsync(valid with { Status = status with { CommitIndex = 6 } })).IsFalse();
         _ = await Assert.That(await CheckAsync(valid with { Status = status with { LastAppliedIndex = 6 } })).IsFalse();
         _ = await Assert.That(await CheckAsync(valid with { HasPendingEffects = true })).IsFalse();
         _ = await Assert.That(await CheckAsync(valid with { OutcomesRebuilt = false })).IsFalse();
         _ = await Assert.That(await CheckAsync(valid with { Image = image with { History = [] } })).IsFalse();
         _ = await Assert.That(await CheckAsync(valid with { Image = image with { Receipts = [Receipt("a")] } })).IsFalse();
-        _ = await Assert.That(await CheckAsync(valid with { Image = image with { Floors = [new(0, Parent.End, 12)] } })).IsFalse();
+        _ = await Assert.That(await CheckAsync(valid with { Image = image with { Floors = [new RangeRejectionFloor(0, Parent.End, 12)] } })).IsFalse();
         _ = await Assert.That(await RangeBatchFrontier.CanSealEmptyAsync(cache.RangeKeys(), Freeze, () => valid with { }, token)).IsFalse();
         cache.Set(new SlotKey("a", "same"), new SlotEntry<int>(1), token);
         _ = await Assert.That(await CheckAsync(valid)).IsFalse();
@@ -140,14 +140,14 @@ public sealed class RangeBatchFrontierTests
         new(
             cache,
             "00000000000a70008000000000000000",
-            System.Text.Encoding.UTF8.GetBytes("identity"),
-            System.Text.Encoding.UTF8.GetBytes("removed"),
+            Encoding.UTF8.GetBytes("identity"),
+            Encoding.UTF8.GetBytes("removed"),
             GroupRecordKind.UserMutation,
             DateTime.UnixEpoch,
             DateTime.UnixEpoch,
             4,
             1)
         {
-            RoutingKey = System.Text.Encoding.UTF8.GetBytes("same"),
+            RoutingKey = Encoding.UTF8.GetBytes("same"),
         };
 }

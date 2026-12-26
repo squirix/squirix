@@ -10,6 +10,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.UnitTests.Support;
@@ -17,7 +18,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using TUnit.Mocks;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
@@ -44,8 +45,8 @@ public sealed partial class RangeParticipantGrantTests
         var image = Image(Target) with
         {
             Owned = [Child],
-            Applied = new(6, 2),
-            Floors = [new(0, Child.End, 4)],
+            Applied = new HandoffLogPosition(6, 2),
+            Floors = [new RangeRejectionFloor(0, Child.End, 4)],
             History = [seal.Encode(), activate.Encode(), publish.Encode()],
             SummarizedAttempts = [Identity.Attempt],
         };
@@ -105,14 +106,14 @@ public sealed partial class RangeParticipantGrantTests
     {
         var seal = new RangeTransferRecord(
             Identity,
-            new(3, 2),
+            new HandoffLogPosition(3, 2),
             RangeTransferStep.Seal,
             Cut,
             1,
             ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, ReplicaTargetStageDigest.Hash("payload"u8)),
-            Seal: new(3, 2));
-        var activate = seal with { Position = new(4, 2), Step = RangeTransferStep.Activate, Decision = new(8, 3) };
-        var publish = activate with { Position = new(5, 2), Step = RangeTransferStep.Publish, Publication = new(10, 3) };
+            Seal: new HandoffLogPosition(3, 2));
+        var activate = seal with { Position = new HandoffLogPosition(4, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(8, 3) };
+        var publish = activate with { Position = new HandoffLogPosition(5, 2), Step = RangeTransferStep.Publish, Publication = new HandoffLogPosition(10, 3) };
         var decision = new RangeDecision(
             Change,
             6,
@@ -123,7 +124,7 @@ public sealed partial class RangeParticipantGrantTests
             false,
             activate.Position,
             10,
-            new(3, 2),
+            new HandoffLogPosition(3, 2),
             11,
             3,
             3);

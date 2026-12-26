@@ -10,36 +10,21 @@ using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogSourceAssertions;
+using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Exercise expiry through a range fence, elections and recovery.</summary>
 public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
 {
-    internal static async Task VerifyRefusedAsync(CacheWireClient client, string key, CancellationToken token, UpdateAsyncRequest? compare = null)
-    {
-        var read = client.GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = key }, cancellationToken: token);
-        var readError = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(read, TimeSpan.FromSeconds(10), TimeProvider.System, token);
-        if (compare != null)
-        {
-            var conditional = client.UpdateAsync(compare, cancellationToken: token);
-            var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(conditional, TimeSpan.FromSeconds(10), TimeProvider.System, token);
-            _ = await Assert.That(error.StatusCode).IsEqualTo(readError.StatusCode);
-        }
-
-        var write = client.SetEntryAsync(CreateWrite(key), cancellationToken: token);
-        var writeError = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(write, TimeSpan.FromSeconds(10), TimeProvider.System, token);
-        _ = await Assert.That((readError.StatusCode, readError.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.SlotTransferInProgressDetail));
-        _ = await Assert.That((writeError.StatusCode, writeError.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.SlotTransferInProgressDetail));
-    }
-
     private static async Task<(ReplicaGroupCommitter Owner, bool First)> AuthorizedAsync(
         (ReplicaGroupCommitters First, ReplicaGroupCommitters Second) nodes, string group, CancellationToken token)
     {
@@ -121,7 +106,7 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
                 _ = await Assert.That(read.CommitIndex).IsGreaterThan(prior);
                 _ = await Assert.That(read.Entries.Count).IsEqualTo(1);
                 var frame = read.Entries[0];
-                var record = RangeMutationCodec.Read(frame.Payload, new(frame.LogIndex, frame.Term), out _);
+                var record = RangeMutationCodec.Read(frame.Payload, new HandoffLogPosition(frame.LogIndex, frame.Term), out _);
                 _ = await Assert.That((record.OperationId, record.OperationScope, record.CacheName))
                     .IsEqualTo((tombstone, ReplicaExpirationOperationId.OperationScope, Cache));
                 _ = await Assert.That(record.MutationKind).IsEqualTo(ReplicaMutationKinds.Expire);

@@ -50,7 +50,7 @@ public sealed class RangeTransferReplayTests
     {
         var image = RangeGroupImage.Unpack(Snapshot().RangeImage.Span);
         var prefix = new RangeServingPrefix(image);
-        var duplicate = First with { Position = new(6, 3) };
+        var duplicate = First with { Position = new HandoffLogPosition(6, 3) };
         var next = Second with { Position = duplicate.Position };
         var refusal = NodeExceptionAssert.For<ServerCallException>().Throws(
             prefix,
@@ -148,14 +148,14 @@ public sealed class RangeTransferReplayTests
                 10)
                 { RoutingKey = System.Text.Encoding.UTF8.GetBytes("abc") },
             ],
-            Imports = [new(0, Intent.Attempt, Source, activation.Position)],
+            Imports = [new RangeReceiptImport(0, Intent.Attempt, Source, activation.Position)],
             History = [First.Encode(), Second.Encode(), seal.Encode(), activation.Encode(), publish.Encode()],
         };
         var terminal = RangeGroupImage.Unpack(complete.Pack()).Restore();
         var serving = complete with
         {
-            Grants = [new("cache", 1, 10, 10, 10, 1, []), new("other", 1, 10, 10, 10, 0, [])],
-            Floors = [new(0, Parent.End, -1)],
+            Grants = [new RangeGrantState("cache", 1, 10, 10, 10, 1, []), new RangeGrantState("other", 1, 10, 10, 10, 0, [])],
+            Floors = [new RangeRejectionFloor(0, Parent.End, -1)],
         };
         var target = RangeServingPrefix.Recover(Cluster, Target.ToString("N"), 1, publish.Position, serving.Pack());
         _ = await Assert.That(target.Covers(Cluster, 9, 1, 3, "cache", "abc")).IsTrue();
@@ -163,7 +163,7 @@ public sealed class RangeTransferReplayTests
         var broad = serving with { Owned = [Parent with { Owner = Target }] };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(broad, static input => input.Pack());
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(complete, static input => (input with { Imports = [] }).Pack());
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((complete, activation), static input => (input.complete with { Imports = [new(0, Intent.Attempt, Target, input.activation.Position)] }).Pack());
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((complete, activation), static input => (input.complete with { Imports = [new RangeReceiptImport(0, Intent.Attempt, Target, input.activation.Position)] }).Pack());
         IFollowerLogSnapshotStore compact = reopened;
         var replacement = snapshot with { LastIncludedIndex = 9, CommitIndex = 9, LastIncludedTerm = 3, RangeImage = complete.Pack() };
         _ = await compact.PublishVerifiedAsync(replacement, token, 5);
@@ -192,7 +192,7 @@ public sealed class RangeTransferReplayTests
         _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, limit, Cluster, out _, out _)).IsFalse();
         _ = await Assert.That(GroupSnapshotStore.TryDecodePublished(file, limit, out _)).IsFalse();
         var image = RangeGroupImage.Unpack(snapshot.RangeImage.Span);
-        var invalid = image with { Owned = [Parent with { Owner = Target }], Floors = [new(0, ulong.MaxValue, -1)] };
+        var invalid = image with { Owned = [Parent with { Owner = Target }], Floors = [new RangeRejectionFloor(0, ulong.MaxValue, -1)] };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static input => input.Pack());
         var missing = image with { Applied = Second.Position, History = [Second.Encode()] };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(missing, static input => input.Pack());
@@ -208,12 +208,12 @@ public sealed class RangeTransferReplayTests
         var replay = new RangeTransferReplay(Cluster, Source, 1);
         var fence = new RangeTransferRecord(Intent, Freeze, RangeTransferStep.Freeze, Freeze, 0, ReplicaTargetStageDigest.Empty);
         Append(replay, fence);
-        var next = fence with { Position = new(46, 10), Freeze = new(46, 10), Identity = Intent with { Attempt = Guid.NewGuid() } };
+        var next = fence with { Position = new HandoffLogPosition(46, 10), Freeze = new HandoffLogPosition(46, 10), Identity = Intent with { Attempt = Guid.NewGuid() } };
         Reject(replay, next);
         _ = await Assert.That(replay.Pins(45)).IsTrue();
-        Append(replay, fence with { Position = new(46, 10), Step = RangeTransferStep.ReleaseFence, Decision = new(82, 5) });
+        Append(replay, fence with { Position = new HandoffLogPosition(46, 10), Step = RangeTransferStep.ReleaseFence, Decision = new HandoffLogPosition(82, 5) });
         _ = await Assert.That(replay.Pins(46)).IsFalse();
-        Append(replay, next with { Position = new(47, 10), Freeze = new(47, 10) });
+        Append(replay, next with { Position = new HandoffLogPosition(47, 10), Freeze = new HandoffLogPosition(47, 10) });
         _ = await Assert.That(replay.Pins(47)).IsTrue();
     }
 
@@ -222,9 +222,9 @@ public sealed class RangeTransferReplayTests
     public async Task RecoveryNeedsMatchingStateAndBarrier()
     {
         var fence = new RangeTransferRecord(Intent, Freeze, RangeTransferStep.Freeze, Freeze, 0, ReplicaTargetStageDigest.Empty);
-        var image = new RangeGroupImage(Cluster, Source, 1, Freeze, [Parent], [new(0, Parent.End, -1)], [], [fence.Encode()])
+        var image = new RangeGroupImage(Cluster, Source, 1, Freeze, [Parent], [new RangeRejectionFloor(0, Parent.End, -1)], [], [fence.Encode()])
         {
-            Grants = [new("cache", 1, 10, 10, 10, 1, []), new("other", 1, 10, 10, 10, 0, [])],
+            Grants = [new RangeGrantState("cache", 1, 10, 10, 10, 1, []), new RangeGrantState("other", 1, 10, 10, 10, 0, [])],
         };
         var changed = image with { Owned = [Parent with { Epoch = 2 }] };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(changed, static input => input.Pack());
@@ -277,11 +277,11 @@ public sealed class RangeTransferReplayTests
         var state = RangeGroupImage.Unpack(replay.Span).Restore();
         _ = await Assert.That(state.Pins(5)).IsTrue();
         var digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, First.Digest);
-        var abort = new RangeTransferRecord(Intent, new(6, 3), RangeTransferStep.Abort, Freeze, 1, digest, Decision: new(92, 12));
+        var abort = new RangeTransferRecord(Intent, new HandoffLogPosition(6, 3), RangeTransferStep.Abort, Freeze, 1, digest, Decision: new HandoffLogPosition(92, 12));
         Append(state, abort);
         _ = await Assert.That(state.Pins(6)).IsFalse();
-        Reject(state, Second with { Position = new(7, 3) });
-        Reject(state, new RangeTransferRecord(Intent, new(7, 3), RangeTransferStep.Seal, Freeze, 1, digest, Seal: new(7, 3)));
+        Reject(state, Second with { Position = new HandoffLogPosition(7, 3) });
+        Reject(state, new RangeTransferRecord(Intent, new HandoffLogPosition(7, 3), RangeTransferStep.Seal, Freeze, 1, digest, Seal: new HandoffLogPosition(7, 3)));
         _ = await Assert.That(state.Latest(Intent.Attempt)).IsEqualTo(abort);
         _ = await Assert.That(state.Pins(7)).IsFalse();
     }
@@ -291,30 +291,30 @@ public sealed class RangeTransferReplayTests
         var replay = image.Restore();
         _ = await Assert.That(replay.Pins(1)).IsTrue();
         _ = await Assert.That(replay.Last).IsEqualTo(image.Applied);
-        Reject(replay, Second with { Position = new(4, 2) });
-        Reject(replay, Second with { Position = new(6, 1) });
+        Reject(replay, Second with { Position = new HandoffLogPosition(4, 2) });
+        Reject(replay, Second with { Position = new HandoffLogPosition(6, 1) });
         Reject(replay, Second with { Sequence = 2 });
         Reject(replay, Second with { Identity = Intent with { Attempt = Guid.NewGuid() }, Sequence = 0 });
         Append(replay, Second);
         var digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, First.Digest), Second.Digest);
-        var seal = new RangeTransferRecord(Intent, new(7, 3), RangeTransferStep.Seal, Freeze, 2, digest, Seal: new(7, 3));
+        var seal = new RangeTransferRecord(Intent, new HandoffLogPosition(7, 3), RangeTransferStep.Seal, Freeze, 2, digest, Seal: new HandoffLogPosition(7, 3));
         Reject(replay, seal with { Digest = First.Digest });
         Append(replay, seal);
-        var activation = seal with { Step = RangeTransferStep.Activate, Position = new(8, 3), Decision = new(92, 12) };
-        Reject(replay, activation with { Seal = new(7, 2) });
+        var activation = seal with { Step = RangeTransferStep.Activate, Position = new HandoffLogPosition(8, 3), Decision = new HandoffLogPosition(92, 12) };
+        Reject(replay, activation with { Seal = new HandoffLogPosition(7, 2) });
         Append(replay, activation);
         _ = await Assert.That(replay.Pins(8)).IsTrue();
-        var publish = activation with { Step = RangeTransferStep.Publish, Position = new(9, 3), Publication = new(93, 12) };
-        Reject(replay, publish with { Decision = new(91, 12) });
+        var publish = activation with { Step = RangeTransferStep.Publish, Position = new HandoffLogPosition(9, 3), Publication = new HandoffLogPosition(93, 12) };
+        Reject(replay, publish with { Decision = new HandoffLogPosition(91, 12) });
         Append(replay, publish);
         _ = await Assert.That(replay.Pins(9)).IsFalse();
-        Reject(replay, Second with { Position = new(10, 4) });
+        Reject(replay, Second with { Position = new HandoffLogPosition(10, 4) });
         return (seal, activation, publish);
     }
 
     private static GroupSnapshot Snapshot()
     {
-        var image = new RangeGroupImage(Cluster, Target, 1, new(5, 2), [], [], [], [First.Encode()]);
+        var image = new RangeGroupImage(Cluster, Target, 1, new HandoffLogPosition(5, 2), [], [], [], [First.Encode()]);
         return new GroupSnapshot(Target.ToString("N"), new byte[32], 1, 2, 5, 5, [], DateTime.UnixEpoch)
         {
             RangeImage = image.Pack(),
@@ -323,7 +323,7 @@ public sealed class RangeTransferReplayTests
     }
 
     private static RangeTransferRecord Chunk(ulong index, int sequence, byte[] bytes) =>
-        new(Intent, new(index, 2), RangeTransferStep.Chunk, Freeze, sequence, ReplicaTargetStageDigest.Hash(bytes), bytes);
+        new(Intent, new HandoffLogPosition(index, 2), RangeTransferStep.Chunk, Freeze, sequence, ReplicaTargetStageDigest.Hash(bytes), bytes);
 
     private static void Append(RangeTransferReplay replay, RangeTransferRecord record) => replay.Append(record.Encode(), record.Position);
 

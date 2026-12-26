@@ -5,6 +5,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
@@ -98,7 +99,7 @@ public sealed class RangeGroupLogTests
         var plan = Plan(0);
         var end = RangeBoundaryCodec.EndOfSpace;
         var route = new RangeRoute(Guid.NewGuid(), 0, end, plan.GroupId, 1);
-        var image = new RangeGroupImage(cluster, plan.GroupId, 1, new(1, 1), [route], [new(0, 7, 42), new(7, end, 99)], [], []);
+        var image = new RangeGroupImage(cluster, plan.GroupId, 1, new HandoffLogPosition(1, 1), [route], [new RangeRejectionFloor(0, 7, 42), new RangeRejectionFloor(7, end, 99)], [], []);
         await using (var registry = Registry(root, cluster))
         {
             await registry.OpenAsync(token, true);
@@ -108,7 +109,7 @@ public sealed class RangeGroupLogTests
             _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.NotReady);
             log.BindRangeCapture(cluster, static _ => default);
             _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.NotReady);
-            log.BindRangeCapture(cluster, _ => (image with { Applied = new(1, 2) }).Pack());
+            log.BindRangeCapture(cluster, _ => (image with { Applied = new HandoffLogPosition(1, 2) }).Pack());
             _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.NotReady);
             _ = await Assert.That(await log.ReadRangeImageAsync(token)).IsNull();
             log.BindRangeCapture(cluster, _ => image.Pack());

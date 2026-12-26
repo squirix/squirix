@@ -22,9 +22,8 @@ namespace Squirix.Server.IntegrationTests;
 /// <summary>Verifies the standalone server host doctor command reports replica diagnostics.</summary>
 public sealed class DoctorCommandTests : NodeIntegrationTestBase
 {
-    private const string MismatchError =
-        "[Squirix.Server] Error: Durable replica state in the data directory does not match the configured topology; " +
-        "see the MISMATCH, UNREADABLE, or MISSING lines above.";
+    private const string MismatchError = "[Squirix.Server] Error: Durable replica state in the data directory does not match the configured topology; " +
+                                         "see the MISMATCH, UNREADABLE, or MISSING lines above.";
 
     private static readonly Guid Cluster = new(0x15a492b1, 0x65d2, 0x48ce, 0x91, 0xfd, 0x52, 0xaa, 0xf3, 0x76, 0x39, 0xa1);
     private static readonly string ClusterId = Cluster.ToString("D");
@@ -48,8 +47,12 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         var (exit, output) = await Host.RunHostAsync($"exec \"{await Host.FindHostDllAsync()}\" doctor --settings \"{path}\" {flags}", cancellationToken);
         _ = await Assert.That(exit).IsEqualTo(0);
         _ = await Assert.That(output).Contains(string.Create(CultureInfo.InvariantCulture, $"RESP port: {port}{Environment.NewLine}"), StringComparison.Ordinal);
-        _ = await Assert.That(output).Contains(string.Create(CultureInfo.InvariantCulture, $"Expiration sweep interval (ms): {interval}{Environment.NewLine}"), StringComparison.Ordinal);
-        _ = await Assert.That(output).Contains(string.Create(CultureInfo.InvariantCulture, $"Journal group commit max wait (ms): {wait}{Environment.NewLine}"), StringComparison.Ordinal);
+        _ = await Assert.That(output).Contains(
+            string.Create(CultureInfo.InvariantCulture, $"Expiration sweep interval (ms): {interval}{Environment.NewLine}"),
+            StringComparison.Ordinal);
+        _ = await Assert.That(output).Contains(
+            string.Create(CultureInfo.InvariantCulture, $"Journal group commit max wait (ms): {wait}{Environment.NewLine}"),
+            StringComparison.Ordinal);
     }
 
     /// <summary>Checks argument syntax and delegates range errors to server configuration validation.</summary>
@@ -213,8 +216,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         _ = await Assert.That(output).Contains(wrong, StringComparison.Ordinal);
         _ = await Assert.That(output).Contains(expectedHex, StringComparison.Ordinal);
         _ = await Assert.That(output).Contains(MismatchError, StringComparison.Ordinal);
-        _ = await Assert.That(output.IndexOf("  Configuration: valid", StringComparison.Ordinal))
-                        .IsBetween(0, output.IndexOf("genesis fingerprint:", StringComparison.Ordinal));
+        _ = await Assert.That(output.IndexOf("  Configuration: valid", StringComparison.Ordinal)).IsBetween(0, output.IndexOf("genesis fingerprint:", StringComparison.Ordinal));
     }
 
     /// <summary>Verifies doctor reports durable group term, commit, and apply lag.</summary>
@@ -231,7 +233,9 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, null, true, cancellationToken);
 
         _ = await Assert.That(exitCode).IsEqualTo(0);
-        _ = await Assert.That(output).Contains("group 'cluster-catalog': term 9 commit 10 applied 7 apply-lag 3 fingerprint match generation match member complete", StringComparison.Ordinal);
+        _ = await Assert.That(output).Contains(
+            "group 'cluster-catalog': term 9 commit 10 applied 7 apply-lag 3 fingerprint match generation match member complete",
+            StringComparison.Ordinal);
         _ = await Assert.That(output).Contains($"genesis fingerprint: {expected}", StringComparison.Ordinal);
         _ = await Assert.That(output).DoesNotContain("Error:", StringComparison.Ordinal);
     }
@@ -265,9 +269,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, null, true, cancellationToken);
 
         _ = await Assert.That(exitCode).IsEqualTo(1);
-        _ = await Assert.That(output).Contains(
-            "Standalone journal cannot be opened as a cluster.",
-            StringComparison.Ordinal);
+        _ = await Assert.That(output).Contains("Standalone journal cannot be opened as a cluster.", StringComparison.Ordinal);
         _ = await Assert.That(output).Contains(MismatchError, StringComparison.Ordinal);
     }
 
@@ -287,9 +289,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         var (exitCode, output) = await Host.RunDoctorAsync(settingsPath, dataDir, true, cancellationToken);
 
         _ = await Assert.That(exitCode).IsEqualTo(1);
-        _ = await Assert.That(output).Contains(
-            "Legacy topology stamp found. Use a fresh volume.",
-            StringComparison.Ordinal);
+        _ = await Assert.That(output).Contains("Legacy topology stamp found. Use a fresh volume.", StringComparison.Ordinal);
         _ = await Assert.That(output).Contains(MismatchError, StringComparison.Ordinal);
     }
 
@@ -322,10 +322,9 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     {
         using var dir = new TempDirectory("squirix-run-nooptin");
         var settingsPath = Path.Join(dir, "appsettings.json");
-        const string json =
-            "{\"Squirix\":{\"Cluster\":{\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":3," +
-            "\"PersistenceEnabled\":true,\"ReplicationEnabled\":false,\"AutomaticFailoverEnabled\":true,\"QuorumReadsEnabled\":true," +
-            "\"GenesisManifestPath\":\"genesis.json\"}}}";
+        const string json = "{\"Squirix\":{\"Cluster\":{\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":3," +
+                            "\"PersistenceEnabled\":true,\"ReplicationEnabled\":false,\"AutomaticFailoverEnabled\":true,\"QuorumReadsEnabled\":true," +
+                            "\"GenesisManifestPath\":\"genesis.json\"}}}";
         await File.WriteAllTextAsync(settingsPath, json, cancellationToken);
 
         var (exitCode, output) = await Host.RunHostAsync($"exec \"{await Host.FindHostDllAsync()}\" run --settings \"{settingsPath}\"", cancellationToken);
@@ -340,10 +339,8 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     {
         using var dir = new TempDirectory("squirix-validate-config-half-pair");
         var settingsPath = Path.Join(dir, "appsettings.json");
-        const string json =
-            "{\"Squirix\":{\"Cluster\":{\"ClusterId\":\"c1\",\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":3,\"PersistenceEnabled\":true," +
-            "\"AutomaticFailoverEnabled\":true," +
-            "\"ReplicationEnabled\":true,\"QuorumReadsEnabled\":false}}}";
+        const string json = "{\"Squirix\":{\"Cluster\":{\"ClusterId\":\"c1\",\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":3,\"PersistenceEnabled\":true," +
+                            "\"AutomaticFailoverEnabled\":true," + "\"ReplicationEnabled\":true,\"QuorumReadsEnabled\":false}}}";
         await File.WriteAllTextAsync(settingsPath, json, cancellationToken);
 
         var (exitCode, output) = await Host.RunHostAsync($"exec \"{await Host.FindHostDllAsync()}\" validate-config --settings \"{settingsPath}\"", cancellationToken);
@@ -385,7 +382,17 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
 
         static RangePlacementBudgetHost Host(CatalogNodeIdentity node)
         {
-            return new RangePlacementBudgetHost(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32, new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+            return new RangePlacementBudgetHost(
+                node.NodeId,
+                node.Incarnation,
+                node.NodeId,
+                node.NodeId,
+                true,
+                64,
+                32,
+                new RangePlacementResources(100, 100, 100, 100, 100),
+                default,
+                new RangePlacementResources(1, 1, 1, 1, 1));
         }
     }
 
@@ -453,7 +460,11 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
             return await RunHostAsync(arguments, cancellationToken, testRoot);
         }
 
-        internal static async Task<(int ExitCode, string Output)> RunHostAsync(string arguments, CancellationToken cancellationToken, string? testRoot = null, string? accountingOverride = null)
+        internal static async Task<(int ExitCode, string Output)> RunHostAsync(
+            string arguments,
+            CancellationToken cancellationToken,
+            string? testRoot = null,
+            string? accountingOverride = null)
         {
             var dotnetPath = ResolveDotnetPath() ?? "dotnet";
             var info = new ProcessStartInfo(dotnetPath, arguments)
@@ -496,8 +507,8 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
             if (!string.IsNullOrWhiteSpace(processPath))
             {
                 var processFileName = Path.GetFileName(processPath);
-                if (string.Equals(processFileName, "dotnet", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(processFileName, "dotnet.exe", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(processFileName, "dotnet", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(processFileName, "dotnet.exe", StringComparison.OrdinalIgnoreCase))
                     return Path.GetFullPath(processPath);
             }
 

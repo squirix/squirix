@@ -29,8 +29,8 @@ internal static class TransportFixture
         }
         else
         {
-            await ServerHostingComposition.ConfigureBuilderCoreAsync(node, cluster, args, token).ConfigureAwait(false);
-            TransportFixture.Register(node, cluster, args);
+            await ConfigureBuilderCoreAsync(node, cluster, args, token).ConfigureAwait(false);
+            Register(node, cluster, args);
         }
 
         TestNodeServices.Install(node, services);

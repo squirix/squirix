@@ -73,11 +73,11 @@ public sealed class RangeDemandSketchTests
         _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 100, out var reliable)).IsTrue();
         _ = await Assert.That(reliable[0].Weight).IsEqualTo(23L);
         _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 101, out _)).IsFalse();
-        keys[0] = new(0, 25, 3);
+        keys[0] = new RangeDemandKey(0, 25, 3);
         _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 100, out _)).IsFalse();
-        keys[0] = new(1, 25, 0);
+        keys[0] = new RangeDemandKey(1, 25, 0);
         _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 100, out _)).IsFalse();
-        keys[0] = new(0, 76, 0);
+        keys[0] = new RangeDemandKey(0, 76, 0);
         _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, 151, out _)).IsFalse();
     }
 

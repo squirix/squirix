@@ -50,20 +50,20 @@ public sealed class CatalogRangeConformanceTests
         _ = await Assert.That(Find(resumed, first).Published).IsEqualTo(model.Current(0).Cursor);
         _ = await Assert.That(Find(resumed, neighbor).Reservation).IsEqualTo(model.Current(1).Attempt);
         var tail = Transfer(first.Parents[0], Target.GroupId, 120) with { Plan = first.Plan, After = first.Through };
-        await next.RejectAsync(new(RangeCatalogAction.Reserve, 0, tail with { After = null }), token);
-        await next.RejectAsync(new(RangeCatalogAction.Reserve, 0, neighbor), token);
+        await next.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Reserve, 0, tail with { After = null }), token);
+        await next.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Reserve, 0, neighbor), token);
         await next.ReserveAsync(tail, 0, token);
         await next.DecideAsync(tail, 0, 40, token);
         await next.PublishAsync(tail, 0, 40, token);
-        await next.RejectAsync(new(RangeCatalogAction.Reserve, 0, first), token);
-        await next.RejectAsync(new(RangeCatalogAction.Publish, 0, tail, Decision: Find(await next.ReadAsync(token), tail).Decision, Applied: new(48, 7)), token);
-        await next.RejectAsync(new(RangeCatalogAction.Reserve, 0, neighbor), token);
+        await next.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Reserve, 0, first), token);
+        await next.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Publish, 0, tail, Decision: Find(await next.ReadAsync(token), tail).Decision, Applied: new HandoffLogPosition(48, 7)), token);
+        await next.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Reserve, 0, neighbor), token);
         await next.RejectAsync(Commit(neighbor with { Attempt = tail.Attempt }, 50), token);
         await next.DecideAsync(neighbor, 1, 50, token);
-        await next.RejectAsync(new(RangeCatalogAction.Publish, 0, neighbor, Decision: Find(await next.ReadAsync(token), tail).Decision, Applied: new(53, 7)), token);
+        await next.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Publish, 0, neighbor, Decision: Find(await next.ReadAsync(token), tail).Decision, Applied: new HandoffLogPosition(53, 7)), token);
         await next.PublishAsync(neighbor, 1, 50, token);
         var routesAfter = (await next.ReadAsync(token)).Ranges!.Routes;
-        await next.RejectAsync(new(RangeCatalogAction.Reserve, 0, Merge(routesAfter[1], routesAfter[2], 140)), token);
+        await next.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Reserve, 0, Merge(routesAfter[1], routesAfter[2], 140)), token);
         var final = Observe(await next.ReadAsync(token));
         _ = await Assert.That(final[0].Owner == Target.GroupId && final[1].Owner == Target.GroupId && final[2] == Stable(2)).IsTrue();
         final[2] = final[2] with { Owner = Target.GroupId, Epoch = 4 };
@@ -106,7 +106,7 @@ public sealed class CatalogRangeConformanceTests
             {
                 return new FollowerLogEntry(revision + 1, 1, CatalogLogCodec.Encode(Command(revision + 1, 1, CatalogOperation.Range) with
                 {
-                    Range = new(RangeCatalogAction.Reserve, revision, change),
+                    Range = new RangeCatalogCommand(RangeCatalogAction.Reserve, revision, change),
                 }));
             }
         }
@@ -117,11 +117,11 @@ public sealed class CatalogRangeConformanceTests
         var restored = await replay.ReadAsync(token);
         _ = await Assert.That(model.Accepts(Observe(restored))).IsTrue();
         var claim = Find(restored, first).Reservation;
-        await replay.RejectAsync(new(RangeCatalogAction.Reserve, 0, second), token);
-        await replay.RejectAsync(new(RangeCatalogAction.Abort, 0, second), token);
-        await replay.RejectAsync(new(RangeCatalogAction.Commit, 0, second, new(30, 2), Digest: Fence(second, claim + 1, 30)), token);
-        await replay.RejectAsync(new(RangeCatalogAction.Publish, 0, second, Decision: claim + 3, Applied: new(31, 4)), token);
-        var committed = await replay.StepAsync(new(RangeCatalogAction.Commit, 0, first, new(32, 2), Digest: Fence(first, claim, 32)), token);
+        await replay.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Reserve, 0, second), token);
+        await replay.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Abort, 0, second), token);
+        await replay.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Commit, 0, second, new HandoffLogPosition(30, 2), Digest: Fence(second, claim + 1, 30)), token);
+        await replay.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Publish, 0, second, Decision: claim + 3, Applied: new HandoffLogPosition(31, 4)), token);
+        var committed = await replay.StepAsync(new RangeCatalogCommand(RangeCatalogAction.Commit, 0, first, new HandoffLogPosition(32, 2), Digest: Fence(first, claim, 32)), token);
         foreach (var i in new[] { reverse ? 1 : 0, reverse ? 2 : 1 })
         {
             _ = await Assert.That(model.Begin(i, claim, 0, claim)).IsTrue();
@@ -165,12 +165,12 @@ public sealed class CatalogRangeConformanceTests
         _ = await Assert.That(Observe(restored)[0]).IsEqualTo(Stable(0) with { Epoch = 5 });
         foreach (var item in restored.Ranges!.Metadata.Decisions)
             _ = await Assert.That(item.Released).IsGreaterThan(0UL);
-        await next.RejectAsync(new(RangeCatalogAction.Reserve, 0, first), token);
+        await next.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Reserve, 0, first), token);
         var fresh = Transfer(restored.Ranges.Routes[0], Target.GroupId, 230);
         await next.ReserveAsync(fresh, 0, token);
-        await next.RejectAsync(new(RangeCatalogAction.Reserve, 0, first), token);
+        await next.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Reserve, 0, first), token);
         await next.RejectAsync(Commit(first, 50), token);
-        await next.RejectAsync(new(RangeCatalogAction.Publish, 0, first, Decision: Find(restored, first).Decision, Applied: new(53, 7)), token);
+        await next.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Publish, 0, first, Decision: Find(restored, first).Decision, Applied: new HandoffLogPosition(53, 7)), token);
         var current = await next.ReadAsync(token);
         var reservation = Find(current, fresh).Reservation;
         _ = await Assert.That(Observe(current)[0]).IsEqualTo(new SlotRangeObservation(0, Source.GroupId, 5, reservation, 0, reservation, false));
@@ -202,7 +202,7 @@ public sealed class CatalogRangeConformanceTests
             var pendingPriority = Convert.ToInt32(RangeBatchScheduler.Classify(pending.Decision, false), CultureInfo.InvariantCulture);
             _ = await Assert.That((decidedPriority, pendingPriority)).IsEqualTo((0, 1));
             _ = await Assert.That(model.Accepts(Observe(recovered))).IsTrue();
-            await replay.RejectAsync(new(RangeCatalogAction.Publish, 0, first, Decision: decided.Decision, Applied: decided.Ready), token);
+            await replay.RejectAsync(new RangeCatalogCommand(RangeCatalogAction.Publish, 0, first, Decision: decided.Decision, Applied: decided.Ready), token);
             await replay.PublishAsync(first, 0, 30, token);
         }
 
@@ -246,7 +246,7 @@ public sealed class CatalogRangeConformanceTests
                 }
             }
 
-            result[i] = new(i, route.Owner, route.Epoch, claim, cursor, attempt, decided);
+            result[i] = new SlotRangeObservation(i, route.Owner, route.Epoch, claim, cursor, attempt, decided);
         }
 
         return result;
@@ -258,10 +258,10 @@ public sealed class CatalogRangeConformanceTests
         await CommitAsync(log, Command(1, 1, CatalogOperation.Genesis) with { GenesisDigest = genesis.Digest }, token);
         await CommitAsync(log, Command(2, 1, CatalogOperation.DeclareGroup) with { Plan = Source }, token);
         await CommitAsync(log, Command(3, 1, CatalogOperation.DeclareGroup) with { Plan = Target }, token);
-        await CommitAsync(log, Command(4, 1, CatalogOperation.GroupReady) with { Proof = new(Source.GroupId, Source.OperationId, 2, 2, 1) }, token);
-        await CommitAsync(log, Command(5, 1, CatalogOperation.GroupReady) with { Proof = new(Target.GroupId, Target.OperationId, 2, 2, 1) }, token);
+        await CommitAsync(log, Command(4, 1, CatalogOperation.GroupReady) with { Proof = new CatalogGroupProof(Source.GroupId, Source.OperationId, 2, 2, 1) }, token);
+        await CommitAsync(log, Command(5, 1, CatalogOperation.GroupReady) with { Proof = new CatalogGroupProof(Target.GroupId, Target.OperationId, 2, 2, 1) }, token);
         var trace = new Trace(log, directory, genesis, Model(), 1);
-        var state = await trace.StepAsync(new(RangeCatalogAction.Initial, 0, Owners: [Source.GroupId, Target.GroupId], Ids: [RangeGroupAllocation.InitialRangeId(Cluster, 0), RangeGroupAllocation.InitialRangeId(Cluster, 1)]), token);
+        var state = await trace.StepAsync(new RangeCatalogCommand(RangeCatalogAction.Initial, 0, Owners: [Source.GroupId, Target.GroupId], Ids: [RangeGroupAllocation.InitialRangeId(Cluster, 0), RangeGroupAllocation.InitialRangeId(Cluster, 1)]), token);
 
         // Split the founder twice on each path so three neighboring parents have equal epochs.
         foreach (var ordinal in new[] { 0, 1, 0 })
@@ -275,12 +275,12 @@ public sealed class CatalogRangeConformanceTests
                 parent with { Start = middle, Epoch = parent.Epoch + 1, Id = Id(seed + 3) },
             ];
             var change = new RangeChange(Id(seed), Id(seed + 1), 1, 1, [parent], [.. successors]);
-            var claim = await trace.StepAsync(new(RangeCatalogAction.Reserve, 0, change), token);
+            var claim = await trace.StepAsync(new RangeCatalogCommand(RangeCatalogAction.Reserve, 0, change), token);
             var index = claim.Revision;
-            var decision = await trace.StepAsync(new(RangeCatalogAction.Commit, 0, change, new(index, 2), Digest: Fence(change, index, index)), token);
-            var publish = await trace.StepAsync(new(RangeCatalogAction.Publish, 0, change, Decision: decision.Revision, Applied: new(index + 1, 2)), token);
+            var decision = await trace.StepAsync(new RangeCatalogCommand(RangeCatalogAction.Commit, 0, change, new HandoffLogPosition(index, 2), Digest: Fence(change, index, index)), token);
+            var publish = await trace.StepAsync(new RangeCatalogCommand(RangeCatalogAction.Publish, 0, change, Decision: decision.Revision, Applied: new HandoffLogPosition(index + 1, 2)), token);
             _ = await Assert.That(publish.Ranges!.Revision).IsEqualTo(publish.Revision);
-            state = await trace.StepAsync(new(RangeCatalogAction.Release, 0, change, Decision: decision.Revision, Cleanup: new(index + 2, 2)), token);
+            state = await trace.StepAsync(new RangeCatalogCommand(RangeCatalogAction.Release, 0, change, Decision: decision.Revision, Cleanup: new HandoffLogPosition(index + 2, 2)), token);
             _ = await Assert.That(Find(state, change).Released).IsEqualTo(state.Revision);
         }
 
@@ -288,7 +288,7 @@ public sealed class CatalogRangeConformanceTests
     }
 
     private static string Fence(RangeChange change, ulong reservation, ulong position) =>
-        new RangeGeometryRecord(Cluster, change, reservation, RangeGeometryStep.Fence, new(position, 2), new(position, 2)).FenceDigest();
+        new RangeGeometryRecord(Cluster, change, reservation, RangeGeometryStep.Fence, new HandoffLogPosition(position, 2), new HandoffLogPosition(position, 2)).FenceDigest();
 
     private static RangeChange Transfer(in RangeRoute parent, Guid target, int seed) =>
         new(Id(seed), Id(seed + 1), 1, 1, [parent], [parent with { Id = Id(seed + 2), Owner = target, Epoch = parent.Epoch + 1 }]);
@@ -297,7 +297,7 @@ public sealed class CatalogRangeConformanceTests
         new(Id(seed), Id(seed + 1), 1, 1, [left, right], [left with { Id = Id(seed + 2), End = right.End, Epoch = Math.Max(left.Epoch, right.Epoch) + 1 }]);
 
     private static RangeCatalogCommand Commit(RangeChange change, ulong index) =>
-        new(RangeCatalogAction.Commit, 0, change, new(index, 7), new(index + 2, 7), new string('a', 64));
+        new(RangeCatalogAction.Commit, 0, change, new HandoffLogPosition(index, 7), new HandoffLogPosition(index + 2, 7), new string('a', 64));
 
     private static HandoffBoundary Boundary(in RangeRoute route)
     {
@@ -400,7 +400,7 @@ public sealed class CatalogRangeConformanceTests
 
         internal async Task ReserveAsync(RangeChange change, int ordinal, CancellationToken token)
         {
-            var state = await StepAsync(new(RangeCatalogAction.Reserve, 0, change), token);
+            var state = await StepAsync(new RangeCatalogCommand(RangeCatalogAction.Reserve, 0, change), token);
             var parent = change.Parents[0];
             if (change.After == null)
                 _ = await Assert.That(_model.ReserveRange(ordinal, ordinal + 1, parent.Owner, change.Successors[0].Owner, parent.Epoch, state.Revision)).IsTrue();
@@ -419,10 +419,10 @@ public sealed class CatalogRangeConformanceTests
         internal async Task PublishAsync(RangeChange change, int ordinal, ulong index, CancellationToken token)
         {
             var prior = Find(await ReadAsync(token), change);
-            var state = await StepAsync(new(RangeCatalogAction.Publish, 0, change, Decision: prior.Decision, Applied: new(index + 3, 7)), token);
+            var state = await StepAsync(new RangeCatalogCommand(RangeCatalogAction.Publish, 0, change, Decision: prior.Decision, Applied: new HandoffLogPosition(index + 3, 7)), token);
             _ = await Assert.That(_model.Publish(ordinal, _model.Current(ordinal).Claim, prior.Reservation, state.Revision, change.Through == null)).IsTrue();
             _ = await Assert.That(_model.Accepts(Observe(state))).IsTrue();
-            var released = await StepAsync(new(RangeCatalogAction.Release, 0, change, Decision: prior.Decision, Cleanup: new(index + 4, 7)), token);
+            var released = await StepAsync(new RangeCatalogCommand(RangeCatalogAction.Release, 0, change, Decision: prior.Decision, Cleanup: new HandoffLogPosition(index + 4, 7)), token);
             _ = await Assert.That(Find(released, change).Released).IsEqualTo(released.Revision);
             _ = await Assert.That(_model.Accepts(Observe(released))).IsTrue();
         }

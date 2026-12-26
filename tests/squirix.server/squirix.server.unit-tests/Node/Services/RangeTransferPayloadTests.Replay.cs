@@ -60,7 +60,7 @@ public sealed partial class RangeTransferPayloadTests
         var pin = ReplayPin(freeze, present);
         var key = new CacheKey("cache", "key");
         if (present)
-            await PutAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("old"), 11).WithReplicaOrigin(new(source, 5)));
+            await PutAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("old"), 11).WithReplicaOrigin(new ReplicaEntryOrigin(source, 5)));
 
         await using var stream = new MemoryStream();
         var length = await payload.ExportAsync(freeze, () => pin, stream, token);
@@ -68,9 +68,9 @@ public sealed partial class RangeTransferPayloadTests
         var manifest = await RangeTransferChunks.SendAsync(freeze, stream, length, static (_, _, _, _) => ValueTask.CompletedTask, token);
         _ = await Assert.That(manifest.Count).IsEqualTo(1);
         var bytes = stream.ToArray();
-        var chunk = new RangeTransferRecord(interval, new(1, 2), RangeTransferStep.Chunk, position, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
-        var seal = new RangeTransferRecord(interval, new(2, 2), RangeTransferStep.Seal, position, manifest.Count, manifest.Digest, Seal: new(2, 2));
-        var activation = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(16, 3) };
+        var chunk = new RangeTransferRecord(interval, new HandoffLogPosition(1, 2), RangeTransferStep.Chunk, position, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
+        var seal = new RangeTransferRecord(interval, new HandoffLogPosition(2, 2), RangeTransferStep.Seal, position, manifest.Count, manifest.Digest, Seal: new HandoffLogPosition(2, 2));
+        var activation = seal with { Position = new HandoffLogPosition(3, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(16, 3) };
         var latest = new NodeCacheEntry<StoredValue>(StoredValue.FromText("latest"), 12);
         var group = target.ToString("N");
         await AppendWritesAsync(root, group, (chunk, seal, activation), latest, key.Key, proof, token);
@@ -160,9 +160,9 @@ public sealed partial class RangeTransferPayloadTests
         var source = route.Owner;
         var position = freeze.Position;
         var grant = new RangeGrantState("cache", 1, 10, 5, 5, present ? 1 : 0, []);
-        var image = new RangeGroupImage(interval.Cluster, source, 1, position, [route], [new(0, route.End, 4)], [], [freeze.Encode()])
+        var image = new RangeGroupImage(interval.Cluster, source, 1, position, [route], [new RangeRejectionFloor(0, route.End, 4)], [], [freeze.Encode()])
         {
-            Quota = new(10, 5),
+            Quota = new RangeQuotaShare(10, 5),
             Grants = [present ? grant with { Keys = grant.Keys.Add("key") } : grant],
         };
         image = RangeOccupiedCharges.Source(image, freeze);

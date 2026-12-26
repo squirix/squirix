@@ -49,7 +49,7 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         _ = await Assert.That(await frozen.CaptureAsync(prefix, metadata, token)).IsTrue();
         _ = await Assert.That(frozen.Matches(metadata)).IsTrue();
         _ = await Assert.That(frozen.Matches(prefix.Image.Pack())).IsFalse();
-        owner.Set(Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("later")).WithReplicaOrigin(new(Group, 8)), token);
+        owner.Set(Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("later")).WithReplicaOrigin(new ReplicaEntryOrigin(Group, 8)), token);
         var count = 0;
         await foreach (var item in frozen.ReadAsync(token))
         {
@@ -186,12 +186,12 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         var upper = parent with { Id = Guid.NewGuid(), Epoch = 2, Start = 1UL << 62 };
         var neighbor = new RangeRoute(Guid.NewGuid(), 1UL << 63, RangeBoundaryCodec.EndOfSpace, Group, 1);
         var change = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), 1, 1, [parent], [lower, upper]);
-        var fence = new RangeGeometryRecord(image.Cluster, change, 10, RangeGeometryStep.Fence, new(5, 2), new(5, 2));
-        var apply = fence with { Step = RangeGeometryStep.Apply, Position = new(6, 2), Decision = new(11, 3) };
+        var fence = new RangeGeometryRecord(image.Cluster, change, 10, RangeGeometryStep.Fence, new HandoffLogPosition(5, 2), new HandoffLogPosition(5, 2));
+        var apply = fence with { Step = RangeGeometryStep.Apply, Position = new HandoffLogPosition(6, 2), Decision = new HandoffLogPosition(11, 3) };
         return image with
         {
             Owned = applied ? [lower, upper, neighbor] : [parent, neighbor],
-            Floors = applied ? [new(0, lower.End, -1), new(upper.Start, upper.End, -1), new(neighbor.Start, neighbor.End, -1)] : [new(0, parent.End, -1), new(neighbor.Start, neighbor.End, -1)],
+            Floors = applied ? [new RangeRejectionFloor(0, lower.End, -1), new RangeRejectionFloor(upper.Start, upper.End, -1), new RangeRejectionFloor(neighbor.Start, neighbor.End, -1)] : [new RangeRejectionFloor(0, parent.End, -1), new RangeRejectionFloor(neighbor.Start, neighbor.End, -1)],
             History = applied ? [fence.Encode(), apply.Encode()] : [fence.Encode()],
         };
     }
@@ -208,9 +208,9 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
     {
         var hash = RangePartitioner.Hash(Key.Key);
         var route = new RangeRoute(Guid.NewGuid(), hash, (UInt128)hash + 1, Group, 1);
-        return new RangeServingPrefix(new RangeGroupImage(Guid.NewGuid(), Group, 1, new(7, 2), [route], [new(hash, route.End, -1)], [], [])
+        return new RangeServingPrefix(new RangeGroupImage(Guid.NewGuid(), Group, 1, new HandoffLogPosition(7, 2), [route], [new RangeRejectionFloor(hash, route.End, -1)], [], [])
         {
-            Grants = [new("cache", 1, 10, 5, 5, 1, [])],
+            Grants = [new RangeGrantState("cache", 1, 10, 5, 5, 1, [])],
         });
     }
 }

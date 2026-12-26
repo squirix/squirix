@@ -42,8 +42,8 @@ public sealed partial class RangePlacementIntentTests
             0,
             0,
             [
-                new(Group, "alpha", 1, 0, 0, 0, 0, 0, true) { TransferBytes = 0 },
-                new(target, "bravo", 1, 0, 0, 0, 0, 0, true) { TransferBytes = 0 },
+                new RangeGroupResources(Group, "alpha", 1, 0, 0, 0, 0, 0, true) { TransferBytes = 0 },
+                new RangeGroupResources(target, "bravo", 1, 0, 0, 0, 0, 0, true) { TransferBytes = 0 },
             ],
             true)
         {
@@ -54,7 +54,7 @@ public sealed partial class RangePlacementIntentTests
         };
         var storage = new RangeStorageEstimate[ranges.Routes.Length];
         for (var i = 0; i < storage.Length; i++)
-            storage[i] = new(ranges.Routes[i].Owner, ranges.Routes[i].Id, 0, 0, 0) { Started = start };
+            storage[i] = new RangeStorageEstimate(ranges.Routes[i].Owner, ranges.Routes[i].Id, 0, 0, 0) { Started = start };
         var samples = Array.ConvertAll(
             SampleNodes,
             node => new RangeObservation(node, state.ClusterId, state.Revision, ranges.Revision, demand, host) { Storage = storage });
@@ -71,7 +71,7 @@ public sealed partial class RangePlacementIntentTests
         }
 
         var first = RangeSteps.Batch(RangeHandoffWorker.Pending(state)[0].Identity);
-        var reserved = PlacementSetup.Restore(RangeSteps.ApplyStep(state, new(RangeCatalogAction.Reserve, state.Revision, first)));
+        var reserved = PlacementSetup.Restore(RangeSteps.ApplyStep(state, new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, first)));
         _ = await Assert.That(RangePlacementRangeDriver.Withdraw(reserved, intent)).IsNull();
         _ = await Assert.That(RangePlacementRangeDriver.StillUseful(reserved, intent, samples, clock)).IsNull();
         clock.Advance(RangeSamplingPolicy.MaximumAge + TimeSpan.FromTicks(1));
@@ -197,13 +197,13 @@ public sealed partial class RangePlacementIntentTests
         var next = RangeSteps.Batch(work[0].Identity);
         _ = await Assert.That(next.After).IsEqualTo(change.Through);
         _ = await Assert.That(next.Plan).IsEqualTo(intent.Id);
-        _ = await Assert.That(RangeSteps.ApplyStep(state, new(RangeCatalogAction.Reserve, state.Revision, RangeSteps.Batch(old)))).IsEqualTo(state);
+        _ = await Assert.That(RangeSteps.ApplyStep(state, new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, RangeSteps.Batch(old)))).IsEqualTo(state);
         var forged = state with
         {
             Revision = state.Revision + 1,
             Ranges = state.Ranges! with
             {
-                Metadata = state.Ranges.Metadata with { Placement = new(null, 0, intent, state.Revision + 1, 8) },
+                Metadata = state.Ranges.Metadata with { Placement = new RangePlacementQueue(null, 0, intent, state.Revision + 1, 8) },
             },
         };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(forged, static item => item.Validate());
@@ -284,7 +284,7 @@ public sealed partial class RangePlacementIntentTests
             var neighbor = Guid.NewGuid();
             const ulong cut = 1UL << 63;
             var right = route with { Id = neighbor, Start = cut, Owner = kind == RangePlacementKind.Merge ? Group : target };
-            var policy = ranges.Metadata.Policy with { Execution = new(false, false, true, true, true) };
+            var policy = ranges.Metadata.Policy with { Execution = new RangePlacementExecution(false, false, true, true, true) };
             state = state with
             {
                 Revision = 7,
@@ -305,31 +305,31 @@ public sealed partial class RangePlacementIntentTests
                 Neighbor = pair ? neighbor : Guid.Empty,
                 Boundary = kind == RangePlacementKind.SplitAndMove ? cut : 0,
             };
-            return (PlacementSetup.Restore(PlacementSetup.Replay(state, genesis, new(state.Revision, intent))), intent);
+            return (PlacementSetup.Restore(PlacementSetup.Replay(state, genesis, new RangePlacementIntentCommand(state.Revision, intent))), intent);
         }
 
         internal static CatalogCheckpoint Close(CatalogCheckpoint state, RangePlacementIntent intent) =>
             new RangePlacementIntentCommand(state.Revision, intent, true).Apply(state, state.Revision + 1);
 
         internal static CatalogCheckpoint Pause(CatalogCheckpoint state, bool pause) =>
-            ApplyStep(state, new(RangeCatalogAction.Policy, state.Revision, Policy: state.Ranges!.Metadata.Policy with { Paused = pause }));
+            ApplyStep(state, new RangeCatalogCommand(RangeCatalogAction.Policy, state.Revision, Policy: state.Ranges!.Metadata.Policy with { Paused = pause }));
 
         internal static CatalogCheckpoint ApplyStep(CatalogCheckpoint state, RangeCatalogCommand command) =>
             RangeDecisionLedger.Apply(state, command, state.Revision + 1, 2);
 
         internal static CatalogCheckpoint Release(CatalogCheckpoint state, RangeChange change, ulong cleanup) =>
-            ApplyStep(state, new(
+            ApplyStep(state, new RangeCatalogCommand(
                 RangeCatalogAction.Release,
                 state.Revision,
                 change,
                 Decision: state.Ranges!.Metadata.Decisions[^1].Decision,
-                Cleanup: new(cleanup, 2)));
+                Cleanup: new HandoffLogPosition(cleanup, 2)));
 
         internal static CatalogCheckpoint PublishGeometry(CatalogCheckpoint state, RangeDecision proof)
         {
-            var fence = new RangeGeometryRecord(state.ClusterId, proof.Change, proof.Reservation, RangeGeometryStep.Fence, new(10, 2), new(10, 2));
-            state = ApplyStep(state, new(RangeCatalogAction.Commit, state.Revision, proof.Change, fence.Position, Digest: fence.FenceDigest()));
-            return ApplyStep(state, new(RangeCatalogAction.Publish, state.Revision, proof.Change, Decision: state.Revision, Applied: new(11, 2)));
+            var fence = new RangeGeometryRecord(state.ClusterId, proof.Change, proof.Reservation, RangeGeometryStep.Fence, new HandoffLogPosition(10, 2), new HandoffLogPosition(10, 2));
+            state = ApplyStep(state, new RangeCatalogCommand(RangeCatalogAction.Commit, state.Revision, proof.Change, fence.Position, Digest: fence.FenceDigest()));
+            return ApplyStep(state, new RangeCatalogCommand(RangeCatalogAction.Publish, state.Revision, proof.Change, Decision: state.Revision, Applied: new HandoffLogPosition(11, 2)));
         }
 
         internal static RangeChange Batch(RangeTransferIdentity id) =>
@@ -344,15 +344,15 @@ public sealed partial class RangePlacementIntentTests
 
         internal static CatalogCheckpoint PublishTransfer(CatalogCheckpoint state, RangeChange change, ulong start)
         {
-            state = ApplyStep(state, new(RangeCatalogAction.Reserve, state.Revision, change));
-            state = ApplyStep(state, new(
+            state = ApplyStep(state, new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change));
+            state = ApplyStep(state, new RangeCatalogCommand(
                 RangeCatalogAction.Commit,
                 state.Revision,
                 change,
-                new(start, 2),
-                new(start, 2),
+                new HandoffLogPosition(start, 2),
+                new HandoffLogPosition(start, 2),
                 new string('a', 64)));
-            return ApplyStep(state, new(RangeCatalogAction.Publish, state.Revision, change, Decision: state.Revision, Applied: new(start + 1, 2)));
+            return ApplyStep(state, new RangeCatalogCommand(RangeCatalogAction.Publish, state.Revision, change, Decision: state.Revision, Applied: new HandoffLogPosition(start + 1, 2)));
         }
     }
 }

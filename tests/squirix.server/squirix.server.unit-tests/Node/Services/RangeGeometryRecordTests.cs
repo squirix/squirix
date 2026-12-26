@@ -36,8 +36,8 @@ public sealed class RangeGeometryRecordTests
         foreach (var cut in new[] { 1UL, ulong.MaxValue })
         {
             var fence = Fence with { Change = Change(cut) };
-            var apply = fence with { Step = RangeGeometryStep.Apply, Position = new(3, 2), Decision = Decision };
-            var release = apply with { Step = RangeGeometryStep.Release, Position = new(4, 2), Publication = new(42, 6) };
+            var apply = fence with { Step = RangeGeometryStep.Apply, Position = new HandoffLogPosition(3, 2), Decision = Decision };
+            var release = apply with { Step = RangeGeometryStep.Release, Position = new HandoffLogPosition(4, 2), Publication = new HandoffLogPosition(42, 6) };
             var abort = apply with { Step = RangeGeometryStep.Abort };
             var expected = Convert.ToHexStringLower(SHA256.HashData(fence.Encode()));
             foreach (var record in new[] { fence, apply, release, abort })
@@ -59,7 +59,7 @@ public sealed class RangeGeometryRecordTests
         _ = await Assert.That((Fence with { Change = Change(2) }).FenceDigest()).IsNotEqualTo(digest);
         _ = await Assert.That((Fence with { Reservation = 39 }).FenceDigest()).IsNotEqualTo(digest);
         _ = await Assert.That((Fence with { Cluster = Id(9) }).FenceDigest()).IsNotEqualTo(digest);
-        _ = await Assert.That((Fence with { Position = new(2, 2), Barrier = new(2, 2) }).FenceDigest()).IsNotEqualTo(digest);
+        _ = await Assert.That((Fence with { Position = new HandoffLogPosition(2, 2), Barrier = new HandoffLogPosition(2, 2) }).FenceDigest()).IsNotEqualTo(digest);
     }
 
     /// <summary>Keep the original split wire bytes and make inverse geometry a distinct, strictly decoded shape.</summary>
@@ -90,8 +90,8 @@ public sealed class RangeGeometryRecordTests
         foreach (var cut in new[] { 1UL, ulong.MaxValue })
         {
             var fence = Fence with { Change = Merge(cut) };
-            var apply = fence with { Step = RangeGeometryStep.Apply, Position = new(3, 2), Decision = Decision };
-            var release = apply with { Step = RangeGeometryStep.Release, Position = new(4, 2), Publication = new(42, 6) };
+            var apply = fence with { Step = RangeGeometryStep.Apply, Position = new HandoffLogPosition(3, 2), Decision = Decision };
+            var release = apply with { Step = RangeGeometryStep.Release, Position = new HandoffLogPosition(4, 2), Publication = new HandoffLogPosition(42, 6) };
             var abort = apply with { Step = RangeGeometryStep.Abort };
             foreach (var item in new[] { fence, apply, release, abort })
             {
@@ -154,19 +154,19 @@ public sealed class RangeGeometryRecordTests
         })
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws(malformed, static input => (Fence with { Change = input }).Encode());
 
-        var apply = Fence with { Step = RangeGeometryStep.Apply, Position = new(3, 1), Decision = Decision };
+        var apply = Fence with { Step = RangeGeometryStep.Apply, Position = new HandoffLogPosition(3, 1), Decision = Decision };
         foreach (var malformed in new[]
         {
             Fence with { Barrier = default },
             Fence with { Decision = Decision },
             apply with { Position = Barrier },
-            apply with { Barrier = new(2, 2) },
-            apply with { Decision = new(40, 4) },
-            apply with { Publication = new(42, 6) },
-            apply with { Step = RangeGeometryStep.Release, Publication = new(42, 4) },
+            apply with { Barrier = new HandoffLogPosition(2, 2) },
+            apply with { Decision = new HandoffLogPosition(40, 4) },
+            apply with { Publication = new HandoffLogPosition(42, 6) },
+            apply with { Step = RangeGeometryStep.Release, Publication = new HandoffLogPosition(42, 4) },
             apply with { Step = RangeGeometryStep.Release, Publication = Decision },
             apply with { Step = RangeGeometryStep.Abort, Decision = default },
-            apply with { Step = RangeGeometryStep.Abort, Barrier = new(2, 0) },
+            apply with { Step = RangeGeometryStep.Abort, Barrier = new HandoffLogPosition(2, 0) },
         })
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws(malformed, static input => input.Encode());
     }
@@ -219,9 +219,9 @@ public sealed class RangeGeometryRecordTests
             var voting = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7));
             var first = new FollowerLogEntry(1, 1, ReplicaVotingRecordCodec.Encode(voting));
             var second = new FollowerLogEntry(2, 1, Fence.Encode());
-            _ = await Assert.That((await log.AppendAsync(new("a", 1, 0, 0, 0, new[] { first }), token)).Success).IsTrue();
+            _ = await Assert.That((await log.AppendAsync(new FollowerLogAppendRequest("a", 1, 0, 0, 0, new[] { first }), token)).Success).IsTrue();
             _ = await Assert.That((await log.AdvanceCommitAsync(1, token)).Success).IsTrue();
-            _ = await Assert.That((await log.AppendAsync(new("a", 1, 1, 1, 1, new[] { second }), token)).Success).IsTrue();
+            _ = await Assert.That((await log.AppendAsync(new FollowerLogAppendRequest("a", 1, 1, 1, 1, new[] { second }), token)).Success).IsTrue();
             _ = await Assert.That((await log.AdvanceCommitAsync(2, token)).Success).IsTrue();
         }
 
@@ -233,7 +233,7 @@ public sealed class RangeGeometryRecordTests
 
         FollowerLog Open()
         {
-            return new(
+            return new FollowerLog(
             root,
             group,
             GroupComposition.Create(group),
@@ -259,5 +259,5 @@ public sealed class RangeGeometryRecordTests
         1,
         1,
         [Parent],
-        [new(Id(6), 0, cut, Owner, 43), new(Id(7), cut, Parent.End, Owner, 44)]);
+        [new RangeRoute(Id(6), 0, cut, Owner, 43), new RangeRoute(Id(7), cut, Parent.End, Owner, 44)]);
 }

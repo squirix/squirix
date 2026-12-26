@@ -56,7 +56,7 @@ internal sealed class AtomicRemoveHistory
     {
         var end = Begin();
         lock (_events)
-            _events.Add(new(start, end, kind, result));
+            _events.Add(new Observation(start, end, kind, result));
     }
 
     internal Observation[] Snapshot() => [.. _events];

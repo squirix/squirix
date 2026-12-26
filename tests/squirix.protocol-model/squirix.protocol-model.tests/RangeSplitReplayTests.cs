@@ -21,7 +21,7 @@ public sealed class RangeSplitReplayTests
 
     /// <summary>Enumerates all schedules and replication factors from the base model.</summary>
     /// <returns>Matrix rows and voter counts.</returns>
-    public static IEnumerable<(int Row, int Replicas)> Schedules() => ParallelHandoffModelTests.Schedules();
+    public static IEnumerable<(int Row, int Replicas)> Schedules() => ParallelHandoffScenarios.Schedules();
 
     /// <summary>Runs each guarded schedule and its negative control with fresh child identities.</summary>
     /// <param name="row">X matrix row.</param>
@@ -37,7 +37,7 @@ public sealed class RangeSplitReplayTests
         _ = await Assert.That(probe.Plan(0, 1).Batch.Parent).IsEqualTo(Left);
         _ = await Assert.That(probe.Plan(2, 1).Batch.Parent).IsEqualTo(Right);
         _ = await Assert.That(probe.Plan(4, 0).Batch.Parent).IsEqualTo(Control);
-        _ = await Assert.That(ParallelHandoffModelTests.Replay(row, replicas, cover)).IsTrue();
+        _ = await Assert.That(ParallelHandoffScenarios.Replay(row, replicas, cover)).IsTrue();
     }
 
     /// <summary>Every interrupted owner or catalog prefix must recover the same indivisible authority.</summary>
@@ -166,7 +166,7 @@ public sealed class RangeSplitReplayTests
         }
 
         internal void Serve(in GeometrySpan span) =>
-            Accept(new(_accepted.Count + 1, GeometryStep.Serve, span.Owner, 1, Authority: span, Term: _terms[span.Owner], Applied: _applied[span.Owner]));
+            Accept(new RangeGeometryEvent(_accepted.Count + 1, GeometryStep.Serve, span.Owner, 1, Authority: span, Term: _terms[span.Owner], Applied: _applied[span.Owner]));
 
         internal void Apply(GeometryStep step, Guid group, GeometryPlan plan)
         {
@@ -179,7 +179,7 @@ public sealed class RangeSplitReplayTests
 
         internal void Restart(Guid group)
         {
-            Accept(new(_accepted.Count + 1, GeometryStep.Crash, group, 1));
+            Accept(new RangeGeometryEvent(_accepted.Count + 1, GeometryStep.Crash, group, 1));
             if (group == Source && (CanServe(in Parent) || CanServe(in Left) || CanServe(in Right)))
                 throw new InvalidOperationException("An offline owner served data.");
             var recover = new RangeGeometryEvent(_accepted.Count + 1, GeometryStep.Recover, group, 1, Term: _terms[group] + 1, Applied: _applied[group], Recoverable: true);

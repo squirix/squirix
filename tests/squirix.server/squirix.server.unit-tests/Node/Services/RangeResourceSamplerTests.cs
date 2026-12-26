@@ -74,20 +74,20 @@ public sealed class RangeResourceSamplerTests
         var reading = Reading(1);
         var lagging = reading with
         {
-            Status = reading.Status with { LastAppliedIndex = 7, Peers = [new("b", "ready", 5), new("c", "ready", 1)] },
+            Status = reading.Status with { LastAppliedIndex = 7, Peers = [new ReplicaPeerStatus("b", "ready", 5), new ReplicaPeerStatus("c", "ready", 1)] },
         };
         _ = Capture(reading);
         var sample = Capture(lagging);
         _ = await Assert.That(sample.Groups[0].LagEntries).IsEqualTo(5L);
         _ = await Assert.That(sample.Groups[0].LagTicks).IsEqualTo(TimeSpan.FromSeconds(1).Ticks);
         _ = await Assert.That(Capture(lagging).Groups[0].LagTicks).IsEqualTo(TimeSpan.FromSeconds(2).Ticks);
-        var stale = Capture(lagging with { View = new GroupLeaderView(true, false, false, 4, 4, new("b", 4)) });
+        var stale = Capture(lagging with { View = new GroupLeaderView(true, false, false, 4, 4, new LeaderRoute("b", 4)) });
         _ = await Assert.That(stale.Groups[0].LeaderId).IsNull();
         _ = await Assert.That(stale.Groups[0].LagTicks).IsEqualTo(-1L);
         _ = await Assert.That(stale.Complete).IsFalse();
         var follower = reading with
         {
-            View = new GroupLeaderView(true, false, false, 4, 4, new("b", 4)),
+            View = new GroupLeaderView(true, false, false, 4, 4, new LeaderRoute("b", 4)),
             Status = reading.Status with
             {
                 CurrentTerm = 4,
@@ -132,9 +132,9 @@ public sealed class RangeResourceSamplerTests
             status with { WriteQuorumAvailable = false },
             status with { MemberState = GroupMemberState.Unseeded },
             status with { MemberState = GroupMemberState.Incomplete },
-            status with { Peers = [new("b", "ready", 0), new("c", "recovering", 0)] },
-            status with { Peers = [new("b", "catching-up", 0), new("c", "ready", 0)] },
-            status with { Peers = [new("b", "ready", 0)] },
+            status with { Peers = [new ReplicaPeerStatus("b", "ready", 0), new ReplicaPeerStatus("c", "recovering", 0)] },
+            status with { Peers = [new ReplicaPeerStatus("b", "catching-up", 0), new ReplicaPeerStatus("c", "ready", 0)] },
+            status with { Peers = [new ReplicaPeerStatus("b", "ready", 0)] },
         ];
         foreach (var broken in rejected)
         {
@@ -216,8 +216,8 @@ public sealed class RangeResourceSamplerTests
             HasAuthority = true,
             ReportsCopies = true,
             WriteQuorumAvailable = true,
-            Peers = [new("b", "ready", 0), new("c", "ready", 0)],
+            Peers = [new ReplicaPeerStatus("b", "ready", 0), new ReplicaPeerStatus("c", "ready", 0)],
         };
-        return new(id, status, new GroupLeaderView(true, true, false, 3, 3, default), new GroupResourceCounters());
+        return new RangeResourceWindow.Input(id, status, new GroupLeaderView(true, true, false, 3, 3, default), new GroupResourceCounters());
     }
 }

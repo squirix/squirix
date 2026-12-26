@@ -23,9 +23,9 @@ public sealed class SquirixPlacementHost
         Domain = current?.Domain ?? string.Empty;
         ReplicaLimit = current?.ReplicaLimit ?? 0;
         LeaderLimit = current?.LeaderLimit ?? 0;
-        Capacity = new(current?.Capacity ?? default);
-        Reserved = new(current?.Reserved ?? default);
-        PerReplica = new(current?.PerReplica ?? default);
+        Capacity = new SquirixPlacementResources(current?.Capacity ?? default);
+        Reserved = new SquirixPlacementResources(current?.Reserved ?? default);
+        PerReplica = new SquirixPlacementResources(current?.PerReplica ?? default);
         DiskBytesPerSecond = current?.Foreground?.DiskBytesPerSecond ?? 0;
         ReservedDiskBytesPerSecond = current?.Foreground?.ReservedDiskBytesPerSecond ?? 0;
         ControlP99Ticks = current?.Foreground?.ControlP99Ticks ?? 0;
@@ -108,7 +108,7 @@ public sealed class SquirixPlacementHost
             Reserved.Snapshot(),
             PerReplica.Snapshot())
         {
-            Foreground = new(DiskBytesPerSecond, ReservedDiskBytesPerSecond, ControlP99Ticks, ControlRequestsPerSecond),
+            Foreground = new RangeForegroundBudget(DiskBytesPerSecond, ReservedDiskBytesPerSecond, ControlP99Ticks, ControlRequestsPerSecond),
         };
         return budget.Enroll(current, host, CatalogRevision + 1) != null
             ? new RangeCatalogCommand(RangeCatalogAction.EnrollHost, CatalogRevision, Host: host)

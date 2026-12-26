@@ -7,6 +7,7 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
+using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
@@ -79,6 +80,11 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
                 : this with { Range = successor, Through = publication };
     }
 
+    internal ulong? AppliedReceiptIndex(ReplicaGroupApplier applier) =>
+        applier.RangePrefix?.Image is { } image && Range is { } range && image.Group == range.Owner && image.Owned.AsSpan().Contains(range)
+            ? Receipt(image)?.LogIndex
+            : null;
+
     internal async Task<LargeReplicaImage> CaptureOutcomeAsync(ReplicaGroupApplier applier, ulong through, CancellationToken token)
     {
         var image = await AppliedImageAsync(applier, through, token);
@@ -142,7 +148,7 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
     private static string Key(string tag, int index, RangeRoute? range)
     {
         var prefix = string.Create(CultureInfo.InvariantCulture, $"large-{index:D2}{tag}");
-        return range is { } route ? CatalogElectionHostingTests.KeyInRange(in route, prefix) : prefix;
+        return range is { } route ? CatalogTestHost.KeyInRange(in route, prefix) : prefix;
     }
 
     private async Task<RangeGroupImage> AppliedImageAsync(ReplicaGroupApplier applier, ulong through, CancellationToken token)

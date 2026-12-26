@@ -29,9 +29,9 @@ public sealed class CatalogRangeMapTests
         var selected = new RangeRoute(Id(5), hash, after, Source, 7);
         var original = hash switch
         {
-            0 => Create(selected, new(Id(6), 1, End, Source, 7)),
-            ulong.MaxValue => Create(new(Id(4), 0, hash, Source, 7), selected),
-            _ => Create(new(Id(4), 0, hash, Source, 7), selected, new(Id(6), hash + 1, End, Source, 7)),
+            0 => Create(selected, new RangeRoute(Id(6), 1, End, Source, 7)),
+            ulong.MaxValue => Create(new RangeRoute(Id(4), 0, hash, Source, 7), selected),
+            _ => Create(new RangeRoute(Id(4), 0, hash, Source, 7), selected, new RangeRoute(Id(6), hash + 1, End, Source, 7)),
         };
         var moved = original;
         var successor = selected with { Id = Id(7), Owner = Target, Epoch = 8 };
@@ -80,7 +80,7 @@ public sealed class CatalogRangeMapTests
         _ = await Assert.That(RangeRouteMap.TryCreate(
             Cluster,
             3,
-            [new(Id(4), 0, 4096, Source, 1), new(Id(5), nextStart, End, Target, 1)],
+            [new RangeRoute(Id(4), 0, 4096, Source, 1), new RangeRoute(Id(5), nextStart, End, Target, 1)],
             out _)).IsFalse();
     }
 
@@ -88,7 +88,7 @@ public sealed class CatalogRangeMapTests
     /// <returns>The asynchronous test operation.</returns>
     [Test]
     public async Task RejectsIncompleteServingMap() =>
-        _ = await Assert.That(RangeRouteMap.TryCreate(Cluster, 3, [new(Id(4), 0, End - 1, Source, 1)], out _)).IsFalse();
+        _ = await Assert.That(RangeRouteMap.TryCreate(Cluster, 3, [new RangeRoute(Id(4), 0, End - 1, Source, 1)], out _)).IsFalse();
 
     /// <summary>Checks that rejects move with stale epoch.</summary>
     /// <returns>The asynchronous test operation.</returns>
@@ -113,8 +113,8 @@ public sealed class CatalogRangeMapTests
         var left = new RangeRoute(Id(4), 0, 8192, Source, 5);
         var right = new RangeRoute(Id(5), 8192, End, Source, 7);
         var map = Create(left, right);
-        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 3, 4, [left, right], [new(Id(6), 0, End, Source, epoch)])).IsFalse();
-        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 3, 4, [right], [new(Id(6), 8192, End, Target, epoch)])).IsFalse();
+        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 3, 4, [left, right], [new RangeRoute(Id(6), 0, End, Source, epoch)])).IsFalse();
+        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 3, 4, [right], [new RangeRoute(Id(6), 8192, End, Target, epoch)])).IsFalse();
         _ = await Assert.That(map.Revision).IsEqualTo(3UL);
     }
 
@@ -125,7 +125,7 @@ public sealed class CatalogRangeMapTests
     {
         var parent = new RangeRoute(Id(4), 0, End, Source, 7);
         var map = Create(parent);
-        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 3, 3, [parent], [new(Id(5), 0, End, Target, 8)])).IsFalse();
+        _ = await Assert.That(RangeRouteMap.TryInstall(ref map, Cluster, 3, 3, [parent], [new RangeRoute(Id(5), 0, End, Target, 8)])).IsFalse();
         _ = await Assert.That(map[0]).IsEqualTo(parent);
     }
 

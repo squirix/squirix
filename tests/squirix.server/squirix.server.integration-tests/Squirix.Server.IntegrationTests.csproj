@@ -13,9 +13,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <Compile Include="../../squirix.e2e.tests/Cache/MultiNode/Failover/JointRegisterReplayTests.cs" Link="Fixtures/JointRegisterReplayTests.cs"/>
-        <Compile Include="../../squirix.e2e.tests/Fixtures/HistoryJsonContext.cs" Link="Fixtures/HistoryJsonContext.cs"/>
-        <Compile Include="../../squirix.e2e.tests/Fixtures/RegisterEffects.cs" Link="Fixtures/RegisterEffects.cs"/>
+        <Compile Include="../../shared/RegisterReplay/*.cs" Link="Fixtures/%(Filename)%(Extension)"/>
         <ProjectReference Include="../../squirix/squirix.register.testkit/Squirix.RegisterTestKit.csproj"/>
         <ProjectReference Include="..\squirix.server.testkit\Squirix.Server.TestKit.csproj"/>
         <ProjectReference Include="..\..\..\src\squirix.protocol-model\Squirix.ProtocolModel.csproj"/>

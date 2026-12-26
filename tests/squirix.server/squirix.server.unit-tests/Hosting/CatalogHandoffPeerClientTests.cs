@@ -49,11 +49,11 @@ public sealed class CatalogHandoffPeerClientTests
                 identity,
                 default,
                 RangeTransferStep.Activate,
-                new(8, 2),
+                new HandoffLogPosition(8, 2),
                 0,
                 ReplicaTargetStageDigest.Empty,
-                Seal: new(9, 2),
-                Decision: new(5, 2)),
+                Seal: new HandoffLogPosition(9, 2),
+                Decision: new HandoffLogPosition(5, 2)),
         };
 
         _ = await Assert.That(activate.IsRequest()).IsTrue();

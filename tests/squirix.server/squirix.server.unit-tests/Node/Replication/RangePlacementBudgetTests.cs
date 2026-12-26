@@ -18,12 +18,12 @@ public sealed class RangePlacementBudgetTests
     public async Task GrowthReservesCompactionAndRepair()
     {
         var (state, budget, _) = Create();
-        var host = budget.Hosts[0] with { PerReplica = new(15, 15, 1, 1, 1), Reserved = new(41, 0, 0, 0, 0) };
+        var host = budget.Hosts[0] with { PerReplica = new RangePlacementResources(15, 15, 1, 1, 1), Reserved = new RangePlacementResources(41, 0, 0, 0, 0) };
         var constrained = Replace(budget, 0, host);
         _ = await Assert.That(constrained.FitsExisting(state)).IsTrue();
         _ = await Assert.That(constrained.Allows(state, Plan())).IsFalse();
-        _ = await Assert.That(Replace(budget, 0, host with { Reserved = new(0, 41, 0, 0, 0) }).Allows(state, Plan())).IsFalse();
-        _ = await Assert.That(Replace(budget, 0, host with { Reserved = new(40, 40, 0, 0, 0) }).Allows(state, Plan())).IsTrue();
+        _ = await Assert.That(Replace(budget, 0, host with { Reserved = new RangePlacementResources(0, 41, 0, 0, 0) }).Allows(state, Plan())).IsFalse();
+        _ = await Assert.That(Replace(budget, 0, host with { Reserved = new RangePlacementResources(40, 40, 0, 0, 0) }).Allows(state, Plan())).IsTrue();
     }
 
     /// <summary>A pending creation already consumes capacity and planned leadership on its hosts.</summary>
@@ -65,9 +65,9 @@ public sealed class RangePlacementBudgetTests
         foreach (var reserved in denied)
             _ = await Assert.That(Replace(budget, 1, host with { Reserved = reserved }).Allows(state, candidate)).IsFalse();
 
-        var below = host with { Reserved = new(59, 59, 80, 80, 80) };
+        var below = host with { Reserved = new RangePlacementResources(59, 59, 80, 80, 80) };
         _ = await Assert.That(Replace(budget, 1, below).Allows(state, candidate)).IsTrue();
-        var large = host with { PerReplica = new(long.MaxValue, 1, 1, 1, 1), Capacity = new(long.MaxValue, 100, 100, 100, 100) };
+        var large = host with { PerReplica = new RangePlacementResources(long.MaxValue, 1, 1, 1, 1), Capacity = new RangePlacementResources(long.MaxValue, 100, 100, 100, 100) };
         _ = await Assert.That(Replace(budget, 1, large).Allows(state, candidate)).IsFalse();
     }
 
@@ -99,7 +99,7 @@ public sealed class RangePlacementBudgetTests
         _ = await Assert.That(budget.AllowsLearner(state, learner)).IsTrue();
         foreach (var i in new[] { 0, 1, 2, 3 })
         {
-            var constrained = Replace(budget, i, budget.Hosts[i] with { Reserved = new(60, 0, 0, 0, 0) });
+            var constrained = Replace(budget, i, budget.Hosts[i] with { Reserved = new RangePlacementResources(60, 0, 0, 0, 0) });
             _ = await Assert.That(constrained.FitsExisting(state)).IsTrue();
             _ = await Assert.That(constrained.AllowsLearner(state, learner)).IsFalse();
         }
@@ -140,17 +140,17 @@ public sealed class RangePlacementBudgetTests
         var ready = state.Groups!.MarkReady(new CatalogGroupProof(plan.GroupId, plan.OperationId, 2, 2, 1), membership, 4);
         var learner = new CatalogLearnerPlan(Guid.NewGuid(), plan.GroupId, "d", "c");
         var pending = ready.AssignLearner(learner, membership, 5);
-        var blocked = Replace(budget, 3, budget.Hosts[3] with { Reserved = new(70, 0, 0, 0, 0) });
+        var blocked = Replace(budget, 3, budget.Hosts[3] with { Reserved = new RangePlacementResources(70, 0, 0, 0, 0) });
         _ = await Assert.That(blocked.FitsExisting(state with { Groups = pending })).IsFalse();
-        var promoted = pending.RecordLearnerProof(new(plan.GroupId, learner.OperationId, 2, 3), membership, 6)
-            .RecordLearnerPromotion(new(plan.GroupId, learner.OperationId, 4, 2), membership, 7);
+        var promoted = pending.RecordLearnerProof(new CatalogLearnerProof(plan.GroupId, learner.OperationId, 2, 3), membership, 6)
+            .RecordLearnerPromotion(new CatalogLearnerPromotion(plan.GroupId, learner.OperationId, 4, 2), membership, 7);
         var active = state with { Groups = promoted, Revision = 7 };
         _ = await Assert.That(budget.FitsExisting(active)).IsTrue();
-        var constrained = Replace(budget, 2, budget.Hosts[2] with { Reserved = new(60, 0, 0, 0, 0) });
+        var constrained = Replace(budget, 2, budget.Hosts[2] with { Reserved = new RangePlacementResources(60, 0, 0, 0, 0) });
         _ = await Assert.That(constrained.Allows(active, Plan())).IsFalse();
         var draining = RangeGroupLifecycle.Drain(active, plan.GroupId, 7, 8);
-        var retired = RangeGroupLifecycle.Retire(draining, new(state.ClusterId, plan.GroupId, 8, 4, 5, 2, 0, 0), 9);
-        var disk = Replace(budget, 0, budget.Hosts[0] with { Reserved = new(0, 60, 0, 0, 0) });
+        var retired = RangeGroupLifecycle.Retire(draining, new RangeGroupLifecycleProof(state.ClusterId, plan.GroupId, 8, 4, 5, 2, 0, 0), 9);
+        var disk = Replace(budget, 0, budget.Hosts[0] with { Reserved = new RangePlacementResources(0, 60, 0, 0, 0) });
         _ = await Assert.That(disk.FitsExisting(retired)).IsTrue();
         _ = await Assert.That(disk.Allows(retired, Plan())).IsFalse();
         _ = await Assert.That((budget with { GroupLimit = 1 }).Allows(retired, Plan())).IsTrue();
@@ -183,9 +183,9 @@ public sealed class RangePlacementBudgetTests
                 true,
                 64,
                 32,
-                new(100, 100, 100, 100, 100),
+                new RangePlacementResources(100, 100, 100, 100, 100),
                 default,
-                new(10, 10, 10, 10, 10)));
+                new RangePlacementResources(10, 10, 10, 10, 10)));
         }
 
         var membership = new CatalogMembership(cluster, 2, admissions.ToImmutable(), true);

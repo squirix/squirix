@@ -13,7 +13,8 @@ using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeMutationSetup;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
@@ -30,7 +31,7 @@ public sealed partial class RangeParticipantMutationTests
         var harness = new FusedWriteHarness(data, journal);
         var mutation = Removal(2);
         var receipt = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true);
-        var item = new RangeRetryRecord(ClusterId, Source.GroupId, 1, new(3, 2), receipt.ResolvedUtc!.Value.Ticks);
+        var item = new RangeRetryRecord(ClusterId, Source.GroupId, 1, new HandoffLogPosition(3, 2), receipt.ResolvedUtc!.Value.Ticks);
         var entry = new FollowerLogEntry(3, 2, item.Encode());
         var policy = new ReplicaEntryPolicy(ClusterId, true, 3);
         _ = await Assert.That(policy.IsWellFormed(Source.StorageId, in entry)).IsTrue();
@@ -76,9 +77,9 @@ public sealed partial class RangeParticipantMutationTests
         var harness = new FusedWriteHarness(data, journal);
         var seed = Image(Source) with
         {
-            Floors = [new(0, hash, 4), new(hash, (UInt128)hash + 1, 4), new(hash + 1, Parent.End, 4)],
+            Floors = [new RangeRejectionFloor(0, hash, 4), new RangeRejectionFloor(hash, (UInt128)hash + 1, 4), new RangeRejectionFloor(hash + 1, Parent.End, 4)],
         };
-        var collect = new RangeRetryRecord(ClusterId, Source.GroupId, 1, new(3, 2), receipt.ResolvedUtc!.Value.Ticks);
+        var collect = new RangeRetryRecord(ClusterId, Source.GroupId, 1, new HandoffLogPosition(3, 2), receipt.ResolvedUtc!.Value.Ticks);
         var snapshot = await CaptureFloorAsync(sender, seed, mutation, collect, harness, token);
 
         await using (var registry = Registry(receiver))
@@ -131,7 +132,7 @@ public sealed partial class RangeParticipantMutationTests
         var cutoff = receipt.ResolvedUtc!.Value.Ticks;
 
         var later = receipts[^1] with { ResolvedUtc = receipt.ResolvedUtc.Value.AddTicks(1) };
-        var image = Image(Source) with { Applied = new(9, 2), Receipts = [.. receipts[..^1], later] };
+        var image = Image(Source) with { Applied = new HandoffLogPosition(9, 2), Receipts = [.. receipts[..^1], later] };
         var replay = image.Restore();
         var used = RangeReceiptBudget.Of(image.Receipts);
         _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, cutoff, ordinaryWrite: used)).IsFalse();
@@ -178,16 +179,16 @@ public sealed partial class RangeParticipantMutationTests
         var boundary = Math.Max(a, b);
         var image = Image(Source) with
         {
-            Applied = new(3, 2),
+            Applied = new HandoffLogPosition(3, 2),
             Receipts = [receipt, later],
-            Floors = [new(0, boundary, 4), new(boundary, Parent.End, 7)],
+            Floors = [new RangeRejectionFloor(0, boundary, 4), new RangeRejectionFloor(boundary, Parent.End, 7)],
         };
         var replay = image.Restore();
         var retry = Retry(keys[0], receipt.OperationId, fingerprint);
         _ = await Assert.That(retry.LookupRange(image, now.AddDays(1), out var prior)).IsEqualTo(GroupIdempotencyLookup.Found);
         _ = await Assert.That(prior.OutcomePayload.Span.SequenceEqual(atomic.OutcomePayload.Span)).IsTrue();
         _ = await Assert.That(Retry(keys[0], receipt.OperationId, [3]).LookupRange(image, now, out _)).IsEqualTo(GroupIdempotencyLookup.Mismatch);
-        var item = new RangeRetryRecord(ClusterId, Source.GroupId, 1, new(4, 2), now.UtcTicks);
+        var item = new RangeRetryRecord(ClusterId, Source.GroupId, 1, new HandoffLogPosition(4, 2), now.UtcTicks);
         _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, now.UtcTicks - 1)).IsFalse();
 
         var clock = new WallSteppedClock(now.AddHours(1));
@@ -219,14 +220,14 @@ public sealed partial class RangeParticipantMutationTests
     {
         var mutation = Removal(2);
         var receipt = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true);
-        var freeze = Freeze with { Position = new(3, 2), Freeze = new(3, 2) };
+        var freeze = Freeze with { Position = new HandoffLogPosition(3, 2), Freeze = new HandoffLogPosition(3, 2) };
         var retire = freeze with
         {
             Step = RangeTransferStep.Retire,
-            Position = new(4, 2),
-            Seal = new(3, 2),
-            Decision = new(8, 3),
-            Publication = new(9, 3),
+            Position = new HandoffLogPosition(4, 2),
+            Seal = new HandoffLogPosition(3, 2),
+            Decision = new HandoffLogPosition(8, 3),
+            Publication = new HandoffLogPosition(9, 3),
         };
         var image = Image(Source) with
         {
@@ -253,14 +254,14 @@ public sealed partial class RangeParticipantMutationTests
     {
         var seal = new RangeTransferRecord(
             Identity,
-            new(2, 2),
+            new HandoffLogPosition(2, 2),
             RangeTransferStep.Seal,
-            new(90, 8),
+            new HandoffLogPosition(90, 8),
             0,
             ReplicaTargetStageDigest.Empty,
-            Seal: new(2, 2));
-        var activation = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(80, 4) };
-        var publish = activation with { Position = new(4, 2), Step = RangeTransferStep.Publish, Publication = new(81, 4) };
+            Seal: new HandoffLogPosition(2, 2));
+        var activation = seal with { Position = new HandoffLogPosition(3, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(80, 4) };
+        var publish = activation with { Position = new HandoffLogPosition(4, 2), Step = RangeTransferStep.Publish, Publication = new HandoffLogPosition(81, 4) };
         var mutation = Removal(2);
         var receipt = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true) with { LogIndex = 87, Term = 8 };
         var later = receipt with
@@ -274,15 +275,15 @@ public sealed partial class RangeParticipantMutationTests
             Applied = publish.Position,
             History = [seal.Encode(), activation.Encode(), publish.Encode()],
             Owned = [Parent with { Id = Guid.NewGuid(), Owner = Target.GroupId, Epoch = Parent.Epoch + 1 }],
-            Floors = [new(0, Parent.End, -1)],
+            Floors = [new RangeRejectionFloor(0, Parent.End, -1)],
             Receipts = [receipt, later],
             Imports =
             [
-                new(0, Identity.Attempt, Source.GroupId, activation.Position),
-                new(1, Identity.Attempt, Source.GroupId, activation.Position),
+                new RangeReceiptImport(0, Identity.Attempt, Source.GroupId, activation.Position),
+                new RangeReceiptImport(1, Identity.Attempt, Source.GroupId, activation.Position),
             ],
         };
-        var item = new RangeRetryRecord(ClusterId, Target.GroupId, 1, new(5, 2), receipt.ResolvedUtc!.Value.Ticks);
+        var item = new RangeRetryRecord(ClusterId, Target.GroupId, 1, new HandoffLogPosition(5, 2), receipt.ResolvedUtc!.Value.Ticks);
         var next = RangeGroupImage.Unpack(RangeRetryCollection.Apply(image, image.Restore(), item, null).Pack());
         _ = await Assert.That(next.Imports.Length).IsEqualTo(1);
         _ = await Assert.That(next.Imports[0]).IsEqualTo(image.Imports[1] with { Receipt = 0 });
@@ -302,14 +303,14 @@ public sealed partial class RangeParticipantMutationTests
         var partial = Identity with { Through = HandoffBoundary.FromKey("cache", "gone"u8) };
         var seal = new RangeTransferRecord(
             partial,
-            new(2, 2),
+            new HandoffLogPosition(2, 2),
             RangeTransferStep.Seal,
-            new(90, 8),
+            new HandoffLogPosition(90, 8),
             0,
             ReplicaTargetStageDigest.Empty,
-            Seal: new(2, 2));
-        var activation = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(80, 4) };
-        var publish = activation with { Position = new(4, 2), Step = RangeTransferStep.Publish, Publication = new(81, 4) };
+            Seal: new HandoffLogPosition(2, 2));
+        var activation = seal with { Position = new HandoffLogPosition(3, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(80, 4) };
+        var publish = activation with { Position = new HandoffLogPosition(4, 2), Step = RangeTransferStep.Publish, Publication = new HandoffLogPosition(81, 4) };
         var mutation = Removal(2);
         var receipt = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true) with { LogIndex = 87, Term = 8 };
         var hash = RangePartitioner.Hash("gone");
@@ -317,13 +318,13 @@ public sealed partial class RangeParticipantMutationTests
         {
             Applied = publish.Position,
             History = [seal.Encode(), activation.Encode(), publish.Encode()],
-            Floors = [new(0, (UInt128)hash + 1, -1)],
+            Floors = [new RangeRejectionFloor(0, (UInt128)hash + 1, -1)],
             Receipts = [receipt],
-            Imports = [new(0, partial.Attempt, Source.GroupId, activation.Position)],
+            Imports = [new RangeReceiptImport(0, partial.Attempt, Source.GroupId, activation.Position)],
         };
         var budget = RangeReceiptBudget.Of(image.Receipts);
         var replay = image.Restore();
-        var item = new RangeRetryRecord(ClusterId, Target.GroupId, 1, new(5, 2), receipt.ResolvedUtc!.Value.Ticks, partial.Attempt);
+        var item = new RangeRetryRecord(ClusterId, Target.GroupId, 1, new HandoffLogPosition(5, 2), receipt.ResolvedUtc!.Value.Ticks, partial.Attempt);
         _ = await Assert.That(budget.FitsImports(image.Imports.Length, default, 1)).IsFalse();
         _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, item.CutoffUtcTicks)).IsFalse();
         _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, item.CutoffUtcTicks - 1, partial.Attempt)).IsFalse();
@@ -337,12 +338,12 @@ public sealed partial class RangeParticipantMutationTests
         _ = await Assert.That(RangeRejectionFloor.Allows(recovered.Floors, hash - 1, receipt.OperationId)).IsTrue();
 
         var tail = partial with { Attempt = Guid.NewGuid(), After = partial.Through, Through = null };
-        var ready = seal with { Identity = tail, Position = new(6, 2), Seal = new(6, 2), Freeze = new(95, 8) };
-        var apply = ready with { Position = new(7, 2), Step = RangeTransferStep.Activate, Decision = new(90, 4) };
+        var ready = seal with { Identity = tail, Position = new HandoffLogPosition(6, 2), Seal = new HandoffLogPosition(6, 2), Freeze = new HandoffLogPosition(95, 8) };
+        var apply = ready with { Position = new HandoffLogPosition(7, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(90, 4) };
         var prefix = recovered with { Applied = apply.Position, History = [.. recovered.History, ready.Encode(), apply.Encode()] };
         var issued = recovered.Floors[^1].Issued;
         var incoming = sourceCollectedLater ? issued + 1 : -1;
-        var merged = RangePayloadEffects.Import(prefix, apply, new([], [new(0, Parent.End, incoming)], []));
+        var merged = RangePayloadEffects.Import(prefix, apply, new RangeTransferPayloadResult([], [new RangeRejectionFloor(0, Parent.End, incoming)], []));
         _ = await Assert.That(merged.Floors.Length).IsEqualTo(3);
         _ = await Assert.That(merged.Floors[0]).IsEqualTo(new RangeRejectionFloor(0, hash, -1));
         _ = await Assert.That(merged.Floors[1]).IsEqualTo(new RangeRejectionFloor(hash, (UInt128)hash + 1, Math.Max(issued, incoming)));
@@ -360,17 +361,17 @@ public sealed partial class RangeParticipantMutationTests
         var receipt = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true);
         var freeze = Freeze with
         {
-            Position = new(3, 2),
-            Freeze = new(3, 2),
+            Position = new HandoffLogPosition(3, 2),
+            Freeze = new HandoffLogPosition(3, 2),
             Identity = Identity with { Through = HandoffBoundary.FromKey("before", "gone"u8) },
         };
         var retire = freeze with
         {
             Step = RangeTransferStep.Retire,
-            Position = new(4, 2),
-            Seal = new(3, 2),
-            Decision = new(8, 3),
-            Publication = new(9, 3),
+            Position = new HandoffLogPosition(4, 2),
+            Seal = new HandoffLogPosition(3, 2),
+            Decision = new HandoffLogPosition(8, 3),
+            Publication = new HandoffLogPosition(9, 3),
         };
         var image = Image(Source) with
         {
@@ -379,7 +380,7 @@ public sealed partial class RangeParticipantMutationTests
             History = retired ? [freeze.Encode(), retire.Encode()] : [freeze.Encode()],
         };
         var replay = image.Restore();
-        var item = new RangeRetryRecord(ClusterId, Source.GroupId, 1, new(image.Applied.Index + 1, 2), receipt.ResolvedUtc!.Value.Ticks);
+        var item = new RangeRetryRecord(ClusterId, Source.GroupId, 1, new HandoffLogPosition(image.Applied.Index + 1, 2), receipt.ResolvedUtc!.Value.Ticks);
         _ = await Assert.That(replay.Pins(image.Applied.Index)).IsEqualTo(!retired);
         _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, item.CutoffUtcTicks)).IsFalse();
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((image, replay, item), static input => RangeRetryCollection.Apply(input.image, input.replay, input.item, null));

@@ -71,7 +71,7 @@ public sealed partial class RangeHandoffElectionTests
             _plan = new GeometryPlan(_change.Attempt, GeometryAction.Split, Span(Left), null, Span(_lower), Span(_upper), 1, 1);
         }
 
-        private RangeServingPrefix Prefix => _current ?? Squirix.Server.Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing restored split prefix."));
+        private RangeServingPrefix Prefix => _current ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing restored split prefix."));
 
         internal async Task RunAsync()
         {
@@ -80,7 +80,7 @@ public sealed partial class RangeHandoffElectionTests
             _current = await RestoreAsync();
             Recovered(_source, Prefix);
             CheckCoverage(true);
-            Decide(new(RangeCatalogAction.Reserve, _catalog.Revision, _change), GeometryStep.Reserve);
+            Decide(new RangeCatalogCommand(RangeCatalogAction.Reserve, _catalog.Revision, _change), GeometryStep.Reserve);
             var reservation = _catalog.Revision;
             var fence = new RangeGeometryRecord(Cluster, _change, reservation, RangeGeometryStep.Fence, Next(), Next());
             HandoffLogPosition barrier = default;
@@ -97,27 +97,27 @@ public sealed partial class RangeHandoffElectionTests
             RangeGeometryRecord terminal;
             if (_cut < 2)
             {
-                Decide(new(RangeCatalogAction.Abort, _catalog.Revision, _change), GeometryStep.Abort);
-                decision = new(_catalog.Revision, 1);
-                terminal = new(Cluster, _change, reservation, RangeGeometryStep.Abort, Next(), barrier, decision);
+                Decide(new RangeCatalogCommand(RangeCatalogAction.Abort, _catalog.Revision, _change), GeometryStep.Abort);
+                decision = new HandoffLogPosition(_catalog.Revision, 1);
+                terminal = new RangeGeometryRecord(Cluster, _change, reservation, RangeGeometryStep.Abort, Next(), barrier, decision);
                 await ApplyAsync(terminal, GeometryStep.Unfreeze);
             }
             else
             {
-                Decide(new(RangeCatalogAction.Commit, _catalog.Revision, _change, barrier, Digest: fence.FenceDigest()), GeometryStep.Decide);
-                decision = new(_catalog.Revision, 1);
+                Decide(new RangeCatalogCommand(RangeCatalogAction.Commit, _catalog.Revision, _change, barrier, Digest: fence.FenceDigest()), GeometryStep.Decide);
+                decision = new HandoffLogPosition(_catalog.Revision, 1);
                 var apply = new RangeGeometryRecord(Cluster, _change, reservation, RangeGeometryStep.Apply, Next(), barrier, decision);
                 _ = await Assert.That(RangeParticipant.Geometry.AuthorizesGeometry(_participant, apply with { Barrier = barrier with { Term = barrier.Term + 1 } })).IsFalse();
                 await ApplyAsync(apply, GeometryStep.Activate);
                 await CheckPinnedAsync();
                 if (_cut == 3)
                     await ReplaceAsync();
-                Decide(new(RangeCatalogAction.Publish, _catalog.Revision, _change, Decision: decision.Index, Applied: apply.Position), null);
-                terminal = new(Cluster, _change, reservation, RangeGeometryStep.Release, Next(), barrier, decision, new(_catalog.Revision, 1));
+                Decide(new RangeCatalogCommand(RangeCatalogAction.Publish, _catalog.Revision, _change, Decision: decision.Index, Applied: apply.Position), null);
+                terminal = new RangeGeometryRecord(Cluster, _change, reservation, RangeGeometryStep.Release, Next(), barrier, decision, new HandoffLogPosition(_catalog.Revision, 1));
                 await ApplyAsync(terminal, GeometryStep.Release);
             }
 
-            Decide(new(RangeCatalogAction.Release, _catalog.Revision, _change, Decision: decision.Index, Cleanup: terminal.Position), GeometryStep.Finish);
+            Decide(new RangeCatalogCommand(RangeCatalogAction.Release, _catalog.Revision, _change, Decision: decision.Index, Cleanup: terminal.Position), GeometryStep.Finish);
             await VerifyRestoredAsync(fence, terminal);
         }
 
@@ -162,7 +162,7 @@ public sealed partial class RangeHandoffElectionTests
 
         private HandoffLogPosition Next() => new(_source.Index + 1, _source.Term);
 
-        private async Task<RangeServingPrefix> RestoreAsync() => await _participant.RestoreAsync(_source.LeaderLog, _source.Index, _token) ?? Squirix.Server.Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing split owner."));
+        private async Task<RangeServingPrefix> RestoreAsync() => await _participant.RestoreAsync(_source.LeaderLog, _source.Index, _token) ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing split owner."));
 
         private void CheckCoverage(bool expected)
         {
@@ -215,8 +215,8 @@ public sealed partial class RangeHandoffElectionTests
 
         private void Recovered(Group group, RangeServingPrefix state)
         {
-            _events.Add(new(_events.Count + 1, GeometryStep.Crash, state.Image.Group, 1));
-            _events.Add(new(
+            _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Crash, state.Image.Group, 1));
+            _events.Add(new RangeGeometryEvent(
                 _events.Count + 1,
                 GeometryStep.Recover,
                 state.Image.Group,
@@ -227,7 +227,7 @@ public sealed partial class RangeHandoffElectionTests
         }
 
         private void Serve(Group group, RangeRoute route) =>
-            _events.Add(new(_events.Count + 1, GeometryStep.Serve, route.Owner, 1, Authority: Span(route), Term: group.Term, Applied: group.Index));
+            _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Serve, route.Owner, 1, Authority: Span(route), Term: group.Term, Applied: group.Index));
 
         private void Decide(RangeCatalogCommand command, GeometryStep? step)
         {
@@ -236,14 +236,14 @@ public sealed partial class RangeHandoffElectionTests
                 throw new InvalidDataException($"Catalog declined {command.Action}.");
             _catalog = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next));
             if (step != null)
-                _events.Add(new(_events.Count + 1, step.Value, RangeGeometryTrace.Catalog, 1, _plan, Term: 1, Applied: _catalog.Revision));
+                _events.Add(new RangeGeometryEvent(_events.Count + 1, step.Value, RangeGeometryTrace.Catalog, 1, _plan, Term: 1, Applied: _catalog.Revision));
         }
 
         private async Task ApplyAsync(RangeGeometryRecord item, GeometryStep step)
         {
             _ = await Assert.That(RangeParticipant.Geometry.AuthorizesGeometry(_participant, item)).IsTrue();
             _current = await _source.ApplySplitAsync(item, _participant, _token);
-            _events.Add(new(
+            _events.Add(new RangeGeometryEvent(
                 _events.Count + 1,
                 step,
                 A,
@@ -266,7 +266,7 @@ public sealed partial class RangeHandoffElectionTests
             var move = Fixture.Move(110, _lower, C);
             _plan = new GeometryPlan(move.Attempt, GeometryAction.Move, Span(_lower), null, Span(move.Successors[0]), null, 1, 1);
             var identity = RangeHandoffProof.Identity(Cluster, move);
-            Decide(new(RangeCatalogAction.Reserve, _catalog.Revision, move), GeometryStep.Reserve);
+            Decide(new RangeCatalogCommand(RangeCatalogAction.Reserve, _catalog.Revision, move), GeometryStep.Reserve);
             var freeze = await AppendAsync(identity.Attempt, _source, _participant, RangeHandoffProgress.ParticipantStep(_catalog, identity, null, null), GeometryStep.Fence);
             _ = await Assert.That(Prefix.Covers(Cluster, _source.Index, 1, _source.Term, "cache", FirstKey)).IsFalse();
             _ = await Assert.That(Prefix.Covers(Cluster, _source.Index, 1, _source.Term, "cache", SecondKey)).IsTrue();
@@ -329,7 +329,7 @@ public sealed partial class RangeHandoffElectionTests
                 _current = state;
             if (step != null)
             {
-                _events.Add(new(
+                _events.Add(new RangeGeometryEvent(
                     _events.Count + 1,
                     step.Value,
                     record.Group,

@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using Squirix.E2ETests.Fixtures;
+using Squirix.RegisterTestKit;
 
 namespace Squirix.ProtocolModel.Tests;
 

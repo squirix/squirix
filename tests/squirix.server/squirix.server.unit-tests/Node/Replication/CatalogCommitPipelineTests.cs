@@ -158,7 +158,7 @@ public sealed class CatalogCommitPipelineTests
     }
 
     private static RangePlacementBudgetHost Host(string node, int incarnation) =>
-        new(node, Id(incarnation), node, node, true, 32, 16, new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+        new(node, Id(incarnation), node, node, true, 32, 16, new RangePlacementResources(100, 100, 100, 100, 100), default, new RangePlacementResources(1, 1, 1, 1, 1));
 
     private static CatalogLogCommand PlacementProposal()
     {
@@ -189,7 +189,7 @@ public sealed class CatalogCommitPipelineTests
             null,
             null,
             null,
-            Intent: new(1, intent));
+            Intent: new RangePlacementIntentCommand(1, intent));
     }
 
     private static CatalogLogCommand MandatoryGenesis(CatalogGenesisFile file) =>

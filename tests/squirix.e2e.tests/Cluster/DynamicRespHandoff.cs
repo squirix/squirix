@@ -47,7 +47,7 @@ internal static class DynamicRespHandoff
         var joinAt = Stopwatch.GetTimestamp();
         var observing = JoinObservation.ObserveJoinAsync(cache, processes[0], sourceEpoch, token);
         await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], nodes.Length, token);
-        await DynamicWholeBalanceTests.RequestExpansionAsync(directory, clusterId, nodes, candidate, token);
+        await DynamicWholeBalanceScenario.RequestExpansionAsync(directory, clusterId, nodes, candidate, token);
         DynamicProcessNode[] expanded = [.. nodes, candidate];
         ServerProcess[] members = [.. processes, joined];
         timing.Begin("wait for ownership change");

@@ -99,7 +99,7 @@ internal sealed partial class RangeParticipant
             foreach (var frame in baseline.History)
             {
                 if (RangeGeometryRecord.HasMarker(frame.Span))
-                    RangeParticipant.Geometry.RequireGeometry(owner, RangeGeometryRecord.Decode(frame.Span));
+                    Geometry.RequireGeometry(owner, RangeGeometryRecord.Decode(frame.Span));
                 else
                     _ = Transfer.RequireProof(owner, RangeTransferRecord.Decode(frame.Span));
             }
@@ -121,14 +121,14 @@ internal sealed partial class RangeParticipant
             }
             else if (RangeRetryRecord.HasMarker(entry.PayloadSpan))
             {
-                _ = RangeParticipant.Retry.ApplyRetryCollection(owner, RangeRetryRecord.Decode(entry.PayloadSpan), position, log.Idempotency, true);
+                _ = Retry.ApplyRetryCollection(owner, RangeRetryRecord.Decode(entry.PayloadSpan), position, log.Idempotency, true);
             }
             else if (RangeGeometryRecord.HasMarker(entry.PayloadSpan))
             {
                 var item = RangeGeometryRecord.Decode(entry.PayloadSpan);
                 if (item.Position != position)
                     throw new InvalidDataException("Mismatched geometry replay position.");
-                _ = RangeParticipant.Geometry.ApplyGeometry(owner, item, true);
+                _ = Geometry.ApplyGeometry(owner, item, true);
             }
             else if (ReplicaEntryPolicy.IsRangeTransfer(entry.PayloadSpan))
             {

@@ -20,7 +20,7 @@ using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
+using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -209,7 +209,7 @@ public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
         {
             return new ClusterDirectHint(leader.GroupId, range.Epoch, leader.LeaderTerm)
             {
-                Range = new(cluster, Guid.ParseExact(range.RangeId, "N"), leader.Configuration, Guid.Empty, RangePartitioner.Hash(key)),
+                Range = new NativeRangeStamp(cluster, Guid.ParseExact(range.RangeId, "N"), leader.Configuration, Guid.Empty, RangePartitioner.Hash(key)),
             };
         }
     }

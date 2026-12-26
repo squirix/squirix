@@ -124,7 +124,7 @@ internal readonly record struct ReplicaEntryPolicy
             return IsLeaderNoop(in entry);
         try
         {
-            _ = RangeMutationCodec.Read(entry.Payload, new(entry.LogIndex, entry.Term), out var authority);
+            _ = RangeMutationCodec.Read(entry.Payload, new HandoffLogPosition(entry.LogIndex, entry.Term), out var authority);
             return authority.Cluster == _clusterId && Guid.TryParseExact(groupId, "N", out var group) && authority.Route.Owner == group;
         }
         catch (InvalidDataException)

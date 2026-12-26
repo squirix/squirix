@@ -94,7 +94,7 @@ public sealed partial class RangeHandoffElectionTests
             var compare = await _source.ConditionalThenDeleteAsync(removed, _original, _cut < 1, _token);
             var before = await sender.RestoreAsync(_source.LeaderLog, _source.Index, _token);
             _ = await Assert.That(before!.Image.Receipts.Length).IsEqualTo(5);
-            Decide(new(RangeCatalogAction.Reserve, _catalog.Revision, _change), GeometryStep.Reserve);
+            Decide(new RangeCatalogCommand(RangeCatalogAction.Reserve, _catalog.Revision, _change), GeometryStep.Reserve);
             var reserved = _catalog;
             var freeze = await AppendAsync(_source, sender, RangeHandoffProgress.ParticipantStep(_catalog, _identity, null, null));
             Observed(GeometryStep.Fence, freeze, freeze);
@@ -188,7 +188,7 @@ public sealed partial class RangeHandoffElectionTests
             if (_cut >= 0)
             {
                 var held = await recipient.RestoreAsync(_target.LeaderLog, seal.Position.Index, _token);
-                activation = activation with { Position = new(_target.Index + 1, _target.Term) };
+                activation = activation with { Position = new HandoffLogPosition(_target.Index + 1, _target.Term) };
                 _ = await Assert.That(recipient.Authorizes(activation)).IsTrue();
                 await _target.CommitRecoveryIntentAsync(activation, _token);
                 var apply = recipient.ApplyAsync(activation, _token).AsTask();
@@ -335,8 +335,8 @@ public sealed partial class RangeHandoffElectionTests
         private void Recovered(RangeServingPrefix state, Group group)
         {
             var image = state.Image;
-            _events.Add(new(_events.Count + 1, GeometryStep.Crash, image.Group, image.Configuration));
-            _events.Add(new(
+            _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Crash, image.Group, image.Configuration));
+            _events.Add(new RangeGeometryEvent(
                 _events.Count + 1,
                 GeometryStep.Recover,
                 image.Group,
@@ -348,7 +348,7 @@ public sealed partial class RangeHandoffElectionTests
 
         private void Observed(GeometryStep step, RangeTransferRecord record, RangeTransferRecord freeze)
         {
-            _events.Add(new(
+            _events.Add(new RangeGeometryEvent(
                 _events.Count + 1,
                 step,
                 record.Group,
@@ -365,7 +365,7 @@ public sealed partial class RangeHandoffElectionTests
             if (next.Revision != _catalog.Revision + 1)
                 throw new InvalidDataException("The catalog refused an expected transition.");
             _catalog = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next));
-            _events.Add(new(_events.Count + 1, step, RangeGeometryTrace.Catalog, 1, _plan, Term: 1, Applied: _catalog.Revision));
+            _events.Add(new RangeGeometryEvent(_events.Count + 1, step, RangeGeometryTrace.Catalog, 1, _plan, Term: 1, Applied: _catalog.Revision));
         }
 
         private async Task<RangeTransferRecord> AppendAsync(Group group, RangeParticipant participant, RangeTransferRecord command)
@@ -399,9 +399,9 @@ public sealed partial class RangeHandoffElectionTests
                 await log.OpenSeededAsync(token);
             var voting = new ReplicaVotingConfiguration(3, 7, 7);
             await CommitAsync(ReplicaVotingRecordCodec.Encode(new ReplicaVotingRecord(1, 1, [.. Members], in voting)), token);
-            var image = new RangeGroupImage(Cluster, GroupId, 1, new(1, 1), [initial], [new(initial.Start, initial.End, -1)], [], [])
+            var image = new RangeGroupImage(Cluster, GroupId, 1, new HandoffLogPosition(1, 1), [initial], [new RangeRejectionFloor(initial.Start, initial.End, -1)], [], [])
             {
-                Grants = [new("cache", 1, 20, 10, 10, 0, [])],
+                Grants = [new RangeGrantState("cache", 1, 20, 10, 10, 0, [])],
             };
             foreach (IFollowerLog log in Logs)
             {
@@ -417,7 +417,7 @@ public sealed partial class RangeHandoffElectionTests
 
             FollowerLog NewLog()
             {
-                return new(
+                return new FollowerLog(
                 leaderRoot,
                 Key,
                 GroupComposition.Create(Key),
@@ -490,7 +490,7 @@ public sealed partial class RangeHandoffElectionTests
 
             var read = await RecoveryCandidate.ReadEntriesAsync(Index, 1, token);
             _ = await Assert.That(read.CommitIndex).IsEqualTo(Index);
-            var actual = RangeMutationCodec.Read(read.Entries[0].Payload, new(Index, Term), out var authority);
+            var actual = RangeMutationCodec.Read(read.Entries[0].Payload, new HandoffLogPosition(Index, Term), out var authority);
             _ = await Assert.That(authority).IsEqualTo(codec);
             _ = ReplicaCacheApplier.Resolve(in actual, out var updated, out _);
             cache.Values[key] = updated!.WithReplicaOrigin(new ReplicaEntryOrigin(A, Index));

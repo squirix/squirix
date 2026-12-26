@@ -17,7 +17,7 @@ public sealed class BinaryReplyOwnershipTests
     /// <param name="cancellationToken">The cancellation token for the test.</param>
     [Test]
     public Task UnreadReplySurvivesCorrelationIdReuse(CancellationToken cancellationToken) =>
-        AsyncBinaryCompletionTests.WithPeerAsync(CheckUnreadReplyAsync, cancellationToken);
+        BinaryCompletionPeer.WithPeerAsync(CheckUnreadReplyAsync, cancellationToken);
 
     private static async Task CheckUnreadReplyAsync(BinaryCacheClient client, SslStream peer, CancellationToken token)
     {
@@ -27,17 +27,17 @@ public sealed class BinaryReplyOwnershipTests
         var barrierRequest = new RemoveAsyncRequest { CacheName = "items", Key = "barrier" };
         var first = client.GetDistributedAsync(firstRequest, in options);
         var barrier = client.RemoveAsync(barrierRequest, in options);
-        var firstId = await AsyncBinaryCompletionTests.ReadRequestAsync(peer, BinaryOperation.GetDistributed, firstRequest, token);
-        var barrierId = await AsyncBinaryCompletionTests.ReadRequestAsync(peer, BinaryOperation.Remove, barrierRequest, token);
+        var firstId = await BinaryCompletionPeer.ReadRequestAsync(peer, BinaryOperation.GetDistributed, firstRequest, token);
+        var barrierId = await BinaryCompletionPeer.ReadRequestAsync(peer, BinaryOperation.Remove, barrierRequest, token);
         var stored = new GetDistributedAsyncResponse { Found = true, Value = new byte[] { 37 } };
-        await AsyncBinaryCompletionTests.ReplyAsync(peer, firstId, stored, token);
-        await AsyncBinaryCompletionTests.ReplyAsync(peer, barrierId, new RemoveAsyncResponse { Removed = true }, token);
+        await BinaryCompletionPeer.ReplyAsync(peer, firstId, stored, token);
+        await BinaryCompletionPeer.ReplyAsync(peer, barrierId, new RemoveAsyncResponse { Removed = true }, token);
         _ = await Assert.That((await barrier).Removed).IsTrue();
 
         var next = client.GetDistributedAsync(nextRequest, in options);
-        var nextId = await AsyncBinaryCompletionTests.ReadRequestAsync(peer, BinaryOperation.GetDistributed, nextRequest, token);
+        var nextId = await BinaryCompletionPeer.ReadRequestAsync(peer, BinaryOperation.GetDistributed, nextRequest, token);
         _ = await Assert.That(nextId).IsEqualTo(firstId);
-        await AsyncBinaryCompletionTests.ReplyAsync(peer, nextId, new GetDistributedAsyncResponse(), token);
+        await BinaryCompletionPeer.ReplyAsync(peer, nextId, new GetDistributedAsyncResponse(), token);
         _ = await Assert.That((await next).Found).IsFalse();
         var original = await first;
         _ = await Assert.That(original.Found).IsTrue();

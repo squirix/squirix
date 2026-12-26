@@ -59,7 +59,7 @@ internal sealed class GroupRetryHistory
             var floors = new RangeRejectionFloor[_points.Count];
             var index = 0;
             foreach (var (hash, issued) in _points)
-                floors[index++] = new(hash, (UInt128)hash + 1, issued);
+                floors[index++] = new RangeRejectionFloor(hash, (UInt128)hash + 1, issued);
 
             return RangeRetryCheckpoint.Pack(floors, []);
         }

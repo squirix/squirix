@@ -30,7 +30,7 @@ public sealed class ReplicaLeaderTableSilentTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-wait-silent");
         var time = new FakeTimeProvider();
-        await using var registry = await ReplicaLeaderTableTests.OpenTimedRegistryAsync(dir, time, cancellationToken);
+        await using var registry = await ReplicaLeaderSetup.OpenTimedRegistryAsync(dir, time, cancellationToken);
         var table = new ReplicaLeaderTable(registry, "n1", Ring);
         registry.StateFor("n2").ObserveLeaderContact("n3", 3UL);
         time.Advance(registry.Election.ElectionTimeout);
@@ -51,7 +51,7 @@ public sealed class ReplicaLeaderTableSilentTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-silent");
         var time = new FakeTimeProvider();
-        await using var registry = await ReplicaLeaderTableTests.OpenTimedRegistryAsync(dir, time, cancellationToken);
+        await using var registry = await ReplicaLeaderSetup.OpenTimedRegistryAsync(dir, time, cancellationToken);
         var table = new ReplicaLeaderTable(registry, "n1", Ring);
         registry.StateFor("n2").ObserveLeaderContact("n3", 3UL);
 

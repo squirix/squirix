@@ -71,7 +71,7 @@ public sealed class RangeObservationExchangeTests
         _ = await Assert.That(RangeObservationExchange.Matches(State, "a", "b", Scope with { MapRevision = 1 })).IsFalse();
         _ = await Assert.That(RangeObservationExchange.Matches(State, "a", "b", Scope with { Revision = 1 })).IsFalse();
         var leader = new GroupLeaderView(true, true, false, 7, 7, default);
-        var follower = new GroupLeaderView(true, false, false, 7, 7, new("b", 7));
+        var follower = new GroupLeaderView(true, false, false, 7, 7, new LeaderRoute("b", 7));
         _ = await Assert.That(RangeObservationExchange.MatchesLeader(in leader, "b", "b", 7, true)).IsTrue();
         _ = await Assert.That(RangeObservationExchange.MatchesLeader(in leader, "b", "b", 7, false)).IsFalse();
         _ = await Assert.That(RangeObservationExchange.MatchesLeader(leader with { HighestObservedTerm = 8 }, "b", "b", 7, true)).IsFalse();
@@ -101,7 +101,7 @@ public sealed class RangeObservationExchangeTests
         var row = a.Demand.Rows[0];
         _ = await Assert.That(RangeObservationSet.ValidDemand(row with { Histogram = [] }, in Route)).IsFalse();
         _ = await Assert.That(RangeObservationSet.ValidDemand(row with { Bins = [] }, in Route)).IsFalse();
-        _ = await Assert.That(RangeObservationSet.ValidDemand(row with { Keys = [new(4, 1, 1)] }, in Route)).IsFalse();
+        _ = await Assert.That(RangeObservationSet.ValidDemand(row with { Keys = [new RangeDemandKey(4, 1, 1)] }, in Route)).IsFalse();
     }
 
     /// <summary>Checks that partial ownership leaves both groups unknown and retains other follower measurements.</summary>
@@ -157,7 +157,7 @@ public sealed class RangeObservationExchangeTests
 
         static RangeGroupResources Idle(Guid id)
         {
-            return new(id, "a", 7, 0, 0, 0, 0, 0, true) { TransferBytes = 0 };
+            return new RangeGroupResources(id, "a", 7, 0, 0, 0, 0, 0, true) { TransferBytes = 0 };
         }
     }
 
@@ -199,7 +199,7 @@ public sealed class RangeObservationExchangeTests
         static CatalogGroupPlacement Placement(Guid owner, ulong revision)
         {
             var plan = new CatalogGroupPlan(Id(int.CreateChecked(revision) + 100), owner, "a", ["a", "b", "c"]);
-            return new(plan, revision, new CatalogGroupProof(owner, plan.OperationId, 2, 2, 1), revision + 1);
+            return new CatalogGroupPlacement(plan, revision, new CatalogGroupProof(owner, plan.OperationId, 2, 2, 1), revision + 1);
         }
     }
 
@@ -222,9 +222,9 @@ public sealed class RangeObservationExchangeTests
             CatalogDiskBytes = 1,
             CatalogFlushTicks = 1,
         };
-        return new("a", State.ClusterId, State.Revision, State.Ranges.Revision, demand, host)
+        return new RangeObservation("a", State.ClusterId, State.Revision, State.Ranges.Revision, demand, host)
         {
-            Storage = [new(Group, Route.Id, 1, 42, 37) { Started = clock.GetTimestamp() - TimeSpan.FromSeconds(4).Ticks, MembershipChanges = 2 }],
+            Storage = [new RangeStorageEstimate(Group, Route.Id, 1, 42, 37) { Started = clock.GetTimestamp() - TimeSpan.FromSeconds(4).Ticks, MembershipChanges = 2 }],
         };
     }
 
@@ -234,9 +234,9 @@ public sealed class RangeObservationExchangeTests
         var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
         var plan = new CatalogGroupPlan(Id(8), Group, "a", ["a", "b", "c"]);
         var placement = new CatalogGroupPlacement(plan, 2, new CatalogGroupProof(Group, plan.OperationId, 2, 2, 1), 3);
-        var metadata = new RangeCatalogMetadata(new(1, 1, true, false, 4000, 8000, 1), [], [], [])
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])
         {
-            Budget = new(1, 3, 256, 3, 2, [Host("a", 1), Host("b", 2), Host("c", 3)]),
+            Budget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host("a", 1), Host("b", 2), Host("c", 3)]),
         };
         return new CatalogCheckpoint(manifest.ClusterId, 9, membership)
         {
@@ -246,7 +246,7 @@ public sealed class RangeObservationExchangeTests
 
         static CatalogNodeIdentity Node(string name, int id)
         {
-            return new(
+            return new CatalogNodeIdentity(
             name,
             Id(id),
             new Uri($"https://{name}.example:5100"),
@@ -256,7 +256,7 @@ public sealed class RangeObservationExchangeTests
 
         static RangePlacementBudgetHost Host(string name, int id)
         {
-            return new(name, Id(id), name, name, true, 64, 32, new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+            return new RangePlacementBudgetHost(name, Id(id), name, name, true, 64, 32, new RangePlacementResources(100, 100, 100, 100, 100), default, new RangePlacementResources(1, 1, 1, 1, 1));
         }
     }
 

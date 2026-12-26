@@ -33,9 +33,9 @@ public sealed class CatalogCheckpointStoreTests
         var routes = first.Ranges!.Routes;
         var replacement = routes[1] with { Id = Id(60), Owner = routes[2].Owner, Epoch = 2 };
         var change = new RangeChange(Id(61), Id(62), 1, 1, [routes[1]], [replacement]);
-        var reserved = RangeDecisionLedger.Apply(first, new(RangeCatalogAction.Reserve, 18, change), 19, 1);
-        var decided = RangeDecisionLedger.Apply(reserved, new(RangeCatalogAction.Commit, 19, change, new(4, 2), new(8, 2), new string('a', 64)), 20, 1);
-        var next = RangeDecisionLedger.Apply(decided, new(RangeCatalogAction.Publish, 20, change, Decision: 20, Applied: new(9, 2)), 21, 1);
+        var reserved = RangeDecisionLedger.Apply(first, new RangeCatalogCommand(RangeCatalogAction.Reserve, 18, change), 19, 1);
+        var decided = RangeDecisionLedger.Apply(reserved, new RangeCatalogCommand(RangeCatalogAction.Commit, 19, change, new HandoffLogPosition(4, 2), new HandoffLogPosition(8, 2), new string('a', 64)), 20, 1);
+        var next = RangeDecisionLedger.Apply(decided, new RangeCatalogCommand(RangeCatalogAction.Publish, 20, change, Decision: 20, Applied: new HandoffLogPosition(9, 2)), 21, 1);
         await store.WriteAsync(next, cancellationToken);
 
         var recovered = await new CatalogCheckpointStore(directory, rangeFormat: true).ReadAsync(cancellationToken);

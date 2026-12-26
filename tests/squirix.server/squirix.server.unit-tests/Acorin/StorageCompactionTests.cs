@@ -175,7 +175,7 @@ public sealed class StorageCompactionTests
     {
         using var root = new TempDirectory("acorin");
         using var active = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root);
-        ScratchDirectoryTests.RequireExclusiveLease(active.Path + ".lease");
+        ScratchLeaseProbe.RequireExclusiveLease(active.Path + ".lease");
         var abandoned = Path.Join(root, "squirix-acorin-v2-" + Guid.NewGuid().ToString("N"));
         _ = Directory.CreateDirectory(abandoned);
         await File.WriteAllBytesAsync(abandoned + ".lease", [], CancellationToken.None);

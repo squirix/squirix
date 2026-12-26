@@ -50,7 +50,7 @@ public sealed class RangeSuccessorPayloadTests
         var deadline = harness.Clock.GetUtcNow().UtcDateTime.AddHours(1);
         await PutAsync(removed, new ReplicaEntryOrigin(source, 1), deadline);
         await PutAsync(kept, new ReplicaEntryOrigin(source, 2), deadline.AddHours(1));
-        var speculative = await payload.PrepareAsync(id, new(3, 1), token);
+        var speculative = await payload.PrepareAsync(id, new HandoffLogPosition(3, 1), token);
         _ = await Assert.That(speculative).IsNotNull();
 
         // The source no longer enumerates the expired key. The physical cache still holds the old target copy.
@@ -63,13 +63,13 @@ public sealed class RangeSuccessorPayloadTests
         var manifest = await RangeTransferChunks.SendAsync(freeze, stream, length, static (_, _, _, _) => ValueTask.CompletedTask, token);
         var activate = new RangeTransferRecord(
             id,
-            new(3, 3),
+            new HandoffLogPosition(3, 3),
             RangeTransferStep.Activate,
             position,
             manifest.Count,
             manifest.Digest,
-            Seal: new(2, 2),
-            Decision: new(16, 3));
+            Seal: new HandoffLogPosition(2, 2),
+            Decision: new HandoffLogPosition(16, 3));
         await PutAsync(removed, new ReplicaEntryOrigin(target, 1), deadline);
         var result = await payload.ActivateAsync(manifest, activate, stream, current => current == activate, token);
         _ = await Assert.That(result.Receipts[0].Kind).IsEqualTo(GroupRecordKind.Expiration);
@@ -105,7 +105,7 @@ public sealed class RangeSuccessorPayloadTests
         var target = activate.Identity.Target;
         var returned = new ReplicaEntryOrigin(source, 10);
         await put(removed, returned, deadline.AddHours(2));
-        var retire = activate with { Position = new(8, 3), Step = RangeTransferStep.Retire, Publication = new(17, 3) };
+        var retire = activate with { Position = new HandoffLogPosition(8, 3), Step = RangeTransferStep.Retire, Publication = new HandoffLogPosition(17, 3) };
         await payload.RetireAsync(retire, current => current == retire, token);
         _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(removed, token)!.ReplicaOrigin).IsEqualTo(returned);
         _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(kept, token)!.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(target, 3));
@@ -130,9 +130,9 @@ public sealed class RangeSuccessorPayloadTests
         {
             RoutingKey = Encoding.UTF8.GetBytes("expired"),
         };
-        var image = new RangeGroupImage(id.Cluster, source, 1, position, [route], [new(0, route.End, 4)], [expiration], [freeze.Encode()])
+        var image = new RangeGroupImage(id.Cluster, source, 1, position, [route], [new RangeRejectionFloor(0, route.End, 4)], [expiration], [freeze.Encode()])
         {
-            Grants = [new("cache", 1, 10, 5, 5, 1, [])],
+            Grants = [new RangeGrantState("cache", 1, 10, 5, 5, 1, [])],
         };
         var status = new FollowerLogStatus(
             source.ToString("N"),

@@ -505,7 +505,7 @@ internal static class DynamicTopologyProbe
         {
             try
             {
-                return await DynamicTopologyProbe.DescribeAsync(observer, key, token).ConfigureAwait(false);
+                return await DescribeAsync(observer, key, token).ConfigureAwait(false);
             }
             catch (Exception error) when (error is ServerCallException or OperationCanceledException)
             {
@@ -796,7 +796,7 @@ internal static class DynamicTopologyProbe
                     !Guid.TryParseExact(range.RangeId, "N", out var id) || id == Guid.Empty || !ids.Add(id))
                     throw new InvalidOperationException("Invalid range identity, epoch, gap or overlap in the published map.");
 
-                ownership[index] = new(covered, end, range.GroupId, range.RangeId, range.Epoch);
+                ownership[index] = new Interval(covered, end, range.GroupId, range.RangeId, range.Epoch);
                 covered = end;
             }
 

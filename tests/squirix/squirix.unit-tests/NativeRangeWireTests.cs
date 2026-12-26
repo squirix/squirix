@@ -111,7 +111,7 @@ public sealed class NativeRangeWireTests
     private static GetDistributedAsyncRequest Request() => new()
     {
         CacheName = "cache",
-        Key = NativeRangeWireTests.Key,
+        Key = Key,
         OperationId = "019f185fa20070008000000000000001",
     };
 

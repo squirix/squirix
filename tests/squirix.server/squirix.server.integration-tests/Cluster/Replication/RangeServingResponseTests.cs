@@ -41,7 +41,7 @@ public sealed partial class RangeServingResponseTests
         _ = await Assert.That(quorum.TryRecord(1, Ack(other), old)).IsFalse();
         _ = await Assert.That(quorum.TryRecord(2, Ack(other) with { Term = 1 }, old)).IsFalse();
         _ = await Assert.That(quorum.FindCommitIndex(3, 4)).IsEqualTo(3UL);
-        _ = await Assert.That(trace.Apply(original, in Voters[0], [new(original, Voters[0], 1, true), new(replacement, Voters[1], 2, true)])).IsFalse();
+        _ = await Assert.That(trace.Apply(original, in Voters[0], [new RangeResponseReply(original, Voters[0], 1, true), new RangeResponseReply(replacement, Voters[1], 2, true)])).IsFalse();
         _ = await Assert.That(trace.Establish(Source, 2, 1, in Voters[1], Voters)).IsTrue();
         await ApplyAsync(trace, replacement, 1);
         _ = await Assert.That(trace.Acknowledge(original)).IsFalse();
@@ -66,7 +66,7 @@ public sealed partial class RangeServingResponseTests
         var otherHash = RangePartitioner.Hash(stationary);
         var other = new RangeRoute(Guid.NewGuid(), otherHash, (UInt128)otherHash + 1, Source, 1);
         RangeRoute[] owned = hash < otherHash ? [route, other] : [other, route];
-        var before = Image(Source, new(3, 1), owned, []);
+        var before = Image(Source, new HandoffLogPosition(3, 1), owned, []);
         var prefix = Recover(before);
         _ = await Assert.That(trace.Serve(Cache, stationary, Source, 1)).IsTrue();
         _ = await Assert.That(Covers(prefix, Key) && Covers(prefix, stationary)).IsTrue();
@@ -88,9 +88,9 @@ public sealed partial class RangeServingResponseTests
         _ = await Assert.That(Covers(frozen, stationary)).IsTrue();
         _ = await Assert.That(trace.Fence(Cache, Key, Source, 1)).IsTrue();
 
-        var seal = new RangeTransferRecord(id, new(2, 1), RangeTransferStep.Seal, barrier, 0, ReplicaTargetStageDigest.Empty, Seal: new(2, 1));
-        var activate = seal with { Position = new(3, 1), Step = RangeTransferStep.Activate, Decision = new(8, 1) };
-        var publish = activate with { Position = new(4, 1), Step = RangeTransferStep.Publish, Publication = new(9, 1) };
+        var seal = new RangeTransferRecord(id, new HandoffLogPosition(2, 1), RangeTransferStep.Seal, barrier, 0, ReplicaTargetStageDigest.Empty, Seal: new HandoffLogPosition(2, 1));
+        var activate = seal with { Position = new HandoffLogPosition(3, 1), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(8, 1) };
+        var publish = activate with { Position = new HandoffLogPosition(4, 1), Step = RangeTransferStep.Publish, Publication = new HandoffLogPosition(9, 1) };
         var target = Image(Target, activate.Position, [], [seal.Encode(), activate.Encode()]);
         _ = await Assert.That(Covers(Recover(target), Key)).IsFalse();
         var successor = route with { Id = Guid.NewGuid(), Owner = Target, Epoch = 2 };
@@ -145,8 +145,8 @@ public sealed partial class RangeServingResponseTests
         ulong heldIndex,
         string stationary)
     {
-        var retire = publish with { Position = new(5, 1), Step = RangeTransferStep.Retire };
-        var retired = Recover(before with { Owned = [other], Applied = new(6, 2), History = [freeze.Encode(), retire.Encode()] });
+        var retire = publish with { Position = new HandoffLogPosition(5, 1), Step = RangeTransferStep.Retire };
+        var retired = Recover(before with { Owned = [other], Applied = new HandoffLogPosition(6, 2), History = [freeze.Encode(), retire.Encode()] });
         _ = await Assert.That(trace.Establish(Source, 2, 1, in Voters[1], Voters)).IsTrue();
         _ = await Assert.That(retired.Covers(Cluster, heldIndex, 1, 1, Cache, Key)).IsFalse();
         _ = await Assert.That(Covers(retired, Key)).IsFalse();
@@ -213,9 +213,9 @@ public sealed partial class RangeServingResponseTests
     }
 
     private static RangeGroupImage Image(Guid group, HandoffLogPosition applied, RangeRoute[] owned, ReadOnlyMemory<byte>[] history) =>
-        new(Cluster, group, 1, applied, owned, [new(0, RangeBoundaryCodec.EndOfSpace, -1)], [], history)
+        new(Cluster, group, 1, applied, owned, [new RangeRejectionFloor(0, RangeBoundaryCodec.EndOfSpace, -1)], [], history)
         {
-            Grants = [new(Cache, 1, 10, 5, 5, 1, [])],
+            Grants = [new RangeGrantState(Cache, 1, 10, 5, 5, 1, [])],
         };
 
     private static RangeServingPrefix Recover(RangeGroupImage image) =>

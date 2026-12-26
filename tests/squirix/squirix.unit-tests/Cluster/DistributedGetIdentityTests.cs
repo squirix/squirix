@@ -32,7 +32,7 @@ public sealed class DistributedGetIdentityTests
         var wire = new GetDistributedAsyncRequest { CacheName = "cache", Key = "sliding" };
         var hint = new ClusterDirectHint(Guid.NewGuid().ToString("N"), 1, 2)
         {
-            Range = new(Guid.NewGuid(), Guid.NewGuid(), 1, Guid.Empty, 17),
+            Range = new NativeRangeStamp(Guid.NewGuid(), Guid.NewGuid(), 1, Guid.Empty, 17),
         };
         var first = Encode(wire, hint);
         var retry = Encode(wire, hint with { Term = 3 });

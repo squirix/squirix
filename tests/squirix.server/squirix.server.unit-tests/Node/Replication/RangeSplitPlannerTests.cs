@@ -49,8 +49,8 @@ public sealed class RangeSplitPlannerTests
         _ = await Assert.That(Plan(restored, in competing, samples, out var blocked)).IsEqualTo(Result.Unavailable);
         _ = await Assert.That(blocked).IsNull();
         _ = await Assert.That(RangeDecisionLedger.Apply(restored, reserve, 15, 3).Revision).IsEqualTo(14UL);
-        var abort = RangeDecisionLedger.Apply(restored, new(RangeCatalogAction.Abort, 14, expected), 15, 3);
-        var released = RangeDecisionLedger.Apply(abort, new(RangeCatalogAction.Release, 15, expected, Decision: 15, Cleanup: new(4, 3)), 16, 3);
+        var abort = RangeDecisionLedger.Apply(restored, new RangeCatalogCommand(RangeCatalogAction.Abort, 14, expected), 15, 3);
+        var released = RangeDecisionLedger.Apply(abort, new RangeCatalogCommand(RangeCatalogAction.Release, 15, expected, Decision: 15, Cleanup: new HandoffLogPosition(4, 3)), 16, 3);
         var fresh = competing with { Revision = 16 };
         _ = await Assert.That(Plan(released, fresh with { Left = Input.Left }, samples, out _)).IsEqualTo(Result.Unavailable);
         _ = await Assert.That(Plan(released, fresh with { Attempt = Input.Attempt }, samples, out _)).IsEqualTo(Result.Unavailable);
@@ -87,16 +87,16 @@ public sealed class RangeSplitPlannerTests
         Sample[] hot = [new(0, 29), new(1, 21), new(2, 20), new(3, 10), new(4, 10), new(5, 10)];
         _ = await Assert.That(Plan(state, in Input, hot, out var split)).IsEqualTo(Result.Planned);
         _ = await Assert.That(split!.Successors[1].Start).IsEqualTo(2UL);
-        await RefusedAsync([new(5, 1), new(5, 1)], Result.Indivisible);
-        await RefusedAsync([new(0, 1), new(1, 1), new(1, 1), new(2, 1)], Result.InsufficientHashes);
-        await RefusedAsync([new(0, 51), new(1, 15), new(2, 19), new(3, 15)], Result.Indivisible);
-        await RefusedAsync([new(0, 30), new(1, 15), new(0, 21), new(2, 19), new(3, 15)], Result.Indivisible);
+        await RefusedAsync([new Sample(5, 1), new Sample(5, 1)], Result.Indivisible);
+        await RefusedAsync([new Sample(0, 1), new Sample(1, 1), new Sample(1, 1), new Sample(2, 1)], Result.InsufficientHashes);
+        await RefusedAsync([new Sample(0, 51), new Sample(1, 15), new Sample(2, 19), new Sample(3, 15)], Result.Indivisible);
+        await RefusedAsync([new Sample(0, 30), new Sample(1, 15), new Sample(0, 21), new Sample(2, 19), new Sample(3, 15)], Result.Indivisible);
         await RefusedAsync([], Result.InsufficientSamples);
-        await RefusedAsync([new(0, 0)], Result.InvalidSample);
-        await RefusedAsync([new(0, -1)], Result.InvalidSample);
+        await RefusedAsync([new Sample(0, 0)], Result.InvalidSample);
+        await RefusedAsync([new Sample(0, -1)], Result.InvalidSample);
         await RefusedAsync(new Sample[257], Result.InvalidSample);
-        await RefusedAsync([new(0, long.MaxValue), new(0, 1)], Result.Overflow);
-        await RefusedAsync([new(0, long.MaxValue), new(1, 1)], Result.Overflow);
+        await RefusedAsync([new Sample(0, long.MaxValue), new Sample(0, 1)], Result.Overflow);
+        await RefusedAsync([new Sample(0, long.MaxValue), new Sample(1, 1)], Result.Overflow);
         return;
 
         async Task RefusedAsync(Sample[] values, Result reason)
@@ -149,7 +149,7 @@ public sealed class RangeSplitPlannerTests
 
         static CatalogNodeIdentity Node(string name, int incarnation)
         {
-            return new(name, Id(incarnation), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+            return new CatalogNodeIdentity(name, Id(incarnation), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
         }
     }
 

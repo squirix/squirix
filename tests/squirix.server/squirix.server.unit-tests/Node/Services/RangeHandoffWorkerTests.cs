@@ -33,7 +33,7 @@ public sealed class RangeHandoffWorkerTests
     {
         var logger = new EventRecordingLogger();
         var events = new RangeHandoffEvents(logger);
-        events.Report(Reserve(), (0, 1, false), new(HandoffPressure.Storage, new("metadata", "append-refused")), true, nameof(TimeoutException));
+        events.Report(Reserve(), (0, 1, false), new CatalogHandoffLoad.Sample(HandoffPressure.Storage, new CatalogHandoffLoad.StorageSignal("metadata", "append-refused")), true, nameof(TimeoutException));
         _ = await Assert.That(logger.Count(4103, "storage=append-refused group=metadata")).IsEqualTo(1);
         _ = await Assert.That(logger.Count(4103, "pressure=Storage retry=True lastError=TimeoutException")).IsEqualTo(1);
         _ = await Assert.That(logger.Count(4103, $"[{Change.Attempt:N} transfer=True reserved=9")).IsEqualTo(1);
@@ -50,7 +50,7 @@ public sealed class RangeHandoffWorkerTests
             _ =>
             {
                 var signal = load.ObserveJournal(journal, "other-group");
-                return new(signal.Pressure, signal);
+                return new CatalogHandoffLoad.Sample(signal.Pressure, signal);
             },
             clock);
         var logger = new EventRecordingLogger();
@@ -80,7 +80,7 @@ public sealed class RangeHandoffWorkerTests
             {
                 journal.AppendedOps++;
                 var signal = load.ObserveJournal(journal, "source");
-                return new(signal.Pressure, signal);
+                return new CatalogHandoffLoad.Sample(signal.Pressure, signal);
             },
             clock);
         using var initial = host.AcquirePlan();
@@ -151,7 +151,7 @@ public sealed class RangeHandoffWorkerTests
             static (_, _) => throw new InvalidOperationException(),
             static (_, _) => throw new InvalidOperationException());
         var worker = new RangeHandoffWorker(clock, "a", 0, peers);
-        var running = worker.RunAsync(() => catalog, static () => new(HandoffPressure.Foreground), term.Token);
+        var running = worker.RunAsync(() => catalog, static () => new CatalogHandoffLoad.Sample(HandoffPressure.Foreground), term.Token);
         _ = await Assert.That(reads).IsEqualTo(1);
         clock.Advance(TimeSpan.FromSeconds(1));
         _ = await Task.WhenAny(entered.Task, running).WaitAsync(token);
@@ -197,7 +197,7 @@ public sealed class RangeHandoffWorkerTests
         var pending = RangeHandoffWorker.Pending(reserved);
         _ = await Assert.That(pending.Count).IsEqualTo(1);
         _ = await Assert.That(pending[0]).IsEqualTo(new RangeBatchScheduler.Work(Identity, RangeBatchScheduler.Phase.Frozen));
-        var aborted = RangeDecisionLedger.Apply(reserved, new(RangeCatalogAction.Abort, 9, Change), 10, 3);
+        var aborted = RangeDecisionLedger.Apply(reserved, new RangeCatalogCommand(RangeCatalogAction.Abort, 9, Change), 10, 3);
         _ = await Assert.That(RangeHandoffWorker.Pending(aborted)[0].Phase).IsEqualTo(RangeBatchScheduler.Phase.Decided);
         var ranges = aborted.Ranges!;
         var metadata = ranges.Metadata with { Decisions = [ranges.Metadata.Decisions[0] with { Released = 11 }] };
@@ -254,10 +254,10 @@ public sealed class RangeHandoffWorkerTests
                 split,
                 9,
                 step,
-                new(ulong.CreateChecked(10 + calls++), 3),
-                new(10, 3),
-                new(proof.Decision, proof.DecisionTerm),
-                new(proof.Published, proof.PublicationTerm));
+                new HandoffLogPosition(ulong.CreateChecked(10 + calls++), 3),
+                new HandoffLogPosition(10, 3),
+                new HandoffLogPosition(proof.Decision, proof.DecisionTerm),
+                new HandoffLogPosition(proof.Published, proof.PublicationTerm));
             return Task.FromResult(RangeGeometryRecord.Decode(item.Encode()));
         }
 
@@ -292,7 +292,7 @@ public sealed class RangeHandoffWorkerTests
         var groups = new CatalogGroupDirectory([Placement(Source, Id(15), 2), Placement(Target, Id(16), 4)], membership, 8);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
         var state = new CatalogCheckpoint(Cluster, 8, membership) { Groups = groups, Ranges = new RangeCatalogState(8, [Parent], metadata) };
-        return RangeDecisionLedger.Apply(state, new(RangeCatalogAction.Reserve, 8, change ?? Change), 9, 2);
+        return RangeDecisionLedger.Apply(state, new RangeCatalogCommand(RangeCatalogAction.Reserve, 8, change ?? Change), 9, 2);
     }
 
     private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>

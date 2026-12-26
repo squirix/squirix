@@ -59,8 +59,8 @@ public sealed class RangeGeometrySnapshotTests
             Attempt = Id(14),
             Successors = [next.Successors[0] with { Id = Id(15) }, next.Successors[1] with { Id = Id(16) }],
         };
-        var fence = new RangeGeometryRecord(Cluster, aborted, 50, RangeGeometryStep.Fence, new(5, 2), new(5, 2));
-        var cancel = fence with { Step = RangeGeometryStep.Abort, Position = new(6, 2), Decision = new(51, 2) };
+        var fence = new RangeGeometryRecord(Cluster, aborted, 50, RangeGeometryStep.Fence, new HandoffLogPosition(5, 2), new HandoffLogPosition(5, 2));
+        var cancel = fence with { Step = RangeGeometryStep.Abort, Position = new HandoffLogPosition(6, 2), Decision = new HandoffLogPosition(51, 2) };
         var image = Snapshot([Left, Right], [.. SplitFrames(Split, 2), fence.Encode(), cancel.Encode()]);
         _ = await Assert.That(Recover(image).Image.Owned[0]).IsEqualTo(Left);
         await RefuseAsync(image, [.. aborted.Successors, Right]);
@@ -78,14 +78,14 @@ public sealed class RangeGeometrySnapshotTests
     public async Task ReturningChildNeedsFreshSuccessor()
     {
         var outbound = new RangeTransferIdentity(Cluster, Id(20), Id(21), Left, Left.Start, Left.End, Remote, 1, 1, null, null);
-        var freeze = new RangeTransferRecord(outbound, new(5, 2), RangeTransferStep.Freeze, new(5, 2), 0, ReplicaTargetStageDigest.Empty);
+        var freeze = new RangeTransferRecord(outbound, new HandoffLogPosition(5, 2), RangeTransferStep.Freeze, new HandoffLogPosition(5, 2), 0, ReplicaTargetStageDigest.Empty);
         var retire = freeze with
         {
-            Position = new(6, 2),
+            Position = new HandoffLogPosition(6, 2),
             Step = RangeTransferStep.Retire,
-            Seal = new(7, 2),
-            Decision = new(50, 2),
-            Publication = new(51, 2),
+            Seal = new HandoffLogPosition(7, 2),
+            Decision = new HandoffLogPosition(50, 2),
+            Publication = new HandoffLogPosition(51, 2),
         };
         var moved = Snapshot([Right], [.. SplitFrames(Split, 2), freeze.Encode(), retire.Encode()]);
         _ = await Assert.That(Recover(moved).Image.Owned[0]).IsEqualTo(Right);
@@ -94,9 +94,9 @@ public sealed class RangeGeometrySnapshotTests
 
         var away = Left with { Id = Id(22), Owner = Remote, Epoch = 3 };
         var inbound = new RangeTransferIdentity(Cluster, Id(23), Id(24), away, 0, away.End, Owner, 1, 1, null, null);
-        var seal = new RangeTransferRecord(inbound, new(7, 2), RangeTransferStep.Seal, new(9, 3), 0, ReplicaTargetStageDigest.Empty, Seal: new(7, 2));
-        var activation = seal with { Position = new(8, 2), Step = RangeTransferStep.Activate, Decision = new(55, 2) };
-        var publish = activation with { Position = new(9, 2), Step = RangeTransferStep.Publish, Publication = new(56, 2) };
+        var seal = new RangeTransferRecord(inbound, new HandoffLogPosition(7, 2), RangeTransferStep.Seal, new HandoffLogPosition(9, 3), 0, ReplicaTargetStageDigest.Empty, Seal: new HandoffLogPosition(7, 2));
+        var activation = seal with { Position = new HandoffLogPosition(8, 2), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(55, 2) };
+        var publish = activation with { Position = new HandoffLogPosition(9, 2), Step = RangeTransferStep.Publish, Publication = new HandoffLogPosition(56, 2) };
         var fresh = Left with { Id = Id(25), Epoch = 4 };
         var returned = Snapshot([fresh, Right], [.. moved.History, seal.Encode(), activation.Encode(), publish.Encode()]);
         _ = await Assert.That(Recover(returned).Image.Owned[0]).IsEqualTo(fresh);
@@ -109,14 +109,14 @@ public sealed class RangeGeometrySnapshotTests
     private static ReadOnlyMemory<byte>[] SplitFrames(RangeChange change, ulong index)
     {
         var reservation = 20 + (index * 5);
-        var fence = new RangeGeometryRecord(Cluster, change, reservation, RangeGeometryStep.Fence, new(index, 2), new(index, 2));
-        var apply = fence with { Step = RangeGeometryStep.Apply, Position = new(index + 1, 2), Decision = new(reservation + 1, 2) };
-        var release = apply with { Step = RangeGeometryStep.Release, Position = new(index + 2, 2), Publication = new(reservation + 2, 2) };
+        var fence = new RangeGeometryRecord(Cluster, change, reservation, RangeGeometryStep.Fence, new HandoffLogPosition(index, 2), new HandoffLogPosition(index, 2));
+        var apply = fence with { Step = RangeGeometryStep.Apply, Position = new HandoffLogPosition(index + 1, 2), Decision = new HandoffLogPosition(reservation + 1, 2) };
+        var release = apply with { Step = RangeGeometryStep.Release, Position = new HandoffLogPosition(index + 2, 2), Publication = new HandoffLogPosition(reservation + 2, 2) };
         return [fence.Encode(), apply.Encode(), release.Encode()];
     }
 
     private static RangeGroupImage Snapshot(RangeRoute[] routes, ReadOnlyMemory<byte>[] history) =>
-        new(Cluster, Owner, 1, new(1UL + ulong.CreateChecked(history.Length), 2), routes, [new(0, Parent.End, -1)], [], history);
+        new(Cluster, Owner, 1, new HandoffLogPosition(1UL + ulong.CreateChecked(history.Length), 2), routes, [new RangeRejectionFloor(0, Parent.End, -1)], [], history);
 
     private static RangeServingPrefix Recover(RangeGroupImage image) =>
         RangeServingPrefix.Recover(Cluster, Owner.ToString("N"), 1, image.Applied, image.Pack());

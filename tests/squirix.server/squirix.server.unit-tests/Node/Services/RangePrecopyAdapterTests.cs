@@ -29,7 +29,7 @@ public sealed class RangePrecopyAdapterTests
         var source = Guid.NewGuid();
         var parent = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
         var id = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), parent, 0, parent.End, Guid.NewGuid(), 1, 1, null, null);
-        var candidate = new RangePrecopy(id, new(5, 1));
+        var candidate = new RangePrecopy(id, new HandoffLogPosition(5, 1));
         var key = new CacheKey("cache", "scalar");
         _ = await Assert.That(candidate.TryAdd(key, Entry(StoredValue.FromDouble(-0.0)))).IsTrue();
         _ = await Assert.That(candidate.Find(key, Entry(StoredValue.FromDouble(-0.0)))).IsNotNull();
@@ -67,7 +67,7 @@ public sealed class RangePrecopyAdapterTests
         var original = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11, deadline)
             .WithReplicaOrigin(in prior).MoveToReplica(in origin);
         await harness.Cache.SetEntryAsync(NewOperationId(), key, original, null, (true, null), token);
-        var copy = await payload.PrepareAsync(id, new(5, 1), token);
+        var copy = await payload.PrepareAsync(id, new HandoffLogPosition(5, 1), token);
         _ = await Assert.That(copy).IsNotNull();
         var first = harness.Physical.RawReader.GetEntryRaw(key, token)!;
         var second = harness.Physical.RawReader.GetEntryRaw(key, token)!;
@@ -78,14 +78,14 @@ public sealed class RangePrecopyAdapterTests
         var stored = ReplicaHandoffImageCodec.Decode(frame.AsMemory(sizeof(int))).Entry!.Value;
         _ = await Assert.That(stored.Payload.Span.SequenceEqual(ReplicaCacheApplier.EncodeEntry(second))).IsTrue();
         _ = await Assert.That(stored.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
-        _ = await Assert.That(copy.Find(new CacheKey("other", key.Key), second)).IsNull();
+        _ = await Assert.That(copy.Find(key with { Namespace = "other" }, second)).IsNull();
         _ = await Assert.That(copy.Find(key, second.WithReplicaOrigin(in origin))).IsNull();
         _ = await Assert.That(copy.Find(key, Changed("lost", 11, deadline, origin))).IsNull();
         _ = await Assert.That(copy.Find(key, Changed("kept", 12, deadline, origin))).IsNull();
         _ = await Assert.That(copy.Find(key, Changed("kept", 11, deadline.AddTicks(1), origin))).IsNull();
-        _ = await Assert.That(copy.Find(key, Changed("kept", 11, deadline, new(source, 4)))).IsNull();
-        _ = await Assert.That(copy.Find(key, Changed("kept", 11, deadline, new(Guid.NewGuid(), 5)))).IsNull();
-        _ = await Assert.That(copy.Find(key, Changed("kept", 11, deadline, new(source, 6)))).IsNull();
+        _ = await Assert.That(copy.Find(key, Changed("kept", 11, deadline, new ReplicaEntryOrigin(source, 4)))).IsNull();
+        _ = await Assert.That(copy.Find(key, Changed("kept", 11, deadline, new ReplicaEntryOrigin(Guid.NewGuid(), 5)))).IsNull();
+        _ = await Assert.That(copy.Find(key, Changed("kept", 11, deadline, new ReplicaEntryOrigin(source, 6)))).IsNull();
         return;
 
         NodeCacheEntry<StoredValue> Changed(string text, int version, DateTime expiry, ReplicaEntryOrigin current)

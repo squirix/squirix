@@ -167,8 +167,8 @@ public sealed partial class CatalogGroupBootstrapTests
             await AppendCatalogAsync(catalog, BootstrapLog.Initial(4), token);
             await AppendCatalogAsync(catalog, Command(5, CatalogOperation.AssignLearner) with { Learner = learner }, token);
             await AppendCatalogAsync(catalog, Command(6, CatalogOperation.Admit) with { Join = admission, AuthenticatedNode = "n4" }, token);
-            var host = Manifest.PlacementBudget!.Hosts[0] with { NodeId = "n4", Incarnation = Id(4), Host = "n4", Domain = "n4", Foreground = new(100, 0, 100, 10) };
-            await BootstrapLog.AppendRangeAsync(catalog, 7, new(RangeCatalogAction.EnrollHost, 6, Host: host), token);
+            var host = Manifest.PlacementBudget!.Hosts[0] with { NodeId = "n4", Incarnation = Id(4), Host = "n4", Domain = "n4", Foreground = new RangeForegroundBudget(100, 0, 100, 10) };
+            await BootstrapLog.AppendRangeAsync(catalog, 7, new RangeCatalogCommand(RangeCatalogAction.EnrollHost, 6, Host: host), token);
             await AppendCatalogAsync(catalog, Command(8, CatalogOperation.AssignLearner) with { Learner = learner }, token);
             _ = await catalog.AdvanceCommitAsync(7, token);
             var beforeCommit = await store.ReplayCommittedAsync(catalog, genesis, token);
@@ -223,18 +223,18 @@ public sealed partial class CatalogGroupBootstrapTests
         await using (var resumed = Open(directory, CatalogLogCommand.GroupId))
         {
             await resumed.OpenAsync(token);
-            await BootstrapLog.AppendRangeAsync(resumed, 13, new(RangeCatalogAction.Publish, 12, first, Decision: 10, Applied: new(34, 7)), token);
-            await BootstrapLog.AppendRangeAsync(resumed, 14, new(RangeCatalogAction.Release, 13, first, Decision: 10, Cleanup: new(30, 4)), token);
-            await BootstrapLog.AppendRangeAsync(resumed, 15, new(RangeCatalogAction.Reserve, 14, last with { After = null }), token);
+            await BootstrapLog.AppendRangeAsync(resumed, 13, new RangeCatalogCommand(RangeCatalogAction.Publish, 12, first, Decision: 10, Applied: new HandoffLogPosition(34, 7)), token);
+            await BootstrapLog.AppendRangeAsync(resumed, 14, new RangeCatalogCommand(RangeCatalogAction.Release, 13, first, Decision: 10, Cleanup: new HandoffLogPosition(30, 4)), token);
+            await BootstrapLog.AppendRangeAsync(resumed, 15, new RangeCatalogCommand(RangeCatalogAction.Reserve, 14, last with { After = null }), token);
             _ = await resumed.AdvanceCommitAsync(15, token);
             var prefix = (await store.ReplayCommittedAsync(resumed, genesis, token))!;
             await CheckDecisionAsync(prefix, first, 7, 10, 13, 14);
             _ = await Assert.That(prefix.Ranges!.Metadata.Overlays[0]).IsEqualTo(RangeBatchLedger.Overlay(prefix.Ranges.Metadata.Decisions[0]));
             _ = await Assert.That(prefix.Ranges.Revision).IsEqualTo(6UL);
-            await BootstrapLog.AppendRangeAsync(resumed, 16, new(RangeCatalogAction.Reserve, 15, last), token);
-            await BootstrapLog.AppendRangeAsync(resumed, 17, new(RangeCatalogAction.Commit, 16, last, new(31, 5), new(38, 8), Digest), token);
-            await BootstrapLog.AppendRangeAsync(resumed, 18, new(RangeCatalogAction.Publish, 17, last, Decision: 17, Applied: new(39, 8)), token);
-            await BootstrapLog.AppendRangeAsync(resumed, 19, new(RangeCatalogAction.Release, 18, last, Decision: 17, Cleanup: new(32, 5)), token);
+            await BootstrapLog.AppendRangeAsync(resumed, 16, new RangeCatalogCommand(RangeCatalogAction.Reserve, 15, last), token);
+            await BootstrapLog.AppendRangeAsync(resumed, 17, new RangeCatalogCommand(RangeCatalogAction.Commit, 16, last, new HandoffLogPosition(31, 5), new HandoffLogPosition(38, 8), Digest), token);
+            await BootstrapLog.AppendRangeAsync(resumed, 18, new RangeCatalogCommand(RangeCatalogAction.Publish, 17, last, Decision: 17, Applied: new HandoffLogPosition(39, 8)), token);
+            await BootstrapLog.AppendRangeAsync(resumed, 19, new RangeCatalogCommand(RangeCatalogAction.Release, 18, last, Decision: 17, Cleanup: new HandoffLogPosition(32, 5)), token);
             _ = await resumed.AdvanceCommitAsync(19, token);
             var completed = (await store.ReplayCommittedAsync(resumed, genesis, token))!;
             _ = await Assert.That(completed.Ranges!.Metadata.Overlays.IsEmpty).IsTrue();
@@ -270,20 +270,20 @@ public sealed partial class CatalogGroupBootstrapTests
         await BootstrapLog.PrepareServingMapAsync(log, genesis, token);
         var first = BootstrapLog.Move(70);
         var second = BootstrapLog.Move(72);
-        await BootstrapLog.AppendRangeAsync(log, 7, new(RangeCatalogAction.Reserve, 6, first), token);
-        await BootstrapLog.AppendRangeAsync(log, 8, new(RangeCatalogAction.Reserve, 7, second), token);
-        await BootstrapLog.AppendRangeAsync(log, 9, new(RangeCatalogAction.Abort, 8, first), token);
-        await BootstrapLog.AppendRangeAsync(log, 10, new(RangeCatalogAction.Commit, 9, first, Barrier, Ready, Digest), token);
-        await BootstrapLog.AppendRangeAsync(log, 11, new(RangeCatalogAction.Reserve, 10, second), token);
+        await BootstrapLog.AppendRangeAsync(log, 7, new RangeCatalogCommand(RangeCatalogAction.Reserve, 6, first), token);
+        await BootstrapLog.AppendRangeAsync(log, 8, new RangeCatalogCommand(RangeCatalogAction.Reserve, 7, second), token);
+        await BootstrapLog.AppendRangeAsync(log, 9, new RangeCatalogCommand(RangeCatalogAction.Abort, 8, first), token);
+        await BootstrapLog.AppendRangeAsync(log, 10, new RangeCatalogCommand(RangeCatalogAction.Commit, 9, first, Barrier, Ready, Digest), token);
+        await BootstrapLog.AppendRangeAsync(log, 11, new RangeCatalogCommand(RangeCatalogAction.Reserve, 10, second), token);
         _ = await log.AdvanceCommitAsync(11, token);
         var aborted = (await store.ReplayCommittedAsync(log, genesis, token))!.Ranges!;
         _ = await Assert.That(aborted.Metadata.Decisions.Length).IsEqualTo(1);
         _ = await Assert.That(aborted.Metadata.Decisions[0].Aborted).IsTrue();
         _ = await Assert.That(aborted.Metadata.Decisions[0].Reservation).IsEqualTo(7UL);
         _ = await Assert.That(aborted.Revision).IsEqualTo(6UL);
-        var release = new RangeCatalogCommand(RangeCatalogAction.Release, 11, first, Decision: 9, Cleanup: new(30, 4));
+        var release = new RangeCatalogCommand(RangeCatalogAction.Release, 11, first, Decision: 9, Cleanup: new HandoffLogPosition(30, 4));
         await BootstrapLog.AppendRangeAsync(log, 12, release, token);
-        await BootstrapLog.AppendRangeAsync(log, 13, new(RangeCatalogAction.Reserve, 12, second), token);
+        await BootstrapLog.AppendRangeAsync(log, 13, new RangeCatalogCommand(RangeCatalogAction.Reserve, 12, second), token);
         await BootstrapLog.AppendRangeAsync(log, 14, release with { ExpectedRevision = 13 }, token);
         _ = await log.AdvanceCommitAsync(14, token);
         var retried = (await store.ReplayCommittedAsync(log, genesis, token))!.Ranges!;
@@ -384,12 +384,12 @@ public sealed partial class CatalogGroupBootstrapTests
         {
             await using var log = Open(directory, CatalogLogCommand.GroupId);
             await PrepareServingMapAsync(log, genesis, token);
-            await AppendRangeAsync(log, 7, new(RangeCatalogAction.Reserve, 6, first), token);
-            await AppendRangeAsync(log, 8, new(RangeCatalogAction.Reserve, 7, Move(74)), token);
-            await AppendRangeAsync(log, 9, new(RangeCatalogAction.Reserve, 8, last), token);
-            await AppendRangeAsync(log, 10, new(RangeCatalogAction.Commit, 9, first, Barrier, Ready, Digest), token);
-            await AppendRangeAsync(log, 11, new(RangeCatalogAction.Abort, 10, first), token);
-            await AppendRangeAsync(log, 12, new(RangeCatalogAction.Publish, 11, first, Decision: 10, Applied: Ready), token);
+            await AppendRangeAsync(log, 7, new RangeCatalogCommand(RangeCatalogAction.Reserve, 6, first), token);
+            await AppendRangeAsync(log, 8, new RangeCatalogCommand(RangeCatalogAction.Reserve, 7, Move(74)), token);
+            await AppendRangeAsync(log, 9, new RangeCatalogCommand(RangeCatalogAction.Reserve, 8, last), token);
+            await AppendRangeAsync(log, 10, new RangeCatalogCommand(RangeCatalogAction.Commit, 9, first, Barrier, Ready, Digest), token);
+            await AppendRangeAsync(log, 11, new RangeCatalogCommand(RangeCatalogAction.Abort, 10, first), token);
+            await AppendRangeAsync(log, 12, new RangeCatalogCommand(RangeCatalogAction.Publish, 11, first, Decision: 10, Applied: Ready), token);
             _ = await log.AdvanceCommitAsync(12, token);
             var checkpoint = (await store.ReplayCommittedAsync(log, genesis, token))!;
             await CheckDecisionAsync(checkpoint, first, 7, 10, 0);
@@ -421,8 +421,8 @@ public sealed partial class CatalogGroupBootstrapTests
             await AppendCatalogAsync(log, Command(1, CatalogOperation.Genesis) with { GenesisDigest = genesis.Digest }, token);
             await AppendCatalogAsync(log, Command(2, CatalogOperation.DeclareGroup) with { Plan = Group }, token);
             await AppendCatalogAsync(log, Command(3, CatalogOperation.DeclareGroup) with { Plan = Target }, token);
-            await AppendCatalogAsync(log, Command(4, CatalogOperation.GroupReady) with { Proof = new(Group.GroupId, Group.OperationId, 2, 2, 1) }, token);
-            await AppendCatalogAsync(log, Command(5, CatalogOperation.GroupReady) with { Proof = new(Target.GroupId, Target.OperationId, 2, 2, 1) }, token);
+            await AppendCatalogAsync(log, Command(4, CatalogOperation.GroupReady) with { Proof = new CatalogGroupProof(Group.GroupId, Group.OperationId, 2, 2, 1) }, token);
+            await AppendCatalogAsync(log, Command(5, CatalogOperation.GroupReady) with { Proof = new CatalogGroupProof(Target.GroupId, Target.OperationId, 2, 2, 1) }, token);
             await AppendCatalogAsync(log, Initial(6, true), token);
         }
     }

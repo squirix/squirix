@@ -12,6 +12,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using TUnit.Core.Exceptions;
+using static Squirix.Server.UnitTests.Acorin.ScratchLeaseProbe;
 
 namespace Squirix.Server.UnitTests.Acorin;
 
@@ -165,20 +166,6 @@ public sealed class ScratchDirectoryTests
         var expected = Path.Join(target.FullName, "scratch", Path.GetFileName(scratch.Path));
         _ = await Assert.That(Directory.Exists(expected)).IsTrue();
         _ = await Assert.That(File.Exists(expected + ".lease")).IsTrue();
-    }
-
-    internal static void RequireExclusiveLease(string path)
-    {
-        try
-        {
-            using var probe = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        }
-        catch (IOException)
-        {
-            return;
-        }
-
-        throw new SkipTestException("The scratch filesystem or runtime does not enforce exclusive lease access.");
     }
 
     private static async Task WriteGenerationFilesAsync(string root)

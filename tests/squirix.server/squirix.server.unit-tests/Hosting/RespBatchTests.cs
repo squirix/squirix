@@ -48,7 +48,7 @@ public sealed class RespBatchTests
         await using var host = await RespTestHost.StartAsync(cancellationToken);
         await using var stream = await host.ConnectAsync(cancellationToken);
         var commands = RespTestHost.Command("ECHO", "first") + RespTestHost.Command("GET", "missing") + RespTestHost.Command("ECHO", "last");
-        await RespCacheTests.ExchangeAsync(stream, commands, "$5\r\nfirst\r\n$-1\r\n$4\r\nlast\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, commands, "$5\r\nfirst\r\n$-1\r\n$4\r\nlast\r\n", cancellationToken);
     }
 
     /// <summary>An incomplete next request does not delay a ready response.</summary>

@@ -35,8 +35,8 @@ public sealed class RespRangeMetadataTests
             var expected = Hello(protocol) + Bulk(Server + "\r\n" + Replication + "\r\n" + Cluster) +
                 Bulk(Server) + Bulk(Replication) + Bulk(Cluster) + Bulk(string.Empty) +
                 Refused + Refused + Refused + Refused + Refused + Refused + (protocol == 3 ? "_\r\n" : "$-1\r\n") + "+PONG\r\n";
-            await RespCacheTests.ExchangeAsync(stream, commands, expected, token);
-            await RespCacheTests.ExchangeAsync(stream, invalid, Refused + Refused + Refused + "+PONG\r\n", token);
+            await RespExchange.ExchangeAsync(stream, commands, expected, token);
+            await RespExchange.ExchangeAsync(stream, invalid, Refused + Refused + Refused + "+PONG\r\n", token);
         }
 
         return;
@@ -72,7 +72,7 @@ public sealed class RespRangeMetadataTests
             RespTestHost.Command("ASKING") + RespTestHost.Command("CLUSTER", "SLOTS") + RespTestHost.Command("PING");
         var expected = NoAuth + NoAuth + WrongPass + NoAuth + Hello(3) + WrongPass +
             "-ERR syntax error\r\n-ERR syntax error\r\n" + Hello(3) + Bulk("first") + Refused + Refused + "+PONG\r\n";
-        await RespCacheTests.ExchangeAsync(stream, commands, expected, token);
+        await RespExchange.ExchangeAsync(stream, commands, expected, token);
     }
 
     /// <summary>Only standalone supports the diagnostic byte calculation. It cannot acquire an ASKING permission.</summary>
@@ -87,7 +87,7 @@ public sealed class RespRangeMetadataTests
             RespTestHost.Command("CLUSTER", "SHARDS") + RespTestHost.Command("CLUSTER", "NODES") + RespTestHost.Command("CLUSTER", "INFO") +
             RespTestHost.Command("ASKING") + RespTestHost.Command("PING");
         const string unknown = "-ERR unknown command\r\n";
-        await RespCacheTests.ExchangeAsync(stream, commands, ":12182\r\n" + unknown + unknown + unknown + unknown + unknown + "+PONG\r\n", token);
+        await RespExchange.ExchangeAsync(stream, commands, ":12182\r\n" + unknown + unknown + unknown + unknown + unknown + "+PONG\r\n", token);
     }
 
     private static void RegisterRange(TestServiceCollection services) =>

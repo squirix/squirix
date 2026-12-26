@@ -18,7 +18,7 @@ public sealed class RespForwardFrameTests
 {
     private static readonly ClusterDirectHint Route = new(Guid.NewGuid().ToString("N"), 3, 5, true)
     {
-        Range = new(Guid.NewGuid(), Guid.NewGuid(), 12, Guid.NewGuid(), ulong.MaxValue),
+        Range = new NativeRangeStamp(Guid.NewGuid(), Guid.NewGuid(), 12, Guid.NewGuid(), ulong.MaxValue),
     };
 
     /// <summary>Checks that canonicalizes only one command and preserves binary data.</summary>

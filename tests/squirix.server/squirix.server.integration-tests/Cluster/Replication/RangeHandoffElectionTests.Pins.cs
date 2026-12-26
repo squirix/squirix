@@ -60,13 +60,13 @@ public sealed partial class RangeHandoffElectionTests
                 Cluster,
                 A,
                 1,
-                new(source.Index, source.Term),
+                new HandoffLogPosition(source.Index, source.Term),
                 [Left, right],
-                [new(0, Left.End, -1), new(right.Start, right.End, -1)],
+                [new RangeRejectionFloor(0, Left.End, -1), new RangeRejectionFloor(right.Start, right.End, -1)],
                 [receipt],
                 []),
             token);
-        await target.SeedPinsAsync(new RangeGroupImage(Cluster, B, 1, new(target.Index, target.Term), [], [], [], []), token);
+        await target.SeedPinsAsync(new RangeGroupImage(Cluster, B, 1, new HandoffLogPosition(target.Index, target.Term), [], [], [], []), token);
         await new PinRecovery(groups, catalog, state, later, token).RunAsync(projection);
     }
 
@@ -117,8 +117,8 @@ public sealed partial class RangeHandoffElectionTests
 
         internal async Task RunAsync(ElectionProjection projection)
         {
-            _state = await _catalog.DecideAsync(_state, new(RangeCatalogAction.Reserve, _state.Revision, First), _token);
-            _state = await _catalog.DecideAsync(_state, new(RangeCatalogAction.Reserve, _state.Revision, _later), _token);
+            _state = await _catalog.DecideAsync(_state, new RangeCatalogCommand(RangeCatalogAction.Reserve, _state.Revision, First), _token);
+            _state = await _catalog.DecideAsync(_state, new RangeCatalogCommand(RangeCatalogAction.Reserve, _state.Revision, _later), _token);
             await AdvanceAsync(_id);
             await AdvanceAsync(_other);
             var earlier = _source.Read(_id)!;
@@ -140,7 +140,7 @@ public sealed partial class RangeHandoffElectionTests
             var next = new ReplicaVotingRecord(_source.Index + 1, _source.Term, ["a", "b", "c", "d"], new ReplicaVotingConfiguration(4, 7, 11));
             try
             {
-                _ = await pending.AdvanceAsync(new(next.Index, next.Term), next, _token);
+                _ = await pending.AdvanceAsync(new HandoffLogPosition(next.Index, next.Term), next, _token);
                 Assert.Fail("A pending freeze must reject the voting change.");
             }
             catch (InvalidDataException error)
@@ -220,7 +220,7 @@ public sealed partial class RangeHandoffElectionTests
 
         private RangeParticipant Participant(Guid key)
         {
-            return new(
+            return new RangeParticipant(
             Cluster,
             key,
             () => _state,
@@ -232,7 +232,7 @@ public sealed partial class RangeHandoffElectionTests
         {
             var participant = Participant(key);
             group.LeaderLog.BindRangeCapture(Cluster, participant.Capture);
-            return await participant.RestoreAsync(group.LeaderLog, group.Index, _token) ?? Squirix.Server.Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
+            return await participant.RestoreAsync(group.LeaderLog, group.Index, _token) ?? Utils.ThrowHelper.Throw<RangeServingPrefix>(new InvalidDataException("Missing prefix."));
         }
 
         private async Task FinishAsync(RangeTransferIdentity attempt)
@@ -306,7 +306,7 @@ public sealed partial class RangeHandoffElectionTests
 
         internal async Task SeedPinsAsync(RangeGroupImage image, CancellationToken token)
         {
-            var seed = image with { Grants = [new("cache", 1, 20, 2, 2, 0, [])] };
+            var seed = image with { Grants = [new RangeGrantState("cache", 1, 20, 2, 2, 0, [])] };
 
             foreach (IFollowerLog log in Logs)
             {

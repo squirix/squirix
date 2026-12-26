@@ -72,29 +72,29 @@ public sealed class RangeHandoffDriverTests
     [Test]
     public async Task LaggingTargetNeedsAppliedRetirement()
     {
-        var freeze = new RangeTransferRecord(Identity, new(2, 1), RangeTransferStep.Freeze, new(2, 1), 0, ReplicaTargetStageDigest.Empty);
+        var freeze = new RangeTransferRecord(Identity, new HandoffLogPosition(2, 1), RangeTransferStep.Freeze, new HandoffLogPosition(2, 1), 0, ReplicaTargetStageDigest.Empty);
         var activation = new RangeTransferRecord(
             Identity,
-            new(5, 2),
+            new HandoffLogPosition(5, 2),
             RangeTransferStep.Activate,
             freeze.Position,
             1,
             new string('A', 64),
-            Seal: new(4, 2),
-            Decision: new(8, 3));
+            Seal: new HandoffLogPosition(4, 2),
+            Decision: new HandoffLogPosition(8, 3));
         var retired = freeze with
         {
             Step = RangeTransferStep.Retire,
-            Position = new(7, 3),
+            Position = new HandoffLogPosition(7, 3),
             Decision = activation.Decision,
             Seal = activation.Seal,
-            Publication = new(10, 3),
+            Publication = new HandoffLogPosition(10, 3),
         };
         _ = await Assert.That(RangeHandoffProof.CoversActivation(freeze, activation, 2)).IsTrue();
         _ = await Assert.That(RangeHandoffProof.CoversActivation(retired, activation, 7)).IsTrue();
         _ = await Assert.That(RangeHandoffProof.CoversActivation(retired, activation, 6)).IsFalse();
-        _ = await Assert.That(RangeHandoffProof.CoversActivation(retired with { Decision = new(8, 4) }, activation, 7)).IsFalse();
-        _ = await Assert.That(RangeHandoffProof.CoversActivation(retired with { Seal = new(4, 3) }, activation, 7)).IsFalse();
+        _ = await Assert.That(RangeHandoffProof.CoversActivation(retired with { Decision = new HandoffLogPosition(8, 4) }, activation, 7)).IsFalse();
+        _ = await Assert.That(RangeHandoffProof.CoversActivation(retired with { Seal = new HandoffLogPosition(4, 3) }, activation, 7)).IsFalse();
         _ = await Assert.That(RangeHandoffProof.CoversActivation(retired with { Step = RangeTransferStep.ReleaseFence }, activation, 7)).IsFalse();
     }
 
@@ -316,7 +316,7 @@ public sealed class RangeHandoffDriverTests
             if (KeepCoordinator)
                 _driver = driver;
             var phase = Decision.Decision == 0 ? RangeBatchScheduler.Phase.Frozen : RangeBatchScheduler.Phase.Decided;
-            return driver.AdvanceAsync(Catalog, [new(Identity, phase)], token);
+            return driver.AdvanceAsync(Catalog, [new RangeBatchScheduler.Work(Identity, phase)], token);
         }
 
         private static CatalogCheckpoint Reserve()
@@ -326,7 +326,7 @@ public sealed class RangeHandoffDriverTests
             var groups = new CatalogGroupDirectory([Placement(Source, Id(15), 2), Placement(Target, Id(16), 4)], membership, 8);
             var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
             var state = new CatalogCheckpoint(Cluster, 8, membership) { Groups = groups, Ranges = new RangeCatalogState(8, [Parent], metadata) };
-            return RangeDecisionLedger.Apply(state, new(RangeCatalogAction.Reserve, 8, Change), 9, 2);
+            return RangeDecisionLedger.Apply(state, new RangeCatalogCommand(RangeCatalogAction.Reserve, 8, Change), 9, 2);
         }
 
         private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>
@@ -388,7 +388,7 @@ public sealed class RangeHandoffDriverTests
             if (AbortFirst)
             {
                 AbortFirst = false;
-                Catalog = RangeDecisionLedger.Apply(Catalog, new(RangeCatalogAction.Abort, Catalog.Revision, Change), Catalog.Revision + 1, 3);
+                Catalog = RangeDecisionLedger.Apply(Catalog, new RangeCatalogCommand(RangeCatalogAction.Abort, Catalog.Revision, Change), Catalog.Revision + 1, 3);
             }
 
             Catalog = RangeDecisionLedger.Apply(Catalog, command.Range!, Catalog.Revision + 1, 3);

@@ -1,5 +1,4 @@
 using System;
-using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -345,49 +344,5 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
         var ex = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(fixture.Adapter.GetReplicaStatusAsync(request, httpContext), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(ex.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
-    }
-
-    [Immutable]
-    internal sealed class AdapterFixture : IDisposable
-    {
-        private readonly MtlsTestCertificateBundle _bundle;
-        private readonly IDisposable _material;
-
-        internal AdapterFixture(
-            SquirixReplicationServiceAdapter adapter,
-            MtlsOptions mtls,
-            MtlsTestCertificateBundle bundle,
-            X509Certificate2 peerCertificate,
-            MtlsCertificate material)
-        {
-            Adapter = adapter;
-            Mtls = mtls;
-            NodeCertificate = peerCertificate;
-            _bundle = bundle;
-            _material = material;
-        }
-
-        internal SquirixReplicationServiceAdapter Adapter { get; }
-
-        internal MtlsOptions Mtls { get; }
-
-        internal X509Certificate2? NodeCertificate { get; }
-
-        public void Dispose()
-        {
-            _material.Dispose();
-            NodeCertificate?.Dispose();
-            _bundle.Dispose();
-        }
-
-        internal PeerCallContext CreateHttpContext()
-        {
-            return new PeerCallContext
-            {
-                LocalPort = Mtls.InternalListenPort,
-                ClientCertificate = NodeCertificate,
-                InternalListener = true,
-            };
-        }
     }
 }

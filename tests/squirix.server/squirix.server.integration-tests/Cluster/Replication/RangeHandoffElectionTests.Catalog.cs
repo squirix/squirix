@@ -33,15 +33,15 @@ public sealed partial class RangeHandoffElectionTests
         var (winner, loser) = reverse ? (rival, First) : (First, rival);
         var before = catalog.Index;
         await catalog.AppendCompetingAsync(
-            new(RangeCatalogAction.Reserve, before, winner),
-            new(RangeCatalogAction.Reserve, before + 1, loser),
+            new RangeCatalogCommand(RangeCatalogAction.Reserve, before, winner),
+            new RangeCatalogCommand(RangeCatalogAction.Reserve, before + 1, loser),
             token);
         await catalog.IsolateAsync(token);
         await catalog.ReplaceAsync(token);
         var state = await catalog.RecoverCatalogAsync(token);
         _ = await Assert.That(state.Ranges!.Metadata.Decisions.Length).IsEqualTo(1);
         _ = await Assert.That(state.Ranges.Metadata.Decisions[0].Change.Attempt).IsEqualTo(winner.Attempt);
-        var stale = await catalog.DecideAsync(state, new(RangeCatalogAction.Reserve, before, loser), token);
+        var stale = await catalog.DecideAsync(state, new RangeCatalogCommand(RangeCatalogAction.Reserve, before, loser), token);
         _ = await Assert.That(stale.Revision).IsEqualTo(state.Revision);
         var denied = RangeHandoffProof.Identity(Cluster, loser);
         _ = await Assert.That(RangeHandoffProgress.Next(stale, denied, null, null, null)).IsEqualTo(Step.Wait);
@@ -102,7 +102,7 @@ public sealed partial class RangeHandoffElectionTests
 
         internal async Task RunAsync(bool abort)
         {
-            _state = await _catalog.DecideAsync(_state, new(RangeCatalogAction.Reserve, _catalog.Index, First), _token);
+            _state = await _catalog.DecideAsync(_state, new RangeCatalogCommand(RangeCatalogAction.Reserve, _catalog.Index, First), _token);
             var freeze = await AppendAsync(_source, RangeHandoffProgress.ParticipantStep(_state, _id, null, null));
             var (seal, manifest) = await SealAsync(freeze);
             var commit = RangeHandoffProgress.CatalogStep(_state, _id, freeze, seal, manifest);
@@ -134,7 +134,7 @@ public sealed partial class RangeHandoffElectionTests
                 _ = await Assert.That(RangeHandoffProgress.Next(_state, _id, freeze, seal with { Digest = new string('a', 64) }, null)).IsEqualTo(Step.Wait);
                 _ = await Assert.That(RangeHandoffProgress.Next(_state, _id, null, seal, null)).IsEqualTo(Step.Activate);
                 _ = await Assert.That(RangeHandoffProgress.Next(_state, _id, null, seal with { Digest = new string('a', 64) }, null)).IsEqualTo(Step.Wait);
-                var activation = RangeHandoffProgress.ParticipantStep(_state, _id, null, seal) with { Position = new(seal.Position.Index + 1, seal.Position.Term) };
+                var activation = RangeHandoffProgress.ParticipantStep(_state, _id, null, seal) with { Position = new HandoffLogPosition(seal.Position.Index + 1, seal.Position.Term) };
                 _ = await Assert.That(RangeHandoffProgress.Next(_state, _id, null, activation, null)).IsEqualTo(Step.Publish);
                 _ = await Assert.That(RangeHandoffProgress.CatalogStep(_state, _id, null, activation, null).Applied).IsEqualTo(activation.Position);
                 await _projection.VerifyAsync(12, false);
@@ -157,7 +157,7 @@ public sealed partial class RangeHandoffElectionTests
             _ = await Assert.That(RangeHandoffProof.Matches(RangeHandoffProof.Find(_state, _id)!, freeze, true)).IsFalse();
 
             var resized = Fixture.Move(70, Left, B) with { Through = FirstBoundary() };
-            _state = await _catalog.DecideAsync(_state, new(RangeCatalogAction.Reserve, _state.Revision, resized), _token);
+            _state = await _catalog.DecideAsync(_state, new RangeCatalogCommand(RangeCatalogAction.Reserve, _state.Revision, resized), _token);
             var fresh = RangeHandoffProof.Identity(Cluster, resized);
             var fence = await AppendAsync(_source, RangeHandoffProgress.ParticipantStep(_state, fresh, null, null));
             var (ready, export) = await SealAsync(fence);
@@ -196,10 +196,10 @@ public sealed partial class RangeHandoffElectionTests
                 async (sequence, data, digest, ct) =>
                 {
                     _ = ct;
-                    _ = await AppendAsync(_target, new(bound.Identity, default, RangeTransferStep.Chunk, bound.Position, sequence, digest, data));
+                    _ = await AppendAsync(_target, new RangeTransferRecord(bound.Identity, default, RangeTransferStep.Chunk, bound.Position, sequence, digest, data));
                 },
                 _token);
-            var sealedRecord = await AppendAsync(_target, new(bound.Identity, default, RangeTransferStep.Seal, bound.Position, proof.Count, proof.Digest));
+            var sealedRecord = await AppendAsync(_target, new RangeTransferRecord(bound.Identity, default, RangeTransferStep.Seal, bound.Position, proof.Count, proof.Digest));
             return (sealedRecord, proof);
         }
     }

@@ -41,8 +41,8 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var owned = identity!;
         using var volumes = new TempDirectory("catalog-preferred-late");
-        var genesis = RangeHostingManifest.Create(Guid.NewGuid(), [CatalogElectionHostingTests.Voter(peers[0], 1), CatalogElectionHostingTests.Voter(peers[1], 2), CatalogElectionHostingTests.Voter(peers[2], 3)]);
-        var applicant = CatalogElectionHostingTests.Voter(peers[3], 4);
+        var genesis = RangeHostingManifest.Create(Guid.NewGuid(), [CatalogTestHost.Voter(peers[0], 1), CatalogTestHost.Voter(peers[1], 2), CatalogTestHost.Voter(peers[2], 3)]);
+        var applicant = CatalogTestHost.Voter(peers[3], 4);
         var path = Path.Join(volumes, "genesis.json");
         var disk = Path.Join(volumes, "preferred");
         try
@@ -54,8 +54,8 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
                 Observe = (id, from, to, kind, round) => trace.Enqueue($"{kind} {id} {from}->{to} term={round}"),
                 ObserveBallot = trace.Enqueue,
             };
-            await using var a = await CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(volumes, "a"), token, configuration: (null, null, null, rounds.Register));
-            await using var b = await CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(volumes, "b"), token, configuration: (null, null, null, rounds.Register));
+            await using var a = await CatalogTestHost.StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(volumes, "a"), token, configuration: (null, null, null, rounds.Register));
+            await using var b = await CatalogTestHost.StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(volumes, "b"), token, configuration: (null, null, null, rounds.Register));
             var (group, unmoved, term, key) = await PrepareFirstTenureAsync((a, b), (owned, nodes[3], peers), (genesis.ClusterId, disk, applicant), token);
 
             using var transfer = new StartupTransferLog(group.StorageId);
@@ -65,7 +65,7 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
                 transfer.Bind(services);
             }
 
-            await using var d = await CatalogElectionHostingTests.StartVoterAsync(
+            await using var d = await CatalogTestHost.StartVoterAsync(
                 owned, (nodes[3], peers), null, disk, token, (null, genesis.ClusterId), (null, null, null, Configure));
             try
             {
@@ -103,8 +103,8 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         var initial = catalog.Current!.Ranges!;
         var unmoved = initial.Routes[^1];
         await AdmitWithoutStartingAsync(network, joining, token);
-        await CatalogElectionHostingTests.EnrollHostAsync(hosts, joining.Node.NodeId, token);
-        var target = await CatalogElectionHostingTests.VerifyExpansionAsync(hosts, initial.Revision, token);
+        await CatalogTestHost.EnrollHostAsync(hosts, joining.Node.NodeId, token);
+        var target = await CatalogTestHost.VerifyExpansionAsync(hosts, initial.Revision, token);
         var group = target.ToString("N");
         var a = hosts.First.Services.Require<IGroupLeaderTable>();
         var b = hosts.Second.Services.Require<IGroupLeaderTable>();
@@ -114,8 +114,8 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
             TimeProvider.System,
             token);
         _ = await Assert.That(a.HasLocalAuthority(group, out var term) || b.HasLocalAuthority(group, out term)).IsTrue();
-        var key = CatalogElectionHostingTests.KeyInRange(in unmoved, "preferred-value");
-        await CatalogElectionHostingTests.WriteToLeaderAsync(hosts, (network.Peers[0].Uri, network.Peers[1].Uri), key, token);
+        var key = CatalogTestHost.KeyInRange(in unmoved, "preferred-value");
+        await CatalogTestHost.WriteToLeaderAsync(hosts, (network.Peers[0].Uri, network.Peers[1].Uri), key, token);
         return (catalog.Current.Groups!.FindPlan(target)!, unmoved, term, key);
     }
 

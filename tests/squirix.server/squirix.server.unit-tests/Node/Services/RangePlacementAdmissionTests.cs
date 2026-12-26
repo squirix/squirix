@@ -21,7 +21,7 @@ public sealed class RangePlacementAdmissionTests
     [Test]
     public async Task BreachBreaksHealthyStreak()
     {
-        var trace = new RangeAdaptivePlannerTests.Trace(observeOnly: false, spare: true);
+        var trace = new RangePlannerTrace.Trace(observeOnly: false, spare: true);
         var state = Configure(trace.State, Control);
         var planner = new RangeAdaptivePlanner(trace.Clock);
         _ = planner.Observe(state, 2, trace.MemoryWindow(), true);
@@ -122,9 +122,9 @@ public sealed class RangePlacementAdmissionTests
         }
     }
 
-    private static (RangeAdaptivePlannerTests.Trace Trace, CatalogCheckpoint State, RangePlacementIntent Intent, RangeObservation[] Samples) Candidate()
+    private static (RangePlannerTrace.Trace Trace, CatalogCheckpoint State, RangePlacementIntent Intent, RangeObservation[] Samples) Candidate()
     {
-        var trace = new RangeAdaptivePlannerTests.Trace(observeOnly: false, spare: true);
+        var trace = new RangePlannerTrace.Trace(observeOnly: false, spare: true);
         var state = Configure(trace.State, Control);
         state.Validate();
         var planner = new RangeAdaptivePlanner(trace.Clock);
@@ -145,7 +145,7 @@ public sealed class RangePlacementAdmissionTests
         var hosts = budget.Hosts.ToBuilder();
         for (var i = 0; i < hosts.Count; i++)
             hosts[i] = hosts[i] with { Foreground = control };
-        var policy = metadata.Policy with { Execution = new(false, true, false, false, false) };
+        var policy = metadata.Policy with { Execution = new RangePlacementExecution(false, true, false, false, false) };
         var next = metadata with { Budget = budget with { Hosts = hosts.ToImmutable() }, Policy = policy };
         return state with { Ranges = ranges with { Metadata = next } };
     }

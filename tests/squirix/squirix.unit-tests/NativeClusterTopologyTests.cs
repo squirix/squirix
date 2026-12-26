@@ -556,7 +556,7 @@ public sealed partial class NativeClusterTopologyTests
             },
             token);
 
-        _ = await AsyncAssert.ThrowsAsync<ArgumentException, IReadOnlyList<CacheBatchItemResult<bool>>>(new(batch), TimeSpan.Zero, TimeProvider.System, token);
+        _ = await AsyncAssert.ThrowsAsync<ArgumentException, IReadOnlyList<CacheBatchItemResult<bool>>>(new ValueTask<IReadOnlyList<CacheBatchItemResult<bool>>>(batch), TimeSpan.Zero, TimeProvider.System, token);
         _ = await Assert.That(activity).IsEmpty();
     }
 

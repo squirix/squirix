@@ -1,14 +1,12 @@
 using System;
-using System.Buffers.Binary;
-using System.Text;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.UnitTests.Support;
-using Squirix.Server.Utils;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.UnitTests.Persistence.Replication.EarlierGroupMemberState;
 
 namespace Squirix.Server.UnitTests.Persistence.Replication;
 
@@ -16,8 +14,6 @@ namespace Squirix.Server.UnitTests.Persistence.Replication;
 [Immutable]
 public sealed class GroupMemberStateCodecTests : ServerUnitTestBase
 {
-    private const string GroupId = "member-state";
-
     /// <summary>Offset of the member state byte in an encoded record: magic(4) + version(1) + four ulongs.</summary>
     private const int StateOffset = 5 + 32;
 
@@ -106,22 +102,6 @@ public sealed class GroupMemberStateCodecTests : ServerUnitTestBase
         _ = await Assert.That(GroupMetadataSlots.Select(current).Status).IsEqualTo(GroupMetadataReadStatus.Corrupt);
     }
 
-    /// <summary>Builds a metadata file image whose first slot holds a record of the earlier version.</summary>
-    /// <returns>The image of the whole file.</returns>
-    internal static byte[] EarlierImage()
-    {
-        var payload = EncodeEarlier(GroupId, 4UL);
-        var image = new byte[GroupMetadataSlots.FileSize];
-        BinaryPrimitives.WriteUInt32LittleEndian(image, 0x534D5153u);
-        image[4] = 1;
-        BinaryPrimitives.WriteUInt64LittleEndian(image.AsSpan(5), 1UL);
-        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(13), payload.Length);
-        payload.CopyTo(image, 17);
-        var crcOffset = 17 + payload.Length;
-        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(crcOffset), Crc32C.Compute(image.AsSpan(0, crcOffset)));
-        return image;
-    }
-
     private static byte[] Encode(in GroupLogMetadata meta)
     {
         var buffer = new byte[GroupLogCodec.ComputeMetaEncodedLength(in meta)];
@@ -129,26 +109,6 @@ public sealed class GroupMemberStateCodecTests : ServerUnitTestBase
         return buffer;
     }
 
-    /// <summary>Encodes a record in the layout of version one: the four ulongs, then the three length-prefixed fields.</summary>
-    /// <param name="groupId">The replica group identifier.</param>
-    /// <param name="term">The current term.</param>
-    /// <returns>The sealed record.</returns>
-    private static byte[] EncodeEarlier(string groupId, ulong term)
-    {
-        var id = Encoding.UTF8.GetBytes(groupId);
-        var bytes = new byte[5 + 32 + 4 + id.Length + 4 + 4 + 4];
-        BinaryPrimitives.WriteUInt32LittleEndian(bytes, 0x4D525153u);
-        bytes[4] = 1;
-        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(13), term);
-        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(37), id.Length);
-        id.CopyTo(bytes, 41);
-        Reseal(bytes);
-        return bytes;
-    }
-
     private static GroupLogMetadata Meta(GroupMemberState state, bool offered) =>
         new(GroupId, new byte[] { 1, 2, 3 }, 2UL, 4UL, "node-b", 7UL, 5UL, state, offered);
-
-    private static void Reseal(byte[] bytes) =>
-        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(bytes.Length - 4), Crc32C.Compute(bytes.AsSpan(4, bytes.Length - 8)));
 }

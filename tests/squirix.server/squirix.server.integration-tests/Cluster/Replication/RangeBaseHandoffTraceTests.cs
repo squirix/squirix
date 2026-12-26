@@ -41,15 +41,15 @@ public sealed class RangeBaseHandoffTraceTests
         var catalog = Create();
         var id = RangeHandoffProof.Identity(Cluster, Change);
         var trace = new Projection();
-        var source = trace.Restore(new RangeGroupImage(Cluster, Source, 1, new(2, 2), [Parent], [new(0, Parent.End, -1)], [], []), 2);
-        var target = trace.Restore(new RangeGroupImage(Cluster, Target, 1, new(2, 2), [Neighbor], [new(Neighbor.Start, Neighbor.End, -1)], [], []), 2);
+        var source = trace.Restore(new RangeGroupImage(Cluster, Source, 1, new HandoffLogPosition(2, 2), [Parent], [new RangeRejectionFloor(0, Parent.End, -1)], [], []), 2);
+        var target = trace.Restore(new RangeGroupImage(Cluster, Target, 1, new HandoffLogPosition(2, 2), [Neighbor], [new RangeRejectionFloor(Neighbor.Start, Neighbor.End, -1)], [], []), 2);
         catalog = await ReserveAsync(trace, catalog);
 
-        var freeze = RangeHandoffProgress.ParticipantStep(catalog, id, null, null) with { Position = new(3, 2), Freeze = new(3, 2) };
+        var freeze = RangeHandoffProgress.ParticipantStep(catalog, id, null, null) with { Position = new HandoffLogPosition(3, 2), Freeze = new HandoffLogPosition(3, 2) };
         freeze = trace.Append(catalog, source, freeze);
         var receipt = CreateReceipt();
         _ = await Assert.That(RangePartitioner.Hash("abc") < Parent.End).IsTrue();
-        await using var payload = new MemoryStream(RangeRetryCheckpoint.Pack([new(Parent.Start, Parent.End, 5)], [receipt]));
+        await using var payload = new MemoryStream(RangeRetryCheckpoint.Pack([new RangeRejectionFloor(Parent.Start, Parent.End, 5)], [receipt]));
         await using var stage = new MemoryStream();
         var receiver = new RangeTransferChunks(freeze, stage);
         var history = new List<ReadOnlyMemory<byte>>();
@@ -59,24 +59,24 @@ public sealed class RangeBaseHandoffTraceTests
             payload.Length,
             async (sequence, bytes, digest, cancellation) =>
         {
-            var chunk = new RangeTransferRecord(id, new(3, 2), RangeTransferStep.Chunk, freeze.Position, sequence, digest, bytes);
+            var chunk = new RangeTransferRecord(id, new HandoffLogPosition(3, 2), RangeTransferStep.Chunk, freeze.Position, sequence, digest, bytes);
             await receiver.AppendAsync(chunk, chunk.Position, cancellation);
             history.Add(chunk.Encode());
             _ = trace.Append(catalog, target, chunk);
         },
             token);
-        var seal = new RangeTransferRecord(id, new(4, 2), RangeTransferStep.Seal, freeze.Position, manifest.Count, manifest.Digest, Seal: new(4, 2));
+        var seal = new RangeTransferRecord(id, new HandoffLogPosition(4, 2), RangeTransferStep.Seal, freeze.Position, manifest.Count, manifest.Digest, Seal: new HandoffLogPosition(4, 2));
         await receiver.VerifyAsync(manifest, seal, seal.Position, token);
         history.Add(seal.Encode());
         seal = trace.Append(catalog, target, seal);
 
         var stale = RangeHandoffProgress.CatalogStep(catalog, id, freeze, seal, manifest);
         catalog = trace.RestoreCatalog(catalog, 2);
-        target = trace.Restore(new RangeGroupImage(Cluster, Target, 1, seal.Position, [Neighbor], [new(Neighbor.Start, Neighbor.End, -1)], [], [.. history]), 3);
+        target = trace.Restore(new RangeGroupImage(Cluster, Target, 1, seal.Position, [Neighbor], [new RangeRejectionFloor(Neighbor.Start, Neighbor.End, -1)], [], [.. history]), 3);
         seal = target.Latest(id.Attempt)!;
         _ = await Assert.That(RangeHandoffProgress.Next(catalog, id, freeze, seal with { Identity = id with { Attempt = Id(11) } }, manifest)).IsEqualTo(NextAction.Wait);
         _ = await Assert.That(RangeHandoffProgress.Next(catalog, id, freeze, seal, manifest with { Digest = ReplicaTargetStageDigest.Empty })).IsEqualTo(NextAction.Wait);
-        _ = await Assert.That(RangeHandoffProgress.Next(catalog, id, freeze, seal, manifest with { Freeze = new(3, 1) })).IsEqualTo(NextAction.Wait);
+        _ = await Assert.That(RangeHandoffProgress.Next(catalog, id, freeze, seal, manifest with { Freeze = new HandoffLogPosition(3, 1) })).IsEqualTo(NextAction.Wait);
 
         var cancel = new RangeCatalogCommand(RangeCatalogAction.Abort, catalog.Revision, Change);
         catalog = trace.Commit(catalog, abort ? cancel : RangeHandoffProgress.CatalogStep(catalog, id, freeze, seal, manifest), 2);
@@ -145,14 +145,14 @@ public sealed class RangeBaseHandoffTraceTests
         var id = freeze.Identity;
         _ = await Assert.That(RangeHandoffProgress.Next(catalog, id, freeze, seal, manifest)).IsEqualTo(
             abort ? NextAction.AbortTarget : NextAction.Activate);
-        var applied = trace.Append(catalog, target, RangeHandoffProgress.ParticipantStep(catalog, id, freeze, seal) with { Position = new(5, 3) });
+        var applied = trace.Append(catalog, target, RangeHandoffProgress.ParticipantStep(catalog, id, freeze, seal) with { Position = new HandoffLogPosition(5, 3) });
         if (!abort)
         {
             catalog = trace.Commit(catalog, RangeHandoffProgress.CatalogStep(catalog, id, freeze, applied, manifest), 2);
-            applied = trace.Append(catalog, target, RangeHandoffProgress.ParticipantStep(catalog, id, freeze, applied) with { Position = new(6, 3) });
+            applied = trace.Append(catalog, target, RangeHandoffProgress.ParticipantStep(catalog, id, freeze, applied) with { Position = new HandoffLogPosition(6, 3) });
         }
 
-        var cleanup = trace.Append(catalog, source, RangeHandoffProgress.ParticipantStep(catalog, id, freeze, applied) with { Position = new(4, 2) });
+        var cleanup = trace.Append(catalog, source, RangeHandoffProgress.ParticipantStep(catalog, id, freeze, applied) with { Position = new HandoffLogPosition(4, 2) });
         catalog = trace.Commit(catalog, RangeHandoffProgress.CatalogStep(catalog, id, cleanup, applied, manifest), 2);
         _ = await Assert.That(RangeHandoffProgress.Next(catalog, id, cleanup, applied, manifest)).IsEqualTo(NextAction.Done);
         _ = await Assert.That(RangeHandoffProof.Matches(RangeHandoffProof.Find(catalog, id)!, freeze, true)).IsFalse();
@@ -216,7 +216,7 @@ public sealed class RangeBaseHandoffTraceTests
                 var i when i == record.Released => GeometryStep.Finish,
                 _ => throw new InvalidDataException("Missing committed catalog event."),
             };
-            _events.Add(new(_events.Count + 1, step, RangeGeometryTrace.Catalog, 1, Plan(record.Change), Term: term, Applied: restored.Revision));
+            _events.Add(new RangeGeometryEvent(_events.Count + 1, step, RangeGeometryTrace.Catalog, 1, Plan(record.Change), Term: term, Applied: restored.Revision));
             return restored;
         }
 
@@ -239,7 +239,7 @@ public sealed class RangeBaseHandoffTraceTests
                 _ => throw new InvalidDataException("Unknown participant event."),
             };
             if (step is { } action)
-                _events.Add(new(_events.Count + 1, action, actual.Group, 1, Plan(decision.Change), Term: log.Last.Term, Applied: log.Last.Index, Recoverable: log.Pins(log.Last.Index)));
+                _events.Add(new RangeGeometryEvent(_events.Count + 1, action, actual.Group, 1, Plan(decision.Change), Term: log.Last.Term, Applied: log.Last.Index, Recoverable: log.Pins(log.Last.Index)));
 
             return actual;
         }
@@ -261,8 +261,8 @@ public sealed class RangeBaseHandoffTraceTests
 
         private void Recovered(Guid group, ulong term, ulong index)
         {
-            _events.Add(new(_events.Count + 1, GeometryStep.Crash, group, 1));
-            _events.Add(new(_events.Count + 1, GeometryStep.Recover, group, 1, Term: term, Applied: index, Recoverable: true));
+            _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Crash, group, 1));
+            _events.Add(new RangeGeometryEvent(_events.Count + 1, GeometryStep.Recover, group, 1, Term: term, Applied: index, Recoverable: true));
         }
     }
 }

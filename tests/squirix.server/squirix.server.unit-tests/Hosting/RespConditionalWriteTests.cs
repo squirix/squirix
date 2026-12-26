@@ -41,7 +41,7 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
         _ = await Assert.That(string.Equals(writes[0], "+OK", StringComparison.Ordinal) ? writes[1] : writes[0]).IsEqualTo("$-1");
         _ = await Assert.That(string.Equals(writes[0], "$-1", StringComparison.Ordinal) ? writes[1] : writes[0]).IsEqualTo("+OK");
         var expected = string.Equals(writes[0], "+OK", StringComparison.Ordinal) ? "$3\r\none\r\n:1100\r\n" : "$3\r\ntwo\r\n:2200\r\n";
-        await RespCacheTests.ExchangeAsync(first, RespTestHost.Command("GET", "x") + RespTestHost.Command("PTTL", "x"), expected, cancellationToken);
+        await RespExchange.ExchangeAsync(first, RespTestHost.Command("GET", "x") + RespTestHost.Command("PTTL", "x"), expected, cancellationToken);
     }
 
     /// <summary>Failures preserve the current value and deadline and write no journal frame.</summary>
@@ -56,19 +56,19 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         await using var host = await StartAsync(clock, persistent, cancellationToken);
         await using var stream = await host.ConnectAsync(cancellationToken);
-        await RespCacheTests.ExchangeAsync(stream, RespTestHost.Command("SET", "live", "old", "PX", "1200"), "+OK\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, RespTestHost.Command("SET", "live", "old", "PX", "1200"), "+OK\r\n", cancellationToken);
         var journal = persistent ? host.Server.Services.GetRequiredService<IJournalCoordinator>() : null;
         var before = journal?.AppendedOps;
         var failures = RespTestHost.Command("SET", "live", "new", "NX", "EX", "5") + RespTestHost.Command("SET", "absent", "new", "XX", "EX", "5") +
                        RespTestHost.Command("SET", "live", "new", "NX", "XX") + RespTestHost.Command("SETNX", "live", "new") + RespTestHost.Command("GET", "live") +
                        RespTestHost.Command("PTTL", "live");
-        await RespCacheTests.ExchangeAsync(stream, failures, "$-1\r\n$-1\r\n-ERR syntax error\r\n:0\r\n$3\r\nold\r\n:1200\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, failures, "$-1\r\n$-1\r\n-ERR syntax error\r\n:0\r\n$3\r\nold\r\n:1200\r\n", cancellationToken);
         _ = await Assert.That(journal?.AppendedOps).IsEqualTo(before);
 
         clock.Advance(TimeSpan.FromMilliseconds(1200));
         var afterExpiry = RespTestHost.Command("SET", "live", "new", "XX") + RespTestHost.Command("SETNX", "live", "created") +
                           RespTestHost.Command("SET", "live", "updated", "XX") + RespTestHost.Command("PTTL", "live") + RespTestHost.Command("GET", "live");
-        await RespCacheTests.ExchangeAsync(stream, afterExpiry, "$-1\r\n:1\r\n+OK\r\n:-1\r\n$7\r\nupdated\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, afterExpiry, "$-1\r\n:1\r\n+OK\r\n:-1\r\n$7\r\nupdated\r\n", cancellationToken);
     }
 
     /// <summary>A competing native writer cannot leave the value and TTL from different requests.</summary>
@@ -83,7 +83,7 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         await using var host = await StartAsync(clock, persistent, cancellationToken);
         await using var stream = await host.ConnectAsync(cancellationToken);
-        await RespCacheTests.ExchangeAsync(stream, RespTestHost.Command("SET", "x", "old", "PX", "1200"), "+OK\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, RespTestHost.Command("SET", "x", "old", "PX", "1200"), "+OK\r\n", cancellationToken);
         var native = host.Server.Services.GetRequiredService<RoutedCacheOperations<StoredValue>>();
         var request = new SetEntryAsyncRequest
         {
@@ -92,7 +92,7 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
             Entry = new CacheEntryWire { Value = new CacheValue { BinaryValue = new byte[] { 110 } }, Expiration = TimeSpan.FromMilliseconds(1800) },
         };
 #pragma warning disable CA2025 // The finally block awaits the RESP exchange before disposing the stream.
-        var resp = RespCacheTests.ExchangeAsync(stream, RespTestHost.Command("SET", "x", "r", "XX", "PX", "3600"), "+OK\r\n", cancellationToken);
+        var resp = RespExchange.ExchangeAsync(stream, RespTestHost.Command("SET", "x", "r", "XX", "PX", "3600"), "+OK\r\n", cancellationToken);
 #pragma warning restore CA2025
         try
         {
@@ -123,13 +123,13 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
         await using (var stream = await first.ConnectAsync(cancellationToken))
         {
             var writes = RespTestHost.Command("SET", "x", "old", "NX", "EX", "120") + RespTestHost.Command("SET", "x", "new", "XX", "PX", "3100");
-            await RespCacheTests.ExchangeAsync(stream, writes, "+OK\r\n+OK\r\n", cancellationToken);
+            await RespExchange.ExchangeAsync(stream, writes, "+OK\r\n+OK\r\n", cancellationToken);
         }
 
         clock.Advance(TimeSpan.FromMilliseconds(1));
         await using var restored = await StartAsync(clock, true, cancellationToken);
         await using var reader = await restored.ConnectAsync(cancellationToken);
-        await RespCacheTests.ExchangeAsync(reader, RespTestHost.Command("GET", "x") + RespTestHost.Command("PTTL", "x"), "$3\r\nnew\r\n:3099\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(reader, RespTestHost.Command("GET", "x") + RespTestHost.Command("PTTL", "x"), "$3\r\nnew\r\n:3099\r\n", cancellationToken);
     }
 
     /// <summary>Condition-specific native authorization hooks are respected.</summary>
@@ -150,7 +150,7 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
                        RespTestHost.Command("SET", "live", "no", "XX") + RespTestHost.Command("GET", "live") + RespTestHost.Command("GET", "miss");
         const string expected =
             "+OK\r\n+OK\r\n+OK\r\n+OK\r\n-NOPERM cache operation denied\r\n-NOPERM cache operation denied\r\n-NOPERM cache operation denied\r\n$3\r\nold\r\n$-1\r\n";
-        await RespCacheTests.ExchangeAsync(stream, commands, expected, cancellationToken);
+        await RespExchange.ExchangeAsync(stream, commands, expected, cancellationToken);
     }
 
     /// <summary>Conditional replacement can change expiry and requires permission to write the full entry.</summary>
@@ -166,7 +166,7 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
             register: static services => { _ = services.AddSingleton<IBinaryAuthorizationHook>(new DenyFullEntryWrites()); });
         await using var stream = await host.ConnectAsync(cancellationToken);
         var setup = RespTestHost.Command("AUTH", TestJwtHelper.CreateBearerToken(credentials)) + RespTestHost.Command("SET", "live", "old", "NX", "EX", "60");
-        await RespCacheTests.ExchangeAsync(stream, setup, "+OK\r\n+OK\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, setup, "+OK\r\n+OK\r\n", cancellationToken);
 
         var extend = await WriteAndReadLineAsync(stream, RespTestHost.Command("SET", "live", "new", "XX", "EX", "120"), cancellationToken);
         _ = await Assert.That(extend).IsEqualTo("-NOPERM cache operation denied");
@@ -174,7 +174,7 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
         _ = await Assert.That(clear).IsEqualTo("-NOPERM cache operation denied");
 
         var read = RespTestHost.Command("GET", "live") + RespTestHost.Command("PERSIST", "live");
-        await RespCacheTests.ExchangeAsync(stream, read, "$3\r\nold\r\n:1\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, read, "$3\r\nold\r\n:1\r\n", cancellationToken);
     }
 
     private static async Task<string?> WriteAndReadLineAsync(SslStream stream, string command, CancellationToken cancellationToken)

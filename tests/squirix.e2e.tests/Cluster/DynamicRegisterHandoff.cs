@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Squirix.Client;
 using Squirix.E2ETests.Fixtures;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
@@ -50,7 +51,7 @@ internal static class DynamicRegisterHandoff
             var joinAt = Stopwatch.GetTimestamp();
             await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], processes.Length, token);
             stages.Begin("expand and transfer range");
-            await DynamicWholeBalanceTests.RequestExpansionAsync(directory, clusterId, nodes, candidate, token);
+            await DynamicWholeBalanceScenario.RequestExpansionAsync(directory, clusterId, nodes, candidate, token);
             var (surviving, targetGroup, targetEpoch, timing) = await ReplayTargetExitAsync(
                 (joined, processes), (initialGroup, initialEpoch), prefix, workload.History, versioned, stages, token);
             stages.Begin("verify routes and history after failover");
@@ -201,7 +202,7 @@ internal static class DynamicRegisterHandoff
         stages.Begin("confirm writes after cutover");
         await WaitForProgressAsync(history, cutoverAt, token);
         var (victim, victimTerm) = await DynamicTopologyProbe.FindLeaderAsync(observer, Moving, targetEpoch, null, token);
-        var failed = victim == cluster.Joined.Uri ? cluster.Joined : DynamicProcessTests.FindProcess(cluster.Originals, victim);
+        var failed = victim == cluster.Joined.Uri ? cluster.Joined : DynamicProcessScenario.FindProcess(cluster.Originals, victim);
         stages.Begin("stop target leader");
         var faultAt = Stopwatch.GetTimestamp();
         await failed.StopAsync(token);

@@ -134,11 +134,11 @@ public sealed class CatalogRangeTopologyTests
 
     private static void Publish(ref CatalogCheckpoint state, RangeChange change, ulong index)
     {
-        Apply(ref state, new(RangeCatalogAction.Reserve, state.Revision, change));
-        Apply(ref state, new(RangeCatalogAction.Commit, state.Revision, change, new(index, 4), new(index, 5), new string('a', 64)));
+        Apply(ref state, new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change));
+        Apply(ref state, new RangeCatalogCommand(RangeCatalogAction.Commit, state.Revision, change, new HandoffLogPosition(index, 4), new HandoffLogPosition(index, 5), new string('a', 64)));
         var decision = state.Revision;
-        Apply(ref state, new(RangeCatalogAction.Publish, state.Revision, change, Decision: decision, Applied: new(index + 1, 5)));
-        Apply(ref state, new(RangeCatalogAction.Release, state.Revision, change, Decision: decision, Cleanup: new(index + 2, 4)));
+        Apply(ref state, new RangeCatalogCommand(RangeCatalogAction.Publish, state.Revision, change, Decision: decision, Applied: new HandoffLogPosition(index + 1, 5)));
+        Apply(ref state, new RangeCatalogCommand(RangeCatalogAction.Release, state.Revision, change, Decision: decision, Cleanup: new HandoffLogPosition(index + 2, 4)));
     }
 
     private static void Apply(ref CatalogCheckpoint state, RangeCatalogCommand command)
@@ -173,7 +173,7 @@ public sealed class CatalogRangeTopologyTests
         var manifest = new GenesisManifest(GenesisManifest.RangeVersion, Id(1), [Node("a"), Node("b"), Node("c")])
         {
             InitialGroups = 2,
-            PlacementBudget = new(1, 3, 256, 3, 2, [Host(Node("a")), Host(Node("b")), Host(Node("c"))]),
+            PlacementBudget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host(Node("a")), Host(Node("b")), Host(Node("c"))]),
         };
 
         var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
@@ -186,7 +186,7 @@ public sealed class CatalogRangeTopologyTests
 
         static RangePlacementBudgetHost Host(CatalogNodeIdentity node)
         {
-            return new(
+            return new RangePlacementBudgetHost(
                 node.NodeId,
                 node.Incarnation,
                 node.NodeId,
@@ -194,9 +194,9 @@ public sealed class CatalogRangeTopologyTests
                 true,
                 64,
                 32,
-                new(100, 100, 100, 100, 100),
+                new RangePlacementResources(100, 100, 100, 100, 100),
                 default,
-                new(1, 1, 1, 1, 1));
+                new RangePlacementResources(1, 1, 1, 1, 1));
         }
     }
 

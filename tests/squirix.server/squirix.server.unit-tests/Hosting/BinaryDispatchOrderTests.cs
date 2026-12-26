@@ -28,7 +28,7 @@ public sealed class BinaryDispatchOrderTests
     [Arguments(true)]
     public async Task PreparedCallsPreserveWriteOrder(bool fragmented, CancellationToken cancellationToken)
     {
-        await using var connection = new ConnectionPrefaceTests.ProbeConnection();
+        await using var connection = new ConnectionPrefaceTransport.ProbeConnection();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         stop.CancelAfter(TimeSpan.FromSeconds(10));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -87,7 +87,7 @@ public sealed class BinaryDispatchOrderTests
     [Arguments(true)]
     public async Task SuspendedCallKeepsInputPage(bool ordered, CancellationToken cancellationToken)
     {
-        await using var connection = new ConnectionPrefaceTests.ProbeConnection(new PipeOptions(ReadPage.Pool));
+        await using var connection = new ConnectionPrefaceTransport.ProbeConnection(new PipeOptions(ReadPage.Pool));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         stop.CancelAfter(TimeSpan.FromSeconds(10));
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

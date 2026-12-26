@@ -41,7 +41,7 @@ public sealed partial class RangeExpansionLedgerTests
     public async Task SubsequentBatchSkipsClaimedRanges()
     {
         var initial = Create(out var target);
-        var state = Apply(initial, new(RangeCatalogAction.Expand, initial.Revision, Group: target.GroupId));
+        var state = Apply(initial, new RangeCatalogCommand(RangeCatalogAction.Expand, initial.Revision, Group: target.GroupId));
         var split = Expansion(state).Split(state)!;
         var reserved = Apply(state, split);
         _ = await Assert.That(Expansion(reserved).Split(reserved)).IsNull();
@@ -58,7 +58,7 @@ public sealed partial class RangeExpansionLedgerTests
             transfer.TargetConfiguration,
             [transfer.Parent],
             [moved]);
-        var released = await CompleteAsync(ready, new(RangeCatalogAction.Reserve, ready.Revision, change));
+        var released = await CompleteAsync(ready, new RangeCatalogCommand(RangeCatalogAction.Reserve, ready.Revision, change));
         _ = await Assert.That(Expansion(released).Split(released)!.Change!.Parents[0]).IsEqualTo(initial.Ranges!.Routes[1]);
         _ = await Assert.That(released.Ranges!.Routes[1]).IsEqualTo(moved);
     }
@@ -73,7 +73,7 @@ public sealed partial class RangeExpansionLedgerTests
         {
             _ = await Assert.That(RangeExpansionPlan.TryCreate(state.Ranges.Routes.AsSpan(), route.Owner, out var moves)).IsFalse();
             _ = await Assert.That(moves.IsEmpty).IsTrue();
-            Reject(state, new(RangeCatalogAction.Expand, state.Revision, Group: route.Owner));
+            Reject(state, new RangeCatalogCommand(RangeCatalogAction.Expand, state.Revision, Group: route.Owner));
         }
     }
 
@@ -83,7 +83,7 @@ public sealed partial class RangeExpansionLedgerTests
     public async Task RefusesPendingForStaleEpoch()
     {
         var initial = Create(out var target);
-        var state = Apply(initial, new(RangeCatalogAction.Expand, initial.Revision, Group: target.GroupId));
+        var state = Apply(initial, new RangeCatalogCommand(RangeCatalogAction.Expand, initial.Revision, Group: target.GroupId));
         state = await CompleteAsync(state, Expansion(state).Split(state)!);
         var transfer = Expansion(state).Transfer(state)!;
         var stale = transfer.Parent with { Epoch = transfer.Parent.Epoch - 1 };
@@ -95,7 +95,7 @@ public sealed partial class RangeExpansionLedgerTests
             transfer.TargetConfiguration,
             [stale],
             [moved]);
-        Reject(state, new(RangeCatalogAction.Reserve, state.Revision, change));
+        Reject(state, new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change));
         _ = await Assert.That(Expansion(state).Transfer(state)!.Parent).IsEqualTo(transfer.Parent);
     }
 }

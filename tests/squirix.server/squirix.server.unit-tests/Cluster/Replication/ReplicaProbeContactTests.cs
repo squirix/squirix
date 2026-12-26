@@ -8,7 +8,7 @@ using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Cluster.Replication.ReplicaReadinessProbeTests;
+using static Squirix.Server.UnitTests.Cluster.Replication.ReadinessProbePeers;
 
 namespace Squirix.Server.UnitTests.Cluster.Replication;
 

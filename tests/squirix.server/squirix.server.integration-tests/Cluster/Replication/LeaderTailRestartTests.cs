@@ -24,7 +24,7 @@ public sealed class LeaderTailRestartTests : NodeIntegrationTestBase
     private const string CacheName = "leader-tail";
     private const string TailCacheName = "leader-tail-pending";
 
-    /// <summary>Bounds the verification after the restart; a healthy restart verifies within a few probe rounds.</summary>
+    /// <summary>Bounds replica verification at initial startup and after restart.</summary>
     private static readonly TimeSpan VerificationBound = TimeSpan.FromSeconds(30);
 
     /// <summary>
@@ -145,17 +145,40 @@ public sealed class LeaderTailRestartTests : NodeIntegrationTestBase
         return await log!.GetStatusAsync(cancellationToken);
     }
 
-    /// <summary>Verifies the restarted owner's replica slots, as its readiness service does, until every slot counts again.</summary>
-    /// <param name="owner">The restarted group owner.</param>
+    /// <summary>Verifies the owner's replica slots until every slot counts toward the write quorum.</summary>
+    /// <param name="owner">The group owner.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>An asynchronous operation.</returns>
+    /// <exception cref="TimeoutException">The group did not verify every replica within the verification bound.</exception>
     private static async Task VerifyAsync(ITestNodeHost owner, CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(VerificationBound);
         var committer = ReplicaNodeCommitters.OwnCommitter(owner);
-        while (await committer.VerifyReplicasAsync(deadline.Token) != ReplicaVerification.AllReady)
-            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token);
+        ReplicaVerification? last = null;
+        try
+        {
+            while ((last = await committer.VerifyReplicasAsync(deadline.Token)) != ReplicaVerification.AllReady)
+                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token);
+        }
+        catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Replica verification timed out. Last completed probe={last?.ToString() ?? "none"}. {DescribeReplicas(committer)}", error);
+        }
+    }
+
+    private static string DescribeReplicas(ReplicaGroupCommitter committer)
+    {
+        var eligibility = committer.Registry.EligibilityFor(committer.GroupId);
+        var (members, _) = committer.Probe.BuildMembership(committer.RunningPipeline?.Term ?? 1UL);
+        var states = new string[eligibility.ReplicaCount];
+        for (var slot = 0; slot < states.Length; slot++)
+        {
+            var (state, progress) = eligibility.ReadSlot(slot);
+            states[slot] = $"{members[slot]}={state} match={progress.MatchIndex} commit={progress.CommitIndex} term={progress.LastTerm}";
+        }
+
+        return $"Group={committer.GroupId} ownerSlot={committer.Probe.LeaderReplicaIndex} replicas=[{string.Join(", ", states)}]";
     }
 
     /// <summary>
@@ -167,6 +190,7 @@ public sealed class LeaderTailRestartTests : NodeIntegrationTestBase
     /// <param name="operationId">Operation identifier of the uncommitted conditional add.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The restarted owner and the key of the uncommitted conditional add.</returns>
+    /// <exception cref="InvalidOperationException">The initial write failed after all replicas reported ready.</exception>
     private static async Task<(ITestNodeHost Owner, string Key)> CrashWithTailAsync(
         TestCluster<IntegrationStartOptions> cluster,
         string scope,
@@ -177,7 +201,17 @@ public sealed class LeaderTailRestartTests : NodeIntegrationTestBase
         var committedKey = owner.FindKeyOwnedBy(CacheName, "node-a");
         var tailKey = owner.FindKeyOwnedBy(TailCacheName, "node-a");
         var committed = owner.GetCache<StoredValue>(CacheName);
-        await committed.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, committedKey), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("committed"), Version = 1 }, cancellationToken);
+
+        // Starting all hosts does not await the owner's verification of the two later listeners.
+        await VerifyAsync(owner, cancellationToken);
+        try
+        {
+            await committed.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, committedKey), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("committed"), Version = 1 }, cancellationToken);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            throw new InvalidOperationException($"Initial write failed after AllReady. {DescribeReplicas(ReplicaNodeCommitters.OwnCommitter(owner))}", error);
+        }
 
         // A commit returns once one follower holds the entry; a follower stopped before it received the entry stays behind after the
         // restart and can never be verified, so both followers must hold it first.

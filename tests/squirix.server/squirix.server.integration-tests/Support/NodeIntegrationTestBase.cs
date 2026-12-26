@@ -206,20 +206,20 @@ public abstract class NodeIntegrationTestBase : IDisposable
         return CreateClusterFromOwnedTopology(copy, testName);
     }
 
-    /// <summary>Allocates a dedicated port, held bound until node startup releases it for the real bind.</summary>
-    /// <returns>A held loopback port; the hold is released by node startup, disposing it earlier releases it manually.</returns>
-    protected static HeldPort AllocateDedicatedPort() => ListenPortPool.IntegrationTests.HoldPort();
-
     /// <summary>Creates a public binary TLS channel against a test node URL.</summary>
     /// <param name="uri">The node listen URL.</param>
     /// <param name="bearerToken">Optional JWT used to authenticate the physical connection.</param>
     /// <param name="acknowledgement">Optional observer of the server acknowledgement status.</param>
     /// <returns>A disposable binary channel.</returns>
-    protected static PublicBinaryChannel CreateBinaryChannel(Uri uri, string? bearerToken = null, Action<byte>? acknowledgement = null) => new(uri, bearerToken, acknowledgement);
+    protected internal static PublicBinaryChannel CreateBinaryChannel(Uri uri, string? bearerToken = null, Action<byte>? acknowledgement = null) => new(uri, bearerToken, acknowledgement);
 
     /// <summary>Allocates a unique loopback HTTPS listen URI, held bound until node startup (or disposal of a cluster whose node never started) releases it.</summary>
     /// <returns>A loopback HTTPS listen URI.</returns>
-    protected static Uri GetNextHttpUri() => ListenPortPool.IntegrationTests.HoldHttpUri();
+    protected internal static Uri GetNextHttpUri() => ListenPortPool.IntegrationTests.HoldHttpUri();
+
+    /// <summary>Allocates a dedicated port, held bound until node startup releases it for the real bind.</summary>
+    /// <returns>A held loopback port; the hold is released by node startup, disposing it earlier releases it manually.</returns>
+    protected static HeldPort AllocateDedicatedPort() => ListenPortPool.IntegrationTests.HoldPort();
 
     /// <summary>Cleans up managed resources owned by the integration test base.</summary>
     /// <param name="disposing">True when called from <see cref="Dispose()" />; false from a finalizer path.</param>

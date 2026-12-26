@@ -10,7 +10,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using static Squirix.Server.Node.Services.RangeBatchScheduler;
-using static Squirix.Server.UnitTests.Node.Services.RangeBatchSchedulerTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeBatchSetup;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
@@ -58,7 +58,7 @@ public sealed class RangePressureTests
         var scheduler = new RangeBatchScheduler(clock, 4);
         var work = Candidate(state, 0, 1);
         var signal = HandoffPressure.Storage;
-        var host = new RangeHostWork(_ => new(signal), clock);
+        var host = new RangeHostWork(_ => new CatalogHandoffLoad.Sample(signal), clock);
         await StepAsync(0, signal, false);
         await StepAsync(199, signal, false);
         await StepAsync(1, signal | HandoffPressure.Foreground, true);
@@ -124,7 +124,7 @@ public sealed class RangePressureTests
         var state = Catalog();
         var first = Candidate(state, 4, 0);
         var scheduler = new RangeBatchScheduler(clock, 4);
-        var source = new RangeHostWork(static _ => new(HandoffPressure.Storage), clock);
+        var source = new RangeHostWork(static _ => new CatalogHandoffLoad.Sample(HandoffPressure.Storage), clock);
         var plans = 0;
         var peers = new RangeHandoffDriver.Peers(
             static (_, _, _) => throw new InvalidOperationException(),

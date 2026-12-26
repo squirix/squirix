@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
@@ -60,7 +61,7 @@ public sealed class DynamicBatchFreezeTests
         await handoff.FreezeAsync(token);
 
         var writes = await cache.SetManyAsync(
-            [new(stable, "first"), new(Moving, "forbidden"), new(stable, "last"), new(handoff.Missing, "forbidden-create")],
+            [new KeyValuePair<string, string?>(stable, "first"), new KeyValuePair<string, string?>(Moving, "forbidden"), new KeyValuePair<string, string?>(stable, "last"), new KeyValuePair<string, string?>(handoff.Missing, "forbidden-create")],
             cancellationToken: token);
         await handoff.VerifyFrozenAsync(token);
         _ = await Assert.That(writes.Count).IsEqualTo(4);

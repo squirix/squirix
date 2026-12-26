@@ -92,7 +92,7 @@ public sealed class RangeParticipantStageTests
         if (!OperatingSystem.IsWindows())
             _ = await Assert.That(Directory.Exists(Path.GetDirectoryName(file))).IsFalse();
         await RejectAsync(activation with { Digest = ReplicaTargetStageDigest.Empty });
-        await RejectAsync(activation with { Freeze = new(7, 4) });
+        await RejectAsync(activation with { Freeze = new HandoffLogPosition(7, 4) });
         await RejectAsync(activation with { Identity = Identity with { Plan = Guid.NewGuid() } });
         return;
 
@@ -146,13 +146,13 @@ public sealed class RangeParticipantStageTests
         new(Identity.Cluster, Identity.Target, 1, record.Position, [], [], [], [record.Encode()]);
 
     private static RangeTransferRecord Chunk(ulong index, int sequence, byte[] payload) =>
-        new(Identity, new(index, 2), RangeTransferStep.Chunk, Freeze, sequence, ReplicaTargetStageDigest.Hash(payload), payload);
+        new(Identity, new HandoffLogPosition(index, 2), RangeTransferStep.Chunk, Freeze, sequence, ReplicaTargetStageDigest.Hash(payload), payload);
 
     private static RangeTransferRecord Seal(ulong index, int count, string digest) =>
-        new(Identity, new(index, 2), RangeTransferStep.Seal, Freeze, count, digest, Seal: new(index, 2));
+        new(Identity, new HandoffLogPosition(index, 2), RangeTransferStep.Seal, Freeze, count, digest, Seal: new HandoffLogPosition(index, 2));
 
     private static RangeTransferRecord Activate(RangeTransferRecord seal) =>
-        seal with { Step = RangeTransferStep.Activate, Position = new(seal.Position.Index + 1, 3), Decision = new(8, 8) };
+        seal with { Step = RangeTransferStep.Activate, Position = new HandoffLogPosition(seal.Position.Index + 1, 3), Decision = new HandoffLogPosition(8, 8) };
 
     private static FollowerLogEntriesRead Entry(RangeTransferRecord record, ulong commit) =>
         new(

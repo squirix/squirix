@@ -20,7 +20,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using TUnit.Mocks;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
 using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
 
 namespace Squirix.Server.UnitTests.Node.Services;
@@ -83,7 +83,7 @@ public sealed partial class RangeParticipantReplayTests
 
         RangeParticipant Create()
         {
-            return new(ClusterId, Source.GroupId, () => catalog, payload, static (_, _) => throw new InvalidOperationException("Unexpected activation."));
+            return new RangeParticipant(ClusterId, Source.GroupId, () => catalog, payload, static (_, _) => throw new InvalidOperationException("Unexpected activation."));
         }
     }
 
@@ -139,7 +139,7 @@ public sealed partial class RangeParticipantReplayTests
 
         await AppendAsync(log, retirement, token);
         if (laterFreeze)
-            await AppendAsync(log, freeze with { Identity = RangeHandoffProof.Identity(ClusterId, next), Position = new(7, 2), Freeze = new(7, 2) }, token);
+            await AppendAsync(log, freeze with { Identity = RangeHandoffProof.Identity(ClusterId, next), Position = new HandoffLogPosition(7, 2), Freeze = new HandoffLogPosition(7, 2) }, token);
         var through = laterFreeze ? 7UL : 6UL;
         await applier.CatchUpAsync(log, 1, through, token);
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(through);
@@ -151,7 +151,7 @@ public sealed partial class RangeParticipantReplayTests
 
         RangeParticipant Create()
         {
-            return new(ClusterId, Source.GroupId, () => catalog, view.Payload, static (_, _) => throw new InvalidOperationException());
+            return new RangeParticipant(ClusterId, Source.GroupId, () => catalog, view.Payload, static (_, _) => throw new InvalidOperationException());
         }
 
         Task VerifyAsync(ICacheOwner<StoredValue> physical, bool completed)
@@ -244,7 +244,7 @@ public sealed partial class RangeParticipantReplayTests
             else
             {
                 var prepared = factory.PrepareSet(id, cache, evictMoved ? retained : moved, Entry("source-write"), 2);
-                var set = RangeMutationCodec.Read(prepared.CanonicalPayload, new(2, 2), out _);
+                var set = RangeMutationCodec.Read(prepared.CanonicalPayload, new HandoffLogPosition(2, 2), out _);
                 bytes = writer.PrepareMutation(set with { EvictedKey = evictMoved ? moved : retained });
             }
 
@@ -259,11 +259,11 @@ public sealed partial class RangeParticipantReplayTests
             decision = decision with
             {
                 Barrier = cut,
-                Ready = new(9, 2),
+                Ready = new HandoffLogPosition(9, 2),
                 Digest = ReplicaTargetStageDigest.Empty,
                 Decision = 8,
                 DecisionTerm = 3,
-                Applied = new(10, 2),
+                Applied = new HandoffLogPosition(10, 2),
                 Published = 10,
                 PublicationTerm = 3,
             };
@@ -288,10 +288,10 @@ public sealed partial class RangeParticipantReplayTests
             var retirement = freeze with
             {
                 Step = RangeTransferStep.Retire,
-                Position = new(6, 2),
-                Seal = new(9, 2),
-                Decision = new(8, 3),
-                Publication = new(10, 3),
+                Position = new HandoffLogPosition(6, 2),
+                Seal = new HandoffLogPosition(9, 2),
+                Decision = new HandoffLogPosition(8, 3),
+                Publication = new HandoffLogPosition(10, 3),
             };
             var decision = new RangeDecision(
                 change,
@@ -301,7 +301,7 @@ public sealed partial class RangeParticipantReplayTests
                 retirement.Digest,
                 8,
                 false,
-                new(10, 2),
+                new HandoffLogPosition(10, 2),
                 10,
                 retirement.Position,
                 11,
@@ -367,7 +367,7 @@ public sealed partial class RangeParticipantReplayTests
                 {
                     Metadata = ranges.Metadata with
                     {
-                        Decisions = laterFreeze ? [decision, new(next, 12)] : [decision with { Cleanup = null, Released = 0 }],
+                        Decisions = laterFreeze ? [decision, new RangeDecision(next, 12)] : [decision with { Cleanup = null, Released = 0 }],
                         Overlays = [RangeBatchLedger.Overlay(decision)],
                     },
                 },

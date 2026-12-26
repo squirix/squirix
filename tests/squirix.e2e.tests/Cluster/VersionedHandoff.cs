@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -67,7 +68,7 @@ internal sealed class VersionedHandoff
     internal async Task VerifyBatchAfterMoveAsync(string stationary, CancellationToken token)
     {
         var written = await _second.Cache.SetManyAsync(
-            [new(stationary, 20), new(_key, _second.Value), new(stationary, 21)],
+            [new KeyValuePair<string, long>(stationary, 20), new KeyValuePair<string, long>(_key, _second.Value), new KeyValuePair<string, long>(stationary, 21)],
             cancellationToken: token);
         _ = await Assert.That(written.Count).IsEqualTo(3);
         _ = await Assert.That((written[0].Succeeded, written[1].Succeeded, written[2].Succeeded)).IsEqualTo((true, true, true));

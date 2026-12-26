@@ -2,7 +2,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.IntegrationTests.Support;
 using TUnit.Core;
-using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogHandoffElectionHostingTests;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogHandoffHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -16,8 +16,7 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     [Arguments(false)]
     [Arguments(true)]
     [Timeout(120_000)]
-    public Task CompetingDecisionsSurviveCatalogExit(bool abortFirst, CancellationToken token) =>
-        RaceScenarios.CatalogExitAsync(abortFirst, token);
+    public Task CompetingDecisionsSurviveCatalogExit(bool abortFirst, CancellationToken token) => RaceScenarios.CatalogExitAsync(abortFirst, token);
 
     /// <summary>Stops a data leader after sealing but before deciding and restores the winner after a seedless restart.</summary>
     /// <param name="source">Whether to stop the source instead of the target.</param>
@@ -26,8 +25,7 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     [Arguments(false)]
     [Arguments(true)]
     [Timeout(120_000)]
-    public Task SealedAttemptSurvivesDataLeaderExit(bool source, CancellationToken token) =>
-        RaceScenarios.ParticipantExitAsync(source, token);
+    public Task SealedAttemptSurvivesDataLeaderExit(bool source, CancellationToken token) => RaceScenarios.ParticipantExitAsync(source, token);
 
     /// <summary>Restores one decision after a prepared commit and a competing abort cross a metadata election.</summary>
     /// <param name="abortFirst">Whether the newly elected authority accepts abort before the delayed commit is delivered.</param>
@@ -36,8 +34,7 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     [Arguments(true)]
     [Arguments(false)]
     [Timeout(155_000)]
-    public Task CompetingDecisionsSurviveElection(bool abortFirst, CancellationToken token) =>
-        RaceScenarios.ElectionAsync(abortFirst, token);
+    public Task CompetingDecisionsSurviveElection(bool abortFirst, CancellationToken token) => RaceScenarios.ElectionAsync(abortFirst, token);
 
     /// <summary>A staged activation must not replace newer neighboring data or receipts on the same target.</summary>
     /// <param name="replicas">Number of voters in each data group.</param>
@@ -49,8 +46,7 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     [Arguments(5, false)]
     [Arguments(5, true)]
     [Timeout(150_000)]
-    public Task DelayedPublishKeepsNeighborWrites(int replicas, bool reverse, CancellationToken token) =>
-        RaceScenarios.DelayedPublishAsync(replicas, reverse, token);
+    public Task DelayedPublishKeepsNeighborWrites(int replicas, bool reverse, CancellationToken token) => RaceScenarios.DelayedPublishAsync(replicas, reverse, token);
 
     /// <summary>Lose a successful compare reply and retry after a target election while a neighboring slot stays fenced.</summary>
     /// <param name="replicas">Voting replicas per data group.</param>
@@ -59,39 +55,34 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(120_000)]
-    public Task CompareRetrySurvivesTargetElection(int replicas, CancellationToken token) =>
-        RaceScenarios.CompareRetryAsync(replicas, token);
+    public Task CompareRetrySurvivesTargetElection(int replicas, CancellationToken token) => RaceScenarios.CompareRetryAsync(replicas, token);
 
     /// <summary>Replaces an uncommitted source index in a new term, then moves the range without acknowledging the displaced operation.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(170_000)]
-    public Task QueuedWriteCannotAcknowledgeReusedIndex(CancellationToken token) =>
-        RaceScenarios.DisplaceAsync(token);
+    public Task QueuedWriteCannotAcknowledgeReusedIndex(CancellationToken token) => RaceScenarios.DisplaceAsync(token);
 
     /// <summary>Exports a committed mutation only after the source has applied it and frozen the interval.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(170_000)]
-    public Task FreezeWaitsForCommittedWriteApply(CancellationToken token) =>
-        RaceScenarios.ApplyAsync(token);
+    public Task FreezeWaitsForCommittedWriteApply(CancellationToken token) => RaceScenarios.ApplyAsync(token);
 
     /// <summary>Refuses capture until the elected source applies the acknowledged write and its committed fence.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(170_000)]
-    public Task ElectedSourceWaitsForAppliedFreeze(CancellationToken token) =>
-        RaceScenarios.PromoteAsync(token);
+    public Task ElectedSourceWaitsForAppliedFreeze(CancellationToken token) => RaceScenarios.PromoteAsync(token);
 
-    /// <summary>Quorum-confirmed hit and miss lookups cannot outlive the source's serving generation.</summary>
+    /// <summary>Quorum-confirmed hit-and-miss lookups cannot outlive the source's serving generation.</summary>
     /// <param name="replicas">Data voters per group.</param>
     /// <param name="token">Test cancellation token.</param>
     [Test]
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(40_000)]
-    public Task LookupCannotCrossSourceRevocation(int replicas, CancellationToken token) =>
-        RaceScenarios.RevocationAsync(replicas, token);
+    public Task LookupCannotCrossSourceRevocation(int replicas, CancellationToken token) => RaceScenarios.RevocationAsync(replicas, token);
 
     /// <summary>Neither observed nor lost replies allow a deleted conditional create to be replayed as a fresh mutation.</summary>
     /// <param name="replicas">Number of data voters.</param>
@@ -100,8 +91,7 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(120_000)]
-    public Task DeletedCreateSurvivesReceiptCollection(int replicas, CancellationToken token) =>
-        RaceScenarios.CollectionAsync(replicas, token);
+    public Task DeletedCreateSurvivesReceiptCollection(int replicas, CancellationToken token) => RaceScenarios.CollectionAsync(replicas, token);
 
     /// <summary>Only the first overlapping proposal may drive the data groups after a metadata election.</summary>
     /// <param name="replicas">Data voters per group.</param>
@@ -110,6 +100,5 @@ public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(40_000)]
-    public Task OverlapSurvivesCatalogElection(int replicas, CancellationToken token) =>
-        RaceScenarios.OverlapAsync(replicas, token);
+    public Task OverlapSurvivesCatalogElection(int replicas, CancellationToken token) => RaceScenarios.OverlapAsync(replicas, token);
 }

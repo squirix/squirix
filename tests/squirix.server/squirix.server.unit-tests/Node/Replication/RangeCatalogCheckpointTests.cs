@@ -102,11 +102,11 @@ public sealed class RangeCatalogCheckpointTests
         var proof = new RangeDecision(
             change,
             14,
-            new(7, 2),
-            new(8, 2),
+            new HandoffLogPosition(7, 2),
+            new HandoffLogPosition(8, 2),
             new string('b', 64),
             15,
-            Applied: new(9, 2),
+            Applied: new HandoffLogPosition(9, 2),
             Published: 16,
             DecisionTerm: 2,
             PublicationTerm: 2);
@@ -175,7 +175,7 @@ public sealed class RangeCatalogCheckpointTests
         var parent = new RangeRoute(Id(4), 0, mid, Source, 1);
         var change = new RangeChange(Id(10), Id(11), 1, 1, [parent], [parent with { Id = Id(75), Owner = Target, Epoch = 2 }])
         {
-            Through = Squirix.Server.Runtime.Contracts.HandoffBoundary.FromKey("default", "abc"u8),
+            Through = HandoffBoundary.FromKey("default", "abc"u8),
         };
         var metadata = new RangeCatalogMetadata(
             new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1),
@@ -195,13 +195,13 @@ public sealed class RangeCatalogCheckpointTests
                 new RangeDecision(
                     change,
                     9,
-                    new(4, 2),
-                    new(5, 2),
+                    new HandoffLogPosition(4, 2),
+                    new HandoffLogPosition(5, 2),
                     new string('a', 64),
                     10,
-                    Applied: new(6, 2),
+                    Applied: new HandoffLogPosition(6, 2),
                     Published: 11,
-                    Cleanup: new(6, 2),
+                    Cleanup: new HandoffLogPosition(6, 2),
                     Released: 12,
                     DecisionTerm: 2,
                     PublicationTerm: 2),

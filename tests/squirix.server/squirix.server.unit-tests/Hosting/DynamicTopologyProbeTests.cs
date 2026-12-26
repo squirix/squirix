@@ -152,8 +152,8 @@ public sealed class DynamicTopologyProbeTests
             view.ClusterId,
             10,
             [
-                new(0, end / 3U, Id(1), Id(51), 1),
-                new(end / 3U, end, Id(3), Id(52), 1),
+                new DynamicTopologyProbe.Interval(0, end / 3U, Id(1), Id(51), 1),
+                new DynamicTopologyProbe.Interval(end / 3U, end, Id(3), Id(52), 1),
             ]);
 
         // Unchanged intersections are [0, 1/4) and [1/2, 3/4).

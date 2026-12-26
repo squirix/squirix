@@ -24,7 +24,6 @@
     </ItemGroup>
 
     <ItemGroup>
-        <Compile Remove="Fixtures\Register*.cs"/>
-        <Compile Include="Fixtures\RegisterEffects.cs"/>
+        <Compile Include="../shared/RegisterReplay/*.cs" Link="Fixtures/%(Filename)%(Extension)"/>
     </ItemGroup>
 </Project>

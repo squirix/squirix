@@ -32,7 +32,7 @@ public sealed class BinaryResponseWriterTests
         var input = new Pipe();
         await using var stream = new GatedStream();
         var output = new NativeBinaryEndpoint.StreamPipe(stream);
-        var transport = new ConnectionPrefaceTests.TransportPipe(input.Reader, output.Output);
+        var transport = new ConnectionPrefaceTransport.TransportPipe(input.Reader, output.Output);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

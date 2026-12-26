@@ -31,8 +31,8 @@ public sealed class RangeVoluntaryTransferTests
         var election = await ElectAsync(scope, members, token);
         var pending = true;
 
-        _ = await Assert.That(RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n2", 2, 1, Intent, Authorized))).IsFalse();
-        _ = await Assert.That(RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n3", 2, 1, Guid.NewGuid(), Authorized))).IsFalse();
+        _ = await Assert.That(RangeVoluntaryTransfer.TryRequest(scope.State, new RangeVoluntaryTransfer("range", "n1", "n2", 2, 1, Intent, Authorized))).IsFalse();
+        _ = await Assert.That(RangeVoluntaryTransfer.TryRequest(scope.State, new RangeVoluntaryTransfer("range", "n1", "n3", 2, 1, Guid.NewGuid(), Authorized))).IsFalse();
         SetFollowerProgress(scope);
         _ = await Assert.That(Request()).IsTrue();
         await VerifyLeaderRetainedAsync(scope, election, votes, token);
@@ -75,7 +75,7 @@ public sealed class RangeVoluntaryTransferTests
 
         bool Request(ulong configuration = 1)
         {
-            return RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n3", 2, configuration, Intent, Authorized));
+            return RangeVoluntaryTransfer.TryRequest(scope.State, new RangeVoluntaryTransfer("range", "n1", "n3", 2, configuration, Intent, Authorized));
         }
     }
 
@@ -96,7 +96,7 @@ public sealed class RangeVoluntaryTransferTests
         _ = await Assert.That(appended.Success).IsTrue();
         scope.Leadership.MatchIndexes[2] = 3;
         _ = scope.State.RecordFollowerContact(2, 2, canStand: true);
-        var queued = RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n3", 2, 3, Intent, static (_, _, _, _, _) => true));
+        var queued = RangeVoluntaryTransfer.TryRequest(scope.State, new RangeVoluntaryTransfer("range", "n1", "n3", 2, 3, Intent, static (_, _, _, _, _) => true));
         _ = await Assert.That(queued).IsTrue();
         _ = await election.StepAsync(token);
         _ = await Assert.That(scope.State.HasAuthority).IsTrue();

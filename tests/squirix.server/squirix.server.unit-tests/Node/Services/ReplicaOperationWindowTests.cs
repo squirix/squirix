@@ -54,7 +54,7 @@ public sealed class ReplicaOperationWindowTests : ServerUnitTestBase
         restored.Merge(snapshot);
         _ = await Assert.That(restored.Read(ulong.MaxValue)).IsEqualTo(epoch.ToUnixTimeMilliseconds());
         _ = await Assert.That(restored.Read(ulong.MaxValue - 1)).IsEqualTo(-1L);
-        _ = await Assert.That(GroupRetryHistory.IsValid(RangeRetryCheckpoint.Pack([new(0, 2, 1)], []))).IsFalse();
+        _ = await Assert.That(GroupRetryHistory.IsValid(RangeRetryCheckpoint.Pack([new RangeRejectionFloor(0, 2, 1)], []))).IsFalse();
         floors.Advance(0, epoch.ToUnixTimeMilliseconds() + 1);
         floors.Merge(snapshot);
         _ = await Assert.That(floors.Read(0)).IsEqualTo(epoch.ToUnixTimeMilliseconds() + 1);

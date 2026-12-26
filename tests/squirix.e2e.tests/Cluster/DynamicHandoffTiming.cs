@@ -5,7 +5,7 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.E2ETests.Fixtures;
+using Squirix.RegisterTestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 

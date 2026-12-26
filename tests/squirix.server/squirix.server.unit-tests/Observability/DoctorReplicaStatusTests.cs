@@ -120,7 +120,7 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
         var other = RangeGroupAdmission.Initial(manifest)[0];
         var groups = new CatalogGroupDirectory([new CatalogGroupPlacement(other, 4, null, 0), new CatalogGroupPlacement(local, 5, null, 0)], members, 5);
         var budget = manifest.PlacementBudget!;
-        var extended = budget with { Hosts = budget.Hosts.Add(Host(request.Node) with { EnrolledAt = 3, Foreground = new(100, 0, 100, 10) }) };
+        var extended = budget with { Hosts = budget.Hosts.Add(Host(request.Node) with { EnrolledAt = 3, Foreground = new RangeForegroundBudget(100, 0, 100, 10) }) };
         var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 5, members) { Groups = groups, Ranges = Ranges(manifest, extended) };
         _ = await store.CompleteAsync(
             new CatalogJoinReply(CatalogJoinStatus.Accepted, admission, manifest, CatalogCheckpointStore.Pack(checkpoint))
@@ -254,9 +254,9 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
             true,
             64,
             32,
-            new(100, 100, 100, 100, 100),
+            new RangePlacementResources(100, 100, 100, 100, 100),
             default,
-            new(1, 1, 1, 1, 1));
+            new RangePlacementResources(1, 1, 1, 1, 1));
 
     private static RangeCatalogState Ranges(GenesisManifest manifest, RangePlacementBudget? budget = null) =>
         new(0, [], new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])

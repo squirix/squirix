@@ -153,7 +153,7 @@ public sealed class CatalogNativeRangeAuthorityTests
 
         var fallback = new ClusterDirectHint(Source.StorageId, 5, 6)
         {
-            Range = new(view.ClusterId, route.Id, 1, Guid.Empty, RangePartitioner.Hash(Key)),
+            Range = new NativeRangeStamp(view.ClusterId, route.Id, 1, Guid.Empty, RangePartitioner.Hash(Key)),
         };
         var change = false;
         var authority = new CatalogNativeRangeAuthority(
@@ -236,7 +236,7 @@ public sealed class CatalogNativeRangeAuthorityTests
         var view = CreateView() with { Revision = 12, Ranges = new RangeCatalogState(7, [sibling, parent], metadata) };
         var hint = new ClusterDirectHint(Source.StorageId, 5, 6)
         {
-            Range = new(view.ClusterId, parent.Id, 1, Guid.Empty, hash),
+            Range = new NativeRangeStamp(view.ClusterId, parent.Id, 1, Guid.Empty, hash),
         };
         _ = await Assert.That(Allowed(metadata)).IsTrue();
         _ = await Assert.That(Allowed(metadata with { Decisions = [reservation] })).IsFalse();
@@ -456,7 +456,7 @@ public sealed class CatalogNativeRangeAuthorityTests
     private static ClusterDirectHint Hint(CatalogCheckpoint state, bool moved, ulong term) =>
         new(moved ? Target.StorageId : Source.StorageId, 1, term, moved)
         {
-            Range = new(state.ClusterId, Id(31), 1, moved ? Id(33) : Guid.Empty, RangePartitioner.Hash(Key)),
+            Range = new NativeRangeStamp(state.ClusterId, Id(31), 1, moved ? Id(33) : Guid.Empty, RangePartitioner.Hash(Key)),
         };
 
     private static Task<ServerCallException> RefusalAsync(CatalogNativeRangeAuthority authority, in ClusterDirectHint hint, CancellationToken token) =>

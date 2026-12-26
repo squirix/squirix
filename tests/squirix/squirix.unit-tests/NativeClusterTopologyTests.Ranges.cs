@@ -171,7 +171,7 @@ public sealed partial class NativeClusterTopologyTests
         _ = await Assert.That(removals.Count).IsEqualTo(1);
         _ = await Assert.That(removals[0]).IsEqualTo(("b", topology.Revision));
         var error = await AsyncAssert.ThrowsAsync<SquirixTransportException, CacheScanPage>(
-            new(client.Scans.ReadAsync("default", 2, first.NextCursor, token)), TimeSpan.FromSeconds(2), TimeProvider.System, token);
+            new ValueTask<CacheScanPage>(client.Scans.ReadAsync("default", 2, first.NextCursor, token)), TimeSpan.FromSeconds(2), TimeProvider.System, token);
         _ = await Assert.That(error.Status.Detail).IsEqualTo(ClusterScanContract.RevisionChangedDetail);
         _ = await Assert.That(pages).IsEqualTo(3);
         return;

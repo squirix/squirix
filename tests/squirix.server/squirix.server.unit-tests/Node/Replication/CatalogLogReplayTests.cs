@@ -245,7 +245,7 @@ public sealed class CatalogLogReplayTests
             _ = await Assert.That(pending!.Ranges!.Metadata.Decisions[0].Decision).IsEqualTo(0UL);
             var forged = RangeDecisionLedger.Apply(
                 pending,
-                new(
+                new RangeCatalogCommand(
                     RangeCatalogAction.Commit,
                     5,
                     split,
@@ -255,7 +255,7 @@ public sealed class CatalogLogReplayTests
                 1);
             _ = await Assert.That(forged.Ranges!.Metadata.Decisions[0].Decision).IsEqualTo(0UL);
             _ = await log.AdvanceCommitAsync(6, token);
-            await AppendAsync(log, basis with { Index = 7, Term = 2, Range = new(RangeCatalogAction.Abort, 6, split) }, 6, token);
+            await AppendAsync(log, basis with { Index = 7, Term = 2, Range = new RangeCatalogCommand(RangeCatalogAction.Abort, 6, split) }, 6, token);
             _ = await log.AdvanceCommitAsync(7, token);
         }
 
@@ -375,7 +375,7 @@ public sealed class CatalogLogReplayTests
 
         static RangePlacementBudgetHost Host(CatalogNodeIdentity node)
         {
-            return new(
+            return new RangePlacementBudgetHost(
                 node.NodeId,
                 node.Incarnation,
                 node.NodeId,
@@ -383,9 +383,9 @@ public sealed class CatalogLogReplayTests
                 true,
                 64,
                 32,
-                new(100, 100, 100, 100, 100),
+                new RangePlacementResources(100, 100, 100, 100, 100),
                 default,
-                new(1, 1, 1, 1, 1));
+                new RangePlacementResources(1, 1, 1, 1, 1));
         }
     }
 
@@ -456,13 +456,13 @@ public sealed class CatalogLogReplayTests
 
         internal static async Task<RangeGeometryRecord> AppendFenceAsync(FollowerLog log, CatalogLogCommand basis, RangeChange split, CancellationToken token)
         {
-            var fence = new RangeGeometryRecord(Cluster, split, 5, RangeGeometryStep.Fence, new(4, 2), new(4, 2));
+            var fence = new RangeGeometryRecord(Cluster, split, 5, RangeGeometryStep.Fence, new HandoffLogPosition(4, 2), new HandoffLogPosition(4, 2));
             await AppendAsync(
                 log,
                 basis with
                 {
                     Index = 6,
-                    Range = new(
+                    Range = new RangeCatalogCommand(
                         RangeCatalogAction.Commit,
                         5,
                         split,
@@ -534,11 +534,11 @@ public sealed class CatalogLogReplayTests
                 basis with
                 {
                     Index = 4,
-                    Range = new(RangeCatalogAction.Initial, 3, Owners: [plan.GroupId], Ids: [root.Id]),
+                    Range = new RangeCatalogCommand(RangeCatalogAction.Initial, 3, Owners: [plan.GroupId], Ids: [root.Id]),
                 },
                 3,
                 token);
-            await AppendAsync(log, basis with { Index = 5, Range = new(RangeCatalogAction.Reserve, 4, split) }, 4, token);
+            await AppendAsync(log, basis with { Index = 5, Range = new RangeCatalogCommand(RangeCatalogAction.Reserve, 4, split) }, 4, token);
         }
 
         internal static SquirixPlacementHost Enrollment(CatalogCheckpoint grown) =>

@@ -72,7 +72,7 @@ public sealed class RangePeerFrameTests
 
         static RangePeerFrame Request(ulong term)
         {
-            return new()
+            return new RangePeerFrame
             {
                 Action = RangePeerAction.Export,
                 Group = Identity.Parent.Owner,
@@ -102,7 +102,7 @@ public sealed class RangePeerFrameTests
 
         RangePeerFrame Frame(bool speculative)
         {
-            return new()
+            return new RangePeerFrame
             {
                 Action = RangePeerAction.Append,
                 Identity = Identity,
@@ -136,7 +136,7 @@ public sealed class RangePeerFrameTests
 
         static RangePeerFrame Frame(ulong term, RangeTransferRecord record)
         {
-            return new()
+            return new RangePeerFrame
             {
                 Identity = Identity,
                 Group = Identity.Parent.Owner,
@@ -298,7 +298,7 @@ public sealed class RangePeerFrameTests
             Identity = parsed.Identity,
             Term = fault == 1 ? 5UL : 4UL,
             Session = fault == 2 ? Guid.NewGuid() : parsed.Session,
-            Record = fault == 3 ? Freeze with { Position = new(9, 3), Freeze = new(9, 3) } : Freeze,
+            Record = fault == 3 ? Freeze with { Position = new HandoffLogPosition(9, 3), Freeze = new HandoffLogPosition(9, 3) } : Freeze,
             Length = fault == 4 ? payload.Length + 1 : payload.Length,
             Part = parsed.Part,
             Bytes = parsed.Part == 0 ? payload.AsMemory(0, HandoffFields.ImageChunkBytes) : payload.AsMemory(HandoffFields.ImageChunkBytes),

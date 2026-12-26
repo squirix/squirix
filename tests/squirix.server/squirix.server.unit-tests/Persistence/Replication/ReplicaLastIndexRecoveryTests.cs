@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -14,6 +12,7 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.UnitTests.Persistence.Replication.ReplicaLogSetup;
 
 namespace Squirix.Server.UnitTests.Persistence.Replication;
 
@@ -181,25 +180,6 @@ public sealed class ReplicaLastIndexRecoveryTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-last-index-header-only");
         await AssertBoundaryRaisedAsync(dir, true, true, cancellationToken);
     }
-
-    internal static FollowerLogAppendRequest Append(ulong index, string payload) => FollowerFoundationScenario.Append("leader", index, 1UL, payload);
-
-    internal static string IndexesOf(IReadOnlyList<FollowerLogEntry> entries)
-    {
-        var indexes = new List<string>(entries.Count);
-        for (var i = 0; i < entries.Count; i++)
-            indexes.Add(entries[i].LogIndex.ToString(CultureInfo.InvariantCulture));
-
-        return string.Join(',', indexes);
-    }
-
-    internal static Task PublishSnapshotAsync(TempDirectory dir, string groupId, ulong included, CancellationToken cancellationToken) =>
-        new GroupSnapshotStore(dir, groupId).PublishAsync(
-            new GroupSnapshot(groupId, ReadOnlyMemory<byte>.Empty, 0UL, 1UL, included, included, Array.Empty<GroupIdempotencyRecord>(), DateTime.UnixEpoch),
-            cancellationToken);
-
-    internal static Task<GroupLogMetadata> ReadMetaAsync(TempDirectory dir, string groupId, CancellationToken cancellationToken) =>
-        GroupMetadataFile.ReadAsync(GroupStoragePaths.GetMetadataPath(dir, groupId), cancellationToken);
 
     /// <summary>Leaves a log holding <paramref name="lastIndex" /> frames of which the last metadata publish covered up to commit index two.</summary>
     /// <param name="dir">The group directory.</param>

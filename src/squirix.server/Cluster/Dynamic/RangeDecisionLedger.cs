@@ -56,7 +56,7 @@ internal static class RangeDecisionLedger
                 metadata = metadata with { Expansion = expansion };
                 break;
             case RangeCatalogAction.Grant:
-                return RangeGrantLedger.Apply(state, command, new(index, term));
+                return RangeGrantLedger.Apply(state, command, new HandoffLogPosition(index, term));
             case RangeCatalogAction.Initial:
                 if (ranges.Revision != 0)
                     return state;

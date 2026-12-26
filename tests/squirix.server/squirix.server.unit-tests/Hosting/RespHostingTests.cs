@@ -35,7 +35,7 @@ public sealed class RespHostingTests
         await using var host = await RespTestHost.StartAsync(cancellationToken, new RespOptions { Port = 0 });
         _ = await Assert.That(host.RespUri!.Host).IsEqualTo("127.0.0.1");
         await using var stream = await host.ConnectAsync(cancellationToken);
-        await RespCacheTests.ExchangeAsync(stream, RespTestHost.Command("PING"), "+PONG\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, RespTestHost.Command("PING"), "+PONG\r\n", cancellationToken);
     }
 
     /// <summary>Default server options select plain TCP for the binary client endpoint.</summary>
@@ -178,7 +178,7 @@ public sealed class RespHostingTests
         await AssertReplyAsync(original, "+OK\r\n", cancellationToken);
 
         clock.StepWallClock(TimeSpan.FromMinutes(10));
-        await RespCacheTests.ExchangeAsync(original, RespTestHost.Command("ECHO", "private"), "-NOAUTH Authentication required.\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(original, RespTestHost.Command("ECHO", "private"), "-NOAUTH Authentication required.\r\n", cancellationToken);
         var write = RespTestHost.Command("SET", "expired-session", "unexpected");
         await original.WriteAsync(Encoding.UTF8.GetBytes(write), cancellationToken);
         await AssertReplyAsync(original, "-ERR cache operation unavailable\r\n", cancellationToken);
@@ -211,17 +211,17 @@ public sealed class RespHostingTests
         await using var stream = await host.ConnectAsync(cancellationToken);
         var now = clock.GetUtcNow();
         var original = CreateToken(credentials, now.AddMinutes(-1), now.AddMinutes(1));
-        await RespCacheTests.ExchangeAsync(stream, RespTestHost.Command("AUTH", original), "+OK\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, RespTestHost.Command("AUTH", original), "+OK\r\n", cancellationToken);
         if (renew)
         {
             var replacement = CreateToken(credentials, now.AddMinutes(-1), now.AddMinutes(10));
-            await RespCacheTests.ExchangeAsync(stream, RespTestHost.Command("AUTH", replacement), "+OK\r\n", cancellationToken);
+            await RespExchange.ExchangeAsync(stream, RespTestHost.Command("AUTH", replacement), "+OK\r\n", cancellationToken);
         }
 
         clock.Advance(TimeSpan.FromMinutes(4));
         if (renew)
         {
-            await RespCacheTests.ExchangeAsync(stream, RespTestHost.Command("PING"), "+PONG\r\n", cancellationToken);
+            await RespExchange.ExchangeAsync(stream, RespTestHost.Command("PING"), "+PONG\r\n", cancellationToken);
             clock.Advance(TimeSpan.FromMinutes(9));
         }
 
@@ -244,20 +244,20 @@ public sealed class RespHostingTests
         await using var host = await RespTestHost.StartAsync(cancellationToken, jwt: credentials, register: services => _ = services.AddSingleton<TimeProvider>(clock));
         await using var stream = await host.ConnectAsync(cancellationToken);
         var ping = RespTestHost.Command("PING");
-        await RespCacheTests.ExchangeAsync(stream, ping, "-NOAUTH Authentication required.\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, ping, "-NOAUTH Authentication required.\r\n", cancellationToken);
 
         clock.Advance(TimeSpan.FromSeconds(4));
-        await RespCacheTests.ExchangeAsync(stream, ping, "-NOAUTH Authentication required.\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, ping, "-NOAUTH Authentication required.\r\n", cancellationToken);
         if (authenticate)
         {
             var command = RespTestHost.Command("AUTH", TestJwtHelper.CreateBearerToken(credentials));
-            await RespCacheTests.ExchangeAsync(stream, command, "+OK\r\n", cancellationToken);
+            await RespExchange.ExchangeAsync(stream, command, "+OK\r\n", cancellationToken);
         }
 
         clock.Advance(TimeSpan.FromSeconds(1));
         if (authenticate)
         {
-            await RespCacheTests.ExchangeAsync(stream, ping, "+PONG\r\n", cancellationToken);
+            await RespExchange.ExchangeAsync(stream, ping, "+PONG\r\n", cancellationToken);
             return;
         }
 
@@ -291,7 +291,7 @@ public sealed class RespHostingTests
             });
         await using var stream = await host.ConnectAsync(cancellationToken);
         var first = CreateToken(credentials, now.AddMinutes(-1), now.AddMinutes(1));
-        await RespCacheTests.ExchangeAsync(stream, RespTestHost.Command("AUTH", first), "+OK\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, RespTestHost.Command("AUTH", first), "+OK\r\n", cancellationToken);
 
         var replacement = CreateToken(credentials, now.AddMinutes(-1), now.AddMinutes(10));
         var renewal = hello ? RespTestHost.Command("HELLO", "3", "AUTH", "default", replacement) : RespTestHost.Command("AUTH", replacement);

@@ -105,7 +105,7 @@ public sealed class RangeGroupLifecycleTests
     [Test]
     public async Task RetirementRequiresCleanupAndExactCut()
     {
-        var moved = Transfer(Create(), Spare, new(100, 4), new(800, 50));
+        var moved = Transfer(Create(), Spare, new HandoffLogPosition(100, 4), new HandoffLogPosition(800, 50));
         var draining = RangeGroupLifecycle.Drain(moved, Owner, 10, 11);
         var proof = new RangeGroupLifecycleProof(Cluster, Owner, 11, 1, 103, 4, 0, 0);
         foreach (var invalid in new[]
@@ -131,17 +131,17 @@ public sealed class RangeGroupLifecycleTests
     [Test]
     public void TombstoneFollowsPriorActivation()
     {
-        var moved = Transfer(Create(), Spare, new(100, 4), new(800, 50));
-        var returned = Transfer(moved, Owner, new(805, 51), new(104, 5));
+        var moved = Transfer(Create(), Spare, new HandoffLogPosition(100, 4), new HandoffLogPosition(800, 50));
+        var returned = Transfer(moved, Owner, new HandoffLogPosition(805, 51), new HandoffLogPosition(104, 5));
         var draining = RangeGroupLifecycle.Drain(returned, Spare, 14, 15);
-        var retired = RangeGroupLifecycle.Retire(draining, new(Cluster, Spare, 15, 1, 808, 51, 0, 0), 16);
+        var retired = RangeGroupLifecycle.Retire(draining, new RangeGroupLifecycleProof(Cluster, Spare, 15, 1, 808, 51, 0, 0), 16);
         var ranges = retired.Ranges!;
         var first = ranges.Metadata.Decisions[0];
         foreach (var corrupt in new[]
         {
-            first with { Applied = new(808, 50) },
-            first with { Ready = new(809, 52), Applied = new(810, 52) },
-            first with { Ready = new(800, 52), Applied = new(802, 52) },
+            first with { Applied = new HandoffLogPosition(808, 50) },
+            first with { Ready = new HandoffLogPosition(809, 52), Applied = new HandoffLogPosition(810, 52) },
+            first with { Ready = new HandoffLogPosition(800, 52), Applied = new HandoffLogPosition(802, 52) },
         })
         {
             var history = ranges.Metadata with { Decisions = ranges.Metadata.Decisions.SetItem(0, corrupt) };
@@ -171,7 +171,7 @@ public sealed class RangeGroupLifecycleTests
         var ranges = state.Ranges!;
         var transfer = new RangeCatalogReservation(Guid.NewGuid(), donor ? Spare : Owner, donor ? Owner : Spare, 40, 1);
         var terminal = new RangeCatalogTerminal(transfer, refund, 80, 6);
-        var capacity = new RangeCatalogCapacity("cache", 1, [new(Owner, 1, 0)], [], [terminal]);
+        var capacity = new RangeCatalogCapacity("cache", 1, [new RangeCatalogGrant(Owner, 1, 0)], [], [terminal]);
         var recorded = state with { Ranges = ranges with { Metadata = ranges.Metadata with { Capacity = [capacity] } } };
         var draining = RangeGroupLifecycle.Drain(recorded, Spare, 6, 7);
         var at = Proof with { BarrierIndex = ulong.CreateChecked(last) };
@@ -186,10 +186,10 @@ public sealed class RangeGroupLifecycleTests
         var child = parent with { Id = Guid.NewGuid(), Owner = destination, Epoch = parent.Epoch + 1 };
         var change = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), 1, 1, [parent], [child]);
         var start = state.Revision;
-        var held = RangeDecisionLedger.Apply(state, new(RangeCatalogAction.Reserve, start, change), start + 1, 3);
+        var held = RangeDecisionLedger.Apply(state, new RangeCatalogCommand(RangeCatalogAction.Reserve, start, change), start + 1, 3);
         var decided = RangeDecisionLedger.Apply(
             held,
-            new(
+            new RangeCatalogCommand(
                 RangeCatalogAction.Commit,
                 start + 1,
                 change,
@@ -200,7 +200,7 @@ public sealed class RangeGroupLifecycleTests
             3);
         var published = RangeDecisionLedger.Apply(
             decided,
-            new(
+            new RangeCatalogCommand(
                 RangeCatalogAction.Publish,
                 start + 2,
                 change,
@@ -210,7 +210,7 @@ public sealed class RangeGroupLifecycleTests
             3);
         return RangeDecisionLedger.Apply(
             published,
-            new(
+            new RangeCatalogCommand(
                 RangeCatalogAction.Release,
                 start + 3,
                 change,

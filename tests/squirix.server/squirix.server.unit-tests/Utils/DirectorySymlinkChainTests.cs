@@ -38,7 +38,7 @@ public sealed class DirectorySymlinkChainTests : IsolatedStorageTestBase
         var real = Path.Join(basePath, "real");
         _ = Directory.CreateDirectory(Path.Join(real, "x", "y"));
         var link = Path.Join(basePath, "link");
-        if (!DirectorySymlinkGuardTests.TryCreateDirectoryLink(link, real))
+        if (!DirectoryLinkProbe.TryCreateDirectoryLink(link, real))
             throw new SkipTestException("Directory symlink/junction creation is not available in this environment.");
 
         _ = NodeExceptionAssert.For<IOException>().Throws(
@@ -58,7 +58,7 @@ public sealed class DirectorySymlinkChainTests : IsolatedStorageTestBase
         var parent = Path.Join(basePath, "a", "b");
         _ = Directory.CreateDirectory(parent);
         var link = Path.Join(parent, "link");
-        if (!DirectorySymlinkGuardTests.TryCreateDirectoryLink(link, real))
+        if (!DirectoryLinkProbe.TryCreateDirectoryLink(link, real))
             throw new SkipTestException("Directory symlink/junction creation is not available in this environment.");
 
         _ = NodeExceptionAssert.For<IOException>().Throws(
@@ -78,7 +78,7 @@ public sealed class DirectorySymlinkChainTests : IsolatedStorageTestBase
         var parent = Path.Join(basePath, "a", "b");
         _ = Directory.CreateDirectory(parent);
         var link = Path.Join(parent, "leaf");
-        if (!DirectorySymlinkGuardTests.TryCreateDirectoryLink(link, real))
+        if (!DirectoryLinkProbe.TryCreateDirectoryLink(link, real))
             throw new SkipTestException("Directory symlink/junction creation is not available in this environment.");
 
         _ = NodeExceptionAssert.For<IOException>().Throws(link, basePath, static (path, rootPath) => DirectorySymlinkGuard.EnsureNoSymlinksInChain(path, rootPath));

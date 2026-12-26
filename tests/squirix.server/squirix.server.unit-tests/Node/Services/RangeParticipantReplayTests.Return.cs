@@ -14,7 +14,7 @@ using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
 using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
 
 namespace Squirix.Server.UnitTests.Node.Services;
@@ -40,7 +40,7 @@ public sealed partial class RangeParticipantReplayTests
         await using var registry = Registry(root);
         var (log, state) = await StageValuesAsync(registry, view.Payload, token);
         var activation = RangeTransferRecord.Decode((await log.ReadEntriesAsync(4, 1, token)).Entries[0].PayloadSpan);
-        var publish = activation with { Step = RangeTransferStep.Publish, Position = new(5, 2), Publication = new(10, 3) };
+        var publish = activation with { Step = RangeTransferStep.Publish, Position = new HandoffLogPosition(5, 2), Publication = new HandoffLogPosition(10, 3) };
         var first = RangePartitioner.Hash("first") < RangePartitioner.Hash("second") ? "first" : "second";
         var last = string.Equals(first, "first", StringComparison.Ordinal) ? "second" : "first";
         var absent = MissingKey(first);
@@ -106,18 +106,18 @@ public sealed partial class RangeParticipantReplayTests
         };
         var fence = new RangeTransferRecord(
             RangeHandoffProof.Identity(ClusterId, reverse),
-            new(6, 2),
+            new HandoffLogPosition(6, 2),
             RangeTransferStep.Freeze,
-            new(6, 2),
+            new HandoffLogPosition(6, 2),
             0,
             ReplicaTargetStageDigest.Empty);
         var retire = fence with
         {
             Step = RangeTransferStep.Retire,
-            Position = new(7, 2),
-            Seal = new(30, 4),
-            Decision = new(13, 3),
-            Publication = new(14, 3),
+            Position = new HandoffLogPosition(7, 2),
+            Seal = new HandoffLogPosition(30, 4),
+            Decision = new HandoffLogPosition(13, 3),
+            Publication = new HandoffLogPosition(14, 3),
         };
         var forward = state.Ranges!.Metadata.Decisions[0] with
         {
@@ -125,7 +125,7 @@ public sealed partial class RangeParticipantReplayTests
             Published = 10,
             PublicationTerm = 3,
             Released = 11,
-            Cleanup = new(3, 2),
+            Cleanup = new HandoffLogPosition(3, 2),
         };
         var back = new RangeDecision(
             reverse,
@@ -135,7 +135,7 @@ public sealed partial class RangeParticipantReplayTests
             activation.Digest,
             13,
             false,
-            new(31, 4),
+            new HandoffLogPosition(31, 4),
             14,
             published ? null : retire.Position,
             published ? 0UL : 15UL,

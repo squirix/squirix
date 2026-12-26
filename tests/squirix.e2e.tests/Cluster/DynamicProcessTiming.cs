@@ -14,9 +14,9 @@ internal sealed class DynamicProcessTiming : IDisposable
     private long _since;
     private string? _phase;
 
-    internal DynamicProcessTiming(DynamicProcessTests.Scenario scenario, int replicas)
+    internal DynamicProcessTiming(DynamicProcessScenario.Scenario scenario, int replicas)
     {
-        var name = scenario == DynamicProcessTests.Scenario.RespHandoff ? "RESP" : Enum.GetName(scenario) ?? "Unknown";
+        var name = scenario == DynamicProcessScenario.Scenario.RespHandoff ? "RESP" : Enum.GetName(scenario) ?? "Unknown";
         _label = string.Create(CultureInfo.InvariantCulture, $"{name} RF{replicas}");
         Begin("cluster startup");
     }

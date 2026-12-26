@@ -288,7 +288,7 @@ public sealed class ReplicaLogCodecTests : ServerUnitTestBase
         _ = await Assert.That(codec.Decode(bytes, position).OperationId).IsEqualTo(mutation.OperationId);
         _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(bytes)).IsNull();
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((codec, mutation, position), static state => _ = state.codec.Decode(ReplicaLogCodec.Encode(in state.mutation), state.position));
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((codec, bytes), static state => _ = state.codec.Decode(state.bytes, new(1, 3)));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((codec, bytes), static state => _ = state.codec.Decode(state.bytes, new HandoffLogPosition(1, 3)));
         var next = codec with { Route = route with { Epoch = 2 } };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((next, bytes, position), static state => _ = state.next.Decode(state.bytes, state.position));
         var outside = codec with { Route = route with { End = 1 } };

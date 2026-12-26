@@ -12,8 +12,8 @@ using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantReplayTests;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
+using static Squirix.Server.UnitTests.Node.Services.RangeReplaySetup;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
@@ -45,7 +45,7 @@ public sealed partial class RangeParticipantTransferTests
                 var part = bytes.AsMemory(offset, Math.Min(HandoffFields.ImageChunkBytes, bytes.Length - offset));
                 var chunk = new RangeTransferRecord(
                     Identity,
-                    new(Convert.ToUInt64(count) + 2, 2),
+                    new HandoffLogPosition(Convert.ToUInt64(count) + 2, 2),
                     RangeTransferStep.Chunk,
                     Cut,
                     count,
@@ -71,7 +71,7 @@ public sealed partial class RangeParticipantTransferTests
         _ = await Assert.That(prefix.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(seal);
         _ = await Assert.That(prefix.ForkReplay().Pins(2)).IsTrue();
         _ = await Assert.That(durable.Idempotency.HasUnresolvedThrough(seal.Position.Index)).IsFalse();
-        var activation = seal with { Position = new(seal.Position.Index + 1, 3), Step = RangeTransferStep.Activate, Decision = new(8, 3) };
+        var activation = seal with { Position = new HandoffLogPosition(seal.Position.Index + 1, 3), Step = RangeTransferStep.Activate, Decision = new HandoffLogPosition(8, 3) };
         await using var stream = await RangeParticipantStage.OpenAsync(durable, activation, token);
         _ = await Assert.That(stream.Length).IsEqualTo(bytes.LongLength);
         var restored = new byte[bytes.Length];
@@ -87,15 +87,15 @@ public sealed partial class RangeParticipantTransferTests
     {
         using var directory = new TempDirectory("range-stage-abort");
         var bytes = await ExportValuesAsync(token);
-        var chunk = new RangeTransferRecord(Identity, new(2, 2), RangeTransferStep.Chunk, Cut, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
+        var chunk = new RangeTransferRecord(Identity, new HandoffLogPosition(2, 2), RangeTransferStep.Chunk, Cut, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
         var abort = new RangeTransferRecord(
             Identity,
-            new(3, 2),
+            new HandoffLogPosition(3, 2),
             RangeTransferStep.Abort,
             Cut,
             1,
             ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest),
-            Decision: new(8, 3));
+            Decision: new HandoffLogPosition(8, 3));
         var state = Catalog(new RangeDecision(Change, 6));
         await using (var registry = Registry(directory))
         {
@@ -107,9 +107,9 @@ public sealed partial class RangeParticipantTransferTests
             var pending = prefix.ForkReplay().Latest(Identity.Attempt)!;
             _ = await Assert.That((pending.Step, pending.Sequence)).IsEqualTo((RangeTransferStep.Chunk, 1));
             _ = await Assert.That(pending.Seal).IsNull();
-            await RejectAsync(chunk with { Position = new(3, 2), Sequence = 2 });
-            await RejectAsync(chunk with { Position = new(3, 2), Sequence = 1, Freeze = new(2, 3) });
-            await RejectAsync(new RangeTransferRecord(Identity, new(3, 2), RangeTransferStep.Seal, Cut, 1, ReplicaTargetStageDigest.Empty, Seal: new(3, 2)));
+            await RejectAsync(chunk with { Position = new HandoffLogPosition(3, 2), Sequence = 2 });
+            await RejectAsync(chunk with { Position = new HandoffLogPosition(3, 2), Sequence = 1, Freeze = new HandoffLogPosition(2, 3) });
+            await RejectAsync(new RangeTransferRecord(Identity, new HandoffLogPosition(3, 2), RangeTransferStep.Seal, Cut, 1, ReplicaTargetStageDigest.Empty, Seal: new HandoffLogPosition(3, 2)));
             state = Catalog(new RangeDecision(Change, 6, Decision: 8, Aborted: true, DecisionTerm: 3));
             var closed = await ApplyStageAsync(log, participant, abort, token);
             _ = await Assert.That(closed.Used).IsEqualTo(closed.Retained);
@@ -128,11 +128,11 @@ public sealed partial class RangeParticipantTransferTests
         var restored = (await successor.RestoreAsync(durable, 3, token))!;
         _ = await Assert.That(restored.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(abort);
         _ = await Assert.That(restored.ForkReplay().Pins(3)).IsFalse();
-        var late = chunk with { Position = new(4, 2) };
+        var late = chunk with { Position = new HandoffLogPosition(4, 2) };
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((restored, late), static input => input.restored.ForkReplay().Append(input.late.Encode(), input.late.Position));
         var retry = Change with { Attempt = Guid.NewGuid() };
         var ranges = state.Ranges!;
-        state = state with { Ranges = ranges with { Metadata = ranges.Metadata with { Decisions = [.. ranges.Metadata.Decisions, new(retry, 9)] } } };
+        state = state with { Ranges = ranges with { Metadata = ranges.Metadata with { Decisions = [.. ranges.Metadata.Decisions, new RangeDecision(retry, 9)] } } };
         var next = await ApplyStageAsync(durable, successor, late with { Identity = RangeHandoffProof.Identity(ClusterId, retry) }, token);
         _ = await Assert.That(next.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(abort);
         _ = await Assert.That(next.ForkReplay().Latest(retry.Attempt)?.Sequence).IsEqualTo(1);
@@ -149,19 +149,19 @@ public sealed partial class RangeParticipantTransferTests
         var partial = RangeHandoffProof.Identity(ClusterId, change);
         var seal = new RangeTransferRecord(
             partial,
-            new(2, 2),
+            new HandoffLogPosition(2, 2),
             RangeTransferStep.Seal,
             Cut,
             0,
             ReplicaTargetStageDigest.Empty,
-            Seal: new(2, 2));
-        var activate = seal with { Step = RangeTransferStep.Activate, Position = new(3, 2), Decision = new(8, 3) };
-        var publish = activate with { Step = RangeTransferStep.Publish, Position = new(4, 2), Publication = new(10, 3) };
+            Seal: new HandoffLogPosition(2, 2));
+        var activate = seal with { Step = RangeTransferStep.Activate, Position = new HandoffLogPosition(3, 2), Decision = new HandoffLogPosition(8, 3) };
+        var publish = activate with { Step = RangeTransferStep.Publish, Position = new HandoffLogPosition(4, 2), Publication = new HandoffLogPosition(10, 3) };
         var image = Image(Target) with
         {
             Applied = publish.Position,
             History = [seal.Encode(), activate.Encode(), publish.Encode()],
-            Floors = [new(0, (UInt128)RangePartitioner.Hash("gone") + 1, -1)],
+            Floors = [new RangeRejectionFloor(0, (UInt128)RangePartitioner.Hash("gone") + 1, -1)],
         };
         var decision = new RangeDecision(
             change,

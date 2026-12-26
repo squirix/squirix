@@ -25,7 +25,7 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
+using static Squirix.Server.IntegrationTests.Support.CatalogTestHost;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -87,12 +87,12 @@ public sealed partial class CatalogSourceHandoffHostingTests
             await VerifyWriteAsync(client, liveKey, token);
             var deadline = await HandoffExpiry.SeedAsync(fast.App, client, token);
             var leader = metadataFirst ? first : second;
-            await CatalogHandoffElectionHostingTests.AbortExpiryAsync((leader.App, leader.Uri, metadata), owner, destination, liveKey, client, compare => HandoffExpiry.ProbeFrozenAsync(fast.App, client, compare, token), token);
+            await CatalogHandoffHost.AbortExpiryAsync((leader.App, leader.Uri, metadata), owner, destination, liveKey, client, compare => HandoffExpiry.ProbeFrozenAsync(fast.App, client, compare, token), token);
             var index = await HandoffExpiry.ExposeMissAsync((fast.App, slow.App), source, client, deadline, token);
             var revision = await MoveAsync((leader.App, leader.Uri, metadata), (source, target), fast.App, owner, destination, token);
             using var moved = CreateBinaryChannel(slow.Uri);
             await VerifyBeforeDeadlineAsync(slow.App, new CacheWireClient(moved), liveKey, deadline, token);
-            await CatalogRespDiscoveryHostingTests.WaitForSharedPrefixAsync(slow.App.Services, fast.App.Services, target.GroupId, token);
+            await CatalogPrefixBarrier.WaitForSharedPrefixAsync(slow.App.Services, fast.App.Services, target.GroupId, token);
             var elected = await ElectAsync(target, fast.App, network, token);
             await WaitCatalogAsync(elected, revision, token);
             using var resumed = CreateBinaryChannel(fast.Uri);
@@ -140,7 +140,7 @@ public sealed partial class CatalogSourceHandoffHostingTests
             clock.SetOffset(TimeSpan.FromMinutes(6));
             try
             {
-                var id = await CatalogHandoffElectionHostingTests.MoveRangeAsync(
+                var id = await CatalogHandoffHost.MoveRangeAsync(
                     leader.App, leader.Address, leader.Committer, owner, destination, token);
                 var complete = leader.App.Services.Require<CatalogHostState>().Current!;
                 var proof = RangeHandoffProof.Find(complete, id);

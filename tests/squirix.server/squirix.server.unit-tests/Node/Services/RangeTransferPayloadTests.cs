@@ -126,8 +126,8 @@ public sealed partial class RangeTransferPayloadTests
         var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11, deadline);
         var original = new ReplicaEntryOrigin(source, 5);
         await PutAsync(key, original);
-        _ = await Assert.That(await payload.PrepareAsync(interval, new(4, 1), token)).IsNull();
-        _ = await Assert.That(await payload.PrepareAsync(interval, new(6, 2), token)).IsNotNull();
+        _ = await Assert.That(await payload.PrepareAsync(interval, new HandoffLogPosition(4, 1), token)).IsNull();
+        _ = await Assert.That(await payload.PrepareAsync(interval, new HandoffLogPosition(6, 2), token)).IsNotNull();
         await using var stream = new MemoryStream();
         var length = await payload.ExportAsync(freeze, () => pin, stream, token);
         await VerifyLimitsAsync(payload, freeze, pin, length, token);
@@ -135,13 +135,13 @@ public sealed partial class RangeTransferPayloadTests
         var manifest = await RangeTransferChunks.SendAsync(freeze, stream, length, static (_, _, _, _) => ValueTask.CompletedTask, token);
         var activate = new RangeTransferRecord(
             interval,
-            new(3, 2),
+            new HandoffLogPosition(3, 2),
             RangeTransferStep.Activate,
             position,
             manifest.Count,
             manifest.Digest,
-            Seal: new(2, 2),
-            Decision: new(16, 3));
+            Seal: new HandoffLogPosition(2, 2),
+            Decision: new HandoffLogPosition(16, 3));
         await PutAsync(gone, new ReplicaEntryOrigin(target, 1));
         await RejectInvalidActivationAsync(payload, manifest, activate, stream, token);
         _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)!.ReplicaOrigin).IsEqualTo(original);
@@ -176,9 +176,9 @@ public sealed partial class RangeTransferPayloadTests
             1)
         { RoutingKey = Encoding.UTF8.GetBytes("gone") };
         var grant = new RangeGrantState("cache", 1, 10, 5, 5, 1, []);
-        var image = new RangeGroupImage(interval.Cluster, source, 1, position, [route], [new(0, route.End, 4)], [receipt], [freeze.Encode()])
+        var image = new RangeGroupImage(interval.Cluster, source, 1, position, [route], [new RangeRejectionFloor(0, route.End, 4)], [receipt], [freeze.Encode()])
         {
-            Quota = new(10, 5),
+            Quota = new RangeQuotaShare(10, 5),
             Grants = [grant with { Keys = grant.Keys.Add("kept") }],
         };
         image = RangeOccupiedCharges.Source(image, freeze);
@@ -262,7 +262,7 @@ public sealed partial class RangeTransferPayloadTests
         _ = await Assert.That(result.Floors[0].Issued).IsEqualTo(4L);
         _ = await Assert.That(result.SourceGrants[0].Units).IsEqualTo(1);
         _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(gone, token)).IsNull();
-        var retire = activate with { Position = new(8, 2), Step = RangeTransferStep.Retire, Publication = new(17, 3) };
+        var retire = activate with { Position = new HandoffLogPosition(8, 2), Step = RangeTransferStep.Retire, Publication = new HandoffLogPosition(17, 3) };
         await payload.RetireAsync(retire, current => current == retire, token);
         var restored = harness.Physical.RawReader.GetEntryRaw(key, token)!;
         _ = await Assert.That(restored.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(target, 3));

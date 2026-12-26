@@ -6,7 +6,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.Hosting;
-using TUnit.Core.Exceptions;
+using SkipTestException = TUnit.Core.Exceptions.SkipTestException;
 
 namespace Squirix.Server.IntegrationTests.Support;
 
@@ -30,7 +30,7 @@ internal static class ReplicaGroupFollowers
     /// <param name="owner">The group owner.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>An asynchronous operation.</returns>
-    /// <exception cref="System.TimeoutException">The owner did not verify every replica slot within the bound.</exception>
+    /// <exception cref="TimeoutException">The owner did not verify every replica slot within the bound.</exception>
     /// <remarks>
     /// The owner probes its followers once at start with a short real-time budget that also covers the first TLS handshake; a probe that
     /// loses that race is not retried by a write, only by this verification.
@@ -48,7 +48,7 @@ internal static class ReplicaGroupFollowers
         }
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new System.TimeoutException($"The owner did not verify every replica slot within {VerificationBound}; last verdict {verdict}.", exception);
+            throw new TimeoutException($"The owner did not verify every replica slot within {VerificationBound}; last verdict {verdict}.", exception);
         }
     }
 

@@ -32,7 +32,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
     private readonly TrackedConnections _connections;
     private readonly (TimeSpan Timeout, TimeProvider Clock) _dial;
     private readonly (byte[] Bytes, bool IsDigest) _fingerprint;
-    private readonly (PeerLane Regular, PeerLane Delegated, PeerLane Transfer) _lanes = (new(PeerFrames.MaxInFlight), new(1), new(1));
+    private readonly (PeerLane Regular, PeerLane Delegated, PeerLane Transfer) _lanes = (new PeerLane(PeerFrames.MaxInFlight), new PeerLane(1), new PeerLane(1));
     private readonly CancellationTokenSource _shutdown = new();
     private readonly string _peer;
     private readonly Func<CancellationToken, ValueTask<EndPoint>>? _resolveEndpoint;

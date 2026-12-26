@@ -6,11 +6,11 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Testing;
-using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using static Squirix.Server.Node.Services.RangeBatchScheduler;
+using static Squirix.Server.UnitTests.Node.Services.RangeBatchSetup;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
@@ -78,7 +78,7 @@ public sealed class RangeBatchSchedulerTests
     public async Task RecoveryKeepsCapacityAtSaturation()
     {
         var pressure = HandoffPressure.None;
-        var host = new RangeHostWork(_ => new(pressure), new FakeTimeProvider());
+        var host = new RangeHostWork(_ => new CatalogHandoffLoad.Sample(pressure), new FakeTimeProvider());
         using var first = host.AcquireStage();
         using var second = host.AcquireStage();
         _ = await Assert.That(first).IsNotNull();
@@ -114,7 +114,7 @@ public sealed class RangeBatchSchedulerTests
         var state = Catalog();
         var ranges = state.Ranges!;
         var budget = ranges.Metadata.Budget!;
-        var host = budget.Hosts[1] with { Reserved = new(0, 71, 0, 0, 0) };
+        var host = budget.Hosts[1] with { Reserved = new RangePlacementResources(0, 71, 0, 0, 0) };
         budget = budget with { Hosts = budget.Hosts.SetItem(1, host) };
         state = state with { Ranges = ranges with { Metadata = ranges.Metadata with { Budget = budget } } };
         var first = Candidate(state, 0, 1);
@@ -144,7 +144,7 @@ public sealed class RangeBatchSchedulerTests
         _ = await Assert.That(parallel.Ranges!.Metadata.Decisions.Length).IsEqualTo(2);
         _ = await Assert.That(Reserve(parallel, reverse).Revision).IsEqualTo(parallel.Revision);
         var change = pending.Ranges!.Metadata.Decisions[0].Change;
-        var aborted = RangeDecisionLedger.Apply(pending, new(RangeCatalogAction.Abort, pending.Revision, change), pending.Revision + 1, 3);
+        var aborted = RangeDecisionLedger.Apply(pending, new RangeCatalogCommand(RangeCatalogAction.Abort, pending.Revision, change), pending.Revision + 1, 3);
         _ = await Assert.That(aborted.Ranges!.Metadata.Decisions[0].Aborted).IsTrue();
         _ = await Assert.That(Reserve(aborted, reverse).Revision).IsEqualTo(aborted.Revision);
         var successor = new RangeBatchScheduler(TimeProvider.System);
@@ -153,7 +153,7 @@ public sealed class RangeBatchSchedulerTests
 
         var cleaned = RangeDecisionLedger.Apply(
             aborted,
-            new(RangeCatalogAction.Release, aborted.Revision, change, Decision: aborted.Revision, Cleanup: new(4, 2)),
+            new RangeCatalogCommand(RangeCatalogAction.Release, aborted.Revision, change, Decision: aborted.Revision, Cleanup: new HandoffLogPosition(4, 2)),
             aborted.Revision + 1,
             3);
         _ = await Assert.That(Reserve(cleaned, reverse).Revision).IsEqualTo(cleaned.Revision + 1);
@@ -347,11 +347,11 @@ public sealed class RangeBatchSchedulerTests
         _ = await Assert.That(await Driver().AdvanceAsync(state, [first], token)).IsTrue();
         var change = state.Ranges!.Metadata.Decisions[0].Change;
         _ = await Assert.That(change.Through).IsEqualTo(cursor);
-        _ = Apply(new(RangeCatalogAction.Commit, state.Revision, change, new(3, 2), new(5, 2), new string('a', 64)));
+        _ = Apply(new RangeCatalogCommand(RangeCatalogAction.Commit, state.Revision, change, new HandoffLogPosition(3, 2), new HandoffLogPosition(5, 2), new string('a', 64)));
         var decision = state.Revision;
-        _ = Apply(new(RangeCatalogAction.Publish, state.Revision, change, Decision: decision, Applied: new(6, 2)));
+        _ = Apply(new RangeCatalogCommand(RangeCatalogAction.Publish, state.Revision, change, Decision: decision, Applied: new HandoffLogPosition(6, 2)));
         _ = await Assert.That(RangeHandoffWorker.Pending(state)[0].Phase).IsEqualTo(Phase.Decided);
-        _ = Apply(new(RangeCatalogAction.Release, state.Revision, change, Decision: decision, Cleanup: new(4, 2)));
+        _ = Apply(new RangeCatalogCommand(RangeCatalogAction.Release, state.Revision, change, Decision: decision, Cleanup: new HandoffLogPosition(4, 2)));
         var work = RangeHandoffWorker.Pending(state);
         _ = await Assert.That(work.Count).IsEqualTo(1);
         _ = await Assert.That(work[0].Phase).IsEqualTo(Phase.Continuation);
@@ -368,7 +368,7 @@ public sealed class RangeBatchSchedulerTests
 
         RangeHandoffDriver Driver()
         {
-            return new(new RangeBatchScheduler(TimeProvider.System), "a", peers);
+            return new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), "a", peers);
         }
 
         CatalogCheckpoint Apply(RangeCatalogCommand command)
@@ -377,85 +377,14 @@ public sealed class RangeBatchSchedulerTests
         }
     }
 
-    internal static Lease Take(RangeBatchScheduler scheduler, CatalogCheckpoint state, params Work[] candidates) =>
-        scheduler.TryAcquire(state, candidates, "a", out var lease) ? lease : throw new InvalidOperationException("No permit.");
-
-    internal static Work Candidate(CatalogCheckpoint state, int source, int target)
-    {
-        var routes = state.Ranges!.Routes;
-        var parent = routes[source];
-        return new Work(
-            new(
-                state.ClusterId,
-                Guid.NewGuid(),
-                Guid.NewGuid(),
-                parent,
-                parent.Start,
-                parent.End,
-                routes[target].Owner,
-                1,
-                1,
-                null,
-                null),
-            Phase.Fresh);
-    }
-
-    internal static CatalogCheckpoint Reserve(CatalogCheckpoint state, Work work)
-    {
-        var id = work.Identity;
-        var successor = id.Parent with { Id = Guid.NewGuid(), Owner = id.Target, Epoch = 2 };
-        var change = new RangeChange(id.Plan, id.Attempt, 1, 1, [id.Parent], [successor]);
-        return RangeDecisionLedger.Apply(state, new(RangeCatalogAction.Reserve, state.Revision, change), state.Revision + 1, 3);
-    }
-
-    internal static CatalogCheckpoint Catalog()
-    {
-        var cluster = Guid.NewGuid();
-        var hosts = ImmutableArray.CreateBuilder<RangePlacementBudgetHost>();
-        var members = ImmutableArray.CreateBuilder<CatalogAdmission>();
-        foreach (var name in new[] { "a", "b", "c", "d", "e", "f" })
-        {
-            var node = new CatalogNodeIdentity(
-                name,
-                Guid.NewGuid(),
-                new Uri($"https://{name}.example:5100"),
-                new Uri($"https://{name}.example:6100"),
-                new Uri($"rediss://{name}.example:7100"));
-            members.Add(new(node, members.Count < 3 ? Guid.Empty : Guid.NewGuid(), members.Count < 3 ? 1UL : ulong.CreateChecked(members.Count)));
-            hosts.Add(new(name, node.Incarnation, name, name, true, 64, 32, new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1)));
-        }
-
-        var membership = new CatalogMembership(cluster, 5, members.ToImmutable(), true);
-        var groups = ImmutableArray.CreateBuilder<CatalogGroupPlacement>();
-        var routes = ImmutableArray.CreateBuilder<RangeRoute>();
-        for (var i = 0; i < 5; i++)
-        {
-            ImmutableArray<string> voters = i < 3 ? ["a", "b", "c"] : ["d", "e", "f"];
-            var plan = new CatalogGroupPlan(Guid.NewGuid(), Guid.NewGuid(), voters[0], voters);
-            var revision = ulong.CreateChecked(6 + (i * 2));
-            groups.Add(new(plan, revision, new(plan.GroupId, plan.OperationId, 2, 2, 1), revision + 1));
-            routes.Add(new(Guid.NewGuid(), ulong.CreateChecked(i), i == 4 ? RangeBoundaryCodec.EndOfSpace : ulong.CreateChecked(i + 1), plan.GroupId, 1));
-        }
-
-        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 4), [], [], [])
-        {
-            Budget = new RangePlacementBudget(1, 3, 256, 3, 2, hosts.ToImmutable()),
-        };
-        return new CatalogCheckpoint(cluster, 16, membership)
-        {
-            Groups = new CatalogGroupDirectory(groups.ToImmutable(), membership, 16),
-            Ranges = new RangeCatalogState(16, routes.ToImmutable(), metadata),
-        };
-    }
-
     private static CatalogCheckpoint PublishCursor(CatalogCheckpoint state, out RangePlacementIntent intent)
     {
         var ranges = state.Ranges!;
         var budget = ranges.Metadata.Budget!;
         var hosts = budget.Hosts.ToBuilder();
         for (var i = 0; i < hosts.Count; i++)
-            hosts[i] = hosts[i] with { Foreground = new(100, 1, 200, 1) };
-        var policy = ranges.Metadata.Policy with { Execution = new(false, false, true, false, false) };
+            hosts[i] = hosts[i] with { Foreground = new RangeForegroundBudget(100, 1, 200, 1) };
+        var policy = ranges.Metadata.Policy with { Execution = new RangePlacementExecution(false, false, true, false, false) };
         var metadata = ranges.Metadata with { Policy = policy, Budget = budget with { Hosts = hosts.ToImmutable() } };
         state = state with { Ranges = ranges with { Metadata = metadata } };
         var first = Candidate(state, 4, 0);
@@ -480,11 +409,11 @@ public sealed class RangeBatchSchedulerTests
         state = new RangePlacementIntentCommand(state.Revision, intent).Apply(state, state.Revision + 1);
         var next = id.Parent with { Id = Guid.NewGuid(), Owner = id.Target, Epoch = 2 };
         var change = new RangeChange(id.Plan, id.Attempt, 1, 1, [id.Parent], [next]) { Through = HandoffBoundary.FromKey("cache", "first"u8) };
-        Apply(new(RangeCatalogAction.Reserve, state.Revision, change));
-        Apply(new(RangeCatalogAction.Commit, state.Revision, change, new(3, 2), new(5, 2), new string('a', 64)));
+        Apply(new RangeCatalogCommand(RangeCatalogAction.Reserve, state.Revision, change));
+        Apply(new RangeCatalogCommand(RangeCatalogAction.Commit, state.Revision, change, new HandoffLogPosition(3, 2), new HandoffLogPosition(5, 2), new string('a', 64)));
         var decision = state.Revision;
-        Apply(new(RangeCatalogAction.Publish, state.Revision, change, Decision: decision, Applied: new(6, 2)));
-        Apply(new(RangeCatalogAction.Release, state.Revision, change, Decision: decision, Cleanup: new(4, 2)));
+        Apply(new RangeCatalogCommand(RangeCatalogAction.Publish, state.Revision, change, Decision: decision, Applied: new HandoffLogPosition(6, 2)));
+        Apply(new RangeCatalogCommand(RangeCatalogAction.Release, state.Revision, change, Decision: decision, Cleanup: new HandoffLogPosition(4, 2)));
         return state;
 
         void Apply(RangeCatalogCommand command)

@@ -99,10 +99,10 @@ public sealed class OwnerRouterAttemptBudgetTests
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Entry, default) { OnWait = Spend(clock, EntryWait), AfterWait = new LeaderRoute(FirstMember, 2) };
-        var attempts = new OwnerRouterRerouteTests.Attempts(new ServerCallException(FrameStatus.FailedPrecondition, RefusalCodes.StaleTerm));
+        var attempts = new RerouteAttempts.Attempts(new ServerCallException(FrameStatus.FailedPrecondition, RefusalCodes.StaleTerm));
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.LeaderChangedDetail);
         _ = await Assert.That(Describe(table.Waits)).IsEqualTo(Times(LeaderWait, LeaderWait - EntryWait));
@@ -115,10 +115,10 @@ public sealed class OwnerRouterAttemptBudgetTests
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Entry, default) { OnWait = Spend(clock), AfterWait = new LeaderRoute(FirstMember, 2) };
-        var attempts = new OwnerRouterRerouteTests.Attempts(new ServerCallException(FrameStatus.FailedPrecondition, RefusalCodes.StaleTerm));
+        var attempts = new RerouteAttempts.Attempts(new ServerCallException(FrameStatus.FailedPrecondition, RefusalCodes.StaleTerm));
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.LeaderChangedDetail);
         _ = await Assert.That(Describe(table.Waits)).IsEqualTo(Times(LeaderWait));
@@ -133,10 +133,10 @@ public sealed class OwnerRouterAttemptBudgetTests
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Entry, default) { Served = false };
         var refusal = ServerOpContract.NoLeaderAuthority();
-        var attempts = new OwnerRouterRerouteTests.Attempts(refusal) { OnAttempt = () => clock.Advance(LeaderWait) };
+        var attempts = new RerouteAttempts.Attempts(refusal) { OnAttempt = () => clock.Advance(LeaderWait) };
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(failure).IsSameReferenceAs(refusal);
         _ = await Assert.That(attempts.Targets.Count).IsEqualTo(1);
@@ -148,10 +148,10 @@ public sealed class OwnerRouterAttemptBudgetTests
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Entry, default) { Served = false };
-        var attempts = new OwnerRouterRerouteTests.Attempts(ServerOpContract.NoLeaderAuthority()) { OnAttempt = () => clock.Advance(EarlyRefusal) };
+        var attempts = new RerouteAttempts.Attempts(ServerOpContract.NoLeaderAuthority()) { OnAttempt = () => clock.Advance(EarlyRefusal) };
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
 
-        _ = await attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline);
+        _ = await attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline);
 
         _ = await Assert.That(attempts.Targets.Count).IsEqualTo(2);
         _ = await Assert.That(attempts.Remaining[1]).IsEqualTo(RpcAttemptTimeout.PerAttempt - EarlyRefusal);
@@ -167,11 +167,11 @@ public sealed class OwnerRouterAttemptBudgetTests
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Entry, new LeaderRoute(FirstMember, 2));
-        var attempts = new OwnerRouterRerouteTests.Attempts();
+        var attempts = new RerouteAttempts.Attempts();
         var caller = TimeSpan.FromMilliseconds(deadlineMilliseconds);
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + caller, clock);
 
-        _ = await attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline);
+        _ = await attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline);
 
         _ = await Assert.That(Describe(attempts.Remaining)).IsEqualTo(Times(TimeSpan.FromMilliseconds(forwardMilliseconds)));
     }
@@ -182,12 +182,12 @@ public sealed class OwnerRouterAttemptBudgetTests
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Entry, new LeaderRoute(FirstMember, 2)) { AfterRefute = new LeaderRoute(Entry, 3) };
-        var attempts = new OwnerRouterRerouteTests.Attempts(new ServerCallException(FrameStatus.FailedPrecondition, RefusalCodes.StaleTerm));
+        var attempts = new RerouteAttempts.Attempts(new ServerCallException(FrameStatus.FailedPrecondition, RefusalCodes.StaleTerm));
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
 
-        _ = await attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline);
+        _ = await attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline);
 
-        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo($"{FirstMember},{OwnerRouterRerouteTests.Attempts.Local}");
+        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo($"{FirstMember},{RerouteAttempts.Attempts.Local}");
         _ = await Assert.That(Describe(attempts.Remaining)).IsEqualTo(Times(RpcAttemptTimeout.PerAttempt, ClientOperationDeadline));
     }
 
@@ -197,10 +197,10 @@ public sealed class OwnerRouterAttemptBudgetTests
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Entry, new LeaderRoute(Entry, 2));
-        var attempts = new OwnerRouterRerouteTests.Attempts();
+        var attempts = new RerouteAttempts.Attempts();
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
 
-        _ = await attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline);
+        _ = await attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline);
 
         _ = await Assert.That(Describe(attempts.Remaining)).IsEqualTo(Times(ClientOperationDeadline));
     }
@@ -213,10 +213,10 @@ public sealed class OwnerRouterAttemptBudgetTests
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Entry, default) { Served = false };
         var expired = new ServerCallException(FrameStatus.DeadlineExceeded, "Deadline Exceeded");
-        var attempts = new OwnerRouterRerouteTests.Attempts(expired) { OnAttempt = () => clock.Advance(LateForwardSpent) };
+        var attempts = new RerouteAttempts.Attempts(expired) { OnAttempt = () => clock.Advance(LateForwardSpent) };
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ClientOperationDeadline, clock);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(failure).IsSameReferenceAs(expired);
         _ = await Assert.That(attempts.Targets.Count).IsEqualTo(1);
@@ -229,9 +229,9 @@ public sealed class OwnerRouterAttemptBudgetTests
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Entry, new LeaderRoute(FirstMember, 2));
-        var attempts = new OwnerRouterRerouteTests.Attempts();
+        var attempts = new RerouteAttempts.Attempts();
 
-        _ = await attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, false, clock));
+        _ = await attempts.RunAsync(RerouteAttempts.CreateRouter(table, false, clock));
 
         _ = await Assert.That(Describe(attempts.Remaining)).IsEqualTo(Times(RpcAttemptTimeout.PerAttempt));
     }
@@ -243,7 +243,7 @@ public sealed class OwnerRouterAttemptBudgetTests
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Entry, default);
-        var attempts = new OwnerRouterRerouteTests.Attempts();
+        var attempts = new RerouteAttempts.Attempts();
         var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + OverriddenDeadline, clock);
 
         var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(Entry, table, false, clock, OverriddenLeaderWait), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);

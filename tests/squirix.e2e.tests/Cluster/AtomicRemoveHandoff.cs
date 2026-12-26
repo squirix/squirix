@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
 using Squirix.E2ETests.Fixtures;
+using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit;
 using Squirix.Transport;
 using TUnit.Assertions;
@@ -40,7 +41,10 @@ internal sealed class AtomicRemoveHandoff
         var verified = new AtomicRemoveHandoff(first, keys);
         var rejected = verified._history.Begin();
         var rejection = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException, int>(
-            new(first.RemoveManyAtomicAsync([keys[0], Outside], token)), TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            new ValueTask<int>(first.RemoveManyAtomicAsync([keys[0], Outside], token)),
+            TimeSpan.FromSeconds(10),
+            TimeProvider.System,
+            token);
         _ = await Assert.That(rejection.StatusCode).IsEqualTo(CacheTransportStatusCode.FailedPrecondition);
         verified._history.End(rejected, AtomicRemoveHistory.Action.Rejected, 0);
         _ = await Assert.That((await first.GetValueAsync(keys[0], token)).Value).IsEqualTo(1L);
@@ -101,11 +105,10 @@ internal sealed class AtomicRemoveHandoff
         return removed;
     }
 
-    private Task<CacheValueResult<long>> ReadAsync(string key, CancellationToken token) =>
-        Eventually.SucceedsAsync(
-            (Cache: _cache, Key: key),
-            static (state, stopping) => state.Cache.GetValueAsync(state.Key, stopping),
-            TimeSpan.FromSeconds(20),
-            [],
-            token);
+    private Task<CacheValueResult<long>> ReadAsync(string key, CancellationToken token) => Eventually.SucceedsAsync(
+        (Cache: _cache, Key: key),
+        static (state, stopping) => state.Cache.GetValueAsync(state.Key, stopping),
+        TimeSpan.FromSeconds(20),
+        [],
+        token);
 }

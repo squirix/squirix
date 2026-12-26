@@ -21,7 +21,7 @@ public sealed class HandoffBatchDiagnosticsTests
             ConnectAttemptTimedOut = true,
         };
         var report = HandoffBatchDiagnostics.Describe(
-            [new(new(true, 12), null), new(new(false, 0), null), new(default, timeout)], true, 1, 2);
+            [new CacheBatchItemResult<CacheValueResult<long>>(new CacheValueResult<long>(true, 12), null), new CacheBatchItemResult<CacheValueResult<long>>(new CacheValueResult<long>(false, 0), null), new CacheBatchItemResult<CacheValueResult<long>>(default, timeout)], true, 1, 2);
         var items = report["items"]!.AsArray();
         _ = await Assert.That(report["phase"]!.GetValue<string>()).IsEqualTo("after-target-exit");
         _ = await Assert.That(items.Count).IsEqualTo(3);
@@ -44,7 +44,7 @@ public sealed class HandoffBatchDiagnosticsTests
             FailedBeforeSubmission = true,
         };
         var report = HandoffBatchDiagnostics.Describe(
-            [new(default, refusal), new(new(true, 11), null), new(new(true, 10), null)], false, 1, 2);
+            [new CacheBatchItemResult<CacheValueResult<long>>(default, refusal), new CacheBatchItemResult<CacheValueResult<long>>(new CacheValueResult<long>(true, 11), null), new CacheBatchItemResult<CacheValueResult<long>>(new CacheValueResult<long>(true, 10), null)], false, 1, 2);
         var failure = report["items"]![0]!["failure"]!;
         _ = await Assert.That(report["phase"]!.GetValue<string>()).IsEqualTo("before-join");
         _ = await Assert.That(failure["detail"]!.GetValue<string>()).IsEqualTo(ClusterNativeRedirect.RouteUnavailable);

@@ -189,7 +189,7 @@ internal static class RangeMergePlanner
                 End = right.Route.End,
                 Epoch = Math.Max(left.Route.Epoch, right.Route.Epoch) + 1,
             };
-            return new(request.PlanId, request.Attempt, left.Configuration, left.Configuration, [left.Route, right.Route], [merged]);
+            return new RangeChange(request.PlanId, request.Attempt, left.Configuration, left.Configuration, [left.Route, right.Route], [merged]);
         }
 
         var (moving, stationary) = projection.Owner == left.Route.Owner ? (right, left) : (left, right);
@@ -197,7 +197,7 @@ internal static class RangeMergePlanner
             return null;
 
         var successor = moving.Route with { Id = request.Successor, Owner = stationary.Route.Owner, Epoch = moving.Route.Epoch + 1 };
-        return new(request.PlanId, request.Attempt, moving.Configuration, stationary.Configuration, [moving.Route], [successor]);
+        return new RangeChange(request.PlanId, request.Attempt, moving.Configuration, stationary.Configuration, [moving.Route], [successor]);
     }
 
     private static bool Fits(in Request request, in TransferCost cost, out long milliseconds)

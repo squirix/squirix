@@ -91,7 +91,7 @@ internal static class RangeGrantLedger
             if (prior != null || !CanReserve(state, metadata, intent))
                 return state;
 
-            records = records.Add(new(intent, position));
+            records = records.Add(new RangeGrantDecision(intent, position));
         }
         else
         {

@@ -92,7 +92,7 @@ public sealed class SquirixPlacementPolicy
     {
         var next = new RangeCatalogPolicy(1, PolicyRevision, ObserveOnly, Paused, Low, High, Concurrency)
         {
-            Execution = new(Leader, Replica, Transfer, Split, Merge),
+            Execution = new RangePlacementExecution(Leader, Replica, Transfer, Split, Merge),
         };
         return ClusterId != current.ClusterId || CatalogRevision != current.Revision || !next.ValidSettings ||
             current.Ranges is not { Revision: > 0 } ranges || ranges.Metadata.Policy.Revision != PolicyRevision

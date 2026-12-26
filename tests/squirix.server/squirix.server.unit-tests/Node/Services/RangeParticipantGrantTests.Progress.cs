@@ -19,8 +19,8 @@ using Squirix.Transport.Wire.Primitives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantMutationTests;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeMutationSetup;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
 using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
 
 namespace Squirix.Server.UnitTests.Node.Services;
@@ -161,13 +161,13 @@ public sealed partial class RangeParticipantGrantTests
             _ = await Assert.That(manifest.Count).IsEqualTo(1);
             var activation = new RangeTransferRecord(
                 freeze.Identity,
-                new(4, 2),
+                new HandoffLogPosition(4, 2),
                 RangeTransferStep.Activate,
                 Cut,
                 manifest.Count,
                 manifest.Digest,
-                Seal: new(3, 2),
-                Decision: new(8, 3));
+                Seal: new HandoffLogPosition(3, 2),
+                Decision: new HandoffLogPosition(8, 3));
             var metadata = await RangeTransferPayload.ReadMetadataAsync(manifest, activation, stream, token);
             _ = await Assert.That(metadata.Receipts.Length).IsEqualTo(0);
             _ = await Assert.That(stream.Position).IsLessThan(stream.Length);

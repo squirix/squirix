@@ -12,14 +12,14 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 /// <summary>Shared factory helpers for <see cref="SquirixReplicationServiceAdapterTests" />.</summary>
 internal static class SquirixReplicationAdapterTestHelpers
 {
-    internal static async Task<SquirixReplicationServiceAdapterTests.AdapterFixture> CreateAdapterAsync(CancellationToken cancellationToken)
+    internal static async Task<ServiceAdapterHost.AdapterFixture> CreateAdapterAsync(CancellationToken cancellationToken)
     {
         var topology = CreateTopology();
         var mtls = new MtlsOptions { InternalListenPort = 6001 };
         var bundle = await MtlsTestCertificateFactory.CreateAsync(cancellationToken);
         var peerCertificate = MtlsTestCertificateFactory.CreatePeerCertificate(bundle.Ca, "node-a");
         var material = MtlsCertificate.Create(peerCertificate, bundle.Ca);
-        return new SquirixReplicationServiceAdapterTests.AdapterFixture(new SquirixReplicationServiceAdapter(topology, mtls, ReplicationPeers.Create(topology, material, TimeProvider.System)), mtls, bundle, peerCertificate, material);
+        return new ServiceAdapterHost.AdapterFixture(new SquirixReplicationServiceAdapter(topology, mtls, ReplicationPeers.Create(topology, material, TimeProvider.System)), mtls, bundle, peerCertificate, material);
     }
 
     internal static TopologyOptions CreateTopology(bool automaticFailoverEnabled = false) =>

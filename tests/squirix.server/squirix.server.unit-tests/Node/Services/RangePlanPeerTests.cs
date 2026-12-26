@@ -50,7 +50,7 @@ public sealed class RangePlanPeerTests
         var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
         var key = new CacheKey("b", "shared");
         inventory.Set(new SlotKey(key.Namespace, key.Key), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("value")).WithReplicaOrigin(new(Parent.Owner, 5));
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("value")).WithReplicaOrigin(new ReplicaEntryOrigin(Parent.Owner, 5));
         await harness.Cache.SetEntryAsync(NewOperationId(), key, entry, null, (true, null), token);
         var receipt = new GroupIdempotencyRecord(
             "a",
@@ -65,7 +65,7 @@ public sealed class RangePlanPeerTests
         {
             RoutingKey = System.Text.Encoding.UTF8.GetBytes("shared"),
         };
-        var image = new RangeGroupImage(Interval.Cluster, Parent.Owner, 1, new(5, 1), [Parent], [new(0, Parent.End, -1)], [receipt], []);
+        var image = new RangeGroupImage(Interval.Cluster, Parent.Owner, 1, new HandoffLogPosition(5, 1), [Parent], [new RangeRejectionFloor(0, Parent.End, -1)], [receipt], []);
         var request = Wire(Frame(Interval));
         _ = await Assert.That(request.IsRequest()).IsTrue();
         var page = await payload.PlanBatchAsync(request.Identity, image, request.MaximumKeys, request.ByteBudget, token);
@@ -87,7 +87,7 @@ public sealed class RangePlanPeerTests
 
         async Task PlanInvalidBatchAsync()
         {
-            _ = await payload.PlanBatchAsync(next.Identity, image with { Applied = new(4, 1) }, 1, next.ByteBudget, token);
+            _ = await payload.PlanBatchAsync(next.Identity, image with { Applied = new HandoffLogPosition(4, 1) }, 1, next.ByteBudget, token);
         }
     }
 

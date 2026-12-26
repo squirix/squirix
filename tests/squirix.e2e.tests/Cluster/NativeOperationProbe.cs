@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using TUnit.Assertions;
@@ -62,7 +63,7 @@ internal static class NativeOperationProbe
 
     private static async Task VerifyBatchAsync(ICache<string> cache, bool dynamicCluster, string key, string other, CancellationToken token)
     {
-        var writes = await cache.SetManyAsync([new(key, "left"), new(other, "right")], cancellationToken: token);
+        var writes = await cache.SetManyAsync([new KeyValuePair<string, string?>(key, "left"), new KeyValuePair<string, string?>(other, "right")], cancellationToken: token);
         _ = await Assert.That(writes.Count).IsEqualTo(2);
         foreach (var write in writes)
             _ = await Assert.That(write.Error == null && write.Result).IsTrue();

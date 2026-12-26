@@ -15,8 +15,8 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantReplayTests;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
+using static Squirix.Server.UnitTests.Node.Services.RangeReplaySetup;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
@@ -44,7 +44,7 @@ public sealed partial class RangeParticipantTransferTests
             1,
             [right],
             [right with { Id = Guid.NewGuid(), Owner = Source.GroupId, Epoch = 2 }]);
-        var freeze = Freeze with { Identity = RangeHandoffProof.Identity(ClusterId, outgoing), Position = new(4, 2), Freeze = new(4, 2) };
+        var freeze = Freeze with { Identity = RangeHandoffProof.Identity(ClusterId, outgoing), Position = new HandoffLogPosition(4, 2), Freeze = new HandoffLogPosition(4, 2) };
         var bytes = await ExportValuesAsync(token);
         var (chunk, seal) = JointStage(incoming, bytes);
         await PrepareJointAsync(directory, members, freeze, chunk, seal, token);
@@ -77,7 +77,7 @@ public sealed partial class RangeParticipantTransferTests
         _ = await Assert.That((await recovered.AdvanceAppliedAsync(6, token)).Success).IsTrue();
         _ = await Assert.That(after.ForkReplay().Latest(incoming.Attempt)).IsEqualTo(seal);
         _ = await Assert.That(after.ForkReplay().Latest(outgoing.Attempt)).IsEqualTo(freeze);
-        var activation = seal with { Step = RangeTransferStep.Activate, Position = new(7, 3), Decision = new(8, 3) };
+        var activation = seal with { Step = RangeTransferStep.Activate, Position = new HandoffLogPosition(7, 3), Decision = new HandoffLogPosition(8, 3) };
         await using var stream = await RangeParticipantStage.OpenAsync(log, activation, token);
         var restored = new byte[bytes.Length];
         await stream.ReadExactlyAsync(restored, token);
@@ -110,10 +110,10 @@ public sealed partial class RangeParticipantTransferTests
         _ = await Assert.That((await original.AdvanceAppliedAsync(3, token)).Success).IsTrue();
         var image = Image(Target) with
         {
-            Applied = new(3, 2),
+            Applied = new HandoffLogPosition(3, 2),
             Configuration = 3,
             Owned = [freeze.Identity.Parent],
-            Floors = [new(freeze.Identity.Start, freeze.Identity.End, -1)],
+            Floors = [new RangeRejectionFloor(freeze.Identity.Start, freeze.Identity.End, -1)],
         };
         IFollowerLog capture = original;
         capture.BindRangeCapture(ClusterId, _ => image.Pack());
@@ -161,7 +161,7 @@ public sealed partial class RangeParticipantTransferTests
     {
         var chunk = new RangeTransferRecord(
             RangeHandoffProof.Identity(ClusterId, incoming),
-            new(5, 2),
+            new HandoffLogPosition(5, 2),
             RangeTransferStep.Chunk,
             Cut,
             0,
@@ -169,12 +169,12 @@ public sealed partial class RangeParticipantTransferTests
             bytes);
         var seal = new RangeTransferRecord(
             chunk.Identity,
-            new(6, 2),
+            new HandoffLogPosition(6, 2),
             RangeTransferStep.Seal,
             Cut,
             1,
             ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest),
-            Seal: new(6, 2));
+            Seal: new HandoffLogPosition(6, 2));
         return (chunk, seal);
     }
 
@@ -187,7 +187,7 @@ public sealed partial class RangeParticipantTransferTests
             Ranges = ranges with
             {
                 Routes = [left, right],
-                Metadata = ranges.Metadata with { Decisions = [new(incoming, 6), new(outgoing, 7)] },
+                Metadata = ranges.Metadata with { Decisions = [new RangeDecision(incoming, 6), new RangeDecision(outgoing, 7)] },
             },
         };
     }

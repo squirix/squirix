@@ -19,7 +19,7 @@ public sealed class OwnerRouterAuthorityWaitTests
 {
     private const string Self = "node-a";
 
-    /// <summary>The leader wait of the routers <see cref="OwnerRouterRerouteTests.CreateRouter" /> builds.</summary>
+    /// <summary>The leader wait of the routers <see cref="RerouteAttempts.CreateRouter" /> builds.</summary>
     private static readonly TimeSpan LeaderWait = TimeSpan.FromSeconds(2);
 
     /// <summary>
@@ -31,12 +31,12 @@ public sealed class OwnerRouterAuthorityWaitTests
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Self, default) { LedWithoutAuthority = true, LedTerm = 3, GrantOnWait = true };
-        var attempts = new OwnerRouterRerouteTests.Attempts();
+        var attempts = new RerouteAttempts.Attempts();
 
-        var answer = await attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, true, clock));
+        var answer = await attempts.RunAsync(RerouteAttempts.CreateRouter(table, true, clock));
 
-        _ = await Assert.That(answer).IsEqualTo(OwnerRouterRerouteTests.Attempts.Local);
-        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo(OwnerRouterRerouteTests.Attempts.Local);
+        _ = await Assert.That(answer).IsEqualTo(RerouteAttempts.Attempts.Local);
+        _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo(RerouteAttempts.Attempts.Local);
         _ = await Assert.That(table.AuthorityWaits.Count == 1 && table.AuthorityWaits[0] == LeaderWait).IsTrue();
     }
 
@@ -46,9 +46,9 @@ public sealed class OwnerRouterAuthorityWaitTests
     public async Task InternalCallWithoutAuthorityIsRefused(CancellationToken cancellationToken)
     {
         var table = new FakeLeaderTable(Self, default) { LedWithoutAuthority = true, LedTerm = 3 };
-        var attempts = new OwnerRouterRerouteTests.Attempts();
+        var attempts = new RerouteAttempts.Attempts();
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(OwnerRouterRerouteTests.CreateRouter(table, true, TimeProvider.System)), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(RerouteAttempts.CreateRouter(table, true, TimeProvider.System)), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That((failure.StatusCode, failure.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
         _ = await Assert.That(table.AuthorityWaits.Count).IsEqualTo(1);
@@ -60,8 +60,8 @@ public sealed class OwnerRouterAuthorityWaitTests
     public async Task InternalCallAfterHigherTermIsNotHeld()
     {
         var table = new FakeLeaderTable(Self, default) { LedWithoutAuthority = true, LedTerm = 3, HighestObservedTerm = 4, GrantOnWait = true };
-        var attempts = new OwnerRouterRerouteTests.Attempts();
-        var router = OwnerRouterRerouteTests.CreateRouter(table, true, TimeProvider.System);
+        var attempts = new RerouteAttempts.Attempts();
+        var router = RerouteAttempts.CreateRouter(table, true, TimeProvider.System);
 
         var failure = NodeExceptionAssert.For<ServerCallException>().Throws((Router: router, Attempts: attempts), static s => _ = s.Attempts.RunAsync(s.Router));
 

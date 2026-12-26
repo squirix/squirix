@@ -3,7 +3,7 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.E2ETests.Fixtures;
+using Squirix.RegisterTestKit;
 using Squirix.Server.TestKit.IO;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -29,18 +29,20 @@ public sealed class RegisterHistoryFileTests
         {
             var begin = history.Begin(writer);
             var (completion, _) = history.End();
-            history.RecordWrite(new RegisterWrite("key", value, 1, 1, value == 1)
-            {
-                Stamp = new RegisterStamp(begin.Client, Guid.CreateVersion7().ToString("N"), begin.Invocation, completion, value == 2 && refused),
-            });
+            history.RecordWrite(
+                new RegisterWrite("key", value, 1, 1, value == 1)
+                {
+                    Stamp = new RegisterStamp(begin.Client, Guid.CreateVersion7().ToString("N"), begin.Invocation, completion, value == 2 && refused),
+                });
         }
 
         var call = history.Begin(reader);
         var (readCompletion, _) = history.End();
-        history.RecordRead(new RegisterRead("key", 1, 1, 2)
-        {
-            Stamp = new RegisterStamp(call.Client, Guid.NewGuid().ToString("N"), call.Invocation, readCompletion, false),
-        });
+        history.RecordRead(
+            new RegisterRead("key", 1, 1, 2)
+            {
+                Stamp = new RegisterStamp(call.Client, Guid.NewGuid().ToString("N"), call.Invocation, readCompletion, false),
+            });
         using var directory = new TempDirectory("history");
         var path = Path.Join(directory, "register.history.json");
         await RegisterHistoryFile.SaveAsync(path, history, token);
@@ -63,18 +65,21 @@ public sealed class RegisterHistoryFileTests
     {
         var writer = Guid.NewGuid();
         var history = new RegisterHistory { Namespace = "observer", Keys = ["key"] };
-        history.RecordWrite(new RegisterWrite("key", 1, 1, 3, true)
-        {
-            Stamp = new RegisterStamp(writer, Guid.CreateVersion7().ToString("N"), 1, overlap ? 3 : 2, false),
-        });
-        history.RecordWrite(new RegisterWrite("key", 2, 2, 4, true)
-        {
-            Stamp = new RegisterStamp(writer, Guid.CreateVersion7().ToString("N"), overlap ? 2 : 3, 4, false),
-        });
-        history.RecordRead(new RegisterRead("key", 5, 6, 2)
-        {
-            Stamp = new RegisterStamp(Guid.NewGuid(), Guid.NewGuid().ToString("N"), 5, 6, false),
-        });
+        history.RecordWrite(
+            new RegisterWrite("key", 1, 1, 3, true)
+            {
+                Stamp = new RegisterStamp(writer, Guid.CreateVersion7().ToString("N"), 1, overlap ? 3 : 2, false),
+            });
+        history.RecordWrite(
+            new RegisterWrite("key", 2, 2, 4, true)
+            {
+                Stamp = new RegisterStamp(writer, Guid.CreateVersion7().ToString("N"), overlap ? 2 : 3, 4, false),
+            });
+        history.RecordRead(
+            new RegisterRead("key", 5, 6, 2)
+            {
+                Stamp = new RegisterStamp(Guid.NewGuid(), Guid.NewGuid().ToString("N"), 5, 6, false),
+            });
         var path = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
         try
         {
@@ -209,11 +214,9 @@ public sealed class RegisterHistoryFileTests
             var read = reads[i];
             var failure = failed[i];
             _ = await Assert.That((write[0].GetString(), write[1].GetInt64(), write[2].GetInt64(), write[3].GetInt64(), write[4].GetBoolean()))
-                .IsEqualTo((key, i + 1L, i * 4L, (i * 4L) + 1, i % 2 == 0));
-            _ = await Assert.That((read[0].GetString(), read[1].GetInt64(), read[2].GetInt64(), read[3].GetInt64()))
-                .IsEqualTo((key, (i * 4L) + 2, (i * 4L) + 3, i + 1L));
-            _ = await Assert.That((failure[0].GetString(), failure[1].GetInt64(), failure[2].GetInt64()))
-                .IsEqualTo((key, (i * 4L) + 4, (i * 4L) + 5));
+                            .IsEqualTo((key, i + 1L, i * 4L, (i * 4L) + 1, i % 2 == 0));
+            _ = await Assert.That((read[0].GetString(), read[1].GetInt64(), read[2].GetInt64(), read[3].GetInt64())).IsEqualTo((key, (i * 4L) + 2, (i * 4L) + 3, i + 1L));
+            _ = await Assert.That((failure[0].GetString(), failure[1].GetInt64(), failure[2].GetInt64())).IsEqualTo((key, (i * 4L) + 4, (i * 4L) + 5));
         }
     }
 }

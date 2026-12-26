@@ -137,7 +137,7 @@ public sealed class PlacementSweepTests
     {
         var cluster = new Guid(622, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         var path = Path.Join(root, "genesis.json");
-        await DynamicProcessTests.WriteGenesisAsync((root, path, cluster), nodes, token);
+        await DynamicProcessScenario.WriteGenesisAsync((root, path, cluster), nodes, token);
         var genesis = JsonNode.Parse(await File.ReadAllTextAsync(path, token))!.AsObject();
         run.Configure(genesis);
         await File.WriteAllTextAsync(path, genesis.ToJsonString(), token);

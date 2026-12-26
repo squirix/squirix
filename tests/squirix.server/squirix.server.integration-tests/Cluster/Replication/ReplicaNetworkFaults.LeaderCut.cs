@@ -42,7 +42,7 @@ internal sealed partial class ReplicaNetworkFaults
         internal LeaderCut(ReplicaNetworkFaults owner, (string Group, string Node)[] leaders)
         {
             _owner = owner;
-            _groups = new(leaders.Length, StringComparer.Ordinal);
+            _groups = new Dictionary<string, (string Node, long Outbound, long Inbound)>(leaders.Length, StringComparer.Ordinal);
             ArgumentNullException.ThrowIfNull(leaders);
             ArgumentOutOfRangeException.ThrowIfZero(leaders.Length);
             foreach (var (group, node) in leaders)

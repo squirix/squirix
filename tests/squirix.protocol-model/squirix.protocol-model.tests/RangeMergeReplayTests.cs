@@ -22,7 +22,7 @@ public sealed class RangeMergeReplayTests
 
     /// <summary>Enumerates every row with its original negative control at both replication factors.</summary>
     /// <returns>Matrix row and data voter count.</returns>
-    public static IEnumerable<(int Row, int Replicas)> Schedules() => ParallelHandoffModelTests.Schedules();
+    public static IEnumerable<(int Row, int Replicas)> Schedules() => ParallelHandoffScenarios.Schedules();
 
     /// <summary>Exercise the actual merged generation in the first of two independent handoffs.</summary>
     /// <param name="row">X matrix row.</param>
@@ -36,7 +36,7 @@ public sealed class RangeMergeReplayTests
         var probe = new ParallelHandoff(replicas, geometry: cover);
         _ = await Assert.That(probe.Plan(0, 1).Batch.Parent).IsEqualTo(Merged);
         _ = await Assert.That(probe.Plan(2, 1).Batch.Parent).IsEqualTo(Neighbor);
-        _ = await Assert.That(ParallelHandoffModelTests.Replay(row, replicas, cover)).IsTrue();
+        _ = await Assert.That(ParallelHandoffScenarios.Replay(row, replicas, cover)).IsTrue();
     }
 
     /// <summary>Interrupt each durable commit and abort edge, including simultaneous catalog and owner loss.</summary>
@@ -110,7 +110,7 @@ public sealed class RangeMergeReplayTests
         {
             var step = path[i];
             var group = ActingGroup(step);
-            Accept(new(events.Count + 1, step, group, 1, Plan, Term: term[group], Applied: ++applied[group], Recoverable: step == GeometryStep.Activate));
+            Accept(new RangeGeometryEvent(events.Count + 1, step, group, 1, Plan, Term: term[group], Applied: ++applied[group], Recoverable: step == GeometryStep.Activate));
             Check(trace, step, abort, cut);
             if (i + 1 == cut)
             {
@@ -119,13 +119,13 @@ public sealed class RangeMergeReplayTests
             }
 
             if (step is GeometryStep.Decide or GeometryStep.Abort)
-                Reject(new(events.Count + 1, opposite, Catalog, 1, Plan, Term: term[Catalog], Applied: applied[Catalog] + 1));
+                Reject(new RangeGeometryEvent(events.Count + 1, opposite, Catalog, 1, Plan, Term: term[Catalog], Applied: applied[Catalog] + 1));
         }
 
-        Reject(new(events.Count + 1, GeometryStep.Release, Owner, 1, Plan, Term: term[Owner], Applied: applied[Owner] + 1));
-        Reject(new(events.Count + 1, GeometryStep.Fence, Owner, 1, Plan, Term: term[Owner], Applied: applied[Owner] + 1));
+        Reject(new RangeGeometryEvent(events.Count + 1, GeometryStep.Release, Owner, 1, Plan, Term: term[Owner], Applied: applied[Owner] + 1));
+        Reject(new RangeGeometryEvent(events.Count + 1, GeometryStep.Fence, Owner, 1, Plan, Term: term[Owner], Applied: applied[Owner] + 1));
         foreach (var span in ServingRanges(abort))
-            Accept(new(events.Count + 1, GeometryStep.Serve, Owner, 1, Authority: span, Term: term[Owner], Applied: applied[Owner]));
+            Accept(new RangeGeometryEvent(events.Count + 1, GeometryStep.Serve, Owner, 1, Authority: span, Term: term[Owner], Applied: applied[Owner]));
         if (!RangeGeometryTrace.Replay(initial, events, events.Count, true))
             throw new InvalidOperationException("Merged history did not drain.");
         return;
@@ -175,7 +175,7 @@ public sealed class RangeMergeReplayTests
         if ((failures & 4) != 0)
             offline.Add(Target);
         foreach (var id in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(offline))
-            accept(new(events.Count + 1, GeometryStep.Crash, id, 1));
+            accept(new RangeGeometryEvent(events.Count + 1, GeometryStep.Crash, id, 1));
         if (offline.Contains(Owner) && (trace.CanServe(in Left) || trace.CanServe(in Right) || trace.CanServe(in Merged)))
             throw new InvalidOperationException("An offline owner retained authority.");
         foreach (var id in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(offline))

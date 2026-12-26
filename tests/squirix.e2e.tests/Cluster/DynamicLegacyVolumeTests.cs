@@ -33,7 +33,7 @@ public sealed class DynamicLegacyVolumeTests
         using var third = new DynamicProcessNode("n3");
         var cluster = Guid.NewGuid();
         var manifest = Path.Join(directory, "genesis.json");
-        await DynamicProcessTests.WriteGenesisAsync((directory, manifest, cluster), [voter, second, third], token);
+        await DynamicProcessScenario.WriteGenesisAsync((directory, manifest, cluster), [voter, second, third], token);
         var disk = Path.Join(directory, voter.NodeId);
         await OpenLegacyAsync(disk, true, token);
         await OpenLegacyAsync(disk, false, token);

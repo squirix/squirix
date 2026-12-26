@@ -48,7 +48,7 @@ public sealed class RangeSuccessorReceiptTests
         successor.Expire();
         var remaining = successor.ExportResolved(out _);
         _ = await Assert.That(remaining.Count).IsEqualTo(0);
-        var checkpoint = RangeRetryCheckpoint.Pack([new(0, RangeBoundaryCodec.EndOfSpace, RangeRejectionFloor.IssuedAt(Operation))], remaining);
+        var checkpoint = RangeRetryCheckpoint.Pack([new RangeRejectionFloor(0, RangeBoundaryCodec.EndOfSpace, RangeRejectionFloor.IssuedAt(Operation))], remaining);
         _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(checkpoint, out var floors, out var records)).IsTrue();
         _ = await Assert.That(records.Length).IsEqualTo(0);
         var hash = RangePartitioner.Hash("counter");
@@ -78,7 +78,7 @@ public sealed class RangeSuccessorReceiptTests
         var initial = RangePayloadEffects.Import(history, earlier, Payload(earlier, Receipt(reverse ? high : low, Operation)));
         var changed = Receipt(reverse ? high : low, "00000000000b70008000000000000000") with { LogIndex = 4 };
         var unrelated = Receipt("other", "00000000000c70008000000000000000") with { LogIndex = 5 };
-        var updated = initial with { Applied = new(5, 1), Receipts = [.. initial.Receipts, changed, unrelated] };
+        var updated = initial with { Applied = new HandoffLogPosition(5, 1), Receipts = [.. initial.Receipts, changed, unrelated] };
         var next = RangeGroupImage.Unpack(updated.Pack());
         var applied = next with { Applied = later.Position, History = [.. next.History, later.Encode()] };
         var missing = Payload(later, Receipt(reverse ? low : high, "00000000000d70008000000000000000"));
@@ -99,25 +99,25 @@ public sealed class RangeSuccessorReceiptTests
         var id = new RangeTransferIdentity(Cluster, Guid.NewGuid(), Guid.NewGuid(), parent, start, end, Target, 1, 1, null, null);
         return new RangeTransferRecord(
             id,
-            new(index, 1),
+            new HandoffLogPosition(index, 1),
             RangeTransferStep.Seal,
             Freeze,
             0,
             ReplicaTargetStageDigest.Empty,
-            Seal: new(index, 1));
+            Seal: new HandoffLogPosition(index, 1));
     }
 
     private static RangeTransferRecord Activate(RangeTransferRecord seal, ulong index, ulong term) =>
-        seal with { Step = RangeTransferStep.Activate, Position = new(index, term), Decision = new(80 + index, 4) };
+        seal with { Step = RangeTransferStep.Activate, Position = new HandoffLogPosition(index, term), Decision = new HandoffLogPosition(80 + index, 4) };
 
     private static RangeGroupImage Empty(HandoffLogPosition applied, ReadOnlyMemory<byte>[] history) =>
-        new(Cluster, Target, 1, applied, [], [new(0, RangeBoundaryCodec.EndOfSpace, -1)], [], history)
+        new(Cluster, Target, 1, applied, [], [new RangeRejectionFloor(0, RangeBoundaryCodec.EndOfSpace, -1)], [], history)
         {
-            Grants = [new("cache", 1, 20, 2, 2, 1, [])],
+            Grants = [new RangeGrantState("cache", 1, 20, 2, 2, 1, [])],
         };
 
     private static RangeTransferPayloadResult Payload(RangeTransferRecord record, in GroupIdempotencyRecord receipt) =>
-        new([receipt], [new(record.Identity.Start, record.Identity.End, 4)], [new("cache", 1, 20, 0)]);
+        new([receipt], [new RangeRejectionFloor(record.Identity.Start, record.Identity.End, 4)], [new RangeFreezeGrant("cache", 1, 20, 0)]);
 
     private static GroupIdempotencyRecord Receipt(string key, string operation) =>
         new(

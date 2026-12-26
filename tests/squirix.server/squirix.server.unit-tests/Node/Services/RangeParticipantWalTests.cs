@@ -57,7 +57,7 @@ public sealed class RangeParticipantWalTests
             RangeParticipant = participant,
         };
         applier.ResetTo(1);
-        var original = Image(new(1, 1), []);
+        var original = Image(new HandoffLogPosition(1, 1), []);
         applier.RecoverRangePrefix(Cluster, 1, original.Applied, original.Pack());
         var bytes = Freeze.Encode();
 
@@ -84,7 +84,7 @@ public sealed class RangeParticipantWalTests
     }
 
     private static RangeGroupImage Image(HandoffLogPosition applied, ReadOnlyMemory<byte>[] history) =>
-        new(Cluster, Source, 1, applied, [Parent], [new(0, Parent.End, -1)], [], history);
+        new(Cluster, Source, 1, applied, [Parent], [new RangeRejectionFloor(0, Parent.End, -1)], [], history);
 
     private sealed class Participant : IRangeParticipant
     {

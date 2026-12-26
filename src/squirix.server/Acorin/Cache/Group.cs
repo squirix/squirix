@@ -53,7 +53,7 @@ internal sealed partial class Group<T>
         AdmissionBounds eviction,
         DeadlineAuthority expiry,
         Func<string, string, string>? groupForKey,
-        (Memory.Budget? Budget, Lock? Gate) synchronization,
+        (Budget? Budget, Lock? Gate) synchronization,
         (PayloadStore? Payloads, bool IndexRedisSlots) storage)
     {
         var (payloads, indexRedisSlots) = storage;

@@ -11,8 +11,8 @@ using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantMutationTests;
-using static Squirix.Server.UnitTests.Node.Services.RangeParticipantTests;
+using static Squirix.Server.UnitTests.Node.Services.RangeMutationSetup;
+using static Squirix.Server.UnitTests.Node.Services.RangeParticipantSetup;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
@@ -39,7 +39,7 @@ public sealed partial class RangeParticipantGrantTests
                 RangeParticipant = active,
             };
             applier.ResetTo(1);
-            applier.RecoverRangePrefix(ClusterId, 1, new(1, 1), active.Capture(1).Span);
+            applier.RecoverRangePrefix(ClusterId, 1, new HandoffLogPosition(1, 1), active.Capture(1).Span);
             _ = await Assert.That(applier.ServingRangePrefix!.Covers(ClusterId, 1, 1, 1, "cache", "gone")).IsTrue();
             _ = await Assert.That(active.PrepareMutation(in mutation).Length).IsGreaterThan(0);
 
@@ -63,7 +63,7 @@ public sealed partial class RangeParticipantGrantTests
 
         RangeParticipant Create()
         {
-            return new(
+            return new RangeParticipant(
             ClusterId,
             Source.GroupId,
             () => state,
@@ -80,10 +80,10 @@ public sealed partial class RangeParticipantGrantTests
         var retired = Freeze with
         {
             Step = RangeTransferStep.Retire,
-            Position = new(3, 2),
-            Seal = new(3, 2),
-            Decision = new(8, 3),
-            Publication = new(9, 3),
+            Position = new HandoffLogPosition(3, 2),
+            Seal = new HandoffLogPosition(3, 2),
+            Decision = new HandoffLogPosition(8, 3),
+            Publication = new HandoffLogPosition(9, 3),
         };
         var image = Image(Source) with { Applied = retired.Position, Owned = [], Grants = [], History = [Freeze.Encode(), retired.Encode()] };
         var install = new RangeInstall(image, () => state, UnusedPayload());
@@ -97,12 +97,12 @@ public sealed partial class RangeParticipantGrantTests
         Change,
         6,
         Cut,
-        new(3, 2),
+        new HandoffLogPosition(3, 2),
         ReplicaTargetStageDigest.Empty,
         8,
-        Applied: new(4, 2),
+        Applied: new HandoffLogPosition(4, 2),
         Published: 9,
-        Cleanup: new(3, 2),
+        Cleanup: new HandoffLogPosition(3, 2),
         Released: 10,
         DecisionTerm: 3,
         PublicationTerm: 3));
@@ -111,7 +111,7 @@ public sealed partial class RangeParticipantGrantTests
     {
         var ranges = state.Ranges!;
         var proof = new RangeGroupLifecycleProof(ClusterId, Source.GroupId, 11, 1, 4, 2, 0, 0);
-        var metadata = ranges.Metadata with { Lifecycle = [new(Source.GroupId, 10, 11, 12, proof)] };
+        var metadata = ranges.Metadata with { Lifecycle = [new RangeGroupLifecycle(Source.GroupId, 10, 11, 12, proof)] };
         return state with { Revision = 12, Ranges = ranges with { Metadata = metadata } };
     }
 }

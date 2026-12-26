@@ -555,7 +555,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         var receiptBytes = 0;
         if (EntryPolicy.RangeCluster is not null && !string.Equals(record.RecordKind, GroupRecordKinds.LeaderTerm, StringComparison.Ordinal))
         {
-            var writer = RangeWriter ?? Utils.ThrowHelper.Throw<RangeParticipant>(ServerOpContract.SlotTransferInProgress());
+            var writer = RangeWriter ?? ThrowHelper.Throw<RangeParticipant>(ServerOpContract.SlotTransferInProgress());
             var decoded = DecodeRecord(canonical, index) with { RangeFramed = true };
             canonical = writer.PrepareMutation(in decoded);
             if (string.Equals(record.RecordKind, GroupRecordKinds.UserMutation, StringComparison.Ordinal))

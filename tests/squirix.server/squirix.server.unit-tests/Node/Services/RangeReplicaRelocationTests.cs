@@ -77,7 +77,7 @@ public sealed class RangeReplicaRelocationTests
         _ = await Assert.That(Placement(state).Learner).IsEqualTo(learner);
         state = Pause(state);
         _ = await Assert.That(await NextAsync(state, token)).IsNull();
-        var premature = Command(state, new(state.Revision, Intent, true));
+        var premature = Command(state, new RangePlacementIntentCommand(state.Revision, Intent, true));
         state = Replay(state, genesis, premature);
         _ = await Assert.That(state.Ranges!.Metadata.Placement.Pending).IsEqualTo(Intent);
 
@@ -95,7 +95,7 @@ public sealed class RangeReplicaRelocationTests
         _ = await Assert.That(await RangeReplicaRelocation.NextAsync(published, Intent, NoQuorumAsync, token)).IsNull();
 
         var other = Promotion with { ConfigurationIndex = 11 };
-        var mismatch = Command(published, new(published.Revision, Intent, true, Promoted: other));
+        var mismatch = Command(published, new RangePlacementIntentCommand(published.Revision, Intent, true, Promoted: other));
         published = Replay(published, genesis, mismatch);
         _ = await Assert.That(published.Ranges!.Metadata.Placement.Pending).IsEqualTo(Intent);
         var finish = await RangeReplicaRelocation.NextAsync(published, Intent, FinalQuorumAsync, token);
@@ -207,10 +207,10 @@ public sealed class RangeReplicaRelocationTests
             256,
             3,
             2,
-            [Host(alpha), Host(bravo), Host(charlie), Host(delta) with { EnrolledAt = 6, Foreground = new(100, 0, 100, 10) }]);
+            [Host(alpha), Host(bravo), Host(charlie), Host(delta) with { EnrolledAt = 6, Foreground = new RangeForegroundBudget(100, 0, 100, 10) }]);
         var plan = new CatalogGroupPlan(Guid.NewGuid(), Group, "alpha", ["alpha", "bravo", "charlie"]);
         var placement = new CatalogGroupPlacement(plan, 2, new CatalogGroupProof(Group, plan.OperationId, 2, 2, 1), 3);
-        var policy = new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1) { Execution = new(false, true, false, false, false) };
+        var policy = new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1) { Execution = new RangePlacementExecution(false, true, false, false, false) };
         var state = new CatalogCheckpoint(manifest.ClusterId, 6, membership)
         {
             Groups = new CatalogGroupDirectory([placement], membership, 6),
@@ -220,16 +220,16 @@ public sealed class RangeReplicaRelocationTests
                 new RangeCatalogMetadata(policy, [], [], []) { Budget = budget }),
         };
         var genesis = new CatalogGenesisFile("alpha", alpha.Incarnation, manifest, new string('a', 64));
-        return (Replay(state, genesis, Command(state, new(state.Revision, Intent))), genesis);
+        return (Replay(state, genesis, Command(state, new RangePlacementIntentCommand(state.Revision, Intent))), genesis);
 
         static CatalogNodeIdentity Node(string name)
         {
-            return new(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+            return new CatalogNodeIdentity(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
         }
 
         static RangePlacementBudgetHost Host(CatalogNodeIdentity node)
         {
-            return new(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32, new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+            return new RangePlacementBudgetHost(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32, new RangePlacementResources(100, 100, 100, 100, 100), default, new RangePlacementResources(1, 1, 1, 1, 1));
         }
     }
 }

@@ -16,6 +16,7 @@ using TUnit.Core;
 using TUnit.Mocks;
 using TUnit.Mocks.Arguments;
 using TUnit.Mocks.Generated;
+using static Squirix.Server.UnitTests.Hosting.RespExchange;
 
 namespace Squirix.Server.UnitTests.Hosting;
 
@@ -224,24 +225,11 @@ public sealed class RespCacheTests
         await ExchangeAsync(stream, RespTestHost.Command("GET", "missing") + RespTestHost.Command("PING"), "-BUSY server is busy\r\n+PONG\r\n", cancellationToken);
     }
 
-    internal static async Task ExchangeAsync(SslStream stream, string commands, string expected, CancellationToken cancellationToken)
-    {
-        await stream.WriteAsync(Encoding.UTF8.GetBytes(commands), cancellationToken);
-        await ReadReplyAsync(stream, expected, cancellationToken);
-    }
-
     private static Task NegotiateRespThreeAsync(SslStream stream, CancellationToken cancellationToken) => ExchangeAsync(
         stream,
         RespTestHost.Command("HELLO", "3"),
         RespTestHost.FirstHelloReply(3),
         cancellationToken);
-
-    private static async Task ReadReplyAsync(SslStream stream, string expected, CancellationToken cancellationToken)
-    {
-        var bytes = new byte[Encoding.UTF8.GetByteCount(expected)];
-        await stream.ReadExactlyAsync(bytes, cancellationToken);
-        _ = await Assert.That(Encoding.UTF8.GetString(bytes)).IsEqualTo(expected);
-    }
 
     private static async Task WriteOtherKeysAsync(RoutedCacheOperations<StoredValue> cache, CancellationToken cancellationToken)
     {

@@ -38,7 +38,7 @@ internal sealed class RangeObservationFrame : WireMessage
 
         var result = new RangeObservationFrame
         {
-            Scope = new(
+            Scope = new RangeObservationScope(
                 ReadGuid(ref reader),
                 reader.Unsigned(),
                 reader.Unsigned(),

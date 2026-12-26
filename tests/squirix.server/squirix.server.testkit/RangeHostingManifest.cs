@@ -34,9 +34,9 @@ internal static class RangeHostingManifest
                 true,
                 64,
                 32,
-                new(8L << 30, 64L << 30, 8 * TimeSpan.TicksPerSecond, 1L << 30, 100000),
+                new RangePlacementResources(8L << 30, 64L << 30, 8 * TimeSpan.TicksPerSecond, 1L << 30, 100000),
                 default,
-                new(64L << 20, 512L << 20, 1000000, 8L << 20, 1000)));
+                new RangePlacementResources(64L << 20, 512L << 20, 1000000, 8L << 20, 1000)));
         }
 
         return manifest with { PlacementBudget = new RangePlacementBudget(1, rf, 256, rf, (rf / 2) + 1, hosts.MoveToImmutable()) };

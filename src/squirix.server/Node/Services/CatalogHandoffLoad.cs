@@ -46,12 +46,12 @@ internal sealed class CatalogHandoffLoad
             }
 
             if (journal.AtHighWater)
-                return new(group, "journal-high-water", Appends: count, Blocked: true);
+                return new StorageSignal(group, "journal-high-water", Appends: count, Blocked: true);
 
             var latency = journal.RecentAppendLatencyMs;
             var age = _clock.GetElapsedTime(_observedAt, now);
             return latency >= 10 && age < TimeSpan.FromSeconds(1)
-                ? new(group, "journal-latency", age.TotalMilliseconds, latency, count)
+                ? new StorageSignal(group, "journal-latency", age.TotalMilliseconds, latency, count)
                 : default;
         }
     }
@@ -97,7 +97,7 @@ internal sealed class CatalogHandoffLoad
             }
 
             _lastHostSample = now;
-            _hostPressure = new(pressure, first);
+            _hostPressure = new Sample(pressure, first);
             return _hostPressure;
         }
     }
@@ -136,12 +136,12 @@ internal sealed class CatalogHandoffLoad
     private StorageSignal ObserveStorage(ReplicaGroupCommitter group)
     {
         if (group.AppendProgress().Refused)
-            return new(group.GroupId, "append-refused", Blocked: true);
+            return new StorageSignal(group.GroupId, "append-refused", Blocked: true);
 
         // A slow append must never mask a full journal on the same host.
         var storage = group.HandoffDurability is IJournalCoordinator journal ? ObserveJournal(journal, group.GroupId) : default;
         return !storage.Blocked && group.LocalAppends.SlowDurability(out var milliseconds) is { } reason
-            ? new(group.GroupId, reason, milliseconds)
+            ? new StorageSignal(group.GroupId, reason, milliseconds)
             : storage;
     }
 

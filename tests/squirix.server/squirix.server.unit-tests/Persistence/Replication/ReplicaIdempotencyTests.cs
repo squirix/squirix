@@ -408,7 +408,7 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
          */
         static FollowerLogAppendRequest Append(ulong index, ulong term, string payload)
         {
-            return new("leader", term, index - 1UL, index == 1UL ? 0UL : 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(index, term, Encoding.UTF8.GetBytes(payload))));
+            return new FollowerLogAppendRequest("leader", term, index - 1UL, index == 1UL ? 0UL : 1UL, 0UL, ReadOnlyMemory<FollowerLogEntry>.Of(new FollowerLogEntry(index, term, Encoding.UTF8.GetBytes(payload))));
         }
     }
 

@@ -1,7 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.E2ETests.Fixtures;
+using Squirix.RegisterTestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -18,8 +18,8 @@ public sealed class RegisterLinearizabilityTests
     {
         var first = Guid.NewGuid();
         var second = Guid.NewGuid();
-        RegisterWrite a = new("k", 1, 1, 4, true) { Stamp = new(first, "a", 1, 4, false) };
-        RegisterWrite b = new("k", 2, 2, 3, true) { Stamp = new(second, "b", 2, 3, false) };
+        RegisterWrite a = new("k", 1, 1, 4, true) { Stamp = new RegisterStamp(first, "a", 1, 4, false) };
+        RegisterWrite b = new("k", 2, 2, 3, true) { Stamp = new RegisterStamp(second, "b", 2, 3, false) };
         RegisterRead one = new("k", 5, 6, 1);
         RegisterRead two = new("k", 7, 8, 2);
         _ = await Assert.That(RegisterLinearizability.Check([a, b], [one], token)).IsEmpty();

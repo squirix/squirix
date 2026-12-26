@@ -64,11 +64,11 @@ public sealed class CatalogCheckpointSuccessorTests
         var target = Publish(final);
         final.ValidateSuccessor(target);
         var change = final.Ranges!.Metadata.Decisions[0].Change;
-        var released = RangeDecisionLedger.Apply(target, new(RangeCatalogAction.Release, 13, change, Decision: 12, Cleanup: new(5, 2)), 14, 1);
+        var released = RangeDecisionLedger.Apply(target, new RangeCatalogCommand(RangeCatalogAction.Release, 13, change, Decision: 12, Cleanup: new HandoffLogPosition(5, 2)), 14, 1);
         var reverse = new RangeChange(Id(81), Id(82), 1, 1, change.Successors, [change.Parents[0] with { Id = Id(83), Epoch = 3 }]);
-        var reserved = RangeDecisionLedger.Apply(released, new(RangeCatalogAction.Reserve, 14, reverse), 15, 1);
-        var confirmed = RangeDecisionLedger.Apply(reserved, new(RangeCatalogAction.Commit, 15, reverse, new(10, 2), new(6, 2), new string('b', 64)), 16, 1);
-        var returned = RangeDecisionLedger.Apply(confirmed, new(RangeCatalogAction.Publish, 16, reverse, Decision: 16, Applied: new(7, 2)), 17, 1);
+        var reserved = RangeDecisionLedger.Apply(released, new RangeCatalogCommand(RangeCatalogAction.Reserve, 14, reverse), 15, 1);
+        var confirmed = RangeDecisionLedger.Apply(reserved, new RangeCatalogCommand(RangeCatalogAction.Commit, 15, reverse, new HandoffLogPosition(10, 2), new HandoffLogPosition(6, 2), new string('b', 64)), 16, 1);
+        var returned = RangeDecisionLedger.Apply(confirmed, new RangeCatalogCommand(RangeCatalogAction.Publish, 16, reverse, Decision: 16, Applied: new HandoffLogPosition(7, 2)), 17, 1);
         if (returned.Revision != 17 || returned.Ranges!.Routes[0] != reverse.Successors[0])
             throw new InvalidDataException("The reverse publication did not restore the source.");
         final.ValidateSuccessor(returned);
@@ -164,15 +164,15 @@ public sealed class CatalogCheckpointSuccessorTests
         {
             Through = upper,
         };
-        var reserved = RangeDecisionLedger.Apply(initial, new(RangeCatalogAction.Reserve, initial.Revision, change), 9, 1);
-        var decided = RangeDecisionLedger.Apply(reserved, new(RangeCatalogAction.Commit, 9, change, new(4, 2), new(8, 2), new string('a', 64)), 12, 1);
+        var reserved = RangeDecisionLedger.Apply(initial, new RangeCatalogCommand(RangeCatalogAction.Reserve, initial.Revision, change), 9, 1);
+        var decided = RangeDecisionLedger.Apply(reserved, new RangeCatalogCommand(RangeCatalogAction.Commit, 9, change, new HandoffLogPosition(4, 2), new HandoffLogPosition(8, 2), new string('a', 64)), 12, 1);
         return decided.Revision == 12 ? decided : throw new InvalidDataException("Expected a committed range decision.");
     }
 
     private static CatalogCheckpoint Publish(CatalogCheckpoint checkpoint)
     {
         var change = checkpoint.Ranges!.Metadata.Decisions[0].Change;
-        var result = RangeDecisionLedger.Apply(checkpoint, new(RangeCatalogAction.Publish, 12, change, Decision: 12, Applied: new(9, 2)), 13, 1);
+        var result = RangeDecisionLedger.Apply(checkpoint, new RangeCatalogCommand(RangeCatalogAction.Publish, 12, change, Decision: 12, Applied: new HandoffLogPosition(9, 2)), 13, 1);
         return result.Revision == 13 ? result : throw new InvalidDataException("Expected a published range.");
     }
 
