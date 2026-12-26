@@ -72,36 +72,49 @@ public sealed partial class CatalogHandoffElectionHostingTests
             using var timing = new StageTiming($"transfer-{stop}");
             var services = metadata.App.Services;
             var catalog = services.Require<CatalogHostState>();
-            var peers = ConnectParticipants(services).RangePeers(catalog, services.Require<ReplicaGroupCommitters>(), null);
+            var progress = new TransferProgress();
+            var peers = progress.Track(ConnectParticipants(services).RangePeers(catalog, services.Require<ReplicaGroupCommitters>(), null));
             var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), catalog.LocalNodeId, peers);
-            await catalog.WaitUntilValueAsync(
-                async (host, stopping) =>
+            try
+            {
+                await catalog.WaitUntilValueAsync(AdvanceOnceAsync, TimeSpan.FromSeconds(30), token);
+            }
+            catch (TimeoutException error)
+            {
+                var state = catalog.Current;
+                var proof = RangeHandoffProof.Find(state, id);
+                throw new TimeoutException(
+                    $"Transfer {id.Attempt:N} waiting for {stop} on {catalog.LocalNodeId} revision={state?.Revision} " +
+                    $"authority={metadata.Committer.Tenure?.Authorized} decision={proof?.Decision} published={proof?.Published} released={proof?.Released} {progress}",
+                    error);
+            }
+
+            async ValueTask<bool> AdvanceOnceAsync(CatalogHostState host, CancellationToken stopping)
+            {
+                var state = host.Current!;
+                var proof = Proof(state, id);
+                if (proof.Aborted != expectAbort)
+                    throw new InvalidDataException("Unexpected abort of the cursor handoff.");
+                if (stop == CursorCut.Released && proof.Released != 0)
+                    return true;
+                if (stop == CursorCut.Decided && proof.Decision != 0)
+                    return true;
+
+                try
                 {
-                    var state = host.Current!;
-                    var proof = Proof(state, id);
-                    if (proof.Aborted != expectAbort)
-                        throw new InvalidDataException("Unexpected abort of the cursor handoff.");
-                    if (stop == CursorCut.Released && proof.Released != 0)
-                        return true;
-                    if (stop == CursorCut.Decided && proof.Decision != 0)
+                    progress.Begin("read-participants");
+                    if (await ReachedParticipantAsync(peers, id, proof, stop, stopping))
                         return true;
 
-                    try
-                    {
-                        if (await ReachedParticipantAsync(peers, id, proof, stop, stopping))
-                            return true;
+                    _ = await driver.AdvanceAsync(state, RangeHandoffWorker.Pending(state), stopping);
+                }
+                catch (Exception error) when (CatalogHandoffWorker.Retryable(error))
+                {
+                    progress.Retry(state.Revision, error);
+                }
 
-                        _ = await driver.AdvanceAsync(state, RangeHandoffWorker.Pending(state), stopping);
-                    }
-                    catch (Exception error) when (CatalogHandoffWorker.Retryable(error))
-                    {
-                        // Re-read both durable states after an ambiguous participant reply.
-                    }
-
-                    return false;
-                },
-                TimeSpan.FromSeconds(30),
-                token);
+                return false;
+            }
         }
 
         private static async Task<bool> ReachedParticipantAsync(
@@ -115,15 +128,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 (await peers.ReadAsync(id.Target, id, stopping))?.Step == RangeTransferStep.Publish)
                 return true;
 
-            if (stop is CursorCut.Frozen or CursorCut.Sealed)
-            {
-                var group = stop == CursorCut.Frozen ? id.Parent.Owner : id.Target;
-                var step = stop == CursorCut.Frozen ? RangeTransferStep.Freeze : RangeTransferStep.Seal;
-                if ((await peers.ReadAsync(group, id, stopping))?.Step == step)
-                    return true;
-            }
-
-            return false;
+            if (stop is not (CursorCut.Frozen or CursorCut.Sealed))
+                return false;
+            var group = stop == CursorCut.Frozen ? id.Parent.Owner : id.Target;
+            var step = stop == CursorCut.Frozen ? RangeTransferStep.Freeze : RangeTransferStep.Seal;
+            return (await peers.ReadAsync(group, id, stopping))?.Step == step;
         }
 
         private static CatalogCheckpoint State(Authority leader) =>

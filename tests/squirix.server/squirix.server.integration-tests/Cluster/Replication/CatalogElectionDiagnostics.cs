@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,9 +21,34 @@ internal static class CatalogElectionDiagnostics
     internal static async Task WaitForInitialRangesAsync(
         (ServerApplication App, Uri Address)[] hosts, CatalogHostState catalog, CancellationToken token)
     {
+        var started = Stopwatch.GetTimestamp();
+        var timeline = new List<string>();
+        ulong? revision = null;
         try
         {
-            await catalog.WaitUntilAsync(static host => host.Current?.Ranges is { Revision: > 0 }, token);
+            await catalog.WaitUntilAsync(
+                host =>
+                {
+                    var view = host.Current;
+                    if (view?.Revision != revision)
+                    {
+                        revision = view?.Revision;
+                        var proofs = 0;
+                        if (view?.Groups is { } groups)
+                        {
+                            foreach (var group in groups.Placements)
+                            {
+                                if (group.Proof != null)
+                                    proofs++;
+                            }
+                        }
+
+                        timeline.Add($"{Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}ms:rev={revision},groups={view?.Groups?.Placements.Length},proofs={proofs}");
+                    }
+
+                    return view?.Ranges is { Revision: > 0 };
+                },
+                token);
         }
         catch (TimeoutException error)
         {
@@ -30,7 +56,7 @@ internal static class CatalogElectionDiagnostics
             limit.CancelAfter(DiagnosticBudget);
             var bootstrap = await DescribeBootstrapAsync(hosts, catalog, limit.Token);
             var details = await DescribeAsync(hosts, CatalogLogCommand.GroupId, null, limit.Token);
-            throw new TimeoutException($"Initial range map missing on {catalog.LocalNodeId}. {bootstrap} {details}", error);
+            throw new TimeoutException($"Initial range map missing on {catalog.LocalNodeId}. Timeline [{string.Join(" | ", timeline)}] {bootstrap} {details}", error);
         }
     }
 
@@ -113,13 +139,13 @@ internal static class CatalogElectionDiagnostics
                     continue;
                 var registry = app.Services.Require<ReplicaGroupRegistry>();
                 if (registry.TryGetState(CatalogLogCommand.GroupId, out var election) && election.ObserveStatus().HasAuthority)
-                    return await DescribeFoundersAsync(app.Services.Require<CatalogHostState>(), registry, true, token);
+                    return await DescribeFoundersAsync(app.Services.Require<CatalogHostState>(), hosts, true, token);
             }
 
             foreach (var (app, _) in hosts)
             {
                 if (app != null && ReferenceEquals(waiting, app.Services.Require<CatalogHostState>()))
-                    return await DescribeFoundersAsync(waiting, app.Services.Require<ReplicaGroupRegistry>(), false, token);
+                    return await DescribeFoundersAsync(waiting, hosts, false, token);
             }
 
             return "bootstrap: no catalog host";
@@ -131,7 +157,7 @@ internal static class CatalogElectionDiagnostics
     }
 
     private static async Task<string> DescribeFoundersAsync(
-        CatalogHostState catalog, ReplicaGroupRegistry registry, bool authorized, CancellationToken token)
+        CatalogHostState catalog, (ServerApplication App, Uri Address)[] hosts, bool authorized, CancellationToken token)
     {
         var view = catalog.Current;
         var plans = RangeGroupAdmission.Initial(catalog.Manifest);
@@ -152,7 +178,18 @@ internal static class CatalogElectionDiagnostics
             }
             else
             {
-                groups.Add($"{label} {await DescribePendingAsync(registry, plan, token)}");
+                var voters = new List<string>();
+                foreach (var (app, _) in hosts)
+                {
+                    if (app == null)
+                        continue;
+
+                    var node = app.Services.Require<CatalogHostState>().LocalNodeId;
+                    var registry = app.Services.Require<ReplicaGroupRegistry>();
+                    voters.Add($"{node}: {await DescribePendingAsync(registry, plan, token)}");
+                }
+
+                groups.Add($"{label} preferred={plan.PreferredLeader} [{string.Join(" | ", voters)}]");
             }
         }
 
@@ -172,7 +209,7 @@ internal static class CatalogElectionDiagnostics
             var route = registry.TryGetState(plan.StorageId, out var election)
                 ? $"role={election.ObserveStatus().Role} leader={election.ReadRoute().Known.NodeId}"
                 : "election-not-open";
-            return $"{ProofStatus(plan, in status, term)} {route} term={status.CurrentTerm} commit={status.CommitIndex}/{term} applied={status.LastAppliedIndex} " +
+            return $"{ProofStatus(plan, in status, term)} {route} term={status.CurrentTerm} tail={status.LastLogIndex} commit={status.CommitIndex}/{term} applied={status.LastAppliedIndex} " +
                 $"config={status.VotingConfiguration?.Index} member={status.MemberState} readiness={status.Readiness}";
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or InvalidDataException or OperationCanceledException or ArgumentOutOfRangeException)
