@@ -50,7 +50,8 @@ internal sealed class VersionedHandoff
         _ = await Assert.That(changes[0] ^ changes[1]).IsTrue();
         var (updated, elapsed) = await ReadAsync(_first.Cache, _key, token);
         _ = await Assert.That((updated.Found, updated.Value)).IsEqualTo((true, changes[0] ? 71L : 72L));
-        _ = await Assert.That(updated.VersionToken).IsNotNull().And.IsNotEqualTo(_first.Version);
+        _ = await Assert.That(updated.VersionToken).IsNotNull();
+        _ = await Assert.That(updated.VersionToken).IsNotEqualTo(_first.Version);
         await VerifyDeadlineAsync(updated.ExpiresUtc, elapsed, _first);
 
         _ = await Assert.That(await _first.Cache.RemoveAsync(_key, token)).IsTrue();
@@ -58,7 +59,8 @@ internal sealed class VersionedHandoff
         _ = await Assert.That(await _first.Cache.TryUpdateAsync(_key, -2, updated.VersionToken!, token)).IsFalse();
         var recreated = await _first.Cache.GetEntryAsync(_key, token);
         _ = await Assert.That(recreated.Value).IsEqualTo(updated.Value);
-        _ = await Assert.That(recreated.VersionToken).IsNotNull().And.IsNotEqualTo(updated.VersionToken);
+        _ = await Assert.That(recreated.VersionToken).IsNotNull();
+        _ = await Assert.That(string.Equals(recreated.VersionToken, updated.VersionToken, StringComparison.Ordinal)).IsFalse();
         await VerifyOneAsync(_second, token);
     }
 

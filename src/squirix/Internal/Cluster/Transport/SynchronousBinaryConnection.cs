@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net.Security;
@@ -144,7 +145,7 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         }
         finally
         {
-            _ = _pending.TryRemove(id, out _);
+            _ = _pending.TryRemove(new KeyValuePair<int, Pending>(id, pending));
             _ = _slots.Release();
         }
     }
@@ -274,7 +275,7 @@ internal sealed class SynchronousBinaryConnection : IDisposable
             bytes = default;
         }
 
-        if (pending != null && _pending.TryRemove(id, out _))
+        if (pending != null && _pending.TryRemove(new KeyValuePair<int, Pending>(id, pending)))
             ready[count++] = new ReadyReply(pending, result);
         if (count == ready.Length)
             ReadyReply.Publish(ready, ref count);

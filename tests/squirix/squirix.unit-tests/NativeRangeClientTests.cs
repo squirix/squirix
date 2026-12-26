@@ -201,7 +201,7 @@ public sealed class NativeRangeClientTests
         if (!readOnly)
         {
             _ = await Assert.That(string.IsNullOrEmpty(firstIdentity) || string.IsNullOrEmpty(repeatedIdentity)).IsFalse();
-            _ = await Assert.That(firstIdentity).IsNotEqualTo(repeatedIdentity);
+            _ = await Assert.That(string.Equals(firstIdentity, repeatedIdentity, StringComparison.Ordinal)).IsFalse();
         }
     }
 

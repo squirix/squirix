@@ -486,13 +486,18 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                 },
                 cancellationToken);
             if (configuration.Clock != null)
-                services = services.RemoveAll<TimeProvider>().AddSingleton<TimeProvider>(configuration.Clock);
+                services = services.RemoveAll<TimeProvider>().AddSingleton(configuration.Clock);
 
             configuration.Services?.Invoke(services);
 
-            ListenPortPool.IntegrationTests.ReleasePort(topology.Uri.Port);
-            if (configuration.Resp is { } resp)
-                ListenPortPool.IntegrationTests.ReleasePort(resp.Port);
+            // The parent releases the child voter’s manifest ports before launch. Opening a pool
+            // in the child would claim an unrelated process slice just to release an unheld port.
+            if (childTls == null)
+            {
+                ListenPortPool.IntegrationTests.ReleasePort(topology.Uri.Port);
+                if (configuration.Resp is { } resp)
+                    ListenPortPool.IntegrationTests.ReleasePort(resp.Port);
+            }
 
             var application = services.BuildNode();
             await SquirixServer.ApplicationHandle.StartWithRollbackAsync(

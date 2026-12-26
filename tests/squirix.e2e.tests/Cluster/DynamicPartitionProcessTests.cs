@@ -12,6 +12,8 @@ using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Core.Enums;
+using TUnit.Core.Exceptions;
 
 namespace Squirix.E2ETests.Cluster;
 
@@ -29,30 +31,31 @@ public sealed class DynamicPartitionProcessTests
     /// <summary>A higher-term original voter holds the only authority while the admitted primary's peer sockets are partitioned.</summary>
     /// <param name="replicas">The number of voters per data group.</param>
     /// <param name="token">The test cancellation token.</param>
-    /// <exception cref="InvalidOperationException">The process schedule was requested outside Linux.</exception>
+    /// <exception cref="SkipTestException">The host is outside a Linux container.</exception>
+    /// <exception cref="InvalidOperationException">The required chaos container is unavailable.</exception>
     [Test]
     [Explicit]
+    [RunOn(OS.Linux)]
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(160_000)]
-    public Task AdmittedLeaderLosesAuthority(int replicas, CancellationToken token) =>
-        OperatingSystem.IsLinux() && File.Exists("/.dockerenv")
-            ? DynamicProcessTests.RunAsync(replicas, DynamicProcessTests.Scenario.AdmittedPeerPartition, token)
-            : throw new InvalidOperationException("This proof requires a Linux chaos container with the peer firewall.");
+    public Task AdmittedLeaderLosesAuthority(int replicas, CancellationToken token)
+    {
+        LinuxChaos.Require(File.Exists("/.dockerenv"), "Peer firewall tests require a Linux chaos container.");
+        return DynamicProcessTests.RunAsync(replicas, DynamicProcessTests.Scenario.AdmittedPeerPartition, token);
+    }
 
     /// <summary>Verifies both data quorum boundaries through the existing private TCP listeners without OS firewall access.</summary>
     /// <param name="replicas">The number of voters per data group.</param>
     /// <param name="token">The test cancellation token.</param>
-    /// <exception cref="InvalidOperationException">The Linux connection ownership probe is unavailable.</exception>
     [Test]
     [Explicit]
+    [RunOn(OS.Linux)]
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(160_000)]
     public Task AdmittedLeaderBehindPeerProxy(int replicas, CancellationToken token) =>
-        OperatingSystem.IsLinux()
-            ? DynamicProcessTests.RunAsync(replicas, DynamicProcessTests.Scenario.AdmittedProxyPartition, token)
-            : throw new InvalidOperationException("This proof requires Linux TCP socket ownership observations.");
+        DynamicProcessTests.RunAsync(replicas, DynamicProcessTests.Scenario.AdmittedProxyPartition, token);
 
     internal static async Task VerifyAsync(
         (string Directory, Guid Cluster) deployment, DynamicProcessNode[] nodes, ServerProcess[] running, DynamicPeerRelays? relays, CancellationToken token)

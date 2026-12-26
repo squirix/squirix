@@ -9,6 +9,7 @@ if [[ ! $test_revision =~ ^[[:xdigit:]]{40}$ ]]; then
 fi
 
 export SQUIRIX_TEST_SERVER_HOST=/app/server/Squirix.Server.Host.dll
+export SQUIRIX_REQUIRE_LINUX_CHAOS=1
 export SQUIRIX_DYNAMIC_TEST_RESULTS="$output"
 export SQUIRIX_RESP_JOIN_PACE_MS=0
 export TESTINGPLATFORM_TELEMETRY_OPTOUT=1
