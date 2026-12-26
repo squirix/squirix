@@ -60,10 +60,6 @@ public sealed class RangePlacementAdmissionTests
     public async Task NeedsPinnedControlAndForeground()
     {
         var (trace, state, move, windows) = Candidate();
-        Veto With(RangeForegroundBudget? budget)
-        {
-            return Check(Configure(state, budget), move, windows, trace.Clock);
-        }
 
         _ = await Assert.That(With(null)).IsEqualTo(Veto.Missing);
         _ = await Assert.That(With(Control with { ControlP99Ticks = 500000 })).IsEqualTo(Veto.Latency);
@@ -73,6 +69,12 @@ public sealed class RangePlacementAdmissionTests
         var demand = windows[0].Demand;
         windows[0] = windows[0] with { Demand = demand with { Rows = [demand.Rows[0] with { Ambiguous = 1 }] } };
         _ = await Assert.That(Check(state, move, windows, trace.Clock)).IsEqualTo(Veto.Foreground);
+        return;
+
+        Veto With(RangeForegroundBudget? budget)
+        {
+            return Check(Configure(state, budget), move, windows, trace.Clock);
+        }
     }
 
     /// <summary>Checks that counts actual writes and foreground even on an idle learner.</summary>
@@ -82,11 +84,6 @@ public sealed class RangePlacementAdmissionTests
     {
         var (trace, state, move, windows) = Candidate();
         var host = windows[3].Resources;
-        Veto With(RangeHostResources sample)
-        {
-            windows[3] = windows[3] with { Resources = sample };
-            return Check(state, move, windows, trace.Clock);
-        }
 
         _ = await Assert.That(With(host with { DiskBytes = 150L << 20, CatalogDiskBytes = 150L << 20 })).IsEqualTo(Veto.Disk);
         _ = await Assert.That(With(host with { DiskBytes = -1, CatalogDiskBytes = -1 })).IsEqualTo(Veto.Missing);
@@ -97,6 +94,13 @@ public sealed class RangePlacementAdmissionTests
         _ = await Assert.That(With(host)).IsEqualTo(Veto.None);
         windows[1] = windows[1] with { Storage = null };
         _ = await Assert.That(With(host)).IsEqualTo(Veto.Missing);
+        return;
+
+        Veto With(RangeHostResources sample)
+        {
+            windows[3] = windows[3] with { Resources = sample };
+            return Check(state, move, windows, trace.Clock);
+        }
     }
 
     /// <summary>Checks that rejects lag only above two seconds.</summary>
@@ -106,14 +110,16 @@ public sealed class RangePlacementAdmissionTests
     {
         var (trace, state, move, windows) = Candidate();
         var host = windows[1].Resources;
+
+        _ = await Assert.That(With(2 * TimeSpan.TicksPerSecond)).IsEqualTo(Veto.None);
+        _ = await Assert.That(With((2 * TimeSpan.TicksPerSecond) + 1)).IsEqualTo(Veto.Lag);
+        return;
+
         Veto With(long ticks)
         {
             windows[1] = windows[1] with { Resources = host with { Groups = [host.Groups[0] with { LagTicks = ticks, LagEntries = 1 }] } };
             return Check(state, move, windows, trace.Clock);
         }
-
-        _ = await Assert.That(With(2 * TimeSpan.TicksPerSecond)).IsEqualTo(Veto.None);
-        _ = await Assert.That(With((2 * TimeSpan.TicksPerSecond) + 1)).IsEqualTo(Veto.Lag);
     }
 
     private static (RangeAdaptivePlannerTests.Trace Trace, CatalogCheckpoint State, RangePlacementIntent Intent, RangeObservation[] Samples) Candidate()

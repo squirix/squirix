@@ -269,6 +269,7 @@ public sealed class CatalogNativeRangeAuthorityTests
         _ = await Assert.That(Allowed(metadata with { Decisions = [new RangeDecision(independent, 8)] })).IsTrue();
         var aborted = reservation with { Decision = 9, DecisionTerm = 3, Aborted = true, Released = 10, Cleanup = new HandoffLogPosition(6, 3) };
         _ = await Assert.That(Allowed(metadata with { Decisions = [aborted] })).IsTrue();
+        return;
 
         bool Allowed(RangeCatalogMetadata current)
         {
@@ -313,42 +314,12 @@ public sealed class CatalogNativeRangeAuthorityTests
     {
         const string sibling = "b{moving}";
         var parent = new RangeRoute(Id(81), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 5);
-        var overlay = new RangeCatalogOverlay(
-            parent.Id,
-            parent.Epoch,
-            Source.GroupId,
-            Target.GroupId,
-            Id(82),
-            Id(83),
-            1,
-            1,
-            8,
-            3,
-            4,
-            5,
-            new string('a', 64),
-            "resp",
-            Key);
+        var overlay = CreateRespOverlay(in parent);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
         var state = CreateView() with { Ranges = new RangeCatalogState(7, [parent], metadata) };
         var leaders = new FakeLeaderTable("n2", default) { Served = false };
         ulong term = 6;
         var switchOwner = false;
-        ValueTask<RespRangeRoute?> ResolveAsync(params string[] keys)
-        {
-            return CatalogRespRangeAuthority.ResolveRangeAsync(
-            keys,
-            "n2",
-            () => state,
-            leaders,
-            (placement, _) =>
-            {
-                if (switchOwner)
-                    state = state with { Revision = state.Revision + 1, Ranges = new RangeCatalogState(8, [parent], metadata with { Overlays = [overlay] }) };
-                return Task.FromResult<LeaderRoute?>(new LeaderRoute(placement.Plan == Target ? "n4" : "n1", term));
-            },
-            token);
-        }
 
         var initial = (await ResolveAsync(Key))!.Value;
         var other = (await ResolveAsync(sibling))!.Value;
@@ -369,6 +340,23 @@ public sealed class CatalogNativeRangeAuthorityTests
         _ = await Assert.That(NativeRangeAuthority.Matches(state, "z", Key, moved.Hint)).IsFalse();
         _ = await Assert.That(NativeRangeAuthority.Matches(state, "resp", Key, initial.Hint)).IsFalse();
         _ = await Assert.That(await ResolveAsync(Key, sibling)).IsNull();
+        return;
+
+        ValueTask<RespRangeRoute?> ResolveAsync(params string[] keys)
+        {
+            return CatalogRespRangeAuthority.ResolveRangeAsync(
+                keys,
+                "n2",
+                () => state,
+                leaders,
+                (placement, _) =>
+                {
+                    if (switchOwner)
+                        state = state with { Revision = state.Revision + 1, Ranges = new RangeCatalogState(8, [parent], metadata with { Overlays = [overlay] }) };
+                    return Task.FromResult<LeaderRoute?>(new LeaderRoute(placement.Plan == Target ? "n4" : "n1", term));
+                },
+                token);
+        }
     }
 
     /// <summary>Checks that RESP uses eligible leader and refuses cross range delete before discovery.</summary>
@@ -384,20 +372,6 @@ public sealed class CatalogNativeRangeAuthorityTests
         var state = CreateView() with { Ranges = new RangeCatalogState(8, [left, right], metadata) };
         var leaders = new FakeLeaderTable("n1", new LeaderRoute("n2", 7));
         var probes = 0;
-        ValueTask<RespRangeRoute?> ResolveAsync(params string[] keys)
-        {
-            return CatalogRespRangeAuthority.ResolveRangeAsync(
-            keys,
-            "n1",
-            () => state,
-            leaders,
-            (_, _) =>
-            {
-                probes++;
-                return Task.FromResult<LeaderRoute?>(new LeaderRoute("n3", 8));
-            },
-            token);
-        }
 
         var remote = (await ResolveAsync(Key))!.Value;
         _ = await Assert.That(remote.Destination).IsEqualTo("n2");
@@ -412,6 +386,42 @@ public sealed class CatalogNativeRangeAuthorityTests
         _ = await Assert.That(probes).IsEqualTo(1);
         _ = await Assert.That(refreshed.Destination).IsEqualTo("n3");
         _ = await Assert.That(refreshed.Hint.Term).IsEqualTo(8UL);
+        return;
+
+        ValueTask<RespRangeRoute?> ResolveAsync(params string[] keys)
+        {
+            return CatalogRespRangeAuthority.ResolveRangeAsync(
+                keys,
+                "n1",
+                () => state,
+                leaders,
+                (_, _) =>
+                {
+                    probes++;
+                    return Task.FromResult<LeaderRoute?>(new LeaderRoute("n3", 8));
+                },
+                token);
+        }
+    }
+
+    private static RangeCatalogOverlay CreateRespOverlay(in RangeRoute parent)
+    {
+        return new RangeCatalogOverlay(
+            parent.Id,
+            parent.Epoch,
+            Source.GroupId,
+            Target.GroupId,
+            Id(82),
+            Id(83),
+            1,
+            1,
+            8,
+            3,
+            4,
+            5,
+            new string('a', 64),
+            "resp",
+            Key);
     }
 
     private static RangeCatalogOverlay Overlay(in RangeRoute route) =>

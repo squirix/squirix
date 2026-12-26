@@ -70,9 +70,7 @@ public sealed class ActivatedTopologyStampStoreTests : ServerUnitTestBase
     public async Task JournalStateDetectsSegmentFiles(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-stamp-journal-state");
-        await new ActivatedTopologyStampStore(dir).PublishAsync(
-            new ActivatedTopologyStamp { Generation = 1, Fingerprint = new byte[32], ReplicaCount = 2 },
-            cancellationToken);
+        await new ActivatedTopologyStampStore(dir).PublishAsync(new ActivatedTopologyStamp { Generation = 1, Fingerprint = new byte[32], ReplicaCount = 2 }, cancellationToken);
         await File.WriteAllBytesAsync(Path.Join(dir, "notes.txt"), [1], cancellationToken);
 
         _ = await Assert.That(ActivatedTopologyStampStore.HasDurableCacheJournalState(dir)).IsFalse();
@@ -144,7 +142,11 @@ public sealed class ActivatedTopologyStampStoreTests : ServerUnitTestBase
         var first = new ActivatedTopologyStamp { Generation = 1, Fingerprint = new byte[32], ReplicaCount = 2 };
         await store.PublishAsync(first, cancellationToken);
 
-        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(store.PublishAsync(new ActivatedTopologyStamp { Generation = 2, Fingerprint = new byte[32], ReplicaCount = 3 }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAnyAsync<IOException>(
+            store.PublishAsync(new ActivatedTopologyStamp { Generation = 2, Fingerprint = new byte[32], ReplicaCount = 3 }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         var decoded = await store.ReadAsync(cancellationToken);
         _ = await Assert.That(decoded).IsNotNull();
@@ -162,7 +164,11 @@ public sealed class ActivatedTopologyStampStoreTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-stamp-fingerprint-length");
         var store = new ActivatedTopologyStampStore(dir);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(store.PublishAsync(new ActivatedTopologyStamp { Generation = 1, Fingerprint = new byte[length], ReplicaCount = 2 }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            store.PublishAsync(new ActivatedTopologyStamp { Generation = 1, Fingerprint = new byte[length], ReplicaCount = 2 }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
     }
 
     /// <summary>A corrupted stamp file fails with InvalidDataException.</summary>

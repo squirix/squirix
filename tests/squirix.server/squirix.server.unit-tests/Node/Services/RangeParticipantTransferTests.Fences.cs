@@ -73,6 +73,7 @@ public sealed partial class RangeParticipantTransferTests
         _ = await Assert.That(prefix.Covers(ClusterId, 3, 1, 2, "cache", lower)).IsFalse();
         _ = await Assert.That(prefix.Covers(ClusterId, 3, 1, 2, "cache", upper)).IsTrue();
         _ = await Assert.That(prefix.Image.Owned[0]).IsEqualTo(Parent);
+        return;
 
         RangeParticipant Create()
         {
@@ -144,6 +145,7 @@ public sealed partial class RangeParticipantTransferTests
             frame.Operation == Squirix.Server.Storage.Journaling.Abstractions.JournalOperationKind.Remove)).Count().IsEqualTo(2);
         await AssertRetiredAsync(harness.Physical, names[0], retained, token);
         await AssertRetiredAsync(await harness.RecoverAsync(token), names[0], retained, token);
+        return;
 
         ValueTask SeedValueAsync(string key, ReplicaEntryOrigin origin)
         {

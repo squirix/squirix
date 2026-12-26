@@ -133,6 +133,7 @@ public sealed class RangeSplitReplayTests
                 Successor = Left with { Id = Id(52) },
                 Right = Right with { Id = Id(53) },
             });
+            return;
 
             void Edge(GeometryStep step, Guid group, bool parent, bool children)
             {

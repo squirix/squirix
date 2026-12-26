@@ -153,6 +153,7 @@ public sealed class RangeObservationExchangeTests
 
         var foreign = window.Rows[0] with { Group = independent };
         _ = await Assert.That(RangeObservationSet.Valid(state, [a, b with { Demand = window with { Rows = [foreign] } }, c], clock)).IsFalse();
+        return;
 
         static RangeGroupResources Idle(Guid id)
         {

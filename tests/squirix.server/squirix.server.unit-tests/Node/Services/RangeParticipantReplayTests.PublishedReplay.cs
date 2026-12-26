@@ -50,10 +50,6 @@ public sealed partial class RangeParticipantReplayTests
         var freeze = Freeze with { Identity = RangeHandoffProof.Identity(ClusterId, change), Position = cut, Freeze = cut };
         var decision = new RangeDecision(change, 6);
         var catalog = Catalog(decision);
-        RangeParticipant Create()
-        {
-            return new(ClusterId, Source.GroupId, () => catalog, payload, static (_, _) => throw new InvalidOperationException("Unexpected activation."));
-        }
 
         await using var registry = Registry(root);
         var log = await OpenAsync(registry, Source, token);
@@ -83,6 +79,12 @@ public sealed partial class RangeParticipantReplayTests
         await PublishedReplay.VerifySourceAsync(log, storage, Create, (address, retained), (current, evictMoved), token);
         await journal.ShutdownAsync();
         await PublishedReplay.VerifyRecoveredAsync(await storage.RecoverAsync(token), address, retained, current, evictMoved, token);
+        return;
+
+        RangeParticipant Create()
+        {
+            return new(ClusterId, Source.GroupId, () => catalog, payload, static (_, _) => throw new InvalidOperationException("Unexpected activation."));
+        }
     }
 
     /// <summary>Checks that catch up keeps colocated target value.</summary>
@@ -110,10 +112,6 @@ public sealed partial class RangeParticipantReplayTests
         await using var registry = Registry(root);
         var log = await OpenAsync(registry, Source, token);
         await SeedAsync(log, Source, token);
-        RangeParticipant Create()
-        {
-            return new(ClusterId, Source.GroupId, () => catalog, view.Payload, static (_, _) => throw new InvalidOperationException());
-        }
 
         var applier = await PublishedReplay.SeedColocatedAsync((log, Create), storage, view, (names, stays), seededEmpty, token);
 
@@ -149,6 +147,12 @@ public sealed partial class RangeParticipantReplayTests
         await VerifyAsync(storage.Physical, true);
         await journal.ShutdownAsync();
         await VerifyAsync(await storage.RecoverAsync(token), true);
+        return;
+
+        RangeParticipant Create()
+        {
+            return new(ClusterId, Source.GroupId, () => catalog, view.Payload, static (_, _) => throw new InvalidOperationException());
+        }
 
         Task VerifyAsync(ICacheOwner<StoredValue> physical, bool completed)
         {

@@ -30,16 +30,16 @@ internal sealed class RangeHandoffDriver
 
     internal static Peers Local(ReplicaGroupCommitters committers, Func<RangeTransferRecord, CancellationToken, Task<Stream>> export)
     {
-        ReplicaGroupCommitter Require(string group)
-        {
-            return committers.FindAuthorized(group) ?? Utils.ThrowHelper.Throw<ReplicaGroupCommitter>(ServerOpContract.SlotTransferInProgress());
-        }
-
         return new Peers(
             (group, id, token) => ReadLocalAsync(Require(group.ToString("N")), group, id, token),
             (command, _, token) => Require(command.Group.ToString("N")).CommitRangeTransferAsync(command, token),
             (command, token) => Require(CatalogLogCommand.GroupId).CommitCatalogAsync(command, token),
             export);
+
+        ReplicaGroupCommitter Require(string group)
+        {
+            return committers.FindAuthorized(group) ?? Utils.ThrowHelper.Throw<ReplicaGroupCommitter>(ServerOpContract.SlotTransferInProgress());
+        }
     }
 
     internal static async Task<Stream> ExportLocalAsync(

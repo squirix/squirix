@@ -475,6 +475,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(outcomes[0]).IsNull();
                 _ = await Assert.That(outcomes[1]).IsTrue();
                 await VerifyValueAsync(pair.Target.Address, key, "target", token);
+                return;
 
                 async Task<bool?> TryCreateAsync(Authority leader, ClusterDirectHint hint, string value)
                 {

@@ -160,6 +160,7 @@ public sealed class RangeHandoffWorkerTests
         _ = await Assert.That(targetReads).IsEqualTo(2);
         _ = await Assert.That(reads).IsEqualTo(2);
         _ = await Assert.That(stopped).IsTrue();
+        return;
 
         async Task<RangeTransferRecord?> ReadAsync(Guid group, RangeTransferIdentity id, CancellationToken cancellation)
         {
@@ -224,11 +225,6 @@ public sealed class RangeHandoffWorkerTests
             GeometryAsync = AdvanceAsync,
         };
 
-        Task RunToAsync(RangeHandoffWorker worker, ulong expected)
-        {
-            return worker.RunAsync(() => catalog.Revision < expected ? catalog : null, static () => default, token);
-        }
-
         for (var i = 0; i < 3; i++)
         {
             var clock = new FakeTimeProvider();
@@ -242,6 +238,12 @@ public sealed class RangeHandoffWorkerTests
         _ = await Assert.That(calls).IsEqualTo(3);
         _ = await Assert.That(catalog.Ranges!.Routes.AsSpan().SequenceEqual(split.Successors.AsSpan())).IsTrue();
         _ = await Assert.That(catalog.Ranges.Metadata.Decisions[0].Released).IsEqualTo(catalog.Revision);
+        return;
+
+        Task RunToAsync(RangeHandoffWorker worker, ulong expected)
+        {
+            return worker.RunAsync(() => catalog.Revision < expected ? catalog : null, static () => default, token);
+        }
 
         Task<RangeGeometryRecord> AdvanceAsync(RangeDecision proof, CancellationToken cancellation)
         {

@@ -181,6 +181,7 @@ public sealed class DynamicDocumentationTests
             WriteAfterDisposalAsync(), TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That((await native.GetValueAsync(NativeKey, token)).Value).IsEqualTo("cluster-only");
         _ = await Assert.That((await isolated.GetValueAsync(NativeKey, token)).Value).IsEqualTo("local-only");
+        return;
 
         // Capture synchronous validation failures as well as faulted tasks.
         async Task WriteAfterDisposalAsync()

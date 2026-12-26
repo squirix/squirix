@@ -478,6 +478,7 @@ internal sealed partial class RangeTransferPayload
             while (hasLocal)
                 await AdvanceAsync(true).ConfigureAwait(false);
             RequireCurrent(_activation, RangeTransferStep.Activate, _isCurrent);
+            return;
 
             async ValueTask AdvanceAsync(bool remove)
             {

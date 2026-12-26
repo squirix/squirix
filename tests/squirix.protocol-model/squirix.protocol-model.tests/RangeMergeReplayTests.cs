@@ -128,6 +128,7 @@ public sealed class RangeMergeReplayTests
             Accept(new(events.Count + 1, GeometryStep.Serve, Owner, 1, Authority: span, Term: term[Owner], Applied: applied[Owner]));
         if (!RangeGeometryTrace.Replay(initial, events, events.Count, true))
             throw new InvalidOperationException("Merged history did not drain.");
+        return;
 
         void Accept(RangeGeometryEvent item)
         {

@@ -81,12 +81,14 @@ public sealed class RangePlanPeerTests
         _ = await Assert.That(last.More).IsFalse();
         _ = await Assert.That(last.Through).IsNull();
         _ = await Assert.That(CatalogHandoffPeerClient.Planned(next, Wire(Frame(next.Identity, 2, null, 1, last.Bytes)))).IsEqualTo(last);
+
+        _ = await Assert.That(PlanInvalidBatchAsync()).Throws<ServerCallException>();
+        return;
+
         async Task PlanInvalidBatchAsync()
         {
             _ = await payload.PlanBatchAsync(next.Identity, image with { Applied = new(4, 1) }, 1, next.ByteBudget, token);
         }
-
-        _ = await Assert.That(PlanInvalidBatchAsync()).Throws<ServerCallException>();
     }
 
     /// <summary>Wrong group, recycled attempt, backwards cursor and forged budgets cannot advance the reservation.</summary>
@@ -108,6 +110,7 @@ public sealed class RangePlanPeerTests
         await RejectAsync(Frame(id, 0, null, 1, 3));
         await RejectAsync(Frame(id, 1, null, 0, 3));
         await RejectAsync(Frame(id, 1, null, 1, 10, group: id.Target));
+        return;
 
         async Task RejectAsync(RangePeerFrame reply)
         {

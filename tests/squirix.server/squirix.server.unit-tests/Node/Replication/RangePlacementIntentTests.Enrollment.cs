@@ -50,6 +50,7 @@ public sealed partial class RangePlacementIntentTests
         _ = await Assert.That(accepted.Ranges!.Routes[0]).IsEqualTo(state.Ranges!.Routes[0]);
         _ = await Assert.That(accepted.Groups!.FindPlacement(Group)!.EffectiveVoters.AsSpan().Contains("delta")).IsFalse();
         admitted.ValidateSuccessor(accepted);
+        return;
 
         CatalogCheckpoint Join(CatalogJoinRequest request)
         {

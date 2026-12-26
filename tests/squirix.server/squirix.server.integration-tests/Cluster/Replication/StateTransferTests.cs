@@ -289,6 +289,7 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
 
         for (var i = range.From; i < range.To; i++)
             await CommitAsync(i);
+        return;
 
         Task CommitAsync(int index)
         {

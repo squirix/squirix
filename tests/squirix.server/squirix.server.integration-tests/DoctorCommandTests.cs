@@ -354,16 +354,6 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
 
     private static async Task<string> WriteCatalogAsync(string dir, bool mismatch, CancellationToken token)
     {
-        static CatalogNodeIdentity Voter(string id)
-        {
-            return new CatalogNodeIdentity(id, Guid.NewGuid(), new Uri($"https://{id}:5001"), new Uri($"https://{id}:6001"), new Uri($"rediss://{id}:7001"));
-        }
-
-        static RangePlacementBudgetHost Host(CatalogNodeIdentity node)
-        {
-            return new RangePlacementBudgetHost(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32, new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
-        }
-
         var voters = new[] { Voter("n1"), Voter("n2"), Voter("n3") };
         var manifest = new GenesisManifest(GenesisManifest.RangeVersion, Cluster, [.. voters])
         {
@@ -387,6 +377,16 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         _ = Directory.CreateDirectory(GroupStoragePaths.GetGroupDirectory(dir, group));
         await GroupMetadataFile.WriteAsync(GroupStoragePaths.GetMetadataPath(dir, group), in meta, token);
         return file.Digest;
+
+        static CatalogNodeIdentity Voter(string id)
+        {
+            return new CatalogNodeIdentity(id, Guid.NewGuid(), new Uri($"https://{id}:5001"), new Uri($"https://{id}:6001"), new Uri($"rediss://{id}:7001"));
+        }
+
+        static RangePlacementBudgetHost Host(CatalogNodeIdentity node)
+        {
+            return new RangePlacementBudgetHost(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32, new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+        }
     }
 
     private static async Task<string> WriteSettingsAsync(

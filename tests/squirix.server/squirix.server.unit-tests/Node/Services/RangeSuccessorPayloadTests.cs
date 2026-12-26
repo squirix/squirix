@@ -81,6 +81,7 @@ public sealed class RangeSuccessorPayloadTests
         await VerifyExpiryAsync(ahead, deadline, restored);
 
         await VerifyDelayedRetirementAsync(harness, payload, activate, (removed, kept), deadline, PutAsync, token);
+        return;
 
         async Task PutAsync(CacheKey key, ReplicaEntryOrigin origin, DateTime expires)
         {

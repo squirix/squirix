@@ -496,6 +496,7 @@ public sealed class DynamicProcessTests
             var disk = Path.Join(directory, waiting.NodeId, "range-data");
             _ = await Assert.That(File.Exists(Path.Join(disk, "cluster-join-request"))).IsTrue();
             _ = await Assert.That(File.Exists(Path.Join(disk, "cluster-join-receipt"))).IsFalse();
+            return;
 
             async Task AttemptJoinAsync()
             {

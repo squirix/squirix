@@ -48,6 +48,7 @@ public sealed partial class RangeParticipantGrantTests
         var boundary = Math.Max(RangePartitioner.Hash("one"), RangePartitioner.Hash("two"));
         _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent with { End = boundary }, 2, token)).IsFalse();
         _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent with { Start = boundary }, 2, token)).IsFalse();
+        return;
 
         async Task AddAsync(string scope, string name)
         {

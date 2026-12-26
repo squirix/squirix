@@ -631,6 +631,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             _ = await Assert.That(joint!.IsJoint).IsTrue();
             _ = await Assert.That(joint.Voting.NewVoters).IsEqualTo(final.Voting.NewVoters);
             _ = await Assert.That(joint.CanVote("n3")).IsTrue();
+            return;
 
             static async Task<ReplicaVotingRecord?> ReadPredecessorAsync(IFollowerLog log, ulong index, CancellationToken token)
             {
@@ -866,6 +867,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             await VerifyRefusedAsync(client, seed, request with { OperationId = Guid.NewGuid(), Node = request.Node with { Incarnation = Guid.NewGuid() } }, cancellationToken);
             _ = await Assert.That(alternateCatalog.Current.Membership.Admissions.Length).IsEqualTo(4);
             _ = await Assert.That(await CatalogPeerProbe.RespondsToPeerPingAsync(seed, material, verifier, cancellationToken)).IsTrue();
+            return;
 
             async Task ObserveAdmissionAsync(CancellationToken token)
             {

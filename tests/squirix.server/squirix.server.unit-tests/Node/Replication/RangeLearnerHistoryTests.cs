@@ -61,15 +61,11 @@ public sealed class RangeLearnerHistoryTests
         await RefuseAsync(busy, command with { ExpectedRevision = busy.Revision });
 
         var recovered = ReplayAssignment(state, command);
-        _ = await Assert.That(recovered.Revision).IsEqualTo(11UL);
-        var placement = recovered.Groups!.FindPlacement(first.GroupId)!;
-        _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 11));
-        _ = await Assert.That(placement.EffectiveVoters.AsSpan().SequenceEqual(["a", "b", "d"])).IsTrue();
-        _ = await Assert.That(placement.EffectivePromotion!.ConfigurationIndex).IsEqualTo(4UL);
-        _ = await Assert.That(recovered.Ranges!.Routes.AsSpan().SequenceEqual([route])).IsTrue();
+        await VerifyRecoveredAssignmentAsync(recovered, first.GroupId, learner, route);
         await RefuseAsync(recovered, command);
         await RefuseAsync(recovered, command with { ExpectedRevision = recovered.Revision });
         await RefuseAsync(recovered, command with { ExpectedRevision = recovered.Revision, Learner = learner with { CandidateNodeId = "f" } });
+        return;
 
         CatalogCheckpoint With(RangeCatalogMetadata value)
         {
@@ -144,6 +140,16 @@ public sealed class RangeLearnerHistoryTests
         var changed = new CatalogGroupDirectory([placement with { PriorLearners = [rewritten] }], membership, 11);
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((pending, changed), static item => item.pending.ValidateSuccessor(item.changed, 10));
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((placement, membership), static item => _ = new CatalogGroupDirectory([item.placement with { PriorLearners = [] }], item.membership, 11));
+    }
+
+    private static async Task VerifyRecoveredAssignmentAsync(CatalogCheckpoint recovered, Guid groupId, CatalogLearnerPlan learner, RangeRoute route)
+    {
+        _ = await Assert.That(recovered.Revision).IsEqualTo(11UL);
+        var placement = recovered.Groups!.FindPlacement(groupId)!;
+        _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 11));
+        _ = await Assert.That(placement.EffectiveVoters.AsSpan().SequenceEqual(["a", "b", "d"])).IsTrue();
+        _ = await Assert.That(placement.EffectivePromotion!.ConfigurationIndex).IsEqualTo(4UL);
+        _ = await Assert.That(recovered.Ranges!.Routes.AsSpan().SequenceEqual([route])).IsTrue();
     }
 
     private static CatalogCheckpoint ReplayAssignment(CatalogCheckpoint state, RangeCatalogCommand command)

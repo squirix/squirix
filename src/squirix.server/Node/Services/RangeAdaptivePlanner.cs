@@ -362,6 +362,7 @@ internal sealed class RangeAdaptivePlanner
                 _best = finalist;
             if (option.Action == RangePlacementKind.Leader && Better(_lead))
                 _lead = finalist;
+            return;
 
             bool Better(Finalist? current)
             {

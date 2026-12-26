@@ -99,6 +99,7 @@ public sealed partial class RangeHandoffElectionTests
         var restored = (await log.ReadRangeImageAsync(token))!.Restore();
         _ = await Assert.That(restored.Latest(first.Attempt)).IsEqualTo(last);
         _ = await Assert.That(restored.Latest(second.Attempt)).IsEqualTo(released);
+        return;
 
         async Task<RangeTransferRecord> ReleaseAsync(RangeTransferRecord item, ulong decision)
         {

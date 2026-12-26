@@ -165,6 +165,7 @@ public sealed class RangeInventoryConformanceTests
         _ = await Assert.That(rebuilt.Count).IsEqualTo(1);
         _ = await Assert.That(rebuilt[0].OperationId).IsEqualTo("replacement");
         _ = await Assert.That(Select(6, 0, FirstHash)[0].OperationId).IsEqualTo("outside");
+        return;
 
         List<GroupIdempotencyRecord> Select(ulong through, ulong start, UInt128 end)
         {

@@ -86,6 +86,7 @@ public sealed class RangePayloadEffectsTests
         await RejectAsync(payload with { Floors = [new(0, Parent.End, 5)] });
         await RejectAsync(payload with { SourceGrants = [] });
         await RejectAsync(payload with { SourceGrants = [payload.SourceGrants[0] with { Capacity = 21 }] });
+        return;
 
         async Task RejectAsync(RangeTransferPayloadResult invalid)
         {

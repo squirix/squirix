@@ -37,6 +37,7 @@ public sealed class RangePrecopyAdapterTests
         _ = await Assert.That(candidate.Find(key, Entry(StoredValue.FromInteger(long.MinValue)))).IsNull();
         var large = Entry(StoredValue.FromBinary(new byte[HandoffPrecopy.MaximumBytes]));
         _ = await Assert.That(candidate.TryAdd(new CacheKey("cache", "large"), large)).IsFalse();
+        return;
 
         NodeCacheEntry<StoredValue> Entry(StoredValue value)
         {
@@ -85,6 +86,7 @@ public sealed class RangePrecopyAdapterTests
         _ = await Assert.That(copy.Find(key, Changed("kept", 11, deadline, new(source, 4)))).IsNull();
         _ = await Assert.That(copy.Find(key, Changed("kept", 11, deadline, new(Guid.NewGuid(), 5)))).IsNull();
         _ = await Assert.That(copy.Find(key, Changed("kept", 11, deadline, new(source, 6)))).IsNull();
+        return;
 
         NodeCacheEntry<StoredValue> Changed(string text, int version, DateTime expiry, ReplicaEntryOrigin current)
         {

@@ -65,6 +65,7 @@ public sealed partial class RangeParticipantReplayTests
 
         await journal.ShutdownAsync();
         await VerifyAsync(await harness.RecoverAsync(token), true);
+        return;
 
         async Task AppendReturnAsync()
         {
@@ -159,10 +160,6 @@ public sealed partial class RangeParticipantReplayTests
     {
         var (partial, published, retire) = options;
         var (catalog, view, harness) = group;
-        CatalogCheckpoint Read()
-        {
-            return catalog;
-        }
 
         for (var pass = 0; pass < 2; pass++)
         {
@@ -199,6 +196,13 @@ public sealed partial class RangeParticipantReplayTests
             await applier.CatchUpAsync(log, 3, 7, token);
             _ = await Assert.That(applier.AppliedIndex).IsEqualTo(7UL);
             await verify(harness.Physical, true);
+        }
+
+        return;
+
+        CatalogCheckpoint Read()
+        {
+            return catalog;
         }
     }
 

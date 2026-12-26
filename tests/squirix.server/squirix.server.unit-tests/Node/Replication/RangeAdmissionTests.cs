@@ -27,6 +27,7 @@ public sealed class RangeAdmissionTests
         CatalogHosting.RequireRangeJoinPolicy(Options(5));
         foreach (var invalid in new[] { Options(1), Options(2), Options(6), Options(3, false), Options(5, failover: false), Options(3, reads: false) })
             _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(invalid, static item => CatalogHosting.RequireRangeJoinPolicy(item));
+        return;
 
         static TopologyOptions Options(int count, bool replication = true, bool failover = true, bool reads = true)
         {

@@ -33,6 +33,7 @@ public sealed class DynamicTopologyProbeTests
         var view = await waiting.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(attempts).IsEqualTo(2);
         _ = await Assert.That(view.Revision).IsEqualTo(17UL);
+        return;
 
         Task<ClusterTopologyResponse?> ReadAsync(Uri endpoint, DateTime end, CancellationToken cancellationToken)
         {
@@ -86,6 +87,7 @@ public sealed class DynamicTopologyProbeTests
         var view = await waiting.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(attempts).IsEqualTo(2);
         _ = await Assert.That(view.Revision).IsEqualTo(18UL);
+        return;
 
         Task<ClusterTopologyResponse?> ReadAsync(CancellationToken cancellationToken)
         {

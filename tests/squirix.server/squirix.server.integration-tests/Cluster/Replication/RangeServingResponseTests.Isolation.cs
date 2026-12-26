@@ -60,8 +60,8 @@ public sealed partial class RangeServingResponseTests
         var last = joint ? rf : rf / 2;
         _ = await Assert.That(left.TryRecord(last, Ack(first) with { GroupId = second.GroupId }, first)).IsFalse();
         _ = await Assert.That(left.TryRecord(last, Ack(first) with { Term = 1 }, first)).IsFalse();
-        leftReplies.Add(new(a with { Group = Target }, voters[last], a.Term, true));
-        leftReplies.Add(new(a, voters[last], 1, true));
+        leftReplies.Add(new RangeResponseReply(a with { Group = Target }, voters[last], a.Term, true));
+        leftReplies.Add(new RangeResponseReply(a, voters[last], 1, true));
         leftReplies.Add(leftReplies[0]);
         _ = await Assert.That(trace.Apply(a, in voters[0], [.. leftReplies])).IsFalse();
         _ = await Assert.That(left.FindCommitIndex(3, 4)).IsEqualTo(3UL);
@@ -80,6 +80,34 @@ public sealed partial class RangeServingResponseTests
 
     private static class ReadChecks
     {
+        internal static (ReplicaVotingConfiguration Config, RangeResponseVoter[] All, RangeResponseVoter[] Old, RangeResponseVoter[] New) Membership(int rf, bool joint)
+        {
+            var count = joint ? rf + 1 : rf;
+            var voters = new RangeResponseVoter[count];
+            for (var i = 0; i < count; i++)
+                voters[i] = new RangeResponseVoter(new Guid(i + 1, 0, 0, new byte[8]), 1);
+            var members = (1UL << rf) - 1;
+            var incoming = voters[..rf];
+            if (joint)
+                incoming[^1] = voters[rf];
+            var next = joint ? members ^ (1UL << (rf - 1)) ^ (1UL << rf) : members;
+            return (new ReplicaVotingConfiguration(count, members, next), voters, voters[..rf], incoming);
+        }
+
+        internal static void Record(
+            RangeResponseVoter[] voters,
+            ReplicaCommitQuorum ledger,
+            PreparedReplicaMutation mutation,
+            List<RangeResponseReply> logged,
+            RangeResponseRound item,
+            int slot)
+        {
+            var ack = Ack(mutation);
+            logged.Add(new RangeResponseReply(item, voters[slot], ack.Term, ack.IsDurable && ack.IsReady));
+            if (!ledger.TryRecord(slot, in ack, mutation))
+                throw new InvalidOperationException("The selected voter did not acknowledge the exact mutation.");
+        }
+
         internal static async Task VerifyReadRoundsAsync(
             RangeResponseTrace trace,
             (ReplicaVotingConfiguration Config, RangeResponseVoter[] All, RangeResponseVoter[] Old, RangeResponseVoter[] New) membership,
@@ -122,18 +150,22 @@ public sealed partial class RangeServingResponseTests
             _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
             var all = new List<RangeResponseReply> { new(read, voters[last], 3, true) };
             foreach (var voter in voters)
-                all.Add(new(late, voter, 2, true));
+                all.Add(new RangeResponseReply(late, voter, 2, true));
             _ = await Assert.That(trace.Read(late, in voters[0], [.. all], index, "v")).IsFalse();
             await VerifyReplacementAsync(trace, membership, late, all, token);
+            return;
 
             void Receive(int slot, long sent, ulong term)
             {
                 reads.Observe(sent, slot, new FollowerLogAppendResult(true, string.Empty, term, 0));
-                replies.Add(new(sent == ticket ? read : read with { Sequence = 1 }, voters[slot], term, true));
+                replies.Add(new RangeResponseReply(sent == ticket ? read : read with { Sequence = 1 }, voters[slot], term, true));
             }
         }
 
-        internal static async Task VerifyReplacementAsync(
+        private static Task<ulong> StartReadAsync(ReplicaReadIndexRound reads, CancellationToken token) =>
+            reads.ConfirmAsync(4UL, static index => index, static _ => { }, token).AsTask();
+
+        private static async Task VerifyReplacementAsync(
             RangeResponseTrace trace,
             (ReplicaVotingConfiguration Config, RangeResponseVoter[] All, RangeResponseVoter[] Old, RangeResponseVoter[] New) membership,
             RangeResponseRound late,
@@ -150,44 +182,12 @@ public sealed partial class RangeServingResponseTests
             {
                 if (i != 1)
                     replacement.Observe(replacement.Ticket(), i, new FollowerLogAppendResult(true, string.Empty, 3, 0));
-                all.Add(new(retry, voters[i], 3, true));
+                all.Add(new RangeResponseReply(retry, voters[i], 3, true));
             }
 
             var after = await next.WaitAsync(TimeSpan.FromSeconds(2), TimeProvider.System, token);
             _ = await Assert.That(after).IsEqualTo(5UL);
             _ = await Assert.That(trace.Read(retry, in voters[1], [.. all], after, "v")).IsTrue();
-        }
-
-        internal static Task<ulong> StartReadAsync(ReplicaReadIndexRound reads, CancellationToken token) =>
-            reads.ConfirmAsync(4UL, static index => index, static _ => { }, token).AsTask();
-
-        internal static void Record(
-            RangeResponseVoter[] voters,
-            ReplicaCommitQuorum ledger,
-            PreparedReplicaMutation mutation,
-            List<RangeResponseReply> logged,
-            RangeResponseRound item,
-            int slot)
-        {
-            var ack = Ack(mutation);
-            logged.Add(new(item, voters[slot], ack.Term, ack.IsDurable && ack.IsReady));
-            if (!ledger.TryRecord(slot, in ack, mutation))
-                throw new InvalidOperationException("The selected voter did not acknowledge the exact mutation.");
-        }
-
-        internal static (ReplicaVotingConfiguration Config, RangeResponseVoter[] All, RangeResponseVoter[] Old, RangeResponseVoter[] New)
-            Membership(int rf, bool joint)
-        {
-            var count = joint ? rf + 1 : rf;
-            var voters = new RangeResponseVoter[count];
-            for (var i = 0; i < count; i++)
-                voters[i] = new RangeResponseVoter(new Guid(i + 1, 0, 0, new byte[8]), 1);
-            var members = (1UL << rf) - 1;
-            var incoming = voters[..rf];
-            if (joint)
-                incoming[^1] = voters[rf];
-            var next = joint ? members ^ (1UL << (rf - 1)) ^ (1UL << rf) : members;
-            return (new ReplicaVotingConfiguration(count, members, next), voters, voters[..rf], incoming);
         }
     }
 }

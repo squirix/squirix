@@ -109,6 +109,7 @@ public sealed class CatalogRangeTopologyTests
         _ = await Assert.That((await DiscoverAsync(preview, 1)).Status).IsEqualTo(FrameStatus.FailedPrecondition);
         _ = await Assert.That((await DiscoverAsync(ranges, 1)).Status).IsEqualTo(FrameStatus.FailedPrecondition);
         _ = await Assert.That((await DiscoverAsync(ranges, 3)).Status).IsEqualTo(FrameStatus.FailedPrecondition);
+        return;
 
         ValueTask<BinaryResponse> DiscoverAsync(ClusterTopologyResponse topology, uint version)
         {
@@ -175,6 +176,14 @@ public sealed class CatalogRangeTopologyTests
             PlacementBudget = new(1, 3, 256, 3, 2, [Host(Node("a")), Host(Node("b")), Host(Node("c"))]),
         };
 
+        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
+        return new CatalogCheckpoint(manifest.ClusterId, 6, membership)
+        {
+            Groups = new CatalogGroupDirectory([Placement(Source, 2), Placement(Target, 4)], membership, 6),
+            Ranges = new RangeCatalogState(6, [Parent, Other], metadata),
+        };
+
         static RangePlacementBudgetHost Host(CatalogNodeIdentity node)
         {
             return new(
@@ -189,14 +198,6 @@ public sealed class CatalogRangeTopologyTests
                 default,
                 new(1, 1, 1, 1, 1));
         }
-
-        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, true);
-        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
-        return new CatalogCheckpoint(manifest.ClusterId, 6, membership)
-        {
-            Groups = new CatalogGroupDirectory([Placement(Source, 2), Placement(Target, 4)], membership, 6),
-            Ranges = new RangeCatalogState(6, [Parent, Other], metadata),
-        };
     }
 
     private static CatalogGroupPlacement Placement(Guid group, ulong revision)

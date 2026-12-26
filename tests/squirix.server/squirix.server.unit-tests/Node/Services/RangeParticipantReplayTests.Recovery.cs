@@ -51,15 +51,7 @@ public sealed partial class RangeParticipantReplayTests
         var previous = Entry("prior").WithReplicaOrigin(new ReplicaEntryOrigin(Target.GroupId, 1));
         inventory.Set(new SlotKey("cache", "first"), new SlotEntry<SlotValue>(SlotValue.FromText("first")), token);
         await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "first"), previous, null, (true, null), token);
-        var chunk = new RangeTransferRecord(Identity, new(2, 2), RangeTransferStep.Chunk, Cut, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
-        var seal = new RangeTransferRecord(
-            Identity,
-            new(3, 2),
-            RangeTransferStep.Seal,
-            Cut,
-            1,
-            ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest),
-            Seal: new(3, 2));
+        var (chunk, seal) = Recovery.CreateRecords(bytes);
         var activate = seal with { Position = new(4, 2), Step = RangeTransferStep.Activate, Decision = new(8, 3) };
         var publish = activate with { Position = new(5, 2), Step = RangeTransferStep.Publish, Publication = new(10, 3) };
         var decision = new RangeDecision(Change, 6);
@@ -89,6 +81,7 @@ public sealed partial class RangeParticipantReplayTests
         _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)!.Version).IsEqualTo(13L);
 
         await Recovery.VerifyObsoleteAsync((harness, journal), (inventory, payload), previous, restored, publish, token);
+        return;
 
         void Publish()
         {
@@ -139,6 +132,7 @@ public sealed partial class RangeParticipantReplayTests
         _ = await Assert.That(released.ForkReplay().Reconfigure(6).Pins(5)).IsFalse();
         durable.BindRangeCapture(ClusterId, successor.Capture);
         _ = await Assert.That(await durable.CompactThroughAsync(5, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+        return;
 
         void Release()
         {
@@ -245,6 +239,7 @@ public sealed partial class RangeParticipantReplayTests
         _ = await Assert.That(Read(moved)?.Value.Integer).IsEqualTo(99L);
         _ = await Assert.That(Read(moved)?.ReplicaOrigin.Group).IsEqualTo(Target.GroupId);
         _ = await Assert.That(Read(retained)?.Value.Integer).IsEqualTo(moveVictim && !atomic ? 3L : default(long?));
+        return;
 
         NodeCacheEntry<StoredValue>? Read(CacheKey key)
         {
@@ -337,6 +332,20 @@ public sealed partial class RangeParticipantReplayTests
 
     private static class Recovery
     {
+        internal static (RangeTransferRecord Chunk, RangeTransferRecord Seal) CreateRecords(byte[] bytes)
+        {
+            var chunk = new RangeTransferRecord(Identity, new(2, 2), RangeTransferStep.Chunk, Cut, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
+            var seal = new RangeTransferRecord(
+                Identity,
+                new(3, 2),
+                RangeTransferStep.Seal,
+                Cut,
+                1,
+                ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest),
+                Seal: new(3, 2));
+            return (chunk, seal);
+        }
+
         internal static async Task VerifyPinAsync(RangeServingPrefix state, IFollowerLog durable, RangeTransferRecord freeze, CancellationToken token)
         {
             var status = await durable.GetStatusAsync(token);
@@ -505,10 +514,6 @@ public sealed partial class RangeParticipantReplayTests
                 Seal: new(2, 2),
                 Decision: new(4, 3),
                 Publication: new(5, 3));
-            bool IsCleanup(RangeTransferRecord candidate)
-            {
-                return candidate == cleanup;
-            }
 
             for (var pass = 0; pass < 2; pass++)
             {
@@ -528,6 +533,12 @@ public sealed partial class RangeParticipantReplayTests
             }
 
             _ = await Assert.That(physical.GetEntry(obsolete, token)).IsNull();
+            return;
+
+            bool IsCleanup(RangeTransferRecord candidate)
+            {
+                return candidate == cleanup;
+            }
         }
 
         internal static async Task ReleaseSiblingAsync(

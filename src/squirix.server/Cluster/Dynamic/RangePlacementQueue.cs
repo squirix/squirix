@@ -52,6 +52,7 @@ internal readonly record struct RangePlacementQueue(
                 Conflicts(checkpoint, Pending))) ||
             (Completed != null && !RangePlacementProgress.ValidHistory(checkpoint.Ranges!.Metadata, Completed, CompletedAcceptedAt, CompletedAt)))
             throw new InvalidDataException("Invalid placement intent or cooldown.");
+        return;
 
         static bool Conflicts(CatalogCheckpoint state, RangePlacementIntent intent)
         {

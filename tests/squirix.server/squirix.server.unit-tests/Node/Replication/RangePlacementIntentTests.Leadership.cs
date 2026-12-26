@@ -40,6 +40,7 @@ public sealed partial class RangePlacementIntentTests
         _ = await Assert.That(final.Ranges!.Metadata.Placement.Leadership)
             .IsEqualTo(new RangeLeadershipOutcome(RangeLeadershipResult.TimedOut, "alpha", 2, 1));
         _ = await Assert.That(LeadershipCheck.Authorized(final, 2)).IsFalse();
+        return;
 
         Task<RangeLeadershipDriver.Observation?> ProbeAsync(CatalogCheckpoint snapshot, RangePlacementIntent plan, bool request, CancellationToken ct)
         {
@@ -84,6 +85,7 @@ public sealed partial class RangePlacementIntentTests
             desired ? RangeLeadershipResult.Elected : RangeLeadershipResult.DifferentWinner, winner, 3, 1));
         _ = await Assert.That(LeadershipCheck.Authorized(completed, 2)).IsFalse();
         _ = await Assert.That(await old.NextAsync(completed, Move, ProbeAsync, token)).IsNull();
+        return;
 
         Task<RangeLeadershipDriver.Observation?> ProbeAsync(CatalogCheckpoint snapshot, RangePlacementIntent plan, bool request, CancellationToken ct)
         {
@@ -148,6 +150,7 @@ public sealed partial class RangePlacementIntentTests
         var result = await driver.NextAsync(paused, Move, ProbeAsync, token);
         _ = await Assert.That(offers).IsEqualTo(2);
         _ = await Assert.That(result!.Intent!.Leadership!.Result).IsEqualTo(RangeLeadershipResult.Withdrawn);
+        return;
 
         Task<RangeLeadershipDriver.Observation?> ProbeAsync(CatalogCheckpoint snapshot, RangePlacementIntent plan, bool request, CancellationToken ct)
         {

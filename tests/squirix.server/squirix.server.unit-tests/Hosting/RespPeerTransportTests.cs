@@ -45,6 +45,7 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
         await DeniedAsync(view, "absent", "a", frame);
         await DeniedAsync(view, "a", "b", Frame(Guid.NewGuid()));
         await DeniedAsync(view with { Ranges = null }, "a", "b", frame);
+        return;
 
         static CatalogAdmission Member(string id)
         {
@@ -84,6 +85,7 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
         _ = await NodeAsyncAssert.ThrowsAsync<OperationCanceledException>(
             cancelledCall, TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(count).IsEqualTo(0);
+        return;
 
         Task<RespForwardReply> ExecuteAsync()
         {
@@ -189,6 +191,7 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
         await ExchangeAsync(first, frame);
         var next = Frame(Cluster);
         await ExchangeAsync(RespPeerTransport.SendAsync(pool, TimeProvider.System, NativePeerFixture.Node, next, token), next);
+        return;
 
         async Task ExchangeAsync(Task<RespForwardReply> pending, RespForwardFrame command)
         {
@@ -228,6 +231,8 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
             _ = release.TrySetResult();
             _ = await received;
         }
+
+        return;
 
         async Task<RespForwardReply> AuthorizeAsync(CancellationToken cancellation)
         {

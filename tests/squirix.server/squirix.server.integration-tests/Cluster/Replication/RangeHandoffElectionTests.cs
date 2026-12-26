@@ -628,6 +628,7 @@ public sealed partial class RangeHandoffElectionTests
                 throw new InvalidOperationException("No catalog authority.");
             await CommitBatchAsync([Frame(first, Index + 1), Frame(second, Index + 2)], token);
             Projection?.CatalogApplied(await RecoverCatalogAsync(token), Term);
+            return;
 
             FollowerLogEntry Frame(RangeCatalogCommand command, ulong index)
             {

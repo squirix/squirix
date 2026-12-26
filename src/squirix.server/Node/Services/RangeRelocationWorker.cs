@@ -62,6 +62,8 @@ internal sealed class RangeRelocationWorker : NodeWorkerBase
             // The next tenure reads replicated state before retrying an ambiguous catalog append.
         }
 
+        return;
+
         bool Current()
         {
             return ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized &&

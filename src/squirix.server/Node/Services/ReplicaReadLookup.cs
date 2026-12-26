@@ -53,28 +53,44 @@ internal readonly struct ReplicaReadLookup
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<NodeCacheEntry<StoredValue>?> GetEntryFencedAsync(CancellationToken token)
     {
-        RequireCurrent();
+        var prefix = BeginLookup();
         var entry = await _inner.GetEntryAsync(new CacheKey(_cacheName, _key), token).ConfigureAwait(false);
-        RequireCurrent();
+        RequireCurrent(prefix);
         return entry;
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<NodeCacheValueRead<StoredValue>> GetValueWithDeadlineFencedAsync(CancellationToken token)
     {
-        RequireCurrent();
+        var prefix = BeginLookup();
         var read = await _inner.GetValueWithDeadlineAsync(new CacheKey(_cacheName, _key), token).ConfigureAwait(false);
-        RequireCurrent();
+        RequireCurrent(prefix);
         return read;
     }
 
-    private void RequireCurrent()
+    private RangeServingPrefix? BeginLookup()
+    {
+        // ReadIndex is a lower bound. Only ordinary mutations preserve the control
+        // boundary. Pin the exact applied generation for the entire local lookup.
+        var prefix = _leader!.Applier.RangePrefix;
+        var expected = _range;
+        if (_range != null && prefix != null &&
+            ReferenceEquals(_range.ControlPrefix, prefix.ControlPrefix) &&
+            prefix.Image.Applied.Term == _range.Image.Applied.Term &&
+            prefix.Image.Applied.Index >= _range.Image.Applied.Index)
+            expected = prefix;
+
+        RequireCurrent(expected);
+        return expected;
+    }
+
+    private void RequireCurrent(RangeServingPrefix? expected)
     {
         if (_leader is not { IsStopping: false })
             throw ServerOpContract.ReadQuorumUnconfirmed();
 
         var current = _leader.Applier.RangePrefix;
-        if (!ReferenceEquals(_range, current) || !_leader.HasRangeAuthority(_cacheName, _key, _direct) ||
+        if (!ReferenceEquals(expected, current) || !_leader.HasRangeAuthority(_cacheName, _key, _direct) ||
             _pipeline == null || !ReferenceEquals(_pipeline, _leader.RunningPipeline) ||
             _leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != _pipeline.Term || _leader.IsStopping)
         {
@@ -84,9 +100,9 @@ internal readonly struct ReplicaReadLookup
                 throw ServerOpContract.SlotTransferInProgress();
 
             var reason = "lookup-authority";
-            if (!ReferenceEquals(_range, current))
-                reason = ReferenceEquals(_range?.ControlPrefix, current?.ControlPrefix) ? "lookup-data-advanced" : "lookup-control-changed";
-            ReplicaCommitLog.ReadRefused(_leader.Log, _leader.GroupId, _pipeline?.Term ?? 0, reason, _range?.Image.Applied.Index ?? 0, _leader.Applier.AppliedIndex);
+            if (!ReferenceEquals(expected, current))
+                reason = ReferenceEquals(expected?.ControlPrefix, current?.ControlPrefix) ? "lookup-data-advanced" : "lookup-control-changed";
+            ReplicaCommitLog.ReadRefused(_leader.Log, _leader.GroupId, _pipeline?.Term ?? 0, reason, expected?.Image.Applied.Index ?? 0, _leader.Applier.AppliedIndex);
 
             throw ServerOpContract.ReadQuorumUnconfirmed();
         }

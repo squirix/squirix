@@ -134,6 +134,7 @@ public sealed class DynamicGenesisProcessTests
         var disk = Path.Join(directory, candidate.NodeId, "range-data");
         _ = await Assert.That(File.Exists(Path.Join(disk, "cluster-join-request"))).IsTrue();
         _ = await Assert.That(File.Exists(Path.Join(disk, "cluster-join-receipt"))).IsFalse();
+        return;
 
         async Task JoinAsync()
         {
@@ -199,6 +200,7 @@ public sealed class DynamicGenesisProcessTests
         var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
             RestartAsync(), TimeSpan.FromSeconds(25), TimeProvider.System, token);
         _ = await Assert.That(failure.Message).Contains("The configured genesis manifest does not match the durable cluster identity.", StringComparison.Ordinal);
+        return;
 
         async Task RestartAsync()
         {

@@ -86,6 +86,7 @@ public sealed class RangePlacementScoringTests
         _ = await Assert.That(Choose(Policy with { Version = 2 }, [move], 0)).IsEqualTo(-1);
         _ = await Assert.That(Choose(in Policy, [move with { Eligible = false }], 0)).IsEqualTo(-1);
         _ = await Assert.That(Choose(in Policy, [move], -1)).IsEqualTo(-1);
+        return;
 
         Rejection Reject(params Host[] hosts)
         {

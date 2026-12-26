@@ -131,6 +131,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var outcomes = await Task.WhenAll(left, right);
             _ = await Assert.That(outcomes[0]).IsNull();
             _ = await Assert.That(outcomes[1]).IsEqualTo(expected);
+            return;
 
             async Task<bool?> TryAddAsync(Authority node, ClusterDirectHint hint, string value)
             {

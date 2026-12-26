@@ -49,8 +49,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var target = await Handoff.ResumeRangeAsync(nodes, null, second, Revision(next), earlyKey, token);
             var (sibling, unrelated) = await WriteNeighborsAsync(target, earlyKey, neighbor, token);
             var receipts = Receipts(target);
-            _ = await Assert.That(receipts.Item1).IsGreaterThan(0UL);
-            _ = await Assert.That(receipts.Item2).IsGreaterThan(receipts.Item1);
+            await VerifyReceiptOrderAsync(receipts);
             await VerifyAsync(target, false);
             target = await Handoff.ResumeRangeAsync(nodes, null, first, Revision(target), lateKey, token);
             await VerifyAsync(target, true);
@@ -59,6 +58,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var restored = await FindLeaderAsync(nodes, group, null, token);
             await WaitForCatalogAsync(restored, revision, token);
             await VerifyAsync(restored, true);
+            return;
 
             static ulong Revision(Authority node)
             {
@@ -127,6 +127,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 token);
             var returned = await Handoff.ResumeRangeAsync(nodes, null, back, revision, hit, token);
             await CursorWire.WriteNativeAsync(returned, parent.Epoch + 2, hit, "returned", token);
+        }
+
+        private static async Task VerifyReceiptOrderAsync((ulong Sibling, ulong Unrelated) receipts)
+        {
+            _ = await Assert.That(receipts.Sibling).IsGreaterThan(0UL);
+            _ = await Assert.That(receipts.Unrelated).IsGreaterThan(receipts.Sibling);
         }
 
         private static async Task<(SetEntryAsyncRequest Sibling, SetEntryAsyncRequest Unrelated)> WriteNeighborsAsync(

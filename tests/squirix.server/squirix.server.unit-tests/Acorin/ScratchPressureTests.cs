@@ -264,6 +264,7 @@ public sealed class ScratchPressureTests
         }
 
         _ = await Assert.That(MemoryStore.ScratchMaintenance.Run(store, 0).Published).IsTrue();
+        return;
 
         void Remove()
         {
@@ -323,6 +324,7 @@ public sealed class ScratchPressureTests
         }
 
         _ = await Assert.That(store.Get([0], [], 0, out _)).IsEqualTo(-1);
+        return;
 
         void OnCandidateWrite()
         {

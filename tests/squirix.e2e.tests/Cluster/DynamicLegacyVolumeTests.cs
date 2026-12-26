@@ -51,6 +51,8 @@ public sealed class DynamicLegacyVolumeTests
                 _ = await Assert.That(after[entry.Key]).IsEqualTo(entry.Value);
         }
 
+        return;
+
         async Task LaunchAsync(bool join)
         {
             await using var unexpected = join

@@ -38,10 +38,6 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
     public async Task FormerVoterCannotServeOrCampaign(int replicas, CancellationToken token)
     {
         var started = Stopwatch.GetTimestamp();
-        void Stage(string name)
-        {
-            Console.WriteLine($"former-voter RF{replicas} stage={name} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} queued={ThreadPool.PendingWorkItemCount} threads={ThreadPool.ThreadCount}");
-        }
 
         var nodes = new ClusterNode[replicas + 1];
         for (var index = 0; index < nodes.Length; index++)
@@ -53,7 +49,10 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         var voters = new CatalogNodeIdentity[replicas];
         for (var index = 0; index < replicas; index++)
             voters[index] = Voter(peers[index], index + 1);
-        var genesis = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)], dataMembers: [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
+        var genesis = RangeHostingManifest.Create(
+            Guid.NewGuid(),
+            [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
+            dataMembers: [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
         var applicant = Voter(peers[^1], nodes.Length);
         var path = Path.Join(root, "genesis.json");
         var hosts = new (ServerApplication App, Uri Address)[replicas - 1];
@@ -75,6 +74,14 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
             CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, voters, applicant);
         }
 
+        return;
+
+        void Stage(string name)
+        {
+            Console.WriteLine(
+                $"former-voter RF{replicas} stage={name} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} queued={ThreadPool.PendingWorkItemCount} threads={ThreadPool.ThreadCount}");
+        }
+
         async Task<ServerApplication> StartAsync(int index, SquirixServerJoinOptions? settings)
         {
             var app = await VoterHost.StartDataVoterAsync(
@@ -85,21 +92,25 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
                 token,
                 settings == null ? null : (settings, genesis.ClusterId),
                 (null, null, null, ManualWorker.Suppress<CatalogHandoffWorker>, null));
-            try
-            {
-                _ = await Assert.That(app.Services.Require<CatalogHostState>().LocalNodeId).IsEqualTo(nodes[index].NodeId);
-                return app;
-            }
-            catch
-            {
-                await app.DisposeAsync();
-                throw;
-            }
+            return await VerifyStartedVoterAsync(app, nodes[index].NodeId);
         }
     }
 
-    private static async Task StartAllAsync(
-        (ServerApplication App, Uri Address)[] hosts, Func<int, SquirixServerJoinOptions?, Task<ServerApplication>> start)
+    private static async Task<ServerApplication> VerifyStartedVoterAsync(ServerApplication app, string nodeId)
+    {
+        try
+        {
+            _ = await Assert.That(app.Services.Require<CatalogHostState>().LocalNodeId).IsEqualTo(nodeId);
+            return app;
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static async Task StartAllAsync((ServerApplication App, Uri Address)[] hosts, Func<int, SquirixServerJoinOptions?, Task<ServerApplication>> start)
     {
         var starts = new Task<ServerApplication>[hosts.Length];
         for (var index = 0; index < hosts.Length; index++)
@@ -115,6 +126,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         for (var index = 0; index < hosts.Length; index++)
             stops[index] = StopAsync(index);
         await Task.WhenAll(stops);
+        return;
 
         async Task StopAsync(int index)
         {
@@ -187,8 +199,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         await CatalogHandoffElectionHostingTests.RecycledRange.ReplayAsync(current, former, stale, key, stage, token);
     }
 
-    private static async Task RestartAsync(
-        (ServerApplication App, Uri Address)[] hosts, Func<int, SquirixServerJoinOptions?, Task<ServerApplication>> start, Action<string> stage)
+    private static async Task RestartAsync((ServerApplication App, Uri Address)[] hosts, Func<int, SquirixServerJoinOptions?, Task<ServerApplication>> start, Action<string> stage)
     {
         stage("cold-stop");
         await StopAllAsync(hosts);
@@ -220,8 +231,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(placement.IsAssigned(change.Applicant.NodeId)).IsTrue();
     }
 
-    private static async Task CheckDeletionAsync(
-        (ServerApplication App, Uri Address)[] hosts, string group, string key, bool remove, CancellationToken token)
+    private static async Task CheckDeletionAsync((ServerApplication App, Uri Address)[] hosts, string group, string key, bool remove, CancellationToken token)
     {
         var route = await CatalogHandoffElectionHostingTests.RecycledRange.LeaderAsync(hosts, group, token);
         using var channel = CreateBinaryChannel(route);
@@ -242,7 +252,9 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         var local = third.Services.Require<OwnerCache>().Value;
         await (local, key).WaitUntilValueAsync(
             static async (state, stopping) => string.Equals(
-                StoredValueProbe.Text((await state.local.GetEntryAsync(new CacheKey("default", state.key), stopping))?.Value), "catalog-ready", StringComparison.Ordinal),
+                StoredValueProbe.Text((await state.local.GetEntryAsync(new CacheKey("default", state.key), stopping))?.Value),
+                "catalog-ready",
+                StringComparison.Ordinal),
             TimeSpan.FromSeconds(10),
             token);
         _ = await Assert.That(third.Services.Require<ReplicaGroupRegistry>().TryGetLog(group, out var log)).IsTrue();

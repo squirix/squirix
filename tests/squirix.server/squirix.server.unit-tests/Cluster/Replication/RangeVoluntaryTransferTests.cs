@@ -30,23 +30,12 @@ public sealed class RangeVoluntaryTransferTests
         await using var scope = await OpenAsync("range", 3, votes);
         var election = await ElectAsync(scope, members, token);
         var pending = true;
-        bool Authorized(string group, string source, string target, ulong term, Guid id)
-        {
-            return pending && string.Equals(group, "range", StringComparison.Ordinal) && string.Equals(source, "n1", StringComparison.Ordinal) && string.Equals(target, "n3", StringComparison.Ordinal) && term == 2 && id == Intent;
-        }
-
-        bool Request(ulong configuration = 1)
-        {
-            return RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n3", 2, configuration, Intent, Authorized));
-        }
 
         _ = await Assert.That(RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n2", 2, 1, Intent, Authorized))).IsFalse();
         _ = await Assert.That(RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n3", 2, 1, Guid.NewGuid(), Authorized))).IsFalse();
         SetFollowerProgress(scope);
         _ = await Assert.That(Request()).IsTrue();
-        _ = await election.StepAsync(token);
-        _ = await Assert.That(scope.State.HasAuthority).IsTrue();
-        _ = await Assert.That(votes.TransferTargets).IsEmpty();
+        await VerifyLeaderRetainedAsync(scope, election, votes, token);
 
         scope.Leadership.MatchIndexes[2] = 2;
         _ = await Assert.That(Request(3)).IsTrue();
@@ -54,9 +43,7 @@ public sealed class RangeVoluntaryTransferTests
         _ = await Assert.That(scope.State.HasAuthority).IsTrue();
         _ = await Assert.That(Request()).IsTrue();
         pending = false;
-        _ = await election.StepAsync(token);
-        _ = await Assert.That(scope.State.HasAuthority).IsTrue();
-        _ = await Assert.That(votes.TransferTargets).IsEmpty();
+        await VerifyLeaderRetainedAsync(scope, election, votes, token);
 
         pending = true;
         scope.Leadership.DuringRetirement = () => pending = !closeDuringRetirement;
@@ -79,6 +66,17 @@ public sealed class RangeVoluntaryTransferTests
         _ = await Assert.That(await election.StepAsync(token)).IsEqualTo(new ElectionOutcome(ElectionEvent.Authorized, 3));
         _ = await Assert.That(Request()).IsFalse();
         _ = await Assert.That(votes.TransferTargets.Count).IsEqualTo(closeDuringRetirement ? 0 : 1);
+        return;
+
+        bool Authorized(string group, string source, string target, ulong term, Guid id)
+        {
+            return pending && string.Equals(group, "range", StringComparison.Ordinal) && string.Equals(source, "n1", StringComparison.Ordinal) && string.Equals(target, "n3", StringComparison.Ordinal) && term == 2 && id == Intent;
+        }
+
+        bool Request(ulong configuration = 1)
+        {
+            return RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n3", 2, configuration, Intent, Authorized));
+        }
     }
 
     /// <summary>Checks that refuses joint voting even when target is in both majorities.</summary>
@@ -100,6 +98,13 @@ public sealed class RangeVoluntaryTransferTests
         _ = scope.State.RecordFollowerContact(2, 2, canStand: true);
         var queued = RangeVoluntaryTransfer.TryRequest(scope.State, new("range", "n1", "n3", 2, 3, Intent, static (_, _, _, _, _) => true));
         _ = await Assert.That(queued).IsTrue();
+        _ = await election.StepAsync(token);
+        _ = await Assert.That(scope.State.HasAuthority).IsTrue();
+        _ = await Assert.That(votes.TransferTargets).IsEmpty();
+    }
+
+    private static async Task VerifyLeaderRetainedAsync(ElectionScope scope, ReplicaGroupElection election, ScriptedVotes votes, CancellationToken token)
+    {
         _ = await election.StepAsync(token);
         _ = await Assert.That(scope.State.HasAuthority).IsTrue();
         _ = await Assert.That(votes.TransferTargets).IsEmpty();

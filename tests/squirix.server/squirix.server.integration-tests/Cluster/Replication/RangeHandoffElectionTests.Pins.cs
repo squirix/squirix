@@ -307,15 +307,18 @@ public sealed partial class RangeHandoffElectionTests
         internal async Task SeedPinsAsync(RangeGroupImage image, CancellationToken token)
         {
             var seed = image with { Grants = [new("cache", 1, 20, 2, 2, 0, [])] };
-            ReadOnlyMemory<byte> Capture(ulong index)
-            {
-                return index == seed.Applied.Index ? seed.Pack() : default;
-            }
 
             foreach (IFollowerLog log in Logs)
             {
                 log.BindRangeCapture(Cluster, Capture);
                 _ = await Assert.That(await log.CompactThroughAsync(Index, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+            }
+
+            return;
+
+            ReadOnlyMemory<byte> Capture(ulong index)
+            {
+                return index == seed.Applied.Index ? seed.Pack() : default;
             }
         }
 

@@ -185,6 +185,7 @@ public sealed partial class RangeParticipantTransferTests
         _ = await Assert.That(install.IsCurrent()).IsTrue();
         state = Catalog(decision with { Change = Change });
         _ = await Assert.That(install.IsCurrent()).IsFalse();
+        return;
 
         static CatalogCheckpoint Partial(RangeDecision item)
         {

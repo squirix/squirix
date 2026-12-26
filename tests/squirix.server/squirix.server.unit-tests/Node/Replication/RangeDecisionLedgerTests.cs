@@ -202,16 +202,6 @@ public sealed class RangeDecisionLedgerTests
             GrantAsync = (_, _) => Task.FromResult(reply),
         };
 
-        Task<bool> AdvanceAsync(RangeGrantDecision proof)
-        {
-            return RangeGrantDriver.AdvanceAsync(state, proof, peers, default);
-        }
-
-        RangeGrantDecision Current()
-        {
-            return RangeGrantLedger.Find(state.Ranges!.Metadata, attempt)!;
-        }
-
         var reserved = Current();
         var request = CreateGrantRequest(state.ClusterId, attempt, reserved);
         var original = RangeGrantFrame.Parser.ParseFrom(request.ToByteArray());
@@ -236,6 +226,17 @@ public sealed class RangeDecisionLedgerTests
         _ = await Assert.That(await AdvanceAsync(Current())).IsFalse();
         _ = await Assert.That(state.Revision).IsEqualTo(17UL);
         before.ValidateSuccessor(state);
+        return;
+
+        Task<bool> AdvanceAsync(RangeGrantDecision proof)
+        {
+            return RangeGrantDriver.AdvanceAsync(state, proof, peers, default);
+        }
+
+        RangeGrantDecision Current()
+        {
+            return RangeGrantLedger.Find(state.Ranges!.Metadata, attempt)!;
+        }
     }
 
     /// <summary>Checks that drain preserves capacity for unseen namespaces.</summary>

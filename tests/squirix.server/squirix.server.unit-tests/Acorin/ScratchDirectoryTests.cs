@@ -53,6 +53,7 @@ public sealed class ScratchDirectoryTests
         using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root, AllocateLease);
         _ = await Assert.That(allocationAttempts).IsEqualTo(1);
         _ = await Assert.That(Directory.Exists(next.Path)).IsTrue();
+        return;
 
         SafeFileHandle AllocateLease(string path)
         {
@@ -124,6 +125,7 @@ public sealed class ScratchDirectoryTests
         _ = await Assert.That(Directory.Exists(unlinked![..^".lease".Length])).IsFalse();
         _ = await Assert.That(Directory.Exists(next.Path)).IsTrue();
         _ = await Assert.That(File.Exists(next.Path + ".lease")).IsTrue();
+        return;
 
         SafeFileHandle AllocateLease(string path)
         {

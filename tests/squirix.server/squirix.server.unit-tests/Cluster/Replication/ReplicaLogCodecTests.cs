@@ -267,6 +267,7 @@ public sealed class ReplicaLogCodecTests : ServerUnitTestBase
         }
 
         _ = await Assert.That(disagreements).IsEqualTo(0);
+        return;
 
         static bool Disagrees(ReadOnlyMemory<byte> payload, ulong logIndex, ulong term)
         {

@@ -183,9 +183,8 @@ public sealed partial class RangeHandoffElectionTests
         _ = await Assert.That(target.Read(id)).IsEqualTo(activation);
         _ = await Assert.That(activation.Sequence).IsEqualTo(0);
         await VerifyActivationAsync(target, manifest, activation, stream, id, token);
-        var prefix = new RangeServingPrefix(image);
-        var (sourceServes, _) = EmptyIntervalTrace.Serving(true, false, true, true);
-        _ = await Assert.That(prefix.Covers(Cluster, source.Index, 1, source.Term, "cache", "abc")).IsEqualTo(sourceServes);
+        await VerifySourceServingAsync(image, source);
+        return;
 
         void Verify(RangeTransferRecord? ready, RangeTransferManifest? proof, bool certified, bool matches)
         {
@@ -193,6 +192,13 @@ public sealed partial class RangeHandoffElectionTests
             if ((step == RangeHandoffProgress.Action.Commit) != EmptyIntervalTrace.CanDecide(certified, matches))
                 throw new InvalidDataException("Empty range decision diverged from the protocol model.");
         }
+    }
+
+    private static async Task VerifySourceServingAsync(RangeGroupImage image, Group source)
+    {
+        var prefix = new RangeServingPrefix(image);
+        var (sourceServes, _) = EmptyIntervalTrace.Serving(true, false, true, true);
+        _ = await Assert.That(prefix.Covers(Cluster, source.Index, 1, source.Term, "cache", "abc")).IsEqualTo(sourceServes);
     }
 
     private static void RejectStaleSeal(RangeTransferRecord seal, HandoffLogPosition point, RangeTransferRecord activation, ulong term)

@@ -188,11 +188,6 @@ public sealed class RangeGeometryTraceTests
             new(steps[9], null),
         ];
 
-        bool Replay()
-        {
-            return OccupiedRangeReplay.Verify([Whole], Move, grant, history, history.Length);
-        }
-
         _ = await Assert.That(Replay()).IsTrue();
         history[5] = new(steps[5], grant, RangeGrantStep.Commit, RangeGrantStep.Credit);
         _ = await Assert.That(Replay()).IsFalse();
@@ -208,6 +203,12 @@ public sealed class RangeGeometryTraceTests
         _ = await Assert.That(Replay()).IsFalse();
         history[6] = new(history[6].Geometry, grant, RangeGrantStep.Refund);
         _ = await Assert.That(Replay()).IsTrue();
+        return;
+
+        bool Replay()
+        {
+            return OccupiedRangeReplay.Verify([Whole], Move, grant, history, history.Length);
+        }
     }
 
     /// <summary>Every ordered shuffle of disjoint split plans is legal, but overlapping claims are not.</summary>
@@ -241,10 +242,6 @@ public sealed class RangeGeometryTraceTests
         var expected = new RangeTraceManifest(Id(81), Id(82), "candidate", history.Count, "lost-reply");
         var frames = history.ConvertAll(item => new RangeTraceFrame<RangeGeometryEvent>(
             1, expected.Cluster, expected.Run, expected.Revision, int.CreateChecked(item.Sequence), Move.Attempt, "key-id", item.Sequence == 3 ? expected.RequiredFault : null, item));
-        RangeTraceFailure? Replay()
-        {
-            return RangeTraceReplay.Check(expected, frames, new RangeGeometryTrace([Whole]).Observe);
-        }
 
         _ = await Assert.That(Replay()).IsNull();
         var third = frames[2];
@@ -257,6 +254,12 @@ public sealed class RangeGeometryTraceTests
         frames[2] = third;
         frames.RemoveAt(frames.Count - 1);
         _ = await Assert.That(Replay()?.Reason).IsEqualTo("Truncated history");
+        return;
+
+        RangeTraceFailure? Replay()
+        {
+            return RangeTraceReplay.Check(expected, frames, new RangeGeometryTrace([Whole]).Observe);
+        }
     }
 
     private static async Task CheckElectionAsync(List<RangeGeometryEvent> history, RangeGeometryTrace trace, Guid stopped, int cut)

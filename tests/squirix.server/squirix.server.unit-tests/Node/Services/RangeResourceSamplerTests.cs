@@ -107,6 +107,7 @@ public sealed class RangeResourceSamplerTests
         var reopened = Capture(follower with { Counters = new GroupResourceCounters() });
         _ = await Assert.That(reopened.Complete).IsFalse();
         _ = await Assert.That(reopened.DiskBytes).IsEqualTo(-1L);
+        return;
 
         RangeHostResources Capture(RangeResourceWindow.Input item)
         {

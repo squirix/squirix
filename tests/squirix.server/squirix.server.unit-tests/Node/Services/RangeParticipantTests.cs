@@ -78,6 +78,7 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(recovered.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(release);
 
         await TransferChecks.VerifyRetryFenceAsync(recovered, release);
+        return;
 
         RangeParticipant Create()
         {
@@ -150,14 +151,7 @@ public sealed partial class RangeParticipantTests
             await TransferChecks.ApplyTargetAsync(log, participant, Create, receipt, (chunk, seal, activate, publish), Advance, token);
 
             var terminal = RangeGroupImage.Unpack(participant.Capture(5).Span);
-            _ = await Assert.That(terminal.SummarizedAttempts[0]).IsEqualTo(Identity.Attempt);
-            _ = await Assert.That(terminal.History.Length).IsEqualTo(3);
-            var install = new RangeInstall(terminal, () => Catalog(decision), payload);
-            _ = await Assert.That(install.IsCurrent()).IsTrue();
-            var published = decision;
-            decision = decision with { Published = 0, PublicationTerm = 0 };
-            _ = await Assert.That(install.IsCurrent()).IsFalse();
-            decision = published;
+            await VerifyPublishedInstallAsync(terminal, decision, payload);
             await TransferChecks.CheckTerminalAsync(terminal, compact, log, participant, token);
         }
 
@@ -167,6 +161,7 @@ public sealed partial class RangeParticipantTests
         await TransferChecks.VerifyTargetRetryAsync(recovered!, receipt, seal, activate, publish, barriers);
         decision = decision with { Applied = new(4, 1) };
         _ = await Assert.That(Create().RestoreAsync(durable, 5, token).AsTask()).Throws<InvalidDataException>();
+        return;
 
         void Advance(RangeTransferStep step)
         {
@@ -319,6 +314,16 @@ public sealed partial class RangeParticipantTests
             ElectionClock = TimeProvider.System,
             QuorumReads = true,
         };
+
+    private static async Task VerifyPublishedInstallAsync(RangeGroupImage terminal, RangeDecision decision, RangeTransferPayload payload)
+    {
+        _ = await Assert.That(terminal.SummarizedAttempts[0]).IsEqualTo(Identity.Attempt);
+        _ = await Assert.That(terminal.History.Length).IsEqualTo(3);
+        var install = new RangeInstall(terminal, () => Catalog(decision), payload);
+        _ = await Assert.That(install.IsCurrent()).IsTrue();
+        decision = decision with { Published = 0, PublicationTerm = 0 };
+        _ = await Assert.That(install.IsCurrent()).IsFalse();
+    }
 
     private static class TransferChecks
     {

@@ -39,6 +39,7 @@ public sealed class RangeDemandSketchTests
         Array.Reverse(keys);
         _ = await Assert.That(RangeDemandSketch.TrySplitSamples(keys, total, out var second)).IsTrue();
         _ = await Assert.That(first.AsSpan().SequenceEqual(second)).IsTrue();
+        return;
 
         static RangeDemandSketch Replay()
         {

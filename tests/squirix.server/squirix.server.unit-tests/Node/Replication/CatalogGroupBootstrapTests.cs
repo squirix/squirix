@@ -59,6 +59,7 @@ public sealed partial class CatalogGroupBootstrapTests
         var publish = await CatalogBootstrapService.NextPlacementAsync(genesis, ready, plans, ObserveSecondAsync, token);
         _ = await Assert.That(publish!.Range!.Action).IsEqualTo(RangeCatalogAction.Initial);
         _ = await Assert.That(publish.Range.Owners.AsSpan().SequenceEqual([plans[0].GroupId, plans[1].GroupId])).IsTrue();
+        return;
 
         Task<CatalogGroupProof?> ObserveSecondAsync(CatalogGroupPlan plan, CancellationToken cancellationToken)
         {

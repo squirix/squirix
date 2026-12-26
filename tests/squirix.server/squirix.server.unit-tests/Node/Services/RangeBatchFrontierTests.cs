@@ -128,6 +128,7 @@ public sealed class RangeBatchFrontierTests
         _ = await Assert.That(await RangeBatchFrontier.CanSealEmptyAsync(cache.RangeKeys(), Freeze, () => valid with { }, token)).IsFalse();
         cache.Set(new SlotKey("a", "same"), new SlotEntry<int>(1), token);
         _ = await Assert.That(await CheckAsync(valid)).IsFalse();
+        return;
 
         Task<bool> CheckAsync(RangeBatchPin pin)
         {

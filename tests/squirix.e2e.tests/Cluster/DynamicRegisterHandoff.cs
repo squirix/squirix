@@ -409,13 +409,27 @@ internal static class DynamicRegisterHandoff
     private static ServerProcess FindSurvivor(ServerProcess[] processes, Uri victim) =>
         processes[0].Uri == victim ? processes[1] : processes[0];
 
-    private static Task WaitForProgressAsync(RegisterHistory history, long since, CancellationToken token) =>
-        (History: history, Since: since).WaitUntilAsync(
-            static state => state.History.HasAcknowledgedWriteSince(Moving, state.Since) &&
-                            state.History.HasAcknowledgedWriteSince(Stationary, state.Since) &&
-                            state.History.HasSuccessfulReadSince(Moving, state.Since) &&
-                            state.History.HasSuccessfulReadSince(Stationary, state.Since),
-            TimeSpan.FromSeconds(22),
-            TimeProvider.System,
-            token);
+    private static async Task WaitForProgressAsync(RegisterHistory history, long since, CancellationToken token)
+    {
+        try
+        {
+            await (History: history, Since: since).WaitUntilAsync(
+                static state => state.History.HasAcknowledgedWriteSince(Moving, state.Since) &&
+                                state.History.HasAcknowledgedWriteSince(Stationary, state.Since) &&
+                                state.History.HasSuccessfulReadSince(Moving, state.Since) &&
+                                state.History.HasSuccessfulReadSince(Stationary, state.Since),
+                TimeSpan.FromSeconds(22),
+                TimeProvider.System,
+                token);
+        }
+        catch (TimeoutException error)
+        {
+            var (writes, reads) = history.StartedAfter(since);
+            throw new TimeoutException(
+                $"Register progress since={since} writes={writes} reads={reads} " +
+                $"movingWrite={history.HasAcknowledgedWriteSince(Moving, since)} movingRead={history.HasSuccessfulReadSince(Moving, since)} " +
+                $"stationaryWrite={history.HasAcknowledgedWriteSince(Stationary, since)} stationaryRead={history.HasSuccessfulReadSince(Stationary, since)}",
+                error);
+        }
+    }
 }

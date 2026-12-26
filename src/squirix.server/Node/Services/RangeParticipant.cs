@@ -212,6 +212,8 @@ internal sealed partial class RangeParticipant : IRangeParticipant
                 await _payload.RetireAsync(record, IsCurrent, token).ConfigureAwait(false);
         }
 
+        return;
+
         bool IsCurrent(RangeTransferRecord candidate)
         {
             return ReferenceEquals(prefix, _current) && RangeHandoffProof.Find(_catalog(), candidate.Identity) is { } item &&

@@ -59,6 +59,7 @@ internal sealed class CatalogHandoffThrottle
         _admission.Observe(pressure);
         CanPrecopy = Limit != 0 && pressure == HandoffPressure.None &&
             !_bytes.IsCooling(_clock, now) && !_keys.IsCooling(_clock, now) && !_readAhead.IsCooling(_clock, now);
+        return;
 
         void Update(ref LimitController limit, HandoffPressure signals)
         {

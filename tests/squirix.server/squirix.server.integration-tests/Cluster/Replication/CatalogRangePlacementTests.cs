@@ -58,6 +58,7 @@ public sealed class CatalogRangePlacementTests
         _ = await Assert.That(moved).IsEqualTo(Share(rank));
         _ = await Assert.That(RangeExpansionPlan.TryCreate(final, target, out var again)).IsFalse();
         _ = await Assert.That(again.IsEmpty).IsTrue();
+        return;
 
         UInt128 Share(int index)
         {

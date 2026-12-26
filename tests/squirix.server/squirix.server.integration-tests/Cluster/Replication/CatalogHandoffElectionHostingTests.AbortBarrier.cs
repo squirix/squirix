@@ -86,6 +86,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var fresh = await ReserveAgainAsync();
             await VerifyReplacementAsync(metadata, pair, previous, fresh, token);
             await VerifyStaleAbortAsync(metadata, hosts, pair, network, abandoned, fresh, token);
+            return;
 
             async Task<RangeTransferIdentity> ReserveAgainAsync()
             {

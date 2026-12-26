@@ -188,6 +188,7 @@ public sealed class RangeRetryCheckpointTests
         var reads = 0;
         _ = await Assert.That(await RangeParticipantStage.VerifyReceiptsAsync(replay, seal, ReadAsync, token)).IsEqualTo(!understate);
         _ = await Assert.That(reads).IsEqualTo(3);
+        return;
 
         Task<FollowerLogEntriesRead> ReadAsync(ulong index, CancellationToken cancellation)
         {

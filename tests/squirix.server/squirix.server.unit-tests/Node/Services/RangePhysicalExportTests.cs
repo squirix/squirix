@@ -92,13 +92,15 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
         var prefix = Prefix();
         var metadata = prefix.Image.Pack();
         await using var frozen = new ReplicaGroupEntries.Frozen(entries);
+
+        _ = await Assert.That(CaptureCanceledAsync()).Throws<OperationCanceledException>();
+        _ = await Assert.That(frozen.Matches(metadata)).IsFalse();
+        return;
+
         async Task CaptureCanceledAsync()
         {
             _ = await frozen.CaptureAsync(prefix, metadata, new CancellationToken(true));
         }
-
-        _ = await Assert.That(CaptureCanceledAsync()).Throws<OperationCanceledException>();
-        _ = await Assert.That(frozen.Matches(metadata)).IsFalse();
     }
 
     /// <summary>A geometry barrier hides both keys from clients but a physical reseed must retain both.</summary>

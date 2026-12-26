@@ -97,6 +97,7 @@ public sealed class RangeSplitPlannerTests
         await RefusedAsync(new Sample[257], Result.InvalidSample);
         await RefusedAsync([new(0, long.MaxValue), new(0, 1)], Result.Overflow);
         await RefusedAsync([new(0, long.MaxValue), new(1, 1)], Result.Overflow);
+        return;
 
         async Task RefusedAsync(Sample[] values, Result reason)
         {
@@ -123,6 +124,7 @@ public sealed class RangeSplitPlannerTests
         var exhausted = Parent with { Epoch = ulong.MaxValue };
         _ = await Assert.That(Plan(Create(exhausted), Input with { Parent = exhausted }, Edges, out _)).IsEqualTo(Result.Overflow);
         _ = await Assert.That(Plan(state with { Revision = ulong.MaxValue }, Input with { Revision = ulong.MaxValue }, Edges, out _)).IsEqualTo(Result.Overflow);
+        return;
 
         async Task RefusedAsync(Request request, Result reason)
         {

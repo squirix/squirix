@@ -77,6 +77,7 @@ public sealed partial class RangeParticipantGrantTests
         await GrantChecks.VerifyGrantAsync(image, settlement, reservation, (intent.Attempt, donor.GroupId, refuse), Current());
         proof = proof with { DonorResult = new(2, 1) };
         _ = await Assert.That(RangeGrantEffects.MatchesCatalog(image, Current())).IsFalse();
+        return;
 
         CatalogCheckpoint Current()
         {

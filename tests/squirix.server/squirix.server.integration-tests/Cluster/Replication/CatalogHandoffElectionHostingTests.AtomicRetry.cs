@@ -79,6 +79,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(order).IsNotNull();
 
             await Console.Out.WriteLineAsync($"atomic-retry id={request.OperationId} term={source.Term}->{next.Term} removed={replay.Removed} replacements=2".AsMemory(), token);
+            return;
 
             async Task CheckAsync(Authority leader, string key, string? expected)
             {

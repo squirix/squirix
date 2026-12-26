@@ -21,15 +21,6 @@ internal static class ReplicaTransferRegistration
     /// <remarks>The container owns the receiver and disposes its idle timers on host shutdown.</remarks>
     internal static void Add(NodeServices services)
     {
-        static ReplicaGroupEntries Entries(IServiceProvider sp)
-        {
-            var reader = sp.Require<ICacheSnapshotReader<StoredValue>>();
-            var locator = sp.Require<INodeLocator>();
-            return sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster is not null
-                ? new ReplicaGroupEntries(reader, locator, sp.Require<NodeCache<SlotValue>>().RangeKeys(), sp.Require<ICacheRawReader<StoredValue>>())
-                : new ReplicaGroupEntries(reader, locator);
-        }
-
         _ = services.Own<IReplicaStateSink>(static sp => new ReplicaStateSink(
             sp.Require<ReplicaGroupAppliers>(),
             sp.Require<ReplicaGroupCommitters>(),
@@ -56,5 +47,15 @@ internal static class ReplicaTransferRegistration
             ChecksumRetryOptions = sp.Find<ReplicaReadinessOptions>() ?? new ReplicaReadinessOptions(),
             TermCeiling = new ReplicaTermCeiling(sp.Require<IReplicaBootstrapGateway>(), ReplicaVerificationProbe.ProbeTimeout),
         });
+        return;
+
+        static ReplicaGroupEntries Entries(IServiceProvider sp)
+        {
+            var reader = sp.Require<ICacheSnapshotReader<StoredValue>>();
+            var locator = sp.Require<INodeLocator>();
+            return sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster is not null
+                ? new ReplicaGroupEntries(reader, locator, sp.Require<NodeCache<SlotValue>>().RangeKeys(), sp.Require<ICacheRawReader<StoredValue>>())
+                : new ReplicaGroupEntries(reader, locator);
+        }
     }
 }

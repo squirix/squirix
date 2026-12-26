@@ -126,6 +126,8 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
             });
         }
 
+        return;
+
         static byte[] Boundary(UInt128 value, bool final)
         {
             var bytes = GC.AllocateArray<byte>(final ? RangeBoundaryCodec.EndSize : RangeBoundaryCodec.FiniteSize);

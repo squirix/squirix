@@ -70,6 +70,7 @@ public sealed class RangePressureTests
         await StepAsync(0, HandoffPressure.Storage, true);
         await StepAsync(0, HandoffPressure.Storage, false);
         await StepAsync(0, HandoffPressure.None, true);
+        return;
 
         async Task StepAsync(int elapsed, HandoffPressure pressure, bool expected)
         {

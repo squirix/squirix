@@ -68,6 +68,7 @@ public sealed class RangePeerFrameTests
             token);
         _ = await Assert.That(resumed != null).IsTrue();
         _ = await Assert.That(old.CanRead).IsFalse();
+        return;
 
         static RangePeerFrame Request(ulong term)
         {
@@ -97,6 +98,7 @@ public sealed class RangePeerFrameTests
         _ = await Assert.That(final.Record.Freeze).IsEqualTo(Point);
         _ = await Assert.That(final.Record.Chunk.Span.SequenceEqual(bytes)).IsTrue();
         _ = await Assert.That(Frame(true).IsRequest()).IsFalse();
+        return;
 
         RangePeerFrame Frame(bool speculative)
         {
@@ -130,6 +132,7 @@ public sealed class RangePeerFrameTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(foreign, static input => _ = RangePeerFrame.Parser.ParseFrom(input));
         bytes[4]++;
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangePeerFrame.Parser.ParseFrom(input));
+        return;
 
         static RangePeerFrame Frame(ulong term, RangeTransferRecord record)
         {
@@ -155,6 +158,7 @@ public sealed class RangePeerFrameTests
     {
         var export = CatalogHandoffPeerClient.ReceiveExportAsync(Freeze, 4, SendAsync, token, 1);
         _ = await NodeAsyncAssert.ThrowsAsync<RangeExportLimitException>(DisposeExportAsync(export), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        return;
 
         Task<RangePeerFrame?> SendAsync(RangePeerFrame request, CancellationToken cancellation)
         {
@@ -221,6 +225,7 @@ public sealed class RangePeerFrameTests
         }
 
         _ = await Assert.That(count).IsEqualTo(2);
+        return;
 
         Task<RangePeerFrame?> SendAsync(RangePeerFrame request, CancellationToken cancellation)
         {
@@ -257,6 +262,7 @@ public sealed class RangePeerFrameTests
         _ = await Assert.That(spill.CanRead).IsFalse();
         _ = await Assert.That(File.Exists(path)).IsFalse();
         _ = await Assert.That((await ReadAsync(renew ? 2 : 1)) != null).IsFalse();
+        return;
 
         Task<(ReadOnlyMemory<byte> Bytes, long Length)?> ReadAsync(int part)
         {

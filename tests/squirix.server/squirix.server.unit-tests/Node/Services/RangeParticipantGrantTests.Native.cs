@@ -52,6 +52,7 @@ public sealed partial class RangeParticipantGrantTests
         _ = await Assert.That(Accepts(proof with { Range = stamp with { Configuration = 2 } })).IsFalse();
         _ = await Assert.That(Accepts(proof with { Range = stamp with { Cluster = Guid.NewGuid() } })).IsFalse();
         _ = await Assert.That(Accepts(proof with { Asking = true, Range = stamp with { Attempt = Guid.NewGuid() } })).IsFalse();
+        return;
 
         bool Accepts(ClusterDirectHint hint)
         {

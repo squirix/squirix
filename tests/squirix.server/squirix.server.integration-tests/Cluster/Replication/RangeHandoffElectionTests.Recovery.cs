@@ -284,6 +284,14 @@ public sealed partial class RangeHandoffElectionTests
             _ = await Assert.That(_survivor.GetEntryRaw(new CacheKey("cache", removed), _token)).IsNull();
             _ = await Assert.That(_survivor.Values.Count).IsEqualTo(2);
 
+            for (var i = 0; i < names.Length; i++)
+            {
+                _ = await Assert.That(restored.Covers(Cluster, _target.Index, 1, _target.Term, "cache", names[i])).IsTrue();
+                _ = await Assert.That(restored.Image.Receipts[i].OperationId).IsEqualTo(before.Image.Receipts[i].OperationId);
+            }
+
+            return;
+
             ReplicaCommitRequestBase Retry(byte[] fingerprint)
             {
                 return new ReplicaStateCommitRequest<byte[]>(
@@ -291,12 +299,6 @@ public sealed partial class RangeHandoffElectionTests
                     fingerprint,
                     static value => value,
                     static (_, _, _, _) => throw new InvalidOperationException("A duplicate must not prepare a fresh write."));
-            }
-
-            for (var i = 0; i < names.Length; i++)
-            {
-                _ = await Assert.That(restored.Covers(Cluster, _target.Index, 1, _target.Term, "cache", names[i])).IsTrue();
-                _ = await Assert.That(restored.Image.Receipts[i].OperationId).IsEqualTo(before.Image.Receipts[i].OperationId);
             }
         }
 
@@ -411,6 +413,7 @@ public sealed partial class RangeHandoffElectionTests
             Logs[0] = NewLog();
             await Logs[0].OpenAsync(token);
             await ElectAsync(token);
+            return;
 
             FollowerLog NewLog()
             {

@@ -252,6 +252,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 token,
                 configuration: (resp, null, Clock, Configure, _concurrency));
             _settings.Hosts[slot] = (app, node.Uri);
+            return;
 
             void Configure(TestServiceCollection services)
             {

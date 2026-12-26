@@ -60,6 +60,7 @@ public sealed partial class RangeParticipantMutationTests
 
         await using var reopened = Registry(root);
         await CheckAsync(await OpenAsync(reopened, Source, token));
+        return;
 
         async Task CheckAsync(IFollowerLog log)
         {

@@ -35,6 +35,7 @@ public sealed class CatalogKeyScanTests
         await RefusedAsync(ready with { ClusterId = Guid.NewGuid() }, FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail);
         var current = ready with { Revision = 8 };
         _ = await Assert.That(CatalogKeyScan.RequireRevision(current, request)).IsSameReferenceAs(current);
+        return;
 
         async Task RefusedAsync(CatalogCheckpoint? state, FrameStatus status, string detail)
         {

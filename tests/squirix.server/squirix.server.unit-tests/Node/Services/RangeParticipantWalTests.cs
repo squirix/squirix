@@ -60,17 +60,9 @@ public sealed class RangeParticipantWalTests
         var original = Image(new(1, 1), []);
         applier.RecoverRangePrefix(Cluster, 1, original.Applied, original.Pack());
         var bytes = Freeze.Encode();
-        async Task Invoke1Async()
-        {
-            await applier.ApplyAsync(2, bytes, token, term: 2);
-        }
 
         _ = await Assert.That(Invoke1Async()).Throws<InvalidDataException>();
         _ = await Assert.That(participant.Calls).IsEqualTo(0);
-        async Task Invoke2Async()
-        {
-            await applier.ApplyAsync(2, bytes, token, term: 1);
-        }
 
         _ = await Assert.That(Invoke2Async()).Throws<InvalidDataException>();
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(1UL);
@@ -78,6 +70,17 @@ public sealed class RangeParticipantWalTests
         await applier.ApplyAsync(2, bytes, token, term: 1);
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(2UL);
         _ = await Assert.That(applier.RangePrefix!.ForkReplay().Latest(Identity.Attempt)!.Encode().AsSpan().SequenceEqual(bytes)).IsTrue();
+        return;
+
+        async Task Invoke1Async()
+        {
+            await applier.ApplyAsync(2, bytes, token, term: 2);
+        }
+
+        async Task Invoke2Async()
+        {
+            await applier.ApplyAsync(2, bytes, token, term: 1);
+        }
     }
 
     private static RangeGroupImage Image(HandoffLogPosition applied, ReadOnlyMemory<byte>[] history) =>

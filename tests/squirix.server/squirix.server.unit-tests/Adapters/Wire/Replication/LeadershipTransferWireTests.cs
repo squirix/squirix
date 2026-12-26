@@ -38,6 +38,7 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
         await CheckAsync(false);
         target.ApplyBlock.Clear();
         await CheckAsync(true);
+        return;
 
         async Task CheckAsync(bool ready)
         {
@@ -62,10 +63,6 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
     {
         var intent = Guid.NewGuid();
         var active = false;
-        bool Authorized(string group, string source, string target, ulong term, Guid id)
-        {
-            return active && string.Equals(group, "group", StringComparison.Ordinal) && string.Equals(source, "node-a", StringComparison.Ordinal) && string.Equals(target, "node", StringComparison.Ordinal) && term == 7 && id == intent;
-        }
 
         await using var follower = await SquirixReplicationFollowerAdapterTests.CreateFollowerScopeAsync(
             "group", true, null, null, token, graceful, (true, Authorized));
@@ -96,6 +93,11 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
         _ = await Assert.That(new Guid(parsed.TransferIntent!.Value.Span, true)).IsEqualTo(intent);
         _ = await Assert.That(parsed.EffectiveVoting.Span.SequenceEqual(bytes)).IsTrue();
         return;
+
+        bool Authorized(string group, string source, string target, ulong term, Guid id)
+        {
+            return active && string.Equals(group, "group", StringComparison.Ordinal) && string.Equals(source, "node-a", StringComparison.Ordinal) && string.Equals(target, "node", StringComparison.Ordinal) && term == 7 && id == intent;
+        }
 
         async Task<bool> AcceptAsync(Guid id)
         {

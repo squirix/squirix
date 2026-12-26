@@ -210,6 +210,7 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(await writer.SendAsync(token, "DEL", other)).IsEqualTo(":1");
         _ = await Assert.That(await witness.SendAsync(token, "GET", key)).IsEqualTo("$-1");
         _ = await Assert.That(await witness.SendAsync(token, "PTTL", other)).IsEqualTo(":-2");
+        return;
 
         async Task VerifyRemainingAsync(string command, int maximum)
         {

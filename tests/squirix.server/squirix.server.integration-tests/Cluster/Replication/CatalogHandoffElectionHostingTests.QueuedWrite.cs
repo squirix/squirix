@@ -475,6 +475,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 "target");
             gate.SetResult();
             await Task.WhenAll(source, target);
+            return;
 
             async Task AttemptAsync(Authority leader, ClusterDirectHint hint, string value)
             {

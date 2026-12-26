@@ -205,6 +205,7 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
         var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(reading, HangGuard, TimeProvider.System, cancellationToken);
         _ = await Assert.That(state.ReadRoute().HighestObservedTerm).IsEqualTo(3UL);
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadQuorumUnconfirmedDetail));
+        return;
 
         async Task ReadAsync()
         {

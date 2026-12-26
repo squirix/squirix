@@ -36,6 +36,8 @@ public sealed class RangeLoadBinsTests
             _ = await Assert.That(bins[i]).IsEqualTo(new RangeLoadBin(first, last, 2, 2, 202, 100));
         }
 
+        return;
+
         static void Add(RangeLoadBins window, int i)
         {
             var hash = i == 1023 ? ulong.MaxValue : ulong.CreateChecked(i) << 54;

@@ -82,6 +82,7 @@ public sealed class RangeStorageSamplerTests
         _ = await Assert.That(rows![0].Entries + rows[1].Entries).IsEqualTo(100L);
         _ = await Assert.That(rows[0].StableMembership).IsTrue();
         _ = await Assert.That(rows[0].Started).IsEqualTo(clock.GetTimestamp());
+        return;
 
         async Task ReadFirstTwoPagesAsync()
         {

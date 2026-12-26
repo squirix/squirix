@@ -57,6 +57,7 @@ public sealed class RangeTransferChunksTests
         _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest, stage, token)).IsTrue();
         stage.WriteByte(42);
         _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest, stage, token)).IsFalse();
+        return;
 
         async ValueTask AppendAsync(int sequence, ReadOnlyMemory<byte> chunk, string digest, CancellationToken cancellation)
         {
@@ -140,6 +141,7 @@ public sealed class RangeTransferChunksTests
         _ = await Assert.That(consumed).IsEqualTo((readAhead + 1L) * size);
         _ = await Assert.That(calls).IsEqualTo(6);
         _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(result, result, source, token)).IsTrue();
+        return;
 
         async ValueTask SendAsync(int sequence, ReadOnlyMemory<byte> bytes, string hash, CancellationToken cancellation)
         {
@@ -171,6 +173,7 @@ public sealed class RangeTransferChunksTests
             _ = await NodeAsyncAssert.ThrowsAsync<IOException>(transfer, TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(calls).IsEqualTo(1);
         _ = await Assert.That(source.Drained).IsTrue();
+        return;
 
         async ValueTask RejectAsync(CancellationToken cancellation)
         {

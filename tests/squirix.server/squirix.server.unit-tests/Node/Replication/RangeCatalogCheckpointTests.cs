@@ -114,6 +114,7 @@ public sealed class RangeCatalogCheckpointTests
         var after = checkpoint with { Revision = 16, Ranges = proven };
         after.Validate();
         checkpoint.ValidateSuccessor(after);
+        return;
 
         void RejectUnprovenRetirement(RangeCatalogState candidate)
         {
@@ -142,6 +143,7 @@ public sealed class RangeCatalogCheckpointTests
         checkpoint.ValidateSuccessor(CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(next)));
         var refund = lost with { Terminals = [terminal with { Refunded = true }] };
         checkpoint.ValidateSuccessor(checkpoint with { Revision = 14, Ranges = WithCapacity(refund) });
+        return;
 
         RangeCatalogState WithCapacity(RangeCatalogCapacity scope)
         {

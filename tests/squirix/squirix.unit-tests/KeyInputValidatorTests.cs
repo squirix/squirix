@@ -80,6 +80,7 @@ public sealed class KeyInputValidatorTests
         Reject(prefix + "\uDFFF");
         Reject(prefix + "\uD800");
         Reject("🔑" + prefix[2..] + "\uDBFFx" + suffix);
+        return;
 
         static void Reject(string key)
         {

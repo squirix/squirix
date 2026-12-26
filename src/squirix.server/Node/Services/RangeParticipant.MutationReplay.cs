@@ -47,6 +47,7 @@ internal sealed partial class RangeParticipant
                 await ReplicaCacheApplier.ExecuteAsync(cache, record with { EvictedKey = victim }, effect, stored.Value, stored.EncodedLength, true, token).ConfigureAwait(false);
             else if (victim != null)
                 _ = await ReplicaCacheApplier.RemoveReplicaAsync(cache, record.OperationId, new CacheKey(record.CacheName, victim), token).ConfigureAwait(false);
+            return;
 
             async ValueTask<bool> RetainedAsync(string name)
             {

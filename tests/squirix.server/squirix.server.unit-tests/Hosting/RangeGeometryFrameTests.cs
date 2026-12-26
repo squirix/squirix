@@ -100,13 +100,6 @@ public sealed class RangeGeometryFrameTests
     {
         var request = RoundTrip(Frame(Reserved));
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
-        CatalogCheckpoint State(RangeDecision proof)
-        {
-            return new(Cluster, 10, null)
-            {
-                Ranges = new RangeCatalogState(10, [Parent], metadata with { Decisions = [proof] }),
-            };
-        }
 
         _ = await Assert.That(request.Find(State(Reserved))).IsEqualTo(Reserved);
         _ = await Assert.That(request.Find(State(Reserved) with { ClusterId = Id(99) })).IsNull();
@@ -120,6 +113,15 @@ public sealed class RangeGeometryFrameTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeGeometryFrame.Parser.ParseFrom(input.AsSpan(0, input.Length - 1)));
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangeGeometryFrame.Parser.ParseFrom([.. input, 0]));
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(bytes, static input => _ = RangePeerFrame.Parser.ParseFrom(input));
+        return;
+
+        CatalogCheckpoint State(RangeDecision proof)
+        {
+            return new(Cluster, 10, null)
+            {
+                Ranges = new RangeCatalogState(10, [Parent], metadata with { Decisions = [proof] }),
+            };
+        }
     }
 
     /// <summary>Authorization is checked before any leader or catalog access can dispatch a mutation.</summary>
@@ -136,6 +138,7 @@ public sealed class RangeGeometryFrameTests
             participant.ExecuteGeometryAsync("other", Frame(Reserved), token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(exception.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
         _ = await Assert.That(await participant.ExecuteGeometryAsync("a", Frame(Reserved), token)).IsNull();
+        return;
 
         static CatalogNodeIdentity Node(string name)
         {

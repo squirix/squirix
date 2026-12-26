@@ -69,6 +69,7 @@ public sealed class RangeTelemetryWorkerTests
         await TickAsync();
         _ = await Assert.That(meter.Latest.Confidence(state, Group, Range, clock, Live(3))).IsEqualTo(RangeConfidence.Idle);
         _ = await Assert.That(warm.Confidence(state, Group, Range, clock, Live(2))).IsEqualTo(RangeConfidence.Stale);
+        return;
 
         async Task TickAsync()
         {

@@ -77,6 +77,7 @@ public sealed class HandoffThrottleTests
         var aborted = pending with { Decision = 6, DecisionTerm = 1, Aborted = true };
         _ = await Assert.That((Priority(cursor, aborted), Priority(cursor, pending), Priority(cursor, null), Priority(change, null)))
             .IsEqualTo((0, 1, 2, 3));
+        return;
 
         static int Priority(RangeChange work, RangeDecision? reservation)
         {
@@ -97,6 +98,7 @@ public sealed class HandoffThrottleTests
         Reject(Plan(32, CatalogHandoffThrottle.MaximumBytes + 1));
         Reject(Plan(32, HandoffFields.ImageChunkBytes - 1));
         Reject(Plan(HandoffFields.MaximumPlannedKeys + 1, HandoffFields.ImageChunkBytes));
+        return;
 
         RangePeerFrame Plan(int keys, int bytes)
         {

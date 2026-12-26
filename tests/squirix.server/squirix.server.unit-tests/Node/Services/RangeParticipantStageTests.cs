@@ -94,6 +94,7 @@ public sealed class RangeParticipantStageTests
         await RejectAsync(activation with { Digest = ReplicaTargetStageDigest.Empty });
         await RejectAsync(activation with { Freeze = new(7, 4) });
         await RejectAsync(activation with { Identity = Identity with { Plan = Guid.NewGuid() } });
+        return;
 
         Task<FollowerLogEntriesRead> ReadAsync(ulong index, CancellationToken cancellation)
         {
@@ -103,12 +104,13 @@ public sealed class RangeParticipantStageTests
 
         async Task RejectAsync(RangeTransferRecord command)
         {
+            _ = await Assert.That(RecoverInvalidAsync()).Throws<InvalidDataException>();
+            return;
+
             async Task RecoverInvalidAsync()
             {
                 await using var unexpected = await RangeParticipantStage.RecoverAsync(snapshot, command, ReadAsync, token);
             }
-
-            _ = await Assert.That(RecoverInvalidAsync()).Throws<InvalidDataException>();
         }
     }
 
@@ -126,15 +128,17 @@ public sealed class RangeParticipantStageTests
         await RejectAsync(Entry(empty, 0));
         await RejectAsync(Entry(empty, 1) with { Retained = false });
         await RejectAsync(Entry(empty, 1) with { Entries = [new FollowerLogEntry(1, 1, empty.Encode())] });
+        return;
 
         async Task RejectAsync(FollowerLogEntriesRead prefix)
         {
+            _ = await Assert.That(RecoverMissingAsync()).Throws<InvalidDataException>();
+            return;
+
             async Task RecoverMissingAsync()
             {
                 await using var unexpected = await RangeParticipantStage.RecoverAsync(null, activation, (_, _) => Task.FromResult(prefix), token);
             }
-
-            _ = await Assert.That(RecoverMissingAsync()).Throws<InvalidDataException>();
         }
     }
 

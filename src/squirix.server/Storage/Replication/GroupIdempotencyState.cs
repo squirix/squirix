@@ -145,6 +145,7 @@ internal sealed class GroupIdempotencyState
         _limits = new GroupOutcomeLimits(capacity, retention, floor, maxOutcomeBytes, timeProvider);
         _records = new GroupOutcomeTable { RetryHistory = rangeImage ? null : new GroupRetryHistory() };
         _order = new GroupOutcomeOrder<GroupOperationKey>(timeProvider, retention, floor, IsLiveRecord);
+        return;
 
         bool IsLiveRecord(GroupOperationKey key, long sequence, out TimeSpan age)
         {

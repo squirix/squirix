@@ -399,6 +399,7 @@ public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
         _ = await NodeAsyncAssert.ThrowsAsync<IOException>(appendTask, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(log.Idempotency.Lookup("client", "pending", [1], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
+        return;
 
         /*
          * The declared predecessor term stays 1 so a term-2 entry at index 2 conflicts with the term-1 predecessor and

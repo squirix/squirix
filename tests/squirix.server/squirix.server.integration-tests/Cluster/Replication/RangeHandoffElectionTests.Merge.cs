@@ -297,6 +297,7 @@ public sealed partial class RangeHandoffElectionTests
             var newId = Guid.CreateVersion7(DateTimeOffset.FromUnixTimeMilliseconds(Issued)).ToString("N");
             _ = await Assert.That(Request(Expiring, newId).LookupRange(image, now, out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
             _ = await Assert.That(Request(Resident, newId).LookupRange(image, now, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+            return;
 
             ReplicaCommitRequestBase Request(string key, string id)
             {

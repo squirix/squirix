@@ -245,6 +245,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             for (var index = 0; index < hosts.Length; index++)
                 stops[index] = StopAsync(index);
             await Task.WhenAll(stops);
+            return;
 
             async Task StopAsync(int index)
             {

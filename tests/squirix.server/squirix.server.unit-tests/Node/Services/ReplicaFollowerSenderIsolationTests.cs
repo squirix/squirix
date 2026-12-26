@@ -64,6 +64,7 @@ public sealed class ReplicaFollowerSenderIsolationTests : ServerUnitTestBase
         _ = await Assert.That(a.FindCommitIndex(0, last)).IsEqualTo(last);
         fresh.Accept();
         _ = await Assert.That(await BoundedAsync(readA, token)).IsEqualTo(0UL);
+        return;
 
         ReplicaFollowerSender Sender(string group, ReplicaReadIndexRound rounds)
         {

@@ -71,6 +71,7 @@ public sealed class NativeRangeClientTests
         _ = await Assert.That(results[1].Error).IsSameReferenceAs(failure);
         _ = await Assert.That((results[2].Succeeded, results[2].Result)).IsEqualTo((true, 2));
         await CheckAttemptsAsync(calls, readOnly);
+        return;
 
         async ValueTask<int> SendAsync(BinaryCacheClient endpoint, (string Name, int Index) item, BinaryCallOptions options)
         {
@@ -114,8 +115,7 @@ public sealed class NativeRangeClientTests
         await using var client = Client(pool, TimeProvider.System);
         var sends = 0;
         var request = new AtomicRemoveRequest { CacheName = "cache", Keys = { Key, Peer } };
-        var operation = client.ExecuteAsync(
-            Key, (_, _, _) => ValueTask.FromResult(++sends), request, token, atomicKeys: request.Keys);
+        var operation = client.ExecuteAsync(Key, (_, _, _) => ValueTask.FromResult(++sends), request, token, atomicKeys: request.Keys);
         var error = await AsyncAssert.ThrowsAsync<SquirixTransportException, int>(operation, TimeSpan.FromSeconds(2), TimeProvider.System, token);
         _ = await Assert.That(error.StatusCode).IsEqualTo(CacheTransportStatusCode.FailedPrecondition);
         _ = await Assert.That(sends).IsEqualTo(0);
@@ -187,9 +187,7 @@ public sealed class NativeRangeClientTests
         _ = await Assert.That(current.Id).IsEqualTo(original.Id);
     }
 
-    private static async Task CheckAttemptsAsync(
-        (BinaryCacheClient Endpoint, ClusterDirectHint Hint, string? Identity)?[] calls,
-        bool readOnly)
+    private static async Task CheckAttemptsAsync((BinaryCacheClient Endpoint, ClusterDirectHint Hint, string? Identity)?[] calls, bool readOnly)
     {
         var (firstEndpoint, firstHint, firstIdentity) = calls[0]!.Value;
         var (independentEndpoint, independentHint, _) = calls[1]!.Value;
@@ -210,12 +208,11 @@ public sealed class NativeRangeClientTests
     private static SetEntryAsyncRequest Write(string key) =>
         new() { CacheName = "cache", Key = key, Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "value" } } };
 
-    private static IClientPool Discovery(ClusterTopologyResponse response, CallPolicy policy) =>
-        SingleNodeClientPool.Create(
-            (operation, request, _, _) => operation == BinaryOperation.ClusterTopology && request is ClusterTopologyRequest { Version: 2 }
-                ? Task.FromResult<WireMessage>(response)
-                : throw new InvalidOperationException("Unexpected discovery request."),
-            policy);
+    private static IClientPool Discovery(ClusterTopologyResponse response, CallPolicy policy) => SingleNodeClientPool.Create(
+        (operation, request, _, _) => operation == BinaryOperation.ClusterTopology && request is ClusterTopologyRequest { Version: 2 }
+            ? Task.FromResult<WireMessage>(response)
+            : throw new InvalidOperationException("Unexpected discovery request."),
+        policy);
 
     private static NativeClusterClient Client(IClientPool pool, TimeProvider clock) =>
         new(pool, new EndpointFailover(["seed"], "seed", TimeSpan.FromSeconds(30), clock), null, null);

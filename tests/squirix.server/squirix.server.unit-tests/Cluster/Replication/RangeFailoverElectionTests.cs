@@ -36,40 +36,40 @@ public sealed class RangeFailoverElectionTests
         var election = CreateElection(data, members[..replicas]);
         _ = await control.StepAsync(token);
         _ = await election.StepAsync(token);
-        _ = await Assert.That(await TickAsync(catalog, control)).IsEqualTo(ElectionEvent.Authorized);
-        _ = await Assert.That(await TickAsync(data, election)).IsEqualTo(ElectionEvent.PreVoteLost);
+        _ = await Assert.That(await TickAsync(catalog, control, token)).IsEqualTo(ElectionEvent.Authorized);
+        _ = await Assert.That(await TickAsync(data, election, token)).IsEqualTo(ElectionEvent.PreVoteLost);
         _ = await Assert.That(votes.GetCalls()).IsEmpty();
 
         await CommitAsync(data, members, 2, original, current, token);
         await CommitAsync(data, members, 3, current, current, token);
-        _ = await Assert.That(await TickAsync(data, election)).IsEqualTo(ElectionEvent.PreVoteLost);
+        _ = await Assert.That(await TickAsync(data, election, token)).IsEqualTo(ElectionEvent.PreVoteLost);
         _ = await Assert.That(votes.GetCalls().Length).IsGreaterThan(0);
         _ = await Assert.That((catalog.State.HasAuthority, data.State.HasAuthority)).IsEqualTo((true, false));
 
         catalogOnline = false;
-        _ = await Assert.That(await TickAsync(catalog, control)).IsEqualTo(ElectionEvent.SteppedDown);
-        _ = await Assert.That(await TickAsync(catalog, control)).IsEqualTo(ElectionEvent.PreVoteLost);
+        _ = await Assert.That(await TickAsync(catalog, control, token)).IsEqualTo(ElectionEvent.SteppedDown);
+        _ = await Assert.That(await TickAsync(catalog, control, token)).IsEqualTo(ElectionEvent.PreVoteLost);
         restored = true;
-        _ = await Assert.That(await TickAsync(data, election)).IsEqualTo(ElectionEvent.Authorized);
+        _ = await Assert.That(await TickAsync(data, election, token)).IsEqualTo(ElectionEvent.Authorized);
         _ = await Assert.That((catalog.State.HasAuthority, data.State.HasAuthority)).IsEqualTo((false, true));
         var elected = await data.Log.GetStatusAsync(token);
         _ = await Assert.That(elected.VotedFor).IsEqualTo("n1");
 
         restored = false;
-        _ = await Assert.That(await TickAsync(data, election)).IsEqualTo(ElectionEvent.SteppedDown);
+        _ = await Assert.That(await TickAsync(data, election, token)).IsEqualTo(ElectionEvent.SteppedDown);
         _ = await Assert.That(data.State.HasAuthority).IsFalse();
-        _ = await Assert.That(await TickAsync(data, election)).IsEqualTo(ElectionEvent.PreVoteLost);
+        _ = await Assert.That(await TickAsync(data, election, token)).IsEqualTo(ElectionEvent.PreVoteLost);
         restored = true;
-        _ = await Assert.That(await TickAsync(data, election)).IsEqualTo(ElectionEvent.Authorized);
+        _ = await Assert.That(await TickAsync(data, election, token)).IsEqualTo(ElectionEvent.Authorized);
         _ = await Assert.That((await data.Log.GetStatusAsync(token)).CurrentTerm).IsGreaterThan(elected.CurrentTerm);
         foreach (var call in votes.GetCalls())
             _ = await Assert.That(string.Equals(call.NodeId, members[^1], StringComparison.Ordinal)).IsFalse();
+    }
 
-        async Task<ElectionEvent> TickAsync(ElectionScope scope, ReplicaGroupElection driver)
-        {
-            scope.Time.Advance(Options.ElectionTimeout);
-            return (await driver.StepAsync(token)).Event;
-        }
+    private static async Task<ElectionEvent> TickAsync(ElectionScope scope, ReplicaGroupElection driver, CancellationToken token)
+    {
+        scope.Time.Advance(Options.ElectionTimeout);
+        return (await driver.StepAsync(token)).Event;
     }
 
     private static async Task CommitAsync(ElectionScope data, string[] members, ulong index, ulong oldSet, ulong newSet, CancellationToken token)

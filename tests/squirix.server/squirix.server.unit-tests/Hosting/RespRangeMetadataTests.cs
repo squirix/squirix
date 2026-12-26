@@ -39,6 +39,8 @@ public sealed class RespRangeMetadataTests
             await RespCacheTests.ExchangeAsync(stream, invalid, Refused + Refused + Refused + "+PONG\r\n", token);
         }
 
+        return;
+
         static string Commands(int protocol)
         {
             return RespTestHost.Command("hElLo", protocol.ToString(CultureInfo.InvariantCulture)) +

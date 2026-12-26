@@ -59,6 +59,7 @@ public sealed partial class RangeParticipantGrantTests
         var returning = Create();
         _ = await Assert.That(returning.RestoreAsync(old, 1, token).AsTask()).Throws<ReplicaUnseededException>();
         _ = await Assert.That(returning.Capture(1).IsEmpty).IsTrue();
+        return;
 
         RangeParticipant Create()
         {

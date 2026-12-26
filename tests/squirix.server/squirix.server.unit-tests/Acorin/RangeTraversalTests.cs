@@ -47,6 +47,7 @@ public sealed class RangeTraversalTests
         var inventory = await ReadAsync(cache.Inventory, token);
         _ = await Assert.That(inventory.Count).IsEqualTo(1);
         _ = await Assert.That(inventory[0]).IsEqualTo(kept);
+        return;
 
         async Task RecoverAsync()
         {

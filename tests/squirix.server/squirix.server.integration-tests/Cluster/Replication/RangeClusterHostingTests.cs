@@ -60,6 +60,8 @@ public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
             CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters, applicant);
         }
 
+        return;
+
         async Task<CatalogAdmission> RunAsync(bool cold)
         {
             await using var a = await StartVoterAsync(owned, (nodes[0], peers), cold ? null : path, Path.Join(volumes, nodes[0].NodeId), stopping, configuration: (voters[0].RespAddress, null, null, null));
@@ -107,6 +109,7 @@ public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(Directory.GetFileSystemEntries(volume).Length).IsEqualTo(1);
         var after = await File.ReadAllBytesAsync(file, token);
         _ = await Assert.That(before.AsSpan().SequenceEqual(after)).IsTrue();
+        return;
 
         static CatalogNodeIdentity Member(string id)
         {
@@ -200,6 +203,7 @@ public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
             token);
         _ = await Assert.That(response.Found).IsTrue();
         _ = await Assert.That(Encoding.UTF8.GetString(response.Value!.BinaryValue.Span)).IsEqualTo("resp-value");
+        return;
 
         ClusterDirectHint Hint(string key)
         {

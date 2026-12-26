@@ -103,6 +103,7 @@ public sealed class RangeReplicaRelocationTests
         _ = await Assert.That(done.Ranges!.Metadata.Placement.Pending).IsNull();
         _ = await Assert.That(done.Ranges.Metadata.Placement.Promotion).IsEqualTo(Promotion);
         _ = await Assert.That(await NextAsync(done, token)).IsNull();
+        return;
 
         static Task<CatalogLearnerPromotion?> NoQuorumAsync(CatalogGroupPlacement group, CancellationToken cancellation)
         {

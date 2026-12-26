@@ -229,6 +229,7 @@ public sealed class RangeGeometryRecordTests
         await reopened.OpenAsync(token);
         _ = await Assert.That((await reopened.GetStatusAsync(token)).CommitIndex).IsEqualTo(2UL);
         _ = await Assert.That(await ReplicaOutcomeRecovery.RestoreAsync(reopened, TimeProvider.System, token, true)).IsEqualTo(0);
+        return;
 
         FollowerLog Open()
         {

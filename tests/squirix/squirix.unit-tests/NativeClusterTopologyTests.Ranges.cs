@@ -41,30 +41,24 @@ public sealed partial class NativeClusterTopologyTests
         await using var session = new RemoteClientSession(pool, fallback, serializer);
         await using var client = new NativeClusterClient(pool, fallback, null, null)
         {
-            EndpointFactory = uri => new BinaryCacheClient(uri, null, null, (op, msg, _, call) => InvokeAsync(op, msg, call)),
+            EndpointFactory = Factory,
         };
         var cache = new RemoteCache<string>("default", fallback, pool, serializer, client);
         await using var distributed = new RemoteDistributedCache(session, "default", new RemoteCache<byte[]>.RemoteCacheRpc("default", fallback, pool, serializer, client));
         _ = await client.GetBatchTopologyAsync(token);
-        await cache.SetAsync(key, "a", cancellationToken: token);
-        _ = await cache.GetEntryAsync(key, token);
-        _ = await cache.GetValueAsync(key, token);
-        _ = await cache.RemoveAsync(key, token);
-        _ = await cache.TryAddAsync(key, "a", cancellationToken: token);
-        await cache.AddAsync(key, "a", cancellationToken: token);
-        _ = await cache.TouchAsync(key, TimeSpan.FromMinutes(1), token);
-        _ = await cache.TouchAsync(key, DateTimeOffset.UtcNow.AddMinutes(2), token);
-        _ = await cache.RemoveExpirationAsync(key, token);
-        _ = await cache.UpdateAsync(key, "b", token);
-        _ = await cache.TryUpdateAsync(key, "b", EntryVersion(), token);
-        _ = await cache.GetExpirationAsync(key, token);
-        _ = await cache.GetOrAddAsync(key, static (_, _) => Task.FromResult<string?>("a"), cancellationToken: token);
+        await ExercisePointCallsAsync(cache, key, token);
         await distributed.SetAsync(key, [1], null, null, TimeSpan.TicksPerMinute, token);
         _ = await distributed.GetAsync(key, token);
         await distributed.RefreshAsync(key, token);
         await distributed.RemoveAsync(key, token);
         _ = await Assert.That(discoveries).IsEqualTo(1);
         await CheckCallsAsync(calls);
+        return;
+
+        BinaryCacheClient Factory(Uri uri)
+        {
+            return new BinaryCacheClient(uri, null, null, (op, msg, _, call) => InvokeAsync(op, msg, call));
+        }
 
         Task<WireMessage> InvokeAsync(BinaryOperation operation, WireMessage message, BinaryCallOptions options)
         {
@@ -180,6 +174,7 @@ public sealed partial class NativeClusterTopologyTests
             new(client.Scans.ReadAsync("default", 2, first.NextCursor, token)), TimeSpan.FromSeconds(2), TimeProvider.System, token);
         _ = await Assert.That(error.Status.Detail).IsEqualTo(ClusterScanContract.RevisionChangedDetail);
         _ = await Assert.That(pages).IsEqualTo(3);
+        return;
 
         Task<WireMessage> InvokeAsync(WireMessage message, BinaryCallOptions options)
         {
@@ -348,6 +343,23 @@ public sealed partial class NativeClusterTopologyTests
         _ = await Assert.That(result.Range!.RangeId).IsEqualTo(Guid.Parse(after.Ranges[0].RangeId));
         _ = await Assert.That(attempts).IsEqualTo(1);
         _ = await Assert.That(refreshes).IsEqualTo(2);
+    }
+
+    private static async Task ExercisePointCallsAsync(RemoteCache<string> cache, string key, CancellationToken token)
+    {
+        await cache.SetAsync(key, "a", cancellationToken: token);
+        _ = await cache.GetEntryAsync(key, token);
+        _ = await cache.GetValueAsync(key, token);
+        _ = await cache.RemoveAsync(key, token);
+        _ = await cache.TryAddAsync(key, "a", cancellationToken: token);
+        await cache.AddAsync(key, "a", cancellationToken: token);
+        _ = await cache.TouchAsync(key, TimeSpan.FromMinutes(1), token);
+        _ = await cache.TouchAsync(key, DateTimeOffset.UtcNow.AddMinutes(2), token);
+        _ = await cache.RemoveExpirationAsync(key, token);
+        _ = await cache.UpdateAsync(key, "b", token);
+        _ = await cache.TryUpdateAsync(key, "b", EntryVersion(), token);
+        _ = await cache.GetExpirationAsync(key, token);
+        _ = await cache.GetOrAddAsync(key, static (_, _) => Task.FromResult<string?>("a"), cancellationToken: token);
     }
 
     private static async Task CheckCallsAsync(List<BinaryOperation> calls)

@@ -40,6 +40,8 @@ internal static class DynamicAdmissionProbe
             }
         }
 
+        return;
+
         async Task StartCandidateAsync()
         {
             await using var admitted = await applicant.JoinAsync(directory, clusterId, seed, replicaCount, stopping.Token);

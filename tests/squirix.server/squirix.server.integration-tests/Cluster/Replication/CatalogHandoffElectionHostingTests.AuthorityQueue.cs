@@ -35,7 +35,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await WaitForCatalogAsync(source, view.Revision, token);
             var keys = CursorKeys.For(in parent);
             const string cache = CursorWire.Cache;
-            await leader.CommitSetAsync(RpcOperationIdentity.New(), cache, keys.Prefix, Value("moving"), token);
+            var reads = new ReplicatedCache(leader.Local, source.App.Services.Require<ReplicaGroupCommitters>(), true);
+            await VerifyInsertAfterReadIndexAsync(leader, reads, keys.Prefix, keys.NativeTail, token);
             await leader.CommitSetAsync(RpcOperationIdentity.New(), cache, keys.NativeTail, Value("before"), token);
             var bound = HandoffBoundary.FromKey(cache, Encoding.UTF8.GetBytes(keys.Prefix));
             var history = new AtomicRemoveHistory();
@@ -43,7 +44,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var intent = await ReserveRangeAsync(metadata, parent, Other(view.Groups!, parent.Owner), plan, null, bound, token);
             var pending = catalog.Current!;
             await WaitForCatalogAsync(source, pending.Revision, token);
-            var reads = new ReplicatedCache(leader.Local, source.App.Services.Require<ReplicaGroupCommitters>(), true);
             var held = await reads.FenceReadAsync(cache, keys.Prefix, token);
             var crossing = demote ? default : await reads.FenceReadAsync(cache, keys.Prefix, token);
             if (!leader.Registry.TryGetLog(leader.GroupId, out var log))
@@ -85,6 +85,17 @@ public sealed partial class CatalogHandoffElectionHostingTests
         {
             var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(task, TimeSpan.FromSeconds(5), TimeProvider.System, token);
             _ = await Assert.That(error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition).IsTrue();
+        }
+
+        private static async Task VerifyInsertAfterReadIndexAsync(
+            ReplicaGroupCommitter leader, ReplicatedCache reads, string key, string neighbor, CancellationToken token)
+        {
+            const string cache = CursorWire.Cache;
+            var beforeInsert = await reads.FenceReadAsync(cache, key, token);
+            var beforeNeighbor = await reads.FenceReadAsync(cache, neighbor, token);
+            await leader.CommitSetAsync(RpcOperationIdentity.New(), cache, key, Value("moving"), token);
+            _ = await Assert.That(StoredValueProbe.Text((await beforeInsert.GetEntryAsync(token))?.Value)).IsEqualTo("moving");
+            _ = await Assert.That((await beforeNeighbor.GetValueWithDeadlineAsync(token)).Found).IsFalse();
         }
 
         private static async Task<RangeTransferRecord> VerifyQueueAsync(
@@ -237,6 +248,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await ReadTextAsync(reunited, keys.Prefix, Guid.Empty, "moving");
             await ReadTextAsync(reunited, keys.NativeTail, Guid.Empty, "before");
             await AtomicRetry.LoseAtomicReplyAsync(nodes, reunited, (keys.Prefix, keys.NativeTail), history, token);
+            return;
 
             async Task ReadTextAsync(Authority owner, string key, Guid attempt, string expected)
             {

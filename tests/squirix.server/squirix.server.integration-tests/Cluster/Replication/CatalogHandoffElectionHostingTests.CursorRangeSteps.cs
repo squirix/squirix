@@ -164,6 +164,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await CreateRace.WaitForViewsAsync(pair, chosen.Revision, token);
             await VerifyFencedAsync(pair, state, token);
             await ReadPrefixAsync(pair.Target, state.Keys.Prefix, state.Prefix.Attempt, token);
+            return;
 
             async Task ReplayAfterRevisionAsync()
             {

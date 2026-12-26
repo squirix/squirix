@@ -54,10 +54,9 @@ public sealed partial class RangeTransferPayloadTests
         var payload = new RangeTransferPayload(inventory.RangeKeys(), harness.Physical.RawReader, harness.Cache);
         var source = Guid.NewGuid();
         var target = Guid.NewGuid();
-        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
-        var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, target, 1, 1, null, null);
-        var position = new HandoffLogPosition(7, 2);
-        var freeze = new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
+        var freeze = CreateReplayFreeze(source, target);
+        var interval = freeze.Identity;
+        var position = freeze.Position;
         var pin = ReplayPin(freeze, present);
         var key = new CacheKey("cache", "key");
         if (present)
@@ -69,21 +68,16 @@ public sealed partial class RangeTransferPayloadTests
         var manifest = await RangeTransferChunks.SendAsync(freeze, stream, length, static (_, _, _, _) => ValueTask.CompletedTask, token);
         _ = await Assert.That(manifest.Count).IsEqualTo(1);
         var bytes = stream.ToArray();
-        var chunk = new RangeTransferRecord(
-            interval,
-            new(1, 2),
-            RangeTransferStep.Chunk,
-            position,
-            0,
-            ReplicaTargetStageDigest.Hash(bytes),
-            bytes);
+        var chunk = new RangeTransferRecord(interval, new(1, 2), RangeTransferStep.Chunk, position, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
         var seal = new RangeTransferRecord(interval, new(2, 2), RangeTransferStep.Seal, position, manifest.Count, manifest.Digest, Seal: new(2, 2));
         var activation = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(16, 3) };
         var latest = new NodeCacheEntry<StoredValue>(StoredValue.FromText("latest"), 12);
         var group = target.ToString("N");
         await AppendWritesAsync(root, group, (chunk, seal, activation), latest, key.Key, proof, token);
 
-        var origin = new ReplicaEntryOrigin(string.Equals(proof, "foreign-origin", StringComparison.Ordinal) ? Guid.NewGuid() : target, string.Equals(proof, "wrong-index", StringComparison.Ordinal) ? 5UL : 4UL);
+        var origin = new ReplicaEntryOrigin(
+            string.Equals(proof, "foreign-origin", StringComparison.Ordinal) ? Guid.NewGuid() : target,
+            string.Equals(proof, "wrong-index", StringComparison.Ordinal) ? 5UL : 4UL);
         var physical = latest.WithReplicaOrigin(in origin);
         await PutAsync(physical);
         await using var reopened = Open(root, group);
@@ -96,6 +90,7 @@ public sealed partial class RangeTransferPayloadTests
         var kept = harness.Physical.RawReader.GetEntryRaw(key, token)!;
         _ = await Assert.That(kept.ReplicaOrigin).IsEqualTo(origin);
         _ = await Assert.That(ReplicaCacheApplier.EncodeEntry(kept).AsSpan().SequenceEqual(ReplicaCacheApplier.EncodeEntry(physical))).IsTrue();
+        return;
 
         async Task PutAsync(NodeCacheEntry<StoredValue> entry)
         {
@@ -119,6 +114,7 @@ public sealed partial class RangeTransferPayloadTests
         await recovery.CheckpointAsync("target", 11, token);
         _ = await Assert.That(attempts).IsEqualTo(2);
         _ = await Assert.That(persisted).IsEqualTo(("target", 5UL));
+        return;
 
         Task PersistAsync(string group, ulong index, CancellationToken cancellationToken)
         {
@@ -126,6 +122,14 @@ public sealed partial class RangeTransferPayloadTests
             persisted = (group, index);
             return ++attempts == 1 ? Task.FromException(new IOException("Injected checkpoint failure.")) : Task.CompletedTask;
         }
+    }
+
+    private static RangeTransferRecord CreateReplayFreeze(Guid source, Guid target)
+    {
+        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
+        var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, target, 1, 1, null, null);
+        var position = new HandoffLogPosition(7, 2);
+        return new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
     }
 
     private static async Task VerifyDelayedReplayAsync(
@@ -162,26 +166,19 @@ public sealed partial class RangeTransferPayloadTests
             Grants = [present ? grant with { Keys = grant.Keys.Add("key") } : grant],
         };
         image = RangeOccupiedCharges.Source(image, freeze);
-        var status = new FollowerLogStatus(
-            source.ToString("N"),
-            default,
-            1,
-            2,
-            "a",
-            7,
-            2,
-            7,
-            7,
-            FollowerLogReadiness.Ready,
-            GroupMemberState.Complete)
+        var status = new FollowerLogStatus(source.ToString("N"), default, 1, 2, "a", 7, 2, 7, 7, FollowerLogReadiness.Ready, GroupMemberState.Complete)
         {
             VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
         };
         return new RangeBatchPin(image, status, position, true, false);
     }
 
-    private static FollowerLog Open(string root, string group) =>
-        new(Path.Join(root, "target"), group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+    private static FollowerLog Open(string root, string group) => new(
+        Path.Join(root, "target"),
+        group,
+        GroupComposition.Create(group),
+        NullLogger<FollowerLog>.Instance,
+        TimeProvider.System);
 
     private static async Task AppendWritesAsync(
         string root,
@@ -197,7 +194,10 @@ public sealed partial class RangeTransferPayloadTests
         var route = interval.Parent;
         var source = route.Owner;
         var target = interval.Target;
-        var authority = new RangeMutationCodec(interval.Cluster, route with { Owner = string.Equals(proof, "foreign-owner", StringComparison.Ordinal) ? source : target, Epoch = 2 }, 1);
+        var authority = new RangeMutationCodec(
+            interval.Cluster,
+            route with { Owner = string.Equals(proof, "foreign-owner", StringComparison.Ordinal) ? source : target, Epoch = 2 },
+            1);
         await using var log = Open(root, group);
         await log.OpenSeededAsync(token);
         FollowerLogEntry[] entries =
@@ -211,6 +211,7 @@ public sealed partial class RangeTransferPayloadTests
         var request = new FollowerLogAppendRequest("n1", 2, 0, 0, 0, entries);
         _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
         _ = await Assert.That((await log.AdvanceCommitAsync(string.Equals(proof, "uncommitted", StringComparison.Ordinal) ? 3UL : 5UL, token)).Success).IsTrue();
+        return;
 
         FollowerLogEntry Write(ulong index, string name)
         {

@@ -78,14 +78,6 @@ public sealed partial class RangeTransferPayloadTests
         await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "kept"), entry, null, (true, null), token);
         await using var spool = new MemoryStream();
         var interrupted = false;
-        RangeBatchPin? Current()
-        {
-            if (interrupted || spool.Length == 0)
-                return pin;
-
-            interrupted = true;
-            return null;
-        }
 
         var export = RangeHandoffDriver.ExportLocalAsync(payload, freeze, Current, () => spool, token);
         var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
@@ -99,6 +91,16 @@ public sealed partial class RangeTransferPayloadTests
         _ = await Assert.That(Current()).IsNotNull();
         await using var retry = await RangeHandoffDriver.ExportLocalAsync(payload, freeze, Current, static () => new MemoryStream(), token);
         _ = await Assert.That(retry.Length).IsGreaterThan(0L);
+        return;
+
+        RangeBatchPin? Current()
+        {
+            if (interrupted || spool.Length == 0)
+                return pin;
+
+            interrupted = true;
+            return null;
+        }
     }
 
     /// <summary>A late source cleanup cannot remove the target copy or a newer return to the source.</summary>
@@ -147,6 +149,7 @@ public sealed partial class RangeTransferPayloadTests
         await VerifyRetirementAsync(harness, payload, (manifest, activate, stream), (key, gone, original, deadline), PutAsync, token);
 
         await RejectLateEntriesAsync(payload, freeze, pin, key, PutAsync, token);
+        return;
 
         async Task PutAsync(CacheKey item, ReplicaEntryOrigin origin)
         {
@@ -200,11 +203,6 @@ public sealed partial class RangeTransferPayloadTests
     private static async Task VerifyLimitsAsync(
         RangeTransferPayload payload, RangeTransferRecord freeze, RangeBatchPin pin, long length, CancellationToken token)
     {
-        RangeBatchPin? CurrentPin()
-        {
-            return pin;
-        }
-
         await using var tooSmall = new MemoryStream();
         _ = await NodeAsyncAssert.ThrowsAsync<RangeExportLimitException>(
             payload.ExportAsync(freeze, CurrentPin, tooSmall, token, maximumBytes: length - 1),
@@ -214,6 +212,12 @@ public sealed partial class RangeTransferPayloadTests
         _ = await Assert.That(tooSmall.Length).IsLessThan(length);
         await using var exact = new MemoryStream();
         _ = await Assert.That(await payload.ExportAsync(freeze, CurrentPin, exact, token, maximumBytes: length)).IsEqualTo(length);
+        return;
+
+        RangeBatchPin? CurrentPin()
+        {
+            return pin;
+        }
     }
 
     private static async Task RejectInvalidActivationAsync(
@@ -226,10 +230,6 @@ public sealed partial class RangeTransferPayloadTests
             token);
         var damaged = stream.ToArray();
         damaged[^1] ^= 1;
-        bool IsCurrent(RangeTransferRecord current)
-        {
-            return current == activate;
-        }
 
         await using var corrupted = new MemoryStream(damaged);
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
@@ -237,6 +237,12 @@ public sealed partial class RangeTransferPayloadTests
             TimeSpan.FromSeconds(10),
             TimeProvider.System,
             token);
+        return;
+
+        bool IsCurrent(RangeTransferRecord current)
+        {
+            return current == activate;
+        }
     }
 
     private static async Task VerifyRetirementAsync(
@@ -288,10 +294,6 @@ public sealed partial class RangeTransferPayloadTests
     {
         var position = freeze.Position;
         var source = freeze.Identity.Parent.Owner;
-        RangeBatchPin? Current()
-        {
-            return pin;
-        }
 
         // A source effect at the freeze index is outside the frozen prefix, just like a later write.
         foreach (var index in new[] { position.Index, position.Index + 1 })
@@ -303,6 +305,13 @@ public sealed partial class RangeTransferPayloadTests
                 TimeSpan.FromSeconds(10),
                 TimeProvider.System,
                 token);
+        }
+
+        return;
+
+        RangeBatchPin? Current()
+        {
+            return pin;
         }
     }
 }

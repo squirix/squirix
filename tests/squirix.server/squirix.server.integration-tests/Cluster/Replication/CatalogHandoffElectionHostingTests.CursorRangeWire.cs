@@ -127,6 +127,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await VerifyRefusalAsync(CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.SetEntry, Write(key, "forbidden"), SetAsyncResponse.Parser, token));
             }
 
+            return;
+
             async Task VerifyRefusalAsync(Task operation)
             {
                 var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(operation, TimeSpan.FromSeconds(10), TimeProvider.System, token);

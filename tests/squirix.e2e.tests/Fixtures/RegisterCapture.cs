@@ -111,6 +111,8 @@ internal static class RegisterCapture
             });
         }
 
+        return;
+
         void Observe(SetAttempt attempt)
         {
             var item = RegisterAttempt.Capture(attempts.Count + 1, in attempt);

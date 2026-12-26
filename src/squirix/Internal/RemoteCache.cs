@@ -154,6 +154,7 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
     {
         var request = _rpc.PrepareSet(key, value, options, operationId);
         _ = await _rpc.ExecuteAsync(key, SendObservedAsync, (request, observe), cancellationToken).ConfigureAwait(false);
+        return;
 
         static async ValueTask<SetAsyncResponse> SendObservedAsync(
             BinaryCacheClient client, (SetEntryAsyncRequest Request, Action<SetAttempt> Observe) state, BinaryCallOptions call)

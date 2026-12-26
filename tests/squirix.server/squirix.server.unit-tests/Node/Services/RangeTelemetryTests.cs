@@ -204,6 +204,8 @@ public sealed class RangeTelemetryTests
             _ = await Assert.That(row.Histogram[3]).IsEqualTo(row.Completed);
         }
 
+        return;
+
         async Task PublishAsync()
         {
             await start.Task;

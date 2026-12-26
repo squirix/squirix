@@ -364,6 +364,7 @@ public sealed class RangeBatchSchedulerTests
         _ = await Assert.That(final.Through).IsNull();
         _ = await Assert.That(final.Plan).IsEqualTo(change.Plan);
         _ = await Assert.That(final.Attempt).IsNotEqualTo(change.Attempt);
+        return;
 
         RangeHandoffDriver Driver()
         {

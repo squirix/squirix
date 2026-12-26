@@ -138,6 +138,7 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
             await VerifyUnavailableAsync(nodes[index].Uri, endpoints.Resp[index], recovered, token);
 
         _ = await HealAndVerifyAsync("full partition");
+        return;
 
         async Task<LeaderEndpoints> HealAndVerifyAsync(string phase)
         {
