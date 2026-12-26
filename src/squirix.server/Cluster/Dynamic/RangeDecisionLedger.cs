@@ -279,7 +279,7 @@ internal static class RangeDecisionLedger
 
         metadata = metadata with { Decisions = records };
         if (command.Action == RangeCatalogAction.Release && metadata.Expansion is { Completed: 0 } expansion &&
-            change.Plan == expansion.Plan && change.IsTransfer && change.Through == null && !records[found].Aborted &&
+            change.Plan == expansion.Plan && change is { IsTransfer: true, Through: null } && !records[found].Aborted &&
             RangeExpansionProgress.Resolve(state, expansion.Target, out _, out _) == RangeExpansionProgress.Step.Done)
             metadata = metadata with { Expansion = expansion with { Completed = index } };
 
@@ -469,7 +469,7 @@ internal static class RangeDecisionLedger
 
         internal static bool ValidOutcome(RangeDecision item, ulong revision) =>
             item.Aborted
-                ? item.Barrier == null && item.Ready == null && item.Digest == null && item.Published == 0 && item.Applied == null
+                ? item.Barrier == null && item.Ready == null && item.Digest == null && item is { Published: 0, Applied: null }
                 : item.Barrier is { } barrier && barrier.IsValid() && (item.Ready != null) == item.Change.IsTransfer &&
                     item.Ready?.IsValid() != false && item.Digest is { Length: 64 } &&
                     !item.Digest.AsSpan().ContainsAnyExcept("0123456789abcdef".AsSpan()) &&

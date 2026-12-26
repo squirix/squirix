@@ -63,7 +63,7 @@ public sealed class RespKeySlotTests
 
         await RespExchange.ExchangeAsync(stream, RespTestHost.Command("CLUSTER", "KEYSLOT", string.Empty), ":0\r\n", cancellationToken);
         await RespExchange.ExchangeAsync(stream, RespTestHost.Command("GET", string.Empty), "-ERR invalid cache key\r\n", cancellationToken);
-        await RespExchange.ExchangeAsync(stream, RespTestHost.Command("SET", "control\u0000", "value"), "-ERR invalid cache key\r\n", cancellationToken);
+        await RespExchange.ExchangeAsync(stream, RespTestHost.Command("SET", "control\0", "value"), "-ERR invalid cache key\r\n", cancellationToken);
 
         byte[] invalidUtf8 = [.. "*3\r\n$3\r\nSET\r\n$1\r\n"u8, 255, .. "\r\n$1\r\nv\r\n"u8];
         await stream.WriteAsync(invalidUtf8, cancellationToken);
@@ -89,7 +89,7 @@ public sealed class RespKeySlotTests
         const string invalid = "-ERR invalid cache key\r\n";
         const string retry = "-TRYAGAIN Range transfer or election in progress\r\n";
         var empty = RespTestHost.Command("GET", string.Empty) + RespTestHost.Command("SET", string.Empty, "value");
-        var control = RespTestHost.Command("GET", "control\u0000") + RespTestHost.Command("SET", "control\u0000", "value");
+        var control = RespTestHost.Command("GET", "control\0") + RespTestHost.Command("SET", "control\0", "value");
         await RespExchange.ExchangeAsync(stream, empty + control, invalid + invalid + invalid + invalid, cancellationToken);
 
         byte[] malformed = [.. "*2\r\n$3\r\nGET\r\n$1\r\n"u8, 255, .. "\r\n*3\r\n$3\r\nSET\r\n$1\r\n"u8, 255, .. "\r\n$1\r\nv\r\n"u8];

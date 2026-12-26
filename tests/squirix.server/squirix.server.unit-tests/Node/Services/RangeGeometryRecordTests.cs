@@ -51,7 +51,7 @@ public sealed class RangeGeometryRecordTests
             }
 
             var early = abort with { Barrier = default };
-            _ = await Assert.That(RangeGeometryRecord.Decode(early.Encode()).Barrier).IsEqualTo(default(HandoffLogPosition));
+            _ = await Assert.That(RangeGeometryRecord.Decode(early.Encode()).Barrier).IsEqualTo(default);
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws(early, static input => input.FenceDigest());
         }
 

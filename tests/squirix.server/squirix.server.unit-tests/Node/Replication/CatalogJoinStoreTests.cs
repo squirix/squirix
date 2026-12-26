@@ -26,13 +26,13 @@ public sealed class CatalogJoinStoreTests
         var manifest = Manifest();
         var configured = Node("d", Guid.Empty);
         CatalogJoinRequest first;
-        using (var held = DataDirectoryLock.Acquire(directory))
+        using (var unused = DataDirectoryLock.Acquire(directory))
             first = await new CatalogJoinStore(directory).PrepareAsync(manifest.ClusterId, configured, token);
 
         var persisted = new CatalogJoinStore(directory);
         CatalogJoinReceipt completed;
         var reply = new CatalogJoinReply(CatalogJoinStatus.Accepted, new CatalogAdmission(first.Node, first.OperationId, 12), manifest);
-        using (var held = DataDirectoryLock.Acquire(directory))
+        using (var unused = DataDirectoryLock.Acquire(directory))
         {
             _ = await Assert.That(await persisted.ReadReceiptAsync(token)).IsNull();
             var retried = await persisted.PrepareAsync(manifest.ClusterId, configured, token);

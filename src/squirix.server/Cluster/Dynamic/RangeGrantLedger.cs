@@ -204,7 +204,7 @@ internal static class RangeGrantLedger
         RangeGrantDecision next;
         if (prior.Decision == null)
             next = prior with { Decision = position, Aborted = result.Refused, DonorResult = result.Position };
-        else if (!prior.Aborted && prior.Credit == null && !result.Refused)
+        else if (prior is { Aborted: false, Credit: null } && !result.Refused)
             next = prior with { Credit = result.Position, CreditedAt = position.Index };
         else if ((prior.Aborted || prior.Credit != null) && result.Refused == prior.Aborted &&
             result.Position.Follows(prior.DonorResult!.Value))
@@ -220,11 +220,11 @@ internal static class RangeGrantLedger
         if ((proof.Decision == null) != (proof.DonorResult == null) ||
             (proof.Decision == null && (proof.Aborted || proof.Credit != null || proof.Released != null)) ||
             (proof.Decision is { } decision && (!decision.Follows(proof.Reservation) || decision.Index > state.Revision)) ||
-            (proof.Aborted && proof.Credit != null) || (proof.Credit == null) != (proof.CreditedAt == 0) ||
+            proof is { Aborted: true, Credit: not null } || (proof.Credit == null) != (proof.CreditedAt == 0) ||
             (proof.Credit != null && (proof.CreditedAt <= proof.Decision!.Value.Index || proof.CreditedAt > state.Revision)) ||
             (proof.Released == null) != (proof.ClosedAt == 0) ||
             (proof.Released == null && !Eligible(state, intent)) ||
-            (proof.Released != null && ((!proof.Aborted && proof.Credit == null) || proof.ClosedAt > state.Revision ||
+            (proof.Released != null && (proof is { Aborted: false, Credit: null } || proof.ClosedAt > state.Revision ||
                 proof.ClosedAt <= Math.Max(proof.Decision!.Value.Index, proof.CreditedAt))))
             throw Invalid();
     }

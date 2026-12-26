@@ -286,7 +286,7 @@ internal sealed class ReplicaFollower
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
         return ReplicaVotingRecord.Matches(status.VotingConfiguration, header.EffectiveVoting) &&
                MayAnswerBallot(header.GroupId, header.SenderNodeId, in status) &&
-               !status.IsTopologyMismatch(header.TopologyFingerprint, header.ConfigurationGeneration) && status.CurrentTerm == header.Term && status.MemberState == GroupMemberState.Complete && status.Readiness == FollowerLogReadiness.Ready &&
+               !status.IsTopologyMismatch(header.TopologyFingerprint, header.ConfigurationGeneration) && status.CurrentTerm == header.Term && status is { MemberState: GroupMemberState.Complete, Readiness: FollowerLogReadiness.Ready } &&
                request?.Authorized != false &&
                _groups.StateFor(header.GroupId).Transfers.AcceptTransfer(header.SenderNodeId, header.Term, status.VotingConfiguration, request);
     }

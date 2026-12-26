@@ -21,7 +21,7 @@ internal sealed partial class CatalogHandoffPeerClient
             reply.Record != null || !reply.Bytes.IsEmpty || reply.Precopy || reply.MaximumKeys != request.MaximumKeys ||
             reply.ByteBudget != request.ByteBudget || reply.PlannedKeys < 0 || reply.PlannedKeys > request.MaximumKeys ||
             reply.Length < 0 || (reply.Length == 0) != (reply.PlannedKeys == 0) ||
-            (reply.PlannedKeys > 1 && reply.Length > request.ByteBudget) || (reply.Through != null && reply.PlannedKeys == 0) ||
+            (reply.PlannedKeys > 1 && reply.Length > request.ByteBudget) || reply is { Through: not null, PlannedKeys: 0 } ||
             !(request.Identity with { Through = reply.Through }).IsValid();
         return invalid
             ? throw ServerOpContract.SlotTransferInProgress()
@@ -185,10 +185,10 @@ internal sealed partial class CatalogHandoffPeerClient
         reply.Term != 0 && (request.Term == 0 || reply.Term == request.Term) && reply.Group == request.Group &&
         reply.Identity == request.Identity && (reply.Action == request.Action ||
             (request.Action == RangePeerAction.Append && reply.Action == RangePeerAction.StageTooLarge &&
-                request.Record is { Step: RangeTransferStep.Chunk, Sequence: 0 } && reply.Record == null &&
-                reply.Bytes.IsEmpty && reply.Length == 0 && !reply.Precopy) ||
+             request.Record is { Step: RangeTransferStep.Chunk, Sequence: 0 } && reply.Record == null &&
+             reply.Bytes.IsEmpty && reply is { Length: 0, Precopy: false }) ||
             (request.Action == RangePeerAction.Export && reply.Action == RangePeerAction.ExportTooLarge &&
-                request.Part == 0 && reply.Bytes.IsEmpty && reply.Length == 0 && !reply.Precopy)) &&
+             request.Part == 0 && reply.Bytes.IsEmpty && reply is { Length: 0, Precopy: false })) &&
         reply.Part == request.Part && reply.Session == request.Session &&
         (reply.Record == null || (reply.Record.Identity == request.Identity && reply.Record.Group == request.Group &&
             reply.Record.Position.Term <= reply.Term && (request.Action != RangePeerAction.Append || reply.Record.Position.Term == reply.Term)));

@@ -63,7 +63,7 @@ internal static class TransportFixture
         {
             Election = sp.Find<ElectionTimerOptions>() ?? new ElectionTimerOptions(),
             ElectionClock = sp.Require<TimeProvider>(),
-            QuorumReads = cluster.QuorumReadsEnabled && cluster.AutomaticFailoverEnabled,
+            QuorumReads = cluster is { QuorumReadsEnabled: true, AutomaticFailoverEnabled: true },
         });
         _ = services.Own<IReplicaMembership>(sp => new ReplicaMembership(placement, sp.Require<ReplicaGroupRegistry>().GroupIds));
         if (cluster.AutomaticFailoverEnabled)

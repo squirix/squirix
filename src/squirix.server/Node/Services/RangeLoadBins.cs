@@ -30,7 +30,7 @@ internal sealed class RangeLoadBins
         // Both the full hash space and the scaled offset can exceed UInt64.
         var index = (int)(((UInt128)(hash - _start) * uint.CreateChecked(_bins.Length)) / _width);
         ref var bin = ref _bins[index];
-        if (bin.Reads == 0 && bin.Writes == 0)
+        if (bin is { Reads: 0, Writes: 0 })
         {
             bin = new RangeLoadBin(hash, hash, write ? 0 : 1, write ? 1 : 0, bytes, bytes);
             _occupied++;

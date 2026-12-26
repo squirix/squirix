@@ -196,10 +196,10 @@ internal sealed class RangeResponseTrace
         }
 
         return round.Term == _terms[round.Group] && state.Term == round.Term && state.Leader == leader &&
-            state.Configuration == round.Configuration && round.Index > 0 && round.Ordinal >= 0 &&
-            !string.IsNullOrEmpty(round.Operation) && !string.IsNullOrEmpty(round.Key) &&
-            _owners.GetValueOrDefault((round.Cache, round.Key)) == new Authority(round.Group, round.Epoch, false) &&
-            round.Sequence > 0 && Majority(state.Current, counted) && Majority(state.Next, counted);
+               state.Configuration == round.Configuration && round is { Index: > 0, Ordinal: >= 0 } &&
+               !string.IsNullOrEmpty(round.Operation) && !string.IsNullOrEmpty(round.Key) &&
+               _owners.GetValueOrDefault((round.Cache, round.Key)) == new Authority(round.Group, round.Epoch, false) &&
+               round.Sequence > 0 && Majority(state.Current, counted) && Majority(state.Next, counted);
     }
 
     private sealed record Leadership(

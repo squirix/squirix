@@ -26,7 +26,6 @@ internal static class CatalogGroupReadiness
     }
 
     private static bool HoldsInitialConfiguration(CatalogGroupPlan plan, ulong electedTerm, in FollowerLogStatus status) =>
-        status.CurrentTerm == electedTerm && status is { MemberState: GroupMemberState.Complete, Readiness: FollowerLogReadiness.Ready } &&
-        status.VotingConfiguration is { IsJoint: false } config && config.Index <= status.CommitIndex &&
+        status.CurrentTerm == electedTerm && status is { MemberState: GroupMemberState.Complete, Readiness: FollowerLogReadiness.Ready, VotingConfiguration: { IsJoint: false } config } && config.Index <= status.CommitIndex &&
         config.Members.AsSpan().SequenceEqual(plan.Voters.AsSpan()) && config.Voting == ReplicaVotingConfiguration.Stable(plan.Voters.Length);
 }

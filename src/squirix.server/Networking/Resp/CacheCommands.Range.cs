@@ -122,7 +122,7 @@ internal sealed partial class CacheCommands
 
         var context = new CacheRequestDispatcher.Request(call, budget, Task.CompletedTask, call.Forwarded, ReportUnknownMutationOutcome: true);
         var result = await _dispatch.AtomicRemoveAsync(remove, in context).ConfigureAwait(false);
-        return result.Status == FrameStatus.Ok && result.Payload is AtomicRemoveResponse removed
+        return result is { Status: FrameStatus.Ok, Payload: AtomicRemoveResponse removed }
             ? Response.Integer(removed.Removed)
             : FromStatus(request, result.Status, result.Payload as BinaryCallError, true, "atomic");
     }

@@ -175,9 +175,8 @@ internal sealed class RangeHandoffDriver
         // The applied chunk cursor contains a rolling digest and the next sequence, not a wire payload.
         if (record.Step == RangeTransferStep.Chunk)
         {
-            return record.Freeze.IsValid() && record.Sequence > 0 && record.Chunk.IsEmpty &&
-                record.Seal == null && record.Decision == null && record.Publication == null &&
-                record.Digest is { Length: 64 } && HandoffBoundary.IsHex(record.Digest);
+            return record.Freeze.IsValid() && record is { Sequence: > 0, Chunk.IsEmpty: true, Seal: null, Decision: null, Publication: null, Digest.Length: 64 } &&
+                   HandoffBoundary.IsHex(record.Digest);
         }
 
         _ = record.Encode();
@@ -302,8 +301,8 @@ internal sealed class RangeHandoffDriver
         var actual = RangeHandoffProof.Find(updated, id);
         var confirmed = actual != null && actual.Reservation == decision.Reservation && step switch
         {
-            Step.Commit => actual.Decision > 0 && !actual.Aborted && actual.Barrier == command.Barrier &&
-                actual.Ready == command.Ready && string.Equals(actual.Digest, command.Digest, StringComparison.Ordinal),
+            Step.Commit => actual is { Decision: > 0, Aborted: false } && actual.Barrier == command.Barrier &&
+                           actual.Ready == command.Ready && string.Equals(actual.Digest, command.Digest, StringComparison.Ordinal),
             Step.Publish => actual.Decision == command.Decision && actual.Published > 0 && actual.Applied == command.Applied,
             _ => actual.Decision == command.Decision && actual.Released > 0 && actual.Cleanup == command.Cleanup,
         };
@@ -330,7 +329,7 @@ internal sealed class RangeHandoffDriver
         var keys = metadata.Expansion?.ExportFailures(metadata) == 1 ? 1 : lease.KeyBudget;
         var page = await _peers.PlanAsync(id, keys, lease.ByteBudget, token).ConfigureAwait(false);
         if (page.More != (page.Through != null) || page.Count < 0 || page.Count > keys ||
-            (page.More && page.Count == 0) || page.Bytes < 0 || (page.Count > 1 && page.Bytes > lease.ByteBudget))
+            page is { More: true, Count: 0 } || page.Bytes < 0 || (page.Count > 1 && page.Bytes > lease.ByteBudget))
             return false;
 
         var next = id.Parent with { Id = Guid.NewGuid(), Owner = id.Target, Epoch = checked(id.Parent.Epoch + 1) };

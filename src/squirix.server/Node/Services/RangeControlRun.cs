@@ -25,7 +25,7 @@ internal sealed class RangeControlRun
         var command = request.Record;
         if (command.Step is not (RangeTransferStep.Seal or RangeTransferStep.Activate) ||
             command.Sequence != 0 || !command.Chunk.IsEmpty || command.Position != default ||
-            !StringComparer.Ordinal.Equals(command.Digest, ReplicaTargetStageDigest.Empty) || (command.Step == RangeTransferStep.Seal && command.Seal != null) ||
+            !StringComparer.Ordinal.Equals(command.Digest, ReplicaTargetStageDigest.Empty) || command is { Step: RangeTransferStep.Seal, Seal: not null } ||
             (request.ExpectedTerm != null && request.ExpectedTerm != _first.Term))
             return null;
 
@@ -75,7 +75,7 @@ internal sealed class RangeControlRun
         for (var i = 0; i < results.Length; i++)
         {
             if (_proposals[i] is { } expected && expected.Position.Index <= applied &&
-                recovered.Latest(expected.Identity.Attempt) is { } actual && actual.Chunk.IsEmpty &&
+                recovered.Latest(expected.Identity.Attempt) is { Chunk.IsEmpty: true } actual &&
                 expected with { Chunk = actual.Chunk } == actual)
                 results[i] = actual;
         }

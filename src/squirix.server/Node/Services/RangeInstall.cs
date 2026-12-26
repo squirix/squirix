@@ -227,7 +227,7 @@ internal sealed class RangeInstall
             return true;
         if (item.Decision == 0 && replay.Latest(id.Attempt) == null)
             return true;
-        if (item.Released == 0 && item.Published == 0)
+        if (item is { Released: 0, Published: 0 })
             return false;
         if (item.Aborted)
             return true;

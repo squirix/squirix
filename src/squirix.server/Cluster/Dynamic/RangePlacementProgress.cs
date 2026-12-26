@@ -49,13 +49,13 @@ internal static class RangePlacementProgress
         var step = Resolve(state, intent, out var parent);
         return step switch
         {
-            Step.Transfer => change.IsTransfer && change.After == null && change.Parents[0] == parent &&
-                change.Successors[0].Owner == Guid.ParseExact(intent.Target, "N"),
+            Step.Transfer => change is { IsTransfer: true, After: null } && change.Parents[0] == parent &&
+                             change.Successors[0].Owner == Guid.ParseExact(intent.Target, "N"),
             Step.Geometry => Geometry(intent, change),
 
             // Only a published prefix can justify continuing a partially moved range.
-            _ => change.IsTransfer && change.After != null && state.Ranges.Metadata.Policy is { Paused: false, ObserveOnly: false } &&
-                RangeBatchLedger.CanContinue(state.Ranges.Metadata, change),
+            _ => change is { IsTransfer: true, After: not null } && state.Ranges.Metadata.Policy is { Paused: false, ObserveOnly: false } &&
+                 RangeBatchLedger.CanContinue(state.Ranges.Metadata, change),
         };
     }
 
@@ -87,9 +87,9 @@ internal static class RangePlacementProgress
         // placement constraints after the split, including map, configuration and policy.
         parent = last.Change.Successors[1];
         var transfer = intent with { Kind = RangePlacementKind.Transfer, Boundary = 0, MapRevision = last.Published, Range = parent.Id };
-        var eligible = last.Published != 0 && last.Applied != null && last.Cleanup != null &&
-            last.Change.SourceConfiguration == RangeDecisionLedger.Configuration(state, intent.Group) &&
-            transfer.Eligible(state) && ranges.Routes.AsSpan().Contains(parent);
+        var eligible = last.Published != 0 && last is { Applied: not null, Cleanup: not null } &&
+                       last.Change.SourceConfiguration == RangeDecisionLedger.Configuration(state, intent.Group) &&
+                       transfer.Eligible(state) && ranges.Routes.AsSpan().Contains(parent);
         return eligible ? Step.Transfer : Step.Close;
     }
 

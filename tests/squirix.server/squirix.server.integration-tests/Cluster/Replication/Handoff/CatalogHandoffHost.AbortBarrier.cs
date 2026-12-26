@@ -181,7 +181,7 @@ internal static partial class CatalogHandoffHost
                 peers);
             _ = await Assert.That(await driver.AdvanceAsync(pending, RangeHandoffWorker.Pending(pending), token)).IsTrue();
             var cancelled = Proof(View(metadata), abandoned);
-            _ = await Assert.That(cancelled.Aborted && cancelled.Ready == null && cancelled.Published == 0).IsTrue();
+            _ = await Assert.That(cancelled is { Aborted: true, Ready: null, Published: 0 }).IsTrue();
             await CursorHandoff.AdvanceToAsync(metadata, abandoned, CursorHandoff.CursorCut.Released, token, true);
         }
 

@@ -127,8 +127,8 @@ internal static class RangeGrantEffects
     }
 
     private static bool MatchesRecipient(RangeGrantOperation move, RangeGrantDecision proof) =>
-        !proof.Aborted && proof.Decision != null && proof.Decision == move.Decision &&
-        !move.Aborted && move.Refusal == null && move.Debit == proof.DonorResult &&
+        proof is { Aborted: false, Decision: not null } && proof.Decision == move.Decision &&
+        move is { Aborted: false, Refusal: null } && move.Debit == proof.DonorResult &&
         move.Settlement == move.Applied && (proof.Credit == null || proof.Credit == move.Applied);
 
     private static RangeGrantResult? ReadResult(RangeGroupImage image, RangeGrantDecision proof, string cache, RangeGrantOperation move)

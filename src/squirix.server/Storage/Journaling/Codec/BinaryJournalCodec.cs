@@ -324,7 +324,7 @@ internal static class BinaryJournalCodec
 
     private static void ValidateKeyBounds(ReadOnlySpan<byte> frameBody, in FrameHeader header)
     {
-        if (header.NamespaceLength == 0 && header.Opcode is not (JournalOpcode.IdempotencyOutcome or JournalOpcode.IdempotencyStarted))
+        if (header is { NamespaceLength: 0, Opcode: not (JournalOpcode.IdempotencyOutcome or JournalOpcode.IdempotencyStarted) })
             throw new InvalidDataException("binary journal mutation is missing its cache name.");
 
         if (!WireBounds.Fits(header.NamespaceLength + header.KeyLength, FixedPrefixSize, frameBody.Length))

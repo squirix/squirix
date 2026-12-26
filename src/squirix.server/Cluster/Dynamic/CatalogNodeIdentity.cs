@@ -45,8 +45,7 @@ internal sealed record CatalogNodeIdentity(string NodeId, Guid Incarnation, Uri 
         TryAddAddress(RespAddress, "rediss", addresses);
 
     private static bool TryAddAddress(Uri? address, string scheme, HashSet<(string Host, int Port)> addresses) =>
-        address is { IsAbsoluteUri: true, Port: > 0 } &&
-        address.AbsoluteUri.Length <= MaximumAddressLength &&
+        address is { IsAbsoluteUri: true, Port: > 0, AbsoluteUri.Length: <= MaximumAddressLength } &&
         !string.IsNullOrWhiteSpace(address.Host) &&
         string.Equals(address.AbsolutePath, "/", StringComparison.Ordinal) &&
         string.IsNullOrEmpty(address.UserInfo) &&

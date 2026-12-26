@@ -76,7 +76,7 @@ internal static class ReplicaHandoffImageCodec
             return;
         }
 
-        if (item.Entry is { } entry && item.Outcome == null)
+        if (item is { Entry: { } entry, Outcome: null })
         {
             writer.Byte(Entry);
             writer.Text(entry.CacheName);

@@ -316,8 +316,8 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
             return 0;
         var view = election.ReadRoute();
         var (_, hasAuthority, hasMajorityContact, observedTerm) = election.ObserveStatus();
-        var authorized = view.Served && view.HasAuthority && !view.LedWithoutAuthority && view.HighestObservedTerm <= view.Term &&
-            hasAuthority && election.ReadRoute() == view && observedTerm <= view.Term && hasMajorityContact;
+        var authorized = view is { Served: true, HasAuthority: true, LedWithoutAuthority: false } && view.HighestObservedTerm <= view.Term &&
+                         hasAuthority && election.ReadRoute() == view && observedTerm <= view.Term && hasMajorityContact;
         return authorized ? view.Term : 0;
     }
 }

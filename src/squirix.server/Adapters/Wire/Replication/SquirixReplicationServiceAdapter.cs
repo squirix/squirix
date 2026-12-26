@@ -247,8 +247,7 @@ internal sealed class SquirixReplicationServiceAdapter
         if (_transfers == null)
             return new TransferReplicaStateResponse { Term = 0, Success = false, RefusalCode = RefusalCodes.NotReady };
 
-        var missingVoting = _dynamic && request.StepCase == TransferReplicaStateRequest.StepOneofCase.Begin &&
-                            request.Begin.EffectiveVoting == null;
+        var missingVoting = _dynamic && request is { StepCase: TransferReplicaStateRequest.StepOneofCase.Begin, Begin.EffectiveVoting: null };
         return missingVoting
             ? throw new ServerCallException(FrameStatus.InvalidArgument, "A dynamic transfer requires the effective voting configuration.")
             : await ReplicaTransferWire.ApplyAsync(_transfers, request, context.RequestAborted).ConfigureAwait(false);

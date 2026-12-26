@@ -91,7 +91,7 @@ internal static class DynamicHandoffProgress
             if (slowest == null || stall > slowest.StallMs.GetValueOrDefault())
                 slowest = batch;
 
-            witnessed |= batch.Keys > 0 && batch.Bytes > 0;
+            witnessed |= batch is { Keys: > 0, Bytes: > 0 };
         }
 
         return (samples, stalls, slowest, witnessed);

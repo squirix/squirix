@@ -52,7 +52,7 @@ internal sealed class PeerExchangeHistory
             }
 
             bucket.Add(sample);
-            if (!sample.Replied && sample.Operation is PeerOperation.PreVote or PeerOperation.RequestVote)
+            if (sample is { Replied: false, Operation: PeerOperation.PreVote or PeerOperation.RequestVote })
                 failures[sample.Peer] = sample;
         }
 

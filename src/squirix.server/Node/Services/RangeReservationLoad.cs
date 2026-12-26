@@ -60,7 +60,7 @@ internal sealed class RangeReservationLoad
         if (state.Ranges is not { } ranges || ranges.Metadata.Placement.Pending?.Id == plan)
             return false;
         if (ranges.Metadata.Expansion is { Completed: 0 } expansion && expansion.Plan == plan &&
-            !ranges.Metadata.Policy.Paused && !ranges.Metadata.Policy.ObserveOnly)
+            ranges.Metadata.Policy is { Paused: false, ObserveOnly: false })
             return true;
         foreach (var overlay in ranges.Metadata.Overlays)
         {

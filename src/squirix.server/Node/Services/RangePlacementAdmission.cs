@@ -131,7 +131,7 @@ internal static class RangePlacementAdmission
 
     private static bool ViolatesPolicy(RangePlacementIntent candidate, CatalogCheckpoint state, RangePlacementFrame frame, bool batch) =>
         !candidate.HasShape() || (!batch && !candidate.Eligible(state)) || candidate.Peak > 10000 ||
-            (candidate.ReplicatedBytes > 0 && candidate.Milliseconds == 0) ||
+            candidate is { ReplicatedBytes: > 0, Milliseconds: 0 } ||
             (candidate.Kind == RangePlacementKind.Leader && (!string.Equals(frame.Leader(candidate.Group), candidate.SourceNode, StringComparison.Ordinal) ||
              frame.LeaderTerm(candidate.Group) != candidate.LeaderTerm || !frame.CanLead(candidate.Target, candidate.Group)));
 

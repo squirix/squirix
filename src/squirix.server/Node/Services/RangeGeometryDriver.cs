@@ -11,7 +11,7 @@ namespace Squirix.Server.Node.Services;
 internal static class RangeGeometryDriver
 {
     internal static bool NeedsSplitCheck(CatalogCheckpoint? state, RangeDecision proof) =>
-        proof.Decision == 0 && proof.Change.Successors.Length == 2 &&
+        proof is { Decision: 0, Change.Successors.Length: 2 } &&
         state?.Ranges?.Metadata.Placement.Pending is { Kind: RangePlacementKind.SplitAndMove } intent &&
         intent.Id == proof.Change.Plan;
 

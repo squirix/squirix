@@ -227,10 +227,9 @@ internal sealed class RangePlacementHistory
                 return false;
             var load = maximum[route.Owner];
             var row = demand.GetValueOrDefault((route.Owner, route.Id));
-            var quiet = row == null || (row.Refusals == 0 && row.Failures == 0 && row.Ambiguous == 0 &&
-                row.Expirations == 0 && row.Evictions == 0 && row.TransferBytes == 0);
+            var quiet = row == null || row is { Refusals: 0, Failures: 0, Ambiguous: 0, Expirations: 0, Evictions: 0, TransferBytes: 0 };
             var busy = row is { Completed: >= RangeSamplingPolicy.MinimumRequests };
-            var idle = row == null || (row.Completed == 0 && row.ReplicaWrites == 0);
+            var idle = row == null || row is { Completed: 0, ReplicaWrites: 0 };
             _ranges[route.Id] = For(route.Id).Next(
                 quiet && busy && load >= metadata.Policy.High,
                 quiet && idle && load < metadata.Policy.Low,

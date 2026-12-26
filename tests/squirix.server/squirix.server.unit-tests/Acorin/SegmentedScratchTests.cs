@@ -92,7 +92,7 @@ public sealed class SegmentedScratchTests
         _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws((Store: store, second.Key, Value: value), static state => state.Store.Set(state.Key, state.Value));
 
         _ = await Assert.That(store.AllocatedBackingBytes).IsEqualTo(allocated);
-        _ = await Assert.That(allocated > OffloadedBytes && allocated < budget).IsTrue();
+        _ = await Assert.That(allocated is > OffloadedBytes and < budget).IsTrue();
         _ = await Assert.That(store.Get(first.Key, [], 0, out var resident)).IsEqualTo(OffloadedBytes);
         _ = await Assert.That(resident).IsFalse();
         var previous = MemoryStore.OwnedRecords.Read(store, second.Key, 0, second.Hash);

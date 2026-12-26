@@ -88,7 +88,7 @@ internal static class RangeObservationSet
         foreach (var bin in row.Bins)
         {
             if (bin.Hash < cursor || bin.Last < bin.Hash || bin.Last >= route.End || bin.PeakBytes > bin.Bytes ||
-                (bin.Reads == 0 && bin.Writes == 0))
+                bin is { Reads: 0, Writes: 0 })
                 return false;
             cursor = (UInt128)bin.Last + 1;
             reads += bin.Reads;

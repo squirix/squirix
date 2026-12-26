@@ -230,7 +230,7 @@ internal static class Program
             await WriteConsoleLineAsync(Console.Out, "[Squirix.Server] Server is ready.").ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, $"  URL: {options.Uri}").ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, $"  Health endpoint: {new Uri(management, "/health")}").ConfigureAwait(false);
-            if (options.MetricsEnabled && options.PrometheusMetricsEnabled)
+            if (options is { MetricsEnabled: true, PrometheusMetricsEnabled: true })
                 await WriteConsoleLineAsync(Console.Out, $"  Metrics endpoint: {new Uri(management, options.PrometheusMetricsPath)}").ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, $"  Node ID: {options.NodeId}").ConfigureAwait(false);
             _ = await WritePersistenceStatusAsync(options).ConfigureAwait(false);

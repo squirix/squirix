@@ -36,7 +36,7 @@ public sealed class PairingStoreTests
             _ = await Assert.That(restarted.Authenticate(key)).IsTrue();
             _ = await Assert.That((await File.ReadAllTextAsync(Path.Join(path, "pairing.state"), CancellationToken.None)).Contains(key, StringComparison.Ordinal)).IsFalse();
             var otherKey = restarted.Redeem(restarted.Issue().Split('=')[1])!;
-            using (var reader = File.OpenHandle(Path.Join(path, "pairing.lock")))
+            using (var unused = File.OpenHandle(Path.Join(path, "pairing.lock")))
             {
                 _ = await Assert.That(store.Authenticate(key)).IsTrue();
                 _ = await Assert.That(restarted.List().Length).IsEqualTo(2);

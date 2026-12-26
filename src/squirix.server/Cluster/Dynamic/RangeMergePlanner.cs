@@ -94,8 +94,7 @@ internal static class RangeMergePlanner
         reservation == null ? Result.Unavailable : result;
 
     private static bool FitsPressure(in Projection projection, int low, int high, int before) =>
-        projection.CompatibleHistory && projection.Headroom && projection.ReclaimedBytes > 0 &&
-        projection.Settled >= 0 && projection.Settled < low && projection.Peak < high &&
+        projection is { CompatibleHistory: true, Headroom: true, ReclaimedBytes: > 0, Settled: >= 0 } && projection.Settled < low && projection.Peak < high &&
         projection.Peak >= Math.Max(before, projection.Settled) && projection.Settled - before <= ConsolidationAllowance;
 
     private static Result Validate(
@@ -130,8 +129,7 @@ internal static class RangeMergePlanner
         sample.AgeMilliseconds is >= 0 and <= MaximumAgeMilliseconds && ranges.Routes.AsSpan().Contains(sample.Route);
 
     private static bool Cold(in Observation sample, int low) =>
-        sample.Complete && sample.ColdWindows >= MinimumColdWindows && sample.SinceChangeMilliseconds >= CooldownMilliseconds &&
-        sample.Pressure >= 0 && sample.Pressure < low;
+        sample is { Complete: true, ColdWindows: >= MinimumColdWindows, SinceChangeMilliseconds: >= CooldownMilliseconds, Pressure: >= 0 } && sample.Pressure < low;
 
     private static bool Conflicts(RangeCatalogMetadata metadata, in Observation left, in Observation right)
     {

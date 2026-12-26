@@ -103,7 +103,7 @@ public sealed partial class RangeServingResponseTests
             int slot)
         {
             var ack = Ack(mutation);
-            logged.Add(new RangeResponseReply(item, voters[slot], ack.Term, ack.IsDurable && ack.IsReady));
+            logged.Add(new RangeResponseReply(item, voters[slot], ack.Term, ack is { IsDurable: true, IsReady: true }));
             if (!ledger.TryRecord(slot, in ack, mutation))
                 throw new InvalidOperationException("The selected voter did not acknowledge the exact mutation.");
         }

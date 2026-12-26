@@ -162,7 +162,7 @@ internal static class RangeGrantCheckpoint
         foreach (var grant in grants)
         {
             Require(!string.IsNullOrWhiteSpace(grant.Cache) && caches.Add(grant.Cache) && grant.Configuration > 0 &&
-                    (grant.Capacity > 0 || (grant.Capacity == 0 && grant.History.Length == 0)) &&
+                    (grant.Capacity > 0 || grant is { Capacity: 0, History.Length: 0 }) &&
                     grant.Initial >= 0 && grant.Initial <= grant.Capacity &&
                     grant.Charged >= 0 && grant.Charged <= grant.Effective);
             _ = RangeOccupiedMove.Validate(grant, applied);
@@ -211,7 +211,7 @@ internal static class RangeGrantCheckpoint
     {
         Require(move.Attempt != Guid.Empty && attempts.Add(move.Attempt) && move.Donor != move.Recipient &&
                 move.Donor != Guid.AllBitsSet && move.Recipient != Guid.AllBitsSet && (donor || move.Recipient == group) &&
-                move.DonorRevision < ulong.MaxValue && move.RecipientRevision < ulong.MaxValue &&
+                move is { DonorRevision: < ulong.MaxValue, RecipientRevision: < ulong.MaxValue } &&
                 (donor ? move.DonorRevision : move.RecipientRevision) == revision &&
                 move.Units > 0 && move.Units <= grant.Capacity && move.Reservation.IsValid() && Within(move.Applied, applied));
     }
@@ -228,10 +228,10 @@ internal static class RangeGrantCheckpoint
         if (donor && move.Refusal == null)
         {
             Require(balance >= move.Units);
-            if (move.Debit != null && !(move.Aborted && move.Settled))
+            if (move.Debit != null && !(move is { Aborted: true, Settled: true }))
                 balance -= move.Units;
         }
-        else if (move.Settled && !move.Aborted)
+        else if (move is { Settled: true, Aborted: false })
         {
             balance += move.Units;
             Require(balance <= grant.Capacity);
@@ -287,7 +287,7 @@ internal static class RangeGrantCheckpoint
         Require(move.Freeze == null && move.Seal == null && move.Donor != Guid.Empty && move.Recipient != Guid.Empty);
         if (move.Refusal == null)
         {
-            Require(!move.Aborted && move.Debit != null);
+            Require(move is { Aborted: false, Debit: not null });
             if (donor)
             {
                 Require(move.Decision == null
@@ -331,7 +331,7 @@ internal static class RangeGrantCheckpoint
 
         if (move.Settlement is { } settlement)
         {
-            Require(move.Decision != null && move.Debit != null && settlement.IsValid());
+            Require(move is { Decision: not null, Debit: not null } && settlement.IsValid());
             if (move.Aborted)
                 Require(settlement.Follows(move.Debit!.Value));
             else if (move.Seal is { } ready)

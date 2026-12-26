@@ -362,7 +362,7 @@ internal sealed class ParallelHandoff
 
             foreach (var move in CollectionsMarshal.AsSpan(_model._history))
             {
-                if (move.Pin >= 0 && !move.Activated && move.Decision != -1)
+                if (move is { Pin: >= 0, Activated: false } && move.Decision != -1)
                     _model.JournalFloor = Math.Min(_model.JournalFloor, move.Pin);
             }
         }

@@ -189,7 +189,7 @@ internal static class DynamicLargeTransferScenario
             started = DateTime.UtcNow;
             var expiration = await cache.GetExpirationAsync(key, token);
             var finished = DateTime.UtcNow;
-            _ = await Assert.That(expiration.Found && expiration.HasExpiration).IsTrue().Because(key);
+            _ = await Assert.That(expiration is { Found: true, HasExpiration: true }).IsTrue().Because(key);
             var remaining = expiration.Expiration!.Value;
             window = window.Intersect(started + remaining, finished + remaining);
             _ = await Assert.That(window.First).IsLessThanOrEqualTo(window.Last).Because(key);

@@ -42,7 +42,6 @@ internal sealed record CatalogJoinReply(CatalogJoinStatus Status, CatalogAdmissi
     }
 
     internal bool Matches(CatalogJoinRequest request) =>
-        Manifest is { Version: GenesisManifest.CurrentVersion or GenesisManifest.RangeVersion } manifest &&
-        !manifest.Voters.IsDefault && request.Matches(manifest.ClusterId, manifest.Version == GenesisManifest.RangeVersion, manifest.DataReplicaCount) &&
+        Manifest is { Version: GenesisManifest.CurrentVersion or GenesisManifest.RangeVersion, Voters.IsDefault: false } manifest && request.Matches(manifest.ClusterId, manifest.Version == GenesisManifest.RangeVersion, manifest.DataReplicaCount) &&
         string.Equals(Agreement, request.Agreement, StringComparison.Ordinal);
 }

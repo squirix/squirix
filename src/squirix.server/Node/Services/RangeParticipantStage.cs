@@ -143,9 +143,9 @@ internal static class RangeParticipantStage
     private static HandoffLogPosition RequireSeal(RangeGroupImage? snapshot, RangeTransferRecord activation)
     {
         var identity = activation.Identity;
-        var valid = activation.Step == RangeTransferStep.Activate && activation.Seal != null &&
-            (snapshot == null || (snapshot.Cluster == identity.Cluster && snapshot.Group == identity.Target &&
-                snapshot.Configuration <= identity.TargetConfiguration && activation.Position.Follows(snapshot.Applied)));
+        var valid = activation is { Step: RangeTransferStep.Activate, Seal: not null } &&
+                    (snapshot == null || (snapshot.Cluster == identity.Cluster && snapshot.Group == identity.Target &&
+                                          snapshot.Configuration <= identity.TargetConfiguration && activation.Position.Follows(snapshot.Applied)));
         return valid
             ? activation.Seal.GetValueOrDefault()
             : throw new InvalidDataException("A sealed target and its preceding snapshot are required.");

@@ -35,7 +35,7 @@ internal static class NativeOperationProbe
         _ = await Assert.That(await cache.TouchAsync(key, TimeSpan.FromMinutes(5), token)).IsTrue();
         _ = await Assert.That(await cache.UpdateAsync(key, "two", token)).IsTrue();
         var expiry = await cache.GetExpirationAsync(key, token);
-        _ = await Assert.That(expiry.Found && expiry.HasExpiration && expiry.Expiration > TimeSpan.Zero).IsTrue();
+        _ = await Assert.That(expiry is { Found: true, HasExpiration: true } && expiry.Expiration > TimeSpan.Zero).IsTrue();
         _ = await Assert.That(await cache.TouchAsync(key, DateTimeOffset.UtcNow.AddMinutes(10), token)).IsTrue();
         _ = await Assert.That((await cache.GetExpirationAsync(key, token)).Expiration > expiry.Expiration).IsTrue();
         _ = await Assert.That(await cache.RemoveExpirationAsync(key, token)).IsTrue();

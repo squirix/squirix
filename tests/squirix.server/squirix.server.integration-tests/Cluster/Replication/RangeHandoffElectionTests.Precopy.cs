@@ -158,7 +158,7 @@ public sealed partial class RangeHandoffElectionTests
         await target.AppendAsync(seal, token);
         replay.Append(seal.Encode(), position);
         var late = wrong with { Position = new HandoffLogPosition(position.Index + 1, position.Term) };
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((replay, late, Position: late.Position), static pair => pair.replay.Append(pair.late.Encode(), pair.Position));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((replay, late, late.Position), static pair => pair.replay.Append(pair.late.Encode(), pair.Position));
         _ = await Assert.That(replay.Latest(id.Attempt)).IsEqualTo(target.Read(id));
     }
 

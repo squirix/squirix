@@ -624,9 +624,7 @@ internal sealed class ReplicaGroupElection
     private static class TargetedTransfer
     {
         internal static bool CanOffer(ReplicaGroupElection election, in FollowerLogStatus status) =>
-            election._state.RestoreStartupPreference &&
-            election._state.ReplicaCount is >= 3 and <= TopologyConstraints.MaxReplicaCount &&
-            election._state.PreferredInitialLeader is { } preferred &&
+            election._state is { RestoreStartupPreference: true, ReplicaCount: >= 3 and <= TopologyConstraints.MaxReplicaCount, PreferredInitialLeader: { } preferred } &&
             !string.Equals(preferred, election._header.SenderNodeId, StringComparison.Ordinal) &&
             status is { LastLogIndex: 1, LastLogTerm: 1, VotingConfiguration: { Index: 1, Term: 1, IsJoint: false } voting } &&
             voting.CanVote(preferred);

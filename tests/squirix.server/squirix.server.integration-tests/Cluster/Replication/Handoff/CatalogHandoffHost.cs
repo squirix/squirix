@@ -38,8 +38,7 @@ internal static partial class CatalogHandoffHost
     {
         foreach (var (app, address) in hosts)
         {
-            if (app != removed &&
-                app.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group) is { Tenure: { Authorized: true } tenure } elected)
+            if (app != removed && app.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group) is { Tenure: { Authorized: true } tenure } elected)
                 return new Authority(app, address, elected, tenure.Term);
         }
 
@@ -47,7 +46,11 @@ internal static partial class CatalogHandoffHost
     }
 
     private static async Task<Authority> FindLeaderAsync(
-        (ServerApplication App, Uri Address)[] hosts, string group, ServerApplication? removed, CancellationToken token, TimeSpan? timeout = null)
+        (ServerApplication App, Uri Address)[] hosts,
+        string group,
+        ServerApplication? removed,
+        CancellationToken token,
+        TimeSpan? timeout = null)
     {
         using var timing = new StageTiming("leader-wait");
         Authority? found = null;
@@ -84,16 +87,14 @@ internal static partial class CatalogHandoffHost
     }
 
     private static Task WaitForCatalogAsync(Authority leader, ulong revision, CancellationToken token) =>
-        (Catalog: leader.App.Services.Require<CatalogHostState>(), Revision: revision)
-            .WaitUntilAsync(static state => state.Catalog.Current?.Revision >= state.Revision, token);
+        (Catalog: leader.App.Services.Require<CatalogHostState>(), Revision: revision).WaitUntilAsync(static state => state.Catalog.Current?.Revision >= state.Revision, token);
 
-    private static CatalogHandoffPeerClient ConnectParticipants(IServiceProvider services) =>
-        new(
-            services.Require<CatalogHostState>().LocalNodeId,
-            services.Require<IGroupLeaderTable>(),
-            services.Require<IServerClientPool>(),
-            services.Require<IRangeHandoffHandler>(),
-            services.Require<TimeProvider>());
+    private static CatalogHandoffPeerClient ConnectParticipants(IServiceProvider services) => new(
+        services.Require<CatalogHostState>().LocalNodeId,
+        services.Require<IGroupLeaderTable>(),
+        services.Require<IServerClientPool>(),
+        services.Require<IRangeHandoffHandler>(),
+        services.Require<TimeProvider>());
 
     private static bool HasAppliedCatalog((ServerApplication App, Uri Address)[] hosts, ulong revision)
     {
@@ -120,8 +121,10 @@ internal static partial class CatalogHandoffHost
                     _ = await Assert.That((read.Found, read.Value?.StringValue)).IsEqualTo((true, state.Expected));
                     return true;
                 }
-                catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable &&
-                    string.Equals(error.Message, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal))
+                catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable && string.Equals(
+                                                            error.Message,
+                                                            ServerOpContract.NoLeaderAuthorityDetail,
+                                                            StringComparison.Ordinal))
                 {
                     return false;
                 }
@@ -130,7 +133,11 @@ internal static partial class CatalogHandoffHost
     }
 
     private readonly record struct ScenarioOptions(
-        bool LoseSource = false, bool LoseBoth = false, bool LargeAfter = false, bool LoseVolume = false, bool FunctionalTransfer = false)
+        bool LoseSource = false,
+        bool LoseBoth = false,
+        bool LargeAfter = false,
+        bool LoseVolume = false,
+        bool FunctionalTransfer = false)
     {
         internal bool UseFastElections(bool hasProbe) => (!hasProbe || FunctionalTransfer) && !LoseVolume && !LargeAfter;
     }
@@ -201,10 +208,7 @@ internal static partial class CatalogHandoffHost
             var source = pair.Source.Committer;
             _ = await Assert.That(freeze!.Position.Index).IsGreaterThan(boundary);
             _ = await Assert.That(source.Applier.RangePrefix!.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
-            _ = await source.CompactOwnedLogAsync(
-                new ReplicaLogCompactionPolicy(1, 1, 1),
-                pair.Source.App.Services.Require<IJournalCoordinator>(),
-                token);
+            _ = await source.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(1, 1, 1), pair.Source.App.Services.Require<IJournalCoordinator>(), token);
             _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
             _ = await Assert.That((await log!.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(boundary);
             RangeTransferRecord? chunk = null;
@@ -214,8 +218,7 @@ internal static partial class CatalogHandoffHost
                 await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Decided, token);
 
             var paused = state.Current!;
-            await (Hosts: hosts, paused.Revision).WaitUntilAsync(
-                static current => HasAppliedCatalog(current.Hosts, current.Revision), token);
+            await (Hosts: hosts, paused.Revision).WaitUntilAsync(static current => HasAppliedCatalog(current.Hosts, current.Revision), token);
             var proof = RangeHandoffProof.Find(paused, id)!;
             _ = await Assert.That(proof.Decision != 0).IsEqualTo(decided);
             _ = await Assert.That(proof.Aborted).IsFalse();
@@ -229,10 +232,10 @@ internal static partial class CatalogHandoffHost
             {
                 try
                 {
-                    if (app.Services.Require<ReplicaGroupRegistry>().TryGetLog(group, out var log))
-                        Console.WriteLine($"Voter {address} {await log.GetStatusAsync(diagnostic.Token)}");
-                    else
-                        Console.WriteLine($"Voter {address} has no log for {group}.");
+                    Console.WriteLine(
+                        app.Services.Require<ReplicaGroupRegistry>().TryGetLog(group, out var log)
+                            ? $"Voter {address} {await log.GetStatusAsync(diagnostic.Token)}"
+                            : $"Voter {address} has no log for {group}.");
                 }
                 catch (Exception error) when (error is OperationCanceledException or InvalidOperationException or IOException)
                 {
@@ -326,10 +329,10 @@ internal static partial class CatalogHandoffHost
             foreach (var stale in new[] { activation, paused.Chunk })
             {
                 var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-                current.Committer.CommitRangeTransferAsync(stale, token, current.Term),
-                TimeSpan.FromSeconds(30),
-                TimeProvider.System,
-                token);
+                    current.Committer.CommitRangeTransferAsync(stale, token, current.Term),
+                    TimeSpan.FromSeconds(30),
+                    TimeProvider.System,
+                    token);
                 _ = await Assert.That(refusal.Message).IsEqualTo(ServerOpContract.SlotTransferInProgressDetail);
             }
 
@@ -359,8 +362,7 @@ internal static partial class CatalogHandoffHost
             var catalog = hosts[0].App.Services.Require<CatalogHostState>();
             await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(15), TimeProvider.System, token);
             var current = catalog.Current!;
-            await (Hosts: hosts, current.Revision).WaitUntilAsync(
-                static state => HasAppliedCatalog(state.Hosts, state.Revision), token);
+            await (Hosts: hosts, current.Revision).WaitUntilAsync(static state => HasAppliedCatalog(state.Hosts, state.Revision), token);
             var range = current.Ranges!.Routes[0];
             var key = KeyInRange(in range, "window");
             var group = range.Owner.ToString("N");
@@ -413,7 +415,10 @@ internal static partial class CatalogHandoffHost
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
                 var cursorHandoff = cursor != CursorSchedule.None;
                 var setup = network ?? (scenario.LoseBoth || cursorHandoff ? new ReplicaNetworkFaults() : null);
-                var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, probe != null || cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader))
+                var control = new CursorHosts(
+                    (owned, nodes, peers),
+                    (path, directory),
+                    (hosts, voters, setup, probe != null || cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader))
                 {
                     UseFastElections = restart == RestartPoint.None && apply == null && scenario.UseFastElections(probe != null),
                 };
@@ -495,7 +500,10 @@ internal static partial class CatalogHandoffHost
         }
 
         internal static async Task<(Authority Source, Authority Target)> AlignLeadersAsync(
-            (ServerApplication App, Uri Address)[] hosts, (string Source, string Target) groups, ReplicaNetworkFaults network, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            (string Source, string Target) groups,
+            ReplicaNetworkFaults network,
+            CancellationToken token)
         {
             var pair = await CreateRace.FindAsync(hosts, groups, null, token);
             if (pair.Source.App == pair.Target.App)
@@ -525,7 +533,10 @@ internal static partial class CatalogHandoffHost
         }
 
         internal static async Task WaitForSurvivingPrefixesAsync(
-            (ServerApplication App, Uri Address)[] hosts, Authority stopped, (string Source, string Target) groups, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            Authority stopped,
+            (string Source, string Target) groups,
+            CancellationToken token)
         {
             foreach (var (app, _) in hosts)
             {
@@ -577,12 +588,11 @@ internal static partial class CatalogHandoffHost
             return receiver;
         }
 
-        private static GenesisManifest CreateManifest(CatalogNodeIdentity[] voters, int replicas) =>
-            RangeHostingManifest.Create(
-                Guid.NewGuid(),
-                [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
-                replicas,
-                [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
+        private static GenesisManifest CreateManifest(CatalogNodeIdentity[] voters, int replicas) => RangeHostingManifest.Create(
+            Guid.NewGuid(),
+            [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
+            replicas,
+            [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
 
         private static async Task DisposeHostsAsync((ServerApplication App, Uri Address)[] hosts, ClusterNode[] nodes, GenesisManifest manifest)
         {
@@ -592,7 +602,10 @@ internal static partial class CatalogHandoffHost
         }
 
         private static async Task<RecoveryTarget?> ExerciseAsync(
-            (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, bool LoseBoth, bool LargeAfter, Func<Uri, Task>? LoseVolume) loss, (ReplicaNetworkFaults? LateReplies, ReplicaNetworkFaults? Setup) network, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            (bool LoseSource, bool LoseBoth, bool LargeAfter, Func<Uri, Task>? LoseVolume) loss,
+            (ReplicaNetworkFaults? LateReplies, ReplicaNetworkFaults? Setup) network,
+            CancellationToken token)
         {
             const string key = "survives-handoff-election";
             var initial = hosts[0].App.Services.Require<CatalogHostState>();
@@ -618,7 +631,7 @@ internal static partial class CatalogHandoffHost
             var (id, pendingPrefix) = await FreezeForElectionAsync(metadata, before.Source, original, target, beforeDecision, staged != null, token);
             var transfer = metadata.App.Services.Require<CatalogHostState>().Current!;
 
-            var outage = (Revision: transfer.Revision, original.Epoch, Range: original);
+            var outage = (transfer.Revision, original.Epoch, Range: original);
             if (network.LateReplies != null)
             {
                 await LateReplies.VerifyAsync(hosts, network.LateReplies, metadata, (id, original.Epoch, key, original), transfer, token);
@@ -687,10 +700,7 @@ internal static partial class CatalogHandoffHost
                 var freeze = await RangeHandoffDriver.ReadLocalAsync(source, original.Owner, id, token);
                 _ = await Assert.That(freeze!.Position.Index).IsGreaterThan(boundary);
                 _ = await Assert.That(source.Applier.RangePrefix!.ForkReplay().Pins(freeze.Position.Index)).IsTrue();
-                _ = await source.CompactOwnedLogAsync(
-                    new ReplicaLogCompactionPolicy(1, 1, 1),
-                    leader.App.Services.Require<IJournalCoordinator>(),
-                    token);
+                _ = await source.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(1, 1, 1), leader.App.Services.Require<IJournalCoordinator>(), token);
                 _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
                 _ = await Assert.That((await log!.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(boundary);
             }
@@ -709,9 +719,7 @@ internal static partial class CatalogHandoffHost
             CancellationToken token)
         {
             using var timing = new StageTiming("failover");
-            var preparing = loss.LoseBoth
-                ? await AlignLeadersAsync(hosts, groups, loss.Setup!, token)
-                : await CreateRace.FindAsync(hosts, groups, null, token);
+            var preparing = loss.LoseBoth ? await AlignLeadersAsync(hosts, groups, loss.Setup!, token) : await CreateRace.FindAsync(hosts, groups, null, token);
             await CreateRace.WaitForViewsAsync(preparing, outage.Revision, token);
             await CreateRace.VerifyAsync(preparing, ("frozen-before", outage.Epoch, outage.Epoch), (null, null), in outage.Range, token);
             var stopped = loss.LoseSource ? preparing.Source : preparing.Target;
@@ -743,13 +751,12 @@ internal static partial class CatalogHandoffHost
             try
             {
                 await (Registry: registry, Target: target, Local: local).WaitUntilValueAsync(
-                    static async (state, stopping) =>
-                    {
-                        return state.Registry.TryGetLog(state.Target.Group, out var log) &&
-                               (await log.GetRetentionAsync(stopping)).SnapshotIndex >= state.Target.Through &&
-                               (await log.GetStatusAsync(stopping)).MemberState == GroupMemberState.Complete &&
-                               string.Equals(StoredValueProbe.Text((await state.Local.GetEntryAsync(new CacheKey("default", state.Target.Key), stopping))?.Value), "catalog-ready", StringComparison.Ordinal);
-                    },
+                    static async (state, stopping) => state.Registry.TryGetLog(state.Target.Group, out var log) &&
+                                                      (await log.GetRetentionAsync(stopping)).SnapshotIndex >= state.Target.Through &&
+                                                      (await log.GetStatusAsync(stopping)).MemberState == GroupMemberState.Complete && string.Equals(
+                                                          StoredValueProbe.Text((await state.Local.GetEntryAsync(new CacheKey("default", state.Target.Key), stopping))?.Value),
+                                                          "catalog-ready",
+                                                          StringComparison.Ordinal),
                     TimeSpan.FromSeconds(90),
                     token);
             }
@@ -823,9 +830,7 @@ internal static partial class CatalogHandoffHost
             await FreshReads.ChangeAsync(replaced.Target, owner.Epoch, state.Range, token);
             var acknowledged = Stopwatch.GetTimestamp();
             var reads = FreshReads.AfterAckAsync(stale, current, acknowledged, token);
-            var fresh = Task.WhenAll(Array.ConvertAll(
-                probes,
-                probe => DynamicMinorityNativeProbe.VerifyAsync(before.Source.Address, probe.Hint, "default", [probe.Key], token)));
+            var fresh = Task.WhenAll(Array.ConvertAll(probes, probe => DynamicMinorityNativeProbe.VerifyAsync(before.Source.Address, probe.Hint, "default", [probe.Key], token)));
             var confirmation = before.Source.Committer.ConfirmReadAsync(token);
             held.Release();
             await held.WaitForDeliveryAsync(token);
@@ -894,9 +899,7 @@ internal static partial class CatalogHandoffHost
             var id = await CursorHandoff.ReserveRangeAsync(metadata, owner, target, Guid.NewGuid(), null, null, token);
             await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Sealed, token);
             var frozen = metadata.App.Services.Require<CatalogHostState>().Current!;
-            await (Hosts: hosts, frozen.Revision).WaitUntilAsync(
-                static state => HasAppliedCatalog(state.Hosts, state.Revision),
-                token);
+            await (Hosts: hosts, frozen.Revision).WaitUntilAsync(static state => HasAppliedCatalog(state.Hosts, state.Revision), token);
             network.Isolate();
             await hosts.WaitUntilAsync(static current => NoCatalogAuthority(current), token);
             await original.App.DisposeAsync();
@@ -947,7 +950,11 @@ internal static partial class CatalogHandoffHost
     private static class LargeStage
     {
         internal static async Task<LargeReplicaImage> WriteAsync(
-            (ServerApplication App, Uri Address)[] hosts, string group, RangeRoute range, ulong revision, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            string group,
+            RangeRoute range,
+            ulong revision,
+            CancellationToken token)
         {
             var leader = await ReadyLeaderAsync(token);
             var channel = CreateBinaryChannel(leader.Address);
@@ -994,8 +1001,7 @@ internal static partial class CatalogHandoffHost
             }
         }
 
-        internal static async Task<RangeTransferRecord> CommitFirstChunkAsync(
-            Authority metadata, RangeTransferIdentity id, CancellationToken token)
+        internal static async Task<RangeTransferRecord> CommitFirstChunkAsync(Authority metadata, RangeTransferIdentity id, CancellationToken token)
         {
             var peers = CompetingDecision.Peers(metadata);
             var frozen = await peers.ReadAsync(id.Parent.Owner, id, token);
@@ -1023,17 +1029,22 @@ internal static partial class CatalogHandoffHost
             RangeTransferRecord? prefix = null;
             await peers.WaitUntilValueAsync(
                 async (client, stopping) =>
-            {
-                prefix = await client.ReadAsync(id.Target, id, stopping);
-                return prefix != null;
-            },
+                {
+                    prefix = await client.ReadAsync(id.Target, id, stopping);
+                    return prefix != null;
+                },
                 token);
             _ = await Assert.That((prefix!.Step, prefix.Sequence, prefix.Digest, prefix.Freeze, prefix.Position, prefix.Seal))
-                .IsEqualTo((expected.Step, expected.Sequence, expected.Digest, expected.Freeze, expected.Position, expected.Seal));
+                            .IsEqualTo((expected.Step, expected.Sequence, expected.Digest, expected.Freeze, expected.Position, expected.Seal));
         }
 
         internal static async Task<RecoveryTarget> PrepareRecoveryAsync(
-            (ServerApplication App, Uri Address)[] hosts, Authority serving, (Authority Former, string Key, RangeRoute Range) fixture, bool loadAfter, LargeReplicaImage? staged, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            Authority serving,
+            (Authority Former, string Key, RangeRoute Range) fixture,
+            bool loadAfter,
+            LargeReplicaImage? staged,
+            CancellationToken token)
         {
             var group = serving.Committer.GroupId;
             if (loadAfter)
@@ -1058,23 +1069,33 @@ internal static partial class CatalogHandoffHost
         private const string CacheName = "default";
 
         internal static async Task<(Authority Source, Authority Target)> FindAsync(
-            (ServerApplication App, Uri Address)[] hosts, (string Source, string Target) groups, ServerApplication? removed, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts,
+            (string Source, string Target) groups,
+            ServerApplication? removed,
+            CancellationToken token)
         {
-            var leaders = await Task.WhenAll(
-                FindLeaderAsync(hosts, groups.Source, removed, token),
-                FindLeaderAsync(hosts, groups.Target, removed, token));
+            var leaders = await Task.WhenAll(FindLeaderAsync(hosts, groups.Source, removed, token), FindLeaderAsync(hosts, groups.Target, removed, token));
             return (leaders[0], leaders[1]);
         }
 
-        internal static Task WaitForViewsAsync((Authority Source, Authority Target) pair, ulong revision, CancellationToken token) =>
-            Task.WhenAll(WaitForCatalogAsync(pair.Source, revision, token), WaitForCatalogAsync(pair.Target, revision, token));
+        internal static Task WaitForViewsAsync((Authority Source, Authority Target) pair, ulong revision, CancellationToken token) => Task.WhenAll(
+            WaitForCatalogAsync(pair.Source, revision, token),
+            WaitForCatalogAsync(pair.Target, revision, token));
 
         internal static Task VerifyAsync(
-            (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, in RangeRoute range, CancellationToken token) =>
-            VerifyAsync(pair, route, expected, KeyInRange(in range, route.Phase), null, token);
+            (Authority Source, Authority Target) pair,
+            (string Phase, ulong SourceEpoch, ulong TargetEpoch) route,
+            (bool? Source, bool? Target) expected,
+            in RangeRoute range,
+            CancellationToken token) => VerifyAsync(pair, route, expected, KeyInRange(in range, route.Phase), null, token);
 
         internal static async Task VerifyAsync(
-            (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, string key, ClientHistory? history, CancellationToken token)
+            (Authority Source, Authority Target) pair,
+            (string Phase, ulong SourceEpoch, ulong TargetEpoch) route,
+            (bool? Source, bool? Target) expected,
+            string key,
+            ClientHistory? history,
+            CancellationToken token)
         {
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var source = AddAsync(pair.Source, (key, route.SourceEpoch, "source"), gate.Task, history, token);
@@ -1082,12 +1103,16 @@ internal static partial class CatalogHandoffHost
             gate.SetResult();
             var outcomes = await Task.WhenAll(source, target);
             _ = await Assert.That((outcomes[0], outcomes[1])).IsEqualTo(expected).Because(route.Phase);
-            var result = $"Create race {route.Phase}: source {pair.Source.Term}/{route.SourceEpoch}={outcomes[0]?.ToString() ?? "refused"}, target {pair.Target.Term}/{route.TargetEpoch}={outcomes[1]?.ToString() ?? "refused"}";
+            var result =
+                $"Create race {route.Phase}: source {pair.Source.Term}/{route.SourceEpoch}={outcomes[0]?.ToString() ?? "refused"}, target {pair.Target.Term}/{route.TargetEpoch}={outcomes[1]?.ToString() ?? "refused"}";
             await Console.Out.WriteLineAsync(result.AsMemory(), token);
         }
 
         internal static async Task VerifyDuringExitAsync(
-            (Authority Source, Authority Target) pair, (Authority Stopped, (ServerApplication App, Uri Address)[] Hosts, bool Both) exit, (ulong Epoch, RangeRoute Range) route, CancellationToken token)
+            (Authority Source, Authority Target) pair,
+            (Authority Stopped, (ServerApplication App, Uri Address)[] Hosts, bool Both) exit,
+            (ulong Epoch, RangeRoute Range) route,
+            CancellationToken token)
         {
             var candidate = FindSurvivor(exit.Hosts, exit.Stopped.App);
             var source = pair.Source.App == exit.Stopped.App ? pair.Source with { Address = candidate } : pair.Source;
@@ -1108,7 +1133,10 @@ internal static partial class CatalogHandoffHost
         }
 
         internal static async Task VerifyActivatedAsync(
-            (Authority Source, Authority Target) pair, (ulong SourceEpoch, ulong TargetEpoch, ulong Revision) route, (string Prior, RangeRoute Range) keys, CancellationToken token)
+            (Authority Source, Authority Target) pair,
+            (ulong SourceEpoch, ulong TargetEpoch, ulong Revision) route,
+            (string Prior, RangeRoute Range) keys,
+            CancellationToken token)
         {
             await WaitForViewsAsync(pair, route.Revision, token);
             await VerifyAsync(pair, ("active", route.SourceEpoch, route.TargetEpoch), (null, true), in keys.Range, token);
@@ -1164,7 +1192,8 @@ internal static partial class CatalogHandoffHost
 
         private static async Task VerifyStoredAsync(CacheWireClient client, RangeRoute range, CancellationToken token)
         {
-            foreach (var (phase, value) in new (string Phase, string? Value)[] { ("before", "source"), ("frozen-before", null), ("electing", null), ("frozen-after", null), ("active", "target") })
+            foreach (var (phase, value) in new (string Phase, string? Value)[]
+                         { ("before", "source"), ("frozen-before", null), ("electing", null), ("frozen-after", null), ("active", "target") })
             {
                 var read = await client.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = KeyInRange(in range, phase) }, cancellationToken: token);
                 _ = await Assert.That((read.Found, read.Value?.StringValue)).IsEqualTo((value != null, value)).Because(phase);

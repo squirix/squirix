@@ -52,7 +52,7 @@ internal readonly record struct RangeOccupiedMove(Guid Attempt, HandoffLogPositi
         {
             if (!evidence.TryGetValue(move.Position.Index, out var record) || record.Identity.Attempt != move.Attempt ||
                 record.Position != move.Position || record.Step != move.Step ||
-                (record.Step == RangeTransferStep.Activate && record.Sequence == 0))
+                record is { Step: RangeTransferStep.Activate, Sequence: 0 })
                 throw Invalid();
 
             if (move.Step == RangeTransferStep.Freeze && replay.Latest(move.Attempt)?.Step == RangeTransferStep.Freeze)

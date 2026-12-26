@@ -67,7 +67,7 @@ internal sealed partial class RangeTransferPayload
     {
         if (local != null && IsSource(local.ReplicaOrigin, freeze) && local.PendingWrite == null && local.ExpectedVersion == null &&
             local.Expiration == null && (local.ExpiresUtc?.Ticks ?? 0) == entry.ExpiresUtcTicks &&
-            !local.Value.IsReference && !local.Value.IsAcorinReference && !local.Value.IsSlice &&
+            local.Value is { IsReference: false, IsAcorinReference: false, IsSlice: false } &&
             entry.Payload.Span.SequenceEqual(ReplicaCacheApplier.EncodeEntry(local)))
             return local;
 

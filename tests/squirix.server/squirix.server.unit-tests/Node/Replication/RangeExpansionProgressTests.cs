@@ -30,7 +30,7 @@ public sealed class RangeExpansionProgressTests
         {
             _ = await Assert.That(Resolve(state, Target, out var move, out var empty)).IsEqualTo(Step.Split);
             _ = await Assert.That(move).IsEqualTo(plan[i]);
-            _ = await Assert.That(empty).IsEqualTo(default(RangeRoute));
+            _ = await Assert.That(empty).IsEqualTo(default);
 
             var left = move.Parent with { Id = Id(100 + i), End = move.Cut, Epoch = 2 };
             var right = move.Parent with { Id = Id(200 + i), Start = move.Cut, Epoch = 2 };
@@ -54,8 +54,8 @@ public sealed class RangeExpansionProgressTests
         }
 
         _ = await Assert.That(Resolve(state, Target, out var done, out var child)).IsEqualTo(Step.Done);
-        _ = await Assert.That(done).IsEqualTo(default(RangeExpansionPlan.Move));
-        _ = await Assert.That(child).IsEqualTo(default(RangeRoute));
+        _ = await Assert.That(done).IsEqualTo(default);
+        _ = await Assert.That(child).IsEqualTo(default);
     }
 
     /// <summary>Rejects inconsistent maps even if the first untouched founder appears ready for a split.</summary>
@@ -94,8 +94,8 @@ public sealed class RangeExpansionProgressTests
     private static async Task InvalidAsync(CatalogCheckpoint state, Guid target)
     {
         _ = await Assert.That(Resolve(state, target, out var move, out var right)).IsEqualTo(Step.Invalid);
-        _ = await Assert.That(move).IsEqualTo(default(RangeExpansionPlan.Move));
-        _ = await Assert.That(right).IsEqualTo(default(RangeRoute));
+        _ = await Assert.That(move).IsEqualTo(default);
+        _ = await Assert.That(right).IsEqualTo(default);
     }
 
     private static CatalogCheckpoint Initial(int count)

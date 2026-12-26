@@ -52,8 +52,7 @@ internal static class RangeHandoffProof
             source.Freeze == activation.Freeze && applied >= source.Position.Index && source.Step switch
             {
                 RangeTransferStep.Freeze => source.Position == activation.Freeze,
-                RangeTransferStep.Retire => source.Position.Follows(activation.Freeze) && source.Publication != null &&
-                    source.Seal != null && source.Seal == activation.Seal && source.Decision != null && source.Decision == activation.Decision,
+                RangeTransferStep.Retire => source.Position.Follows(activation.Freeze) && source is { Publication: not null, Seal: not null } && source.Seal == activation.Seal && source.Decision != null && source.Decision == activation.Decision,
                 _ => false,
             };
     }

@@ -147,7 +147,7 @@ public sealed class RespRangeRecipientTests
         _ = await Assert.That((request.Keys[0], request.Keys[1])).IsEqualTo((Key, Other));
         _ = await Assert.That(context).IsSameReferenceAs(peer.Authorization[0]);
         _ = await Assert.That(context.Path).IsEqualTo(CacheOperationPaths.Get(BinaryOperation.AtomicRemove));
-        _ = await Assert.That(context.Forwarded && context.ReportUnknownMutationOutcome).IsTrue();
+        _ = await Assert.That(context is { Forwarded: true, ReportUnknownMutationOutcome: true }).IsTrue();
         _ = await Assert.That(context.ConnectionId).IsEqualTo(frame.ConnectionId);
         _ = await Assert.That(context.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value).IsEqualTo(Subject);
         _ = await Assert.That(context.ClusterDirectHint).IsEqualTo(frame.Hint);

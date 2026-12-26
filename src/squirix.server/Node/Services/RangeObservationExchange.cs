@@ -92,10 +92,10 @@ internal sealed class RangeObservationExchange : IRangeObservationPeer
 
     internal static bool MatchesLeader(in GroupLeaderView view, string self, string leader, ulong term, bool contact)
     {
-        return view.Served && !view.LedWithoutAuthority && view.Term == term && term != 0 && view.HighestObservedTerm <= term && contact &&
-            (string.Equals(leader, self, StringComparison.Ordinal)
-                ? view.HasAuthority
-                : !view.HasAuthority && view.HasLeader && view.Known.Term == term && string.Equals(view.Known.NodeId, leader, StringComparison.Ordinal));
+        return view is { Served: true, LedWithoutAuthority: false } && view.Term == term && term != 0 && view.HighestObservedTerm <= term && contact &&
+               (string.Equals(leader, self, StringComparison.Ordinal)
+                   ? view.HasAuthority
+                   : view is { HasAuthority: false, HasLeader: true } && view.Known.Term == term && string.Equals(view.Known.NodeId, leader, StringComparison.Ordinal));
     }
 
     internal async Task<RangeObservation[]?> CollectAsync(CatalogCheckpoint state, ulong coordinatorTerm, CancellationToken token)

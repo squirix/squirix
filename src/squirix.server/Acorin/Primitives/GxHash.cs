@@ -50,7 +50,7 @@ internal static class GxHash
         }
 
         var blocks = key[prefixLength..];
-        if (key.Length > 2 * BlockSize && key.Length <= 3 * BlockSize)
+        if (key.Length is > 2 * BlockSize and <= 3 * BlockSize)
             return Combine(state, Combine(ReadBlock(blocks), ReadBlock(blocks[BlockSize..])));
 
         while (blocks.Length >= GroupSize)

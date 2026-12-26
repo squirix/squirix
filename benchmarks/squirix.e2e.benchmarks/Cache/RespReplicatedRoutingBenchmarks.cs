@@ -39,8 +39,7 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
     [Params(1, 48)]
     public int Clients { get; set; }
 
-    private string RoutingCounters =>
-        string.Create(CultureInfo.InvariantCulture, $"requests={_routes.RespRequests} redirects={_routes.RespRedirects} forwards={_routes.Forwards}");
+    private string RoutingCounters => string.Create(CultureInfo.InvariantCulture, $"requests={_routes.RespRequests} redirects={_routes.RespRedirects} forwards={_routes.Forwards}");
 
     /// <summary>Creates the durable group logs and warms the Redis client's topology and TLS connections.</summary>
     [GlobalSetup]
@@ -66,11 +65,10 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
             {
                 var address = _cluster[node.NodeId].GetRespUri() ?? ThrowNoRespListener();
                 _clients.Add(node.Uri, await ConnectionMultiplexer.ConnectAsync(RedisOptions(address)).ConfigureAwait(false));
-                if (!dynamic)
-                {
-                    _baseline = _clients[node.Uri].GetDatabase();
-                    break;
-                }
+                if (dynamic)
+                    continue;
+                _baseline = _clients[node.Uri].GetDatabase();
+                break;
             }
 
             await WarmKeysAsync().ConfigureAwait(false);
@@ -108,9 +106,10 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         var writes = Interlocked.Read(ref _writes);
         if (reads > 0 && writes > 0)
         {
-            Console.WriteLine(string.Create(
-                CultureInfo.InvariantCulture,
-                $"// Replicated RESP throughput (Clients={Clients}): p50={Percentile(50):F2} ms p95={Percentile(95):F2} ms p99={Percentile(99):F2} ms operations={reads + writes} reads={reads} writes={writes} {RoutingCounters}"));
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"// Replicated RESP throughput (Clients={Clients}): p50={Percentile(50):F2} ms p95={Percentile(95):F2} ms p99={Percentile(99):F2} ms operations={reads + writes} reads={reads} writes={writes} {RoutingCounters}"));
         }
 
         return ReleaseAsync();

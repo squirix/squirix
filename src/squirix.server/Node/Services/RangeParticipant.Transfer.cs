@@ -38,7 +38,7 @@ internal sealed partial class RangeParticipant
                 if (!restoring)
                     await owner._payload.RetireAsync(record, IsCurrent, token).ConfigureAwait(false);
             }
-            else if (record.Step == RangeTransferStep.Publish && record.Identity.Through == null)
+            else if (record is { Step: RangeTransferStep.Publish, Identity.Through: null })
             {
                 image = RangeImageOwnership.Add(image, proof.Change.Successors[0]);
             }

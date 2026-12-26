@@ -127,9 +127,9 @@ internal static class RangeReplicaRelocation
         status.Leads || (status.CommittedVoting is { } known && known.Index >= final.Index && !final.SameConfiguration(known));
 
     private static bool Matches(in ReplicaMemberStatus status, ReplicaVotingRecord final, ulong highest) =>
-        status.Ready && status.MemberState == GroupMemberState.Complete && status.Term == highest &&
-            status.CommittedVoting is { } voting && final.SameConfiguration(voting) &&
-            status.CommitIndex >= final.Index && status.LastLogIndex >= status.CommitIndex;
+        status is { Ready: true, MemberState: GroupMemberState.Complete } && status.Term == highest &&
+        status.CommittedVoting is { } voting && final.SameConfiguration(voting) &&
+        status.CommitIndex >= final.Index && status.LastLogIndex >= status.CommitIndex;
 
     private static ReplicaMemberStatus? FindLeader(ReadOnlySpan<ReplicaMemberStatus?> replies, out ulong highest)
     {

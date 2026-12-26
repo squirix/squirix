@@ -70,7 +70,7 @@ internal static class RegisterCapture
         }
 
         var (completion, end) = history.End();
-        if (read.Found && read.Value <= 0)
+        if (read is { Found: true, Value: <= 0 })
             throw new InvalidOperationException("A present register must hold a positive value.");
         history.RecordRead(new RegisterRead(key, start, end, read.Found ? read.Value : 0L)
         {

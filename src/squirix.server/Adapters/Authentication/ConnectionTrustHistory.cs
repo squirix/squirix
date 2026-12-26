@@ -13,8 +13,7 @@ internal sealed class ConnectionTrustHistory
     internal static bool IsCurrent(AuthenticatedConnection connection, DateTime now)
     {
         return connection.HistoricalStarted is not { } started ||
-               (connection.Options.Metadata is { } manager &&
-                manager.UseLastKnownGoodConfiguration &&
+               (connection.Options.Metadata is { UseLastKnownGoodConfiguration: true } manager &&
                 now - started < manager.LastKnownGoodLifetime);
     }
 

@@ -44,8 +44,7 @@ internal sealed partial class RangeTransferReplay
 
     internal HandoffLogPosition Last { get; private set; }
 
-    internal void ReserveReceipts(Guid attempt, RangeReceiptBudget reservation) =>
-        (_incoming ??= []).Add(attempt, reservation);
+    internal void ReserveReceipts(Guid attempt, RangeReceiptBudget reservation) => (_incoming ??= []).Add(attempt, reservation);
 
     internal bool TryGetReceiptPin(Guid attempt, out ulong first, out RangeReceiptBudget reservation)
     {
@@ -53,8 +52,7 @@ internal sealed partial class RangeTransferReplay
         return _pins.TryGetValue(attempt, out first) && _incoming != null && _incoming.TryGetValue(attempt, out reservation);
     }
 
-    internal bool Matches(RangeGroupImage image) =>
-        _cluster == image.Cluster && _group == image.Group && _configuration == image.Configuration && Last == image.Applied;
+    internal bool Matches(RangeGroupImage image) => _cluster == image.Cluster && _group == image.Group && _configuration == image.Configuration && Last == image.Applied;
 
     internal bool Pins(ulong index)
     {
@@ -88,8 +86,7 @@ internal sealed partial class RangeTransferReplay
     {
         foreach (var item in _latest.Values)
         {
-            if (item.Step == RangeTransferStep.Publish && item.Identity.Parent == transfer.Parent &&
-                item.Identity.Plan == transfer.Plan && item.Identity.Through == null)
+            if (item.Step == RangeTransferStep.Publish && item.Identity.Parent == transfer.Parent && item.Identity.Plan == transfer.Plan && item.Identity.Through == null)
                 return true;
         }
 
@@ -98,10 +95,9 @@ internal sealed partial class RangeTransferReplay
 
     internal RangeTransferReplay Fork() => Copy(_configuration);
 
-    internal RangeTransferReplay Reconfigure(ulong configuration) =>
-        configuration <= _configuration || _pins.Count != 0
-            ? throw new InvalidDataException("A configuration cannot supersede active range transfers.")
-            : Copy(configuration);
+    internal RangeTransferReplay Reconfigure(ulong configuration) => configuration <= _configuration || _pins.Count != 0
+        ? throw new InvalidDataException("A configuration cannot supersede active range transfers.")
+        : Copy(configuration);
 
     internal RangeTransferRecord? Latest(Guid attempt) => _latest.GetValueOrDefault(attempt);
 
@@ -125,8 +121,7 @@ internal sealed partial class RangeTransferReplay
     /// </summary>
     /// <param name="record">The participant record.</param>
     /// <param name="summarized">Whether the state has been summarized.</param>
-    internal void AppendSnapshot(RangeTransferRecord record, bool summarized) =>
-        AppendCore(record, record.Position, summarized);
+    internal void AppendSnapshot(RangeTransferRecord record, bool summarized) => AppendCore(record, record.Position, summarized);
 
     private RangeTransferReplay Copy(ulong configuration)
     {
@@ -177,10 +172,9 @@ internal sealed partial class RangeTransferReplay
         if (record.Step is RangeTransferStep.Activate or RangeTransferStep.Abort)
             _ = _incoming?.Remove(intent.Attempt);
 
-        if (record.Step is RangeTransferStep.Publish or RangeTransferStep.Abort or RangeTransferStep.Retire or RangeTransferStep.ReleaseFence)
-            _ = _pins.Remove(intent.Attempt);
-        else
-            _ = _pins.TryAdd(intent.Attempt, expected.Index);
+        _ = record.Step is RangeTransferStep.Publish or RangeTransferStep.Abort or RangeTransferStep.Retire or RangeTransferStep.ReleaseFence
+            ? _pins.Remove(intent.Attempt)
+            : _pins.TryAdd(intent.Attempt, expected.Index);
 
         _latest[intent.Attempt] = record;
         Last = expected;
@@ -195,9 +189,8 @@ internal sealed partial class RangeTransferReplay
             if (summarized)
             {
                 var emptyDigest = ReplicaTargetStageDigest.Empty;
-                if (previous != null || source || record.Step is not (RangeTransferStep.Seal or RangeTransferStep.Abort) ||
-                    record.Sequence <= 0 || Convert.ToUInt64(record.Sequence) >= record.Position.Index ||
-                    string.Equals(record.Digest, emptyDigest, StringComparison.Ordinal))
+                if (previous != null || source || record.Step is not (RangeTransferStep.Seal or RangeTransferStep.Abort) || record.Sequence <= 0 ||
+                    Convert.ToUInt64(record.Sequence) >= record.Position.Index || string.Equals(record.Digest, emptyDigest, StringComparison.Ordinal))
                     throw new InvalidDataException("Invalid range snapshot chunk summary.");
 
                 count = record.Sequence;
@@ -222,8 +215,7 @@ internal sealed partial class RangeTransferReplay
                 RangeTransferStep.Chunk => staging && record.Sequence == count,
                 RangeTransferStep.Seal => staging && matches,
                 RangeTransferStep.Activate => previous?.Step == RangeTransferStep.Seal && matches && previous.Seal == record.Seal,
-                RangeTransferStep.Publish => previous?.Step == RangeTransferStep.Activate && matches &&
-                    previous.Seal == record.Seal && previous.Decision == record.Decision,
+                RangeTransferStep.Publish => previous?.Step == RangeTransferStep.Activate && matches && previous.Seal == record.Seal && previous.Decision == record.Decision,
                 RangeTransferStep.Abort => (staging || previous?.Step == RangeTransferStep.Seal) && matches && record.Seal == previous?.Seal,
                 RangeTransferStep.ReleaseFence when record.Freeze == default => previous == null && matches,
                 RangeTransferStep.ReleaseFence or RangeTransferStep.Retire => previous?.Step == RangeTransferStep.Freeze && matches,

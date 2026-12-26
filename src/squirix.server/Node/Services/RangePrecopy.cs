@@ -112,7 +112,7 @@ internal sealed class RangePrecopy
 
     private static bool Reusable(NodeCacheEntry<StoredValue> entry) =>
         entry.Expiration == null && entry.ExpectedVersion == null && entry.PendingWrite == null &&
-        !entry.Value.IsReference && !entry.Value.IsAcorinReference;
+        entry.Value is { IsReference: false, IsAcorinReference: false };
 
     private static bool Variable(StoredValue value) =>
         value.Kind is StoredValueKind.Text or StoredValueKind.Binary or StoredValueKind.Json;

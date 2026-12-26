@@ -26,7 +26,7 @@ internal sealed class GroupRetryHistory
 
     internal void Observe(in GroupIdempotencyRecord record)
     {
-        if (record.IsResolved && !record.RoutingKey.IsEmpty)
+        if (record is { IsResolved: true, RoutingKey.IsEmpty: false })
             Observe(record.OperationId, record.RoutingKey.Span);
     }
 

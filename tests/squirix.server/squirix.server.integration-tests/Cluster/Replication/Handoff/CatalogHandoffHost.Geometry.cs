@@ -215,8 +215,8 @@ internal static partial class CatalogHandoffHost
                 _ = await Assert.That(published.Ranges!.Routes.Contains(route)).IsFalse();
             var result = published.Ranges!.Metadata.Decisions.Single(item => item.Change.SameAs(change));
             if (!(result.Reservation < result.Decision && result.Decision < result.Published && result.Published < result.Released &&
-                result.Barrier is { } fence && result.Applied is { } applied && result.Cleanup is { } cleanup &&
-                fence.Index < applied.Index && applied.Index < cleanup.Index))
+                  result is { Barrier: { } fence, Applied: { } applied, Cleanup: { } cleanup } &&
+                  fence.Index < applied.Index && applied.Index < cleanup.Index))
                 throw new InvalidDataException("Missing or unordered catalog and owner geometry evidence.");
 
             using var channel = CreateBinaryChannel(Source.Address);

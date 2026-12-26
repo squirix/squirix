@@ -550,7 +550,7 @@ internal static partial class CatalogHandoffHost
             {
                 foreach (var record in view.Ranges!.Metadata.Decisions)
                 {
-                    if (record.Released == 0 && record.Change.IsTransfer && record.Change.Parents[0] == parent)
+                    if (record is { Released: 0, Change.IsTransfer: true } && record.Change.Parents[0] == parent)
                         return record;
                 }
 

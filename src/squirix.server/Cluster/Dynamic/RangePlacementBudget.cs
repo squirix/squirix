@@ -306,7 +306,7 @@ internal sealed record RangePlacementBudget(
             {
                 foreach (var item in ranges.Metadata.Decisions)
                 {
-                    if (item.Released == 0 && item.Change.IsTransfer &&
+                    if (item is { Released: 0, Change.IsTransfer: true } &&
                         (!Copy(item.Change.Parents[0].Owner) || !Copy(item.Change.Successors[0].Owner) || !Spool()))
                         return false;
                 }

@@ -180,8 +180,14 @@ internal static class DynamicDocumentationScenario
 
     private static SquirixDistributedCache OpenAdapter(DynamicProcessNode seed)
     {
-        var options = new SquirixCacheOptions { CacheName = "docs-distributed" };
-        options.ClientOptions.ClusterRoutingEnabled = true;
+        var options = new SquirixCacheOptions
+        {
+            CacheName = "docs-distributed",
+            ClientOptions =
+            {
+                ClusterRoutingEnabled = true,
+            },
+        };
         options.ClientOptions.Endpoints.Add(seed.Uri);
         return new SquirixDistributedCache(Options.Create(options), DynamicProcessTls.CreateClientOptions());
     }

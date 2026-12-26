@@ -49,10 +49,7 @@ internal sealed partial class RangeTransferReplay
         if (!valid)
             throw new InvalidDataException("Geometry decisions require an exact, ordered parent barrier.");
 
-        if (item.Step is RangeGeometryStep.Release or RangeGeometryStep.Abort)
-            _ = _pins.Remove(id);
-        else
-            _ = _pins.TryAdd(id, expected.Index);
+        _ = item.Step is RangeGeometryStep.Release or RangeGeometryStep.Abort ? _pins.Remove(id) : _pins.TryAdd(id, expected.Index);
         _geometry[id] = item;
         Last = expected;
     }

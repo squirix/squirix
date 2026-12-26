@@ -360,7 +360,7 @@ internal sealed partial class NativePeerClient : IPeerDeadlineClient, IDisposabl
             ObjectDisposedException.ThrowIf(_closed, this);
             if (lane.Session is { } session)
             {
-                if (session.CanReuse && session.RemoteCertificate is X509Certificate2 cert && _verifier.VerifyExpectedPeer(cert, _peer))
+                if (session is { CanReuse: true, RemoteCertificate: X509Certificate2 cert } && _verifier.VerifyExpectedPeer(cert, _peer))
                     return session;
                 session.Close(new IOException("The peer connection can no longer be reused."));
             }

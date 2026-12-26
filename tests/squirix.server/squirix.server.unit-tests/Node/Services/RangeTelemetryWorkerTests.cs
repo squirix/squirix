@@ -117,7 +117,7 @@ public sealed class RangeTelemetryWorkerTests
             meter,
             static _ => ValueTask.FromResult(Sample(2)),
             (_, _) => ValueTask.FromResult<RangeStorageEstimate[]?>(
-                ++calls == 1 ? null : [new RangeStorageEstimate(Group, Range, 1, 23, 19) { Started = clock.GetTimestamp() }, new RangeStorageEstimate(other, Guid.NewGuid(), 0, 0, 0) { Started = clock.GetTimestamp() },]));
+                ++calls == 1 ? null : [new RangeStorageEstimate(Group, Range, 1, 23, 19) { Started = clock.GetTimestamp() }, new RangeStorageEstimate(other, Guid.NewGuid(), 0, 0, 0) { Started = clock.GetTimestamp() }]));
         await worker.SampleAsync(token);
         await worker.MeasureStorageAsync(token);
         clock.Advance(TimeSpan.FromSeconds(1));

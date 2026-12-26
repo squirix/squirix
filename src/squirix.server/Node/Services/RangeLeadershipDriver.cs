@@ -20,13 +20,12 @@ internal sealed class RangeLeadershipDriver
     }
 
     internal static bool Authorize(CatalogCheckpoint? state, string group, string source, string target, ulong term, Guid id) =>
-        state?.Ranges is { } ranges &&
-        ranges.Metadata.Placement.Pending is { Kind: RangePlacementKind.Leader } plan &&
+        state?.Ranges is { Metadata.Placement.Pending: { Kind: RangePlacementKind.Leader } plan } ranges &&
         plan.Id == id && string.Equals(plan.Group.ToString("N"), group, StringComparison.Ordinal) && plan.LeaderTerm == term &&
-string.Equals(plan.SourceNode, source, StringComparison.Ordinal) && string.Equals(plan.Target, target, StringComparison.Ordinal) && plan.MapRevision == ranges.Revision &&
+        string.Equals(plan.SourceNode, source, StringComparison.Ordinal) && string.Equals(plan.Target, target, StringComparison.Ordinal) && plan.MapRevision == ranges.Revision &&
         ranges.Metadata.Policy is { Paused: false, ObserveOnly: false, Execution.Leader: true } policy &&
         plan.PolicyRevision == policy.Revision &&
-        state.Groups?.FindPlacement(plan.Group) is { } placement && placement.Learner is not { Promotion: null } &&
+        state.Groups?.FindPlacement(plan.Group) is { Learner: not { Promotion: null } } placement &&
         (placement.Learner == null || placement.Learner.PromotionRevision < ranges.Metadata.Placement.AcceptedAt) &&
         placement.EffectiveVoters.AsSpan().Contains(source) && placement.EffectiveVoters.AsSpan().Contains(target) &&
         !RangeDecisionLedger.Uses(state, plan.Group) && !RangeGroupLifecycle.IsDraining(state, plan.Group) &&

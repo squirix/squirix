@@ -66,8 +66,13 @@ public sealed class RegistrationTests
     [Test]
     public async Task SingleSeedCannotDowngradeToPlaintext()
     {
-        var settings = new SquirixCacheOptions();
-        settings.ClientOptions.ClusterRoutingEnabled = true;
+        var settings = new SquirixCacheOptions
+        {
+            ClientOptions =
+            {
+                ClusterRoutingEnabled = true,
+            },
+        };
         settings.ClientOptions.Endpoints.Add(new Uri("tcp://localhost:7443"));
         var failure = await Assert.That(CreateAsync(settings)).Throws<OptionsValidationException>();
         _ = await Assert.That(failure!.OptionsType).IsEqualTo(typeof(SquirixCacheOptions));
@@ -81,8 +86,13 @@ public sealed class RegistrationTests
     [Arguments(true)]
     public async Task SyncCallsPreserveUnderlyingErrors(bool cluster)
     {
-        var options = new SquirixCacheOptions();
-        options.ClientOptions.ClusterRoutingEnabled = cluster;
+        var options = new SquirixCacheOptions
+        {
+            ClientOptions =
+            {
+                ClusterRoutingEnabled = cluster,
+            },
+        };
         options.ClientOptions.Endpoints.Add(new Uri("https://localhost:7443"));
         await using var cache = new SquirixDistributedCache(Options.Create(options));
         var invalid = ExceptionAssert.For<ArgumentException>().Throws(cache, static provider => _ = provider.Get(" "));

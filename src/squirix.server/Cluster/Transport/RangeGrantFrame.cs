@@ -29,9 +29,9 @@ internal sealed class RangeGrantFrame : WireMessage
             return null;
 
         var proof = RangeGrantLedger.Find(state.Ranges.Metadata, Attempt);
-        var matches = proof != null && proof.Released == null && proof.NextGroup == Group &&
-            proof.Reservation.Index == Reservation && (proof.Decision?.Index ?? 0) == Decision &&
-            proof.CreditedAt == CreditedAt;
+        var matches = proof is { Released: null } && proof.NextGroup == Group &&
+                      proof.Reservation.Index == Reservation && (proof.Decision?.Index ?? 0) == Decision &&
+                      proof.CreditedAt == CreditedAt;
         return matches ? proof : null;
     }
 
