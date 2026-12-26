@@ -34,6 +34,18 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Coordinates elections, transfers and recovery across live catalog voters.</summary>
 internal static partial class CatalogHandoffHost
 {
+    private static Authority? FindAuthorizedLeader((ServerApplication App, Uri Address)[] hosts, string group, ServerApplication? removed)
+    {
+        foreach (var (app, address) in hosts)
+        {
+            if (app != removed &&
+                app.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group) is { Tenure: { Authorized: true } tenure } elected)
+                return new Authority(app, address, elected, tenure.Term);
+        }
+
+        return null;
+    }
+
     private static async Task<Authority> FindLeaderAsync(
         (ServerApplication App, Uri Address)[] hosts, string group, ServerApplication? removed, CancellationToken token, TimeSpan? timeout = null)
     {
@@ -44,17 +56,8 @@ internal static partial class CatalogHandoffHost
             await hosts.WaitUntilAsync(
                 cluster =>
                 {
-                    foreach (var (app, address) in cluster)
-                    {
-                        if (app == removed ||
-                            app.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group) is not { Tenure: { Authorized: true } tenure } elected)
-                            continue;
-
-                        found = new Authority(app, address, elected, tenure.Term);
-                        return true;
-                    }
-
-                    return false;
+                    found = FindAuthorizedLeader(cluster, group, removed);
+                    return found != null;
                 },
                 timeout ?? TimeSpan.FromSeconds(10),
                 TimeProvider.System,

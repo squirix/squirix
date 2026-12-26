@@ -20,10 +20,49 @@ internal static partial class CatalogHandoffHost
     internal static async Task<RangeTransferIdentity> MoveRangeAsync(
         ServerApplication app, Uri address, ReplicaGroupCommitter committer, RangeRoute parent, Guid target, CancellationToken token)
     {
-        var leader = new Authority(app, address, committer, committer.Tenure!.Term);
+        var tenure = await Assert.That(committer.Tenure).IsNotNull();
+        _ = await Assert.That(tenure.Authorized).IsTrue();
+        var leader = new Authority(app, address, committer, tenure.Term);
         var id = await CursorHandoff.ReserveRangeAsync(leader, parent, target, Guid.NewGuid(), null, null, token);
         await CursorHandoff.AdvanceToAsync(leader, id, CursorHandoff.CursorCut.Released, token);
         return id;
+    }
+
+    internal static Task ReleaseAcrossElectionAsync(CancellationToken token)
+    {
+        var network = new ReplicaNetworkFaults();
+        return Handoff.RunHandoffAsync(default, token, network, probe: (hosts, _, stopping) => VerifyAsync(hosts, stopping));
+
+        async Task VerifyAsync((ServerApplication App, Uri Address)[] hosts, CancellationToken stopping)
+        {
+            var prior = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, stopping);
+            var catalog = prior.App.Services.Require<CatalogHostState>();
+            await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, stopping);
+            var initial = catalog.Current!;
+            var parent = initial.Ranges!.Routes[0];
+            var target = Other(initial.Groups!, parent.Owner);
+            var id = await CursorHandoff.ReserveRangeAsync(prior, parent, target, Guid.NewGuid(), null, null, stopping);
+            var reserved = catalog.Current!.Revision;
+            network.Isolate();
+            try
+            {
+                await prior.Committer.WaitUntilAsync(static committer => committer.Tenure == null, stopping);
+                _ = await Assert.That(catalog.Current.Revision).IsEqualTo(reserved);
+            }
+            finally
+            {
+                network.Heal();
+            }
+
+            var elected = await CursorHandoff.ReleaseSetupAsync(hosts, prior, id, stopping);
+            _ = await Assert.That(elected.Term).IsGreaterThan(prior.Term);
+            var settled = elected.App.Services.Require<CatalogHostState>().Current!;
+            var proof = await Assert.That(RangeHandoffProof.Find(settled, id)).IsNotNull();
+            _ = await Assert.That(proof.Decision).IsGreaterThan(reserved);
+            _ = await Assert.That(proof.Published).IsGreaterThan(proof.Decision);
+            _ = await Assert.That(proof.Released).IsGreaterThan(proof.Published);
+            _ = await Assert.That(settled.Ranges!.Routes[0].Owner).IsEqualTo(target);
+        }
     }
 
     private static partial class CursorHandoff
@@ -67,17 +106,52 @@ internal static partial class CatalogHandoffHost
             return id;
         }
 
-        internal static async Task AdvanceToAsync(Authority metadata, RangeTransferIdentity id, CursorCut stop, CancellationToken token, bool expectAbort = false)
+        internal static async Task AdvanceToAsync(Authority metadata, RangeTransferIdentity id, CursorCut stop, CancellationToken token, bool expectAbort = false) =>
+            _ = await DriveAsync(metadata, id, stop, expectAbort, null, token);
+
+        internal static Task<Authority> ReleaseSetupAsync(
+            (ServerApplication App, Uri Address)[] hosts, Authority metadata, RangeTransferIdentity id, CancellationToken token) =>
+            DriveAsync(metadata, id, CursorCut.Released, false, hosts, token);
+
+        private static (CatalogHostState Catalog, RangeHandoffDriver.Peers Peers, RangeHandoffDriver Driver) BindDriver(
+            Authority metadata, TransferProgress progress)
         {
-            using var timing = new StageTiming($"transfer-{stop}");
             var services = metadata.App.Services;
             var catalog = services.Require<CatalogHostState>();
-            var progress = new TransferProgress();
             var peers = progress.Track(ConnectParticipants(services).RangePeers(catalog, services.Require<ReplicaGroupCommitters>(), null));
             var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), catalog.LocalNodeId, peers);
+            return (catalog, peers, driver);
+        }
+
+        private static bool IsCurrent(Authority metadata) =>
+            metadata.Committer.Tenure is { Authorized: true } tenure && tenure.Term == metadata.Term;
+
+        private static bool ReachedCut(RangeDecision proof, CursorCut stop, bool expectAbort)
+        {
+            return stop switch
+            {
+                _ when proof.Aborted != expectAbort => throw new InvalidDataException("Unexpected abort of the cursor handoff."),
+                CursorCut.Released => proof.Released != 0,
+                CursorCut.Decided => proof.Decision != 0,
+                _ => false,
+            };
+        }
+
+        private static async Task<Authority> DriveAsync(
+            Authority metadata,
+            RangeTransferIdentity id,
+            CursorCut stop,
+            bool expectAbort,
+            (ServerApplication App, Uri Address)[]? setupHosts,
+            CancellationToken token)
+        {
+            using var timing = new StageTiming($"transfer-{stop}");
+            var progress = new TransferProgress();
+            var (catalog, peers, driver) = BindDriver(metadata, progress);
             try
             {
-                await catalog.WaitUntilValueAsync(AdvanceOnceAsync, TimeSpan.FromSeconds(30), token);
+                await id.WaitUntilValueAsync(AdvanceOnceAsync, TimeSpan.FromSeconds(30), token);
+                return metadata;
             }
             catch (TimeoutException error)
             {
@@ -89,15 +163,22 @@ internal static partial class CatalogHandoffHost
                     error);
             }
 
-            async ValueTask<bool> AdvanceOnceAsync(CatalogHostState host, CancellationToken stopping)
+            async ValueTask<bool> AdvanceOnceAsync(RangeTransferIdentity attempt, CancellationToken stopping)
             {
-                var state = host.Current!;
-                var proof = Proof(state, id);
-                if (proof.Aborted != expectAbort)
-                    throw new InvalidDataException("Unexpected abort of the cursor handoff.");
-                if (stop == CursorCut.Released && proof.Released != 0)
-                    return true;
-                if (stop == CursorCut.Decided && proof.Decision != 0)
+                // Follow elections only during setup. Fault schedules deliberately pin the original authority.
+                if (setupHosts != null && !IsCurrent(metadata))
+                {
+                    var successor = FindAuthorizedLeader(setupHosts, CatalogLogCommand.GroupId, null);
+                    if (successor == null)
+                        return false;
+
+                    metadata = successor;
+                    (catalog, peers, driver) = BindDriver(metadata, progress);
+                }
+
+                var state = catalog.Current!;
+                var proof = Proof(state, attempt);
+                if (ReachedCut(proof, stop, expectAbort))
                     return true;
 
                 try

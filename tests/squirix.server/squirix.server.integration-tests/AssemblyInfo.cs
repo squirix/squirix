@@ -1,4 +1,4 @@
-using Squirix.Server.TestKit;
+using Squirix.Server.IntegrationTests.Support;
 using TUnit.Core;
 
-[assembly: ParallelLimiter<ServerProcessorCountLimit>]
+[assembly: ParallelLimiter<ServerIntegrationLimit>]

@@ -9,6 +9,12 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Checks competing catalog decisions and concurrent operations during a range handoff.</summary>
 public sealed class CatalogHandoffRaceHostingTests : NodeIntegrationTestBase
 {
+    /// <summary>Resume the exact reserved range after the initial catalog leader loses its tenure.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(120_000)]
+    public Task ReleaseContinuesAfterCatalogElection(CancellationToken token) => ReleaseAcrossElectionAsync(token);
+
     /// <summary>Delivers a competing decision to a new catalog leader after the old host stops with a sealed target.</summary>
     /// <param name="abortFirst">Whether the first decision on the successor aborts the attempt.</param>
     /// <param name="token">The test cancellation token.</param>

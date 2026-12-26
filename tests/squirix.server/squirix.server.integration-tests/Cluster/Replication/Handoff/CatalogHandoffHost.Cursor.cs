@@ -158,9 +158,7 @@ internal static partial class CatalogHandoffHost
             var keys = CursorKeys.For(in parent);
             var target = selectedTarget ?? Other(view.Groups!, parent.Owner);
             var groups = (Source: parent.Owner.ToString("N"), Target: target.ToString("N"));
-            var pair = cursor == CursorSchedule.AfterPublication
-                ? await CreateRace.FindAsync(hosts, groups, null, token)
-                : await SeparateAsync(hosts, groups, control.Faults, token);
+            var pair = await ResolvePairAsync();
             await CreateRace.WaitForViewsAsync(pair, view.Revision, token);
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             await WaitForCatalogAsync(metadata, view.Revision, token);
@@ -168,12 +166,12 @@ internal static partial class CatalogHandoffHost
             var boundary = HandoffBoundary.FromKey(CursorWire.Cache, System.Text.Encoding.UTF8.GetBytes(keys.Prefix));
             var plan = Guid.NewGuid();
             var prefix = await ReserveRangeAsync(metadata, parent, target, plan, null, boundary, token);
-            await AdvanceToAsync(metadata, prefix, CursorCut.Released, token);
+            metadata = await ReleaseSetupAsync(hosts, metadata, prefix, token);
             var released = State(metadata);
-            var first = Proof(released, prefix);
-            _ = await Assert.That(first.Released).IsGreaterThan(first.Published);
-            _ = await Assert.That(first.Published).IsGreaterThan(first.Decision);
-            _ = await Assert.That(released.Ranges!.Routes[1]).IsEqualTo(parent);
+            var first = await VerifyPrefixAsync(released, prefix, parent);
+
+            // Prefix publication can span a data election. Build the tail hints from the current terms.
+            pair = await ResolvePairAsync();
             await CreateRace.WaitForViewsAsync(pair, released.Revision, token);
             await ReadPrefixAsync(pair.Target, keys.Prefix, prefix.Attempt, token);
 
@@ -198,6 +196,22 @@ internal static partial class CatalogHandoffHost
             }
 
             await ReplaceAfterPublicationAsync(hosts, control, metadata, pair.Source, state, token);
+
+            Task<(Authority Source, Authority Target)> ResolvePairAsync()
+            {
+                return cursor == CursorSchedule.AfterPublication
+                    ? CreateRace.FindAsync(hosts, groups, null, token)
+                    : SeparateAsync(hosts, groups, control.Faults, token);
+            }
+        }
+
+        private static async Task<RangeDecision> VerifyPrefixAsync(CatalogCheckpoint released, RangeTransferIdentity prefix, RangeRoute parent)
+        {
+            var first = Proof(released, prefix);
+            _ = await Assert.That(first.Released).IsGreaterThan(first.Published);
+            _ = await Assert.That(first.Published).IsGreaterThan(first.Decision);
+            _ = await Assert.That(released.Ranges!.Routes[1]).IsEqualTo(parent);
+            return first;
         }
 
         private static async Task ReplaceAfterPublicationAsync(

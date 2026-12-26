@@ -121,14 +121,20 @@ internal static partial class CatalogHandoffHost
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             var state = metadata.App.Services.Require<CatalogHostState>();
             await state.WaitUntilAsync(static value => value.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(40), TimeProvider.System, token);
-            var routes = state.Current!.Ranges!.Routes;
+            var current = state.Current!;
+            var routes = current.Ranges!.Routes;
 
             // Founders own distinct ranges. Establish two adjacent parents on the same source via real transfers.
             for (var i = 0; i < 2; i++)
-                _ = await MoveRangeAsync(metadata.App, metadata.Address, metadata.Committer, routes[i], routes[2].Owner, token);
+            {
+                metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+                await WaitForCatalogAsync(metadata, current.Revision, token);
+                var id = await CursorHandoff.ReserveRangeAsync(metadata, routes[i], routes[2].Owner, Guid.NewGuid(), null, null, token);
+                metadata = await CursorHandoff.ReleaseSetupAsync(hosts, metadata, id, token);
+                current = metadata.App.Services.Require<CatalogHostState>().Current!;
+            }
 
-            var current = state.Current;
-            var prepared = current.Ranges.Routes;
+            var prepared = current.Ranges!.Routes;
             _ = await Assert.That(prepared[0].Owner).IsEqualTo(prepared[1].Owner);
             _ = await Assert.That(prepared[0].Epoch).IsEqualTo(prepared[1].Epoch);
             _ = await Assert.That(prepared[0].End).IsEqualTo((UInt128)prepared[1].Start);
