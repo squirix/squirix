@@ -9,6 +9,12 @@ internal readonly record struct CallStatus(CacheTransportStatusCode Code, string
 
     internal bool IsRouteRefusal => Redirect != null || string.Equals(Detail, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal);
 
+    /// <summary>Gets a value indicating whether the owner or forwarding peer refused this attempt before execution.</summary>
+    internal bool IsAuthorityRefusal => Code == CacheTransportStatusCode.Unavailable &&
+        (string.Equals(Detail, ClusterNativeRedirect.NoWriteMajority, StringComparison.Ordinal) ||
+         string.Equals(Detail, ClusterNativeRedirect.NoLeaderAuthority, StringComparison.Ordinal) ||
+         string.Equals(Detail, ClusterNativeRedirect.LeaderChanged, StringComparison.Ordinal));
+
     internal bool IsClockRefusal => Code == CacheTransportStatusCode.Unavailable && string.Equals(Detail, ClusterNativeRedirect.ExpiryNotStarted, StringComparison.Ordinal);
 
     internal bool IsWindowRefusal => Code == CacheTransportStatusCode.FailedPrecondition && string.Equals(Detail, ClusterNativeRedirect.WindowRefused, StringComparison.Ordinal);

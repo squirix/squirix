@@ -43,10 +43,21 @@ public sealed class LeaderAppendProgressTests : ServerUnitTestBase
         var healthy = committer.AppendProgress();
 
         hooks.Arm();
-        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failed = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(failed.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
 
         _ = await Assert.That(healthy).IsEqualTo(new ReplicaAppendProgress(0UL, 0UL, 0UL, false, false));
         _ = await Assert.That(committer.AppendProgress()).IsEqualTo(new ReplicaAppendProgress(0UL, 1UL, 1UL, false, true));
+
+        _ = registry.TryGetLog("n2", out var log);
+        var index = (await log!.GetStatusAsync(cancellationToken)).LastLogIndex;
+        var next = committer.CommitSetAsync(NewOperationId(), CacheName, "c", Entry("c"), cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(next, StallTimeout, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(refused.RefusedBeforeAppend).IsTrue();
+        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ClusterNativeRedirect.NoWriteMajority));
+        _ = await Assert.That(hooks.Failures).IsEqualTo(1);
+        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(index);
+        _ = await Assert.That(committer.AppendProgress()).IsEqualTo(new ReplicaAppendProgress(0UL, 2UL, 2UL, false, true));
     }
 
     /// <summary>A refusal marks the log refused, a plain failure keeps it so, and the next append that succeeds clears it.</summary>

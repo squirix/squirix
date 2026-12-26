@@ -8,15 +8,15 @@ internal static class ServerOpContract
     internal const string CommitOutcomeUnknownDetail = "COMMIT_OUTCOME_UNKNOWN";
 
     /// <summary>The stable detail of the refusal of an operation whose route went stale again after its single reroute; nothing was written.</summary>
-    internal const string LeaderChangedDetail = "replica_leader_changed";
+    internal const string LeaderChangedDetail = ClusterNativeRedirect.LeaderChanged;
 
     /// <summary>The stable detail of the refusal of a read whose expired entry the leader could not remove yet.</summary>
     internal const string ExpirationPendingDetail = "replica_expiration_pending";
 
     /// <summary>The stable detail of the refusal of a read or write while no node is known to lead its group with authority.</summary>
-    internal const string NoLeaderAuthorityDetail = "Replica group has no leader with authority on this node; nothing was read or written.";
+    internal const string NoLeaderAuthorityDetail = ClusterNativeRedirect.NoLeaderAuthority;
 
-    internal const string NoWriteMajorityDetail = "Replica group has no verified write majority; nothing was written.";
+    internal const string NoWriteMajorityDetail = ClusterNativeRedirect.NoWriteMajority;
 
     /// <summary>The stable detail of the refusal of a forward whose connection to the target node could not be established by any of its attempts.</summary>
     internal const string OwnerUnreachableDetail = Frames.OwnerUnreachableDetail;
@@ -44,7 +44,7 @@ internal static class ServerOpContract
 
     /// <summary>Creates the refusal of a replicated write before its local append, while the group has no verified write majority.</summary>
     /// <returns><see cref="FrameStatus.Unavailable" /> without the unknown-outcome code: nothing was written, so a retry may run elsewhere or later.</returns>
-    internal static ServerCallException NoWriteMajority() => new(FrameStatus.Unavailable, NoWriteMajorityDetail);
+    internal static ServerCallException NoWriteMajority() => new(FrameStatus.Unavailable, NoWriteMajorityDetail) { RefusedBeforeAppend = true };
 
     /// <summary>Creates the refusal of a read or write in a group this node may not serve while no other leader of it is known.</summary>
     /// <returns><see cref="FrameStatus.Unavailable" /> without the unknown-outcome code: nothing was written, so a retry may run elsewhere or later.</returns>

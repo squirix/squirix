@@ -108,6 +108,7 @@ internal static class BinaryClientProtocol
         ((failure.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded or CacheTransportStatusCode.Cancelled or CacheTransportStatusCode.Internal)
          && !string.Equals(failure.Status.Detail, Frames.OwnerUnreachableDetail, StringComparison.Ordinal)
          && !failure.Status.IsClockRefusal
+         && !failure.Status.IsAuthorityRefusal
          && !string.Equals(failure.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal)
          && !string.Equals(failure.Status.Detail, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal));
 

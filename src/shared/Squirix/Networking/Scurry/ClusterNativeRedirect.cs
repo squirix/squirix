@@ -13,6 +13,9 @@ internal sealed class ClusterNativeRedirect : WireMessage
     internal const string ReadQuorumUnconfirmed = "read_quorum_unconfirmed";
     internal const string ReadIndexUnapplied = "read_index_unapplied";
     internal const string RouteUnavailable = "cluster_route_unavailable";
+    internal const string NoWriteMajority = "Replica group has no verified write majority; nothing was written.";
+    internal const string NoLeaderAuthority = "Replica group has no leader with authority on this node; nothing was read or written.";
+    internal const string LeaderChanged = "replica_leader_changed";
     internal const string Trailer = "squirix-cluster-redirect";
 
     internal static WireParser<ClusterNativeRedirect> Parser { get; } = new(Read);
